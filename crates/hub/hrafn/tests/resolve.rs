@@ -313,3 +313,140 @@ fn a_call_of_a_name_that_nothing_defines_is_unresolved() {
     })
     .unwrap();
 }
+
+/// Two crates of one workspace: `x` (package `my-lib`, with LIB in its manifest) holds `helper`, `y` depends on it as
+/// DEP says and holds USES.
+fn two_crates(lib: &str, root: &str, dep: &str, uses: &str) -> Texts {
+    view(&[
+        ("Cargo.toml", "[workspace]\nmembers = [\"x\", \"y\"]\n"),
+        (
+            "x/Cargo.toml",
+            &format!("[package]\nname = \"my-lib\"\n{lib}"),
+        ),
+        ("x/src/lib.rs", root),
+        ("x/src/a.rs", "pub fn helper() {}\n"),
+        (
+            "y/Cargo.toml",
+            &format!("[package]\nname = \"y\"\n[dependencies]\n{dep}\n"),
+        ),
+        ("y/src/lib.rs", uses),
+    ])
+}
+
+const DEP: &str = "my-lib = { path = \"../x\" }";
+
+/// The sites of `helper` in the other crate and in the crate's root: each line, and whether it is proven.
+fn of_other(v: &Texts) -> Vec<(String, u32, bool)> {
+    let mut out = Vec::new();
+    saman::entry(|b| {
+        let sites = uses_of(b, crate::set(b), v, &free("x/src/a.rs", "helper")).unwrap();
+        out = spots(&sites)
+            .into_iter()
+            .map(|(p, l, ok)| (p.to_owned(), l, ok))
+            .collect();
+    })
+    .unwrap();
+    out
+}
+
+fn proven(path: &str, line: u32) -> (String, u32, bool) {
+    (path.to_owned(), line, true)
+}
+
+fn unproven(path: &str, line: u32) -> (String, u32, bool) {
+    (path.to_owned(), line, false)
+}
+
+/// The name of the definition's crate (its package's, `-` as `_`) starts a path from another crate of the workspace.
+#[test]
+fn a_path_from_the_crates_name_is_proven() {
+    let v = two_crates(
+        "",
+        "pub mod a;\n",
+        DEP,
+        "use my_lib::a::helper;\n\npub fn run() {\n    helper();\n    my_lib::a::helper();\n}\n",
+    );
+    assert_eq!(
+        of_other(&v),
+        [
+            proven("y/src/lib.rs", 1),
+            proven("y/src/lib.rs", 4),
+            proven("y/src/lib.rs", 5)
+        ]
+    );
+}
+
+/// The manifest's `[lib] name` is the crate's name where it has one, and then the package's name is not.
+#[test]
+fn a_lib_name_is_the_crates_name() {
+    let v = two_crates(
+        "[lib]\nname = \"real\"\n",
+        "pub mod a;\n",
+        DEP,
+        "pub fn run() {\n    real::a::helper();\n    my_lib::a::helper();\n}\n",
+    );
+    assert_eq!(
+        of_other(&v),
+        [proven("y/src/lib.rs", 2), unproven("y/src/lib.rs", 3)]
+    );
+}
+
+/// A dependency that the using crate renames is not proven, under either name, also when the workspace renames it.
+#[test]
+fn a_renamed_dependency_is_not_proven() {
+    let uses = "pub fn run() {\n    other::a::helper();\n    my_lib::a::helper();\n}\n";
+    let v = two_crates(
+        "",
+        "pub mod a;\n",
+        "other = { path = \"../x\", package = \"my-lib\" }",
+        uses,
+    );
+    assert_eq!(
+        of_other(&v),
+        [unproven("y/src/lib.rs", 2), unproven("y/src/lib.rs", 3)]
+    );
+    let mut v = two_crates("", "pub mod a;\n", "other = { workspace = true }", uses);
+    v.0.insert(
+        "Cargo.toml".into(),
+        "[workspace]\nmembers = [\"x\", \"y\"]\n[workspace.dependencies]\nother = { path = \"x\", package = \"my-lib\" }\n"
+            .into(),
+    );
+    assert_eq!(
+        of_other(&v),
+        [unproven("y/src/lib.rs", 2), unproven("y/src/lib.rs", 3)]
+    );
+    // another crate under the definition's name hides it
+    let v = two_crates(
+        "",
+        "pub mod a;\n",
+        "my-lib = { path = \"../z\", package = \"z\" }",
+        "pub fn run() {\n    my_lib::a::helper();\n}\n",
+    );
+    assert_eq!(of_other(&v), [unproven("y/src/lib.rs", 2)]);
+}
+
+/// A path through a `pub use` of the definition reaches it, from another crate and from the same one; a `use` that is
+/// not `pub` gives other crates no path.
+#[test]
+fn a_path_through_a_re_export_is_proven() {
+    let uses = "pub fn run() {\n    my_lib::helper();\n}\n";
+    let v = two_crates("", "pub mod a;\npub use a::helper;\n", DEP, uses);
+    assert_eq!(
+        of_other(&v),
+        [proven("x/src/lib.rs", 2), proven("y/src/lib.rs", 2)]
+    );
+    let v = two_crates("", "pub mod a;\nuse a::helper;\n", DEP, uses);
+    assert_eq!(
+        of_other(&v),
+        [proven("x/src/lib.rs", 2), unproven("y/src/lib.rs", 2)]
+    );
+    let mut v = two_crates("", "pub mod a;\npub mod b;\npub use a::helper;\n", DEP, "");
+    v.0.insert(
+        "x/src/b.rs".into(),
+        "pub fn run() {\n    crate::helper();\n}\n".into(),
+    );
+    assert_eq!(
+        of_other(&v),
+        [proven("x/src/b.rs", 2), proven("x/src/lib.rs", 3)]
+    );
+}

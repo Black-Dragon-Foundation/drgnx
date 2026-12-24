@@ -203,3 +203,68 @@ fn a_name_that_is_taken_or_a_place_that_is_no_site_is_refused() {
         assert!(why.contains(part), "no {part}: {why}");
     }
 }
+
+/// A file that is not Rust has no use that the call changes: the answer and the refusal say how many hold the name and
+/// name at most five, and no line of them is asked for.
+#[test]
+fn files_that_are_not_rust_are_counted_and_not_listed() {
+    let notes: Vec<String> = (1..=7).map(|i| format!("docs/n{i}.md")).collect();
+    let mut files = vec![("src/a.rs", "pub fn helper() {}\n")];
+    files.extend(notes.iter().map(|p| (p.as_str(), "call helper here\n")));
+    let (got, done) = run(&files, json!({"def": "src/a.rs:1", "to": "assist"})).unwrap();
+    assert_eq!(got["docs/n1.md"], "call helper here\n");
+    let answer = done.text();
+    let note = "`helper` is also in 7 files that are not Rust (not changed): docs/n1.md, docs/n2.md, docs/n3.md, docs/n4.md, docs/n5.md and 2 more";
+    assert!(answer.contains(note), "{answer}");
+    let mut files = MACRO.to_vec();
+    files.push(("notes.md", "call helper here\n"));
+    let why = run(&files, json!({"def": "src/a.rs:1", "to": "assist"}))
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("2 uses of `helper`"), "{why}");
+    assert!(why.contains("1 file that is not Rust"), "{why}");
+    assert!(!why.contains("notes.md:1"), "{why}");
+}
+
+/// A refusal lists at most 40 uses: it counts them by their reason, and says how to go on.
+#[test]
+fn a_refusal_lists_at_most_forty_uses() {
+    let uses: String = (0..45).map(|i| format!("    v{i}.go();\n")).collect();
+    let body = format!("pub fn run() {{\n{uses}}}\n");
+    let files = [
+        (
+            "src/a.rs",
+            "pub struct A;\nimpl A {\n    pub fn go(&self) {}\n}\n",
+        ),
+        ("src/b.rs", body.as_str()),
+    ];
+    let why = run(&files, json!({"def": "src/a.rs:3", "to": "walk"}))
+        .unwrap_err()
+        .to_string();
+    let listed = why.lines().filter(|l| l.starts_with("src/b.rs:")).count();
+    assert_eq!(listed, 40, "{why}");
+    for part in [
+        "45 uses of `go` are not proven (0 are)",
+        "45 a method on a value",
+        "5 more",
+        "call again",
+        "replace",
+    ] {
+        assert!(why.contains(part), "no {part}: {why}");
+    }
+    // the answered ones leave the list: the next call shows the rest
+    let skip: Vec<String> = (0..40)
+        .map(|i| at("src/b.rs", i + 2, &format!("    v{i}.go();")))
+        .collect();
+    let next = run(
+        &files,
+        json!({"def": "src/a.rs:3", "to": "walk", "skip": skip}),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(next.contains("5 uses of `go`"), "{next}");
+    assert!(
+        next.contains(&at("src/b.rs", 46, "    v44.go();")),
+        "{next}"
+    );
+}
