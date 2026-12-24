@@ -66,6 +66,25 @@ fn a_method_moves_its_parameters_after_self() {
     assert!(got["src/a.rs"].contains("Self::put(self, 4, 3);"));
 }
 
+/// An argument that goes with its parameter can have done something: the answer names each such place.
+#[test]
+fn a_removed_argument_that_does_something_is_named() {
+    let a = "pub fn helper(_x: u8, _y: u8) {}\n";
+    let b = "use crate::a::helper;\n\npub fn run(mut n: u8) -> Option<()> {\n    helper(next(), 1);\n    helper(now!(), 1);\n    helper(give()?, 1);\n    helper({ n += 1; n }, 1);\n    helper(n, 1);\n    Some(())\n}\n";
+    let args = json!({"def": "src/a.rs:1", "edits": [{"remove": {"at": 0}}]});
+    let (_, done) = run(&[("src/a.rs", a), ("src/b.rs", b)], args).unwrap();
+    let said = done.text();
+    for place in [
+        "src/b.rs:4 `next()`",
+        "src/b.rs:5 `now!()`",
+        "src/b.rs:6 `give()?`",
+        "src/b.rs:7 `{ n += 1; n }`",
+    ] {
+        assert!(said.contains(place), "no {place}: {said}");
+    }
+    assert!(!said.contains("src/b.rs:8 `n`"), "{said}");
+}
+
 #[test]
 fn a_call_through_a_function_value_is_ambiguous() {
     let a = "pub fn helper(_x: u8) {}\n\nfn run() {\n    let f = helper;\n    f(1);\n}\n";

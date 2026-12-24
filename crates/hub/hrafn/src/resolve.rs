@@ -20,7 +20,7 @@ use reach::{Package, Reach};
 mod moving;
 mod signature;
 mod uses;
-pub use moving::{Moved, can_move, move_item};
+pub use moving::{Moved, binds, can_move, move_item};
 pub use signature::{ParamEdit, Use, rewrite_call, rewrite_params, use_at};
 pub use uses::{Unused, add_use, remove_use, unused_uses};
 

@@ -91,6 +91,25 @@ fn a_rename_across_five_files_is_one_call() {
     }
 }
 
+/// A file that uses the definition and has the new name already would not compile, or would call the other one.
+#[test]
+fn a_file_with_a_use_that_has_the_new_name_is_refused() {
+    let a = "pub fn helper() {}\n";
+    for b in [
+        "use crate::a::helper;\n\nfn assist() {}\n\npub fn run() {\n    helper();\n}\n",
+        "use crate::a::helper;\nuse other::assist;\n\npub fn run() {\n    helper();\n}\n",
+    ] {
+        let why = run(
+            &[("src/a.rs", a), ("src/b.rs", b)],
+            json!({"def": "src/a.rs:1", "to": "assist"}),
+        )
+        .map(|(all, _)| all)
+        .unwrap_err()
+        .to_string();
+        assert!(why.contains("src/b.rs has a `assist`"), "{why}");
+    }
+}
+
 /// Calls in the body of a macro are not proven: nothing changes until the agent says what each is. A string that holds
 /// the name is no use.
 const MACRO: [(&str, &str); 2] = [

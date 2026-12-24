@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use hefill::apply::Change;
 use hefill::ledger::Sent;
 use hrafn::chunk::ParserSet;
-use hrafn::resolve::{AmbiguousWhy, DefRef, ResolveView, Site, def_at, uses_of};
+use hrafn::resolve::{AmbiguousWhy, DefRef, ResolveView, Site, binds, def_at, uses_of};
 use serde_json::Value;
 
 use super::replace::{File, Hit, Lines, Place, Proof, Shown, changed_lines, short};
@@ -140,6 +140,19 @@ pub(super) fn find(
         return Err(bad(format!("{path} has a definition of `{}`", rename.to)));
     }
     let sites = uses_of(b, set, view, &def)?;
+    // a file that uses the definition must not have the new name for something else
+    let users: BTreeSet<&str> = sites
+        .iter()
+        .filter_map(|site| match site {
+            Site::Proven { path: at, .. } if at != path => Some(at.as_str()),
+            _ => None,
+        })
+        .collect();
+    for user in users {
+        if view.text(user)?.is_some_and(|t| binds(set, &t, &rename.to)) {
+            return Err(bad(format!("{user} has a `{}`", rename.to)));
+        }
+    }
     Ok(Found {
         line: line_of(&rename.def)?,
         col,

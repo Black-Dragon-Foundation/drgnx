@@ -97,6 +97,71 @@ fn a_private_member_that_the_move_can_hide_is_in_the_answer() {
     assert!(said.contains("private in src/a.rs (`count`)"), "{said}");
 }
 
+/// The answer that a move of the function at line 1 of A into `src/b.rs` is refused with.
+fn refused_move(a: &str) -> String {
+    run(
+        &[("src/a.rs", a), ("src/b.rs", "")],
+        json!({"def": "src/a.rs:1", "to": "src/b.rs"}),
+    )
+    .map(|(all, _)| all)
+    .unwrap_err()
+    .to_string()
+}
+
+#[test]
+fn a_type_with_a_super_or_self_path_stops_a_move() {
+    for path in ["super::Row", "self::Row"] {
+        let why = refused_move(&format!("pub fn helper() -> {path} {{\n    todo!()\n}}\n"));
+        assert!(why.contains("`self::` or `super::` path"), "{path}: {why}");
+    }
+}
+
+#[test]
+fn a_group_import_from_super_in_the_body_stops_a_move() {
+    let why = refused_move("pub fn helper() {\n    use super::{a, b};\n}\n");
+    assert!(why.contains("`self::` or `super::` path"), "{why}");
+}
+
+#[test]
+fn a_super_path_in_a_macro_stops_a_move() {
+    let why = refused_move("pub fn helper() -> String {\n    format!(\"{}\", super::x())\n}\n");
+    assert!(why.contains("`self::` or `super::` path"), "{why}");
+}
+
+/// `pub(super)` and `pub(in …)` mean another set of modules at the new place.
+#[test]
+fn a_member_whose_visibility_names_a_place_is_in_the_answer() {
+    for vis in ["pub(super)", "pub(in crate::a)"] {
+        let a = format!(
+            "pub struct Held {{\n    {vis} count: u8,\n}}\n\npub fn read(h: &crate::a::Held) -> u8 {{\n    h.count\n}}\n"
+        );
+        let (_, done) = run(
+            &[("src/a.rs", &a), ("src/b.rs", "")],
+            json!({"def": "src/a.rs:5", "to": "src/b.rs"}),
+        )
+        .unwrap();
+        let said = done.text();
+        assert!(
+            said.contains("private in src/a.rs (`count`)"),
+            "{vis}: {said}"
+        );
+
+        let a = format!(
+            "pub struct S;\nimpl S {{\n    {vis} fn low(&self) {{}}\n}}\n\npub fn call(s: &crate::a::S) {{\n    s.low();\n}}\n"
+        );
+        let (_, done) = run(
+            &[("src/a.rs", &a), ("src/b.rs", "")],
+            json!({"def": "src/a.rs:6", "to": "src/b.rs"}),
+        )
+        .unwrap();
+        let said = done.text();
+        assert!(
+            said.contains("private in src/a.rs (`low`)"),
+            "{vis}: {said}"
+        );
+    }
+}
+
 #[test]
 fn a_move_that_would_lose_sight_of_a_private_name_is_refused() {
     let a = "fn low() {}\n\npub fn helper() {\n    low();\n}\n";
