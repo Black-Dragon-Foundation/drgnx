@@ -3237,6 +3237,7 @@ dependencies = [
  "stig",
  "straumr",
  "stund",
+ "styri",
  "tokio",
  "toml_edit",
  "tracing",

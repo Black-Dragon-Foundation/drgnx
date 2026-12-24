@@ -6,16 +6,21 @@
 //!   [`Cause`], when (`at`, milliseconds) and an edit stamp (`seq`). A pass that writes the path's rows removes its row in
 //!   the same transaction; a pass that fails leaves it.
 //! - **The pass** is [`IndexState`], one meta row (`tier1_state`): `Idle`, `Due{cause, at}` (a git change or an
-//!   overflow waits), `Building{since}` (a pass runs; one that a kill ends resumes at the next open) or
+//!   overflow waits), `Building{since, failures}` (a pass runs; one that a kill ends resumes at the next open) or
 //!   `Failed{failure, retry_at}`. A pass writes its files in batches, each one transaction holding whole files (the row,
 //!   its chunks, symbols, references and path keys), so a kill between two leaves whole files and `Building`; the next
 //!   pass over the same listing ends where an uncut one ends. The dirty rows a pass served go in its last transaction.
 //! - **What a pass served** is what was marked before its listing began, and nothing later: each mark (a dirty row, a
 //!   `Due`) has an edit stamp from one count that only grows, [`ticket`] reads the count before the listing, and the pass
 //!   takes away the marks up to it (`Pass::served`). No clock decides the order.
-//! - **The restart story:** `Idle` and `Due` stay; `Building` is due at once (the pass resumes); `Failed` is due at its
-//!   `retry_at`. An open makes a pass over everything due ([`Cause::Startup`]): it finds what changed while the hub was
-//!   down.
+//! - **A failed pass** is tried again when a file changed that its listing did not see, once that change has settled, and
+//!   at its `retry_at` at the latest: an error that passes by itself sends no event. That wait grows with the passes that
+//!   failed in a row ([`RETRIES`]); `Building` carries their number from one failure to the next. A new `Due` (git moved,
+//!   the rules changed, the project opened again for a new deny list) ends the wait too, and the count starts again. The
+//!   user's `search/index` runs its pass at once, whatever the state.
+//! - **The restart story:** `Idle` and `Due` stay; `Building` is due at once (the pass resumes); `Failed` keeps its
+//!   `retry_at` and its count. An open makes a pass over everything due ([`Cause::Startup`]): it finds what changed while
+//!   the hub was down.
 //! - **Fresh** is a query too: the files an edit's pass wrote (`file.edit_at`, within [`FRESH_WINDOW`]) whose keys a
 //!   cache still lacks ([`fresh_of`]). Each cache answers for itself, so one fingerprint filled leaves the others' fresh.
 //! - **A key's failures** are `key_state`: a key a source refused alone ([`SkipReason`]) is not missing again until its
@@ -34,8 +39,17 @@ use std::time::Duration;
 /// How long an edit's files stay fresh (embedded first, past the battery and typing holds) after their pass.
 pub const FRESH_WINDOW: Duration = Duration::from_secs(15 * 60);
 
-/// How long a failed pass waits before it is tried again.
-pub const RETRY: Duration = Duration::from_secs(30);
+/// How long a pass that failed waits before it is tried again: 30 s after the first failure, twice as long after each next
+/// one in a row, at most 10 minutes.
+pub const RETRIES: styri::Backoff = styri::Backoff::of(30_000, 2, 600_000);
+
+/// The wait after the FAILURES-th failure in a row (1 is the first).
+pub fn retry_after(failures: u32) -> Duration {
+    // it never gives up, so there is always a wait
+    RETRIES
+        .wait(failures.saturating_sub(1))
+        .unwrap_or(Duration::ZERO)
+}
 
 /// The meta row of [`IndexState`].
 pub(crate) const META_STATE: &str = "tier1_state";
@@ -119,6 +133,10 @@ impl FailKind {
 pub struct Failure {
     pub kind: FailKind,
     pub detail: String,
+    /// How many passes failed in a row, this one too.
+    pub count: u32,
+    /// The [`ticket`] of the pass: its listing did not see a mark with a higher stamp.
+    pub served: i64,
 }
 
 /// Tier 1's pass (the module's doc). Times are milliseconds since the epoch.
@@ -131,8 +149,10 @@ pub enum IndexState {
         at: i64,
         seq: i64,
     },
+    /// A pass runs. FAILURES passes in a row failed before it.
     Building {
         since: i64,
+        failures: u32,
     },
     Failed {
         failure: Failure,
@@ -224,11 +244,13 @@ pub(crate) fn encode(s: &IndexState) -> String {
     match s {
         IndexState::Idle => "idle".into(),
         IndexState::Due { cause, at, seq } => format!("due {} {at} {seq}", cause.as_str()),
-        IndexState::Building { since } => format!("building {since}"),
+        IndexState::Building { since, failures } => format!("building {since} {failures}"),
         IndexState::Failed { failure, retry_at } => {
             format!(
-                "failed {} {retry_at} {}",
+                "failed {} {retry_at} {} {} {}",
                 failure.kind.as_str(),
+                failure.count,
+                failure.served,
                 failure.detail
             )
         }
@@ -240,8 +262,9 @@ fn decode(v: Option<&str>) -> IndexState {
     let Some(v) = v else {
         return IndexState::Idle;
     };
-    let mut w = v.splitn(4, ' ');
+    let mut w = v.splitn(6, ' ');
     let num = |s: Option<&str>| s.and_then(|s| s.parse::<i64>().ok());
+    let count = |s: Option<&str>| s.and_then(|s| s.parse::<u32>().ok());
     let s = match w.next() {
         Some("idle") => Some(IndexState::Idle),
         Some("due") => {
@@ -250,22 +273,36 @@ fn decode(v: Option<&str>) -> IndexState {
             let seq = num(w.next()).unwrap_or(0);
             mark.map(|(cause, at)| IndexState::Due { cause, at, seq })
         }
-        Some("building") => num(w.next()).map(|since| IndexState::Building { since }),
-        Some("failed") => {
-            let kind = w.next().and_then(FailKind::parse);
-            let retry_at = num(w.next());
-            kind.zip(retry_at)
-                .map(|(kind, retry_at)| IndexState::Failed {
-                    failure: Failure {
-                        kind,
-                        detail: w.next().unwrap_or_default().to_string(),
-                    },
-                    retry_at,
-                })
-        }
+        Some("building") => num(w.next()).map(|since| IndexState::Building {
+            since,
+            failures: count(w.next()).unwrap_or(0),
+        }),
+        Some("failed") => failed(&mut w, num, count),
         _ => None,
     };
-    s.unwrap_or(IndexState::Building { since: 0 })
+    s.unwrap_or(IndexState::Building {
+        since: 0,
+        failures: 0,
+    })
+}
+
+/// The words of a `Failed` after its name; none when one of them is not what this build writes.
+fn failed<'a>(
+    w: &mut impl Iterator<Item = &'a str>,
+    num: impl Fn(Option<&str>) -> Option<i64>,
+    count: impl Fn(Option<&str>) -> Option<u32>,
+) -> Option<IndexState> {
+    let kind = w.next().and_then(FailKind::parse)?;
+    let retry_at = num(w.next())?;
+    Some(IndexState::Failed {
+        failure: Failure {
+            kind,
+            count: count(w.next())?,
+            served: num(w.next())?,
+            detail: w.next().unwrap_or_default().to_string(),
+        },
+        retry_at,
+    })
 }
 
 pub(crate) fn read_state(c: &Connection) -> urdr::Result<IndexState> {
@@ -376,7 +413,8 @@ pub async fn index_state(store: &CodeStore) -> Result<IndexState, StoreError> {
 
 /// What is due at NOW (milliseconds) under SETTLE: a pass over everything once a git change has been quiet for its
 /// period with `index.lock` gone (LOCKED: it is there), an overflow or a startup at once, a pass a kill cut at once, a
-/// failed one at its retry; else the dirty paths whose last change is a save's period old.
+/// failed one at its retry or once a change it did not see has settled; else the dirty paths whose last change is a
+/// save's period old.
 pub async fn due(
     store: &CodeStore,
     now: i64,
@@ -389,9 +427,10 @@ pub async fn due(
         .read(move |c| {
             Ok(match read_state(c)? {
                 IndexState::Building { .. } => Some(Due::All(Cause::Startup)),
-                IndexState::Failed { retry_at, .. } => {
-                    (now >= retry_at).then_some(Due::All(Cause::Startup))
-                }
+                IndexState::Failed { failure, retry_at } => (now >= retry_at
+                    || first_change_after(c, failure.served)?
+                        .is_some_and(|at| now >= at.saturating_add(save)))
+                .then_some(Due::All(Cause::Startup)),
                 IndexState::Due {
                     cause: Cause::Git,
                     at,
@@ -412,7 +451,8 @@ pub async fn due(
 }
 
 /// How long from NOW (milliseconds) until [`due`] has something, when nothing is due yet: the quiet period a git change
-/// or a save still has to run (a deadline that each new change moves), or a failed pass's retry. None when nothing
+/// or a save still has to run (a deadline that each new change moves), or a failed pass's retry, which a change that the
+/// pass did not see brings forward to the end of its quiet period. None when nothing
 /// waits on time: the store is idle with no dirty path, or what is due is due now (or waits on `index.lock`, whose
 /// removal the watcher announces).
 pub async fn due_in(
@@ -428,7 +468,11 @@ pub async fn due_in(
             let left = |at: i64| (at.saturating_sub(now)).max(0);
             Ok(match read_state(c)? {
                 IndexState::Building { .. } => None,
-                IndexState::Failed { retry_at, .. } => Some(left(retry_at)),
+                IndexState::Failed { failure, retry_at } => {
+                    let settled =
+                        first_change_after(c, failure.served)?.map(|at| at.saturating_add(save));
+                    Some(left(settled.map_or(retry_at, |at| at.min(retry_at))))
+                }
                 IndexState::Due {
                     cause: Cause::Git,
                     at,
@@ -444,6 +488,15 @@ pub async fn due_in(
             })
         })
         .await?)
+}
+
+/// When the first of the dirty paths was marked whose stamp is above SERVED: a listing with that ticket did not see it.
+fn first_change_after(c: &Connection, served: i64) -> urdr::Result<Option<i64>> {
+    Ok(
+        c.query_row("select min(at) from dirty where seq > ?1", [served], |r| {
+            r.get(0)
+        })?,
+    )
 }
 
 /// The files an edit wrote since SINCE (milliseconds), newest first, whose keys CACHE lacks: the base's that an edit's
@@ -493,14 +546,12 @@ pub async fn apply(
     let Err((kind, e)) = out else {
         return out.map_err(|(_, e)| e);
     };
-    let failed = IndexState::Failed {
-        failure: Failure {
-            kind,
-            detail: e.to_string(),
-        },
-        retry_at: pass.at.saturating_add(ms(RETRY)),
+    let failed = Change::PassFailed {
+        pass: pass.clone(),
+        kind,
+        detail: e.to_string(),
     };
-    if let Err(w) = store.apply(vec![Change::IndexState(failed)]).await {
+    if let Err(w) = store.apply(vec![failed]).await {
         tracing::warn!("search: tier 1's failure could not be stored: {w}");
     }
     Err(e)

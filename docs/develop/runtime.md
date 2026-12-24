@@ -2090,9 +2090,16 @@ hub's clock) without one, and started again, once, when it dies inside a request
     that writes the path removes its row in its last transaction, and a pass that fails leaves it. A
     batch reads the newest stamp once, at its first mark, and then counts up, so the first open of a large folder does
     the same work for each file.
-  - **The pass** is one meta row, `Idle | Due{cause, at} | Building{since} | Failed{kind, retry_at}`. At open a
-    `Building` pass (one a kill cut) runs again at once, a failed one at its retry (30 s). Each open makes a pass
-    over everything due, because no event tells of what changed while the hub was down. The open itself lists nothing.
+  - **The pass** is one meta row, `Idle | Due{cause, at} | Building{since, failures} | Failed{failure, retry_at}`. At open a
+    `Building` pass (one a kill cut) runs again at once. Each open makes a pass over everything due, because no event
+    tells of what changed while the hub was down. The open itself lists nothing.
+  - **A failed pass** is tried again 30 s after its first failure and twice as long after each next one in a row, up to 10
+    minutes (`state::RETRIES`, a `styri::Backoff`), because an error that passes by itself sends no event. What can repair
+    the cause does not wait for that time: a save that the failed listing did not see (its stamp is above the pass's
+    ticket) brings the pass forward to the end of the save's quiet period, a change of git, of the rules or of the deny
+    list makes a pass due, and `search/index` runs one at once. The one writer counts the failures
+    (`snapshot/tier1.rs`, `pass_failed`): `Building` carries the count, and a pass that succeeds or a new `Due` ends it.
+    `search/status` has the reason, the count and the seconds until the next try in `failed_pass`.
   - **The bytes read are the bytes hashed** (F8): a file whose bytes changed between the listing and the read is left as
     it was and stays dirty.
   - **When it runs** is the due query (`state::due`): a git change or an overflow is due once `index.lock` is gone
@@ -2225,7 +2232,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   then no source (`Waiting(NoSource(engine's reason))`), then what the loop's last pass did (`Idle`, `Running`,
   `Waiting(Typing | Battery | Load | DiskFloor | NoSource)`, `Failed{reason: Store | Cache | Down, retry_at}`). The
   loop writes only its pass; each input's writer restates the value under the watch's lock. A failure says when it is
-  tried again (a down source's due time, else `hrafn::state::RETRY`, 30 s) and tier 2 tries it then by itself.
+  tried again (a down source's due time, else `tier2::RETRY_BACKOFF`, 30 s and more) and tier 2 tries it then by itself.
   `Project::state()` is `RootState` (`Idle`, `Running`, `Paused(PauseWhy)`, `Stopped`) read from that value, the
   user's reason first; a failure is `Paused(Failed(reason))`.
   `manage::delete_root` removes a closed root's store files and packs and drops its holds in every cache

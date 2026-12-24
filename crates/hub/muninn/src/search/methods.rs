@@ -2110,6 +2110,7 @@ impl Hub {
             per_class,
             coverage_errors,
             lag: wire_lag(&lag),
+            failed_pass: p.failed_pass().await.map_err(project_error)?,
             models,
             sources: p
                 .chains()

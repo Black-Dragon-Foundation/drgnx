@@ -82,8 +82,13 @@ impl Inner {
                     let wait = saman::lock(&self.pace).wait(quiet, clock::now());
                     Some((cause, Some(wait)))
                 }
-                // a pass that a kill cut, or the project's first: due from the start, by no event
-                Some(Due::All(cause)) => Some((cause, None)),
+                // a failed pass, at its retry or brought forward by a save: a listing that fails is not repeated at the
+                // speed of the saves. With no time, a pass that a kill cut or the project's first: due from the start, by
+                // no event
+                Some(Due::All(cause)) => {
+                    let wait = left.map(|quiet| saman::lock(&self.pace).wait(quiet, clock::now()));
+                    Some((cause, wait))
+                }
                 Some(Due::Files(_)) => Some((Cause::Edit, left)),
                 // a failed pass before its retry
                 None => left.map(|wait| (Cause::Startup, Some(wait))),
@@ -119,7 +124,7 @@ impl Inner {
             .and_then(|(_, wait)| wait)
             .map(|wait| wait.max(SAVE_DEBOUNCE));
         // a step that failed: the store gives no event when it takes writes again, so it is tried once more by time
-        let step = (!saman::lock(&self.untaken).is_empty()).then_some(hrafn::state::RETRY);
+        let step = (!saman::lock(&self.untaken).is_empty()).then(|| hrafn::state::retry_after(1));
         let sweep = (*saman::lock(&self.swept))
             .map(|t| TREE_SWEEP.saturating_sub(clock::now().saturating_duration_since(t)));
         Ok([pass, step, sweep].into_iter().flatten().min())
@@ -273,6 +278,22 @@ impl Inner {
         hrafn::state::mark_due(&self.store, cause, now).await?;
         saman::lock(&self.pace).asked(clock::now());
         Ok(())
+    }
+
+    /// The store's failed pass as the wire has it.
+    pub(super) async fn failed_pass(
+        &self,
+    ) -> Result<Option<runstav::methods::search::FailedPass>, ProjectError> {
+        let state = hrafn::state::index_state(&self.store).await?;
+        let hrafn::state::IndexState::Failed { failure, retry_at } = state else {
+            return Ok(None);
+        };
+        let left = u64::try_from(retry_at.saturating_sub(now_ms())).unwrap_or(0);
+        Ok(Some(runstav::methods::search::FailedPass {
+            why: failure.detail,
+            failures: failure.count,
+            retry_in_s: left.div_ceil(1000),
+        }))
     }
 
     /// The trees KEYS have new rules of which files count, so a folder without a watch can count now. Each one that is watched

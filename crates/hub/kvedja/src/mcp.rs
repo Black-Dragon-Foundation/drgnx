@@ -127,6 +127,12 @@ pub fn render_status(s: &w::StatusAnswer) -> String {
         s.tier2,
         s.embedded
     );
+    if let Some(f) = &s.failed_pass {
+        out.push_str(&format!(
+            "the last pass over the files failed ({} in a row): {}; the next try is in {} s at the latest\n",
+            f.failures, f.why, f.retry_in_s
+        ));
+    }
     for m in &s.models {
         out.push_str(&format!(
             "model {} ({}): {} vectors\n",

@@ -346,6 +346,9 @@ pub struct StatusAnswer {
     /// Classes with listed files and no chunks, and non-empty files with none (storage design §12A.3 item 9).
     pub coverage_errors: Vec<String>,
     pub lag: Lag,
+    /// The last pass over the files failed, so what is indexed can be old (none: it did not fail).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_pass: Option<FailedPass>,
     /// Models that have vectors here: the model, and how many.
     pub models: Vec<ModelCount>,
     /// Where each fingerprint's vectors come from here: its chain of sources as the last pass of tier 2 left it.
@@ -366,6 +369,19 @@ pub struct StatusAnswer {
     /// The project's worktree overlays.
     pub trees: Vec<TreeInfo>,
     pub watch: SearchWatch,
+}
+
+/// A pass over a root's files that failed. A change of a file, of the rules or of git, and `search/index` with `now`, end
+/// the wait for the next try at once.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FailedPass {
+    /// What failed, in words.
+    pub why: String,
+    /// How many passes failed in a row, the last one too.
+    pub failures: u32,
+    /// Seconds until the next try, at the latest.
+    pub retry_in_s: u64,
 }
 
 /// One fingerprint's chain of sources, in the order they are asked.

@@ -1,0 +1,18 @@
+{"scenario": "search/failed-pass-in-status", "requires": ["v1"], "doc": "A pass over a root's files that fails (here git's index is broken, so git cannot list the files) is named in search/status as `failed_pass`: why it failed, how many failed in a row, and the seconds until the next try at the latest. search/index does not wait for that time: it runs a pass at once and says its error. Once git works again search/index runs a pass that succeeds, and the status names no failure."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'fn alpha() {}\\n' > a.rs && git add a.rs && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "search/index", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"started": true}}, "within_ms": 20000}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "search/status", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"failed_pass": "$absent"}}, "within_ms": 20000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && mv .git/index .git/index.good && printf broken > .git/index"], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 3, "method": "search/index", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "e", "json": {"id": 3, "error": {"code": "$string"}}, "within_ms": 20000}
+{"do": "send", "conn": "e", "json": {"id": 4, "method": "search/status", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "e", "json": {"id": 4, "result": {"failed_pass": {"why": "$string", "failures": "$number", "retry_in_s": "$number"}}}, "within_ms": 20000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && mv .git/index.good .git/index"], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 5, "method": "search/index", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "e", "json": {"id": 5, "result": {"started": true}}, "within_ms": 20000}
+{"do": "send", "conn": "e", "json": {"id": 6, "method": "search/status", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "e", "json": {"id": 6, "result": {"failed_pass": "$absent"}}, "within_ms": 20000}

@@ -861,6 +861,13 @@ impl Project {
         &self.inner.store
     }
 
+    /// Tier 1's last pass when it failed, and when it is tried again at the latest, for `search/status`.
+    pub async fn failed_pass(
+        &self,
+    ) -> Result<Option<runstav::methods::search::FailedPass>, ProjectError> {
+        self.inner.failed_pass().await
+    }
+
     /// The pressure of this project's stores, each as its thread last said it: the code store and the vector caches
     /// opened ([`store_pressure_wire`]).
     pub async fn store_pressures(&self) -> Vec<runstav::methods::hub::StorePressure> {

@@ -30,7 +30,7 @@ use crate::ngram::merge::MergeStep;
 use crate::published::Effects;
 use crate::reads::Shared;
 use crate::schema::encode_symbol;
-use crate::state::{Cause, IndexState, Pass, SkipReason};
+use crate::state::{Cause, FailKind, Pass, SkipReason};
 use crate::store::{ChunkIn, CodeStore, FileRow, KeyKind, RefIn, StoreError, SymbolIn, path_key};
 use crate::tree::{SeedWhy, TreeId, TreeStage, View};
 use crate::unread::Unread;
@@ -114,8 +114,12 @@ pub enum Change {
     PathKeys(Option<Vec<String>>),
     /// Tier 1's: PATH is dirty for CAUSE since AT.
     Dirty { path: String, cause: Cause, at: i64 },
-    /// Tier 1's: the pass's state.
-    IndexState(IndexState),
+    /// Tier 1's: PASS failed, of KIND, and the error said DETAIL.
+    PassFailed {
+        pass: Pass,
+        kind: FailKind,
+        detail: String,
+    },
     /// Tier 1's: a pass that has its listing begins to write.
     BeginPass(Pass),
     /// Tier 1's: a pass ended.
@@ -976,8 +980,8 @@ fn change(
             tier1::mark(c, &mut ctx.stamps, path, *cause, *at)?;
             Ok(Outcome::Done)
         }
-        Change::IndexState(s) => {
-            tier1::write_state(c, s)?;
+        Change::PassFailed { pass, kind, detail } => {
+            tier1::pass_failed(c, pass, *kind, detail)?;
             Ok(Outcome::Done)
         }
         Change::Due { cause, at } => {

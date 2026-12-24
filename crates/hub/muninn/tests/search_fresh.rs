@@ -1125,6 +1125,47 @@ fn a_step_that_failed_is_tried_again_with_no_new_event() {
     .unwrap()
 }
 
+/// A pass that failed three times waits two minutes, and the status says so. A save ends the wait: the driver runs the pass
+/// once the save has settled, and the status no longer names a failure.
+#[test]
+fn a_save_ends_the_wait_of_a_failed_pass() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            let tx = watched_proved(b, &fx.p);
+            joined(&fx.p).await;
+            assert_eq!(fx.p.failed_pass().await.unwrap(), None);
+            let away = fx.root.with_file_name("away");
+            eitri::fs::rename(b, &fx.root, &away).unwrap();
+            for _ in 0..3 {
+                assert!(fx.p.refresh_now().await.is_err(), "nothing can be listed");
+            }
+            let failed = fx.p.failed_pass().await.unwrap().expect("it failed");
+            assert_eq!(failed.failures, 3);
+            assert!((1..=120).contains(&failed.retry_in_s), "{failed:?}");
+            assert!(!failed.why.is_empty());
+            eitri::fs::rename(b, &away, &fx.root).unwrap();
+            fx.p.start_driver();
+            let left = clock::barrier().await;
+            assert!(left.is_empty(), "every task parked: {left:?}");
+            assert!(
+                fx.p.failed_pass().await.unwrap().is_some(),
+                "nothing told of the repair: it waits"
+            );
+            append(b, &fx.root, "core/alpha.el", SUITCASE);
+            heard(&fx.p, &tx, saved("core/alpha.el")).await;
+            let left = clock::barrier().await;
+            assert!(left.is_empty(), "every task parked: {left:?}");
+            clock::advance(Duration::from_secs(1)).await;
+            let left = clock::barrier().await;
+            assert!(left.is_empty(), "every task parked: {left:?}");
+            assert_eq!(fx.p.failed_pass().await.unwrap(), None, "the pass ran");
+            assert!(has_suitcase(&fx.p).await, "and wrote the save");
+        })
+    })
+    .unwrap()
+}
+
 /// The same with a real cause outside the store: the checkout is away while the step reads the save.
 #[test]
 fn a_checkout_that_is_away_during_the_take_loses_no_save() {

@@ -4,14 +4,14 @@
 //! reads are `state.rs`'s.
 
 use crate::state::{
-    Cause, IndexState, META_STAMP, META_STATE, POISON_MAX, POISON_RETRY, Pass, SkipReason, encode,
-    ms, newest_stamp, read_state,
+    Cause, FailKind, Failure, IndexState, META_STAMP, META_STATE, POISON_MAX, POISON_RETRY, Pass,
+    SkipReason, encode, ms, newest_stamp, read_state, retry_after,
 };
 use crate::store::KeyKind;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// The pass's state as its meta row has it.
-pub(super) fn write_state(c: &Connection, s: &IndexState) -> urdr::Result<()> {
+fn write_state(c: &Connection, s: &IndexState) -> urdr::Result<()> {
     c.execute(
         "insert or replace into meta(key, value) values (?1, ?2)",
         params![META_STATE, encode(s)],
@@ -63,10 +63,53 @@ pub(super) fn mark(
 /// PASS begins to write: it is `Building` from here on, so a kill resumes it at the next open. A `Due` marked after its
 /// listing began stays: that pass over everything is still to come, and it does the work of a resumed one too.
 pub(super) fn begin_pass(c: &Connection, pass: &Pass) -> urdr::Result<()> {
-    match read_state(c)? {
-        IndexState::Due { seq, .. } if seq > pass.served => Ok(()),
-        _ => write_state(c, &IndexState::Building { since: pass.at }),
+    let failures = match read_state(c)? {
+        IndexState::Due { seq, .. } if seq > pass.served => return Ok(()),
+        s => failures_of(&s),
+    };
+    write_state(
+        c,
+        &IndexState::Building {
+            since: pass.at,
+            failures,
+        },
+    )
+}
+
+/// How many passes in a row had failed when the state was S.
+fn failures_of(s: &IndexState) -> u32 {
+    match s {
+        IndexState::Building { failures, .. } => *failures,
+        IndexState::Failed { failure, .. } => failure.count,
+        IndexState::Idle | IndexState::Due { .. } => 0,
     }
+}
+
+/// PASS failed: it is `Failed`, one more in a row, and tried again after the wait of that many. A `Due` marked after its
+/// listing began stays, as in [`begin_pass`]: that pass comes sooner than a retry, and its cause is not lost.
+pub(super) fn pass_failed(
+    c: &Connection,
+    pass: &Pass,
+    kind: FailKind,
+    detail: &str,
+) -> urdr::Result<()> {
+    let count = match read_state(c)? {
+        IndexState::Due { seq, .. } if seq > pass.served => return Ok(()),
+        s => failures_of(&s).saturating_add(1),
+    };
+    let failure = Failure {
+        kind,
+        detail: detail.to_owned(),
+        count,
+        served: pass.served,
+    };
+    write_state(
+        c,
+        &IndexState::Failed {
+            failure,
+            retry_at: pass.at.saturating_add(ms(retry_after(count))),
+        },
+    )
 }
 
 /// The end of PASS, inside its last transaction: the marks it served go (those up to its ticket), and the state is
