@@ -151,15 +151,15 @@ impl Handler for Hub {
 
     fn linked(&self, link: Arc<Link>) {
         // a new link: what the last one left is gone
-        self.ended();
+        self.drop_held();
         if self.link.set(link).is_err() {
             tracing::debug!("the jobs service has linked again");
         }
     }
 
-    fn ended(&self) {
-        saman::lock(&self.cards).clear();
-        saman::lock(&self.parts).clear();
+    fn ended(&self) -> bool {
+        self.drop_held();
+        false
     }
 
     fn event(&self, event: &str, data: Value) {
@@ -197,6 +197,12 @@ fn failed(e: villa::Error) -> wire::Error {
 }
 
 impl Hub {
+    /// What one link leaves behind: its jobs' cards and the parts of its records.
+    fn drop_held(&self) {
+        saman::lock(&self.cards).clear();
+        saman::lock(&self.parts).clear();
+    }
+
     async fn serve(&self, method: &str, data: Value) -> Result<Value, wire::Error> {
         let front = &*self.front;
         match method {
