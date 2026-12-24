@@ -34,7 +34,7 @@ impl Hub {
         if let Some((_, e)) = self.engine_bulk(host).await {
             embedders.push(e);
         }
-        if Self::builtin_on(host)
+        if Self::builtin_on(host)?
             && let Some(b) = self.builtin().await
         {
             embedders.push(b);

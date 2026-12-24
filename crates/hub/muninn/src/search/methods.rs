@@ -29,6 +29,8 @@ mod opens;
 mod overlay;
 #[cfg(test)]
 mod port_tests;
+#[cfg(test)]
+mod reads_tests;
 mod serve;
 mod slots;
 mod transfer;
@@ -42,7 +44,7 @@ use super::meaning::{MEMORY_LIMIT, Meaning};
 use super::project::{Project, ProjectError, ProjectSpec, Tier2, ViewOf, Wait, project_id};
 use super::saved::Saved;
 use super::worker::WorkerEmbedder;
-use super::{DocEmbedder, Search, download, power, prefer, saved, scope};
+use super::{DocEmbedder, Search, download, power, prefer, reads, saved, scope};
 use crate::clock;
 use crate::embed::ProviderEmbedder;
 use crate::host::{Host, ProjectMove, Reopen};
@@ -583,9 +585,8 @@ impl Hub {
     pub async fn builtin(&self) -> Option<Arc<WorkerEmbedder>> {
         let worker = self.search.get()?.builtin().await?;
         if let Some(host) = self.host() {
-            worker.set_gpu_on_battery(crate::search::engine_setup::builtin_gpu_on_battery(
-                &host.settings().current().loaded.values,
-            ));
+            let on_battery = crate::search::engine_setup::builtin_gpu_on_battery(&*host.reads());
+            worker.set_gpu_on_battery(reads::logged(on_battery)?);
         }
         Some(worker)
     }
@@ -754,14 +755,17 @@ impl Hub {
 
     /// What the gateway has now for the embed role and for the vectors.
     async fn providers(host: &dyn Host) -> crate::host::Providers {
-        let chain = {
-            let current = host.settings().current();
-            hattr::providers::role_chain(
-                &current.loaded.values.ai_roles,
-                &hattr::defaults().roles,
-                "embed",
-            )
+        let roles = match reads::ROLES.get(&*host.reads()) {
+            Ok(roles) => roles,
+            Err(e) => {
+                return crate::host::Providers {
+                    embedders: Err(internal(e)),
+                    vectors: Vec::new(),
+                    vectors_stamp: Vec::new(),
+                };
+            }
         };
+        let chain = hattr::providers::role_chain(&roles, &hattr::defaults().roles, "embed");
         host.providers(chain).await
     }
 
@@ -813,8 +817,23 @@ impl Hub {
         }
     }
 
-    fn builtin_on(host: &dyn Host) -> bool {
-        host.settings().current().loaded.values.search_builtin
+    fn builtin_on(host: &dyn Host) -> Result<bool, Error> {
+        reads::BUILTIN.get(&*host.reads()).map_err(internal)
+    }
+
+    /// S of the first of NAMES (a project's id and slug) that ever sent its settings; none when none of them did.
+    fn own<T>(
+        host: &dyn Host,
+        names: &[String],
+        s: &hattr::reads::Setting<T>,
+    ) -> Result<Option<T>, String> {
+        let from = host.reads();
+        for name in names {
+            if let Some(value) = s.get_for(&*from, name).map_err(|e| e.to_string())? {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
     }
 
     /// The names the editor's per-project settings of ROOT's project are under (its id and slug).
@@ -828,41 +847,20 @@ impl Hub {
     /// cannot be read.
     async fn base_for(host: &dyn Host, root: &Path) -> Result<Option<PathBuf>, String> {
         let names = Self::project_names(host, root).await?;
-        Ok(names
-            .iter()
-            .find_map(|p| {
-                host.settings()
-                    .effective("search.base", Some(p))
-                    .filter(|(_, seen)| *seen)
-                    .map(|(v, _)| v)
-            })
-            .and_then(|v| v.as_str().map(PathBuf::from)))
+        let base = Self::own(host, &names, &reads::BASE)?;
+        Ok(base.flatten().map(PathBuf::from))
     }
 
     /// The project's user layer (`search.rules`) and `search.off`, as the editor sent them for the project;
     /// `Err` (naming git) when the project cannot be read: never the global settings in its place. The repo's layer
     /// (`.drgnx/search.toml`, in the base checkout) is not read here: tier 1 reads it at every listing.
     async fn config_for(&self, host: &dyn Host, root: &Path) -> Result<Config, String> {
-        let mut cfg = Config::default();
         let names = Self::project_names(host, root).await?;
-        let get = |name: &str| -> Option<Value> {
-            names.iter().find_map(|p| {
-                host.settings()
-                    .effective(name, Some(p))
-                    .filter(|(_, seen)| *seen)
-                    .map(|(v, _)| v)
-            })
-        };
-        cfg.user = get("search.rules")
-            .and_then(|v| {
-                serde_json::from_value::<std::collections::BTreeMap<String, Vec<String>>>(v).ok()
-            })
-            .and_then(|m| hattr::search_rules(m.into_iter().collect()).ok())
-            .unwrap_or_default();
-        if get("search.off").and_then(|v| v.as_bool()) == Some(true) {
-            cfg.off = true;
-        }
-        Ok(cfg)
+        // a project that sent no settings has no user layer and is searched
+        Ok(Config {
+            user: Self::own(host, &names, &reads::RULES)?.unwrap_or_default(),
+            off: Self::own(host, &names, &reads::OFF)?.unwrap_or_default(),
+        })
     }
 
     /// The hub's spend store (none: this search is bound to no hub).
@@ -927,7 +925,7 @@ impl Hub {
         // `search.cache-cap` as it is now, for the caches' next sweep (a change applies at once); held to the end,
         // so a project opened below shares these caches
         let caches = dirs.caches.clone();
-        caches.set_cap(host.settings().current().loaded.values.search_cache_cap);
+        caches.set_cap(reads::CACHE_CAP.get(&*host.reads()).map_err(internal)?);
         let (real, id) = project_id(host, root).await.map_err(|e| {
             error(
                 ErrorCode::InvalidParams,
@@ -965,7 +963,7 @@ impl Hub {
             );
             embedders.push(Arc::new(s));
         }
-        if Self::builtin_on(host)
+        if Self::builtin_on(host)?
             && let Some(b) = self.builtin().await
         {
             fingerprints
@@ -1043,12 +1041,9 @@ impl Hub {
         let dirs = self.dirs()?;
         let unread = |e: String| internal(format!("search: {e}"));
         // `search.battery-engine` as it is now: a change counts from the next pass of tier 2
-        let battery_engine = host
-            .settings()
-            .current()
-            .loaded
-            .values
-            .search_battery_engine;
+        let battery_engine = reads::BATTERY_ENGINE
+            .get(&*host.reads())
+            .map_err(internal)?;
         // read before the open reads it: a list that comes between the two opens the project once more, never the reverse
         let deny = self.deny()?;
         let stays = match open.as_ref() {
@@ -1188,8 +1183,10 @@ impl Hub {
     }
 
     async fn builtin_reason(&self, host: &dyn Host) -> String {
-        if !Self::builtin_on(host) {
-            return "the built-in model is off (search.builtin)".into();
+        match Self::builtin_on(host) {
+            Ok(true) => {}
+            Ok(false) => return "the built-in model is off (search.builtin)".into(),
+            Err(e) => return e.message,
         }
         let Some(search) = self.search.get() else {
             return "the built-in model is not set up".into();
@@ -1371,7 +1368,7 @@ impl Hub {
         session: Option<&str>,
     ) -> Result<(w::QueryAnswer, Vec<String>), Error> {
         let (text, scope, k) = (q.text.as_str(), scope_of(q.scope), q.k.unwrap_or(10));
-        let builtin = if Self::builtin_on(host) {
+        let builtin = if Self::builtin_on(host)? {
             self.builtin().await
         } else {
             None
@@ -1531,12 +1528,9 @@ impl Hub {
         // what does not fit is named in the lag line
         let mut newer = 0;
         if let Some((cache, _)) = &qvec {
-            let within = host
-                .settings()
-                .current()
-                .loaded
-                .values
-                .search_fresh_ms
+            let within = reads::FRESH_MS
+                .get(&*host.reads())
+                .map_err(internal)?
                 .map_or(super::project::FRESH_MS, Duration::from_millis);
             if !within.is_zero() {
                 let fresh = p.embed_dirty(cache, within).await.map_err(project_error)?;
@@ -1552,7 +1546,7 @@ impl Hub {
         }
         // `search.rerank`: the local reranker (the engine's GPU lane) reorders the top 30; without it installed or its
         // GPU the answer is the fused one, with a notice
-        let reranker = if host.settings().current().loaded.values.search_rerank {
+        let reranker = if reads::RERANK.get(&*host.reads()).map_err(internal)? {
             match engine_pool.as_ref().and_then(|pool| pool.reranker()) {
                 Some(r) => Some(r),
                 None => {

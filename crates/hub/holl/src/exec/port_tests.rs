@@ -6,7 +6,7 @@ use crate::call::{Call, Open};
 use crate::dispatch::Caller;
 use crate::front::Front;
 use crate::runners::queue::Machine;
-use hattr::host::{Base, Boxed};
+use hattr::host::{Base, Boxed, Reader};
 use leidangr::host::Tell;
 use leidangr::host::{Facts, HandlerSetting, Host, Verdict};
 use runstav::methods::exec::StartParams;
@@ -138,11 +138,17 @@ impl Base for Silent {
     fn settings(&self) -> &Arc<hattr::Settings> {
         Base::settings(&self.front)
     }
+}
+
+impl Reader for Silent {
+    fn reads(&self) -> Arc<dyn hattr::reads::Reads> {
+        self.front.reads()
+    }
     fn bus(&self) -> &straumr::Bus {
-        Base::bus(&self.front)
+        Reader::bus(&self.front)
     }
     fn broadcast(&self, event: &str, data: Value) {
-        Base::broadcast(&self.front, event, data);
+        Reader::broadcast(&self.front, event, data);
     }
 }
 

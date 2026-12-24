@@ -20,8 +20,11 @@ runner's unit helpers (`SessionUnits`).
 in `front/hosts.rs`. A port is a call that goes up the layer order: the crate defines the trait and gets it from a
 method of its `Host` (`Agents`, `History`, `Jobs`, `Mcp`, `Timeline`).
 
-- Each `Host` extends `hattr::host::Base` (`settings`, `bus`, `broadcast`), directly or through the `Host` below it. It
-  does not declare these methods again. A port does not extend `Base`.
+- Each `Host` extends one of the two bases of `hattr::host`, directly or through the `Host` below it. It does not declare
+  their methods again. A port does not extend a base.
+  - `Reader` (`reads`, `bus`, `broadcast`) is for a part that can also run in a service: the search. It has no settings
+    object, only [settings by name](#settings-by-name).
+  - `Base` is `Reader` and `settings`, the hub's settings object. It is for a part that lives in the hub's process only.
 - For a `Host` and for a port:
   - The trait is in a `host.rs`.
   - A method gives an owned value or an `Arc`, never a guard.
@@ -49,7 +52,7 @@ connection too, but not a `Host`: the rule does not check it.
 | `eykt` | the clock (virtual in a test build, one per process; every crate reaches it as `eykt::clock`), the stall watchdog, stage timestamps, the ordered disk writer (`disk`), the step snapshots (`snapshot`); the project of a folder is `norn::project::folder`, beside its door | `eitri`, `gleipnir`, `saman`, `stofn`, `stund`, `urdr`, `villa` |
 | `vaka` | the hub's watch over itself, which works while the runtime does not: the control thread with its own socket, the watchdog, the hang count and the forced end (`control`), the dump of the hub's own state (`stacks`). It names no service: the server gives it the runners queue as a port (`host::QueueDump`, implemented in `front/hosts.rs`) and the stores' readers as a closure; the socket's client is `kvedja::control` | `annall`, `draugr`, `eitri`, `eykt`, `runstav`, `saman`, `stig`, `stofn`, `stund`, `urdr`, `villa` |
 | `vitni` | the hub's log (`log`: JSON lines, the stderr layer, `rfc3339`, `parse_rfc3339`), `runtime.db` (`runtime_db`: its schema as data and its opener) and the key-value calls on it (`kv`: `kv_get`, `kv_set`, `kv_del`), and the writer of work.db (`coord`: `Writer`, what a write wakes, `Signals`, the `tx` row of a write, `tx_meta`, and a writer's error as a method answers it, `fail`; the hub reaches it as `coord`, whose broadcaster and housekeeping stay in `holl`) | `eitri`, `eykt`, `mimir`, `norn`, `runstav`, `saman`, `stofn`, `tokio`, `urdr`, `villa` |
-| `hattr` | the settings the hub reads itself (`settings.toml` and the shipped defaults as data, the runtime settings, their checks and fallbacks, the per-scope overrides, the container caps, an agent profile by name and its gateway chain) and the base of the hub's connections (`host`) | `eitri`, `eykt`, `forseti`, `hrafn`, `jord`, `norn`, `runstav`, `saman`, `stofn`, `straumr`, `urdr`, `villa`, `vitni` |
+| `hattr` | the settings the hub reads itself (`settings.toml` and the shipped defaults as data, the runtime settings, their checks and fallbacks, the per-scope overrides, the container caps, an agent profile by name and its gateway chain), the settings by name for a part that can run in a service (`reads`) and the bases of the hub's connections (`host`) | `eitri`, `eykt`, `forseti`, `hrafn`, `jord`, `norn`, `runstav`, `saman`, `stofn`, `straumr`, `urdr`, `villa`, `vitni` |
 | `kall` | the hub's call to the editors: a client's outbox (`conn::Outbox` and its pure core), the editors the agents' settings tools ask (`settings::agents::Editors`), where an event goes (`debug::{Sink, Delivery}`), `event_line`, and what the agents' entries look like on the wire to an editor (`agents::{wire, markdown, tool_output, attention}`) | `eykt`, `runstav`, `saman`, `stofn`, `villa` |
 | `safn` | the Extensions view's catalog: the sources, the cache, the ranking, the language packs and the installed plugins as rows (`extensions` less its methods) | `runstav`, `skald`, `villa` |
 | `spegill` | recording a run and replaying one (`DRGNX_RECORD`, `DRGNX_REPLAY`: the gateway's tap, the agents' line taps, the MCP calls, the worktree's changes; the replayer and the provider substitution); the hub passes in its build's commit; `recording_cli` stays in `holl` | `bifrost`, `draugr`, `eykt`, `hattr`, `hermod`, `mimir`, `runstav`, `saman`, `stofn`, `stund`, `villa`, `vitni` |
@@ -72,6 +75,29 @@ connection too, but not a `Host`: the rule does not check it.
 | `laekr` | the hub's edit history: the streams service, the undo of agents' work and the git actions. It is above `einherjar` (an undo stops, prompts and rewinds sessions); no crate below names it. Its code takes a `host::Host` (einherjar's, plus the streams, the reverts, the disks, the seen ledger, the deny list and the editor's unsaved texts) | `einherjar`, `hattr`, `muninn`, `runstav`, `stjorn`, `straumr`, `urdr` |
 | `kvedja` | the command-line client of the hub (Task 6 of the CLI registry plan moves it in steps): the one hub per data dir (`lock`), the blocking client (`client`), the control socket's client and the bridge's two local tools (`control::{client, mcp}`), `ensure` and `stop` (`supervise`), the file the idle watch looks at (`idle`), the MCP search tools and their `Backend` trait (`mcp`; the hub's `HubBackend` stays in `holl::search_mcp`), the numbers `version` prints (`version`; the build id is `holl`'s, passed in), `update`, and the command files (`agents_cli`, `agents_kit`, `agents_run`, `door_cli`, `embed_serve::run`, `graph_cli`, `job_cli`, `jobs_log`, `machines_cli`, `outside_cli`, `packs_cli`, `plugins_cli`, `recording_cli`, `runner_cli`, `search_cli`, `settings_cli`, `setups_cli`, `stacks_cli`, `jobs_cli`, `store_cli`), the token benchmark (`eval`, `ratatoskr eval tokens`), `bridge` (`mcp-bridge`) and the command line (`cli`, with `run`: `kvedja::run_client` runs every command it owns and gives the hub-side ones back to the binary: `serve`, `status`, `doctor`, `restart`, the sandbox helpers, Hrafn's workers and the test-hooks mocks); `holl` re-exports each under its old path | `annall`, `draugr`, `eitri`, `eykt`, `hattr`, `hlaup`, `hofr`, `jord`, `kanna`, `leidangr`, `mimir`, `muninn`, `norn`, `runstav`, `skald`, `spurn`, `stig`, `stjorn`, `stofn`, `stund`, `urdr`, `verk`, `villa`, `vitni` |
 | `holl` | the hub itself (server, front, connections, sessions, the list of the [open projects](#open-projects) and every method handler that takes the front; its build script stamps the build id): above every hub crate and below the binary `ratatoskr`. Feature `test-hooks` turns on the test-only surfaces | every hub crate above |
+
+## Settings by name
+
+A part of the hub that can run in a service reads each setting by its name, so the same code runs in the hub and in the
+service.
+
+- `hattr::reads::Reads` is where the values come from. The hub's settings (`hattr::Settings`) implement it.
+- The part has one file with its settings, written with `hattr::reads!` (the search: `muninn/src/search/reads.rs`). A line
+  gives the constant, its type, the name of the setting and its field of `hattr::RuntimeValues`. A name that is no
+  runtime setting does not build.
+- The same lines make `NAMES`. This is the list of settings that the service of the part declares and gets. A test of
+  `muninn` finds a setting that is read on another way.
+- The type, the default and the checks of a setting are in `hattr` only. A setting that cannot be read is an error, never
+  a default.
+
+```rust
+hattr::reads! {
+    RERANK: bool = "search.rerank", search_rerank;
+}
+let rerank = RERANK.get(&*host.reads())?;
+```
+
+`get_for` gives the value for one project, and none when the project never sent its settings.
 
 ## Open projects
 

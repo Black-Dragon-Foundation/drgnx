@@ -652,7 +652,19 @@ fn the_built_in_model_keeps_off_the_gpu_on_battery_when_the_settings_say_so() {
         let mut v = hattr::defaults().values.clone();
         v.search_battery_engine = engine;
         v.search_battery_gpu = gpu.map(str::to_string);
-        assert_eq!(builtin_gpu_on_battery(&v), want, "{engine} {gpu:?}");
+        let got = builtin_gpu_on_battery(&Held(v)).unwrap();
+        assert_eq!(got, want, "{engine} {gpu:?}");
+    }
+}
+
+/// Settings with these values, for no project and for each.
+struct Held(hattr::RuntimeValues);
+
+impl hattr::reads::Reads for Held {
+    fn read(&self, name: &str, _: Option<&str>) -> villa::Result<(serde_json::Value, bool)> {
+        hattr::overrides::to_json(name, &self.0)
+            .map(|value| (value, true))
+            .ok_or_else(|| villa::Error::internal(name))
     }
 }
 

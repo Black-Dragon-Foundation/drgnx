@@ -1096,7 +1096,7 @@ backoff_later = [
 ]
 
 # The hub's connections to its crates (rule `host-port`, docs/develop/hub.md "Crates of the hub"): the traits that
-# `impls` implements keep the shape of a `Host` or a port; `base` holds the trait `Base`.
+# `impls` implements keep the shape of a `Host` or a port; `base` holds the traits `Base` and `Reader`.
 [ports]
 impls = ["crates/hub/holl/src/front/hosts.rs", "crates/hub/einherjar/src/port.rs"]
 base = "crates/hub/hattr/src/host.rs"

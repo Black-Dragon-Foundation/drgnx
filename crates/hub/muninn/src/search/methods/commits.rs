@@ -5,6 +5,7 @@ use super::{Hub, check_rel, error, internal, project_error};
 use crate::host::Host;
 use crate::search::DocEmbedder;
 use crate::search::project::Project;
+use crate::search::reads::logged;
 use hrafn::VectorCache;
 use runstav::methods::search as w;
 use runstav::wire::{Error, ErrorCode};
@@ -54,7 +55,7 @@ impl Hub {
                 return Some((p.cache(&id).await.ok()?, v));
             }
         }
-        if Self::builtin_on(host)
+        if logged(Self::builtin_on(host).map_err(|e| e.message))?
             && let Some(b) = self.builtin().await
             && let Some(id) = DocEmbedder::identity(b.as_ref())
             && let Ok(v) = b.embed_query(text, None).await

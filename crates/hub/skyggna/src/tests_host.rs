@@ -6,7 +6,7 @@ use crate::bisect_wire::Jobs;
 use crate::host::{History, Host, SealedJob, SealedSpec};
 use crate::marks::Lines;
 use crate::{Terminals, agent, wire};
-use hattr::host::{Base, Boxed};
+use hattr::host::{Base, Boxed, Reader};
 use runstav::methods::Params;
 use runstav::methods::matrix::Action;
 use serde_json::{Value, json};
@@ -66,6 +66,12 @@ impl Fake {
 impl Base for Fake {
     fn settings(&self) -> &Arc<hattr::Settings> {
         &self.settings
+    }
+}
+
+impl Reader for Fake {
+    fn reads(&self) -> Arc<dyn hattr::reads::Reads> {
+        self.settings.clone()
     }
     fn bus(&self) -> &straumr::Bus {
         &self.bus

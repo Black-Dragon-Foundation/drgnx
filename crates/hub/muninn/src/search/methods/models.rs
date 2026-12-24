@@ -55,7 +55,7 @@ impl Hub {
             });
         }
         let builtin_id = super::super::builtin_identity(spec);
-        if preferred.is_none() && Self::builtin_on(host) && builtin.is_some() {
+        if preferred.is_none() && Self::builtin_on(host)? && builtin.is_some() {
             preferred = Some(builtin_id.fp.hex());
         }
         let facts = worker_status(builtin.as_deref());
@@ -135,15 +135,9 @@ impl Hub {
                 super::super::engine_setup::consent_text(spec.id, p.consent.bytes, &items);
             return Err(error(ErrorCode::InvalidParams, text, Some("consent.bytes")));
         }
-        let base = super::super::model_base(
-            host.settings()
-                .current()
-                .loaded
-                .values
-                .search_model_mirror
-                .as_deref(),
-        )
-        .map_err(|m| error(ErrorCode::InvalidParams, m, None))?;
+        let mirror = reads::MODEL_MIRROR.get(&*host.reads()).map_err(internal)?;
+        let base = super::super::model_base(mirror.as_deref())
+            .map_err(|m| error(ErrorCode::InvalidParams, m, None))?;
         let installs = self
             .search
             .get()
@@ -198,9 +192,8 @@ impl Hub {
         let dirs = self.dirs()?;
         let gguf = hrafn_embed::default_gguf();
         // the assets the settings and this machine's GPUs name: the vendor's build per GPU (CUDA, ROCm, Metal, else Vulkan)
-        let settings = super::super::engine_setup::EngineSettings::from_values(
-            &host.settings().current().loaded.values,
-        );
+        let settings =
+            super::super::engine_setup::EngineSettings::read(&*host.reads()).map_err(internal)?;
         let search = self.search.get().ok_or_else(|| internal("search"))?;
         let machine = search.machine().await;
         let installs = search.installs().clone();
@@ -253,15 +246,9 @@ impl Hub {
         if p.consent.bytes != total {
             return Err(error(ErrorCode::InvalidParams, text, Some("consent.bytes")));
         }
-        let base = super::super::model_base(
-            host.settings()
-                .current()
-                .loaded
-                .values
-                .search_model_mirror
-                .as_deref(),
-        )
-        .map_err(|m| error(ErrorCode::InvalidParams, m, None))?;
+        let mirror = reads::MODEL_MIRROR.get(&*host.reads()).map_err(internal)?;
+        let base = super::super::model_base(mirror.as_deref())
+            .map_err(|m| error(ErrorCode::InvalidParams, m, None))?;
         // one install of a model at a time: a second download while one runs joins it
         if installs
             .apply(gguf.id, Event::Start(By::Download))
@@ -360,9 +347,8 @@ impl Hub {
         let cache = paths::cache_dir(&dirs.env);
         let engine = model == gguf.id;
         let (spec, assets) = if engine {
-            let settings = super::super::engine_setup::EngineSettings::from_values(
-                &host.settings().current().loaded.values,
-            );
+            let settings = super::super::engine_setup::EngineSettings::read(&*host.reads())
+                .map_err(internal)?;
             let machine = search.machine().await;
             let c = cache.clone();
             let resolved = clock::blocking(move |b| {

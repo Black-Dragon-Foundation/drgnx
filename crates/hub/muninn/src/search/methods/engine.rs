@@ -6,6 +6,7 @@ use super::Hub;
 use crate::host::Host;
 use crate::search::engine_owner::{Access, EngineView, Purpose};
 use crate::search::engine_pool::EnginePool;
+use crate::search::reads::{self, logged};
 use runstav::methods::gateway::ProviderKind;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -88,11 +89,12 @@ impl Hub {
         purpose: Purpose,
     ) -> Option<(String, Access<Arc<EnginePool>>)> {
         let id = {
-            let current = host.settings().current();
-            let values = &current.loaded.values;
+            let from = host.reads();
+            let roles = logged(reads::ROLES.get(&*from))?;
+            let user = logged(reads::PROVIDERS.get(&*from))?;
             let defaults = hattr::defaults();
-            let steps = hattr::providers::role_chain(&values.ai_roles, &defaults.roles, "embed");
-            let providers = hattr::providers::effective(&defaults.presets, &values.ai_providers);
+            let steps = hattr::providers::role_chain(&roles, &defaults.roles, "embed");
+            let providers = hattr::providers::effective(&defaults.presets, &user);
             steps.into_iter().find_map(|s| {
                 providers
                     .iter()
@@ -105,9 +107,8 @@ impl Hub {
         let consented = crate::search::stored_engine_consent(&dirs.kept)
             .await
             .is_some_and(|c| c.model == gguf.id);
-        let settings = crate::search::engine_setup::EngineSettings::from_values(
-            &host.settings().current().loaded.values,
-        );
+        let settings = crate::search::engine_setup::EngineSettings::read(&*host.reads());
+        let settings = logged(settings)?;
         let on_battery = crate::clock::blocking(|b| {
             crate::search::power::on_battery(b, &crate::search::power::root())
         })
@@ -130,10 +131,10 @@ impl Hub {
         let Some(search) = self.search.get() else {
             return;
         };
-        let answered = host
-            .settings()
-            .effective(crate::search::engine_notice::NOTICED, None)
-            .and_then(|(v, _)| v.as_str().map(str::to_owned));
+        // not read: no notice now, for it may be answered
+        let Some(answered) = logged(reads::GPUS_NOTICED.get(&*host.reads())) else {
+            return;
+        };
         if let Some(n) = search
             .offer()
             .notice(&search.extra_gpus(), answered.as_deref())

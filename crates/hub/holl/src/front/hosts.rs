@@ -8,7 +8,7 @@ use super::Front;
 use crate::agents::session;
 use crate::matrix_gate::{ActionCtx, Gate};
 use einherjar::port::held;
-use hattr::host::{Base, Boxed};
+use hattr::host::{Base, Boxed, Reader};
 use leidangr::exec::feed::Delivery;
 use leidangr::host::{Facts, HandlerSetting, Verdict};
 use leidangr::runners::queue::{Machine, Moved};
@@ -30,6 +30,12 @@ use vordr::evidence::Evidence;
 impl Base for Front {
     fn settings(&self) -> &Arc<hattr::Settings> {
         &self.settings
+    }
+}
+
+impl Reader for Front {
+    fn reads(&self) -> Arc<dyn hattr::reads::Reads> {
+        self.settings.clone()
     }
     fn bus(&self) -> &straumr::Bus {
         self.bus.bus()

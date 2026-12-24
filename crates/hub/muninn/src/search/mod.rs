@@ -33,6 +33,7 @@ pub mod methods;
 pub mod packs;
 pub mod power;
 pub mod project;
+pub mod reads;
 pub mod remote;
 pub mod rerank;
 pub mod saved;

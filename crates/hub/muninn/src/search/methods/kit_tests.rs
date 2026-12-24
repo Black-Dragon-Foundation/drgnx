@@ -6,8 +6,9 @@ use crate::host::texts::{EditorHeld, HeldBody, HeldText, TextHash, told};
 use crate::host::{
     Anchored, EditorTexts, Host, ProjectIs, ProjectMove, Providers, Unknown, WhichProject,
 };
-use hattr::host::{Base, Boxed};
+use hattr::host::{Boxed, Reader};
 use hattr::overrides::Override;
+use hattr::reads::Reads;
 use hrafn::aside::Body;
 use norn::write::memory::anchors::Verdict;
 use runstav::paths::{self, Env};
@@ -64,9 +65,9 @@ impl FakeHost {
     }
 }
 
-impl Base for FakeHost {
-    fn settings(&self) -> &Arc<hattr::Settings> {
-        &self.settings
+impl Reader for FakeHost {
+    fn reads(&self) -> Arc<dyn Reads> {
+        self.settings.clone()
     }
     fn bus(&self) -> &straumr::Bus {
         &self.bus
