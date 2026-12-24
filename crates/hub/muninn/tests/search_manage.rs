@@ -47,6 +47,8 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 use urdr::graph::search::{BoxFuture, EmbedError};
 
+mod end;
+
 const DIMS: usize = 8;
 /// The longest any wait on tier 2 may take before the row fails.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -75,6 +77,8 @@ struct Gated {
     /// Probes begun; and while there is a gate, each probe comes to it.
     probes: tokio::sync::watch::Sender<usize>,
     probe_gate: Mutex<Option<Arc<ProbeGate>>>,
+    /// The next probe holds its thread until this has a word ([`Gated::hold_a_step`]).
+    step: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 /// Where the probes of a source wait: each one takes one permit. It counts those that came to it. The count of the probes
@@ -125,7 +129,23 @@ impl Gated {
             refuses: std::sync::atomic::AtomicBool::new(false),
             probes: tokio::sync::watch::channel(0).0,
             probe_gate: Mutex::new(None),
+            step: Mutex::new(None),
         })
+    }
+    /// The next probe holds the thread that runs it until the sender given back is used: a task that is asked to end there
+    /// ends only after its step.
+    fn hold_a_step(&self) -> std::sync::mpsc::Sender<()> {
+        let (go, held) = std::sync::mpsc::channel();
+        *saman::lock(&self.step) = Some(held);
+        go
+    }
+    /// Until N probes began.
+    async fn until_probes(&self, n: usize) {
+        let mut rx = self.probes.subscribe();
+        stund::real::timeout(SOON, rx.wait_for(|p| *p >= n))
+            .await
+            .unwrap_or_else(|_| panic!("{} probes began, not {n}", self.probes()))
+            .unwrap();
     }
     /// The probes wait at the gate given back, from now on.
     fn gate_probes(&self) -> Arc<ProbeGate> {
@@ -197,6 +217,10 @@ impl Source for Gated {
     }
     fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {
         self.probes.send_modify(|n| *n += 1);
+        let step = saman::lock(&self.step).take();
+        if let Some(held) = step {
+            saman::recv_held(&held).expect("the test lets the step go");
+        }
         let gate = saman::lock(&self.probe_gate).clone();
         Box::pin(async move {
             if let Some(g) = gate {
@@ -276,7 +300,22 @@ async fn open_judged(
     limits: Option<urdr::pressure::Limits>,
 ) -> Project {
     let (sources, power, permits) = wiring;
-    let p = Project::open(ProjectSpec {
+    let p = unread(b, home, state, root, (power, permits), limits).await;
+    p.refresh_now().await.unwrap();
+    p.add_sources(sources);
+    p
+}
+
+/// [`open_judged`] before its first pass, with no source.
+async fn unread(
+    b: &saman::Blocking,
+    home: &Path,
+    state: &Path,
+    root: &Path,
+    (power, permits): (&Path, &Arc<Semaphore>),
+    limits: Option<urdr::pressure::Limits>,
+) -> Project {
+    Project::open(ProjectSpec {
         door: norn::project::Door::in_dir(b, state),
         root: root.to_path_buf(),
         caches: Caches::shared(state),
@@ -291,10 +330,7 @@ async fn open_judged(
         test_pressure: limits,
     })
     .await
-    .unwrap();
-    p.refresh_now().await.unwrap();
-    p.add_sources(sources);
-    p
+    .unwrap()
 }
 
 /// Until P's store keeps the user's state as WANT.
@@ -2008,6 +2044,25 @@ fn a_stop_during_an_index_now_that_is_on_already_holds() {
         Edit,
         Pause,
         IndexNow,
+    ]);
+}
+
+/// The input that failed when tier 2 was slow to end (2026-12-24): the close of the project came back before tier 2 had
+/// ended, so the next open got the vector caches that had been closed. The rows of `search_manage/end.rs` force that order.
+#[test]
+fn a_restart_after_a_stop_during_index_now_has_open_caches() {
+    use T2Ev::{Hold, IndexNow, Install, Pause, Release, Restart, Resume, StopDuringNow, Up};
+    tier2_over(vec![
+        Up,
+        Hold,
+        Resume,
+        Restart,
+        Hold,
+        Release,
+        Pause,
+        IndexNow,
+        StopDuringNow,
+        Install,
     ]);
 }
 
