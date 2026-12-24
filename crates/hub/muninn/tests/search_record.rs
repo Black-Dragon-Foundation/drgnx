@@ -247,7 +247,7 @@ impl Fx {
     async fn open(&mut self, b: &saman::Blocking) {
         let deny = SharedDeny::load(b, self.home.path(), &self.home.path().join(".config/drgnx"));
         let p = Project::open(ProjectSpec {
-            door: norn::project::Door::in_dir(b, self.state.path()),
+            door: Arc::new(norn::project::Door::in_dir(b, self.state.path())),
             root: self.root.clone(),
             caches: muninn::search::caches::Caches::new(self.state.path()),
             state: self.state.path().to_path_buf(),

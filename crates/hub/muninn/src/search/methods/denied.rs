@@ -231,6 +231,7 @@ impl Hub {
                 // a list that changed can deny a path that has an overlay vector: they all go, and the next query makes
                 // those of the paths that the list allows
                 hub.meaning.retain(|_, _| false);
+                hub.held.clear();
                 if hub.deny().is_err() {
                     let why = Some(Reopen::DenyListMoved);
                     ended.extend(close_all(&hub.projects, Some(host), why).await);
@@ -257,7 +258,7 @@ impl Hub {
 
     /// Deletes the index of each project whose root the user's list refuses, open or not. Only the list without a problem says
     /// it. An index that could not be deleted is tried again at the next change of the list and at the next start.
-    async fn delete_refused(&self, host: &dyn Host) {
+    pub(super) async fn delete_refused(&self, host: &dyn Host) {
         let (Ok(dirs), Ok(list)) = (self.dirs(), self.deny()) else {
             return;
         };
@@ -280,13 +281,21 @@ impl Hub {
                 continue;
             }
             // the base can be another checkout than the project's root, which is the one that an open asks about
-            if let Ok((root, _)) = project_id(&host.door(), &base).await
-                && !refuses(&list, &root).await
-            {
+            let root = match project_id(host, &base).await {
+                Ok((root, _)) => root,
+                Err(e) => {
+                    let base = base.display();
+                    tracing::warn!(
+                        "search: the index of {base} stays, its project is not known: {e}"
+                    );
+                    continue;
+                }
+            };
+            if !refuses(&list, &root).await {
                 continue;
             }
             let gone = self
-                .delete_index(host, &id, &base, false, "the user's deny-list")
+                .delete_index(&id, &base, false, "the user's deny-list")
                 .await;
             if let Err(e) = gone {
                 tracing::warn!("search: a denied project's index stays: {}", e.message);

@@ -33,7 +33,7 @@ impl Search for HrafnSearch {
             else {
                 return Vec::new();
             };
-            let Ok(answer) = self.front.search.query(&self.front, &q).await else {
+            let Ok(answer) = self.front.search.index().query(q).await else {
                 return Vec::new();
             };
             let mut out: Vec<PathBuf> = Vec::new();
@@ -50,7 +50,7 @@ impl Search for HrafnSearch {
     fn meaning<'a>(&'a self, query: &'a str, k: usize) -> Boxed<'a, stjorn::recall::Meant> {
         Box::pin(async move {
             let db = self.front.tools().db().clone();
-            let entries = crate::server::embed_entries(&self.front).await;
+            let entries = crate::front::index::embed_entries(&self.front).await;
             let each: Vec<&dyn urdr::graph::search::Embedder> =
                 entries.iter().map(|(_, e)| e.as_ref()).collect();
             // close the lag at read time: the memories with no vector yet (at most 16) go through the entity round

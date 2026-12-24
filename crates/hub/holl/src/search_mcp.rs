@@ -23,7 +23,7 @@ impl HubBackend {
         // the wire's own dispatch: one place answers a method, whoever asks it
         let m = runstav::registry::find(method).ok_or(format!("no tool method {method}"))?;
         let (p, _) = (m.decode)(&params).map_err(text)?;
-        muninn::search::methods::answer(&front.search, &*front, p)
+        crate::front::index::serve(&front, p)
             .await
             .map_err(|_| format!("no tool method {method}"))?
             .map_err(text)
@@ -45,7 +45,8 @@ impl Backend for HubBackend {
     fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, String>> {
         Box::pin(async move {
             let front = self.0.upgrade().ok_or("the hub is ending")?;
-            front.search.query(&*front, &p).await.map_err(|e| e.message)
+            let asked = front.search.index().query(p);
+            asked.await.map_err(|e| e.message)
         })
     }
 
@@ -58,7 +59,7 @@ impl Backend for HubBackend {
     ) -> BoxFuture<'a, Hashes> {
         Box::pin(async move {
             let overlay = match (session, self.0.upgrade()) {
-                (Some(key), Some(front)) => muninn::host::Host::overlay_texts(&*front, key, root)
+                (Some(key), Some(front)) => crate::front::index::overlay_texts(&front, key, root)
                     .await
                     .unwrap_or_default(),
                 _ => Vec::new(),

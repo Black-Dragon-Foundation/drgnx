@@ -466,10 +466,12 @@ fn a_range_sent_too_many_reads_ago_is_sent_in_full_again() {
             )
             .unwrap();
             let read = async || {
-                muninn::workbench::read(&*w.f, &w.f.search, p.clone())
-                    .await
+                let asked = runstav::methods::Params::SearchRead(p.clone());
+                let served = crate::front::index::serve(&w.f, asked).await.ok();
+                served.unwrap().unwrap()["text"]
+                    .as_str()
                     .unwrap()
-                    .text
+                    .to_owned()
             };
             let first = read().await;
             assert_ne!(read().await, first, "what was sent is not sent again");

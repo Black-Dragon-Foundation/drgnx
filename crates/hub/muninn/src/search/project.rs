@@ -63,6 +63,7 @@ use super::sources::{
 };
 use super::{DocEmbedder, power};
 use crate::clock;
+use crate::host::{Unknown, WhichProject};
 use hrafn::state::{Cause, Due, Pass, Settle};
 use hrafn::{
     CodeStore, Config, Found, Git, GitCli, Lag, Refresh, StoreError, VectorCache, WatchEvent,
@@ -162,10 +163,10 @@ pub struct TreeLive {
 /// The project of ROOT: its main checkout's real path and its id. Norn's door owns the definition (a minted id, kept
 /// across a move, shared by clones and worktrees); this keeps none.
 pub async fn project_id(
-    door: &norn::project::Door,
+    door: &(impl WhichProject + ?Sized),
     root: &Path,
-) -> villa::Result<(PathBuf, String)> {
-    let who = door.identify(root).await?;
+) -> Result<(PathBuf, String), Unknown> {
+    let who = door.which_project(root).await?;
     Ok((who.root, who.id))
 }
 
@@ -247,8 +248,8 @@ pub struct ProjectSpec {
     pub deny: SharedDeny,
     /// The hub's parser set holder: the store's passes chunk with the set in use at each pass.
     pub parsers: Arc<hrafn::chunk::Parsers>,
-    /// Norn's door to the project table: which project the root is in, and so its store.
-    pub door: norn::project::Door,
+    /// Who knows which project the root is in, and so its store.
+    pub door: Arc<dyn WhichProject>,
     /// The project's user layer (`search.rules`) and `search.off`, as the hub resolved them. The repo's
     /// layer (`.drgnx/search.toml`) is read at every listing, not here.
     pub config: Config,
@@ -726,7 +727,7 @@ impl Project {
             }
         };
         refused(spec.root.clone()).await?;
-        let (root, id) = project_id(&spec.door, &spec.root)
+        let (root, id) = project_id(&*spec.door, &spec.root)
             .await
             .map_err(|e| io::Error::other(e.to_string()))?;
         refused(root.clone()).await?;
@@ -739,11 +740,14 @@ impl Project {
                     .ok()
                     .flatten();
                 let same = match real {
-                    Some(real) => project_id(&spec.door, &real)
-                        .await
-                        .ok()
-                        .filter(|(r, _)| *r == root)
-                        .map(|_| real),
+                    Some(real) => {
+                        // not known now: no open on another base, which would build the whole index again
+                        let (of, _) = project_id(&*spec.door, &real).await.map_err(|e| {
+                            let base = b.display();
+                            io::Error::other(format!("the project of search.base {base}: {e}"))
+                        })?;
+                        (of == root).then_some(real)
+                    }
                     None => None,
                 };
                 if same.is_none() {
@@ -1308,6 +1312,11 @@ impl Project {
         tasks.append(&mut saman::lock(&self.inner.jobs));
         tasks.append(&mut saman::lock(&self.inner.owned));
         tasks
+    }
+
+    /// Whether [`Project::close`] was called.
+    pub(super) fn is_ending(&self) -> bool {
+        self.inner.ending.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The project ends, and it is the one place that ends it: tier 2, the trees' running work and the project's own tasks

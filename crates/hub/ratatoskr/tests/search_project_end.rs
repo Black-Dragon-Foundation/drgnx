@@ -70,7 +70,7 @@ async fn open_judged(
     door: norn::project::Door,
 ) -> Project {
     Project::open(ProjectSpec {
-        door,
+        door: Arc::new(door),
         root: root.to_path_buf(),
         caches: Caches::new(state),
         state: state.to_path_buf(),

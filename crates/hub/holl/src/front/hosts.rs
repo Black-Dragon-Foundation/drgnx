@@ -12,6 +12,7 @@ use hattr::host::{Base, Boxed};
 use leidangr::exec::feed::Delivery;
 use leidangr::host::{Facts, HandlerSetting, Verdict};
 use leidangr::runners::queue::{Machine, Moved};
+use muninn::host::texts;
 use runstav::methods::agents::{ById, DoParams, MoveParams, Snapshot, Started, Transcript};
 use runstav::methods::exec::{ExecDone, ExecRow};
 use runstav::wire::Error;
@@ -654,7 +655,7 @@ impl laekr::host::Host for Front {
     }
     fn seen<'a>(&'a self, key: String) -> Boxed<'a, villa::Result<Vec<hefill::ledger::Sent>>> {
         Box::pin(async move {
-            let Some(db) = muninn::host::Host::runtime_db(self) else {
+            let Some(db) = self.gate.runtime_db() else {
                 return Ok(Vec::new());
             };
             db.read(move |c| hefill::seen::ledger_of(c, &key))
@@ -676,7 +677,7 @@ impl laekr::host::Host for Front {
         &'a self,
         root: &'a Path,
     ) -> Boxed<'a, villa::Result<muninn::host::EditorTexts>> {
-        muninn::host::Host::unsaved_texts(self, root)
+        Box::pin(super::index::unsaved_texts(self, root))
     }
     fn remotes(&self) -> &laekr::git_actions::Remotes {
         &self.core.git
@@ -689,13 +690,25 @@ impl laekr::host::Host for Front {
     }
 }
 
+impl muninn::host::WhichProject for Front {
+    fn which_project<'a>(
+        &'a self,
+        folder: &'a Path,
+    ) -> Boxed<'a, Result<muninn::host::ProjectIs, muninn::host::Unknown>> {
+        Box::pin(async move { self.door().which_project(folder).await })
+    }
+}
+
 /// The search service's port ([`muninn::host::Host`]).
 impl muninn::host::Host for Front {
-    fn project_moved(&self, id: &str, m: muninn::host::ProjectMove) -> Result<Option<u64>, String> {
-        self.opens.moved(id, m).map_err(|why| why.to_string())
-    }
-    fn door(&self) -> norn::project::Door {
-        Front::door(self)
+    fn project_moved<'a>(
+        &'a self,
+        id: &'a str,
+        m: muninn::host::ProjectMove,
+    ) -> Boxed<'a, Result<Option<u64>, String>> {
+        // now, not when the answer is awaited: the steps of a project count in the order of the calls
+        let answer = self.opens.moved(id, m).map_err(|why| why.to_string());
+        Box::pin(std::future::ready(answer))
     }
     fn project_names<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
         Box::pin(Front::project_names(self, at))
@@ -718,49 +731,71 @@ impl muninn::host::Host for Front {
             links.await.unwrap_or_default()
         })
     }
-    fn embedders(
+    fn providers(
         &self,
-        chain: &[hattr::providers::ChainStep],
-    ) -> Result<Vec<muninn::embed::ProviderEmbedder>, Error> {
-        self.gate.embedders(chain)
+        chain: Vec<hattr::providers::ChainStep>,
+    ) -> Boxed<'_, muninn::host::Providers> {
+        Box::pin(async move {
+            let vectors_stamp = self.gate.vectors_stamp();
+            muninn::host::Providers {
+                embedders: self.gate.embedders(&chain),
+                vectors: self.gate.vectors(),
+                vectors_stamp,
+            }
+        })
     }
-    fn vectors(&self) -> Vec<muninn::host::VectorsProvider> {
-        self.gate.vectors()
+    fn spent<'a>(&'a self, job: &'a str) -> Boxed<'a, Result<f64, String>> {
+        Box::pin(async move { self.gate.ledger().spent(job).await })
     }
-    fn vectors_stamp(&self) -> Vec<String> {
-        self.gate.vectors_stamp()
+    fn record_spend(&self, row: bifrost::engine::SpendRow) -> Boxed<'_, ()> {
+        Box::pin(async move { self.gate.ledger().record(row).await })
     }
-    fn provider_base(&self, id: &str) -> Option<String> {
-        self.gate.base_of(id)
-    }
-    fn ledger(&self) -> Arc<dyn bifrost::engine::Ledger> {
-        self.gate.ledger()
-    }
-    fn runtime_db(&self) -> Option<urdr::Handle> {
-        self.gate.runtime_db()
+    fn put_settings(&self, rows: Vec<hattr::overrides::Override>) -> Boxed<'_, Result<(), Error>> {
+        Box::pin(async move {
+            let mut list = self.settings.global_overrides();
+            list.retain(|had| rows.iter().all(|row| row.name != had.name));
+            list.extend(rows);
+            self.settings.set_overrides(None, list).await.map(|_| ())
+        })
     }
     fn overlay_texts<'a>(
         &'a self,
         session: &'a str,
         root: &'a Path,
-    ) -> Boxed<'a, villa::Result<hrafn::aside::Overlaid>> {
+        known: Vec<texts::TextHash>,
+    ) -> Boxed<'a, villa::Result<Vec<texts::HeldText>>> {
         Box::pin(async move {
-            match laekr::streams::service_of(self) {
-                Some(svc) => svc.overlay_texts(session, root).await,
-                None => Ok(Vec::new()),
-            }
+            let held = super::index::overlay_texts(self, session, root).await?;
+            texts::tell(held, known).await
+        })
+    }
+    fn overlay_paths<'a>(
+        &'a self,
+        session: &'a str,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<Vec<String>>> {
+        Box::pin(async move {
+            let held = super::index::overlay_texts(self, session, root).await?;
+            Ok(held.into_iter().map(|(path, _)| path).collect())
         })
     }
     fn unsaved_texts<'a>(
         &'a self,
         root: &'a Path,
-    ) -> Boxed<'a, villa::Result<muninn::host::EditorTexts>> {
-        // the editors' journals, which the streams service reads: the one source, for searches and for `tx`
+        known: Vec<texts::TextHash>,
+    ) -> Boxed<'a, villa::Result<texts::EditorHeld>> {
         Box::pin(async move {
-            match laekr::streams::service_of(self) {
-                Some(svc) => svc.unsaved_texts(root).await,
-                None => Err(villa::Error::conflict("the hub is starting")),
-            }
+            let muninn::host::EditorTexts {
+                texts: held,
+                unplaced,
+            } = super::index::unsaved_texts(self, root).await?;
+            let held = held
+                .into_iter()
+                .map(|(path, text)| (path, hrafn::aside::Body::Text(text)));
+            Ok(texts::EditorHeld {
+                texts: texts::tell(held.collect(), known).await?,
+                unplaced,
+            })
         })
     }
     fn file_anchors(&self) -> Boxed<'_, villa::Result<Option<muninn::host::Anchored>>> {

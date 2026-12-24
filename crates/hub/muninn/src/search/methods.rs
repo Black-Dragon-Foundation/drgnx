@@ -27,6 +27,8 @@ mod kit_tests;
 mod models;
 mod opens;
 mod overlay;
+#[cfg(test)]
+mod port_tests;
 mod serve;
 mod slots;
 mod transfer;
@@ -60,7 +62,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
-use stofn::caller::Caller;
 
 /// What the hub needs to open a project.
 struct Dirs {
@@ -99,6 +100,8 @@ struct Open {
     _watch: Arc<hrafn::ProjectWatch>,
     /// Keeps the entry of `Hub::watches` alive as long as the project is open.
     _watch_state: Arc<Mutex<hrafn::WatchState>>,
+    /// The texts that are kept for its questions go with it.
+    _texts: super::held::TextsOf,
 }
 
 /// `max_user_watches`: the user's inotify budget.
@@ -135,6 +138,8 @@ pub struct Hub {
     following_deny: OnceLock<()>,
     /// The vectors of the agents' overlay texts ([`super::meaning`]).
     meaning: Arc<Meaning>,
+    /// The texts of the last answers that are not on disk ([`super::held`]).
+    held: Arc<super::held::HeldTexts>,
     /// The task that drops the vectors of an overlay that ended was started ([`Hub::follow_overlays`]).
     following_overlays: OnceLock<()>,
     /// The hub's stop tree: the search's owners of turns start in it ([`Hub::configure`]).
@@ -450,6 +455,7 @@ impl Hub {
             following: OnceLock::new(),
             following_deny: OnceLock::new(),
             meaning: Arc::new(Meaning::new(MEMORY_LIMIT)),
+            held: Arc::new(super::held::HeldTexts::new(super::held::KEPT_LIMIT)),
             following_overlays: OnceLock::new(),
             owners: tree.clone(),
         })
@@ -607,12 +613,8 @@ impl Hub {
             w::ExtraGpusChoice::Use => Answer::Use,
             w::ExtraGpusChoice::Dismiss => Answer::Dismiss,
         };
-        let list = answer_overrides(
-            host.settings().global_overrides(),
-            answer,
-            &gpu_set_key(&extra),
-        );
-        host.settings().set_overrides(None, list).await?;
+        let rows = answer_overrides(Vec::new(), answer, &gpu_set_key(&extra));
+        host.put_settings(rows).await?;
         host.broadcast("notice", clear_notice());
         Ok(w::ExtraGpusAnswer {
             gpus: extra.iter().map(|d| d.id.clone()).collect(),
@@ -737,23 +739,30 @@ impl Hub {
     }
 
     /// The servers that can embed, in the gateway's order, with the model each embeds with.
-    fn servers(&self, host: &dyn Host) -> Vec<ProviderEmbedder> {
-        self.servers_why(host).0
+    async fn servers(&self, host: &dyn Host) -> Vec<ProviderEmbedder> {
+        self.servers_why(host).await.0
     }
 
     /// [`Hub::servers`], and why there are none when the gateway cannot say (it is not listening): a query puts that in
     /// its answer instead of reading it as "no server is set up".
-    fn servers_why(&self, host: &dyn Host) -> (Vec<ProviderEmbedder>, Option<String>) {
-        let current = host.settings().current();
-        let chain = hattr::providers::role_chain(
-            &current.loaded.values.ai_roles,
-            &hattr::defaults().roles,
-            "embed",
-        );
-        match host.embedders(&chain) {
-            Ok(v) => (v, None),
+    async fn servers_why(&self, host: &dyn Host) -> (Vec<ProviderEmbedder>, Option<String>) {
+        match Self::providers(host).await.embedders {
+            Ok(servers) => (servers, None),
             Err(e) => (Vec::new(), Some(e.message)),
         }
+    }
+
+    /// What the gateway has now for the embed role and for the vectors.
+    async fn providers(host: &dyn Host) -> crate::host::Providers {
+        let chain = {
+            let current = host.settings().current();
+            hattr::providers::role_chain(
+                &current.loaded.values.ai_roles,
+                &hattr::defaults().roles,
+                "embed",
+            )
+        };
+        host.providers(chain).await
     }
 
     /// What server S proves of its model now: a probe of it, read at need. Calls that ask while one is in flight take
@@ -856,10 +865,15 @@ impl Hub {
         Ok(cfg)
     }
 
+    /// The hub's spend store (none: this search is bound to no hub).
+    fn spend(&self) -> Option<Arc<dyn bifrost::engine::Ledger>> {
+        let host = self.host.get()?.clone();
+        Some(Arc::new(crate::host::Spend(host)))
+    }
+
     /// Tier 2's sources: the EMBEDDERS, then the `vectors` providers REMOTES (another machine's `embed serve`).
     fn sources_of(
         &self,
-        host: &dyn Host,
         embedders: Vec<Arc<dyn DocEmbedder>>,
         remotes: Vec<crate::host::VectorsProvider>,
     ) -> Vec<Arc<dyn super::sources::Source>> {
@@ -888,7 +902,7 @@ impl Hub {
                     token,
                     trusted,
                     pins,
-                    ledger: Some(host.ledger()),
+                    ledger: self.spend(),
                 },
             )) as Arc<dyn super::sources::Source>
         });
@@ -914,7 +928,7 @@ impl Hub {
         // so a project opened below shares these caches
         let caches = dirs.caches.clone();
         caches.set_cap(host.settings().current().loaded.values.search_cache_cap);
-        let (real, id) = project_id(&host.door(), root).await.map_err(|e| {
+        let (real, id) = project_id(host, root).await.map_err(|e| {
             error(
                 ErrorCode::InvalidParams,
                 format!("{}: {e}", root.display()),
@@ -941,7 +955,9 @@ impl Hub {
                 embedders.push(e.clone());
             }
         }
-        for (i, s) in self.servers(host).into_iter().enumerate() {
+        // one question for all that the gateway has: its servers, and below its `vectors` providers with their stamp
+        let had = Self::providers(host).await;
+        for (i, s) in had.embedders.unwrap_or_default().into_iter().enumerate() {
             fingerprints.push(
                 self.probed(&s)
                     .await
@@ -957,10 +973,8 @@ impl Hub {
             embedders.push(b);
         }
         // the `vectors` providers (another machine's `embed serve`): lookup sources, embedders when trusted (MP-18)
-        // the stamp first: a key that lands between the two is in the sources and not yet in the stamp, so the next
-        // call opens the project once more, never the reverse
-        fingerprints.extend(host.vectors_stamp());
-        let remotes = host.vectors();
+        fingerprints.extend(had.vectors_stamp);
+        let remotes = had.vectors;
         // a project that cannot be read is an error the user sees (the Search view's state line), never a search
         // with the global settings or off; nothing is opened, the next call asks git again
         let unread = |e: String| internal(format!("search: {e}"));
@@ -1049,7 +1063,7 @@ impl Hub {
             o.project.set_token_count(tokens);
             if o.sources != sources_sig {
                 o.project
-                    .set_sources(self.sources_of(host, embedders, remotes), names_engine);
+                    .set_sources(self.sources_of(embedders, remotes), names_engine);
                 o.sources = sources_sig;
             }
             return Ok(o.project.clone());
@@ -1070,14 +1084,14 @@ impl Hub {
             };
             opens::end(Some(host), old, Some(why)).await;
         }
-        let opening = opens::Opening::of(bound.clone(), &id, &real)?;
+        let opening = opens::Opening::of(bound.clone(), &id, &real).await?;
         let opened = Project::open(ProjectSpec {
             root: real.clone(),
             state: paths::state_dir(&dirs.env),
             caches: dirs.caches.clone(),
             deny: dirs.deny.clone(),
             parsers: dirs.parsers.clone(),
-            door: host.door(),
+            door: bound.clone(),
             config,
             // its sources come with the transition below, as every change of them does
             embedders: Vec::new(),
@@ -1110,7 +1124,7 @@ impl Hub {
             let (moved, watched) = search.host_view();
             project.watch_host(moved, watched);
         }
-        project.set_sources(self.sources_of(host, embedders, remotes), names_engine);
+        project.set_sources(self.sources_of(embedders, remotes), names_engine);
         let common = real.join(".git");
         let watch = Arc::new(hrafn::ProjectWatch::new(move || {
             hrafn::HostWatch::new(&common).map(|w| Arc::new(w) as Arc<dyn hrafn::Watch>)
@@ -1156,12 +1170,13 @@ impl Hub {
         *open = Some(Open {
             project: project.clone(),
             // told in the turn: who follows the list and asks for this opening gets it after the turn
-            epoch: opening.opened(),
+            epoch: opening.opened().await,
             sig,
             sources: sources_sig,
             deny,
             _watch: watch,
             _watch_state: state,
+            _texts: self.held.texts_of(project.id()),
         });
         // the longest turn of the slot: every other call on this project waited for it
         tracing::info!(
@@ -1412,7 +1427,7 @@ impl Hub {
             labels.insert(id.fp, id.label);
             infos.push((id.fp, lag, up));
         }
-        let (servers, gate_down) = self.servers_why(host);
+        let (servers, gate_down) = self.servers_why(host).await;
         if let Some(why) = gate_down {
             notices.push(hrafn::VectorsWhy::EmbedDown {
                 part: hrafn::Part::Gateway,
@@ -1811,7 +1826,7 @@ impl Hub {
     async fn why(&self, host: &dyn Host, a: w::WhyParams) -> Result<w::WhyAnswer, Error> {
         check_rel(&a.path, "path")?;
         let given = PathBuf::from(a.root.as_str());
-        let (real, _) = project_id(&host.door(), &given).await.map_err(|e| {
+        let (real, _) = project_id(host, &given).await.map_err(|e| {
             error(
                 ErrorCode::InvalidParams,
                 format!("not a project folder: {e}"),
@@ -2091,7 +2106,7 @@ impl Hub {
         if let Some(i) = &builtin_id {
             known.insert(i.fp.hex(), i.label.clone());
         }
-        for s in self.servers(host) {
+        for s in self.servers(host).await {
             if let Some(i) = self.probed(&s).await {
                 known.insert(i.fp.hex(), i.label);
             }
@@ -2279,8 +2294,7 @@ impl Hub {
         })
     }
 
-    /// `search/delete`: the root's project closed, then its store, packs and unshared vectors removed; the deletion is
-    /// recorded in `runtime.db` (`search.deleted.<id>`) with its reason.
+    /// `search/delete`: the root's project closed, then its store, packs and unshared vectors removed.
     async fn delete(&self, host: &dyn Host, p: w::DeleteParams) -> Result<w::DeleteAnswer, Error> {
         if !p.confirm {
             return Err(error(
@@ -2292,7 +2306,7 @@ impl Hub {
         let dirs = self.dirs()?;
         let state = paths::state_dir(&dirs.env);
         let given = PathBuf::from(p.root.as_str());
-        let (real, id) = project_id(&host.door(), &given).await.map_err(|e| {
+        let (real, id) = project_id(host, &given).await.map_err(|e| {
             error(
                 ErrorCode::InvalidParams,
                 format!("{}: {e}", p.root.as_str()),
@@ -2307,7 +2321,7 @@ impl Hub {
             ));
         }
         let gone = self
-            .delete_index(host, &id, &real, true, "the user's search/delete")
+            .delete_index(&id, &real, true, "the user's search/delete")
             .await?;
         Ok(w::DeleteAnswer {
             root: real.to_string_lossy().into_owned(),
@@ -2317,10 +2331,9 @@ impl Hub {
         })
     }
 
-    /// The index ID of the project REAL deleted, with its PACKS or without them, and recorded with REASON.
+    /// The index ID of the project REAL deleted, with its PACKS or without them; the log says it with REASON.
     async fn delete_index(
         &self,
-        host: &dyn Host,
         id: &str,
         real: &Path,
         packs: bool,
@@ -2340,7 +2353,7 @@ impl Hub {
                 held.doing("the index is deleted");
                 // the user asked for it; for a list that refuses the root of a closed project the hub's own reason stays
                 let waits = if open.is_some() || packs {
-                    opens::say(&*bound, &named, ProjectMove::Deletes)
+                    opens::say(&*bound, &named, ProjectMove::Deletes).await
                 } else {
                     None
                 };
@@ -2358,7 +2371,7 @@ impl Hub {
                     None => {
                         // it waited to be opened again (the deny-list has a problem): there is nothing to close
                         if let Some(epoch) = waits {
-                            opens::say(&*bound, &named, ProjectMove::Closed { epoch });
+                            opens::say(&*bound, &named, ProjectMove::Closed { epoch }).await;
                         }
                         at
                     }
@@ -2371,14 +2384,7 @@ impl Hub {
             })
             .await
             .map_err(|e| internal(format!("search: the project's turn: {e}")))??;
-        let record = json!({
-            "root": real, "reason": reason, "at": clock::wall_secs() as i64,
-            "bytes": gone.bytes, "vectors": gone.vectors, "packs": gone.packs,
-        });
-        tracing::info!(root = %real.display(), bytes = gone.bytes, vectors = gone.vectors, "search: an index deleted");
-        if let Some(db) = host.runtime_db() {
-            vitni::kv::kv_set(&db, &format!("search.deleted.{id}"), &record.to_string()).await;
-        }
+        tracing::info!(root = %real.display(), reason, bytes = gone.bytes, vectors = gone.vectors, "search: an index deleted");
         Ok(gone)
     }
 
@@ -2652,18 +2658,10 @@ fn saved_name(name: &str) -> Result<(), Error> {
 /// P served by the search methods, or handed back (not one of theirs).  Every arm that awaits is an [`arm!`]: its
 /// future is made on the heap, never in this frame, where a debug build gives each arm's future a slot of its own (the
 /// slots of all the arms add up, and a request on a small stack overflowed it).
-pub async fn serve(
-    hub: &Arc<Hub>,
-    host: &dyn Host,
-    _caller: &Caller,
-    p: Params,
-) -> Result<Result<Value, Error>, Box<Params>> {
-    answer(hub, host, p).await
-}
-
-/// [`serve`] for the wire and for the MCP tools of the hub: one place, so each question that shows a file goes through
-/// the door of the deny-list ([`Hub::steady`]) whoever asks it.
-pub async fn answer(
+///
+/// The one place for the wire and for the MCP tools of the hub ([`crate::index::Index::ask`]), so each question that shows a
+/// file goes through the door of the deny-list ([`Hub::steady`]) whoever asks it.
+pub(crate) async fn answer(
     hub: &Arc<Hub>,
     host: &dyn Host,
     p: Params,
@@ -2706,8 +2704,6 @@ pub async fn answer(
         Params::SearchSymbols(a) => ask!(a => hub.symbols(host, a)),
         Params::SearchOutline(a) => ask!(a => hub.outline(host, a)),
         Params::SearchWhy(a) => ask!(a => hub.why(host, a)),
-        // a read is noted in the agent's ledger, so it is never asked twice: it looks at the list itself
-        Params::SearchRead(a) => arm!(crate::workbench::read(host, hub, a).await.map(|o| json!(o))),
         Params::SearchMap(a) => ask!(a => hub.map(host, a)),
         Params::SearchUsages(a) => ask!(a => hub.usages(host, a)),
         Params::SearchCommits(a) => ask!(a => hub.commits(host, a)),

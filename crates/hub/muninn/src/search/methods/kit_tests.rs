@@ -2,8 +2,13 @@
 //! runtime database. What the service broadcasts is kept, and there is no gateway: no server, no vector provider.
 
 use super::Hub;
-use crate::host::{Anchored, Host, ProjectMove, VectorsProvider};
+use crate::host::texts::{EditorHeld, HeldBody, HeldText, TextHash, told};
+use crate::host::{
+    Anchored, EditorTexts, Host, ProjectIs, ProjectMove, Providers, Unknown, WhichProject,
+};
 use hattr::host::{Base, Boxed};
+use hattr::overrides::Override;
+use hrafn::aside::Body;
 use norn::write::memory::anchors::Verdict;
 use runstav::paths::{self, Env};
 use runstav::wire::Error;
@@ -16,7 +21,6 @@ pub(super) struct FakeHost {
     pub settings: Arc<hattr::Settings>,
     bus: straumr::Bus,
     door: norn::project::Door,
-    runtime: urdr::Handle,
     /// Each broadcast, in order: its event and its data.
     pub said: Mutex<Vec<(String, Value)>>,
     /// What the user's editor holds and has not saved, or why nobody can say it.
@@ -33,6 +37,12 @@ pub(super) struct FakeHost {
     epoch: Mutex<u64>,
     /// Why the hub opens no project (none: it opens each).
     pub refuses: Mutex<Option<String>>,
+    /// Why it is not known which project a folder is in (none: it is known).
+    pub unknown: Mutex<Option<String>>,
+    /// How often the search asked for the providers.
+    pub asked_providers: Mutex<usize>,
+    /// The path of each text that went to the search, in order.
+    pub sent: Mutex<Vec<String>>,
     /// The owner of the settings' turns.
     tree: saman::tree::Tree,
 }
@@ -41,6 +51,16 @@ impl FakeHost {
     /// Ends what the host owns.
     pub async fn end(&self) {
         self.tree.stop(&saman::Cancel::new()).await;
+    }
+
+    /// ANSWER, with the path of each text that goes out with it noted.
+    fn sends(&self, answer: Vec<HeldText>) -> Vec<HeldText> {
+        let out = answer.iter().filter_map(|t| match t.body {
+            HeldBody::Text(..) => Some(t.path.clone()),
+            HeldBody::Gone | HeldBody::Known(_) => None,
+        });
+        saman::lock(&self.sent).extend(out);
+        answer
     }
 }
 
@@ -56,34 +76,37 @@ impl Base for FakeHost {
     }
 }
 
-/// Nothing is spent here.
-struct NoLedger;
-
-impl bifrost::engine::Ledger for NoLedger {
-    fn spent(&self, _job: &str) -> bifrost::engine::BoxFuture<'_, Result<f64, String>> {
-        Box::pin(async { Ok(0.0) })
-    }
-    fn record(&self, _row: bifrost::engine::SpendRow) -> bifrost::engine::BoxFuture<'_, ()> {
-        Box::pin(async {})
+impl WhichProject for FakeHost {
+    fn which_project<'a>(&'a self, folder: &'a Path) -> Boxed<'a, Result<ProjectIs, Unknown>> {
+        Box::pin(async move {
+            if let Some(why) = saman::lock(&self.unknown).clone() {
+                return Err(Unknown(villa::Error::conflict(why)));
+            }
+            self.door.which_project(folder).await
+        })
     }
 }
 
 impl Host for FakeHost {
     /// One project: its epoch is the count of its openings.
-    fn project_moved(&self, _id: &str, m: ProjectMove) -> Result<Option<u64>, String> {
+    fn project_moved<'a>(
+        &'a self,
+        _id: &'a str,
+        m: ProjectMove,
+    ) -> Boxed<'a, Result<Option<u64>, String>> {
         if matches!(m, ProjectMove::Opens { .. })
             && let Some(why) = saman::lock(&self.refuses).clone()
         {
-            return Err(why);
+            return Box::pin(async { Err(why) });
         }
         let opens = u64::from(matches!(m, ProjectMove::Opens { .. }));
         saman::lock(&self.moves).push(m);
-        let mut epoch = saman::lock(&self.epoch);
-        *epoch += opens;
-        Ok((*epoch > 0).then_some(*epoch))
-    }
-    fn door(&self) -> norn::project::Door {
-        self.door.clone()
+        let now = {
+            let mut epoch = saman::lock(&self.epoch);
+            *epoch += opens;
+            *epoch
+        };
+        Box::pin(async move { Ok((now > 0).then_some(now)) })
     }
     fn project_names<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
         Box::pin(async move {
@@ -104,40 +127,57 @@ impl Host for FakeHost {
     ) -> Boxed<'_, HashMap<String, crate::search::history::graph::CommitLinks>> {
         Box::pin(async { HashMap::new() })
     }
-    fn embedders(
-        &self,
-        _chain: &[hattr::providers::ChainStep],
-    ) -> Result<Vec<crate::embed::ProviderEmbedder>, Error> {
-        Ok(Vec::new())
+    fn providers(&self, _chain: Vec<hattr::providers::ChainStep>) -> Boxed<'_, Providers> {
+        *saman::lock(&self.asked_providers) += 1;
+        Box::pin(async {
+            Providers {
+                embedders: Ok(Vec::new()),
+                vectors: Vec::new(),
+                vectors_stamp: Vec::new(),
+            }
+        })
     }
-    fn vectors(&self) -> Vec<VectorsProvider> {
-        Vec::new()
+    /// Nothing is spent here.
+    fn spent<'a>(&'a self, _job: &'a str) -> Boxed<'a, Result<f64, String>> {
+        Box::pin(async { Ok(0.0) })
     }
-    fn vectors_stamp(&self) -> Vec<String> {
-        Vec::new()
+    fn record_spend(&self, _row: bifrost::engine::SpendRow) -> Boxed<'_, ()> {
+        Box::pin(async {})
     }
-    fn provider_base(&self, _id: &str) -> Option<String> {
-        None
-    }
-    fn ledger(&self) -> Arc<dyn bifrost::engine::Ledger> {
-        Arc::new(NoLedger)
-    }
-    fn runtime_db(&self) -> Option<urdr::Handle> {
-        Some(self.runtime.clone())
+    fn put_settings(&self, _rows: Vec<Override>) -> Boxed<'_, Result<(), Error>> {
+        Box::pin(async { Ok(()) })
     }
     fn overlay_texts<'a>(
         &'a self,
         _session: &'a str,
         _root: &'a Path,
-    ) -> Boxed<'a, villa::Result<hrafn::aside::Overlaid>> {
+        known: Vec<TextHash>,
+    ) -> Boxed<'a, villa::Result<Vec<HeldText>>> {
         let held = saman::lock(&self.overlay).clone();
-        Box::pin(async move { Ok(held) })
+        let told = self.sends(told(held, &known));
+        Box::pin(async move { Ok(told) })
+    }
+    fn overlay_paths<'a>(
+        &'a self,
+        _session: &'a str,
+        _root: &'a Path,
+    ) -> Boxed<'a, villa::Result<Vec<String>>> {
+        let held = saman::lock(&self.overlay).clone();
+        Box::pin(async move { Ok(held.into_iter().map(|(path, _)| path).collect()) })
     }
     fn unsaved_texts<'a>(
         &'a self,
         _root: &'a Path,
-    ) -> Boxed<'a, villa::Result<crate::host::EditorTexts>> {
+        known: Vec<TextHash>,
+    ) -> Boxed<'a, villa::Result<EditorHeld>> {
         let said = saman::lock(&self.editor).clone();
+        let said = said.map(|EditorTexts { texts, unplaced }| {
+            let texts = texts.into_iter().map(|(p, t)| (p, Body::Text(t)));
+            EditorHeld {
+                texts: self.sends(told(texts.collect(), &known)),
+                unplaced,
+            }
+        });
         Box::pin(async move { said.map_err(villa::Error::invalid) })
     }
     fn file_anchors(&self) -> Boxed<'_, villa::Result<Option<Anchored>>> {
@@ -192,7 +232,6 @@ pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, ur
         settings,
         bus,
         door,
-        runtime: db,
         said: Mutex::default(),
         editor: Mutex::new(Ok(Default::default())),
         overlay: Mutex::default(),
@@ -201,6 +240,9 @@ pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, ur
         moves: Mutex::default(),
         epoch: Mutex::default(),
         refuses: Mutex::default(),
+        unknown: Mutex::default(),
+        asked_providers: Mutex::default(),
+        sent: Mutex::default(),
         tree: tree.clone(),
     });
     let hub = Hub::new(&tree);

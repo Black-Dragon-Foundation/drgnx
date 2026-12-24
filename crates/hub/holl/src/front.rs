@@ -40,6 +40,7 @@ use stofn::exit::Exit;
 mod gateway_host_tests;
 mod hosts;
 pub(crate) use hosts::DumpedQueue;
+pub(crate) mod index;
 #[cfg(test)]
 mod index_host_tests;
 #[cfg(test)]
@@ -93,8 +94,8 @@ pub struct Front {
     pub pair: Arc<crate::pair::door::Door>,
     /// The follow feed: where each followed session is, to the follow views ([`crate::editor::follow`]).
     pub follows: Arc<crate::editor::follow::Follows>,
-    /// Hrafn: the built-in model's worker, the open projects, the `search/*` methods ([`muninn::search::methods`]).
-    pub search: Arc<muninn::search::Hub>,
+    /// Hrafn, behind the questions that the hub asks it ([`index`]).
+    pub search: index::Search,
     /// The Extensions view's catalog, the lock and the module table, merged in memory ([`crate::extensions`]).
     pub extensions: crate::extensions::Hub,
     /// The runs the orchestration gates started, in flight ([`crate::orch::gates`]).
@@ -268,7 +269,7 @@ impl Front {
             editors,
             pair,
             follows,
-            search: muninn::search::Hub::new(&tree),
+            search: index::Search::new(&tree),
             extensions: crate::extensions::Hub::default(),
             orch: crate::orch::gates::Runs::default(),
             queue: crate::orch::queue::Queue::default(),
@@ -353,7 +354,7 @@ impl Front {
             self.opens.apply(crate::projects::Event::Stop),
             "the stop of the open projects",
         );
-        self.search.close_projects().await;
+        self.search.index().end().await;
     }
 
     pub fn next_conn(&self) -> u64 {
@@ -532,7 +533,10 @@ impl Front {
             None => None,
         };
         let mut status = self.status_with(wal);
-        status.embedder = self.search.embedder(self).await;
+        let search = self.search.index().state().await;
+        status.embedder = search.embedder;
+        status.watch = Some(search.watch);
+        status.degraded.splice(0..0, search.degraded);
         // the jobs that have not ended (a gate, a build): read from the job store at this call. `ratatoskr update` waits
         // for `busy` to be empty, so a restart never cuts a run short.
         if let Ok(q) = crate::exec::queue(self)
@@ -543,8 +547,8 @@ impl Front {
         status
     }
 
-    /// The hub's `status`, WAL_BYTES being the WAL's size (none: no writer). It reads no file, so it has no
-    /// `embedder` (the install row is an async read): the wire's `status` is [`Front::status_async`], and this one
+    /// The hub's `status`, WAL_BYTES being the WAL's size (none: no writer). It asks nobody, so it has nothing of the
+    /// search (`embedder`, `watch`, its rows of `degraded`): the wire's `status` is [`Front::status_async`], and this one
     /// is for the tests that read the other fields.
     fn status_with(&self, wal_bytes: Option<u64>) -> HubStatus {
         let schema = self.schema.load(Ordering::Relaxed);
@@ -572,7 +576,7 @@ impl Front {
             settings: Some(self.settings.current().status()),
             busy: self.core.agents.busy_ids(),
             recording: crate::recording::status(),
-            watch: Some(self.search.watch_status()),
+            watch: None,
             pressure: self.pressure_status(),
             disk_pressure: self.disk_pressure_status(),
             held_readers: self.held_readers_status(),
@@ -582,21 +586,18 @@ impl Front {
         }
     }
 
-    /// `status.degraded`: each part that is reduced and still answers, read from the part's own state (the search
-    /// embedder on the CPU path, the runners that are down, this machine's job admission by count). A part that works has
-    /// no row.
+    /// `status.degraded`: each part that is reduced and still answers, read from the part's own state (the runners that
+    /// are down, this machine's job admission by count; the search says its own). A part that works has no row.
     fn degraded_status(&self) -> Vec<runstav::methods::hub::Degraded> {
-        let mut rows = self.search.degraded();
-        rows.extend(
-            self.core
-                .exec
-                .down()
-                .map(|why| runstav::methods::hub::Degraded {
-                    part: "runners".into(),
-                    kind: "down".into(),
-                    why: why.into(),
-                }),
-        );
+        let down = self.core.exec.down();
+        let mut rows: Vec<_> = down
+            .map(|why| runstav::methods::hub::Degraded {
+                part: "runners".into(),
+                kind: "down".into(),
+                why: why.into(),
+            })
+            .into_iter()
+            .collect();
         rows.extend(self.core.exec.store_missing());
         if let Ok(q) = crate::exec::queue(self) {
             rows.extend(q.local_degraded());
@@ -689,7 +690,7 @@ impl Front {
         }
         self.apply_send_modes();
         // the embed role, its servers and `search.builtin` are settings
-        self.search.embed.moved();
+        self.search.entities().moved();
     }
 
     /// Each waiting job goes by its project's send mode (`runners.send`) as it is now. A project whose own values the
@@ -1543,7 +1544,7 @@ impl Front {
             | Params::EmbedServeStop(_)
             | Params::EmbedServeToken(_)
             | Params::SearchTyping(_)) => arm!(
-                muninn::search::methods::serve(&self.search, self, &caller, p)
+                index::serve(self, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
             ),

@@ -39,10 +39,11 @@ impl Hub {
         {
             embedders.push(b);
         }
-        let serve = Arc::new(
-            crate::embed_serve::CacheServe::new(dirs.caches.clone(), embedders)
-                .with_ledger(host.ledger()),
-        );
+        let mut serve = crate::embed_serve::CacheServe::new(dirs.caches.clone(), embedders);
+        if let Some(spend) = self.spend() {
+            serve = serve.with_ledger(spend);
+        }
+        let serve = Arc::new(serve);
         let (running, token) = crate::embed_serve::start(
             crate::embed_serve::ServeSpec {
                 listen,

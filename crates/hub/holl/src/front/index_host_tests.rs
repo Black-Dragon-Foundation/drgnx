@@ -4,7 +4,8 @@
 
 use super::Front;
 use crate::store::WorkDb;
-use muninn::host::Host;
+use hattr::overrides::Override;
+use muninn::host::{Host, OpenFail, ProjectMove};
 use runstav::proof::Cap;
 use runstav::registry;
 use serde_json::{Value, json};
@@ -168,18 +169,146 @@ fn the_index_port_changes_its_stamp_when_a_vector_key_changes() {
     with_front(async |front, _dir| {
         desk_table(&front);
         key(&front, "token-1");
-        let first = Host::vectors_stamp(&*front);
+        let first = Host::providers(&*front, Vec::new()).await;
+        assert_eq!(first.vectors.len(), 1);
+        assert_eq!(first.vectors[0].url, "http://127.0.0.1:7");
         key(&front, "token-2");
-        assert_ne!(first, Host::vectors_stamp(&*front));
+        let second = Host::providers(&*front, Vec::new()).await;
+        assert_ne!(first.vectors_stamp, second.vectors_stamp);
     })
 }
 
+/// The steps of one project through PORT, in the order of their calls, whoever awaits an answer and when. It reads only what
+/// PORT answers, so it holds for each port to the hub, in this process or over a link. An `Opens` of a project that opens
+/// or is open answers the epoch that it has, and one of a closed project the next epoch.
+async fn steps_count_from_their_calls(port: &dyn Host, root: &Path) {
+    let opens = || ProjectMove::Opens { root: root.into() };
+    let fails = |epoch| ProjectMove::OpenFailed {
+        epoch,
+        why: OpenFail::Index,
+    };
+    assert_eq!(port.project_moved("p1", opens()).await, Ok(Some(1)));
+    // as a drop tells it: nobody waits for the answer
+    drop(port.project_moved("p1", fails(1)));
+    let after = port.project_moved("p1", opens()).await;
+    assert_eq!(after, Ok(Some(2)), "the step that was dropped is lost");
+
+    // two calls, the answers awaited the other way round
+    let failed = port.project_moved("p1", fails(2));
+    let next = port.project_moved("p1", opens());
+    assert_eq!(next.await, Ok(Some(3)));
+    assert_eq!(failed.await, Ok(None));
+    assert_eq!(port.project_moved("p1", opens()).await, Ok(Some(3)));
+}
+
+/// A step of an opening that has ended does nothing to the opening that came after it. As
+/// [`steps_count_from_their_calls`], it reads only what PORT answers.
+async fn late_steps_change_nothing(port: &dyn Host, root: &Path) {
+    let opens = || ProjectMove::Opens { root: root.into() };
+    let why = OpenFail::Index;
+    let tell = async |m| annall::done(port.project_moved("p1", m).await, "a step");
+    assert_eq!(port.project_moved("p1", opens()).await, Ok(Some(1)));
+    tell(ProjectMove::OpenFailed { epoch: 1, why }).await;
+    assert_eq!(port.project_moved("p1", opens()).await, Ok(Some(2)));
+    tell(ProjectMove::Opened { epoch: 1 }).await;
+    tell(ProjectMove::Closed { epoch: 1 }).await;
+    // it still opens: it can end well
+    let opened = port.project_moved("p1", ProjectMove::Opened { epoch: 2 });
+    assert_eq!(opened.await, Ok(Some(2)));
+    tell(ProjectMove::OpenFailed { epoch: 1, why }).await;
+    tell(ProjectMove::Closed { epoch: 1 }).await;
+    assert_eq!(port.project_moved("p1", opens()).await, Ok(Some(2)));
+}
+
 #[test]
-fn the_index_port_gives_the_base_of_a_provider() {
-    with_front(async |front, _dir| {
-        desk_table(&front);
-        let base = Host::provider_base(&*front, "desk").expect("the table has it");
-        assert!(base.starts_with("http://127.0.0.1:7"), "{base}");
-        assert_eq!(Host::provider_base(&*front, "absent"), None);
-    })
+fn a_step_of_a_project_counts_from_its_call() {
+    with_front(async |front, dir| steps_count_from_their_calls(&*front, &dir.join("p")).await)
+}
+
+#[test]
+fn a_late_step_of_an_earlier_opening_does_not_pass_a_later_one() {
+    with_front(async |front, dir| late_steps_change_nothing(&*front, &dir.join("p")).await)
+}
+
+/// The user's other settings stay when the search sets its own, and a second answer replaces the first.
+#[test]
+fn a_setting_of_the_search_replaces_only_the_one_of_its_name() {
+    let rig = async |front: Arc<Front>, dir: &Path| {
+        let at = dir.to_owned();
+        let (_store, db) =
+            crate::clock::blocking(move |b| crate::runtime_db::open(b, &at).unwrap())
+                .await
+                .unwrap();
+        front.settings.open(dir.to_path_buf(), db);
+        front.settings.refresh().await;
+        let row = |name: &str, value: Value| Override {
+            name: name.into(),
+            value,
+            source: "test".into(),
+        };
+        let had = vec![
+            row("search.rerank", json!(false)),
+            row("search.gpus", json!("top:2")),
+        ];
+        front.settings.set_overrides(None, had).await.unwrap();
+        let rows = vec![row("search.gpus", json!("all"))];
+        Host::put_settings(&*front, rows).await.unwrap();
+        let mut now: Vec<(String, Value)> = front
+            .settings
+            .global_overrides()
+            .into_iter()
+            .map(|o| (o.name, o.value))
+            .collect();
+        now.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            now,
+            [
+                ("search.gpus".to_owned(), json!("all")),
+                ("search.rerank".to_owned(), json!(false))
+            ]
+        );
+    };
+    with_front(rig)
+}
+
+/// What only the one file of the hub that calls the search may name: the search itself, not its rules or its types.
+const THE_SEARCH: [&str; 4] = [
+    "muninn::search::Hub",
+    "muninn::search::methods",
+    "muninn::search::kept",
+    "muninn::search::DocEmbedder",
+];
+
+/// The lines under DIR that name the search, without the tests' files and the folders that are not compiled.
+fn names_the_search(b: &saman::Blocking, dir: &Path, out: &mut Vec<String>) {
+    let kept = eitri::fs::read_to_string(b, dir.join("REPLACED.md"));
+    if kept.is_ok_and(|note| !note.lines().any(|line| line.starts_with("files:"))) {
+        return;
+    }
+    for entry in eitri::fs::read_dir(b, dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name.contains("tests") {
+            continue;
+        }
+        if eitri::fs::is_dir(b, &path) {
+            names_the_search(b, &path, out);
+        } else if name.ends_with(".rs") && !path.ends_with("front/index.rs") {
+            let text = eitri::fs::read_to_string(b, &path).unwrap();
+            let named = text
+                .lines()
+                .filter(|line| THE_SEARCH.iter().any(|word| line.contains(word)))
+                .map(|line| format!("{}: {}", path.display(), line.trim()));
+            out.extend(named);
+        }
+    }
+}
+
+/// The hub asks its search in one place, so that the search can be a process of its own.
+#[test]
+fn one_file_of_the_hub_calls_the_search() {
+    let mut named = Vec::new();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    saman::entry(|b| names_the_search(b, &source, &mut named)).unwrap();
+    assert!(named.is_empty(), "{named:#?}");
 }

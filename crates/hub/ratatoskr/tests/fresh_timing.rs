@@ -201,7 +201,7 @@ fn edit_to_vector_and_engine_start() {
         let files = corpus(b, &root);
         let e = engine();
         let p = Project::open(ProjectSpec {
-            door: norn::project::Door::in_dir(b, state.path()),
+            door: Arc::new(norn::project::Door::in_dir(b, state.path())),
             root: root.clone(),
             caches: muninn::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),

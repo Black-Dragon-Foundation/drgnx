@@ -163,51 +163,21 @@ impl Projects for Front {
         id: &'a str,
         epoch: u64,
     ) -> Boxed<'a, Option<std::sync::mpsc::Receiver<hrafn::WatchEvent>>> {
-        Box::pin(async move { Some(self.search.open_of(id, epoch).await?.tap()) })
+        self.search.index().events(id, epoch)
     }
 
     fn watch_refs<'a>(&'a self, id: &'a str, epoch: u64, branches: Vec<String>) -> Boxed<'a, ()> {
-        Box::pin(async move {
-            let Some(project) = self.search.open_of(id, epoch).await else {
-                return;
-            };
-            let watched = crate::clock::blocking(move |b| {
-                for branch in &branches {
-                    project.watch_ref(b, branch);
-                }
-            });
-            annall::done(watched.await, "the integration branches' ref watches");
-        })
+        self.search.index().watch_refs(id, epoch, branches)
     }
 
     fn join<'a>(&'a self, id: &'a str, epoch: u64, tree: hrafn::TreeSpec) -> Boxed<'a, bool> {
-        Box::pin(async move {
-            let Some(project) = self.search.open_of(id, epoch).await else {
-                return false;
-            };
-            crate::clock::blocking(move |b| {
-                // the watcher has the index's base from its start, under a key of its own
-                if eitri::fs::canonicalize(b, &tree.root).is_ok_and(|r| r == project.base_root()) {
-                    return true;
-                }
-                let at = tree.root.clone();
-                match project.add_tree(b, tree) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        tracing::warn!("search: {} runs unwatched: {e}", at.display());
-                        false
-                    }
-                }
-            })
-            .await
-            .unwrap_or(false)
-        })
+        self.search.index().add_tree(id, epoch, tree)
     }
 
     fn hold<'a>(&'a self, checkout: &'a Path, by: HeldBy) -> Boxed<'a, bool> {
         Box::pin(async move {
-            let project = match self.search.project(self, checkout).await {
-                Ok(project) => project.id().to_owned(),
+            let project = match self.search.index().open(checkout).await {
+                Ok(id) => id,
                 Err(e) => {
                     tracing::debug!(
                         "search: {} is not followed now: {}",

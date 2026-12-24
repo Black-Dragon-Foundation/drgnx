@@ -4,18 +4,21 @@
 //! vector ([`crate::search::meaning`]), and its lag line names the files that it did not rank by meaning.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hrafn::aside::{Asides, Source};
+use hrafn::aside::{Asides, Body, Source};
 use hrafn::cache::VectorCache;
 use hrafn::exact::{Case, ExactAnswer, ExactError, ExactQuery};
 use runstav::methods::search as w;
 use runstav::wire::{Error, ErrorCode};
 
 use super::{Hub, ViewOf, error, internal, project_error};
+use crate::host::texts::EditorHeld;
 use crate::host::{EditorTexts, Host};
 use crate::search::engine_pool::{EnginePool, PoolTokens};
+use crate::search::held::Asker;
 use crate::search::meaning::By;
 use crate::search::mem_rank::Plan;
 use crate::search::mem_vectors::Owner;
@@ -193,15 +196,37 @@ impl Hub {
     /// Keeps the vectors of the paths that the overlays hold now.
     async fn drop_ended(&self, host: &dyn Host) {
         for owner in self.meaning.owners() {
-            match host.overlay_texts(&owner.session, &owner.worktree).await {
-                Ok(texts) => {
-                    let held: HashSet<String> = texts.into_iter().map(|(p, _)| p).collect();
+            match host.overlay_paths(&owner.session, &owner.worktree).await {
+                Ok(paths) => {
+                    let held: HashSet<String> = paths.into_iter().collect();
                     self.meaning
                         .retain(|o, path| *o != owner || held.contains(path));
                 }
                 Err(e) => tracing::warn!("search: the overlay of a session is not read: {e}"),
             }
         }
+    }
+
+    /// What the user's editor holds under ROOT, a checkout of P, and has not saved.
+    async fn unsaved_texts(
+        &self,
+        host: &dyn Host,
+        p: &Project,
+        root: &Path,
+    ) -> villa::Result<EditorTexts> {
+        let ask = self.held.ask(Asker::editor(p.id(), root));
+        let EditorHeld { texts, unplaced } = host.unsaved_texts(root, ask.known()).await?;
+        let texts = ask.texts(texts, || !p.is_ending())?.into_iter();
+        Ok(EditorTexts {
+            // the editor holds texts only: a path without one is not of it
+            texts: texts
+                .filter_map(|(path, body)| match body {
+                    Body::Text(text) => Some((path, text)),
+                    Body::Gone => None,
+                })
+                .collect(),
+            unplaced,
+        })
     }
 
     /// The texts that are not on disk for a query of SESSION (none: the user) in OF's view, made anew for each query. What
@@ -214,10 +239,15 @@ impl Hub {
         session: Option<&str>,
     ) -> Result<Asides, Error> {
         let overlay = match session {
-            Some(key) => host.overlay_texts(key, &of.root).await.map_err(internal)?,
+            Some(key) => {
+                let ask = self.held.ask(Asker::overlay(p.id(), key, &of.root));
+                let told = host.overlay_texts(key, &of.root, ask.known()).await;
+                told.and_then(|told| ask.texts(told, || !p.is_ending()))
+                    .map_err(internal)?
+            }
             None => Vec::new(),
         };
-        let editor = editor_texts(host.unsaved_texts(&of.root)).await;
+        let editor = editor_texts(self.unsaved_texts(host, p, &of.root)).await;
         if editor.is_none() {
             of.fresh
                 .lags
