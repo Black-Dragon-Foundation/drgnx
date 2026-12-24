@@ -496,6 +496,12 @@ pub struct Btrfs {
     pub dynamic_reclaim: Option<bool>,
 }
 
+/// Whether a runner acts on btrfs's unallocated space (a guard pass as if below the stop floor, `DiskAlloc`) and on a
+/// network disk (`DiskNetwork`). Off: unallocated is not free. A btrfs with much free space inside its chunks can have 0
+/// unallocated, and a removal does not always give a chunk back, so each pass would remove every cache again and each
+/// heavy job would wait with no end; on a network disk it would never start. The readings and the notices only tell.
+pub const SPACE_RULES_ACT: bool = false;
+
 /// How little unallocated space btrfs has left, worst last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -503,9 +509,9 @@ pub enum BtrfsLevel {
     Ok,
     /// Under 32 GiB unallocated.
     Warn,
-    /// Under 16 GiB: a guard pass runs as if the disk were below the floor.
+    /// Under 16 GiB: a guard pass runs as if the disk were below the floor ([`SPACE_RULES_ACT`]).
     Floor,
-    /// Under 4 GiB: `io_heavy` jobs wait (`WaitReason::DiskAlloc`).
+    /// Under 4 GiB: `io_heavy` jobs wait (`WaitReason::DiskAlloc`, [`SPACE_RULES_ACT`]).
     Hold,
 }
 
@@ -669,11 +675,15 @@ impl FsReading {
         self.notes.iter().fold(level, |l, n| l.max(n.level))
     }
 
-    /// What admission reads of it.
+    /// What admission reads of it: the read-only flip; the two others only where [`SPACE_RULES_ACT`].
     pub fn health(&self) -> DiskHealth {
         DiskHealth {
-            unallocated: self.btrfs.as_ref().map(|b| b.unallocated),
-            network: self.network,
+            unallocated: self
+                .btrfs
+                .as_ref()
+                .filter(|_| SPACE_RULES_ACT)
+                .map(|b| b.unallocated),
+            network: SPACE_RULES_ACT && self.network,
             read_only: self.read_only,
         }
     }
@@ -1183,18 +1193,20 @@ mod tests {
         assert!(f.health().read_only);
     }
 
-    /// [D] pure: what admission reads of the work disk: btrfs's unallocated bytes, the network flag, the ro flip.
+    /// [D] pure: what admission reads of the work disk: the ro flip, and nothing of the two rules that do not act yet
+    /// ([`SPACE_RULES_ACT`]).
     #[test]
-    fn health_carries_what_admission_reads() {
+    fn health_carries_the_read_only_flip_and_no_rule_that_is_off() {
         let mut f = fs(500);
         f.btrfs = Some(btrfs(3));
         f.network = true;
+        f.read_only = true;
         assert_eq!(
             f.health(),
             DiskHealth {
-                unallocated: Some(3 * GIB),
-                network: true,
-                read_only: false
+                unallocated: None,
+                network: false,
+                read_only: true
             }
         );
     }

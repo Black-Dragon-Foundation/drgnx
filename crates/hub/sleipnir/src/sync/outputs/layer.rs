@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use eitri::LockFile;
 use forseti::disk::plan as fplan;
 use forseti::share::Method;
 use rustix::fs::{FlockOperation, flock};
@@ -180,7 +181,7 @@ pub(super) fn make(b: &saman::Blocking, f: &Path) -> villa::Result<Layer> {
 
 /// The lock of the partition of pool folder DIR, held exclusive (it waits for a holder: each holds it for record steps
 /// only). None when it can not be taken.
-pub(super) fn partition_lock(b: &saman::Blocking, dir: &Path) -> Option<fs::File> {
+pub(super) fn partition_lock(b: &saman::Blocking, dir: &Path) -> Option<LockFile> {
     let gate = eitri::open_lock(b, &dir.parent()?.join("lock"), 0o600).ok()?;
     flock(&gate, FlockOperation::LockExclusive).ok()?;
     Some(gate)
@@ -189,22 +190,6 @@ pub(super) fn partition_lock(b: &saman::Blocking, dir: &Path) -> Option<fs::File
 /// A whiteout: the overlay's record that the job deleted a lower file (a character device 0/0).
 fn whiteout(m: &fs::Metadata) -> bool {
     m.file_type().is_char_device() && m.rdev() == 0
-}
-
-/// A directory the job made anew over a lower one of the same name: nothing of the lower one shows through.
-#[cfg(target_os = "linux")]
-fn opaque(_b: &saman::Blocking, path: &Path) -> bool {
-    ["user.overlay.opaque", "trusted.overlay.opaque"]
-        .iter()
-        .any(|name| {
-            let mut v = [0u8; 1];
-            rustix::fs::lgetxattr(path, *name, &mut v).is_ok_and(|n| n == 1 && v[0] == b'y')
-        })
-}
-
-#[cfg(not(target_os = "linux"))]
-fn opaque(_: &saman::Blocking, _: &Path) -> bool {
-    false
 }
 
 /// One kind of the merge's file system calls: how many ran and their seconds in all.
@@ -537,7 +522,9 @@ fn merge_rec(
         }
         if m.is_dir() {
             let there = kind(b, &to, calls);
-            if there.is_some_and(|t| t.is_dir()) && !calls.xattr.time(|| opaque(b, &from)) {
+            if there.is_some_and(|t| t.is_dir())
+                && !calls.xattr.time(|| crate::platform::opaque_dir(b, &from))
+            {
                 let (inner, stopped) = merge_rec(b, &to, &from, old, calls, stop, dirs)?;
                 moved += inner;
                 if stopped {
@@ -640,7 +627,7 @@ impl Pool {
         b: &saman::Blocking,
         reg: &mut Register,
         (id, worktree): (&str, &str),
-        gate: fs::File,
+        gate: LockFile,
         stop: &dyn Fn() -> bool,
     ) -> Option<(Finish, forseti::settle::Tally)> {
         use forseti::disk::folder::{LayerState, Op, Phase};
@@ -1188,6 +1175,8 @@ impl Pool {
         // the entries of a good upper, the unit of its merge's cost (the settle scheduler's order): a walk of this lease's
         // own upper, before the lock, as the evidence's read
         let entries = if wrote {
+            // the next job may stack on this layer before its merge, and the walk that the merged folder is owed is later
+            make_writable(b, &layer.upper);
             count_entries(b, &layer.upper)
         } else {
             0
@@ -1387,7 +1376,8 @@ impl Finish {
 /// made anew over it.
 fn replaced_in(b: &saman::Blocking, upper: &Path, d: &str) -> bool {
     let p = upper.join(d);
-    eitri::fs::symlink_metadata(b, &p).is_ok_and(|m| whiteout(&m) || !m.is_dir() || opaque(b, &p))
+    eitri::fs::symlink_metadata(b, &p)
+        .is_ok_and(|m| whiteout(&m) || !m.is_dir() || crate::platform::opaque_dir(b, &p))
 }
 
 /// The folder ID, whose merge began and did not end, trashed whole.

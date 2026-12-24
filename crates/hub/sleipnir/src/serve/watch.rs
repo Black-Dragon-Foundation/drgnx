@@ -73,9 +73,15 @@ const UNIT_MASK: Kinds = Kinds::MODIFY;
 /// What a watch names: an attempt, and whether it is the attempt's unit (`cgroup.events`) or its folder.
 type Named = (AttemptKey, bool);
 
+/// The word a watch tells for the attempts it names: one of the loop's `Event`s, given by who makes the watch.
+pub(super) type Tell = fn(Vec<AttemptKey>) -> Event;
+
 /// The watches of the live attempts' folders and units.
 pub(super) struct Watch {
     events: Sender<Event>,
+    /// What a change in an attempt's folder says, and what one in its unit's says.
+    folder: Tell,
+    unit: Tell,
     /// Each watched attempt's watch, folder (false) and unit (true).
     ids: BTreeMap<Named, OsWatch>,
     /// A watch on a folder that stays (the runner's root): it makes the OS's watch at the start, so a refusal is known
@@ -87,8 +93,13 @@ pub(super) struct Watch {
 
 impl Watch {
     /// The watches on the process's one inotify instance; DOOR is a folder that stays (the runner's root); EVENTS is
-    /// where `Event::Changed` goes.
-    pub(super) fn new(door: &Path, events: Sender<Event>) -> io::Result<Watch> {
+    /// where FOLDER's words (`Event::Changed`) and UNIT's (`Event::UnitChanged`) go.
+    pub(super) fn new(
+        door: &Path,
+        events: Sender<Event>,
+        folder: Tell,
+        unit: Tell,
+    ) -> io::Result<Watch> {
         let spec = Spec {
             path: door.to_path_buf(),
             kinds: Kinds::REMOVE_SELF,
@@ -97,6 +108,8 @@ impl Watch {
         let door_watch = watch_with(spec, |_| {}).map_err(io::Error::other)?;
         Ok(Watch {
             events,
+            folder,
+            unit,
             ids: BTreeMap::new(),
             _door: door_watch,
             door_path: door.to_path_buf(),
@@ -130,14 +143,10 @@ impl Watch {
         };
         let (tx, named) = (self.events.clone(), key.clone());
         let door = self.door_path.clone();
+        let tell = if unit { self.unit } else { self.folder };
         let watch = watch_with(spec, move |ev| {
             // an overflow (events were lost) comes to each watch: each names its own attempt, so every attempt is named
-            let keys = vec![named.clone()];
-            let told = if unit {
-                Event::UnitChanged(keys)
-            } else {
-                Event::Changed(keys)
-            };
+            let told = tell(vec![named.clone()]);
             // the loop ended: nobody reads the word
             if tx.send(told).is_ok() {
                 // told to the loop: a test that waits for a name may go on
@@ -204,7 +213,7 @@ mod tests {
                 eitri::fs::create_dir_all(b, d).unwrap();
             }
             let (tx, rx) = channel();
-            let mut w = Watch::new(&door, tx).unwrap();
+            let mut w = Watch::new(&door, tx, Event::Changed, Event::UnitChanged).unwrap();
             w.add(key("a"), &a).unwrap();
             w.add(key("c"), &c).unwrap();
             // nothing changed: nothing is told
@@ -230,7 +239,7 @@ mod tests {
                 eitri::fs::create_dir_all(b, d).unwrap();
             }
             let (tx, rx) = channel();
-            let mut w = Watch::new(&door, tx).unwrap();
+            let mut w = Watch::new(&door, tx, Event::Changed, Event::UnitChanged).unwrap();
             w.add(key("a"), &a).unwrap();
             w.add(key("c"), &c).unwrap();
             assert!(w.has(&key("a")));
@@ -271,7 +280,7 @@ mod tests {
             let events = cg.join("cgroup.events");
             eitri::replace_file(b, &events, b"populated 1\n").unwrap();
             let (tx, rx) = channel();
-            let mut w = Watch::new(&door, tx).unwrap();
+            let mut w = Watch::new(&door, tx, Event::Changed, Event::UnitChanged).unwrap();
             w.add(key("a"), &a).unwrap();
             w.add_unit(key("a"), &events).unwrap();
             assert!(w.has_unit(&key("a")));

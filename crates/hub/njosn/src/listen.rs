@@ -651,6 +651,8 @@ impl Shared {
         got.seq0 = self
             .seq
             .fetch_add(got.items.len().max(1) as u64, Ordering::Relaxed);
+        // the notes of the call, too: the task's next call may come on another answering thread as soon as this one goes on
+        losses.extend(self.note(row, task, &got));
         if !self.cont(n.id) {
             self.aborted(task, forks);
             return;
@@ -667,10 +669,12 @@ impl Shared {
         self.after(row, &call, got, nr);
     }
 
-    /// A call of `task` went away before its answer. When it was to make a task (`forks`), it made none: its note goes. The
-    /// children that an `exit_group` read stay learned: they are the task's own, whether it exits or not.
+    /// A call of `task` went away before its answer. When it was to make a task (`forks`), it made none: its note goes, as
+    /// the note of an `execve` does. The children that an `exit_group` read stay learned: they are the task's own, whether
+    /// it exits or not. A view that is watched stays watched: the check compares the real view.
     fn aborted(&self, task: TaskId, forks: bool) {
         self.counts.aborted.fetch_add(1, Ordering::Relaxed);
+        self.tasks.exec_aborted(task);
         if forks {
             self.carry(self.tasks.fork_aborted(task));
         }
@@ -687,19 +691,15 @@ impl Shared {
         Some(s.task)
     }
 
-    /// What follows a call that was answered (`flight`, which counted it in its stream): its events, and what the table
-    /// must know of it.
-    fn after(&self, row: &'static Row, flight: &InFlight<'_>, got: Got, nr: u32) {
-        let task = flight.task;
-        let flags = got.flags;
+    /// What the next notification of `task` must know of this call, noted before the answer: that its view may change, and
+    /// the program that it is to run. A change of the view that cannot be noted is a loss.
+    fn note(&self, row: &Row, task: TaskId, got: &Got) -> Option<Loss> {
         let mut watch = row.kind == CallKind::View;
         if row.name == "clone" || row.name == "unshare" {
             // CLONE_NEWNS | CLONE_NEWUSER
-            watch |= flags & 0x1002_0000 != 0;
+            watch |= got.flags & 0x1002_0000 != 0;
         }
-        if watch {
-            self.tasks.watch_view(task);
-        }
+        let noted = !watch || self.tasks.watch_view(task);
         if row.kind == CallKind::Exec
             && let Some(first) = got.items.first()
         {
@@ -711,6 +711,17 @@ impl Shared {
             self.tasks
                 .set_exec(task, exe, got.argv.clone().unwrap_or_default());
         }
+        (!noted).then_some(Loss {
+            reason: LossReason::ForeignView,
+            path: None,
+        })
+    }
+
+    /// What follows a call that was answered (`flight`, which counted it in its stream): its events, and the end of a task
+    /// that exits. The task runs again, so nothing that its next call needs may be noted here ([`Shared::note`]).
+    fn after(&self, row: &'static Row, flight: &InFlight<'_>, got: Got, nr: u32) {
+        let task = flight.task;
+        let flags = got.flags;
         let creates_first = matches!(
             row.name,
             "mkdir" | "mkdirat" | "mknod" | "mknodat" | "symlink" | "symlinkat"
@@ -1261,47 +1272,170 @@ mod loss_path_tests {
 #[cfg(test)]
 mod abort_tests {
     use super::*;
+    use crate::program::InstallOptions;
+    use std::sync::mpsc;
 
-    // [D] a `clone` that goes away before its answer made no task: neither the table nor the tree keeps a note of it. The
-    // listener's fd is a pipe here, so the kernel's check of the notification fails, as for one that a signal cancelled.
+    /// What the answering threads share, with no thread started: the test is the thread. `fd` is the listener's; none is
+    /// a pipe, so the kernel's check of a notification fails, as for one that a signal cancelled.
+    fn shared(fd: Option<OwnedFd>, sink: Sink) -> Shared {
+        let stop = Arc::new(Stop::new().expect("a pipe"));
+        let arch = native().expect("a known architecture");
+        let tasks = Tasks::default();
+        Shared {
+            fd: fd.unwrap_or_else(|| stop.r.try_clone().expect("an fd")),
+            stop,
+            recv: Mutex::new(()),
+            arch,
+            rows: crate::table::ROWS
+                .iter()
+                .filter_map(|r| r.nr(arch).map(|n| (n, r)))
+                .collect(),
+            sink: Mutex::new(Some(sink)),
+            live: AtomicUsize::new(1),
+            stopped: AtomicBool::new(false),
+            pumps: Pumps::new(tasks.notes()),
+            tasks,
+            installs: Mutex::new(()),
+            reading: AtomicBool::new(true),
+            ignore: None,
+            seq: AtomicU64::new(0),
+            counts: Counts::default(),
+            error: Mutex::new(None),
+        }
+    }
+
+    /// The notification of call `nr` by the calling thread.
+    fn notification(arch: Arch, nr: libc::c_long, arg0: u64) -> libc::seccomp_notif {
+        // SAFETY: an all-zero struct seccomp_notif is a valid value.
+        let mut n: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+        n.pid = rustix::thread::gettid().as_raw_nonzero().get() as u32;
+        n.data.arch = arch.audit();
+        n.data.nr = nr as i32;
+        n.data.args[0] = arg0;
+        n
+    }
+
+    // [D] a `clone` that goes away before its answer made no task: neither the table nor the tree keeps a note of it.
     #[test]
     fn a_fork_that_goes_away_before_its_answer_leaves_no_note() {
         saman::entry(|b| {
-            let stop = Arc::new(Stop::new().expect("a pipe"));
-            let arch = native().expect("a known architecture");
-            let (tx, _rx) = std::sync::mpsc::sync_channel(64);
-            let tasks = Tasks::default();
-            let shared = Shared {
-                fd: stop.r.try_clone().expect("an fd"),
-                stop,
-                recv: Mutex::new(()),
-                arch,
-                rows: crate::table::ROWS
-                    .iter()
-                    .filter_map(|r| r.nr(arch).map(|n| (n, r)))
-                    .collect(),
-                sink: Mutex::new(Some(tx)),
-                live: AtomicUsize::new(1),
-                stopped: AtomicBool::new(false),
-                pumps: Pumps::new(tasks.notes()),
-                tasks,
-                installs: Mutex::new(()),
-                reading: AtomicBool::new(true),
-                ignore: None,
-                seq: AtomicU64::new(0),
-                counts: Counts::default(),
-                error: Mutex::new(None),
-            };
-            let tid = rustix::thread::gettid().as_raw_nonzero().get() as u32;
-            // SAFETY: an all-zero struct seccomp_notif is a valid value.
-            let mut n: libc::seccomp_notif = unsafe { std::mem::zeroed() };
-            n.pid = tid;
-            n.data.arch = arch.audit();
-            n.data.nr = libc::SYS_clone as i32;
-            n.data.args[0] = libc::SIGCHLD as u64;
+            let (tx, _rx) = mpsc::sync_channel(64);
+            let shared = shared(None, tx);
+            let n = notification(shared.arch, libc::SYS_clone, libc::SIGCHLD as u64);
             shared.one(b, &n);
             assert_eq!(shared.counts.aborted.load(Ordering::Relaxed), 1);
-            assert_eq!(shared.tasks.fork_notes(tid), (false, 0));
+            assert_eq!(shared.tasks.fork_notes(n.pid), (false, 0));
+        })
+        .unwrap();
+    }
+
+    /// What the table holds of a task (its view is watched, an `execve` is pending) when the task's next call after `nr`
+    /// arrives. A real filter and a real task; the test answers the calls itself, so it has the order: the thread that
+    /// answered `nr` is held at the call's loss, which it sends after the answer to a sink that nobody reads yet. So
+    /// `call` must make a call that gives a loss of its own. What that thread does after the answer comes too late.
+    fn noted_at_the_next_call(nr: libc::c_long, call: fn()) -> (bool, bool) {
+        saman::entry(|b| {
+            let (fd_tx, fd_rx) = mpsc::channel();
+            let task = saman::spawn_thread("njosn-test-task", move |_b| {
+                let options = InstallOptions {
+                    calls: CallSet::Reads,
+                    wait_killable: false,
+                    restart_before_recv: false,
+                };
+                fd_tx
+                    .send(crate::install(&options).expect("install"))
+                    .expect("the fd");
+                call();
+                // SAFETY: a valid C string: the next call.
+                unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+            })
+            .unwrap();
+            let fd = saman::recv(b, &fd_rx).expect("the filter is installed");
+            let (tx, _rx) = mpsc::sync_channel(4096);
+            let shared = Arc::new(shared(Some(fd), tx));
+            let first = loop {
+                match shared.next() {
+                    Next::Notif(n) if libc::c_long::from(n.data.nr) == nr => break n,
+                    Next::Notif(n) => shared.handle(b, &n),
+                    Next::End => panic!("the task ended before call {nr}"),
+                }
+            };
+            // the first sight has events of its own: they go to the sink that has room
+            shared.tasks.see(b, first.pid).expect("the task");
+            let (held_tx, held_rx) = mpsc::sync_channel(0);
+            *saman::lock(&shared.sink) = Some(held_tx);
+            let one = shared.clone();
+            let answering =
+                saman::spawn_thread("njosn-test-answer", move |b| one.handle(b, &first)).unwrap();
+            // it comes only after the answer to the first
+            let Next::Notif(next) = shared.next() else {
+                panic!("the task ended after call {nr}");
+            };
+            let noted = shared.tasks.call_notes(next.pid);
+            let reader = saman::spawn_thread("njosn-test-collect", move |b| {
+                while saman::recv(b, &held_rx).is_ok() {}
+            })
+            .unwrap();
+            shared.handle(b, &next);
+            shared.serve(b);
+            for t in [task, answering, reader] {
+                saman::join(b, t).expect("no panic");
+            }
+            noted
+        })
+        .unwrap()
+    }
+
+    /// A path that gives a loss: it goes through `/proc/self/root`.
+    const LOST: &std::ffi::CStr = c"/proc/self/root/nonexistent/njosn";
+
+    // [T] the task's next call, on another answering thread, finds that the view may have changed. The mount fails: a
+    // call that may change the view is watched whatever comes of it.
+    #[test]
+    fn a_call_that_may_change_the_view_is_noted_before_its_answer() {
+        let (watched, _) = noted_at_the_next_call(libc::SYS_mount, || {
+            // SAFETY: valid C strings and no data; the call fails.
+            unsafe {
+                libc::mount(
+                    c"none".as_ptr(),
+                    LOST.as_ptr(),
+                    c"tmpfs".as_ptr(),
+                    0,
+                    std::ptr::null(),
+                )
+            };
+        });
+        assert!(watched, "the next call was read in the old view");
+    }
+
+    // [T] the same for the program of an `execve`: a program that ends at once still has its `Exec`.
+    #[test]
+    fn an_exec_is_noted_before_its_answer() {
+        let (_, pending) = noted_at_the_next_call(libc::SYS_execve, || {
+            let args = [LOST.as_ptr(), std::ptr::null()];
+            // SAFETY: valid C strings and a null-terminated argv; the call fails.
+            unsafe { libc::execve(LOST.as_ptr(), args.as_ptr(), args[1..].as_ptr()) };
+        });
+        assert!(pending, "the next call did not know of the exec");
+    }
+
+    // [D] a task that is no more in the table (another thread of its group exits) cannot be watched: that is a loss.
+    #[test]
+    fn a_change_of_the_view_that_cannot_be_noted_is_a_loss() {
+        saman::entry(|b| {
+            let (tx, _rx) = mpsc::sync_channel(64);
+            let shared = shared(None, tx);
+            let tid = rustix::thread::gettid().as_raw_nonzero().get() as u32;
+            let task = shared.tasks.see(b, tid).expect("this thread").task;
+            let mount = shared.rows[&(libc::SYS_mount as u32)];
+            assert_eq!(shared.note(mount, task, &Got::default()), None);
+            drop(shared.tasks.exited(task, true));
+            assert_eq!(
+                shared
+                    .note(mount, task, &Got::default())
+                    .map(|l| (l.reason, l.path)),
+                Some((LossReason::ForeignView, None))
+            );
         })
         .unwrap();
     }

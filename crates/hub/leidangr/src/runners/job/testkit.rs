@@ -57,6 +57,7 @@ pub fn job(id: &str, needs: &[&str]) -> Job {
         frozen_attempt: None,
         freeze_reruns: 0,
         lends: vec![],
+        reds: vec![],
         attempt: 0,
         phase: Phase::Ready {
             why: Why::New(None),

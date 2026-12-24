@@ -52,6 +52,13 @@ Two numbers are the exception, the `epoch` and the version of the store. When on
 its runners stay down. Each command for them says the reason and the two ways back: `ratatoskr update --back`, or
 `ratatoskr store restore jobs.db FILE` with your last backup from the folder above.
 
+## `jobs.db` missing at a start
+
+When `jobs.db` is not there at a start of the hub, and a hub ran on this machine before, the hub makes an empty one and its
+runners work. The jobs, the pass records and the allow-lists of the old file are not in it. The hub says so once in its log,
+and `ratatoskr status` shows it until the hub ends. To get the old file back: `ratatoskr stop`, `ratatoskr store restore
+jobs.db FILE` with your last backup, then `ratatoskr ensure`. The first start on a machine says nothing.
+
 ## `jobs.db` moved or replaced while the hub runs
 
 Do not move or replace a store file while the hub runs. If it occurs with `jobs.db`, the hub sees it at its next write to

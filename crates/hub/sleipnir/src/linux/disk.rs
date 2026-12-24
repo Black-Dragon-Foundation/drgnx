@@ -7,9 +7,9 @@
 //! and no `result.json`. Only the helper of the job that grew most acts, so one job is stopped per reading, and every
 //! helper agrees which (ties go to the first folder by name).
 
+use crate::jobs::result::RESULT;
 use crate::linux::jobexec::{self, KILL_REASON};
 use crate::linux::probe::Probe;
-use crate::linux::result::RESULT;
 use forseti::classify::infra;
 use std::io;
 use std::path::{Path, PathBuf};

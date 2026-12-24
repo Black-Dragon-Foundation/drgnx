@@ -94,11 +94,15 @@ impl Queue {
                 }
             };
             let have = |u: &str, k: &str| hit(u, k).map(|(_, at)| at);
+            let beside = |chosen: &[String], keys: &std::collections::BTreeMap<String, String>| {
+                jb::passes::beside_in(c, &digest, chosen, keys)
+            };
             let ask = super::unitcache::Ask {
                 fresh,
                 now,
                 have: &have,
                 facts: facts.as_ref(),
+                beside: Some(&beside),
             };
             let ans = match &held {
                 Some(held) => {

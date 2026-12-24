@@ -1,5 +1,5 @@
 //! What a test run has done so far, as a runner tells it in a `tests` frame (`docs/develop/sleipnir.md`, "Test progress").
-//! The reader that makes it is `linux::testrun`; the hub keeps the latest one of each running job.
+//! The reader that makes it is `jobs::testrun`; the hub keeps the latest one of each running job.
 
 use serde::{Deserialize, Serialize};
 

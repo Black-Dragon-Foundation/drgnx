@@ -76,12 +76,12 @@ pub fn attach(
     caches: &[forseti::CacheSpec],
     host: &std::path::Path,
     argv: &mut Vec<String>,
-    outputs: &mut Vec<super::podman::OutputMount>,
+    outputs: &mut Vec<crate::linux::podman::OutputMount>,
 ) -> Option<StatsFile> {
     let s = caches.iter().find_map(|c| c.stats.as_ref())?;
     let dest = format!("{INSIDE}/{FILE}");
     *argv = wrap_argv(&s.command, &dest, std::mem::take(argv));
-    outputs.push(super::podman::OutputMount {
+    outputs.push(crate::linux::podman::OutputMount {
         layer: None,
         host: host.to_path_buf(),
         inside: INSIDE.into(),

@@ -10,14 +10,14 @@
 //! evicted it (its red is then `Suspect`), and `result.json`.
 
 use super::jobwait;
-use super::parse::{self, Parser};
-use super::phases;
 use super::podman::DEADLINE_ENV;
 use super::probe::CgroupStat;
 use super::progress::{self, GuardLimits, Tracker};
-use super::result::{ResultJson, RowResult};
 use super::slices;
 use super::unit;
+use crate::jobs::parse::{self, Parser};
+use crate::jobs::phases;
+use crate::jobs::result::{ResultJson, RowResult};
 use forseti::classify::{ExitEvidence, infra};
 use forseti::phase_row::name;
 use forseti::{Expect, Grant, Verdict};
@@ -90,9 +90,9 @@ pub struct JobExec {
     #[serde(default)]
     pub helper: Option<HelperSpec>,
     /// The file the job's cache stats command writes (it runs after the job, inside its container: argv carries it), and
-    /// the reader of its text: job-exec reads it once the job has ended ([`super::cachestats`]).
+    /// the reader of its text: job-exec reads it once the job has ended ([`crate::jobs::cachestats`]).
     #[serde(default)]
-    pub cache_stats: Option<super::cachestats::StatsFile>,
+    pub cache_stats: Option<crate::jobs::cachestats::StatsFile>,
     /// Why the job is not recorded (recorded keys): its slot does not hold the tree the hub keyed. The recorder reads it.
     #[serde(default)]
     pub no_trace: Option<forseti::recorded::NoTraceReason>,
@@ -586,16 +586,7 @@ impl Helper {
     fn end(mut self) -> HelperEnd {
         let early = matches!(self.child.try_wait(), Ok(Some(_)));
         drop(self.child.stdin.take());
-        let mut recorded = None;
-        if let Some(out) = self.stdout.take() {
-            for line in io::BufRead::lines(out).map_while(Result::ok) {
-                if let Some(json) = line.strip_prefix(crate::helper::RECORDED)
-                    && let Ok(r) = serde_json::from_str(json.trim())
-                {
-                    recorded = Some(r);
-                }
-            }
-        }
+        let recorded = self.stdout.take().and_then(recorded_in);
         let clean = match self.child.wait() {
             Ok(st) => st.success(),
             Err(e) => {
@@ -610,12 +601,80 @@ impl Helper {
     }
 }
 
+/// The recording that a traced job's helper sent (`recorded <json>`): the last one on OUT.
+#[cfg(target_os = "linux")]
+fn recorded_in(
+    out: io::BufReader<std::process::ChildStdout>,
+) -> Option<forseti::recorded::Recorded> {
+    let mut recorded = None;
+    for line in io::BufRead::lines(out).map_while(Result::ok) {
+        if let Some(json) = line.strip_prefix(crate::helper::RECORDED)
+            && let Ok(r) = serde_json::from_str(json.trim())
+        {
+            recorded = Some(r);
+        }
+    }
+    recorded
+}
+
+/// A system with no job helper has no recording: a job there never starts one.
+#[cfg(not(target_os = "linux"))]
+fn recorded_in(
+    _out: io::BufReader<std::process::ChildStdout>,
+) -> Option<forseti::recorded::Recorded> {
+    None
+}
+
 /// How the helper ended.
 struct HelperEnd {
     /// The recording that a traced job's helper sent (`recorded <json>`).
     recorded: Option<forseti::recorded::Recorded>,
     /// It ended before its stdin closed, or with a failure status.
     died: bool,
+}
+
+/// An attempt that must not run (WHY: its slot can't be held at its inputs): `infra: setup`, WHY in its log and in a
+/// `result.json` of DIR. The process's exit code: 0 when the result is written, else 2.
+pub fn setup_failed(b: &saman::Blocking, dir: &Path, why: &str) -> std::process::ExitCode {
+    use io::Write;
+    use std::process::ExitCode;
+    annall::eline!("sleipnir job-exec: {}: {why}", dir.display());
+    let Ok(spec) = JobExec::read(b, dir) else {
+        return ExitCode::from(2);
+    };
+    if let Err(e) = eitri::open_append(b, Path::new(&spec.log), Some(0o644))
+        .map_err(io::Error::from)
+        .and_then(|mut f| writeln!(f, "sleipnir job-exec: the attempt can't start: {why}"))
+    {
+        annall::eline!("sleipnir job-exec: {}: {e}", spec.log.display());
+    }
+    let r = ResultJson {
+        verdict: Verdict::Infra(infra::SETUP.into()),
+        step: None,
+        infra: Some(format!("infra: {}", infra::SETUP)),
+        counts: Default::default(),
+        rows: vec![],
+        failing: vec![],
+        machine: spec.machine,
+        grant: spec.grant,
+        wall_s: 0.0,
+        cpu_s: 0.0,
+        mem_peak_mib: 0,
+        peak_with_cache_mib: 0,
+        io_mib: 0,
+        written_mib: 0,
+        mem_overshoot_mib: None,
+        peaks: vec![],
+        cache: None,
+        recorded: None,
+        phases: vec![],
+        disturbed: false,
+        log: spec.log.display().to_string(),
+    };
+    match r.write(b, dir) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::from(2),
+    }
 }
 
 /// Runs SPEC from the attempt's folder DIR and writes `result.json` there; the result.
@@ -945,7 +1004,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     result.cache = spec
         .cache_stats
         .as_ref()
-        .and_then(|p| super::cachestats::of_file(b, p));
+        .and_then(|p| crate::jobs::cachestats::of_file(b, p));
     // the rows the runner's serve noted before the launch, then this part's own
     result.phases = phases::read(b, dir);
     result.phases.extend(rows);
@@ -986,7 +1045,7 @@ fn guard_limits(spec: &JobExec) -> GuardLimits {
 }
 
 /// A line of job-exec's own at the end of the attempt's LOG.
-fn note_in_log(b: &saman::Blocking, log: &Path, line: &str) {
+pub(crate) fn note_in_log(b: &saman::Blocking, log: &Path, line: &str) {
     use std::io::Write;
     if let Ok(mut f) = eitri::open_append(b, std::path::Path::new(&log), None)
         && let Err(e) = writeln!(f, "sleipnir job-exec: {line}")
@@ -1035,12 +1094,12 @@ fn start_peaks(_slice: Option<&Path>, _pattern: Option<&str>) -> Option<PeakWatc
 }
 
 #[cfg(target_os = "linux")]
-fn end_peaks(b: &saman::Blocking, w: Option<PeakWatch>) -> Vec<super::result::Peak> {
+fn end_peaks(b: &saman::Blocking, w: Option<PeakWatch>) -> Vec<crate::jobs::result::Peak> {
     w.map(|w| w.end(b)).unwrap_or_default()
 }
 
 #[cfg(not(target_os = "linux"))]
-fn end_peaks(_b: &saman::Blocking, _w: Option<PeakWatch>) -> Vec<super::result::Peak> {
+fn end_peaks(_b: &saman::Blocking, _w: Option<PeakWatch>) -> Vec<crate::jobs::result::Peak> {
     vec![]
 }
 
@@ -1054,7 +1113,7 @@ const TAIL_BYTES: usize = 4096;
 /// The step a failed attempt ended in, from its LOG: the last step mark names it (step 1 of 1 when there is none), and
 /// what follows the mark, less the marks themselves, is its output: the last [`TAIL_LINES`] lines that fit in
 /// [`TAIL_BYTES`].
-fn step_end(log: &[u8], exit: Option<i32>, signal: Option<i32>) -> super::result::StepEnd {
+fn step_end(log: &[u8], exit: Option<i32>, signal: Option<i32>) -> crate::jobs::result::StepEnd {
     let text = String::from_utf8_lossy(log);
     let (mut index, mut of) = (1, 1);
     let mut lines: Vec<&str> = vec![];
@@ -1079,7 +1138,7 @@ fn step_end(log: &[u8], exit: Option<i32>, signal: Option<i32>) -> super::result
         tail.push((*l).to_string());
     }
     tail.reverse();
-    super::result::StepEnd {
+    crate::jobs::result::StepEnd {
         index,
         of,
         exit,
@@ -1233,6 +1292,7 @@ mod tests {
     use super::*;
 
     mod oom;
+    #[cfg(target_os = "linux")]
     mod rk;
 
     /// [D] pure (the freeze hang of 2026-12-21: job-exec's main thread spun at 83 % of a core while its job was frozen)

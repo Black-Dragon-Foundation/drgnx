@@ -1,4 +1,6 @@
 //! The fleet rows' binary (`cargo test -p ratatoskr --features fleet --test fleet`): each file is a module, its rows `<file>::<test>`; run in the fake fleet's harness with --test-threads=1 (test/runners/README.md; Cargo.toml).
+// Linux only: the fake fleet is Linux containers, and its harness uses what only Linux has.
+#![cfg(target_os = "linux")]
 
 #[path = "../fleet_fixtures.rs"]
 mod fleet_fixtures;

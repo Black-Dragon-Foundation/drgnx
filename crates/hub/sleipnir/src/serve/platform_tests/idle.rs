@@ -278,17 +278,27 @@ fn a_watched_unit_is_looked_at_on_its_own_word_not_on_the_timer() {
 /// [D] The pump asks `unit_look` (not the timer) whether to look at an attempt's unit. In a loop with a folder watch, a
 /// unit that no watch covers is looked at at each pass, whatever the timer says; a watched unit only when its own word
 /// came, whatever the timer says. A pump that took the timer's flag as it is would fail both halves.
-#[cfg(target_os = "linux")]
 #[test]
 fn the_pump_looks_at_a_unit_as_unit_look_says() {
     use super::super::watch::Watch;
     saman::entry(|b| {
+        // a platform with no file watch says so, typed: there is no watched loop to look at
+        let probe = tempfile::tempdir().unwrap();
+        let (tx0, _rx0) = std::sync::mpsc::channel();
+        let (folder, unit) = (
+            super::super::Event::Changed,
+            super::super::Event::UnitChanged,
+        );
+        if let Err(e) = Watch::new(probe.path(), tx0, folder, unit) {
+            assert_eq!(e.kind(), std::io::ErrorKind::Unsupported, "{e}");
+            return;
+        }
         let result = |d: &Path| attempts::dir(&d.join("root"), "j1", 1).join(RESULT);
         // a watched loop, the unit covered by no watch: looked at though the timer says no
         let d = tempfile::tempdir().unwrap();
         let (mut s, _, _, up) = running_j1(b, d.path());
         let (tx, _rx) = std::sync::mpsc::channel();
-        s.watch = Some(Watch::new(&d.path().join("root"), tx).unwrap());
+        s.watch = Some(Watch::new(&d.path().join("root"), tx, folder, unit).unwrap());
         saman::lock(&up).clear();
         assert!(s.pump(b, false) == Next::Go);
         assert!(
@@ -300,7 +310,7 @@ fn the_pump_looks_at_a_unit_as_unit_look_says() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, _, _, up) = running_j1(b, d.path());
         let (tx, _rx) = std::sync::mpsc::channel();
-        let mut w = Watch::new(&d.path().join("root"), tx).unwrap();
+        let mut w = Watch::new(&d.path().join("root"), tx, folder, unit).unwrap();
         let events = d.path().join("cgroup.events");
         eitri::replace_file(b, &events, b"populated 1\n").unwrap();
         w.add_unit(key(), &events).unwrap();
@@ -498,6 +508,7 @@ fn an_armed_re_read_is_the_one_wake_of_an_acting_controller() {
             under_windows: 0,
             reread_at_ms: Some(super::super::control_link::ctl_ms() + 1000),
             slowed: vec![],
+            unended: vec![],
             tokens: 1,
             sent: None,
             room_head: None,

@@ -474,7 +474,13 @@ impl Queue {
                 }
                 can.insert(c.name.clone());
                 if room.get(&c.name).is_none_or(|h| *prio > h.prio) {
-                    let est = st.estimate_on(&job.spec, q.place.sizing.as_ref(), &c.name, 0);
+                    let est = st.estimate_on(
+                        &job.spec,
+                        q.place.sizing.as_ref(),
+                        &c.name,
+                        0,
+                        !q.oom_grants.is_empty(),
+                    );
                     room.insert(
                         c.name.clone(),
                         forseti::control::RoomHead {
@@ -514,6 +520,7 @@ impl Queue {
                                 .as_ref(),
                             &name,
                             0,
+                            st.job(&h.id.0).is_some_and(|q| !q.oom_grants.is_empty()),
                         ),
                         drain_here: true,
                     })
@@ -583,7 +590,13 @@ impl Queue {
             });
         };
         let disk_mib = u64::from(job.spec.disk_gib) * 1024;
-        let est = st.estimate_on(&job.spec, q.place.sizing.as_ref(), name, q.evictions);
+        let est = st.estimate_on(
+            &job.spec,
+            q.place.sizing.as_ref(),
+            name,
+            q.evictions,
+            !q.oom_grants.is_empty(),
+        );
         if let Some(why) = Self::hint_refusal(Some(rd), Some((job, &est)), disk_mib) {
             return Some(why);
         }
@@ -629,7 +642,13 @@ impl Queue {
         if let Some(why) = rd.disk.and_then(|d| d.hold(disk_mib)) {
             return Err(why);
         }
-        let est = st.estimate_on(spec, q.place.sizing.as_ref(), LOCAL, q.evictions);
+        let est = st.estimate_on(
+            spec,
+            q.place.sizing.as_ref(),
+            LOCAL,
+            q.evictions,
+            !q.oom_grants.is_empty(),
+        );
         let pulling = r.is_some_and(|r| r.pull.is_some());
         // the machine's cores from its last probe (none yet: the job's own range stands)
         let cores = r
@@ -788,6 +807,19 @@ impl Queue {
                 off.push(refusal(name, why, Class::Transient, None));
                 continue;
             }
+            // no probe of it has answered this hub yet, so what it lacks is not known: a job that asks for features
+            // waits for the answer, and "never" is said of it only once it is in. An away machine is judged as away.
+            if !r.probed
+                && !job.spec.features.is_empty()
+                && !matches!(
+                    state,
+                    RunnerState::Unreachable { .. } | RunnerState::Sleeping { .. }
+                )
+            {
+                let why = WaitReason::Trust(format!("the hub waits for the answer of {name}"));
+                off.push(refusal(name, why, Class::Transient, None));
+                continue;
+            }
             let missing_bytes = match &inputs {
                 Some(f) if !r.synced.contains(&f.input_key) => overlay_bytes(f),
                 _ => 0,
@@ -801,7 +833,12 @@ impl Queue {
                 os: r.r.os,
                 // the runner's features are its probe's: a Mac's packages and tools (a missing one waits with its
                 // install line), a Linux runner's podman, gpu and kvm
-                features: advertised(&r.features, &r.r.enabled, &job.spec.project, r.r.trust),
+                // before its probe's answer nothing is known to be missing: its state says why it takes no job
+                features: if r.probed {
+                    advertised(&r.features, &r.r.enabled, &job.spec.project, r.r.trust)
+                } else {
+                    job.spec.features.clone()
+                },
                 // `runner upgrade` drains it: no new job until its bundle is swapped
                 state: if r.upgrade.is_some() {
                     RunnerState::Draining
@@ -820,7 +857,7 @@ impl Queue {
             });
         }
         // each candidate waits for its inputs to be made present there, or is refused where they can't be
-        self.cost_inputs(st, job, at, &mut cands, &mut off);
+        self.cost_inputs(st, q, at, &mut cands, &mut off);
         // a move off a frozen runner prefers the runner that has room, for the next attempt only: while that runner can
         // take the job it is the only candidate, and when it can't (down, refused, full) the job goes where it may
         if let Some(t) = &q.place.try_first
@@ -1028,6 +1065,31 @@ impl Queue {
             Some(why) => refusal(name, why, Class::Never, None),
             None => row,
         }
+    }
+
+    /// The largest cap that any machine that may take job ID (ready, busy, away or paused) gives it: its ceiling less
+    /// the runaway margin MARGIN_MIB, or the job's own maximum. None: one of them has not told its ceiling, or none may.
+    pub(super) fn most_cap(&self, st: &Core, id: &str, margin_mib: u64) -> Option<u64> {
+        let q = st.job(id)?;
+        let job = Self::forseti_job(&q);
+        let send = q.place.send.forseti(self.local_takes_jobs(st));
+        let ahead = st
+            .frozen(&q)
+            .as_deref()
+            .map_or(0, Frozen::commits_not_on_origin);
+        let mut most = None;
+        for (name, r) in &st.runners {
+            let row = refusal(name, WaitReason::DrainWaits, Class::Transient, None);
+            if Self::for_job(st, &job, &q, row, send, ahead).class == Class::Never {
+                continue;
+            }
+            let machine = r.ceiling_mib?.saturating_sub(margin_mib);
+            most = most.max(Some(forseti::ceiling::hard(
+                job.spec.mem_mib.max,
+                Some(machine),
+            )));
+        }
+        most
     }
 
     /// Every machine, this one first, with why it doesn't take JOB (QJOB in the store) now and how that ends: what kept
@@ -1415,6 +1477,13 @@ impl Queue {
             self.carry(b, st, fx, None, now, out);
             return;
         }
+        // what an attempt before it returned (it was shed, or its runner was lost) is not this one's to put back
+        if attempt > 1 && !(q.place.writes.is_empty() && q.spec.outputs.is_empty()) {
+            let dir = self.exec_root.join(&id);
+            for what in ["patch", "outputs"] {
+                forget_returned(b, &dir, what);
+            }
+        }
         let rr = st
             .runners
             .get_mut(name)
@@ -1451,7 +1520,15 @@ impl Queue {
         if let Some(rr) = st.runners.get(name) {
             // a requeue of a job whose suite selects rows runs only the rows without a result
             let cpu = st.cpu_limit_on(&job.spec, name, rr.r.os);
-            let spec = offer_spec(&job.spec, &q.place, st.rows.get(&id), cpu);
+            let mut spec = offer_spec(&job.spec, &q.place, st.rows.get(&id), cpu);
+            // the runner checks a pull against the project's `image` list again: the list as it is now, not as it was when
+            // the check was planned (a job that waited for the user's allow was refused there). A tree of no registered
+            // project has no list here
+            if spec.project != ProjectId::default()
+                && let Some(pull) = spec.derived.build.as_mut().and_then(|b| b.image.as_mut())
+            {
+                pull.allow = st.allow.list(&spec.project, "image");
+            }
             // and the attempt keeps that box: a time out ends the job naming it
             st.attempts.boxed(&r, spec.timeout_s);
             rr.session.send(Frame::Job {
@@ -1461,7 +1538,13 @@ impl Queue {
                 input_key: q.input.clone().unwrap_or_default(),
                 // the runner sizes the grant and its start gap from the job's history there
                 expected: Some(st.expected_on(&job.spec, name)).filter(Expected::known),
-                est: st.estimate_on(&job.spec, q.place.sizing.as_ref(), name, q.evictions),
+                est: st.estimate_on(
+                    &job.spec,
+                    q.place.sizing.as_ref(),
+                    name,
+                    q.evictions,
+                    !q.oom_grants.is_empty(),
+                ),
                 // the head's word goes with `no-job`, and with a job that answers the head's own pull
                 head: None,
             });

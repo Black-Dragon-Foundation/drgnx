@@ -453,7 +453,8 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
   or others still applies its entries; a bad entry is skipped. Any of those also drops every opt-in, since what the
   user meant to keep out is not known. Each problem is a warning (`warnings()`, for the doctor). A deny file or an
   entry that cannot be read also makes the list `Broken`, which stops the search: `SharedDeny::search` gives an error
-  then. The work graph reads `SharedDeny::now` and goes on with the entries that could be read.
+  then. The work graph reads `SharedDeny::now` and goes on with the entries that could be read, but no fault deletes a
+  record: `DenyList::waits` says so for each fault that drops the opt-ins, and `apply` (below) waits then.
 - **Paths are resolved, never trusted as text.** `check` resolves `..`, doubled slashes, a trailing `/` and links
   with `std::fs::canonicalize` (no `/proc`); a path that does not exist is resolved from its nearest existing parent,
   and a dangling link is followed to its target. A path is denied when its resolved form is, and also when the name
@@ -490,6 +491,15 @@ the store; the user's commands write them (call 8; question 5).
   (`{opt_ins, denied, ignored}`: the opt-ins that open something, the user's entries as `kind:path`, the
   warnings). Only `apply` writes that key (a test reads the sources); the `privacy:` key guard (`privacy::register`,
   called by `grants::register`) refuses every class but the user's.
+- **A file with a fault deletes nothing.** An excise cannot be taken back, so only a decision of the user deletes: a deny
+  entry added to a file that is right, or an opt-in taken out of one. While `DenyList::waits` (a deny file that is `Broken`,
+  gone since the hub started, writable by others, or has an entry of the wrong kind; an opt-in file that cannot be read, is
+  malformed or is writable by others), `apply` retires, excises, scrubs and writes nothing. Its report names the problem,
+  with no path, and says that nothing is removed until the file is right, so the hub sends the notice once for each
+  change of the files, and the doctor lists it. The applied state stays, so the first list with no fault is compared with
+  the last one that had none, with no restart. A new deny entry in a file that others can write waits too. **A deleted
+  opt-in file is a decision, not a fault:** a user who deletes it expects the notes to go, so every opt-in is revoked. An
+  entry of it that opens nothing (no such file, a glob) is no fault either: that opt-in goes.
 - **What the list now denies goes.** Every entity one of whose absolute paths (`deny::paths_of`) the list denies is
   retired with its current links (one tx, which reads the applied state and the denied entities itself, inside the
   writer: a write queued before it is seen, so nothing it stored with the old list stays; when nothing is denied
@@ -508,8 +518,12 @@ the store; the user's commands write them (call 8; question 5).
 - **The notice** is an `event` row (kind `status`, agent none) in the applied state's tx: "personal-file opt-ins
   changed: +X / −Y", then "; your deny list: +A / −B", "; N ignored", "; N excised" when non-zero: counts, never a
   path. `PrivacyReport.notice` carries the text; nothing is written and it is `None` when nothing changed.
-- **`tick(watch, writer, deny, home, config_dir)`**, from the hub's 2 s schema tick: at the first tick, and when
-  either file's `(mtime, size)` moved, it reloads the list into `deny`, then applies. The hub broadcasts a changed
+- **The mirrors end first.** The hub does not call `apply` itself, it calls `stjorn::records::mirror::apply_privacy`: in
+  one turn of the mirrors' queue each mirror whose file the same list denies ends, and its file stays as the user left
+  it ([records.md](records.md), "A file that the deny-list keeps out"). Then `apply` retires the records.
+- **`tick(watch, deny, home, config_dir, apply)`**, from the hub's 2 s schema tick: at the first tick, and when
+  either file's `(mtime, size)` moved, it reloads the list into `deny`, then gives it to `apply` (the hub's is
+  `apply_privacy`). The hub broadcasts a changed
   report as a `notice` event (`key` `privacy-opt-ins`, level `warning`) to every editor and wakes `coord/notify`. A
   failure (a store not ready) is said once and tried again at the next tick.
 - **`graph/privacy {reload, delete_copies?}`** does the same at once for the commands: load, swap, apply, then

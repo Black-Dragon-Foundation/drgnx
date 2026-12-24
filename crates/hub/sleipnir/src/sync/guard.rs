@@ -598,7 +598,7 @@ pub(crate) fn claim_live(b: &saman::Blocking, reg: &Register, id: &str) -> bool 
 /// `hold`, so no job takes the item meanwhile.
 struct Holds {
     _slot: Vec<Held>,
-    _files: Vec<std::fs::File>,
+    _files: Vec<eitri::LockFile>,
 }
 
 /// Takes what keeps a job off ITEM (kept at REL under ROOT) while it moves, or says why it can't go now.
@@ -940,6 +940,16 @@ fn restart_pass(
         acted += 1;
         if let Some(words) = reg.folder(&id).and_then(|now| folder.dropped(&now)) {
             annall::eline!("sleipnir serve: the restart: {id}: {words}");
+        }
+        // a job that died with the runner had no release, so its folder is owed the walk that a release owes (its tool may
+        // have copied a read-only input, over which the next job cannot write)
+        if folder.phase == Phase::Lent
+            && reg
+                .folder(&id)
+                .is_some_and(|f| f.phase == Phase::Free && !f.is_lost())
+            && let Err(e) = reg.folder_event(b, &id, None, |_| FolderEvent::SettleBegin)
+        {
+            tracing::warn!(id, error = %e, "the disk guard: a folder's walk could not be recorded");
         }
         // a merge that did not end stays `Changing(Merge)` and resumes (the settle scheduler's resumable merges): the
         // layers the record no longer names (merged by a `MergeStep`) go like any other

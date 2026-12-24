@@ -158,6 +158,12 @@ addition"); a per-user folder that can't be resolved refuses the launch. The tim
 awake while the job runs, and the verdict comes from `forseti::classify` like Linux's. A Mac has no pause, live
 resize, CPU weights or keys: those methods answer none or refuse.
 
+**Lent output folders.** A Mac has no mounts, so each folder the output pool lends an attempt is a symbolic link at the
+output's path under the source (`darwin::sandbox::link_pooled`), with the folder writable in the profile and the
+variable of an `env` output naming the link. A real folder at that path moves into the attempt folder (the link hides it,
+as a mount does). The links go when the attempt ends (`attempt_ended`), and a launch removes any that an earlier attempt
+left, so no job writes into a folder that was not lent to it. A folder under a layer is refused: a Mac has no overlay.
+
 **A Mac job's network** (`darwin::proxy`). A job the hub grants hosts (its `net_hosts`) gets Gleipnir's CONNECT proxy
 with that allow-list (`crate::net`, shared with Linux's job helper: no metadata service, no address that isn't public,
 connections only to public addresses), served by its own job-exec on a loopback port for the job's life; a Mac has no
@@ -205,8 +211,11 @@ first SIGKILLs the runner user's processes whose marker names this hub and an at
 **Machine-wide pressure** (`darwin::pressure`): a Mac has no PSI, so `DarwinPlatform::pressure` answers the
 kernel's own event instead (a `DISPATCH_SOURCE_TYPE_MEMORYPRESSURE` source, the level read once at start; no polling),
 and the controller's look takes it in place of PSI, as memory `some` of the system: *warn* is 3 %, *pressure* 6 % and
-*critical* 20 %, so the controller's targets hold, slow, shed and freeze on it as on Linux. Linux's platform answers
-none and keeps PSI (`the_platforms_pressure_event_holds_the_offers`).
+*critical* 20 %, so the controller's targets hold starts on it. A Mac can neither slow nor freeze a job, so *critical*
+has a rule of its own (`Signal::MemCritical`): each window it ends one job, the first of the rank and never a
+protected one, and it asks for no other until that job is gone and one full window more has passed. While the job stays,
+each window asks it again; after four windows the log names it as not ended, and another job may be ended. Linux's platform
+answers none and keeps PSI (`the_platforms_pressure_event_holds_the_offers`).
 
 ## The podman argv
 
@@ -569,6 +578,9 @@ Its socket appears at once (bound under a temporary name, then renamed); then it
 
 ### The recorder and the reducer (`helper::record`, `recorder`, `reduce`, `tables`, `facts`)
 
+Recorded keys are off until after v1. `serve` refuses a job with a `trace` spec (one that an older hub queued) before its
+command runs: `infra: pack`, "recorded keys are off until after v1". This section says how the recorder works when it is on.
+
 A traced container stage (`HelperSpec.record`) has a recorder in its helper (recorded keys). The runner decides that a stage
 is traced in `serve::platform::linux`: the stage has a `trace` spec, no `no_trace` reason, no network and no keys, the
 kernel answers `SECCOMP_GET_NOTIF_SIZES` (`njosn::probe::kernel`), and the job's own podman arguments hold
@@ -723,7 +735,7 @@ arrives; `jobs/peaks` reads those files (no migration). The pattern travels as `
 `JobExec.unit_from_argv`; one that does not compile is warned about and the plain rule used. The hub looks for the
 pattern in the stage's entry and not in its preset, so no job gets one yet and every peak uses the plain rule. A Mac job samples nothing.
 
-### `result.json` (`linux::result`)
+### `result.json` (`jobs::result`)
 
 `ResultJson { verdict, step?, infra, counts { ran, passed, failed, skipped, crashed }, rows [{ name, verdict, attempt,
 machine }], failing, machine, grant, wall_s, cpu_s, mem_peak_mib, peak_with_cache_mib, io_mib, written_mib, disturbed,
@@ -766,7 +778,7 @@ script that writes `drgnx-step N of M` to stderr before each step (`artifact::co
 takes the last mark in the log as the step (1 of 1 where there is none) and leaves the marks out of the tail. The hub
 reads it into the job's typed failure (`docs/develop/hub.md`, "Runners: the job store").
 
-### Row parsers (`linux::parse`)
+### Row parsers (`jobs::parse`)
 
 | Parser | Reads |
 |---|---|
@@ -783,16 +795,16 @@ verdict; the same row from two sources (`merge`) is an error. The fixtures are w
 than `expect.max_skipped`, is `suspect` (a set that silently ran nothing never passes), and the `exit` parser can't
 claim `min_ran` at all.
 
-### Test progress (`linux::testrun`, `serve::testfeed`)
+### Test progress (`jobs::testrun`, `serve::testfeed`)
 
-A stage's `progress` names a reader of its test output (`linux::testrun::READERS`; the hub's pack check,
+A stage's `progress` names a reader of its test output (`jobs::testrun::READERS`; the hub's pack check,
 `vordr::jobs::PROGRESS`, holds the same list). `serve` feeds the attempt's log to the reader as it sends it, and sends a
 `tests` frame (`proto::TestProgress`: counts, the total and the running tests) when the progress changed: at most one a
 second, the last state of the second wins, and one more when the attempt ends. A hub that reattaches at a log offset
 gets the log's start read again, so the progress is never stored. The frame is the whole progress, not a change.
 
 The one reader is `nextest`: the human status lines of cargo-nextest 0.9.152 (the version `test/container/mise.toml`
-pins; the fixture in `linux/testrun/` is assembled from real runs). The choice, and what it cannot do:
+pins; the fixture in `jobs/testrun/` is assembled from real runs). The choice, and what it cannot do:
 
 - The default status level prints no `START` line, so a test is "running" only once nextest calls it `SLOW` (after 60 s).
   The counts (`PASS`, `FAIL`, `SIG*`, `TIMEOUT`) and the `Starting N tests (K tests skipped)` line are exact.
@@ -804,11 +816,11 @@ pins; the fixture in `linux/testrun/` is assembled from real runs). The choice, 
 job-exec writes the `active` file (the time, in milliseconds) at each guard reading in which the job used CPU above the
 guard's floor; `serve` sends an `active` frame when it changes. A job-exec cannot send frames: it is a process of its own.
 
-### Cache hits (`linux::cachestats`)
+### Cache hits (`jobs::cachestats`)
 
-A cache of a pack may name a `stats` command and a reader (`linux::cachestats::READERS`; the hub's pack check,
+A cache of a pack may name a `stats` command and a reader (`jobs::cachestats::READERS`; the hub's pack check,
 `vordr::jobs::STATS_READERS`, holds the same list). The one reader is `cache-json`: the JSON of sccache 0.19.0's
-`--show-stats --stats-format json` (the fixture in `linux/cachestats/` is hand-written from that version's documented
+`--show-stats --stats-format json` (the fixture in `jobs/cachestats/` is hand-written from that version's documented
 shape, not captured), whose `stats.cache_hits.counts` and `stats.cache_misses.counts` it sums over the languages. A
 count it cannot find makes no stats; hits and misses both zero make none either (no cache was used).
 
@@ -1134,7 +1146,11 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   and no digest is recorded (a share that stopped between a link and its rename may leave a side name that the hash
   did not read). A serve killed in a share leaves a side name `<file>.drgnx-link` in the part; the resumed commit
   removes each such name whose `<file>` is beside it (`blobs::clear_dead_sides`) before it reads the tree, so neither
-  the artifact nor its digest holds one, and a job's own file of that suffix with no file beside it stays. The store is one `Blobs` item of the register (id `blobs`): sized by its walk,
+  the artifact nor its digest holds one, and a job's own file of that suffix with no file beside it stays.
+  The runner's own names leave no trace in the times of a job's folders: after each link, each removal of a side name
+  and the write of a fetch's record, the folder has its modified time back (`blobs::keeping_time`). A tool that reads a
+  folder's time (cargo's `rerun-if-changed` on a vendored folder) then sees no change. Times are no part of the digest.
+  A linked file has the time of its blob, which is the time of the first artifact that held it. The store is one `Blobs` item of the register (id `blobs`): sized by its walk,
   pinned, `Style::Never`, never removed by age or budget. A blob goes only by the removal event: `guard::empty` of an
   `Artifact` item, and the guard's restart, call `sweep`, which removes each store entry with link count 1 (a part
   that an artifact file holds has count 2, so a sweep never breaks a commit in progress). Each byte is sized once, at the
@@ -1810,7 +1826,11 @@ attempt ends.
   (`Pool::settle_writable`) takes the folder's `hold`, makes its files and folders writable by their owner
   (`make_writable`, no link followed) and records `settle-end`; its content is as it was. The serve's log names the time
   as `outputs-writable`. A restart leaves a settling folder as it is (the hello runs the walk again), because a walk
-  changes modes only. A layer that merged brings its files with the modes the job's tool gave them, so the merged folder owes the walk too (`Pool::finish_layers` records `settle-begin` after the merge); a dropped layer changed nothing and owes none.
+  changes modes only. The folder of a job that died with its runner had no release, so the restart (`guard::restart`)
+  records `settle-begin` for it. A layer that merged brings its files with the modes they have in the layer (one that an earlier runner closed can hold read-only copies), so the merged folder owes the walk too (`Pool::finish_layers` records `settle-begin` after the merge); a dropped layer changed nothing and owes none.
+  A job can stack on a closed layer before that merge and its walk, so the release of a good layer makes the layer's own
+  files writable first (`Pool::release_layer`): a layer holds only what its job wrote, no link of a file outside it. The
+  walk changes files and folders only, never the overlay's record of a removed file.
 - **Where results are read.** `LaunchReq::pooled` carries the leased `data/` paths; `prepare` mounts them
   (`output_mounts`). The runner reads the build output from the lease, never from the slot. A `mount` output also gets an
   empty mountpoint in the source.
@@ -2065,7 +2085,8 @@ and podman's own failure would read as the job's.
 **A listing that fails.** `serve::listing` reads how the units command ended. Its own exit code, or a list that names no
 unit, ends the attempt red: `listing failed: WHY` and the end of its error output are the tail of the attempt's step.
 Exit 125 (podman could not start the container), a signal, or a failure in an empty source folder ends it as
-`infra: setup`. The job's command does not run in these cases, and the runner sends no `units`.
+`infra: setup`; a units command that the runner cannot expand (an unknown placeholder) is the pack's fault, `infra: pack`,
+as it is for the job's own command. The job's command does not run in these cases, and the runner sends no `units`.
 
 The three `units` frames, for a stage that keeps pass records per unit, have two phases when the stage has output keys
 (`keys = "output"`, protocol 19; the guide is `docs/guide/job-packs.md`, "Output keys"):
@@ -2196,7 +2217,10 @@ after 45 s without a frame (the hub pings every 10 s, and so does `serve`). Noth
 connections the runner has its folder and, with linger, the attempts still running in their own units. It is blocking
 and threaded (`serve::frame_loop`): one thread reads frames, the main loop handles them and ticks after each event or at the nearest deadline no event can replace (`Serve::next_wait`: the ping, the link-lost bound, a held attempt's grace, a parked units plan; an idle runner wakes only for the ping), and one
 writer thread (`serve::outbox`) writes the loop's frames from a bounded queue (1024 frames, a start value). The loop never
-waits on the link: a full queue ends the link at once, and the attempts run on in their units. The fault names what
+waits on the link: a full queue ends the link at once, and the attempts run on in their units. A frame for an attempt
+that a blocking call holds waits for that call ("one call at a time per attempt", `serve::calls`); a `cancel` of an
+attempt that has not started does not wait for the calls that bring its inputs, so a fetch that does not come back
+cannot keep a stopped job. The fault names what
 filled the queue (frames by kind) and whether the writer was inside a write; it does not claim that the hub did not read
 (proof run 10j2: the hub's reader was current, and the logs of five builds filled the queue). The log pump is the one
 producer of many frames, so it keeps to a mark: while more than half the queue is held (`Backlog::above_mark`) it makes
@@ -2400,11 +2424,16 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   starts the pass event and leaves its need in `Link::disk_waits`: the hub offers the job again only on a newer `state`
   whose disk covers it, never at a tick. The `state` carries the disk with the memory under one version (protocol 11).
 - **The disk's own state is read where admission reads it, and said at events.** The Linux platform fills
-  `MachineState::disk_health` from the adapters' reading of the runner folder's filesystem (`statvfs` read-only flag, the
-  network flag, btrfs's unallocated bytes from sysfs, no root), so an offer is refused `DiskReadOnly` or `DiskAlloc`. No pass can end
-  those: the refusal is followed at once by the `disk` frame (its `fs` rows carry `read_only`, its `btrfs_unallocated`), and
-  every disk event after it (a job's end, an output commit) reports again until an offer is admitted (`Serve::health_owed`), so
-  the hub ends its hold when a report says the disk is fine. No timer reads it.
+  `MachineState::disk_health` from the adapters' reading of the runner folder's filesystem (`statvfs`'s read-only flag, no root),
+  so an offer is refused `DiskReadOnly`. No pass can end that: the refusal is followed at once by the `disk` frame (its `fs`
+  rows carry `read_only`), and every disk event after it (a job's end, an output commit) reports again until an offer is
+  admitted (`Serve::health_owed`), so the hub ends its hold when a report says the disk is fine. The refused offer also arms
+  the free-space check below: an idle runner has no disk event, and the check's report ends the hold there.
+- **Unallocated space and a network disk only tell.** `forseti::disk::SPACE_RULES_ACT` is off, so `FsReading::health` hands
+  admission no `unallocated` and no `network` (`DiskAlloc`, `DiskNetwork`), and no guard pass is forced by btrfs's
+  allocation. Unallocated is not free: a btrfs with much free space inside its chunks can have 0 unallocated, and a removal
+  does not always give a chunk back, so the rules would remove every cache again and hold jobs with no end. They must count
+  the free space inside the chunks before they act.
 - **Sizes are read at the item's own events.** An item added with no bytes, and one a job used (`Register::touch`), is
   `Measuring` until `Register::measure` reads it (a job's end, a start, a new pool folder), by its extent map
   (`eitri::tree_extents`: `FS_IOC_FIEMAP`, bounded by `ITEM_EXTENTS` and `ITEM_BUDGET`; a read that reaches a bound is
@@ -2536,8 +2565,10 @@ longer than a fixed 60 s on a loaded machine and the attempt could not start): `
 deadline for the window, and at its end reads the process group's work (`draugr::progress::group_work`: CPU ticks of
 `/proc/PID/stat` and `rchar` + `wchar` of `/proc/PID/io`); a group that worked gets the deadline armed again, one that did
 not is killed ("made no progress for N s"). A slow tool that works is never failed; the job's own time box is the only
-absolute bound. Where `/proc` is not there (macOS) the window's end kills, as before. In `serve::disk`, btrfs under 16 GiB plans with `Extra::force_floor` (the floor evictions are then ordered, as
-`df` doesn't show the shortage), `apply` records `Evicted::freed` as the `df` change around each removal, and the
+absolute bound. On macOS `group_work` reads the group from `proc_listpgrppids` and each member's CPU time and disk bytes
+from `proc_pid_rusage`; bytes of pipes and sockets are not counted there. A Mac stage's unit listing has the same kind
+of bound. In `serve::disk`, btrfs under 16 GiB would plan as if below the stop floor (the floor evictions are then ordered, as
+`df` doesn't show the shortage), but the rule is off (`forseti::disk::SPACE_RULES_ACT`); `apply` records `Evicted::freed` as the `df` change around each removal, and the
 `Ratios` kept per kind scale what the quota counts a removal to give back. `plan_with` takes the merged set
 (`Pins::merged`) first, then build output idle over two hours. A read-only tree is made writable by its owner to be
 emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_evictions.freed` (migration 16).
@@ -2579,7 +2610,8 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
   3. Slot leases (`slot::Held`): dropped with the live entry, by `Drop`; the same life, no record of their own.
   4. Scratch folders (marked `scratch`): removed at the attempt's end. One that the job's `job-exec` still holds then
      (desktop, 2026-12-21 and 22: 26 times; two folders of 17 and 23 GB stayed until the disk guard) goes when that process
-     ends: the call `gone` finds it (`outputs::end_scratches`), one waiter for the folder asks the kernel for its `hold`
+     ends: the call `gone` finds it (`outputs::end_scratches`: one probe of `hold` and `seed` decides, so a folder goes or
+     is named with the lock that is held), one waiter for the folder asks the kernel for that lock
      (`Serve::wait_output`), and the lock's grant owes a look, whose end removes the folder. No timer. A lease takes `hold`
      before it writes the mark, so the cleanup never takes the folder of a lease that starts; a crash between the two leaves
      an empty folder that the next cold start takes. A crash of the runner leaves the rest for `trash_unfinished` at the next
@@ -2601,6 +2633,13 @@ cgroups and PSI); `DarwinPlatform` is a Mac's ("A Mac runner", above). What a pl
 | cleanup | `cleanup` | containers, units, attempt folders, bundles (`serve::cleanup`) |
 | disk | `df`, `btrfs_unallocated`, `disk_quota_gb` | `statvfs` of the root (with `test-hooks`, the facts file's disk); `/sys/fs/btrfs`; `runner.conf`'s `[disk] quota_gb` |
 
+**No method has a default body**, so each platform states its own answer for each. A platform that lacks a feature says
+so with a type, never with a success that did nothing: an action answers an error that names why (`reclaim`,
+`set_properties`, `arm_pressure`, `arm_presence`, `island` on, `artifact_done`, `pause`), and a question answers none or
+false (`weight_unit`, `cgroups`, `job_procs`, `job_cgroup`, `telemetry_source`, `pressure_read`, `can_view`,
+`view_classes`, `btrfs_unallocated`, `podman_df`). A Mac reads its `runner.conf` as Linux does (`OwnerConf`), says that
+it has no IO pressure information, and has no cgroups, so the pool writes no runner weight there.
+
 A platform that has no pause or CPU weights says so (`weight_unit` answers none), and the
 loop skips them. The rows in `serve/platform_tests.rs` run the loop on a fake platform: hello and probe answer from
 it, and an attempt goes from offer to `finished` through its `launch`, `active` and `kill`.
@@ -2613,6 +2652,13 @@ output, make)`** runs the same protocol loop on any reader and writer (a socket 
 `make` builds, so a runner needs no ssh: the hub's LOCAL runner (`hub.md`, "The local runner") is `run_on` on a thread
 of the hub's process, and the cross-path test runs one gate job through it and through a second `serve`, each on a
 `Fake`, and compares the verdict, the units and the history.
+
+An attempt's container has one plan (`serve/platform/container.rs`): what the machine gives each container, the
+attempt's resolved parts, and the container's request. The job, its units listing and the `Fake` all make theirs there,
+so the `Fake` refuses a job that podman's arguments refuse on a real runner (an image that is not pinned by digest,
+`build-net` for a job that builds no artifact), and `Calls.containers` holds the arguments. The `Fake` has no artifact
+store: an attempt that uses or builds an artifact has no container there. A test's image is pinned by digest too
+(`serve::TESTS_IMAGE`).
 
 **`serve::Hand`** (feature `fake-platform`) is `serve` driven by hand, for the runner model (`testing.md`, "The runner
 model"): `Hand::start(b, cfg, out, platform)`, then `frame`, `tick` and `event` (`HandEvent`: folders or units changed,
@@ -2808,7 +2854,7 @@ whose folder it did not read; and it never stops what the serve's live map holds
 attempts whose record counts), whatever the reads say. `SystemHost` reads the containers before the slices.
 
 - containers of its prefix labelled `drgnx.runner=<hub id>` whose `drgnx.job` attempt doesn't run, the job's
-  container (`<prefix>-<run id>`) before its relay sidecar (`<prefix>-px-<run id>`): `linux::sweep::leftovers`, the
+  container (`<prefix>-<run id>`) before its relay sidecar (`<prefix>-px-<run id>`): `jobs::sweep::leftovers`, the
   sweep the hub shares, over `podman ps -a --format json` (a running job's sidecar stays). An attempt keeps its
   containers while it is held; while its folder of this hub is read alive and its slice `drgnx-runner-work-<run
   id>.slice` is up (`cleanup::slices`, from `systemctl --user list-units`; when that can't be asked, the folders alone

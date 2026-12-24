@@ -622,6 +622,24 @@ fn still(deny: &SharedDeny, list: &Arc<DenyList>) -> bool {
     deny.vectors().is_some_and(|now| Arc::ptr_eq(&now, list))
 }
 
+/// The entities ROWS (each with its version) are skipped for MODEL, because LIST denies them; false, and nothing is written,
+/// when DENY has another list by now: `privacy::apply` took the old list's skips away, and none may come after.
+fn skip_denied(
+    tx: &mut urdr::graph::Tx<'_>,
+    deny: &SharedDeny,
+    list: &Arc<DenyList>,
+    model: &str,
+    rows: &[(i64, i64)],
+) -> Result<bool, CoordError> {
+    if !still(deny, list) {
+        return Ok(false);
+    }
+    for (n, ver) in rows {
+        vec_skip(tx, *n, model, *ver, SKIP_DENIED).map_err(CoordError::from)?;
+    }
+    Ok(true)
+}
+
 /// The `tx` row of the embedder's writes.
 pub fn meta() -> TxMeta {
     TxMeta::new("hub", Class::System, "embedder")
@@ -848,16 +866,7 @@ async fn fill_scoped(
             let (m, rows) = (embedders[first].model(), refused.clone());
             let (lists, judge) = (deny.clone(), Arc::clone(&list));
             let wrote = db
-                .write(meta(), move |tx| {
-                    // under another list by now: `privacy::apply` took the old list's skips away, and none comes after
-                    if !still(&lists, &judge) {
-                        return Ok(false);
-                    }
-                    for (n, ver) in &rows {
-                        vec_skip(tx, *n, &m, *ver, SKIP_DENIED).map_err(CoordError::from)?;
-                    }
-                    Ok(true)
-                })
+                .write(meta(), move |tx| skip_denied(tx, &lists, &judge, &m, &rows))
                 .await;
             match wrote {
                 Ok(true) => denied += refused.len(),
@@ -2637,7 +2646,8 @@ pub(crate) mod tests {
                 let deny = SharedDeny::load(b, &home, &config);
                 let writer = db.graph_writer().unwrap().clone();
                 let mut watch = norn::privacy::Watch::default();
-                norn::privacy::tick(&mut watch, &writer, &deny, &home, &config).await;
+                let apply = |list| norn::privacy::apply(&writer, list);
+                norn::privacy::tick(&mut watch, &deny, &home, &config, apply).await;
 
                 put(&db, "task:open", None, "in the open", json!({})).await;
                 let source = format!("spec {}", home.join("den/burrow.md").display());
@@ -2654,7 +2664,7 @@ pub(crate) mod tests {
                     }
                     Trouble::Goes => eitri::fs::remove_file(b, &file).unwrap(),
                 }
-                norn::privacy::tick(&mut watch, &writer, &deny, &home, &config).await;
+                norn::privacy::tick(&mut watch, &deny, &home, &config, apply).await;
                 let norn::deny::DenyState::Stopped(broken, _) = deny.state() else {
                     panic!("{trouble:?}: the list has no problem: {:?}", deny.state());
                 };
@@ -2673,7 +2683,7 @@ pub(crate) mod tests {
                 assert_eq!(d.next_in(until, &deny), None, "it waits for the list");
 
                 eitri::replace_file(b, &file, right.as_bytes()).unwrap();
-                norn::privacy::tick(&mut watch, &writer, &deny, &home, &config).await;
+                norn::privacy::tick(&mut watch, &deny, &home, &config, apply).await;
                 ticks(&mut d, &db, &[&toy], &deny, counts(&db).1, until, until + MIN * 2).await;
                 assert_eq!(
                     toy.texts(),
@@ -2774,6 +2784,58 @@ pub(crate) mod tests {
                     assert_eq!(first.sent.load(std::sync::atomic::Ordering::SeqCst), BATCH);
                     assert_eq!(next.texts(), Vec::<Vec<String>>::new());
                 }
+            })
+        })
+        .unwrap();
+    }
+
+    /// An entity that an old list denies gets no skip row when another list came before the write: nothing would take the row
+    /// away again, so an entity that is allowed now would wait for its next edit.
+    #[test]
+    fn a_skip_judged_by_an_old_deny_list_is_not_written() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                put(&db, "task:a", None, "one", json!({})).await;
+                let deny = allow_all(b, dir.path());
+                let old = deny.vectors().unwrap();
+                let skip = async |list: Arc<DenyList>| {
+                    let deny = deny.clone();
+                    db.write(meta(), move |tx| {
+                        let e = urdr::graph::entity::by_id(tx.sql(), "task:a")?.expect("stored");
+                        skip_denied(tx, &deny, &list, "fake", &[(e.n, e.ver)])
+                    })
+                    .await
+                    .unwrap()
+                };
+                let skips = async || {
+                    db.read(|c| {
+                        Ok(
+                            c.query_row("select count(*) from entity_vec_skip", [], |r| {
+                                r.get::<_, i64>(0)
+                            })?,
+                        )
+                    })
+                    .await
+                    .unwrap()
+                };
+
+                let config = dir.path().join("config");
+                eitri::fs::create_dir_all(b, &config).unwrap();
+                let other = json!({"version": 1, "entries": [{"kind": "folder", "path": dir.path().join("den")}]});
+                eitri::replace_file(
+                    b,
+                    &config.join(norn::deny::DENY_FILE),
+                    other.to_string().as_bytes(),
+                )
+                .unwrap();
+                deny.set(allow_all(b, dir.path()).now());
+                assert!(!skip(old).await, "the list that judged is not in force");
+                assert_eq!(skips().await, 0);
+
+                assert!(skip(deny.vectors().unwrap()).await);
+                assert_eq!(skips().await, 1);
             })
         })
         .unwrap();

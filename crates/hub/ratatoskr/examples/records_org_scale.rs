@@ -156,6 +156,9 @@ async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
     let file = state.join(urdr::graph::WORK_DB);
     let db = ratatoskr::clock::blocking(move |b| CoordDb::spawn(b, file)).await?;
     let mirrors = Mirrors::default();
+    // the hub's own start does this: no read and no mirror move runs before its owner
+    let owners = saman::tree::Tree::new("records-rep", saman::tree::Mode::InOrder);
+    mirrors.start(&owners);
     let (home, config) = (state.join("home"), state.join("config"));
     let deny =
         ratatoskr::clock::blocking(move |b| std::sync::Arc::new(DenyList::load(b, &home, &config)))
@@ -188,6 +191,12 @@ async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
     let t = stund::Instant::now();
     status_core(&db, &mirrors, None).await.map_err(fail)?;
     let status_ms = ms(t);
+    let ends = owners.stop(&saman::Cancel::new()).await;
+    if !ends.iter().all(|(_, end)| end.is_clean()) {
+        return Err(villa::Error::internal(format!(
+            "the records' owners did not end: {ends:?}"
+        )));
+    }
     Ok([cold_ms, again_ms, sync_ms, status_ms])
 }
 

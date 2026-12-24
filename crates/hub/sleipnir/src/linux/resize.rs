@@ -4,6 +4,7 @@
 use super::run;
 use std::path::{Path, PathBuf};
 
+#[track_caller]
 fn podman(b: &saman::Blocking, args: &[&str]) -> villa::Result<String> {
     let out = run::limited(b, Path::new("podman"), args, &[], run::SYSTEMCTL_LIMIT)?;
     if out.status.success() {

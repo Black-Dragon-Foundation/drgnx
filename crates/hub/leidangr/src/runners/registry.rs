@@ -771,6 +771,8 @@ impl Registry {
             }
             Ok((hello.expect("hello-ok"), result.expect("probe-result")))
         };
+        let ping = self.cfg.queue.link_of(&cfg.name).sane().ping();
+        let read = step::pinged(&mut tx, ping, read);
         let ((boot_id, linger, mut missing), (facts, more, limits, features)) =
             crate::clock::timeout(PROBE, read).await.map_err(|_| {
                 failed(format!(
@@ -890,20 +892,21 @@ impl Registry {
             return Err(refused(why.clone()));
         }
         let mac = bundle_dir == MAC_BUNDLE;
-        tokio::fs::read(self.cfg.bundles.join(bundle_dir).join("sleipnir"))
-            .await
-            .map_err(|_| {
-                refused(if mac {
-                    format!(
-                        "no runner bundle for {MAC_BUNDLE}: macOS CI builds it, and `ratatoskr update` installs it"
-                    )
-                } else {
-                    format!(
-                        "no runner bundle for {arch}: {}",
-                        bundle::build_hint(Some(arch))
-                    )
-                })
+        let file = self.cfg.bundles.join(bundle_dir).join("sleipnir");
+        tokio::fs::read(&file).await.map_err(|_| {
+            refused(if mac {
+                format!(
+                    "no runner bundle for {MAC_BUNDLE}: the hub has no {}. Build `sleipnir` on a Mac, from the hub's \
+                     commit, and copy it there (docs/guide/runners.md, \"Add a Mac\")",
+                    file.display()
+                )
+            } else {
+                format!(
+                    "no runner bundle for {arch}: {}",
+                    bundle::build_hint(Some(arch))
+                )
             })
+        })
     }
 
     /// The hub's bundle for BUNDLE_DIR copied over CFG's sessions into `<ROOT>/bin/<version>/`, each file checked
@@ -2274,6 +2277,7 @@ mod tests {
         /// The transport's [`Budgeted::refuse`]; only the rows of `link_close` that need the test hooks set it.
         #[cfg(feature = "test-hooks")]
         refuse: Arc<Mutex<Option<String>>>,
+        slow_probe: Arc<Mutex<Option<u32>>>,
         _pump: crate::clock::Spawned<()>,
         _dir: tempfile::TempDir,
         /// The stop tree of the registry's owners; strict, and the last field: the registry's drop asks its owners first.
@@ -2340,6 +2344,7 @@ mod tests {
         let inputs = Arc::new(Mutex::new(vec![]));
         let keys = Arc::new(Mutex::new(None));
         let (serve_end, refuse) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
+        let slow_probe = Arc::new(Mutex::new(None));
         let reg = Registry::new(Cfg {
             transport: Arc::new(Budgeted {
                 budget: Arc::new(tokio::sync::Semaphore::new(3)),
@@ -2351,6 +2356,7 @@ mod tests {
                 keys: keys.clone(),
                 serve_end: serve_end.clone(),
                 refuse: refuse.clone(),
+                slow_probe: slow_probe.clone(),
             }),
             store: store.clone(),
             queue: q.clone(),
@@ -2382,6 +2388,7 @@ mod tests {
             serve_end,
             #[cfg(feature = "test-hooks")]
             refuse,
+            slow_probe,
             _pump: pump,
             _dir: dir,
         }

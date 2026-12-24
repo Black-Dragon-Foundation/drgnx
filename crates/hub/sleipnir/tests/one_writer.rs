@@ -21,7 +21,12 @@ const PROPERTIES: [&str; 12] = [
 
 /// Files that only read a property (or print one) and are not a write: the probe's reads, the progress guard's reads and
 /// the bench's report.
-const READERS: [&str; 4] = ["linux/probe.rs", "linux/progress.rs", "bench.rs", "main.rs"];
+const READERS: [&str; 4] = [
+    "linux/probe.rs",
+    "linux/progress.rs",
+    "bench.rs",
+    "platform/linux/modes.rs",
+];
 
 /// The Rust files under DIR, with their path below ROOT.
 fn sources(b: &saman::Blocking, root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {

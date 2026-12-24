@@ -5,7 +5,7 @@
 //! also ends within a bound.
 
 use draugr::{Opts, PassFd, Redirect, Spec, env, spawn_with};
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -40,11 +40,9 @@ fn quick() -> Spec {
 }
 
 fn pipe() -> (OwnedFd, OwnedFd) {
-    let mut fds = [0; 2];
-    // SAFETY: pipe2 fills two descriptors.
-    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
-    // SAFETY: pipe2 just made these two descriptors; nothing else owns them.
-    unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
+    // close-on-exec at both ends, on Linux and on a Mac
+    let (read, write) = std::io::pipe().expect("a pipe");
+    (read.into(), write.into())
 }
 
 /// One probe child, started with `inherit_fds`, told to print when the caller sends the line.

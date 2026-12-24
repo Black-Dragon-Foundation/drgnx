@@ -137,6 +137,156 @@ fn a_listing_of_one_unit_has_a_record_only_from_a_green_run() {
     .unwrap();
 }
 
+/// The pass records of Q's store: each unit with its tests, and whether it is empty.
+fn records(q: &Queue) -> Vec<(String, u32, bool)> {
+    q.core(|st| {
+        st.store.read_sync(|c| {
+            c.prepare("select unit, tests, empty from job_unit_pass order by unit, at, key")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        })
+    })
+}
+
+/// Unit job ID at a tree where the file of UNIT has the blob BLOB.
+fn edited(id: &str, unit: &str, blob: &str) -> Submit {
+    use forseti::passkey::TreeFile;
+    let mut s = unit_job_as(id, forseti::Role::Author);
+    let mut files = unit_files();
+    files.retain(|f| f.path != format!("{unit}/f"));
+    files.push(TreeFile::new(format!("{unit}/f"), 0o100644, blob));
+    let pack = s.place.pack.as_mut().unwrap();
+    pack.units.as_mut().unwrap().files = Some(Arc::new(files));
+    s
+}
+
+/// What the summary of the stage `nextest` of JOB says of its counts (REUSED: the tree of a stage that records answered).
+fn counted(q: &Queue, job: &str, reused: Option<&str>) -> Option<String> {
+    let (job, reused) = (job.to_string(), reused.map(String::from));
+    q.core(move |st| {
+        st.store.read_sync(move |c| {
+            crate::runners::job::passes::counted_in(c, &job, "nextest", reused.as_deref())
+        })
+    })
+}
+
+// [D] a unit with no test in a run that counted tests has a record of its own kind, "empty"; a run that counted none (a lint)
+// has no empty unit; the one unit of a listing of one has the count of the whole report
+#[test]
+fn a_unit_with_no_tests_is_recorded_as_empty() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let unit = |u: &str, n, empty| (u.to_string(), n, empty);
+            for (listing, rows, want) in [
+                (
+                    UNITS,
+                    &["u1::t", "u1::v"][..],
+                    vec![unit("u1", 2, false), unit("u2", 0, true)],
+                ),
+                (UNITS, &[], vec![unit("u1", 0, false), unit("u2", 0, false)]),
+                ("u1 u1\n", &["u1::t", "n::x"], vec![unit(".", 2, false)]),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let (q, _rx) = test_queue(b, dir.path(), None, true);
+                let (mut heard, _link) = up(&q);
+                let (r, _) = listed_plan(b, &q, &mut heard, "x1", listing, None, 1).await;
+                passed(&q, &r, rows);
+                assert_eq!(records(&q), want, "{listing:?} {rows:?}");
+            }
+        })
+    })
+    .unwrap();
+}
+
+// [D] an edit of a unit that had no test: its run alone would run no test, and a test tool is then red over good code. The
+// unit with the fewest tests runs beside it, and only the edited unit gets a record. An edit of a unit with tests runs
+// that unit alone
+#[test]
+fn a_unit_that_had_no_tests_runs_beside_one_that_has() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _link) = up(&q);
+            let (r, _) = listed_plan(b, &q, &mut heard, "x1", UNITS, None, 1).await;
+            passed(&q, &r, &["u1::t"]);
+            let s = edited("x2", "u2", "b2-new");
+            let (r, plan) = listed_plan_of(b, &q, &mut heard, s, UNITS, None, 2).await;
+            assert_eq!(
+                plan["argv"],
+                json!(["run", "--package=u1", "--package=u2"]),
+                "{plan}"
+            );
+            let before = records(&q).len();
+            passed(&q, &r, &["u1::t"]);
+            assert_eq!(records(&q).len(), before + 1, "only u2 has a new record");
+            let s = edited("x3", "u1", "b1-new");
+            let (_, plan) = listed_plan_of(b, &q, &mut heard, s, UNITS, None, 3).await;
+            assert_eq!(plan["argv"], json!(["run", "--package=u1"]), "{plan}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] the summary of a check says how many tests ran, how many the records of the other units hold, and which units have
+// none: for a whole run, a part run, a run that skipped all, and a stage that records answered with no job
+#[test]
+fn a_stage_says_how_many_tests_ran_and_how_many_its_records_hold() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _link) = up(&q);
+            let (r, _) = listed_plan(b, &q, &mut heard, "x1", UNITS, None, 1).await;
+            passed(&q, &r, &["u1::t", "u1::v"]);
+            assert_eq!(
+                counted(&q, "x1", None).as_deref(),
+                Some("nextest: 2 tests ran; no test in 1 unit: u2")
+            );
+            let s = edited("x2", "u1", "b1-new");
+            let (r, _) = listed_plan_of(b, &q, &mut heard, s, UNITS, None, 2).await;
+            passed(&q, &r, &["u1::t"]);
+            assert_eq!(
+                counted(&q, "x2", None).as_deref(),
+                Some("nextest: 1 test ran; no test in 1 unit: u2")
+            );
+            let s = edited("x3", "u2", "b2-new");
+            let (r, _) = listed_plan_of(b, &q, &mut heard, s, UNITS, None, 3).await;
+            passed(&q, &r, &["u2::t", "u2::v", "u2::w"]);
+            let part = "nextest: 3 tests ran; 2 tests in the records of 1 unit";
+            assert_eq!(counted(&q, "x3", None).as_deref(), Some(part));
+            let s = edited("x4", "u2", "b2-new");
+            let (r, plan) = listed_plan_of(b, &q, &mut heard, s, UNITS, None, 4).await;
+            assert_eq!(plan["skip"], true, "{plan}");
+            passed(&q, &r, &[]);
+            let none = "nextest: no test ran; 5 tests in the records of 2 units";
+            assert_eq!(counted(&q, "x4", None).as_deref(), Some(none));
+            // the latest listing at the tree gives the keys; `x3` is the job whose record answered
+            assert_eq!(counted(&q, "x3", Some("t1")).as_deref(), Some(none));
+        })
+    })
+    .unwrap();
+}
+
+// [D] a stage that counts no test (a lint) says nothing of tests
+#[test]
+fn a_stage_that_counts_no_tests_says_nothing_of_them() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _link) = up(&q);
+            let (r, _) = listed_plan(b, &q, &mut heard, "x1", UNITS, None, 1).await;
+            passed(&q, &r, &[]);
+            assert_eq!(counted(&q, "x1", None), None);
+        })
+    })
+    .unwrap();
+}
+
 // [D] a stage whose listing failed is red with the words "listing failed", so that nobody looks for a failed test; a red
 // with a step of its own says nothing here
 #[test]

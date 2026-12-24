@@ -59,6 +59,7 @@ mod owner;
 mod place;
 mod refusals;
 mod routes;
+mod slot;
 mod stored;
 mod tests_feed;
 mod units;
@@ -80,6 +81,9 @@ pub use handle::TestQueue;
 pub use inputs::build_id as artifact_build_id;
 pub use live::{Activity, LiveRow, quiet_since};
 pub use owner::Out;
+pub use slot::Slot;
+#[cfg(test)]
+use slot::{OWNER_THREADS, OwnerCount};
 pub use tests_feed::{Sink as TestsSink, TestsFeed};
 pub use watch::RECENT_FRAMES;
 pub(super) use words::turned_down_words;
@@ -648,6 +652,7 @@ fn new_job(b2: &saman::Blocking, s: &Submit, now: u64) -> QJob {
         frozen_attempt: None,
         freeze_reruns: 0,
         lends: vec![],
+        reds: vec![],
         attempt: 0,
         phase: Phase::Held(Held::Needs(vec![])),
     }
@@ -1359,6 +1364,14 @@ struct Piece<'a> {
 /// `.kept`: its size, when it stayed on the runner for a fetch).
 pub fn returned_file(dir: &std::path::Path, what: &str, ext: &str) -> PathBuf {
     dir.join(format!("returned.{what}{ext}"))
+}
+
+/// Every [`returned_file`] of WHAT in DIR goes.
+fn forget_returned(b: &saman::Blocking, dir: &std::path::Path, what: &str) {
+    for ext in ["", ".part", ".left", ".kept"] {
+        let file = returned_file(dir, what, ext);
+        annall::done(eitri::fs::remove_file(b, file), "std::fs::remove_file");
+    }
 }
 
 /// Appends BYTES at the end of the file at PATH.
@@ -2508,7 +2521,7 @@ impl Queue {
     /// with PARSER and recorded as that attempt's: a runner sends its `row` frames at an attempt's end, and a lost attempt
     /// sends none.
     fn rows_from_log(&self, st: &mut Core, job: &str, n: u32, parser: &str, log: &[u8]) {
-        use sleipnir::linux::parse;
+        use sleipnir::jobs::parse;
         let Some(a) = st.attempts.attempt(job, n) else {
             return;
         };
@@ -2702,6 +2715,19 @@ impl Queue {
             .map(|r| r.r.arch.clone())
             .find(|a| !a.is_empty())
             .unwrap_or_else(|| LOCAL_ARCH.to_string())
+    }
+
+    /// The [`forseti::MAC_ID`] feature that every Mac runner offers. None: there is no Mac runner, one offers none (not
+    /// probed, or it does not say its Command Line Tools version), or two differ: then no record answers a Mac stage.
+    pub(super) fn mac_id_in(&self, st: &mut Core) -> Option<String> {
+        let mut one: Option<&String> = None;
+        for r in st.runners.values().filter(|r| r.r.os == Os::Macos) {
+            let id = r.features.iter().find(|f| f.starts_with(forseti::MAC_ID))?;
+            if one.replace(id).is_some_and(|other| other != id) {
+                return None;
+            }
+        }
+        one.cloned()
     }
 
     /// The machines that are the user's own: this one, and the runners of trust `mine`.
@@ -2899,83 +2925,6 @@ impl Queue {
         // what the queued job will need is kept on every runner from now on
         Self::send_pins_all(st);
         entered
-    }
-}
-
-/// A job's room on this machine: dropping it gives the room back ([`Queue::release`]), until it passes to the job's
-/// process ([`Slot::to_process`]).
-pub struct Slot {
-    q: Arc<Queue>,
-    id: String,
-    armed: bool,
-    /// The slot counts as a launch in flight ([`Queue::launching`]) until its process runs or it is dropped.
-    counted: bool,
-    /// The queue's generation when the slot was made: the state's release after a rebuild is ignored.
-    generation: u64,
-}
-
-impl Slot {
-    /// The slot gives nothing back when dropped: its start goes to the job layer, which makes its own slot.
-    fn disarm(mut self) {
-        self.armed = false;
-        self.end_launch();
-    }
-
-    /// The launch this slot stands for is over (once).
-    fn end_launch(&mut self) {
-        if std::mem::take(&mut self.counted) {
-            self.q.launch_over();
-        }
-    }
-
-    /// The job's process runs: its room is the store's until that process exits, which the job layer tells
-    /// ([`Queue::release`] then). A hub that stops meanwhile (its tasks dropped) leaves the job running in the store,
-    /// for the next hub's restart to adopt or end.
-    pub fn to_process(mut self) {
-        self.armed = false;
-        self.end_launch();
-        // the launch is carried out: its start is acknowledged in the store's outbox, by the owner (no permit: this runs
-        // in a launch task, and in a `Drop`)
-        let id = self.id.clone();
-        self.q
-            .tell_owner(move |b, q, st| q.started_in(b, st, &id, &jb::Site::Local));
-    }
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        // a slot of a state that is gone gives nothing back: the restart story took the job as it found it
-        if self.armed
-            && self.generation == self.q.generation.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            let id = self.id.clone();
-            self.q.tell_owner(move |b, q, st| q.release_in(b, st, &id));
-        }
-        self.end_launch();
-    }
-}
-
-/// How many owner threads run now in this process: counted by their own closures, so it is exact once `join` returned
-/// (the kernel lists a thread's task for a while after its end; a count over `/proc` is not exact).
-#[cfg(test)]
-static OWNER_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Held by an owner thread's closure from before its spawn to its end.
-#[cfg(test)]
-struct OwnerCount;
-
-#[cfg(test)]
-impl OwnerCount {
-    fn new() -> OwnerCount {
-        OWNER_THREADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        OwnerCount
-    }
-}
-
-#[cfg(test)]
-impl Drop for OwnerCount {
-    fn drop(&mut self) {
-        OWNER_THREADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

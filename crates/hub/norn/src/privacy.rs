@@ -293,7 +293,17 @@ pub fn forget_held_copy(tx: &urdr::graph::Tx<'_>, path: &str) -> Result<(), urdr
 /// applied state in `meta`: what it now denies is retired and excised, then the applied state and the notice are
 /// written in one tx, then the store is scrubbed. Nothing is written when nothing changed. The caller loads DENY;
 /// this reads no file but the store.
+///
+/// A list with a fault ([`DenyList::waits`]) is no decision of the user, and what goes does not come back: it deletes
+/// nothing and leaves the applied state, so the file that is right again is compared with the last list that was.
 pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<PrivacyReport> {
+    if let Some(why) = deny.waits() {
+        return Ok(PrivacyReport {
+            ignored: deny.warnings().to_vec(),
+            notice: Some(why),
+            ..PrivacyReport::default()
+        });
+    }
     #[cfg(test)]
     tests::hooks::reads(writer.path());
     // What the list now denies is read, and retired, inside the writer (call 8): every write queued before this one
@@ -514,14 +524,15 @@ fn changed(_: &std::fs::Metadata) -> (i64, i64) {
 }
 
 /// The hub's tick: at the first one, and whenever `CONFIG_DIR/personal-notes-allow.json` or
-/// `personal-notes-deny.json` moved ([`Stamp`]), reload the list into DENY (in force at once) and [`apply`] it.
-/// The report when it changed something; a failure (a store not ready yet) is tried again at the next tick.
-pub async fn tick(
+/// `personal-notes-deny.json` moved ([`Stamp`]), reload the list into DENY (in force at once) and give it to APPLY:
+/// [`apply`], after what the hub ends first. The report when it changed something; a failure (a store not ready yet) is
+/// tried again at the next tick.
+pub async fn tick<F: Future<Output = villa::Result<PrivacyReport>>>(
     watch: &mut Watch,
-    writer: &WriterHandle,
     deny: &SharedDeny,
     home: &Path,
     config_dir: &Path,
+    apply: impl FnOnce(Arc<DenyList>) -> F,
 ) -> Option<PrivacyReport> {
     let (allow, deny_file) = (config_dir.join(ALLOW_FILE), config_dir.join(DENY_FILE));
     let now = saman::blocking::FS
@@ -539,8 +550,9 @@ pub async fn tick(
             .await
             .ok()?,
     );
-    deny.set(Arc::clone(&list));
-    match apply(writer, list).await {
+    deny.set(list);
+    // the list in force, not the one just loaded: only it knows that a deny file went away
+    match apply(deny.now()).await {
         Ok(r) => {
             (watch.seen, watch.deny_seen) = now;
             watch.started = true;

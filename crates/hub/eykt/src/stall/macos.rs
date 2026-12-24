@@ -56,6 +56,11 @@ fn process_cpu() -> Duration {
     of(usage.ru_utime) + of(usage.ru_stime)
 }
 
+// declared here: `libc` marks its own declaration deprecated in favour of a crate we do not depend on
+unsafe extern "C" {
+    safe fn mach_host_self() -> libc::mach_port_t;
+}
+
 /// The host's CPU ticks: [user, system, idle, nice].
 fn host_ticks() -> Option<[u64; 4]> {
     // SAFETY: `host_statistics` writes at most COUNT integers into the struct, which has room for them; the host port is
@@ -66,7 +71,7 @@ fn host_ticks() -> Option<[u64; 4]> {
             / std::mem::size_of::<libc::integer_t>())
             as libc::mach_msg_type_number_t;
         let r = libc::host_statistics(
-            libc::mach_host_self(),
+            mach_host_self(),
             libc::HOST_CPU_LOAD_INFO,
             std::ptr::addr_of_mut!(info).cast::<libc::integer_t>(),
             &mut count,

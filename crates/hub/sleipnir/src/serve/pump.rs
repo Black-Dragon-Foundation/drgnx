@@ -11,8 +11,8 @@ use super::{
     CHUNKS_PER_TICK, KEY_USE_SENT, Next, PoolLent, Serve, note, now_ms, platform, read_some,
     testfeed,
 };
+use crate::jobs::result::RESULT;
 use crate::linux::jobexec::KEY_USE;
-use crate::linux::result::RESULT;
 use crate::proto::{Frame, JobRef, MAX_CHUNK};
 use crate::sync::outputs::Left;
 use forseti::Verdict;
@@ -512,7 +512,8 @@ impl<W: Write + 'static> Serve<W> {
             let Some(events) = self.events.clone() else {
                 return;
             };
-            match super::watch::Watch::new(&self.cfg.root, events) {
+            let (folder, unit) = (super::Event::Changed, super::Event::UnitChanged);
+            match super::watch::Watch::new(&self.cfg.root, events, folder, unit) {
                 Ok(w) => self.watch = Some(w),
                 Err(e) => {
                     // no OS word of a change here: the pump falls back to a pass a `TICK`, taking every attempt. Not
@@ -1063,10 +1064,10 @@ impl<W: Write + 'static> Serve<W> {
                                 .filter_map(|l| l.pool.as_ref())
                                 .any(|p| p.leases.iter().any(|l| l.id == id))
                         };
-                        let ended: Vec<String> =
-                            held.into_iter().filter(|id| !leased(id)).collect();
-                        for id in ended {
-                            s.wait_output(crate::sync::outputs::hold_of(&s.cfg.root, &id));
+                        let ended: Vec<_> =
+                            held.into_iter().filter(|(id, _)| !leased(id)).collect();
+                        for (_, lock) in ended {
+                            s.wait_output(lock);
                         }
                     }
                     Err(e) => {

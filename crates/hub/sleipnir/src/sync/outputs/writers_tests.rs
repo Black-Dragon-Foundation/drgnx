@@ -36,7 +36,7 @@ fn built(
 }
 
 /// A shared `seed` lock on the folder DIR: a layer or a copy reads it.
-fn reader(b: &saman::Blocking, dir: &Path) -> std::fs::File {
+fn reader(b: &saman::Blocking, dir: &Path) -> eitri::LockFile {
     let f = eitri::open_lock(b, &dir.join("seed"), 0o600).unwrap();
     flock(&f, FlockOperation::LockShared).unwrap();
     f

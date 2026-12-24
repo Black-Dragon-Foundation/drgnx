@@ -4,13 +4,13 @@
 
 use super::{LinuxPlatform, run};
 use crate::linux::podman::{
-    self, BUILD_CACHE_INSIDE, ContainerReq, FS_MATRIX_INSIDE, GATE_CACHE_INSIDE, GIT_DIR_INSIDE,
-    INSTALLED_BUNDLE_INSIDE, JOBSERVER_INSIDE, OUT_INSIDE, RunnerArgs, RunnerMounts, WORK,
+    self, BUILD_CACHE_INSIDE, FS_MATRIX_INSIDE, GATE_CACHE_INSIDE, GIT_DIR_INSIDE,
+    INSTALLED_BUNDLE_INSIDE, JOBSERVER_INSIDE, OUT_INSIDE, RunnerArgs, WORK,
 };
-use crate::serve::platform::LaunchReq;
+use crate::serve::platform::{LaunchReq, container};
 use crate::viewtable::MountClasses;
 use draugr::Output;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 impl LinuxPlatform {
@@ -21,34 +21,9 @@ impl LinuxPlatform {
         req: &LaunchReq,
         argv: &[String],
     ) -> villa::Result<(RunnerArgs, crate::serve::platform::artifacts::Plan)> {
-        let meta = &req.meta;
-        let mut m = meta.clone();
-        m.spec.command = argv.to_vec();
-        m.spec.keys = vec![];
-        let mut ra = RunnerArgs::runner(&self.prefix, &self.hub_id, "job.slice");
-        ra.own = req.env.clone();
-        ra.allowed = podman::allowed_for(
-            meta.spec.project.as_str(),
-            &self.features,
-            &self.kvm_projects,
-            self.build_net_off,
-            self.nested_offered(b),
-        );
-        ra.fs_matrix = self.fs_matrix.clone();
-        ra.installed_bundle = self.installed_bundle();
-        let plan = crate::serve::platform::artifacts::prepare(
-            b,
-            &self.root,
-            &req.dir,
-            &req.src,
-            &m.spec,
-            &crate::serve::platform::artifacts::Attempt {
-                id: &format!("{}.{}", meta.r.job, meta.r.attempt),
-                pooled: &req.pooled,
-                jobs: meta.jobs,
-            },
-            &ra,
-        )?;
+        let ra = self.given(b).args(req, "job.slice");
+        let spec = container::beside_spec(req, argv);
+        let plan = container::plan(b, &self.root, req, &spec, &ra)?;
         Ok((ra, plan))
     }
 
@@ -89,41 +64,13 @@ impl LinuxPlatform {
                 }
             }
             crate::serve::platform::artifacts::Plan::Run(r) => {
-                let Some(image) = req.image.clone() else {
-                    return Err(villa::Error::invalid(
-                        "a runner job is a container job: it needs an image",
-                    ));
-                };
+                let image = container::image(req)?;
                 super::image_here(b, Path::new("podman"), &meta.spec, &image, &self.name)?;
                 let caps = super::job_caps(req.guard_mib, image, req.pins.clone());
                 // the command writes its tree as the stage does (`cargo metadata` may make a lock): its own layer
                 let units_layer = crate::linux::overlay::make(b, dir, "units")?;
-                let creq = ContainerReq {
-                    features: vec![],
-                    image: r.image.clone(),
-                    argv: r.argv.clone(),
-                    worktree: req.src.to_path_buf(),
-                    subdir: if meta.spec.cwd == Path::new(".") {
-                        PathBuf::new()
-                    } else {
-                        meta.spec.cwd.clone()
-                    },
-                    job: run_id.clone(),
-                    net: false,
-                    keys: None,
-                    runner: Some(RunnerMounts {
-                        writes_tree: false,
-                        overlay: Some(units_layer.clone()),
-                        outputs: r.outputs.clone(),
-                        caches: r.caches.clone(),
-                        git_ro: req.git_ro.clone(),
-                        jobserver: req.jobserver.clone(),
-                        trace: None,
-                        uses: r.uses.clone(),
-                        out: r.out.clone(),
-                        env: r.env.clone(),
-                    }),
-                };
+                let overlay = units_layer.clone();
+                let creq = container::request(req, r, container::What::Beside { overlay });
                 let name = podman::name_of(&ra.name_prefix, &run_id)
                     .map_err(|r| villa::Error::invalid(r.message))?;
                 let (argv, own) = crate::linux::jobexec::container_start(&creq, &caps, &ra, &name)?;

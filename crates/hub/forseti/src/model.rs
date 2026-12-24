@@ -212,6 +212,10 @@ pub enum Os {
     Macos,
 }
 
+/// The feature a Mac runner offers for the identity of its build tools (`mac-id:HEX`): the hub keys a Mac stage's pass
+/// by it.
+pub const MAC_ID: &str = "mac-id:";
+
 /// What a job is and what it needs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JobSpec {
@@ -344,7 +348,7 @@ pub struct Derived {
     /// first path argument.
     #[serde(default)]
     pub unit_from_argv: Option<String>,
-    /// The reader of the job's test output (the stage's `progress`, `sleipnir::linux::testrun::READERS`): its runner
+    /// The reader of the job's test output (the stage's `progress`, `sleipnir::jobs::testrun::READERS`): its runner
     /// tells the hub how far the run is. None: no reader.
     #[serde(default)]
     pub progress: Option<String>,

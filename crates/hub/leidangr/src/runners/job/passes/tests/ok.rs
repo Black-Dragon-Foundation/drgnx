@@ -37,6 +37,7 @@ fn ended_with(s: &mut Store, j: &str, id: &StageId, keys: &[(&str, String)]) {
                 key: k.clone(),
                 passed: true,
                 tests: 1,
+                empty: false,
             })
             .collect(),
         ..Evidence::default()

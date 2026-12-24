@@ -338,6 +338,22 @@ parser = "exit"
 caches = ["sccache"]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never" }
 
+# The macOS code, type-checked only (nothing runs): clippy for each Apple target over the crates that hold macOS code, with
+# every feature, so a change that breaks the Mac runner or the hub's macOS paths is a red here and not a surprise on the
+# first Mac run. The image holds both standard libraries (`test/container/mise.toml`). A gate stage; docs/develop/ci.md.
+[[stage]]
+name = "clippy-macos"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+run = ["bash", "xtask/apple-clippy.sh", "{jobs}"]
+parser = "exit"
+caches = ["sccache"]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_LOG = "cargo::core::compiler::fingerprint=debug", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
 # The features OFF, as `drgnx-check.sh`'s `clippy-lean` stage runs it: `cargo clippy -p P --all-targets --no-default-features`
 # for each crate marked `lean = true` in standards.toml. The `clippy` stage runs `--all-features`, so code behind
 # `cfg(not(feature = ..))` is built by no other stage. Never a gate.
@@ -519,7 +535,8 @@ preset = "cargo"
 deps = true
 lane = "timing"
 # (a job's own variable never starts with DRGNX_, so the script exports the island's name from its argument)
-run = ["sh", "-c", 'export DRGNX_PERF_ISLAND="$0"; exec "$@"', "{island}", "cargo", "xtask", "measure", "records_org_scale"]
+# the job's tree is read-only, so the report goes under target/; its numbers are in the stage's log too
+run = ["sh", "-c", 'export DRGNX_PERF_ISLAND="$0"; exec "$@"', "{island}", "cargo", "xtask", "measure", "records_org_scale", "--out", "target/records_org_scale.report.json"]
 parser = "exit"
 caches = ["sccache"]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
@@ -561,6 +578,10 @@ preset = "cargo"
 deps = true
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
+# temporary, in all three shards: a hub before c60 gives a stage with its own parser the report of its preset too, and calls
+# a run red that must show rows and did not write it; with 0 it does not look. `conformance.sh` refuses a whole run with no
+# row meanwhile. Take it out one install after c60.
+expect = { min-ran = 0 }
 needs = ["build"]
 run = ["bash", "test/jobs/conformance.sh", "{art:hub-grammars}", "{art:test-models}", "-j", "{jobs}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 # the `{rows}` item is where a selection (`conformance=GLOB`) goes; a whole run has none, which `select` says
@@ -591,6 +612,7 @@ preset = "cargo"
 deps = true
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
+expect = { min-ran = 0 }
 needs = ["build"]
 run = ["bash", "test/jobs/conformance.sh", "{art:hub-grammars}", "{art:test-models}", "-j", "{jobs}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 select = "args:--only={name}"
@@ -615,6 +637,7 @@ preset = "cargo"
 deps = true
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
+expect = { min-ran = 0 }
 needs = ["build"]
 run = ["bash", "test/jobs/conformance.sh", "{art:hub-grammars}", "{art:test-models}", "-j", "{jobs}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 select = "args:--only={name}"
@@ -746,6 +769,35 @@ caches = ["sccache"]
 uses = [
   { artifact = "fleet-base", use = "ro" },
   { artifact = "fleet-runner-image", use = "ro" },
+  { artifact = "deps-cargo", use = "cow" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The fixture projects (test/fixtures/projects/*) on the fake fleet: the `fleet` stage and one more image, the tools of the
+# fixtures' languages. A stage of its own, so only its rows pay for that image. In no pipeline and not in `[gate]`.
+[[artifact]]
+name = "fixture-tools"
+kind = "image"
+dir = "test/runners/fixture-tools"
+path = "test/runners/fixture-tools/Containerfile"
+inputs = ["test/runners/fixture-tools/Containerfile"]
+
+[[stage]]
+name = "fleet-fixtures"
+toolchain = "ci-fleet"
+git = "ro"
+features = ["nested-containers"]
+tmp = "disk"
+run = ["env", "DRGNX_FLEET_FIXTURE_TOOLS={art:fixture-tools}", "JOBS={jobs}", "DRGNX_FLEET_DEPS={art:deps-cargo}", "bash", "test/runners/fleet-stage.sh", "{art:fleet-base}", "{art:fleet-runner-image}", "{rows}"]
+parser = "exit"
+select = "args:{name}"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+uses = [
+  { artifact = "fleet-base", use = "ro" },
+  { artifact = "fleet-runner-image", use = "ro" },
+  { artifact = "fixture-tools", use = "ro" },
   { artifact = "deps-cargo", use = "cow" },
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
@@ -988,9 +1040,10 @@ uses = [{ artifact = "workflows-tools", use = "ro" }]
 
 # The gate is `tooling/drgnx-green.sh`'s list. Its `offline` stage is ghostty-vt-sys's `builds_offline`, which the shell's
 # nextest left out and this file's `nextest` runs. `xtask` is the standards scan (`cargo xtask standards`): a tree with an
-# enforced finding is not green, as in the shell's gate.
+# enforced finding is not green, as in the shell's gate. `workspaces` is not in the shell's list: no other stage compiles
+# the workspaces of their own, so a change of a crate that they use broke the fuzz targets and nobody saw it.
 [gate]
-stages = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows", "xtask"]
+stages = ["fmt", "clippy", "clippy-macos", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows", "workspaces", "xtask"]
 max-age = { deny = "24h" }
 
 # `conformance` is the three shards together (a word for `jobs check`; `conformance=GLOB` gives the glob to every shard, the
@@ -999,4 +1052,4 @@ max-age = { deny = "24h" }
 [pipelines]
 quick = ["fmt", "clippy", "build"]
 conformance = ["conformance-1", "conformance-2", "conformance-3"]
-full = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "doctest", "deny", "xtask", "bundle", "registry", "ship", "workflows"]
+full = ["fmt", "clippy", "clippy-macos", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "doctest", "deny", "xtask", "bundle", "registry", "ship", "workflows", "workspaces"]

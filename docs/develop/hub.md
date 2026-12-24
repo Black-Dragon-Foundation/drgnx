@@ -4340,7 +4340,7 @@ command stays the hub's child. `Runner::open` re-attaches every folder without a
 job's (its meta names a `relay`): its relay died with the old hub, so the job's container is removed and the job
 recorded `infra` ("the hub restarted, and a networked job can't keep its relay"); a graceful stop ends the running
 ones the same way first (`Runner::end_networked`, "the hub stopped"). Then it sweeps: the containers labelled `drgnx.owner=<this hub's
-tag>` whose `drgnx.job` isn't running, job containers before sidecars (`sleipnir::linux::sweep::leftovers`, shared with
+tag>` whose `drgnx.job` isn't running, job containers before sidecars (`sleipnir::jobs::sweep::leftovers`, shared with
 the runners), and relay images (`localhost/drgnx-px:<tag>`) other than the current binary's. A sibling hub's
 containers carry its own tag and stay; unlabelled ones (made before the labels) are left. Every job but the editor's
 servers (a user's `no_timebox` job, up for days, started at once) goes through the queue ("Runners: the queue"), whose
@@ -4456,7 +4456,7 @@ Tests: `exec::feed::tests::`, `exec::logbytes::tests::`, `exec::tests::log_push:
 
 ## Test progress and the quiet mark
 
-A stage's `progress` names a reader of its test output (`sleipnir::linux::testrun`, docs/develop/sleipnir.md, "Test
+A stage's `progress` names a reader of its test output (`sleipnir::jobs::testrun`, docs/develop/sleipnir.md, "Test
 progress"). The runner's `serve` sends a `tests` frame (`proto::TestProgress`, the whole progress each time) and, when
 job-exec saw CPU above the guard's floor, an `active` frame. The queue's owner keeps them in `queue::live::Live`
 (`Core::live`: the one writer; in memory only, set again by the next frame after a restart). Only a frame of the
@@ -4489,8 +4489,8 @@ current attempt counts (`frame_ok == Some(false)`); `Queue::apply` drops a job's
   that opens a check or ends a stage job of an open check names it in `Delta::Jobs.checks`
   (`Shared::touch`, drained at `writer::transition`); two jobs deltas join their checks.
 
-Tests: `queue::tests::live_facts::`, `queue::live::tests::`, `queue::views::tests::`, `sleipnir::linux::testrun::tests::`,
-`sleipnir::linux::cachestats::tests::`, `job::checks_list::tests::`, `job::check::tests::a_check_change_names_the_check_on_the_bus`,
+Tests: `queue::tests::live_facts::`, `queue::live::tests::`, `queue::views::tests::`, `sleipnir::jobs::testrun::tests::`,
+`sleipnir::jobs::cachestats::tests::`, `job::checks_list::tests::`, `job::check::tests::a_check_change_names_the_check_on_the_bus`,
 `jobs_cli::tests::the_frame_shows_test_progress`, conformance `jobs/tests-*`, the fleet row
 `fleet_runners::progress::a_nextest_stage_shows_progress_on_the_hub`.
 
@@ -4548,6 +4548,8 @@ Transport`):
   the update's gate) ends the input of its sessions and waits for their commands (`step::ended`, at most 10 s, then an
   error that names `serve`; an `add` then keeps no record). The link's own close does not wait for the old `serve`: up to
   six sessions are open for that moment, below sshd's default `MaxSessions` of 10.
+- A `serve` that hears nothing for `lost-s` (`jobs.sizing.link`, 45 s) ends, also while it works on a probe, whose checks
+  may take longer on a slow or busy host. So the probe sends the link's own `ping` while it waits (`step::pinged`).
 
 `OpensshTransport` and `effective` are `cfg(all(unix, not(target_os = "android")))`: the `openssh` crate (native mux
 only, no process mux) with `config_file`, `KnownHosts::Strict` and `ControlPersist::IdleFor(600)` on the master's
@@ -4821,7 +4823,8 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   The label `shared` (it keeps a result out of a gate) comes from the machines of the rows that count, not only from the
   last runner: one row of a shared runner, or of a runner that was removed, gives it (`Queue::shared_of`). When the rows
   are done while another runner has the offer, the end names the attempt and the runner that gave the latest row.
-- `restore` puts the database's attempts back after a restart, before `HubRestarted` detaches the open ones; `forget`
+- `restore` puts the database's attempts back after a restart, before `HubRestarted` detaches the open ones. Of a job that
+  ended only a `requeued` attempt comes back, so the first `hello` stops it if its runner still runs it. `forget`
   drops a job once its verdict is recorded and no late attempt is open.
 
 **The link session** (`runners/link.rs`). `Session::start(runner, Link, Channels, route, events)` reads and writes the
@@ -4941,7 +4944,8 @@ the reason names the table, the key, the value and the ways back.
     waiting batches in one transaction (`OnFail::EndStore`, `Commit::Durable`: `synchronous = FULL`). A failure aborts
     the whole group: nothing of it is acknowledged, the store ends (`Ended(Failed)`), and the owner ends. The restart
     reads the file as the last ack left it. A `jobs.db` that was moved or replaced ends the store in the same way
-    (`Ended(FileChanged)`). An owner that ends by itself writes the reason once (`Queue::down`) before it drops what
+    (`Ended(FileChanged)`); the close of the store looks too, so a rebuild after a panic never opens a file that was put
+    there since the last write. An owner that ends by itself writes the reason once (`Queue::down`) before it drops what
     waits; each ask, `Runner::down` and `status.degraded` read it there.
   - After a commit the store's publish hook puts each batch's change on the bus and runs the batches' reads (so what
     they send is there when the owner hears the ack); then the store's acks move and its
@@ -5111,7 +5115,8 @@ project table; `jobs/project-add` names a project, `jobs/project-remove` takes t
 and the index stay), and `jobs/project-list` lists the named ones; all three are the user's. `os` is the start's `os` (`macos`: a Mac runner's host job, counted heavy, refused for a container
 or `local_only` job); a Mac job's `features` are `xcode-clt` and a `brew:NAME` for each of the project's
 `runners.mac-tools`, which the Mac's probe offers by name and at major.minor (`brew:cmake`, `brew:cmake@3.31`),
-and a `tool:PIN` for each of its `runners.mac-toolchains` (`tool:rust@1.95`). The registry installs every
+and a `tool:PIN` for each of its `runners.mac-toolchains` (`tool:rust@1.95`); a check's Mac stages ask the same, and
+their pass key names them. The registry installs every
 project's pins on a Mac (`Settings::values_everywhere`) with `sleipnir tools` over the runner's ssh, as the runner
 account and outside any job, at `runner add` (before the probe) and at `runner check` (its session closed first, then
 dialled again); a pin that fails is logged, and its jobs wait with "`ratatoskr runner check` on the Mac installs the
@@ -5437,7 +5442,7 @@ as a finish is (a `Pass` judged over the union), and the job layer gets its `Out
 
 At the verdict, `attempts::union_result` gives the runner's `result.json` the union's `counts`, `rows` (each with its
 attempt and machine) and `failing`: each row once, from its latest attempt. A `Pass` is judged again over the union
-(`sleipnir::linux::parse::judge` with the job's `expect`), so a row an earlier attempt failed keeps the job red; any other
+(`sleipnir::jobs::parse::judge` with the job's `expect`), so a row an earlier attempt failed keeps the job red; any other
 verdict stands. When the rows came from more than one attempt the result carries `split`, `exec::summary::split_line`'s
 words ("rows 1–212 on desktop (attempt 1), 213–240 on laptop (attempt 2)"), which the job layer puts first in the
 summary (the job folder's `split` file).
@@ -5605,7 +5610,9 @@ hub's:
   `Inner::put_back`) on the queue's file thread, and decides the end on the owner after it (`Queue::end_there`). So a
   reader that sees the stage ended (`jobs/check-state`, the check's `ended`) sees its patch applied or kept with its card
   and its outputs unpacked; `jobs check --wait` returns after them. Without the hook (a test) `Outcome::Done` carries the
-  `Back`, as below.
+  `Back`, as below. Only the attempt that ends the job writes in the worktree: one that goes back to the queue (shed,
+  `oom`, stalled; `Store::goes_back` asks the store's own transition) puts nothing back, and the next attempt's start
+  removes what it returned. A job that ends red puts its patch back, as one that passes.
 - **At the verdict.** `Queue::apply` gives `Outcome::Done` a `Back` (the job's `writes`, the frozen inputs' worktree,
   the attempt's `JobRef` with its nonce, the runner and its trust) when the job declared `writes` or `outputs`. The
   job layer (`exec::Inner::take_back`, off the runtime's threads) asks `history::revert::patch_returned` first (a
@@ -5751,6 +5758,11 @@ makes its check due at once. A pass writes `Healthy {at}` and puts it in rotatio
 `runner check`), and the next check, every 300 s or `runner check`, may prove it. A proven runner's failure is a strike
 as above and leaves its health alone. A restart keeps the store's word: an unproven runner stays out and checks again at
 its next link. The list's `checked` is the `Healthy` time; `runner remove` drops the row (`Queue::forget_health`).
+
+**Unknown is not missing.** `Remote::probed` says whether this hub has read an answer of the runner's probe. Until
+then placement lets the machine's features hide nothing: a job that asks for features waits for the answer (`the hub
+waits for the answer of NAME`), and an away machine is judged as away. So "no machine can take it" is said only of
+machines whose facts the hub has read. The end of the wait is the `probe-result` event.
 
 **`runner upgrade` drains first.** `Registry::upgrade` asks `Queue::upgrade_drain(name)`: the runner is offered no job
 (placement reads it as `Draining`; its row says `draining: its bundle is upgraded once its jobs end`), and each tick
@@ -6893,6 +6905,10 @@ builds and copies start when placement holds the consumer on a machine.
   build the hub lost at a restart ends with it (the store's restart story). A build job's id is fixed per `(project,
   key, variant, machine)` (`art<key12><variant><machine><project>`, `queue::artifact_build_id`): entering it again clears
   its old end, so the rebuild's end is the one that counts.
+- **A build that ended red is not built again for the same tree.** An artifact's key does not hold every file that its
+  build may read, so the job keeps its red ends by the inputs it ran on (`Job::red_ends`: one for each tree, at most
+  `RED_ENDS`, in the job's own row). A consumer with the same inputs is refused there with the build's job and its last
+  error; one from another tree starts the build again.
 - **Where a container job runs** is placement's decision alone (`Queue::no_podman_here`): a job whose
   `derived.container` is set (exec sets it from the request's container) never takes this machine without podman
   (`set_local_podman`, from exec's hooks at open); it goes to a runner (a proven one ran its canary in podman), or, when
@@ -6937,8 +6953,9 @@ builds and copies start when placement holds the consumer on a machine.
   means a pull by digest, none means the runner builds. The older image under another tag is never offered.
 - **Allow-lists** (`runners::allow`, `jobs/allow`): per project and class (`image`, `tool`, `host`, `fetch`), in
   `runtime.db`'s `kv` as `allow/<project>/<class>`. An `image` entry is an index or a platform digest (an index allows
-  the platforms it lists). A job that pulls a digest its project has not allowed waits `NotAllowed` with the command that
-  allows it. Only the user's connection may call `jobs/allow`; an agent is refused, `host` included. `ptrace` is a runner
+  the platforms it lists), or `any` (`forseti::ANY_IMAGE`, every image of the project, read by the hub and the runner in
+  `forseti::image_allowed`). A job that pulls a digest its project has not allowed waits `NotAllowed` with the command that
+  allows it. The offer of a pull carries the list as it is then, because the runner checks it again. Only the user's connection may call `jobs/allow`; an agent is refused, `host` included. `ptrace` is a runner
   feature like `sandbox`: `runners/feature` refuses it on a `shared` or `my-cloud` runner, and the queue offers it only
   on a `mine` one that has it enabled for the job's project.
 - **The pack** (`jobpack::discover`): an author's run reads `.drgnx/jobs.toml` from the frozen tree, a gate from the
@@ -6995,7 +7012,8 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   `FrozenFiles::listing` is the `(path, blob id)` view of the same rows, for artifact globs. A stored listing of the old
   format (`[path, blob]` rows) decodes with no mode: no manifest is made from it. `JobSpec.derived.listing_digest` is the
   digest of the listing (`passkey::listing_digest`) that a traced stage's runner compares with its slot's.
-- **Traced stages** (`check::packjob::trace_spec`): a stage with `trace = true` (and no `timing` lane) gets
+- **Traced stages** (`check::packjob::trace_spec`; off until after v1: the pack reader refuses the stage,
+  `vordr::jobs`, `trace.rs`, and a runner refuses a job that an older hub queued): a stage with `trace = true` (and no `timing` lane) gets
   `JobSpec.derived.trace` (the facts it names and its preset's `[trace]` tables, `forseti::recorded::TraceSpec`) and
   `derived.listing_digest`. The stage's `run` words that name tree files are in every unit key (`unitcache::key_cfg`,
   `extra_files`). `StageId.recorded` (the facts the stage names; none: declared keys) is in `StageId::digest`, so a stage
@@ -7070,14 +7088,15 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   - Unstamped: commit `unknown`, no stamped build id (the compile-time one stands).
 - **`summary.txt`** (`jobs check --wait`): one `STAGE rc=N` line per stage, `rc=no-result` for a stage that never
   reported (infra or stopped), never a red code; exit 0 passed, 1 a red, 75 no result. After them come the `warnings` of
-  each `StageState` (`job::check::said_in`: a failed listing, a filter that matched no test, no pass record), then the **phase
+  each `StageState` (`job::check::said_in`: a failed listing, a filter that matched no test, no pass record; then
+  `job::passes::counted_in`: the tests that ran, those in the records of the other units, the empty units), then the **phase
   rows** (`phase WHO NAME start=EPOCH secs=S.S`, `kvedja::jobs_cli::phase_lines`).
   - One row type, `forseti::phase_row::PhaseRow`; the writers' names are `phase_row::name`, a closed list for writers
     only. On every wire the name is an open string, so an older client reads a newer runner's row and shows it.
   - **Hub phases are a view of `job_event`** (the one record of each phase change): `leidangr::runners::job::phase_rows`
     makes one row for each run of steps in the same phase. Nothing is kept a second time.
   - **Runner phases** are measured with `stund::Lap` (the installed clock; a test moves it with `Manual`). `serve` notes
-    `checkout`, `outputs-borrow` and `launch` in the attempt's `phases.json` (`sleipnir::linux::phases`); job-exec adds
+    `checkout`, `outputs-borrow` and `launch` in the attempt's `phases.json` (`sleipnir::jobs::phases`); job-exec adds
     `setup`, `command` and `results-write` and puts all of them in `result.json` as `phases`. The hub keeps them in the
     job's `End` (`End::phases`, as `cache` is kept) and shows them in `jobs why` and in the `phases` lines of
     `StageState` (`jobs/check-state`).

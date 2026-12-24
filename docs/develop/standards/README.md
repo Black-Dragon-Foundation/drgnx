@@ -22,6 +22,9 @@ right instead of being migrated later.
 that the `clippy-lean` check stage builds with its features off (`cargo clippy -p P --all-targets --no-default-features`).
 The `clippy` stage runs `--all-features`, so code behind `cfg(not(feature = ..))` is built by no other stage: the rule
 `standards/feature-off-built` refuses such code (in `cfg`, `cfg_attr` and `cfg!`) in a crate that is not marked `lean`.
+`platform` marks a crate whose conditions on the operating system are all in its platform modules (a `linux`, `darwin` or
+`platform` folder or file): the rule `platform/platform-boundary` refuses them anywhere else in such a crate
+([platform.md](platform.md)).
 `[[layer]]` rows say
 what a crate may not depend on, directly or through other workspace crates. A row with `dev = true` also counts the
 crate's own dev-dependencies (a test back-edge); the dev-dependencies of its dependencies never count. A row whose
@@ -42,7 +45,7 @@ crate's own dev-dependencies (a test back-edge); the dev-dependencies of its dep
 - Every workspace member and every separate workspace (the root `Cargo.toml`'s `exclude`: the fuzz crates, the plugin
   fixtures and template, hrista) is scanned and marked in `[crates]`. A member must have `[lints] workspace = true`,
   and a separate workspace its own `[lints]` that deny the table's lints (the root's do not reach it).
-  `tooling/drgnx-check.sh`'s `workspaces` stage runs clippy on each separate workspace.
+  The `workspaces` stage, a stage of the gate, runs clippy on each separate workspace.
 - A separate workspace's `Cargo.lock` agrees with its manifests (`[standards/nested-lock]`): for its package and each path
   package it reaches, the lock lists the package's version and the dependency names its `Cargo.toml` names. The runner's
   `deps-cargo` fetch vendors from these locks with `--locked`, so a stale one fails a job; the rule reads the files as

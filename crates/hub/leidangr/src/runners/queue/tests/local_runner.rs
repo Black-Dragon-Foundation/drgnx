@@ -384,7 +384,7 @@ fn the_in_place_admission_follows_the_serves_frame() {
                 let frame = q
                     .core(|st| st.runners[LOCAL].ready.as_ref().map(|rd| rd.state.clone()))
                     .expect("the serve's frame");
-                let est = q.core(move |st| st.estimate_on(&spec, None, LOCAL, 0));
+                let est = q.core(move |st| st.estimate_on(&spec, None, LOCAL, 0, false));
                 assert_eq!(
                     started,
                     forseti::control::admit_room(&est, mib, &frame).is_ok(),

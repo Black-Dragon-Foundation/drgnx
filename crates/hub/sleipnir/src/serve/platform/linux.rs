@@ -1,13 +1,13 @@
 //! [`LinuxPlatform`]: transient systemd user units in job slices, containers under rootless podman, cgroups and PSI.
 
 use super::super::attempts::LOG;
-use super::super::{Config, NET_ALLOW, Pins, SLICE_ROOT};
+use super::super::{Config, Pins, SLICE_ROOT};
 use super::super::{cleanup, cleanup_host};
-use super::{LaunchReq, Platform};
-use crate::linux::cachestats;
+use super::{LaunchReq, Platform, container};
+use crate::jobs::cachestats;
+use crate::jobs::parse::Parser;
 use crate::linux::jobexec::{HELPER_SOCK, HelperSpec, JobExec};
-use crate::linux::parse::Parser;
-use crate::linux::podman::{self, Caps, ContainerImage, ContainerReq, RunnerArgs, RunnerMounts};
+use crate::linux::podman::{self, Caps, ContainerImage, RunnerArgs};
 use crate::linux::probe::{self, Probe};
 use crate::linux::psi;
 use crate::linux::resize;
@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+/// The hub's allow-list for the attempt's proxy (Linux: a Mac job has no network yet).
+const NET_ALLOW: &str = "net-allow";
 /// How long the relay sidecar's image check or import may take.
 const PX_IMAGE_LIMIT: Duration = Duration::from_secs(60);
 /// How long a stage's units command may run before the job goes without pass records.
@@ -81,6 +83,7 @@ impl LinuxPlatform {
             eitri::SMALL_FILE,
         )
         .unwrap_or_default();
+        let owner = super::OwnerConf::of(&conf);
         Ok(LinuxPlatform {
             probe,
             prefix: cfg.prefix.clone(),
@@ -100,14 +103,11 @@ impl LinuxPlatform {
             nested_off: podman::nested::owner_off(&conf),
             user: probe::own_name(b),
             fs_matrix: podman::fs_matrix(&conf),
-            disk_quota_gb: super::disk_quota_gb(&conf),
-            quota_unreadable: match super::disk_quota_reading(&conf) {
-                super::QuotaReading::Unreadable(raw) => Some(raw),
-                _ => None,
-            },
-            max_slots: super::max_slots(&conf),
-            end_tries: super::end_tries(&conf),
-            storage: super::storage(&conf),
+            disk_quota_gb: owner.disk_quota_gb,
+            quota_unreadable: owner.quota_unreadable,
+            max_slots: owner.max_slots,
+            end_tries: owner.end_tries,
+            storage: owner.storage,
             exe: exe.to_path_buf(),
             partition_said: AtomicBool::new(false),
             psi_armed: AtomicBool::new(false),
@@ -146,6 +146,20 @@ impl LinuxPlatform {
     /// The bundle folder this runner's `serve` runs from ([`crate::serve::installed_bundle`]); none outside a bundle.
     fn installed_bundle(&self) -> Option<PathBuf> {
         crate::serve::installed_bundle(&self.root, &self.exe)
+    }
+
+    /// What this machine gives each container now.
+    fn given(&self, b: &saman::Blocking) -> container::Given<'_> {
+        container::Given {
+            prefix: &self.prefix,
+            hub_id: &self.hub_id,
+            features: &self.features,
+            kvm_projects: &self.kvm_projects,
+            build_net_off: self.build_net_off,
+            nested: self.nested_offered(b),
+            fs_matrix: self.fs_matrix.clone(),
+            installed_bundle: self.installed_bundle(),
+        }
     }
 
     /// The platform on the fixture machine PROBE (`admit`'s rows).
@@ -230,7 +244,7 @@ impl Platform for LinuxPlatform {
         b: &saman::Blocking,
         watches: &[probe::Watch],
         wake: Box<dyn Fn() -> bool + Send>,
-    ) -> bool {
+    ) -> villa::Result<()> {
         // the system file first; where the kernel refuses it, the runner's own cgroup (when it is delegated to us)
         let text = eitri::read_string(b, Path::new("/proc/self/cgroup"), eitri::SMALL_FILE)
             .unwrap_or_default();
@@ -315,7 +329,29 @@ impl Platform for LinuxPlatform {
             .is_ok();
         self.psi_armed
             .store(armed, std::sync::atomic::Ordering::Release);
-        armed
+        if armed {
+            Ok(())
+        } else {
+            Err(villa::Error::unavailable("no PSI trigger could be armed"))
+        }
+    }
+    /// Linux reads PSI, so it has no pressure level of its own.
+    fn pressure(&self) -> Option<forseti::safety::Level> {
+        None
+    }
+    fn cgroups(&self) -> bool {
+        true
+    }
+    fn podman_df(&self, b: &saman::Blocking) -> Option<String> {
+        let out = crate::tool::limited(
+            b,
+            Path::new("podman"),
+            &["system", "df", "--format", "json"],
+            &[],
+            Duration::from_secs(10),
+        )
+        .ok()?;
+        String::from_utf8(out.stdout).ok()
     }
     fn pressure_read(&self, b: &saman::Blocking, jobs: &[String]) -> Option<probe::PressureRead> {
         let slices: Vec<(String, String)> = jobs
@@ -330,11 +366,17 @@ impl Platform for LinuxPlatform {
         &self,
         b: &saman::Blocking,
         wake: Box<dyn Fn(super::super::presence::Seen) -> bool + Send>,
-    ) -> bool {
+    ) -> villa::Result<()> {
         let source = crate::linux::logind::Logind::start(b, "sleipnir-logind", wake);
         let armed = source.is_some();
         *saman::lock(&self.logind) = source;
-        armed
+        if armed {
+            Ok(())
+        } else {
+            Err(villa::Error::unavailable(
+                "this host has no logind, so the machine is always away",
+            ))
+        }
     }
     fn machine(&self, b: &saman::Blocking, now: u64, limits: &Limits) -> io::Result<MachineState> {
         let mut state = self.probe.machine(b, now, limits)?;
@@ -441,17 +483,7 @@ impl Platform for LinuxPlatform {
         // the attempt's slice, container, sidecar and label carry its run id: never shared by two attempts of the job
         let run = meta.r.run_id();
         crate::ownvar::carried(&req.env)?;
-        let mut ra0 = RunnerArgs::runner(&self.prefix, &self.hub_id, "job.slice");
-        ra0.own = req.env.clone();
-        ra0.allowed = podman::allowed_for(
-            meta.spec.project.as_str(),
-            &self.features,
-            &self.kvm_projects,
-            self.build_net_off,
-            self.nested_offered(b),
-        );
-        ra0.fs_matrix = self.fs_matrix.clone();
-        ra0.installed_bundle = self.installed_bundle();
+        let ra0 = self.given(b).args(req, "job.slice");
         // a `files` download is the runner's own command, with a proxy of its own: no container, no relay
         let files = super::artifacts::files_job(
             b,
@@ -470,19 +502,7 @@ impl Platform for LinuxPlatform {
                 cwd: None,
             },
             (None, Some(host)) => host,
-            (None, None) => super::artifacts::prepare(
-                b,
-                &self.root,
-                dir,
-                &req.src,
-                &meta.spec,
-                &super::artifacts::Attempt {
-                    id: &format!("{id}.{}", meta.r.attempt),
-                    pooled: &req.pooled,
-                    jobs: meta.jobs,
-                },
-                &ra0,
-            )?,
+            (None, None) => container::plan(b, &self.root, req, &meta.spec, &ra0)?,
         };
         // a fetch that has the hub's list downloads first, then runs its steps in the container with no network: the
         // attempt's one command is the runner's own `files-fetch` (a proxy of its own, the store first), which puts the
@@ -520,14 +540,9 @@ impl Platform for LinuxPlatform {
                 &mut r.outputs,
             );
         }
-        let image = match (&plan, req.image.clone()) {
-            (super::artifacts::Plan::Host { .. }, i) => i.unwrap_or_default(),
-            (_, Some(i)) => i,
-            (_, None) => {
-                return Err(villa::Error::invalid(
-                    "a runner job is a container job: it needs an image",
-                ));
-            }
+        let image = match &plan {
+            super::artifacts::Plan::Host { .. } => req.image.clone().unwrap_or_default(),
+            super::artifacts::Plan::Run(_) => container::image(req)?,
         };
         if let Some(why) = crate::linux::confined::refusal(b) {
             return Err(villa::Error::refused(why));
@@ -550,15 +565,7 @@ impl Platform for LinuxPlatform {
         } else {
             Some(podman::KeyMounts {
                 helper: own_copy("drgnx-key")?,
-                vars: match &plan {
-                    super::artifacts::Plan::Run(r) if !r.key_vars.is_empty() => r.key_vars.clone(),
-                    _ => meta
-                        .spec
-                        .keys
-                        .iter()
-                        .map(|k| (k.clone(), k.clone()))
-                        .collect(),
-                },
+                vars: container::key_vars(&meta.spec, &plan),
             })
         };
         let hub_allow = if req.net_hosts.is_empty() || files.is_some() || download.is_some() {
@@ -588,18 +595,7 @@ impl Platform for LinuxPlatform {
         if let Err(e) = slices::start_whole_kill(b, &self.probe.manager, &slice) {
             annall::eline!("sleipnir serve: {slice}: no whole-job OOM kill: {e}");
         }
-        let mut ra = RunnerArgs::runner(&self.prefix, &self.hub_id, &slice);
-        ra.own = req.env.clone();
-        // the opt-ins the user gave this job's project here (D2)
-        ra.allowed = podman::allowed_for(
-            meta.spec.project.as_str(),
-            &self.features,
-            &self.kvm_projects,
-            self.build_net_off,
-            self.nested_offered(b),
-        );
-        ra.fs_matrix = self.fs_matrix.clone();
-        ra.installed_bundle = self.installed_bundle();
+        let mut ra = self.given(b).args(req, &slice);
         ra.render_node = self.probe.render_node(b, Path::new("/dev"));
         ra.views = Some(dir.join("ro"));
         // phase B of an output-keyed stage: its own copy of the wrapper, and the table the runner wrote
@@ -631,11 +627,7 @@ impl Platform for LinuxPlatform {
             ..job_caps(req.guard_mib, image, req.pins.clone())
         };
         let keyed = keys.is_some();
-        let subdir = if meta.spec.cwd == Path::new(".") {
-            PathBuf::new()
-        } else {
-            meta.spec.cwd.clone()
-        };
+        let subdir = container::subdir(req);
         // a container stage writes its tree in its own layer over the read-only slot (none for a private copy, which it
         // writes itself, or a host stage); the preset's report is read from that layer or from its output folder
         let (overlay, report) = match &plan {
@@ -665,60 +657,25 @@ impl Platform for LinuxPlatform {
             _ => (None, None),
         };
         crate::linux::overlay::set_disk_cap(b, dir, meta.spec.disk_gib)?;
-        let creq = ContainerReq {
-            features: meta
-                .spec
-                .features
-                .iter()
-                .filter_map(|f| podman::Feature::parse(f))
-                .collect(),
-            image: match &plan {
-                super::artifacts::Plan::Run(r) => r.image.clone(),
-                super::artifacts::Plan::Host { .. } => "job".into(),
-            },
-            argv: match &plan {
-                super::artifacts::Plan::Run(r) => r.argv.clone(),
-                super::artifacts::Plan::Host { .. } => vec![],
-            },
-            worktree: req.src.to_path_buf(),
-            subdir,
-            job: run.clone(),
-            net: hub_allow.is_some(),
-            keys,
-            runner: Some(RunnerMounts {
-                writes_tree: meta.spec.writes_tree,
-                overlay: overlay.clone(),
-                outputs: match &plan {
-                    super::artifacts::Plan::Run(r) => r.outputs.clone(),
-                    _ => vec![],
-                },
-                caches: match &plan {
-                    super::artifacts::Plan::Run(r) => r.caches.clone(),
-                    _ => vec![],
-                },
-                git_ro: req.git_ro.clone(),
-                jobserver: req.jobserver.clone(),
-                trace: None,
-                uses: match &plan {
-                    super::artifacts::Plan::Run(r) => r.uses.clone(),
-                    _ => vec![],
-                },
-                out: match &plan {
-                    super::artifacts::Plan::Run(r) => r.out.clone(),
-                    _ => None,
-                },
-                env: match &plan {
-                    super::artifacts::Plan::Run(r) => r.env.clone(),
-                    _ => vec![],
-                },
-            }),
+        // none: a host stage (or an image build) runs its own command line, in no container
+        let mut creq = match &plan {
+            super::artifacts::Plan::Run(r) => {
+                let what = container::What::Job {
+                    net: hub_allow.is_some(),
+                    keys,
+                    overlay: overlay.clone(),
+                };
+                Some(container::request(req, r, what))
+            }
+            super::artifacts::Plan::Host { .. } => None,
         };
         // a traced container stage runs behind the njosn shim (recorded keys). It is traced only when the runner can serve
         // a listener and the job's own arguments hold the confinement the recorder relies on; else it runs as before and
         // the helper says why it recorded nothing
-        let mut creq = creq;
         let mut record = None;
-        if let (Some(tspec), super::artifacts::Plan::Run(r)) = (&meta.spec.derived.trace, &plan) {
+        if let (Some(tspec), super::artifacts::Plan::Run(r), Some(creq)) =
+            (&meta.spec.derived.trace, &plan, creq.as_mut())
+        {
             let mut rs = crate::linux::jobexec::RecordSpec {
                 nonce: fresh_nonce(),
                 untraced: meta.no_trace,
@@ -729,7 +686,7 @@ impl Platform for LinuxPlatform {
                 lowers: vec![],
             };
             if rs.untraced.is_none() {
-                rs.untraced = podman::trace::untraced_reason(&creq, njosn::probe::kernel().access);
+                rs.untraced = podman::trace::untraced_reason(creq, njosn::probe::kernel().access);
             }
             if rs.untraced.is_none() {
                 let shim = own_copy("drgnx-njosn")?;
@@ -741,7 +698,7 @@ impl Platform for LinuxPlatform {
                         probe_roots: tspec.tables.probe_roots.clone(),
                     });
                 }
-                let trial = podman::argv(&creq, &caps, &ra).map_err(podman::Refusal::into_error)?;
+                let trial = podman::argv(creq, &caps, &ra).map_err(podman::Refusal::into_error)?;
                 if !podman::trace::access_args_ok(&trial) {
                     if let Some(m) = creq.runner.as_mut() {
                         m.trace = None;
@@ -750,7 +707,7 @@ impl Platform for LinuxPlatform {
                 }
             }
             if rs.untraced.is_none() {
-                rs.mounts = podman::trace::mount_table(&creq);
+                rs.mounts = podman::trace::mount_table(creq);
                 // the stage's script writes its tables in the first output folder (a layer's upper, if it has one)
                 if let Some(first) = r.outputs.first() {
                     rs.tables_dir = Some(crate::linux::overlay::tables_folder(b, first)?);
@@ -777,19 +734,16 @@ impl Platform for LinuxPlatform {
         }
         let container =
             podman::name_of(&ra.name_prefix, &run).map_err(|r| villa::Error::invalid(r.message))?;
-        // a host stage (or an image build) runs its own command line; only a host stage has a folder and variables
-        let (host_env, host_cwd, is_host) = match &plan {
-            super::artifacts::Plan::Host { env, cwd, .. } => {
-                (env.clone(), cwd.clone(), cwd.is_some())
-            }
-            super::artifacts::Plan::Run(_) => (vec![], None, false),
+        // only a host stage has a folder and variables, not an image build
+        let (host_argv, host_env, host_cwd) = match plan {
+            super::artifacts::Plan::Host { argv, env, cwd } => (argv, env, cwd),
+            super::artifacts::Plan::Run(_) => (vec![], vec![], None),
         };
-        let (mut argv, own) = match &plan {
-            super::artifacts::Plan::Host { argv, .. } => (argv.clone(), None),
+        let is_host = host_cwd.is_some();
+        let (mut argv, own) = match &creq {
+            None => (host_argv, None),
             // layers of the runner's own: job-exec makes the container and mounts them, the command starts it
-            super::artifacts::Plan::Run(_) => {
-                crate::linux::jobexec::container_start(&creq, &caps, &ra, &container)?
-            }
+            Some(creq) => crate::linux::jobexec::container_start(creq, &caps, &ra, &container)?,
         };
         // the download phase first: its command, then `--` and the container's command
         if let Some(mut first) = download {
@@ -1156,11 +1110,9 @@ impl Platform for LinuxPlatform {
         Some(self.probe.slice_dir(&slice))
     }
 
-    fn job_procs(&self, b: &saman::Blocking, id: &str, comm: &str) -> u32 {
-        let Some(dir) = self.job_cgroup(b, id) else {
-            return 0;
-        };
-        count_procs(b, &dir, &self.probe.proc_root, comm, 3)
+    fn job_procs(&self, b: &saman::Blocking, id: &str, comm: &str) -> Option<u32> {
+        let dir = self.job_cgroup(b, id)?;
+        Some(count_procs(b, &dir, &self.probe.proc_root, comm, 3))
     }
 }
 
@@ -1324,7 +1276,7 @@ fn image_here(
         Some(0) => Ok(()),
         Some(1) => Err(villa::Error::unavailable(format!(
             "the image {image} is not on the runner {runner}, and a job pulls none: run `podman pull {image}` there as \
-             the runner's user, or make the toolchain an image artifact whose Containerfile begins with `FROM {image}`"
+             the runner's user and start the job again, or make the toolchain an image artifact whose Containerfile begins with `FROM {image}`"
         ))),
         _ => Err(villa::Error::unavailable(format!(
             "podman does not say whether the image {image} is on the runner {runner}: {}",
@@ -1345,6 +1297,15 @@ fn has_container(b: &saman::Blocking, dir: &Path) -> bool {
         return true;
     };
     spec["helper"]["container"].is_string()
+}
+
+/// This machine's platform on Linux ([`super::native`]).
+pub(super) fn native_platform(
+    b: &saman::Blocking,
+    cfg: &Config,
+    exe: &Path,
+) -> villa::Result<Box<dyn Platform>> {
+    Ok(Box::new(LinuxPlatform::new(b, cfg, exe)?))
 }
 
 #[cfg(test)]
@@ -1377,6 +1338,7 @@ mod tests {
                 image.as_str(),
                 "r1",
                 &format!("podman pull {image}"),
+                "start the job again",
                 "image artifact",
             ] {
                 assert!(e.contains(word), "{word}: {e}");

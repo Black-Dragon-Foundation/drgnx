@@ -249,6 +249,14 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   stored edit is applied again (applied pieces equal their records); `clean`: a file other than the render is an
   edit by nobody; `held`: kept, the file untouched, unless it changed again; `detached`: nothing. Every open claim
   ends. A restart twice is a restart once.
+- **A file that the deny-list keeps out** (a new deny entry, or an opt-in taken out). Its records go, its text stays:
+  `mirror::apply_privacy` ends the mirror (`detached`, `forgot`) in one turn of the mirrors' queue, and only then does
+  `norn::privacy::apply` retire the records. A save that a render displaced, and that is not back in the file, goes back
+  into it first: from the swap file (`rendering`, after a crash) or from its stored edit (`applying`, `held`). It goes
+  back only when the file holds exactly the last render. When the user saved a newer text, that text stays, the swap
+  file stays too, and the log names it. A list with a fault ends no mirror.
+- **A mirror whose records are all gone** (a revert of the transaction that made them) ends at its next render, and the
+  file keeps its text. An empty file with no record is no such case.
 - **Outside agents.** The hub writes the mirrors list `<hub state>/records/mirrors.json` (`{mirrors: [PATH…]}`,
   `stjorn::records::worker::write_list`) whenever the set of mirrors changes: the mirrors' task writes it after each
   pass and each change it sends (`ratatoskr::records::watch`). The harness hooks read it as it is, with no age check:
@@ -379,7 +387,9 @@ a project of 2,000 record files and about 50 MB (900 plans of 20 tasks, 199 ledg
 and a 1,500-row `DEFERRED.md`), then, N times (5 by default) on a fresh store, times the cold import, the second
 (idempotent) import, `sync_all` and `records/status`, and removes the tree. The medians and the process's peak RSS
 are written as a `vag` report to `crates/std/vag/baselines/records_org_scale.json`. They are a baseline, not a bar:
-the bars are set from them. Run it on a quiet machine.
+the bars are set from them. Run it on a quiet machine: `ratatoskr jobs check WORKTREE measure` runs it on the runner's
+timing island. The stage's log then has the cores, the island and the numbers (the job's tree is read-only, so the
+baseline file stays as it is).
 
 The first baseline (5 reps, medians, in a build container on an x86-64 desktop):
 

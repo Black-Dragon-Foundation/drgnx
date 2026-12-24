@@ -39,6 +39,7 @@ fn passed(id: &StageId, f: &[forseti::passkey::TreeFile]) -> Evidence {
             key: keys["a"].clone(),
             passed: true,
             tests: 3,
+            empty: false,
         }],
         ..Evidence::default()
     }

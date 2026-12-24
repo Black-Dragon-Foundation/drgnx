@@ -561,6 +561,7 @@ impl Front {
                     why: why.into(),
                 }),
         );
+        rows.extend(self.core.exec.store_missing());
         if let Ok(q) = crate::exec::queue(self) {
             rows.extend(q.local_degraded());
         }

@@ -5,7 +5,10 @@ use super::super::RunnerCfg;
 use super::super::hostkey::HostKeys;
 use super::super::transport::{Channel, Channels, LinkError, Reader, Writer};
 use super::{RegError, Registry, failed};
-use crate::runners::link::{Closed, SERVE_END, Session, sessions_ended};
+use crate::runners::link::{Closed, SERVE_END, Session, sessions_ended, wall_ms};
+use sleipnir::proto::{Frame, FrameWriter};
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 
 /// The longest name of a step in a message, in characters.
 const STEP_CHARS: usize = 60;
@@ -97,6 +100,34 @@ fn with_words(e: RegError, more: &str) -> RegError {
     }
 }
 
+/// READ, the wait for the answers of a `serve`, with the link's own `ping` to its input TX, one at once and then one every
+/// PING: a `serve` that hears nothing for `lost-s` takes the link for lost and ends, also while its host's checks run. The
+/// pings end with READ; one that can't be written ends them only, and READ says what became of the `serve`.
+pub(super) async fn pinged<T>(tx: &mut Writer, ping: Duration, read: impl Future<Output = T>) -> T {
+    let pings = async {
+        let mut ping = crate::clock::interval(ping);
+        loop {
+            // timer: peer-may-vanish — the hub's word that it is still there, as on a link (`write_frames`)
+            ping.tick().await;
+            let mut w = FrameWriter::new(Vec::new());
+            let at = crate::clock::wall_secs() as u64;
+            let sent = match w.write(&Frame::Ping { at, ms: wall_ms() }) {
+                Ok(()) => tx.write_all(&w.into_inner()).await.is_ok() && tx.flush().await.is_ok(),
+                Err(_) => false,
+            };
+            if !sent {
+                break;
+            }
+        }
+        std::future::pending().await
+    };
+    tokio::select! {
+        biased;
+        got = read => got,
+        never = pings => never,
+    }
+}
+
 /// The sessions of a probe of runner NAME, CONTROL and BULK, brought to their end ([`sessions_ended`]).
 pub(super) async fn ended(
     name: &str,
@@ -132,6 +163,28 @@ fn said_at(name: &str, step: &str, e: LinkError, why: Option<String>) -> RegErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // [D] pure: a ping that can't be written (the runner's side is gone) does not end the wait: the read names the cause
+    #[test]
+    fn a_ping_that_is_not_written_leaves_the_word_to_the_read() {
+        saman::entry(|_b| {
+            saman::block_on_current(async {
+                let (tx, gone) = tokio::io::duplex(64);
+                drop(gone);
+                let mut tx: Writer = Box::new(tx);
+                let read = async {
+                    // turns of this one thread: the ping is written, and fails, before the read ends
+                    for _ in 0..10 {
+                        tokio::task::yield_now().await;
+                    }
+                    "serve ended"
+                };
+                let got = pinged(&mut tx, Duration::from_secs(10), read).await;
+                assert_eq!(got, "serve ended");
+            })
+        })
+        .unwrap();
+    }
 
     // [D] pure: a person reads the step and ssh's words, not only that the link is lost; another error keeps its text
     #[test]

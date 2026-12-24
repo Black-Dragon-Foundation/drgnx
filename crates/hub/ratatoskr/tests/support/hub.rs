@@ -22,11 +22,18 @@ pub struct Root {
     pub dir: tempfile::TempDir,
     /// More variables for the hub and the CLI (a test-hooks override a row needs).
     pub extra: Vec<(String, String)>,
+    /// How long a test may hold a hub of this root before it is called hung ([`HUNG_AFTER`]).
+    pub hung_after: Duration,
 }
 
 impl Root {
     pub fn new(b: &saman::Blocking) -> Root {
-        let dir = tempfile::Builder::new().prefix("r").tempdir().unwrap();
+        // by its real path: macOS's temporary folder is reached through the link `/var`, and `eitri` writes through none
+        let tmp = eitri::fs::canonicalize(b, std::env::temp_dir()).unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("r")
+            .tempdir_in(tmp)
+            .unwrap();
         for sub in ["h", "r", "s", "d", "t"] {
             eitri::fs::create_dir(b, dir.path().join(sub)).unwrap();
         }
@@ -43,7 +50,11 @@ impl Root {
         eitri::fs::write(b, q.join("devices/system/cpu/online"), "0-3\n").unwrap();
         eitri::fs::write(b, q.join("loadavg"), "0.00 0.00 0.00 1/100 1\n").unwrap();
         eitri::fs::write(b, q.join("statvfs"), "1099511627776 2199023255552\n").unwrap();
-        Root { dir, extra: vec![] }
+        Root {
+            dir,
+            extra: vec![],
+            hung_after: HUNG_AFTER,
+        }
     }
 
     pub fn vars(&self) -> Vec<(String, String)> {
@@ -116,7 +127,7 @@ pub struct Hub {
 
 /// A test that still holds its hub after this long is hung: the hub's stall dump and logs go to stderr (nextest keeps
 /// a failed test's stderr, and kills a hung one at 300 s with none) and the test process ends. No test of the hub's
-/// binary needs 120 s.
+/// binary needs 120 s; a row that builds a real project sets its own ([`Root::hung_after`]).
 const HUNG_AFTER: Duration = Duration::from_secs(120);
 
 /// The most of one file that the evidence quotes.
@@ -155,7 +166,7 @@ fn files_under(b: &saman::Blocking, dir: &Path, depth: usize, out: &mut Vec<Path
 /// of its threads is doing (name and the kernel's wait).
 fn hung_evidence(b: &saman::Blocking, root: &Path, stderr: &Path, stalls: &Path, pid: u32) {
     annall::err_line(&format!(
-        "the test hub (pid {pid}) is still held after {HUNG_AFTER:?}: the evidence follows"
+        "the test hub (pid {pid}) is still held: the evidence follows"
     ));
     quote(b, stalls, None);
     let mut files = Vec::new();
@@ -222,6 +233,7 @@ impl Hub {
             annall::done(tx.send(child.wait().unwrap()), "tx send");
         })
         .unwrap();
+        let hung_after = root.hung_after;
         let (alive, watched) = std::sync::mpsc::channel::<()>();
         let (dir, err, stall) = (
             root.dir.path().to_path_buf(),
@@ -232,8 +244,9 @@ impl Hub {
             // the wait ends with the hub's drop (the channel closes); only the deadline is a timeout, and it is the
             // test's own bound for a hung hub: no event can say a test is stuck
             if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-                saman::recv_timeout(b, &watched, HUNG_AFTER)
+                saman::recv_timeout(b, &watched, hung_after)
             {
+                annall::err_line(&format!("held for {hung_after:?}"));
                 hung_evidence(b, &dir, &err, &stall, pid);
                 std::process::exit(101);
             }

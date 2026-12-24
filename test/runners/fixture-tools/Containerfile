@@ -1,0 +1,29 @@
+# The one image that the fixture projects' stages run in on the fake fleet (test/fixtures/projects/*; the `fleet-fixtures`
+# stage, test/runners/README.md): the tools of six languages. The fleet has no network, so a runner there cannot build each
+# fixture's own .drgnx/Containerfile; this image comes to it as an artifact. The base is the digest of ../images.pin
+# (xtask's drgnx_pack test keeps the two equal).
+FROM registry.fedoraproject.org/fedora@sha256:074216df519cc535eb1e659be3c9a3f9286f5d178c87bc28f2e366de364261aa
+
+RUN dnf -y --setopt=install_weak_deps=False install gcc rust cargo clippy sccache jq golang cmake ninja-build python3 \
+        python3-pytest python3-pyflakes nodejs pnpm zig git-core tar gzip curl \
+    && dnf clean all
+
+# Fedora has no cargo-nextest: the release file that test/container/mise.lock pins (the xtask test compares the two)
+RUN set -eu; \
+    case $(uname -m) in \
+      x86_64) sum=d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a ;; \
+      aarch64) sum=ca1f81a5b86533eb45ab97e0064aa88e925e53aab9a698ca6331a7cad1f85f07 ;; \
+      *) echo "no cargo-nextest for $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --connect-timeout 30 --max-time 600 -o /tmp/nextest.tar.gz "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-$(uname -m)-unknown-linux-gnu.tar.gz"; \
+    echo "$sum  /tmp/nextest.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/nextest.tar.gz -C /usr/local/bin cargo-nextest; \
+    rm /tmp/nextest.tar.gz
+
+# Fedora has no gotestsum: its module at one version, whose hash is here. Its own go.sum pins every module that it needs
+RUN set -eu; \
+    export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOTOOLCHAIN=local GOPATH=/tmp/go GOCACHE=/tmp/go-build; \
+    cd /; go mod download -json gotest.tools/gotestsum@v1.13.0 > /tmp/gotestsum.json; \
+    test "$(jq -r .Sum /tmp/gotestsum.json)" = "h1:+Lh454O9mu9AMG1APV4o0y7oDYKyik/3kBOiCqiEpRo="; \
+    cd "$(jq -r .Dir /tmp/gotestsum.json)"; go build -o /usr/local/bin/gotestsum .; \
+    cd /; go clean -modcache -cache; rm -r /tmp/gotestsum.json /tmp/go /tmp/go-build

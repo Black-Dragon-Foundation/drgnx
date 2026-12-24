@@ -212,26 +212,23 @@ impl Queue {
     /// Why a build of input I may not run on M at AT (none: it may): it serves another variant, nothing says how to build
     /// it, it pulls a digest the project's `image` list lacks, M has no runner, M lacks a feature the build needs for its
     /// project (an image needs podman; one built from the tree needs build-net there, [`Self::build_net_refusal`]), or
-    /// M can't start it now ([`Self::start_refusal`]).
+    /// M can't start it now ([`Self::start_refusal`]). Q: the consumer.
     fn may_build(
         &self,
         st: &Core,
         i: &Input,
-        spec: &JobSpec,
+        q: &QJob,
         m: &str,
         at: Option<u64>,
     ) -> Option<Unreach> {
         let Some(b) = i.u.build.as_ref().filter(|_| i.own) else {
             return Some(Unreach::NoSource);
         };
-        let project = &spec.project;
-        // the build's id is its content's key: one that ended `Red` (not infra) there fails the same again, so it is never
-        // entered again (c53: a Red build ran 5 times in 2 minutes, once for each new consumer)
+        let project = &q.spec.project;
+        // a build that ended `Red` (not infra) there on this tree fails the same again, so it is not entered again for it
+        // (c53: a Red build ran 5 times in 2 minutes, once for each new consumer)
         let job = build_id(&project.0, &i.u.key.0, i.variant, m);
-        if let Some(jb::Phase::Ended(end)) = st.store.get(&job).map(|j| j.phase)
-            && end.verdict == forseti::Verdict::Red
-        {
-            let error = Self::last_error_line(st, &job).unwrap_or_else(|| "red".into());
+        if let Some(error) = Self::red_for(st, q, &i.u, &job) {
             return Some(Unreach::BuildFails { job, error });
         }
         // a pull (a base image, or a registry's image for the key): only a digest the project allows. A tree in no
@@ -336,13 +333,42 @@ impl Queue {
         (room, reserved)
     }
 
-    /// INPUTS of a job of SPEC costed on M at AT: each input's cost, or the first reason one can't be made; then all of
+    /// The last error line of build JOB of U when it ended red on the inputs that consumer Q gives it (none: it did not). An
+    /// artifact's key does not hold every file its build may read, so a red end on another tree says nothing of Q's.
+    fn red_for(st: &Core, q: &QJob, u: &ArtifactUse, job: &str) -> Option<String> {
+        let reds = st.store.get(job)?.red_ends();
+        if reds.is_empty() {
+            return None;
+        }
+        // the inputs that `build_submit` gives it: a fetch's are the files it names
+        let fetch = (u.build.as_ref())
+            .and_then(|b| b.derived.build.as_ref())
+            .filter(|ab| ab.kind == "fetch");
+        let input = match (st.frozen(q), fetch) {
+            (Some(f), Some(ab)) => Some(f.fetch_input_key(&ab.key.0).to_owned()),
+            (Some(f), None) => Some(f.input_key.clone()),
+            (None, _) => None,
+        };
+        let red = reds.into_iter().find(|r| r.input == input)?;
+        Some(red.error)
+    }
+
+    /// Whether build JOB is at a red end now, on any tree.
+    fn ended_red(st: &Core, job: &str) -> bool {
+        let job = st.store.get(job);
+        job.is_some_and(|j| {
+            let end = j.phase.ended();
+            end.is_some_and(|e| e.verdict == forseti::Verdict::Red)
+        })
+    }
+
+    /// INPUTS of job Q costed on M at AT: each input's cost, or the first reason one can't be made; then all of
     /// them together (a group of copies shares M's link; they must fit together). A build elsewhere, then a copy, may
     /// run on any of the user's own runners that is up and ready (a benched or draining one takes no build).
     fn cost_on(
         &self,
         st: &Core,
-        spec: &JobSpec,
+        q: &QJob,
         inputs: &[Input],
         m: &str,
         at: Option<u64>,
@@ -353,7 +379,7 @@ impl Queue {
         let may_build = |v: &InputView, m: &str| {
             by_name
                 .get(v.name.as_str())
-                .and_then(|i| self.may_build(st, i, spec, m, at))
+                .and_then(|i| self.may_build(st, i, q, m, at))
         };
         let machines: Vec<String> = st
             .runners
@@ -403,17 +429,17 @@ impl Queue {
         (each, all)
     }
 
-    /// The inputs of JOB costed on each candidate at AT (placement spec §5.3 step 2): a machine where one can't be made
+    /// The inputs of job Q costed on each candidate at AT (placement spec §5.3 step 2): a machine where one can't be made
     /// is refused with the reason (OFF), the rest wait their cost before the start.
     pub(super) fn cost_inputs(
         &self,
         st: &Core,
-        job: &Job,
+        q: &QJob,
         at: Option<u64>,
         cands: &mut Vec<Candidate>,
         off: &mut Vec<Refusal>,
     ) {
-        if job.spec.artifacts.is_empty() {
+        if q.spec.artifacts.is_empty() {
             return;
         }
         cands.retain_mut(|c| {
@@ -421,8 +447,8 @@ impl Queue {
             if !c.local && !Self::is_up(st, &c.name) {
                 return true;
             }
-            let inputs = Self::inputs_on(st, &job.spec, &c.name);
-            match self.cost_on(st, &job.spec, &inputs, &c.name, at).1 {
+            let inputs = Self::inputs_on(st, &q.spec, &c.name);
+            match self.cost_on(st, q, &inputs, &c.name, at).1 {
                 Ok(s) => {
                     c.wait_s += s;
                     true
@@ -523,7 +549,7 @@ impl Queue {
         depth: u8,
     ) {
         let inputs = Self::inputs_on(st, &q.spec, m);
-        let (each, _) = self.cost_on(st, &q.spec, &inputs, m, Some(now));
+        let (each, _) = self.cost_on(st, q, &inputs, m, Some(now));
         for (i, c) in inputs.iter().zip(each) {
             let w = match c {
                 Cost::Way(w, _) => w,
@@ -719,7 +745,7 @@ impl Queue {
         out: &mut Vec<Outcome>,
     ) -> Vec<String> {
         let inputs = Self::inputs_on(st, &q.spec, m);
-        let (each, _) = self.cost_on(st, &q.spec, &inputs, m, Some(now));
+        let (each, _) = self.cost_on(st, q, &inputs, m, Some(now));
         let mut waits = vec![];
         for (i, c) in inputs.iter().zip(each) {
             let k = CopyId {
@@ -728,12 +754,14 @@ impl Queue {
                 variant: i.variant,
                 machine: m.into(),
             };
-            // a build of it there failed since the consumer was held: it ends, naming the build
+            // a build of it there failed since the consumer was held: it ends, naming the build (one that ended red on
+            // another consumer's tree is built again on this one's)
             if let Some(CopyState::Gone {
                 why: GoneWhy::BuildFailed { job, verdict },
                 ..
             }) = astore::copy(&st.store, &k)
                 && matches!(q.phase, Phase::Held(Held::Inputs { .. }))
+                && (!Self::ended_red(st, &job) || Self::red_for(st, q, &i.u, &job).is_some())
             {
                 // the input itself failed: no machine is at fault, so the end names the input and its error, not machines
                 let last = Self::last_error_line(st, &job).or(Some(verdict.to_string()));
@@ -767,15 +795,8 @@ impl Queue {
 
     /// The last non-empty line of the output the ended job JOB kept for its failure (a fetch's or a step's tail).
     fn last_error_line(st: &Core, job: &str) -> Option<String> {
-        let jb::Phase::Ended(end) = st.store.get(job)?.phase else {
-            return None;
-        };
-        let tail = match end.failure? {
-            jb::Failure::Fetch { tail, .. } | jb::Failure::Step { tail, .. } => tail,
-            jb::Failure::Infra { detail, .. } => vec![detail],
-            _ => return None,
-        };
-        tail.into_iter().rev().find(|l| !l.trim().is_empty())
+        let job = st.store.get(job)?;
+        job.phase.ended()?.last_line().map(str::to_owned)
     }
 
     /// Held consumer Q's input U can't be made: it is placed again and refused there, which ends it when no other machine

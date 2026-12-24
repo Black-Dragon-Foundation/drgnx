@@ -26,6 +26,7 @@ impl Registry for NoRegistry {
 }
 
 /// The three texts a pack is read from.
+#[derive(Clone)]
 struct Texts {
     tree: Option<String>,
     base: Option<String>,
@@ -91,6 +92,35 @@ async fn setting(f: &Front, cwd: &Path, name: &str) -> Option<serde_json::Value>
 }
 
 /// The runners' own image for the project of CWD (`runners.image`): a check, `jobs green` and the start key by the same.
+/// What a check's Mac stages need of their machine, by the settings of CWD's project.
+async fn mac_needs_at(f: &Front, cwd: &Path) -> Vec<String> {
+    graph::mac_features(
+        setting(f, cwd, "runners.mac-tools").await,
+        setting(f, cwd, "runners.mac-toolchains").await,
+    )
+}
+
+/// Whether a check of NAMED stages (none: the gate's) reads a Mac stage. A pack that does not read says no: the plan
+/// reads it again and says why.
+async fn asks_mac(
+    role: forseti::Role,
+    texts: Texts,
+    named: Option<Vec<Word>>,
+) -> Result<bool, Error> {
+    crate::clock::blocking(move |b| {
+        let Ok(Some(found)) = jobpack::discover(b, role, &texts) else {
+            return false;
+        };
+        let words = named.unwrap_or_else(|| {
+            let gate = crate::runners::green::gate_stages(&found.pack).unwrap_or_default();
+            gate.iter().map(|(s, _)| graph::parse_word(s)).collect()
+        });
+        graph::asks_mac(&found.pack, &words)
+    })
+    .await
+    .map_err(|e| error(ErrorCode::Internal, e.to_string()))
+}
+
 async fn runners_image(f: &Front, cwd: &Path) -> Option<String> {
     setting(f, cwd, "runners.image")
         .await
@@ -373,6 +403,14 @@ async fn ask_tree(
     let tree_key = format!("{}:{}", frozen.tree, frozen.input_key);
     let now = crate::clock::wall_secs() as u64;
     let fleet = q.fleet_arch().await.map_err(villa_err)?;
+    // only a check with a Mac stage waits for the Macs' first answers
+    let gate_words = only.map(|s| vec![graph::parse_word(s)]);
+    if asks_mac(role, texts.clone(), gate_words).await? {
+        q.macs_answered(leidangr::runners::queue::HELLO_SETTLE)
+            .await;
+    }
+    let mac = q.mac_id().await.map_err(villa_err)?;
+    let mac_needs = mac_needs_at(f, &cwd).await;
     let image_allow = q.allow_list(&who.0, "image").await.map_err(villa_err)?;
     // the pack and the graph read the frozen tree (git): one blocking hop, no await while they do
     let (gate, planned) = {
@@ -411,6 +449,8 @@ async fn ask_tree(
                     now,
                     overlay: &frozen.pack_overlay,
                     env_stamp: &env,
+                    mac: mac.as_deref(),
+                    mac_needs: &mac_needs,
                     image: own_image.as_deref(),
                     project: project.as_str(),
                     arch: &|declared, host| {
@@ -650,6 +690,13 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     );
     let allow = q.allow_list(&who.0, "image").await.map_err(villa_err)?;
     let fleet = q.fleet_arch().await.map_err(villa_err)?;
+    // only a check with a Mac stage waits for the Macs' first answers
+    if asks_mac(role, texts.clone(), Some(words.clone())).await? {
+        q.macs_answered(leidangr::runners::queue::HELLO_SETTLE)
+            .await;
+    }
+    let mac = q.mac_id().await.map_err(villa_err)?;
+    let mac_needs = mac_needs_at(f, &cwd).await;
     // the pack and the graph read the frozen tree (git) and nothing else: one blocking hop, no await while they do
     let planned = {
         let (files, frozen, project, top, base_listing, check) = (
@@ -689,6 +736,8 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                 now: crate::clock::wall_secs() as u64,
                 overlay: &frozen.pack_overlay,
                 env_stamp: &env,
+                mac: mac.as_deref(),
+                mac_needs: &mac_needs,
                 image: own_image.as_deref(),
                 project: project.as_str(),
                 arch: &|declared, host| {

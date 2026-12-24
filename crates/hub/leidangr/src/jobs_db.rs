@@ -102,6 +102,16 @@ alter table rq_history drop column warm_figure_mib;";
 /// slot and images in place) is named `in_place`, each row's value kept. The warm mode of a row is its `reuse`.
 const STEP_14: &str = "alter table rq_history rename column warm to in_place;";
 
+/// 14 to 15 (2026-12-23, a pass needs evidence): `job_unit_pass.empty`, 1 for a unit that ran no test in a run whose tests
+/// were counted. A record of 0 tests alone does not say it: a stage with no report (a lint) counts none. The rows of a job
+/// that counted tests are marked; the record of a project (`.`) has 0 for another reason (its rows name the unit).
+const STEP_15: &str = "alter table job_unit_pass add column empty integer not null default 0; \
+update job_unit_pass set empty = 1 where tests = 0 and unit <> '.' \
+ and job in (select job from job_tests where ran > 0);";
+
+/// The `empty` column: a fresh file has it from its start, an older one from [`STEP_15`].
+const EMPTY_COLUMN: &str = "alter table job_unit_pass add column empty integer not null default 0;";
+
 /// The rewrite of [`step_8`]: the JSON columns that can hold a verdict, a requeue, a frozen reason or a wait reason.
 pub(crate) mod renamed {
     use serde_json::{Value, json};
@@ -274,7 +284,7 @@ create table runner_allow(project text not null, class text not null, body text 
 /// The whole of jobs.db: the tables above, then the general outbox, version counters and kept commands.
 fn create() -> String {
     format!(
-        "{TABLES}\n{}\n{}\n{}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{TOKENS_COLUMN}\n{JOB_BLOB}\n{RECORDED}",
+        "{TABLES}\n{}\n{}\n{}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{TOKENS_COLUMN}\n{EMPTY_COLUMN}\n{JOB_BLOB}\n{RECORDED}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA
@@ -354,6 +364,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
             up: urdr::schema::Up::Sql(STEP_14),
             foreign_keys_off: false,
         },
+        urdr::schema::Step {
+            to: 15,
+            up: urdr::schema::Up::Sql(STEP_15),
+            foreign_keys_off: false,
+        },
     ],
     refill: urdr::schema::Refill::None,
     commit: Some(urdr::schema::Commit::Durable),
@@ -372,16 +387,19 @@ pub fn spec(hub_dir: &Path) -> urdr::StoreSpec {
 }
 
 /// Make (or migrate) `jobs.db` in HUB_DIR and close it again, with no thread: the runners' job store
-/// (`leidangr::runners::job::Store`) is the one connection that writes the file afterwards.
-pub fn make(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<()> {
+/// (`leidangr::runners::job::Store`) is the one connection that writes the file afterwards. Whether the file was there.
+pub fn make(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<bool> {
     let spec = spec(hub_dir);
     let path = spec.path.clone();
-    urdr::open_store(b, &spec).map(drop).map_err(|e| match e {
-        urdr::Error::Busy { .. } => {
-            villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
-        }
-        e => villa::Error::io(format!("cannot open {}: {e}", path.display())),
-    })
+    let was_there = eitri::fs::present(b, &path);
+    urdr::open_store(b, &spec)
+        .map(|_| was_there)
+        .map_err(|e| match e {
+            urdr::Error::Busy { .. } => {
+                villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
+            }
+            e => villa::Error::io(format!("cannot open {}: {e}", path.display())),
+        })
 }
 
 /// Open (or make) `jobs.db` in HUB_DIR on its own store thread: for a test that reads or writes the file beside the
@@ -612,6 +630,45 @@ mod tests {
                 .map(Result::unwrap)
                 .collect();
             assert_eq!(left, vec!["xl".to_string()]);
+        })
+    }
+
+    /// [D] a jobs.db at 14 opens with the units that ran no test marked `empty`: a record of 0 tests of a job that counted
+    /// some. A record with tests, one of a job that counted none (a lint), and the project's record are not marked.
+    #[test]
+    fn a_jobs_db_at_14_opens_with_its_empty_units_marked() {
+        urdr::schema::testing::with_token(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("jobs.db");
+            eitri::create_new(b, &path, 0o600).unwrap();
+            {
+                let c = urdr::open_scratch(&path).unwrap();
+                c.execute_batch(
+                    "create table if not exists meta(key text primary key, value text not null)",
+                )
+                .unwrap();
+                c.execute_batch(include_str!("../schema/jobs.db/14.sql"))
+                    .unwrap();
+                c.execute("insert into meta(key, value) values ('schema', '14')", [])
+                    .unwrap();
+                c.execute_batch(
+                    "insert into job_tests(job, ran, failed) values ('xt', 5, 0); \
+                     insert into job_unit_pass(stage, unit, key, job, at, tests) values \
+                      ('s', 'full', 'k', 'xt', 1, 5), ('s', 'none', 'k', 'xt', 1, 0), \
+                      ('s', '.', 'k', 'xt', 1, 0), ('l', 'lint', 'k', 'xl', 1, 0);",
+                )
+                .unwrap();
+            }
+            super::make(b, dir.path()).unwrap();
+            let c = urdr::open_scratch(&path).unwrap();
+            let marked: Vec<String> = c
+                .prepare("select unit from job_unit_pass where empty = 1")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(marked, vec!["none".to_string()]);
         })
     }
 

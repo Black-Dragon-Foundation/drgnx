@@ -56,15 +56,20 @@ the paths, then the answer, then the events. A call that goes away before the an
   blocked and the children are still its own. So a task whose parent went has a known ancestor, and in a subscription
   it stays a member. A fork that goes away before its answer takes its notes back. The read is in the measured answer
   time. Not covered: a parent that is killed after its fork and before its next notification, a child that a sibling
-  thread makes between the read and the exit, and `CallSet::Opens` alone, which does not notify `exit_group`. An `Exec`
-  is confirmed at the next notification from `/proc/<tid>/exe`. `Gone` is given when a task ends.
+  thread makes between the read and the exit, and `CallSet::Opens` alone, which does not notify `exit_group`. An `execve`
+  is noted before its answer and confirmed at the next notification from `/proc/<tid>/exe`, which gives the `Exec`.
+  `Gone` is given when a task ends.
 - **Resolution** (`resolve.rs`). A path is resolved when it is read, in the task's own root (`/proc/<tid>/root`, so a
   container task's paths are inside paths): each symbolic link on the way is one `Resolved { link: true }` entry, then
   the end. A missing last component names the nearest existing parent's child. A loop (more than 40 links) or a path
   longer than `PATH_MAX` is `Loss(UnreadPath)`, and the call goes on to the kernel's own `ELOOP` or `ENAMETOOLONG`.
 - **Views.** A task that unshared or entered another mount view (`unshare`, `setns`, `mount`, `pivot_root`) is watched:
   at each later notification its mount namespace is compared with the first task's, and a difference gives
-  `Loss(ForeignView)` (its paths cannot be resolved in the recorder's view).
+  `Loss(ForeignView)` (its paths cannot be resolved in the recorder's view). The watch is noted before the call is
+  answered, because the task's next call may come on the other answering thread at once; a call that fails costs only
+  the later checks. A task that is no more in the table cannot be watched: that is the same loss. Not covered: a change
+  of the root (`chroot`) by one thread or process that shares it with others (`CLONE_FS`), and a `mount` in the first
+  task's own namespace, which changes the files and not the identity of the view.
 - **The sink** is bounded; a full queue blocks the answering thread, so the answer has been sent already. A sink nobody
   reads turns the reading off. `Ended` counts the notifications by kind, `aborted`, `losses`, `ignored`, `unread` and
   the answer time in a histogram (bounds 1 µs, 2 µs, 4 µs … 1.05 s).

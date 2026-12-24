@@ -12,6 +12,7 @@ mod fork_stall;
 mod git;
 mod places;
 mod reap;
+#[cfg(target_os = "linux")] // a seccomp filter is Linux's own
 mod seccomp;
 mod starts_at_once;
 mod ui;

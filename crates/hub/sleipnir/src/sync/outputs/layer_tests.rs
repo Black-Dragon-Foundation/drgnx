@@ -172,8 +172,8 @@ fn mode_of(b: &saman::Blocking, p: &Path) -> u32 {
     eitri::fs::metadata(b, p).unwrap().permissions().mode() & 0o777
 }
 
-// [D] A merged layer brings the files with the modes the job's tool gave them (a copied read-only input is 0444): the folder
-// owes the walk after the merge, is settling until it ends, and its files are writable after it. A dropped layer owes none.
+// [D] A merged layer brings its files with the modes they have in the layer (0444 in one that an earlier runner closed): the
+// folder owes the walk after the merge, is settling until it ends, and its files are writable after it. A dropped one owes none.
 #[test]
 fn a_merged_layer_owes_the_walk_and_a_dropped_one_does_not() {
     use forseti::disk::folder::Phase;
@@ -184,15 +184,16 @@ fn a_merged_layer_owes_the_walk_and_a_dropped_one_does_not() {
         let (l, ty) = at(b, &mut p, &[("a.rs", "2")]);
         let up = l.layer.clone().unwrap();
         put(b, &up.upper, "vendor/f.c", "x");
+        let (id, f) = (l.id.clone(), folder_of(&p, &l));
+        let end = p.release_layer(b, l, &ty, (true, None)).unwrap();
+        assert_eq!(end, End::Closed { good: true });
+        // a layer that an earlier runner closed has the modes its job's tool gave the files
         eitri::fs::set_permissions(
             b,
             up.upper.join("vendor/f.c"),
             std::fs::Permissions::from_mode(0o444),
         )
         .unwrap();
-        let (id, f) = (l.id.clone(), folder_of(&p, &l));
-        let end = p.release_layer(b, l, &ty, (true, None)).unwrap();
-        assert_eq!(end, End::Closed { good: true });
         p.settle_layers(b);
         assert_eq!(phase_of(b, root.path(), &id), Phase::Settling);
         assert_eq!(mode_of(b, &f.join("data/vendor/f.c")), 0o444);
@@ -438,6 +439,9 @@ fn a_merge_that_fails_trashes_the_folder() {
 // only what it wrote, the rest of the folder stays. Made with a real overlay mount in a user namespace.
 #[test]
 fn the_merge_follows_whiteouts_and_opaque_directories_of_a_real_overlay() {
+    if !crate::platform::HAS_OVERLAY {
+        return;
+    }
     saman::entry(|b| {
         // The kernel refuses an upper folder on a file system that is itself an overlay (the old check container's `/tmp`
         // is one). The folders go where the mount works: the temp folder, else the folder of the test binary (the target
@@ -479,7 +483,7 @@ fn the_merge_follows_whiteouts_and_opaque_directories_of_a_real_overlay() {
             panic!("an overlay mounts in a user namespace on none of these file systems: {refused:?}");
         };
         let t = d.path();
-        crate::sync::share::open_work(b, &t.join("work/work"));
+        crate::platform::open_work(b, &t.join("work/work"));
         let mut old = layer::SetAside::in_folder(b, t.join("old"));
         let mut calls = layer::MergeCalls::default();
         let moved = layer::merge_into(b, &t.join("lower"), &t.join("upper"), &mut old, &mut calls, &|| false)

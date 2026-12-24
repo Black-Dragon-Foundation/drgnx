@@ -381,6 +381,8 @@ fn a_frozen_attempt_that_ends_oom_is_handled_as_a_running_one() {
             jobs: 1,
         },
         ceiling_mib: 1000,
+        peak_mib: 0,
+        most_mib: None,
         mode: forseti::RerunMode::Off,
         max: 0,
         protected: false,

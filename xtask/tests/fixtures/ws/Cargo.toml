@@ -7,6 +7,7 @@ members = [
     "crates/glitnir",
     "crates/hub/stately",
     "crates/owner",
+    "crates/plat",
     "crates/reactive",
     "crates/ui/canvas",
     "crates/uiapp",

@@ -8,7 +8,6 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::FlockOperation;
 use sha2::{Digest, Sha256};
 
 use super::mirror::{Mirror, check_id};
@@ -61,6 +60,7 @@ pub struct Receiver {
     path: PathBuf,
     file: fs::File,
     offset: u64,
+    lock_limit: std::time::Duration,
 }
 
 impl Receiver {
@@ -92,7 +92,8 @@ impl Receiver {
         // not find it. So the file locked must be the one the name holds now, else we open the name again.
         let file = loop {
             let file = eitri::open_append(b, std::path::Path::new(&path), Some(0o644))?;
-            rustix::fs::flock(&file, FlockOperation::LockExclusive).map_err(io::Error::from)?;
+            let file = eitri::claim::lock_within(b, file, &path, super::git::GIT_LIMIT)
+                .map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?;
             if names_file(b, &path, &file)? {
                 break file;
             }
@@ -109,7 +110,14 @@ impl Receiver {
             path,
             file,
             offset,
+            lock_limit: super::git::GIT_LIMIT,
         })
+    }
+
+    /// The most that [`Receiver::finish`] waits for the mirror's writer (else [`super::git::GIT_LIMIT`]).
+    pub fn wait_at_most(mut self, limit: std::time::Duration) -> Receiver {
+        self.lock_limit = limit;
+        self
     }
 
     /// The bytes received so far: where the hub resumes.
@@ -128,6 +136,14 @@ impl Receiver {
         (&self.file).write_all(bytes)?;
         self.offset += bytes.len() as u64;
         Ok(())
+    }
+
+    /// Removes what was received, under the lock it was received with: nobody takes the rest.
+    pub fn discard(self, b: &saman::Blocking) -> Result<()> {
+        match eitri::fs::remove_file(b, &self.path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 
     /// Checks the complete bundle's sha256 and fetches it into the mirror. The partial file is removed, unless the
@@ -151,7 +167,7 @@ impl Receiver {
         let r = if h.finalize()[..] != self.want.sha256[..] {
             Err(refused(name, "the bundle's bytes don't hash to its sha256"))
         } else {
-            Mirror::writer(b, &self.root, &self.repo).and_then(|w| {
+            Mirror::writer_within(b, &self.root, &self.repo, self.lock_limit).and_then(|w| {
                 Mirror::ensure_with(b, &w, &self.root, &self.repo)
                     .and_then(|m| m.fetch_bundle(b, &w, &self.path))
             })

@@ -1,12 +1,12 @@
-//! The test progress of one attempt: its log's lines go through a [`Reader`] (`linux::testrun`), and `serve` sends the
+//! The test progress of one attempt: its log's lines go through a [`Reader`] (`jobs::testrun`), and `serve` sends the
 //! hub the result as `tests` frames, at most one a second, the last state of each second, and one more when the attempt
 //! ends. The feed lives in memory only: a `serve` that restarts, or a hub that reattaches, reads the log again from its
 //! start ([`TestFeed::prime`]), so the progress is never kept anywhere else.
 
 use super::attempts::{LOG, Meta};
 use super::now_ms;
+use crate::jobs::testrun::{Reader, TestProgress};
 use crate::linux::jobexec;
-use crate::linux::testrun::{Reader, TestProgress};
 use crate::proto::{Frame, JobRef};
 use std::io::Read;
 use std::path::Path;

@@ -84,8 +84,7 @@ fn put_blob(
 /// into the mirror.
 fn bundle_chunk(
     b: &saman::Blocking,
-    root: &Path,
-    repo: &str,
+    (root, repo, limit): (&Path, &str, std::time::Duration),
     rx: Option<(Sha256, Receiver)>,
     (offset, total, sha): (u64, u64, Sha256),
     bytes: &[u8],
@@ -102,7 +101,7 @@ fn bundle_chunk(
                 size: total,
             };
             match Receiver::open(b, root, repo, want) {
-                Ok(rx) => rx,
+                Ok(rx) => rx.wait_at_most(limit),
                 Err(e) => return failed(&e),
             }
         }
@@ -189,6 +188,8 @@ impl<W: Write + 'static> Serve<W> {
             Some(key.clone()),
             move |b| need(b, &root, &s).map_err(|e| e.to_string()),
             move |s, _b, done| match done.map_err(|e| e.to_string()).and_then(|n| n) {
+                // stopped meanwhile: nobody waits for what it lacks
+                _ if s.syncing(&r).is_none() => Next::Go,
                 Ok((blobs, commit, refs)) => s.send(&Frame::SyncNeed {
                     r,
                     blobs,
@@ -255,12 +256,16 @@ impl<W: Write + 'static> Serve<W> {
         // the receiver goes with the call (the attempt's next frame waits for it) and comes back
         let rx = l.bundle.take();
         let r = r.clone();
+        let limit = self.lock_limit;
         self.call(
             &calls::SYNC,
             "bundle",
             Some(key.clone()),
-            move |b| bundle_chunk(b, &root, &repo, rx, (offset, total, sha), &bytes),
+            move |b| bundle_chunk(b, (&root, &repo, limit), rx, (offset, total, sha), &bytes),
             move |s, _b, done| match done {
+                // stopped meanwhile: the part of the bundle that is here goes with it
+                Ok(c) if s.syncing(&r).is_none() => s.drop_part(c.rx),
+                Err(_) if s.syncing(&r).is_none() => Next::Go,
                 Ok(c) => {
                     if let Some(l) = s.live.get_mut(&key) {
                         l.bundle = c.rx;
@@ -272,6 +277,27 @@ impl<W: Write + 'static> Serve<W> {
                     }
                 }
                 Err(e) => s.sync_failed(&key, &format!("the bundle: {e}")),
+            },
+        )
+    }
+
+    /// The part of a bundle that RX holds is removed: its attempt takes no more of it.
+    fn drop_part(&mut self, rx: Option<(Sha256, Receiver)>) -> Next {
+        let Some((_, rx)) = rx else {
+            return Next::Go;
+        };
+        self.call(
+            &calls::CONTROL,
+            "drop-bundle",
+            None,
+            move |b| rx.discard(b).map_err(|e| e.to_string()),
+            |_, _b, done| {
+                if let Err(e) = done.map_err(|e| e.to_string()).and_then(|r| r) {
+                    annall::eline!(
+                        "sleipnir serve: a stopped attempt's part of a bundle stays: {e}"
+                    );
+                }
+                Next::Go
             },
         )
     }

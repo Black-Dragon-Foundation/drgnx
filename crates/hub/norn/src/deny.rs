@@ -388,6 +388,8 @@ pub struct DenyList {
     missing: bool,
     /// The deny file's problem: the entries of the user that this list has are not all of them.
     broken: Option<Broken>,
+    /// A fault of one of the two files that dropped every opt-in and is not `broken`. It names no path.
+    fault: Option<String>,
     /// The user lets the search go on past `broken`, with this much of the list ([`SharedDeny::bypass`]).
     bypassed: Option<Holds>,
 }
@@ -443,6 +445,7 @@ impl DenyList {
             warnings: Vec::new(),
             missing: false,
             broken: None,
+            fault: None,
             bypassed: None,
         };
         if list.load_user_entries(b, home, config_dir) {
@@ -455,6 +458,16 @@ impl DenyList {
             list.load_opt_ins(b, home, config_dir);
         }
         list
+    }
+
+    /// Why this list deletes no record ([`crate::privacy::apply`]), in words for the user that name no path; none when the
+    /// two files are right, so what they keep out is what the user decided. An entry of the opt-in file that opens nothing
+    /// is no fault of the file.
+    pub fn waits(&self) -> Option<String> {
+        let broken = self.broken.as_ref().map(ToString::to_string);
+        broken.or_else(|| self.fault.clone()).map(|why| {
+            format!("{why}: nothing is removed from the work graph until the file is right")
+        })
     }
 
     /// PATH's verdict, resolved first (`..`, `//`, links); the hard tier before the opt-ins. PATH is denied when its
@@ -573,6 +586,7 @@ impl DenyList {
             warnings: self.warnings.clone(),
             missing: self.missing,
             broken: Some(broken),
+            fault: self.fault.clone(),
             bypassed: None,
         }
     }
@@ -702,6 +716,7 @@ impl DenyList {
             self.warnings.push(format!(
                 "{DENY_FILE} is writable by group or others; its entries still apply"
             ));
+            self.fault = Some(format!("{DENY_FILE} is writable by group or others"));
             trouble = true;
         }
         let entries = match versioned(&json, "entries") {
@@ -721,6 +736,10 @@ impl DenyList {
                 Ok((entry, warning)) => {
                     if let Some(warning) = warning {
                         self.warnings.push(format!("{DENY_FILE}: {warning}"));
+                        self.fault.get_or_insert(format!(
+                            "{DENY_FILE}: entry {}: its path is not of its kind, or cannot be resolved",
+                            at + 1
+                        ));
                         trouble = true;
                     }
                     if !self.user.contains(&entry) {
@@ -748,28 +767,25 @@ impl DenyList {
 
     /// Reads ALLOW_FILE (after the user entries, so a hard-tier opt-in is seen as one).
     fn load_opt_ins(&mut self, b: &saman::Blocking, home: &Path, config_dir: &Path) {
-        let json = match read_json(b, &config_dir.join(ALLOW_FILE)) {
+        let read = match read_json(b, &config_dir.join(ALLOW_FILE)) {
             Config::Missing => return,
-            Config::Bad { why, .. } => {
-                self.warnings
-                    .push(format!("{ALLOW_FILE}: {why}; no file is opened"));
-                return;
-            }
+            Config::Bad { why, .. } => Err(format!("{ALLOW_FILE}: {why}")),
             Config::Read { loose: true, .. } => {
-                self.warnings.push(format!(
-                    "{ALLOW_FILE} is writable by group or others; no file is opened"
-                ));
+                Err(format!("{ALLOW_FILE} is writable by group or others"))
+            }
+            Config::Read { json, .. } => versioned(&json, "paths")
+                .cloned()
+                .ok_or_else(|| format!("{ALLOW_FILE}: not {{\"version\": 1, \"paths\": [...]}}")),
+        };
+        let paths = match read {
+            Ok(paths) => paths,
+            Err(why) => {
+                self.warnings.push(format!("{why}; no file is opened"));
+                self.fault = Some(why);
                 return;
             }
-            Config::Read { json, .. } => json,
         };
-        let Some(paths) = versioned(&json, "paths") else {
-            self.warnings.push(format!(
-                "{ALLOW_FILE}: not {{\"version\": 1, \"paths\": [...]}}; no file is opened"
-            ));
-            return;
-        };
-        for value in paths {
+        for value in &paths {
             let Some(raw) = value.as_str() else {
                 self.warnings
                     .push(format!("{ALLOW_FILE}: {value} is not a path: ignored"));

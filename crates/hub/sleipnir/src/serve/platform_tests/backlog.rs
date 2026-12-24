@@ -62,7 +62,7 @@ fn a_held_link_stops_the_log_pump_at_the_mark_and_the_next_pass_sends_the_rest_i
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -193,7 +193,7 @@ fn an_ends_rows_wait_for_the_writer_at_the_mark_and_finished_follows_the_last_ro
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],

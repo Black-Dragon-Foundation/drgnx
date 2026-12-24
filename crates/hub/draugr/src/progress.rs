@@ -3,7 +3,13 @@
 //!
 //! Linux: the CPU time (the nanoseconds of `/proc/PID/schedstat`, else the ticks `utime` + `stime`, fields 14 and 15 of
 //! `/proc/PID/stat`) and the bytes read and written
-//! (`rchar` + `wchar` of `/proc/PID/io`) of every process whose group is the one asked for. Other platforms read none.
+//! (`rchar` + `wchar` of `/proc/PID/io`) of every process whose group is the one asked for.
+//!
+//! macOS: the CPU time (`ri_user_time` + `ri_system_time` of `proc_pid_rusage`) and the disk bytes read and written of
+//! the same members (`proc_listpgrppids`). The kernel counts no bytes of pipes or sockets there, and the CPU time is in
+//! its own units (mach absolute time on Apple silicon): only a change of the number is read, so no unit is converted.
+//!
+//! Other platforms read none.
 
 /// The work of the members of group PGID so far; none where it cannot be read (no `/proc`).
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -53,8 +59,52 @@ pub fn group_work(b: &saman::Blocking, pgid: i32) -> Option<u64> {
     Some(total)
 }
 
-/// No platform but Linux says what a process did: the window's end is the end.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+/// The work of the members of group PGID so far; none where the kernel gives no list of them. A member that ends between
+/// two readings takes its part out of the number: that is a change too, so it gives the group one more window.
+#[cfg(target_os = "macos")]
+pub fn group_work(_b: &saman::Blocking, pgid: i32) -> Option<u64> {
+    let mut pids = vec![0 as libc::pid_t; 256];
+    let members = loop {
+        let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice())).ok()?;
+        // SAFETY: a buffer of BYTES bytes
+        let n = unsafe { libc::proc_listpgrppids(pgid, pids.as_mut_ptr().cast(), bytes) };
+        let n = usize::try_from(n).ok()?;
+        // a full buffer may hold only a part of the group
+        if n < pids.len() {
+            break n;
+        }
+        pids.resize(pids.len() * 2, 0);
+    };
+    let mut total = 0u64;
+    for &pid in &pids[..members] {
+        // SAFETY: a zeroed rusage_info_v2 is a valid value of it
+        let mut ru: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+        // SAFETY: a rusage_info_v2 to fill, the flavor naming it
+        let r = unsafe {
+            libc::proc_pid_rusage(
+                pid,
+                libc::RUSAGE_INFO_V2,
+                (&mut ru as *mut libc::rusage_info_v2).cast(),
+            )
+        };
+        // a member that has ended since the list gives nothing
+        if r != 0 {
+            continue;
+        }
+        for part in [
+            ru.ri_user_time,
+            ru.ri_system_time,
+            ru.ri_diskio_bytesread,
+            ru.ri_diskio_byteswritten,
+        ] {
+            total = total.saturating_add(part);
+        }
+    }
+    Some(total)
+}
+
+/// No other platform says what a process did: the window's end is the end.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 pub fn group_work(_b: &saman::Blocking, _pgid: i32) -> Option<u64> {
     None
 }

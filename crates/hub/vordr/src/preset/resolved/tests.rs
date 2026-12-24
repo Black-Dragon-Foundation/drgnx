@@ -18,6 +18,25 @@ fn on(name: &str, run: &str, extra: &str) -> ResolvedStage {
     pack(name, "", run, extra).resolved("s").unwrap()
 }
 
+/// [D] pure: the report is what the preset's own parser reads. A stage with another parser reads its rows from its log, so it
+/// has no report: with one, a run whose rows all passed was red, because the stage never wrote the file.
+#[test]
+fn a_stage_with_its_own_parser_has_no_report_of_its_preset() {
+    for (extra, report) in [
+        ("", Some("target/nextest/ci/junit.xml")),
+        ("parser = \"junit\"", Some("target/nextest/ci/junit.xml")),
+        ("parser = \"tap\"", None),
+        (
+            "parser = '''regex:^(?P<verdict>PASS|FAIL) (?P<name>\\S+)'''",
+            None,
+        ),
+        ("parser = \"exit\"", None),
+    ] {
+        let r = on("cargo", "[\"t\"]", extra);
+        assert_eq!(r.report.as_deref(), report, "{extra:?}");
+    }
+}
+
 /// The names of R's caches.
 fn cache_names(r: &ResolvedStage) -> Vec<String> {
     match r.entry.get("caches") {
@@ -595,10 +614,10 @@ fn a_wrapped_command_is_read_behind_its_wrapper() {
     assert_eq!(s.wrapped, 4);
 }
 
-// [D] pure: the two keys that were only words for a reader are accepted, for the packs of older branches have them, and
-// each one has a note with its file and its line, in a preset and in a stage's `units`
+// [D] pure: the two keys that were only words for a reader are refused with their file and their line, in a preset and in a
+// stage's `units`; another stage of the pack stays usable. An unknown word in a stage's `units` keeps its note
 #[test]
-fn the_words_that_no_program_reads_have_a_note() {
+fn the_words_that_no_program_reads_are_refused() {
     let one = |notes: &[jobs::LintError], file: &str, line: u32, word: &str| {
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert_eq!((notes[0].file.as_str(), notes[0].line), (file, line));
@@ -617,19 +636,23 @@ fn the_words_that_no_program_reads_have_a_note() {
             "`unit`",
         ),
     ] {
-        one(
-            &parse(text, "p.toml", "p").expect(text).notes,
-            "p.toml",
-            3,
-            word,
-        );
+        let p = parse(text, "p.toml", "p").expect(text);
+        one(&p.refusals, "p.toml", 3, word);
+        assert!(p.notes.is_empty(), "{:?}", p.notes);
     }
     let stage = "jobs = 1\nproject = \"t\"\n[[stage]]\nname = \"s\"\nrun = [\"true\"]\nsplit = \"units\"\n\
-                 units = { command = [\"l\"], reader = \"lines\", name = \"x\" }\n";
-    let p = jobs::load(stage, jobs::FILE).expect("the stage's `name` is accepted");
-    one(&p.notes, jobs::FILE, 7, "`name`");
+                 units = { command = [\"l\"], reader = \"lines\", name = \"x\" }\n\
+                 [[stage]]\nname = \"other\"\nrun = [\"true\"]\n";
+    one(&jobs::lint(stage, jobs::FILE), jobs::FILE, 7, "`name`");
+    let p = jobs::load(stage, jobs::FILE).expect("the rest of the pack is read");
+    let refused = |name: &str| p.refused(name, &p.resolve(name).unwrap()).len();
+    assert_eq!((refused("s"), refused("other")), (1, 0));
     let quiet = stage.replace(", name = \"x\"", "");
+    assert!(jobs::lint(&quiet, jobs::FILE).is_empty());
     assert!(jobs::load(&quiet, jobs::FILE).unwrap().notes.is_empty());
+    let unknown = jobs::load(&stage.replace("name = \"x\"", "nme = \"x\""), jobs::FILE).unwrap();
+    assert!(unknown.refusals.is_empty(), "{:?}", unknown.refusals);
+    one(&unknown.notes, jobs::FILE, 7, "`nme`");
 }
 
 // [D] pure: a value of the wrong type is refused, never read as "not set"

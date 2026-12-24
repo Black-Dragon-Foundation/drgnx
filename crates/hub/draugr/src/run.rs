@@ -28,7 +28,8 @@ impl Output {
 /// Start SPEC and wait for it on this thread: its stdout is read to the end, and once DEADLINE has passed on the
 /// installed clock its whole process group is killed. The thread blocks, so the caller shows the [`saman::Blocking`]
 /// token; an async caller awaits [`run_async`]. [`io::ErrorKind::TimedOut`] when the deadline passed before the child
-/// closed its stdout.
+/// closed its stdout. A call on a control-plane thread is a fault that names the caller's line (`saman::plane::check`).
+#[track_caller]
 pub fn run(b: &saman::Blocking, spec: Spec, deadline: Duration) -> io::Result<Output> {
     run_with_input(b, spec, Vec::new(), deadline)
 }
@@ -38,11 +39,13 @@ pub fn run(b: &saman::Blocking, spec: Spec, deadline: Duration) -> io::Result<Ou
 /// worked is not an end: the one deadline is armed again for another window, so a slow child that works is never
 /// killed, however long it takes (the caller's own time box is the absolute bound). A window with no work kills the
 /// group: [`io::ErrorKind::TimedOut`]. Where progress cannot be read the first window's end kills, as [`run`] does.
+#[track_caller]
 pub fn run_supervised(b: &saman::Blocking, spec: Spec, window: Duration) -> io::Result<Output> {
     run_supervised_with_input(b, spec, Vec::new(), window)
 }
 
 /// [`run_supervised`] with INPUT written to the child's stdin (as [`run_with_input`] does).
+#[track_caller]
 pub fn run_supervised_with_input(
     b: &saman::Blocking,
     spec: Spec,
@@ -121,6 +124,7 @@ pub async fn run_async(spec: Spec, deadline: Duration) -> io::Result<Output> {
 /// dropped). A child that stops reading early (git failing on its arguments) is not an error here: its status says so.
 /// The run is [`run_with_input_async`] on a thread and a runtime of its own (`saman::apart`), so it runs under any
 /// caller, one inside a `block_on` too.
+#[track_caller]
 pub fn run_with_input(
     b: &saman::Blocking,
     spec: Spec,
@@ -198,6 +202,46 @@ mod tests {
             stdin_null: true,
             pass_fds: vec![],
             new_session: false,
+        }
+    }
+
+    // [D] a wait on a control-plane thread is a fault of whoever asks for the run: the fault names that line, not this file's
+    #[test]
+    fn a_run_on_a_control_plane_thread_names_the_line_that_asked_for_it() {
+        type Run = fn(&saman::Blocking);
+        const LIMIT: Duration = Duration::from_secs(30);
+        static AT: std::sync::Mutex<(String, u32)> = std::sync::Mutex::new((String::new(), 0));
+        // each on its own line: the line of the call is the answer
+        let runs: [(u32, Run); 4] = [
+            (line!(), |b| drop(run(b, sh("true"), LIMIT))),
+            (line!(), |b| {
+                drop(run_with_input(b, sh("true"), vec![], LIMIT))
+            }),
+            (line!(), |b| drop(run_supervised(b, sh("true"), LIMIT))),
+            (line!(), |b| {
+                drop(run_supervised_with_input(b, sh("true"), vec![], LIMIT))
+            }),
+        ];
+        saman::plane::strict(true);
+        std::panic::set_hook(Box::new(|p| {
+            let at = p.location().map(|l| (l.file().to_string(), l.line()));
+            *saman::lock(&AT) = at.unwrap_or_default();
+        }));
+        let mut seen = vec![];
+        for (_, run) in &runs {
+            let ended = std::panic::catch_unwind(|| {
+                saman::entry(|b| {
+                    let _plane = saman::plane::enter("owner");
+                    run(b);
+                })
+            });
+            seen.push((ended.is_err(), saman::lock(&AT).clone()));
+        }
+        drop(std::panic::take_hook());
+        for ((line, _), (failed, (file, at))) in runs.iter().zip(seen) {
+            assert!(failed, "the run on line {line} is refused");
+            assert!(file.ends_with("draugr/src/run.rs"), "{file}");
+            assert!((*line..*line + 2).contains(&at), "line {line}, named {at}");
         }
     }
 

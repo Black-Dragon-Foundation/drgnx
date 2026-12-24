@@ -18,7 +18,6 @@
 //! that will) it checks that every listener there is the session's ([`owned`]): a stranger's ends the session.
 
 use std::collections::BTreeSet;
-use std::fs::File;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::ops::Range;
 use std::os::fd::AsRawFd;
@@ -65,7 +64,7 @@ pub struct Block {
     len: u16,
     taken: Taken,
     /// The block's lock file, locked; dropping the block unlocks it (see its `Drop`).
-    lock: File,
+    lock: eitri::LockFile,
 }
 
 /// The hub's one table of blocks (every session's, the machine-wide locks under it).
@@ -102,7 +101,7 @@ fn lock_dir(b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
 
 /// PATH (created open to every account, never through a link), locked exclusively without waiting; none when another
 /// process holds it or the file is not ours to open (another account's, made private: that block is passed over).
-fn lock(b: &saman::Blocking, path: &Path) -> Option<File> {
+fn lock(b: &saman::Blocking, path: &Path) -> Option<eitri::LockFile> {
     let f = eitri::open_lock(b, path, 0o666).ok()?;
     // the umask narrowed the mode: widen it (only ours can be changed, and only ours needs it)
     annall::done(

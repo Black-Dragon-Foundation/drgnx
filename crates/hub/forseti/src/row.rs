@@ -1,4 +1,4 @@
-//! One result row, whatever tool printed it (docs/develop/forseti.md, "Rows"). The parsers in `sleipnir::linux::parse`
+//! One result row, whatever tool printed it (docs/develop/forseti.md, "Rows"). The parsers in `sleipnir::jobs::parse`
 //! produce it, the hub stores and shows it, and a tool's own words (a test's name, an excerpt of its failure) are
 //! carried as data. Pure.
 
