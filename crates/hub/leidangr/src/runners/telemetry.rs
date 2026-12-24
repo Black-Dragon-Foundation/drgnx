@@ -1,17 +1,17 @@
 //! The hub's side of a runner's resource telemetry (Task 38; `docs/develop/hub.md`, "Resource telemetry"): who watches
 //! which runner's stream, and who waits for which runner's history. A runner sends `telemetry` and `telemetry-ranged`
-//! frames ([`sleipnir::proto::Frame`]); the relay hands each to the viewer it belongs to as the wire's events and
+//! frames ([`hofr::Frame`]); the relay hands each to the viewer it belongs to as the wire's events and
 //! answers. It holds no samples: the runner keeps its history.
 
 use std::collections::BTreeMap;
 
+use hofr::Frame;
+use hofr::telemetry::{Marker, Ranged, Sample};
 use runstav::methods::runners::{
     TelemetryBatch, TelemetryHistory, TelemetryMarker, TelemetryPoint, TelemetrySample,
     TelemetrySeries, TelemetryValue,
 };
 use serde_json::Value;
-use sleipnir::proto::Frame;
-use sleipnir::proto::telemetry::{Marker, Ranged, Sample};
 use tokio::sync::oneshot;
 
 /// Where a watch's batches go: the `runners-telemetry` event's data; false when the viewer is gone.
@@ -188,7 +188,7 @@ pub fn history_of(r: Ranged) -> TelemetryHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sleipnir::proto::telemetry::{Level, Point, Series};
+    use hofr::telemetry::{Level, Point, Series};
     use std::sync::{Arc, Mutex};
 
     type Heard = Arc<Mutex<Vec<Value>>>;

@@ -12,8 +12,8 @@
 //!
 //! The folders are the runner's whole memory of its attempts: a new `serve` lists them at `hello`.
 
-use crate::proto::{AttemptInfo, AttemptState, JobRef};
 use forseti::{Expected, Grant, JobSpec, Priority};
+use hofr::{AttemptInfo, AttemptState, JobRef};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -145,7 +145,7 @@ pub struct Found {
     /// Seconds since its record was last written.
     pub age_s: u64,
     /// The freeze the folder's marks say it is under ([`frozen_of`]).
-    pub frozen: Option<crate::proto::FrozenInfo>,
+    pub frozen: Option<hofr::FrozenInfo>,
     /// The controller's record of a running attempt ([`jobexec::Control`](crate::linux::jobexec::Control)): what a
     /// `serve` that starts again takes up (a slow, a freeze).
     pub control: crate::linux::jobexec::Control,
@@ -183,7 +183,7 @@ impl Found {
 /// the one store of both): the user's (`jobs pause`, `by_user` with who) or the controller's (with the figures of the
 /// freeze). The record's freeze ends when the attempt goes on, so one that stands is a freeze that stands. The seconds of
 /// the time box left are what its record says from its start, with the frozen and the paused time left out.
-pub fn frozen_of(b: &saman::Blocking, dir: &Path, meta: &Meta) -> Option<crate::proto::FrozenInfo> {
+pub fn frozen_of(b: &saman::Blocking, dir: &Path, meta: &Meta) -> Option<hofr::FrozenInfo> {
     use crate::linux::jobexec;
     let ctl = jobexec::Control::read(b, dir);
     let by = ctl.by_user.clone();
@@ -193,7 +193,7 @@ pub fn frozen_of(b: &saman::Blocking, dir: &Path, meta: &Meta) -> Option<crate::
     let now = super::now_s();
     let started = meta.started().unwrap_or(now);
     let frozen_s = ctl.frozen_total_ms(jobexec::wall_ms()) / 1000;
-    Some(crate::proto::FrozenInfo {
+    Some(hofr::FrozenInfo {
         by,
         need_mib: ctl.need_mib,
         signal: ctl.signal,

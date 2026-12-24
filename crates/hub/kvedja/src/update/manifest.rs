@@ -96,7 +96,7 @@ impl Manifest {
             commit: crate::version::commit().to_string(),
             build_id: build_id.to_string(),
             hub_proto: crate::version::PROTO,
-            runner_proto: sleipnir::proto::PROTO_VERSION,
+            runner_proto: hofr::PROTO_VERSION,
             records: crate::version::RECORDS,
             schemas,
             sha256,
@@ -185,12 +185,7 @@ pub fn bundle_set(b: &saman::Blocking, exe: &Path, commit: &str, runner_proto: u
 
 /// [`bundle_set`] for this process.
 pub fn own_bundle_set(b: &saman::Blocking, exe: &Path) -> BundleSet {
-    bundle_set(
-        b,
-        exe,
-        crate::version::commit(),
-        sleipnir::proto::PROTO_VERSION,
-    )
+    bundle_set(b, exe, crate::version::commit(), hofr::PROTO_VERSION)
 }
 
 /// [`foreign_reason`] for this process: the manifest beside the running binary.

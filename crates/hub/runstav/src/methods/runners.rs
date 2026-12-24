@@ -2102,7 +2102,7 @@ pub struct RecordsForgotten {
 /// The most rows `jobs/records-forget` answers (the schema's `maxItems` of `projects`).
 pub const FORGOTTEN_PROJECTS_MAX: usize = 1000;
 
-/// The levels a series is about, from the whole machine down to one job (`sleipnir::proto::telemetry::Level`).
+/// The levels a series is about, from the whole machine down to one job (`hofr::telemetry::Level`).
 pub const TELEMETRY_LEVELS: [&str; 4] = ["runner", "slot", "reservation", "job"];
 /// The widest span `runners/telemetry/range` answers.
 pub const TELEMETRY_SPAN_MS: u64 = 366 * 86_400_000;

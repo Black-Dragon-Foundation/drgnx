@@ -2110,7 +2110,7 @@ mod tests {
                 LinkEvent::Frame {
                     runner: "r1".into(),
                     link: 1,
-                    frame: sleipnir::proto::Frame::ItemFree {
+                    frame: hofr::Frame::ItemFree {
                         item: "import:for-the-dump".into(),
                     },
                 },

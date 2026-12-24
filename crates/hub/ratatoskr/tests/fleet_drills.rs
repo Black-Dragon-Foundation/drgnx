@@ -31,6 +31,7 @@ mod fleet_root;
 use forseti::{
     Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, RunnerTrust, WaitReason, Weight,
 };
+use hofr::Frame;
 use ratatoskr::jobs_db;
 use ratatoskr::runners::link::{LinkEvent, Session};
 use ratatoskr::runners::local::{Admission, LocalRunner};
@@ -43,7 +44,6 @@ use ratatoskr::runners::{Remote, RunnerCfg};
 use runstav::methods::runners::AuditKind;
 use secrecy::SecretString;
 use serde_json::{Value, json};
-use sleipnir::proto::Frame;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

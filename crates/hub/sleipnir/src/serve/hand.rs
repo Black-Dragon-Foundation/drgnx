@@ -6,7 +6,7 @@
 
 use super::platform::Platform;
 use super::{Config, Next, Serve, presence};
-use crate::proto::Frame;
+use hofr::Frame;
 use std::io::Write;
 
 /// What the platform or the link's writer tells the loop, as the driver gives it.

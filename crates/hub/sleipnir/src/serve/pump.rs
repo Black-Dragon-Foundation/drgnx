@@ -13,10 +13,10 @@ use super::{
 };
 use crate::jobs::result::RESULT;
 use crate::linux::jobexec::KEY_USE;
-use crate::proto::{Frame, JobRef, MAX_CHUNK};
 use crate::sync::outputs::Left;
 use forseti::Verdict;
 use forseti::classify::infra;
+use hofr::{Frame, JobRef, MAX_CHUNK};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 

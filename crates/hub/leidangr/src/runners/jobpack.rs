@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use forseti::{ArtifactKey, Canon, KeyInputs, Role};
-use sleipnir::proto::ManifestEntry;
+use hofr::ManifestEntry;
 use vordr::jobs::{self, JobPack};
 
 /// Where the texts of a pack are read from: the frozen tree, the base commit and the overlay folder.
@@ -396,7 +396,7 @@ pub fn output_spec(
     canon: &Canon,
     unit_keys: Option<&vordr::preset::UnitKeys>,
     arch: &str,
-) -> Option<sleipnir::proto::OutputSpec> {
+) -> Option<hofr::OutputSpec> {
     if !matches!(canon.get("keys"), Some(Canon::Str(k)) if k == "output") {
         return None;
     }
@@ -421,7 +421,7 @@ pub fn output_spec(
         all
     };
     let vordr::preset::ViewHook::Env(by_arch) = &keys.view_hook;
-    Some(sleipnir::proto::OutputSpec {
+    Some(hofr::OutputSpec {
         build: prepared(argv("build")),
         executables: prepared(keys.executables.clone()),
         lists: keys.lists.clone(),
@@ -668,7 +668,7 @@ image = "registry.example/fedora:45@sha256:{D}"
                 vec![ManifestEntry::File {
                     path: b"recipe.sh".to_vec(),
                     mode: 0o644,
-                    sha256: sleipnir::proto::Sha256([sha; 32]),
+                    sha256: hofr::Sha256([sha; 32]),
                     size: 1,
                 }]
             };

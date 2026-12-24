@@ -4,11 +4,11 @@
 use super::platform::fake::{Calls, Fake, Shared, Up};
 use super::*;
 use crate::jobs::result::RESULT;
-use crate::proto::FrameReader;
 use crate::sync::guard::{GB, Why};
 use crate::sync::register::Register;
 use forseti::disk::{DiskItem, ItemKind};
 use forseti::safety::Level;
+use hofr::FrameReader;
 use std::sync::{Arc, Mutex};
 
 mod load;
@@ -357,7 +357,7 @@ fn jr() -> JobRef {
     JobRef {
         job: "j1".into(),
         attempt: 1,
-        nonce: crate::proto::Nonce([1; 16]),
+        nonce: hofr::Nonce([1; 16]),
     }
 }
 
@@ -1188,7 +1188,7 @@ fn offered_with_output(
     s: &mut Serve<Out>,
     out: &Out,
     argv: Option<Vec<String>>,
-    output: Option<crate::proto::OutputSpec>,
+    output: Option<hofr::OutputSpec>,
 ) {
     s.handle(
         b,
@@ -1870,10 +1870,10 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
             let dir = root.join(&rel);
             let mut meta = attempts::Meta {
                 hub_id: "hubB".into(),
-                r: crate::proto::JobRef {
+                r: hofr::JobRef {
                     job: job.into(),
                     attempt: 1,
-                    nonce: crate::proto::Nonce([1; 16]),
+                    nonce: hofr::Nonce([1; 16]),
                 },
                 spec: crate::serve::tests_spec(),
                 priority: forseti::Priority::P3,

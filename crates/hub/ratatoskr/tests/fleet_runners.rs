@@ -15,6 +15,7 @@
 #![cfg(target_os = "linux")]
 
 use forseti::{Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, Weight};
+use hofr::{AttemptState, Frame, JobRef, Nonce, PROTO_VERSION};
 use ratatoskr::proc::Command;
 use ratatoskr::runners::link::{LinkEvent, Route, Session};
 use ratatoskr::runners::local::{Admission, LocalRunner};
@@ -23,7 +24,6 @@ use ratatoskr::runners::queue::{
 };
 use ratatoskr::runners::transport::{Channel, Channels};
 use serde_json::json;
-use sleipnir::proto::{AttemptState, Frame, JobRef, Nonce, PROTO_VERSION};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -227,7 +227,7 @@ impl Link {
         .await
     }
 
-    async fn hello(&mut self, hub: &str) -> Vec<sleipnir::proto::AttemptInfo> {
+    async fn hello(&mut self, hub: &str) -> Vec<hofr::AttemptInfo> {
         self.send(Frame::Machine {
             role: forseti::MachineRole::Dedicated,
             sizing: Box::default(),

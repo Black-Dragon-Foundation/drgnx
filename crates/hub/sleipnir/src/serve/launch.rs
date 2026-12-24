@@ -11,11 +11,11 @@ use super::work::Ctx;
 use super::{Next, Pins, PoolLent, Prepared, Serve, SyncIn, UNITS_WAIT_S, listing, now_s, slot};
 use crate::jobs::phases;
 use crate::ownvar::OwnVar;
-use crate::proto::{Frame, JobRef, OutputSpec, ProgramDigest, Then};
 use forseti::Verdict;
 use forseti::classify::infra;
 use forseti::phase_row::name;
 use forseti::unitkey::UnitView;
+use hofr::{Frame, JobRef, OutputSpec, ProgramDigest, Then};
 use std::io::Write;
 
 /// The hub's `units-plan` of an attempt, as its frame holds it.

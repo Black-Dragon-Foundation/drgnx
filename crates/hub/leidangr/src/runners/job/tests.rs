@@ -355,7 +355,7 @@ fn the_frozen_inputs_of_an_ended_job_go_with_its_end() {
             commit: "c".into(),
             tree: "t".into(),
             manifest: (0..5_000u32)
-                .map(|n| sleipnir::proto::ManifestEntry::Deleted {
+                .map(|n| hofr::ManifestEntry::Deleted {
                     path: format!("src/file{n}.rs").into_bytes(),
                 })
                 .collect(),

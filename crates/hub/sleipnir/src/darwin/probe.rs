@@ -4,7 +4,7 @@
 //! Homebrew (the project's toolchains go into the root through it), and 40 GB free on the runner root's volume. Everything is read once into a [`Raw`] (the live read, [`read`], on macOS only);
 //! [`facts`], [`features`] and [`contract`] are pure.
 
-use crate::proto::{Facts, Missing};
+use hofr::{Facts, Missing};
 
 /// Free space the runner root's volume needs, in GB.
 pub const MIN_DISK_GB: u64 = 40;

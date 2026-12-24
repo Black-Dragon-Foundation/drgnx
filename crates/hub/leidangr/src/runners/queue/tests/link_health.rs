@@ -181,7 +181,7 @@ fn a_barrier_returns_once_the_owners_output_is_taken() {
 /// F written to a link as its runner writes it.
 #[cfg(feature = "test-hooks")]
 async fn say(to: &mut tokio::io::DuplexStream, f: &Frame) {
-    let mut w = sleipnir::proto::FrameWriter::new(Vec::new());
+    let mut w = hofr::FrameWriter::new(Vec::new());
     w.write(f).unwrap();
     tokio::io::AsyncWriteExt::write_all(to, &w.into_inner())
         .await
@@ -206,7 +206,7 @@ fn a_slow_call_past_the_bound_is_one_warn_and_shown() {
                     ms: 0,
                     within_ms: 5,
                 },
-                slow: age_ms.map(|age_ms| sleipnir::proto::SlowCall {
+                slow: age_ms.map(|age_ms| hofr::SlowCall {
                     label: "disk-report".into(),
                     attempt: None,
                     age_ms,

@@ -6,7 +6,7 @@ use super::super::hostkey::HostKeys;
 use super::super::transport::{Channel, Channels, LinkError, Reader, Writer};
 use super::{RegError, Registry, failed};
 use crate::runners::link::{Closed, SERVE_END, Session, sessions_ended, wall_ms};
-use sleipnir::proto::{Frame, FrameWriter};
+use hofr::{Frame, FrameWriter};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 

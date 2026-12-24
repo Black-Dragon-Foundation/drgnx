@@ -26,7 +26,7 @@ fn start_job(
     let r = JobRef {
         job: job.into(),
         attempt: 1,
-        nonce: crate::proto::Nonce([1; 16]),
+        nonce: hofr::Nonce([1; 16]),
     };
     s.handle(
         b,

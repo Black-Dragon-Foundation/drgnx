@@ -6,13 +6,13 @@
 use super::{LaunchReq, Platform, Storage};
 use crate::jobs::parse::RowVerdict;
 use crate::jobs::result::{ResultJson, RowResult};
-use crate::proto::{Facts, Missing};
 use crate::serve::attempts::LOG;
 use crate::serve::cleanup;
 use crate::serve::pool;
 use crate::sync::guard::{Df, GB};
 use forseti::safety::Level;
 use forseti::{Grant, Limits, MachineRole, Verdict};
+use hofr::{Facts, Missing};
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};

@@ -16,7 +16,7 @@ fn probe_ok() -> Probe {
     Probe {
         boot_id: "other-boot".into(),
         linger: true,
-        facts: Some(sleipnir::proto::Facts::default()),
+        facts: Some(hofr::Facts::default()),
         missing: vec![],
         limits: None,
         features: vec![],
@@ -124,7 +124,7 @@ fn the_adds_probe_facts_are_the_queues_and_not_the_records() {
             let (r, _, _) = rig_spying(b, false).await;
             let mut rec = staged(&r);
             let mut probe = probe_ok();
-            probe.facts = Some(sleipnir::proto::Facts {
+            probe.facts = Some(hofr::Facts {
                 cores: 24,
                 mem_mib: 65536,
                 disk_free_gb: 120,

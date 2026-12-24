@@ -9,8 +9,8 @@ use super::*;
 pub(super) struct UnitsSaid<'a> {
     pub(super) text: &'a str,
     pub(super) err: Option<&'a str>,
-    pub(super) phase: sleipnir::proto::UnitsPhase,
-    pub(super) programs: &'a [sleipnir::proto::ProgramDigest],
+    pub(super) phase: hofr::UnitsPhase,
+    pub(super) programs: &'a [hofr::ProgramDigest],
     pub(super) no_key: &'a [(String, forseti::unitkey::Unkeyed)],
 }
 
@@ -32,7 +32,7 @@ impl Queue {
         if st.attempts.frame_ok(runner, r) != Some(false) {
             return;
         }
-        let built = said.phase == sleipnir::proto::UnitsPhase::Built;
+        let built = said.phase == hofr::UnitsPhase::Built;
         // level 2 of an output-keyed stage: what level 1 kept (its units, the ones to run, the tree keys)
         let held = if built {
             let Some(l) = st.store.plan_of(&r.job) else {
@@ -180,7 +180,7 @@ impl Queue {
                 why: ans.off.as_ref().map(ToString::to_string),
                 argv: ans.argv,
                 skip: ans.skip.is_some(),
-                then: ans.then_build.then_some(sleipnir::proto::Then::Build),
+                then: ans.then_build.then_some(hofr::Then::Build),
                 views: ans.views,
             });
         }

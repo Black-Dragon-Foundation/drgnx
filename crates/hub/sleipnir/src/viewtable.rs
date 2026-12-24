@@ -178,7 +178,7 @@ pub fn write_table(
     dir: &Path,
     classes: &MountClasses,
     views: &[UnitView],
-    programs: &[crate::proto::ProgramDigest],
+    programs: &[hofr::ProgramDigest],
 ) -> villa::Result<()> {
     let io = |what: &Path, e: std::io::Error| villa::Error::io(format!("{}: {e}", what.display()));
     eitri::fs::create_dir_all(b, dir).map_err(|e| io(dir, e))?;

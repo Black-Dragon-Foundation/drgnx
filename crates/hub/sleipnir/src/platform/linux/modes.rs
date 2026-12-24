@@ -139,7 +139,7 @@ pub use crate::linux::netwatch::NetWatch;
 /// each change the kernel announces. None when the watch cannot start (the host then reports its network at each probe).
 pub fn watch_net(
     name: &str,
-    changed: impl Fn(&saman::Blocking, Vec<crate::proto::net::NetFact>) + Send + 'static,
+    changed: impl Fn(&saman::Blocking, Vec<hofr::net::NetFact>) + Send + 'static,
 ) -> Option<NetWatch> {
     NetWatch::start(name, move |b| {
         changed(b, crate::linux::netfacts::read(b, Path::new("/sys")));

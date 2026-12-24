@@ -28,12 +28,12 @@ use forseti::{
     JobTrust, Kind, Lane, Learned, Os, Pick, PlaceCtx, Priority, ProjectId, Range, RunnerState,
     RunnerTrust, RunningJob, WaitReason, Warmth, Weight,
 };
+use hofr::{Frame, JobRef, ManifestEntry, Nonce, PROTO_VERSION, Sha256};
 use place::{jobs_of, waits};
 use runstav::methods::runners::{TestRow, TestVerdict};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sleipnir::linux::podman::Feature;
-use sleipnir::proto::{Frame, JobRef, ManifestEntry, Nonce, PROTO_VERSION, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -687,7 +687,7 @@ struct Remote {
     /// The runner's clock against the hub's, from its last `pong`.
     skew: Option<health::Skew>,
     /// The oldest call its `serve` had in flight at its last `pong` (serve frame loop design, item 5): none, none.
-    slow: Option<sleipnir::proto::SlowCall>,
+    slow: Option<hofr::SlowCall>,
     /// The slow call last warned of ([`health::slow_warning`]): one WARN per call.
     slow_told: Option<u64>,
     /// Why its `serve` has no file watches, from its last `pong` (it then looks at its attempts every tick); none: it
@@ -727,7 +727,7 @@ struct Remote {
     /// registry's record keeps only the runner's identity and what the user set (the runner faults of 2026-12-20).
     probe_facts: Option<ProbeFacts>,
     /// The host's interfaces from its last probe (`runner net`); replaced by each probe that has facts.
-    net: Vec<sleipnir::proto::net::NetFact>,
+    net: Vec<hofr::net::NetFact>,
     /// The key facts of its last probe (recorded keys): replaced whole by each probe-result; none: unknown (no facts, or
     /// none read). The probe-result handler is the one writer.
     key_facts: Option<BTreeMap<String, String>>,
@@ -2076,7 +2076,7 @@ impl Queue {
     pub(super) fn take_probe_in(
         st: &mut Core,
         name: &str,
-        facts: Option<&sleipnir::proto::Facts>,
+        facts: Option<&hofr::Facts>,
         features: Vec<String>,
         now: u64,
     ) {

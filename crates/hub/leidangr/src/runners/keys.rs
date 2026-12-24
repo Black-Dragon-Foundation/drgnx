@@ -11,11 +11,11 @@
 //!   `key_use`, labelled runner-reported.
 
 use forseti::{JobTrust, RunnerTrust};
+use hofr::{Frame, JobRef, Key, KeyValue};
 use runstav::methods::runners::{AuditKind, AuditRow, KeyNames};
 use runstav::types::KeyName;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
-use sleipnir::proto::{Frame, JobRef, Key, KeyValue};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
@@ -317,7 +317,7 @@ pub async fn graph_audit(db: &norn::store::CoordDb) -> villa::Result<Vec<AuditRo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sleipnir::proto::Nonce;
+    use hofr::Nonce;
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

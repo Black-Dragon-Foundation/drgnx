@@ -2,7 +2,7 @@
 //! from the OS (`getifaddrs`, and the kernel's `/sys/class/net/IFACE` files). Facts only: it runs no program and changes
 //! nothing. `probe::Probe::file_facts` calls [`read`]; the hub gets the list in `probe-result`.
 
-use crate::proto::net::{NetAddr, NetFact, hint_of, kind_of};
+use hofr::net::{NetAddr, NetFact, hint_of, kind_of};
 use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -163,7 +163,7 @@ fn address(ifa: &libc::ifaddrs) -> Option<NetAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::net::{NetHint, NetKind};
+    use hofr::net::{NetHint, NetKind};
 
     fn row(name: &str, up: bool, ip: Option<&str>, prefix: u8) -> IfRow {
         IfRow {

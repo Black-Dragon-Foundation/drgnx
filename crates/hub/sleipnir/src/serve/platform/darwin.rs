@@ -9,8 +9,8 @@ use super::{LaunchReq, Platform};
 use crate::darwin::{attempt, jobexec, memwatch, pressure, probe, proxy, sandbox, tools};
 use crate::jobs::parse::Parser;
 use crate::linux::jobexec::{HelperSpec, JobExec};
-use crate::proto::{Facts, Missing};
 use forseti::{Limits, MachineRole, MachineState};
+use hofr::{Facts, Missing};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
@@ -50,7 +50,7 @@ impl DarwinPlatform {
         let Ok(rd) = eitri::fs::read_dir(b, attempts::jobs(&self.root)) else {
             return vec![];
         };
-        let want = crate::proto::run_id_parts(id);
+        let want = hofr::run_id_parts(id);
         rd.flatten()
             .filter(|e| {
                 e.file_name()

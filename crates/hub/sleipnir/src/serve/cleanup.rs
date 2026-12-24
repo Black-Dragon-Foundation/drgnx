@@ -117,7 +117,7 @@ pub fn pass(b: &saman::Blocking, host: &dyn Host, owner: &Owner) {
 pub struct Owner<'a> {
     pub hub_id: &'a str,
     pub prefix: &'a str,
-    /// The run ids ([`crate::proto::JobRef::run_id`]) of the attempts the serve's live map holds: the owner of whether
+    /// The run ids ([`hofr::JobRef::run_id`]) of the attempts the serve's live map holds: the owner of whether
     /// an attempt is alive. Nothing of theirs is stopped or removed, whatever the pass reads.
     pub held: &'a [String],
 }
@@ -158,7 +158,7 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
     // The record's phase says it (batch 6 part 2): an attempt holds while its phase counts (admitted, started, held,
     // cancelling); a kept or closed one is ended, whatever the files and the units say.
     //
-    // Every name is an attempt's run id (`<job>_<n>`, [`crate::proto::JobRef::run_id`]): its slice, its containers and
+    // Every name is an attempt's run id (`<job>_<n>`, [`hofr::JobRef::run_id`]): its slice, its containers and
     // its cgroups are its own, never shared with another attempt of the job. Two rules (gate c47-all2, 2026-12-21: the
     // reads of one pass are seconds apart, so a pass can see a slice whose folder it did not see):
     // - stop only what was seen ended: a slice goes only when its attempt's folder was read and is ended;
@@ -220,7 +220,7 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
     }
     // the attempt's unit (`<prefix>-<job>-<n>`) that runs keeps its slice and its cgroups, whatever the folders say
     let unit_up = |id: &str| {
-        let Some((job, n)) = crate::proto::run_id_parts(id) else {
+        let Some((job, n)) = hofr::run_id_parts(id) else {
             return false;
         };
         let unit = format!("{pfx}{job}-{n}");
@@ -476,9 +476,9 @@ pub fn register_bundles(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::{AttemptState, JobRef, Nonce};
     use crate::serve::attempts::Meta;
     use forseti::{Grant, Priority};
+    use hofr::{AttemptState, JobRef, Nonce};
 
     /// The record an attempt shows for its scan STATE: an ended one (its result written, or its unit named and gone) is
     /// kept for the hub, a collected one is closed, the others hold their memory.

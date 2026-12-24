@@ -15,7 +15,7 @@
 
 use draugr::StdChild as Child;
 use forseti::{Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, Weight};
-use sleipnir::proto::{AttemptInfo, AttemptState, Frame, FrameReader, FrameWriter, JobRef, Nonce};
+use hofr::{AttemptInfo, AttemptState, Frame, FrameReader, FrameWriter, JobRef, Nonce};
 use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::path::PathBuf;
@@ -278,7 +278,7 @@ impl Link {
             sizing: Box::default(),
         });
         self.send(&Frame::Hello {
-            version: sleipnir::proto::PROTO_VERSION,
+            version: hofr::PROTO_VERSION,
             hub_id: hub,
         });
         self.next("hello-ok", |f| match f {

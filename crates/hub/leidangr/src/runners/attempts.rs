@@ -20,9 +20,9 @@
 //! `cancelled`). An attempt that finishes after its job was requeued is
 //! late: its result is kept as that attempt's ([`Effect::KeepLate`]), never applied.
 
+use hofr::{AttemptInfo, JobRef, Nonce};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sleipnir::proto::{AttemptInfo, JobRef, Nonce};
 use std::collections::BTreeMap;
 
 /// Where an attempt is.
@@ -97,7 +97,7 @@ pub enum ListedState {
 
 impl From<&AttemptInfo> for Listed {
     fn from(a: &AttemptInfo) -> Listed {
-        use sleipnir::proto::AttemptState as S;
+        use hofr::AttemptState as S;
         Listed {
             r: a.r.clone(),
             state: match a.state {

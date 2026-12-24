@@ -18,9 +18,9 @@ use forseti::passkey::TreeFile;
 use forseti::{
     ArtifactBuild, ArtifactKey, ArtifactUse, Canon, Derived, Expect, Kind, Role, Weight,
 };
+use hofr::ManifestEntry;
 use runstav::methods::runners::{Refusal, Verdict};
 use sleipnir::artifact::image::{ImageEntry, TreeFiles};
-use sleipnir::proto::ManifestEntry;
 use vordr::jobs::{Class, Entry, ImageSrc, JobPack};
 
 use super::images::{self, Registry, TagDigests};

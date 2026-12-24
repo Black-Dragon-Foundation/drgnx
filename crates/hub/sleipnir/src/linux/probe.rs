@@ -1030,14 +1030,14 @@ pub struct FileFacts {
     pub battery: bool,
     pub swap_max_settable: bool,
     /// The host's interfaces ([`super::netfacts`]).
-    pub net: Vec<crate::proto::net::NetFact>,
+    pub net: Vec<hofr::net::NetFact>,
     /// What the runner folder's file system can do for a second build folder ([`crate::sync::share::probe`]).
     pub share: forseti::share::ShareFacts,
 }
 
 /// What a host is once it meets the contract, and one thing it lacks with its fix: the protocol's types, since the
 /// `probe-result` and `hello-ok` frames carry them.
-pub use crate::proto::{Facts, Missing};
+pub use hofr::{Facts, Missing};
 
 /// What the contract's tools answered on a host.
 #[derive(Clone, Debug)]

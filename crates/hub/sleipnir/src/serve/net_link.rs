@@ -11,7 +11,7 @@ pub(super) type NetHandle = Option<crate::platform::NetWatch>;
 impl<W: Write + 'static> Serve<W> {
     /// Starts the watch, once, when the loop has its events (a `serve` driven by hand has none and watches nothing).
     pub(super) fn net_start(&mut self) {
-        use crate::proto::Frame;
+        use hofr::Frame;
         if self.net_watch.is_some() {
             return;
         }

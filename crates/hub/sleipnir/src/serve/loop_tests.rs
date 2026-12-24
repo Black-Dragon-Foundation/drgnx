@@ -6,7 +6,7 @@
 
 use super::platform::fake::{Fake, Gate};
 use super::*;
-use crate::proto::{FrameReader, SlowCall};
+use hofr::{FrameReader, SlowCall};
 use std::sync::mpsc::{Receiver, Sender};
 
 /// How long a test waits for a frame it expects (a failure's bound, never what makes a test pass).
@@ -205,7 +205,7 @@ fn r(job: &str) -> JobRef {
     JobRef {
         job: job.into(),
         attempt: 1,
-        nonce: crate::proto::Nonce([1; 16]),
+        nonce: hofr::Nonce([1; 16]),
     }
 }
 
@@ -290,7 +290,7 @@ fn a_register_that_cannot_be_read_is_told_in_hello_ok_and_probe_result() {
         .unwrap();
         let hub = start(d.path(), Fake::new(d.path().join("run")));
         hub.hello();
-        let told = |m: &Vec<crate::proto::Missing>| {
+        let told = |m: &Vec<hofr::Missing>| {
             m.iter()
                 .find(|m| m.what.contains(crate::sync::register::FILE))
                 .map(|m| m.what.clone())
@@ -1165,7 +1165,7 @@ fn a_unit_that_the_view_program_never_started_is_a_view_failure() {
             scratch: vec![],
             skip_args: vec![],
         };
-        let program = |unit: &str, path: &str| crate::proto::ProgramDigest {
+        let program = |unit: &str, path: &str| hofr::ProgramDigest {
             unit: unit.into(),
             kind: ProgramKind::Test,
             path: path.into(),

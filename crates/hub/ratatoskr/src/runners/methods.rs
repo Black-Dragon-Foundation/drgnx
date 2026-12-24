@@ -927,8 +927,8 @@ pub async fn pin(f: &Front, _: &Caller, p: PinParams) -> Result<bool, Error> {
 }
 
 /// The level a wire word names (the registry's check has refused any other).
-fn telemetry_level(word: &str) -> Result<sleipnir::proto::telemetry::Level, Error> {
-    sleipnir::proto::telemetry::Level::parse(word)
+fn telemetry_level(word: &str) -> Result<hofr::telemetry::Level, Error> {
+    hofr::telemetry::Level::parse(word)
         .ok_or_else(|| error(ErrorCode::InvalidParams, format!("no level {word}")))
 }
 
@@ -1000,7 +1000,7 @@ pub async fn telemetry_range(
     let rx = q
         .telemetry_range(
             p.runner.as_str(),
-            sleipnir::proto::telemetry::Range {
+            hofr::telemetry::Range {
                 level,
                 ids: p.ids,
                 from,

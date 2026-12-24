@@ -8,7 +8,7 @@ use super::disk_pins::frames_heard;
 use super::*;
 use crate::runners::artifact::store as astore;
 use crate::runners::artifact::{CopyId, CopyState, GoneWhy, Variant};
-use sleipnir::proto::{AttemptInfo, AttemptState};
+use hofr::{AttemptInfo, AttemptState};
 
 /// The project of every consumer here.
 const P: &str = "p";
@@ -43,8 +43,8 @@ pub(super) fn held(
     variant: Variant,
     kind: &str,
     digest: &str,
-) -> sleipnir::proto::Held {
-    sleipnir::proto::Held {
+) -> hofr::Held {
+    hofr::Held {
         project: project.into(),
         key: k.into(),
         variant,

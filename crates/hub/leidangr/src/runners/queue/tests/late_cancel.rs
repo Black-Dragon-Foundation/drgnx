@@ -3,7 +3,7 @@
 //! offer, so nothing beside the record may say it. test-pattern: [D] pure, the queue fed by hand.
 
 use super::*;
-use sleipnir::proto::{AttemptInfo, AttemptState};
+use hofr::{AttemptInfo, AttemptState};
 
 type Heard = tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>;
 

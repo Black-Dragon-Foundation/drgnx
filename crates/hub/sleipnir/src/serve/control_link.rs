@@ -23,7 +23,7 @@ pub(super) fn ctl_ms() -> u64 {
     u64::try_from(stund::now().as_millis()).unwrap_or(u64::MAX)
 }
 use crate::linux::probe::{JobRead, PressureRead, Stall, Watch, WatchFile};
-use crate::proto::{Frame, JobRef};
+use hofr::{Frame, JobRef};
 
 /// The file in the runner's root that keeps the epoch of its last start.
 const EPOCH_FILE: &str = "state-epoch";
@@ -158,7 +158,7 @@ impl Windows {
         // the read is keyed by the attempts' run ids (their slices); the controller knows a job by its id
         for (id, now) in &r.jobs {
             if let Some(was) = base.jobs.get(id) {
-                let job = crate::proto::run_id_parts(id).map_or(id.as_str(), |(j, _)| j);
+                let job = hofr::run_id_parts(id).map_or(id.as_str(), |(j, _)| j);
                 p.per_job_mem_some.insert(
                     JobId(job.to_string()),
                     pct(was.mem_some_us, now.mem_some_us, dt),
@@ -883,7 +883,7 @@ impl<W: Write + 'static> Serve<W> {
         }
         self.ceiling_told = ceiling;
         self.pool_write(super::pool::Order::WorkMax { mib: ceiling }, |_| {});
-        self.send(&crate::proto::Frame::Ceiling { mib: ceiling })
+        self.send(&hofr::Frame::Ceiling { mib: ceiling })
     }
 
     /// The pressure triggers to arm at the start (the watchers of the targets): none armed means the loop reads on its

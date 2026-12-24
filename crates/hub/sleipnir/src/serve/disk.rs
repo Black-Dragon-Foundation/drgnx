@@ -23,7 +23,6 @@ use super::calls;
 use super::cleanup::Bundle;
 use super::work::Ctx;
 use super::{Event, Next, Serve};
-use crate::proto::Frame;
 use crate::sync::guard::{self as sg, Df, Evicted, Pins};
 use crate::sync::outputs;
 #[cfg(test)]
@@ -34,6 +33,7 @@ use forseti::disk::pass as fpass;
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
 use forseti::disk::policy::{Check, DiskPolicy};
 use forseti::disk::{DiskItem, DiskReport, ItemKind, classes, owners_quota};
+use hofr::Frame;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
@@ -45,7 +45,7 @@ pub const PINS: &str = "pins.json";
 
 /// The artifacts among the register's ITEMS, each with its project, key and variant (its id,
 /// `forseti::artifact::item_id`), its kind, its content digest and its size.
-fn holdings(b: &saman::Blocking, root: &Path, items: &[DiskItem]) -> Vec<crate::proto::Held> {
+fn holdings(b: &saman::Blocking, root: &Path, items: &[DiskItem]) -> Vec<hofr::Held> {
     let store = crate::artifact::store::Store::at(root);
     let reg = Register::open(b, root).ok();
     items
@@ -62,7 +62,7 @@ fn holdings(b: &saman::Blocking, root: &Path, items: &[DiskItem]) -> Vec<crate::
                 .and_then(|r| r.digest_of(&i.id))
                 .or_else(|| crate::artifact::store::content_digest(b, &dir).ok())
                 .unwrap_or_default();
-            Some(crate::proto::Held {
+            Some(hofr::Held {
                 project,
                 key: key.0,
                 variant,
@@ -397,10 +397,10 @@ pub fn with_the_rest(
 /// What the runner's state files lack for a job to run here: the register of ROOT that cannot be read, named with its
 /// file and the error, in the words of the host's other lacks (`hello-ok` and `probe-result` carry it, so the hub and the
 /// user see why every offer is refused; audit A2, 2026-12-17: the desktop said "no inventory" in its own log only).
-pub(super) fn unreadable_state(b: &saman::Blocking, root: &Path) -> Vec<crate::proto::Missing> {
+pub(super) fn unreadable_state(b: &saman::Blocking, root: &Path) -> Vec<hofr::Missing> {
     match Register::open(b, root) {
         Ok(_) => Vec::new(),
-        Err(e) => vec![crate::proto::Missing {
+        Err(e) => vec![hofr::Missing {
             what: format!(
                 "the runner's state file {}: {e}",
                 crate::sync::register::FILE
@@ -474,7 +474,7 @@ pub fn job_folder_holds(
             continue;
         };
         let id = rel.display().to_string();
-        if f.state == crate::proto::AttemptState::Running {
+        if f.state == hofr::AttemptState::Running {
             active.insert(id);
         } else if !f.collected() && f.age_s < keep_uncollected_s {
             queued.insert(id);
@@ -501,9 +501,9 @@ pub fn old_bundles(
                 .duration_since(std::time::SystemTime::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
             held: b.in_use
-                || folders.iter().any(|f| {
-                    f.meta.bundle == b.name && f.state == crate::proto::AttemptState::Running
-                }),
+                || folders
+                    .iter()
+                    .any(|f| f.meta.bundle == b.name && f.state == hofr::AttemptState::Running),
         })
         .collect();
     fplan::versions_to_drop(&list, own, keep_newest)
@@ -2082,7 +2082,7 @@ mod tests {
     // the pass runs is not refused for it (F5: a pass that runs holds no job)
     #[test]
     fn an_offer_during_a_pass_is_not_held_by_it() {
-        use crate::proto::{Frame, FrameReader, JobRef, Nonce};
+        use hofr::{Frame, FrameReader, JobRef, Nonce};
         struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
         impl Write for Sink {
             fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {

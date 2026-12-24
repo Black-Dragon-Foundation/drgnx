@@ -72,15 +72,15 @@ mod watch;
 mod work;
 
 use crate::linux::jobexec;
-use crate::proto::{
-    AttemptState, Frame, FrameWriter, JobRef, Key, ManifestEntry, Missing, PROTO_VERSION, Sha256,
-};
 use crate::sync::bundle::Receiver;
 use crate::sync::capture::Entry;
 use crate::sync::outputs::again::Lent as PoolLent;
 use crate::sync::slot;
 use attempts::Meta;
 use forseti::{Limits, MachineRole, Verdict};
+use hofr::{
+    AttemptState, Frame, FrameWriter, JobRef, Key, ManifestEntry, Missing, PROTO_VERSION, Sha256,
+};
 use platform::Platform;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -561,7 +561,7 @@ pub struct Serve<W: Write + 'static> {
     bundle: String,
     live: BTreeMap<(String, u32), Live>,
     /// The units commands the hub sent (`units-ask`) for attempts that have not started, by attempt.
-    units_ask: BTreeMap<(String, u32), (Vec<String>, Option<crate::proto::OutputSpec>)>,
+    units_ask: BTreeMap<(String, u32), (Vec<String>, Option<hofr::OutputSpec>)>,
     /// Attempts between the listing and the run: waiting for the hub's plan, building, hashing ([`phase::Phase`], whose
     /// `transition` is the one writer of its state).
     parked: BTreeMap<(String, u32), phase::Phase<Box<Prepared>>>,

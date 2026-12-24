@@ -5,12 +5,12 @@
 use super::calls::{self, AttemptKey};
 use super::work::Ctx;
 use super::{Next, Serve, SyncIn, entry, note, origin_cred};
-use crate::proto::{Frame, JobRef, ManifestEntry, Sha256};
 use crate::sync::blobs::Store;
 use crate::sync::bundle::{BundleRef, Receiver};
 use crate::sync::capture::Entry;
 use crate::sync::mirror::{self, Mirror};
 use forseti::classify::infra;
+use hofr::{Frame, JobRef, ManifestEntry, Sha256};
 use std::io::Write;
 use std::path::Path;
 

@@ -12,9 +12,9 @@
 
 use eitri::{FsError, Kind};
 use forseti::{JobSpec, RunnerTrust};
+use hofr::JobRef;
 use rustix::fs::Mode;
 use rustix::io::Errno;
-use sleipnir::proto::JobRef;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
@@ -839,7 +839,7 @@ fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sleipnir::proto::Nonce;
+    use hofr::Nonce;
     use std::os::fd::{AsFd, OwnedFd};
 
     fn refused(r: Result<PathBuf, Refusal>) -> bool {
