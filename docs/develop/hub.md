@@ -2231,7 +2231,7 @@ gives no answer:
 |---|---|---|
 | The tree's snapshot, before `Sending`: the prompt is still in the queue | the turn goes on without a checkpoint | a Stop, an exit or the hub's end puts the turn back at once; after 60 s (`SNAPSHOT_WITHIN`) the turn goes on without a checkpoint |
 | The turn's entry in the transcript file, after `Sending` | a log line; the turn goes on | after 30 s (`DISK_WITHIN`, for this step and the next one) `NotSent` ends the turn |
-| The row's commit, without the prompt | a log line; the turn goes on. The row on the disk still has the prompt, so a hub that dies then runs it again | as above |
+| The row's commit, without the prompt | `NotSent` ends the turn: the row on the disk still has the prompt, so a hub that died later would run it again | as above |
 | The line to the agent, with `Written` in one step under the lock | `NotSent` ends the turn | the line is queued at once; the agent's answer has the Stop's deadline and the supervisor's `silent` card |
 
 `NotSent` puts the prompt back at the front of the queue and holds the queue with an error (`not-sent`). The session is
@@ -2247,10 +2247,9 @@ What a hub that ends here does to the prompt (`test/conformance/restart/`):
 | The hub is killed before the row's commit without the prompt | still in the row; the next hub sends it once (`a-killed-hub-keeps-the-prompt-of-a-snapshot`) |
 | The hub is killed after that commit | the row cannot say whether the line went, so the next hub never sends it again: the transcript has the prompt and an `Interrupted` stop (`a-killed-hub-never-sends-a-prompt-again`) |
 
-The row is written before the line, never after it: a prompt that went has its record, so no prompt goes twice. The one
-exception is a commit that the store refuses (a log line): the turn goes on, and a hub killed in it runs it again. The
-price of the order is the last line of the table: between the commit and the line a kill loses the prompt for the agent,
-and the user sees it and sends it again.
+The row is written before the line, never after it, and without the row no line goes: a prompt that went has its record,
+so no prompt goes twice. The price is the last line of the table: between the commit and the line a kill loses the prompt
+for the agent, and the user sees it and sends it again.
 
 `einherjar/src/session/turn_core/tests.rs` runs the core in every order (skuld, exhaustive) of:
 

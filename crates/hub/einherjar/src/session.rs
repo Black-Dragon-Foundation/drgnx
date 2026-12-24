@@ -524,6 +524,8 @@ enum Sent {
     Answered(Result<hermod::PromptOutcome, hermod::Error>),
     /// The hub did not send it: the session was not on the disk when [`DISK_WITHIN`] was over.
     Late(crate::clock::Elapsed),
+    /// The hub did not send it: the store refused the session's row, which still has the prompt.
+    NotKept(urdr::Error),
     /// The hub could not send it: the agent's connection takes no lines.
     Refused(hermod::Error),
 }
@@ -537,6 +539,7 @@ impl Sent {
                 "the disk gave no answer within {} s, and the prompt goes only when the session is written",
                 DISK_WITHIN.as_secs()
             ),
+            Sent::NotKept(e) => format!("the hub cannot write the session ({e})"),
             Sent::Refused(e) => format!("the agent takes no prompts ({e})"),
         };
         Some(format!(
@@ -858,15 +861,22 @@ impl Session {
 
     /// [`Session::commit`], with WAKE's `wake` row gone in the same transaction (the row holds its prompt now).
     pub(super) async fn commit_wake(&self, wake: Option<&str>) {
+        if let Err(e) = self.keep_row(wake).await {
+            tracing::warn!(sid = self.id, "the session's row not kept: {e}");
+        }
+    }
+
+    /// [`Session::commit_wake`] for a caller that goes on only when the row is on the disk: the store's refusal is its
+    /// answer. A newer row there is as good: it was taken after.
+    async fn keep_row(&self, wake: Option<&str>) -> Result<(), urdr::Error> {
         let Some(db) = self.db.clone() else {
-            return;
+            return Ok(());
         };
         let row = self.cell.sealed();
-        match store::write(&db, &self.id, &row, wake).await {
-            Ok(true) => {}
-            Ok(false) => tracing::debug!(sid = self.id, rev = row.rev, "a newer row is kept"),
-            Err(e) => tracing::warn!(sid = self.id, "the session's row not kept: {e}"),
+        if !store::write(&db, &self.id, &row, wake).await? {
+            tracing::debug!(sid = self.id, rev = row.rev, "a newer row is kept");
         }
+        Ok(())
     }
 
     /// [`Session::commit`] in a task of its own, for a step taken where nothing waits.

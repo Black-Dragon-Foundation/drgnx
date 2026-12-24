@@ -523,13 +523,21 @@ impl Session {
         // its entry is the agent's now: in the transcript file first, then off the queue in the row (a hub that dies
         // between the two runs the prompt again at the next start; it never loses it), both landed before it goes
         self.flush_transcript();
+        let mut kept = Ok(());
         let landed = async {
             self.disk.written().await;
-            self.commit().await;
+            kept = self.keep_row(None).await;
         };
         // timer: deadline: a disk (or a store) that does not answer tells nobody, so only the clock can end this wait
         if let Err(late) = crate::clock::timeout(DISK_WITHIN, landed).await {
             annall::done(self.done.send(TurnEnd(turn, Sent::Late(late))), "done send");
+            return;
+        }
+        if let Err(refused) = kept {
+            annall::done(
+                self.done.send(TurnEnd(turn, Sent::NotKept(refused))),
+                "done send",
+            );
             return;
         }
         // `RATATOSKR_TEST_ASK_DELAY_MS` (test-hooks): the turn's step is out but its ask not yet told, for a scenario
@@ -635,7 +643,7 @@ impl Session {
                 }
             }
             let ev = match &out {
-                Sent::Late(_) | Sent::Refused(_) => {
+                Sent::Late(_) | Sent::NotKept(_) | Sent::Refused(_) => {
                     tracing::warn!(sid = %self.id, turn, why = not_sent, "turn: not sent");
                     rest.insert("text".into(), json!(not_sent));
                     rest.insert("stop".into(), json!("Error"));
