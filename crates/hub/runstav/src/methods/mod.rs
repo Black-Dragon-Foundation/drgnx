@@ -82,13 +82,14 @@ macro_rules! method {
     (
         $name:literal, $variant:ident($params:ty) -> $result:ty,
         size: $size:ident $({ $($sf:ident: $sv:expr),+ $(,)? })?,
-        classes: [$($class:ident),+], writes: $writes:expr, doc: $doc:literal
+        classes: [$($class:ident),+], writes: $writes:expr, $(served_by: $served:ident,)? doc: $doc:literal
         $(, check: $check:expr)? $(,)?
     ) => {
         $crate::registry::Method {
             name: $name,
             classes: &[$($crate::registry::Class::$class),+],
             writes: $writes,
+            served_by: $crate::methods::served_by!($($served)?),
             size: $crate::methods::size_of!($size $({ $($sf: $sv),+ })?),
             variant: stringify!($variant),
             doc: $doc,
@@ -104,6 +105,17 @@ macro_rules! method {
     };
 }
 pub(crate) use method;
+
+/// A method's `served_by`: the service the row names, else none.
+macro_rules! served_by {
+    () => {
+        None
+    };
+    ($service:ident) => {
+        Some($crate::service::Service::$service)
+    };
+}
+pub(crate) use served_by;
 
 /// The params of every method, decoded: the variant names the method.  No `Debug`: params may hold keys and prompts.
 macro_rules! params {

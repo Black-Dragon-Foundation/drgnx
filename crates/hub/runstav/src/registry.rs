@@ -87,6 +87,9 @@ pub struct Method {
     pub classes: &'static [Class],
     /// It writes work.db.
     pub writes: bool,
+    /// The service that serves it; none: the hub. A row may name one only when no gate of the hub reads its params
+    /// (the hub forwards them undecoded).
+    pub served_by: Option<crate::service::Service>,
     /// How its answer stays inside the reply budget.
     pub size: Size,
     /// The [`Params`] variant its params decode to (one per method: [`Params::VARIANTS`]).
@@ -220,6 +223,7 @@ pub fn methods_json() -> Value {
                 "name": m.name,
                 "classes": m.classes.iter().map(|c| c.name()).collect::<Vec<_>>(),
                 "writes": m.writes,
+                "served_by": served_by(m),
                 "size": size_json(m.size),
                 "doc": m.doc,
                 "params": (m.params)().to_value(),
@@ -237,6 +241,12 @@ pub fn methods_json() -> Value {
         "proto": PROTO, "proto_min": PROTO_MIN, "records": RECORDS, "schema": SCHEMA,
         "methods": methods, "events": events, "envelope": envelope,
     }))
+}
+
+/// METHOD's `served_by` word.
+fn served_by(m: &Method) -> &'static str {
+    // STUB
+    m.served_by.map_or("", crate::service::Service::name)
 }
 
 /// A size class as the JSON of `ratatoskr methods --json` has it.
@@ -817,6 +827,24 @@ mod tests {
         for m in registry() {
             assert!(table.contains(&format!("| `{}` |", m.name)), "{}", m.name);
         }
+    }
+
+    /// Every row says who serves it, and the hub is the default; a row of a service says its name.
+    #[test]
+    fn every_row_says_who_serves_it() {
+        let printed = methods_json();
+        for m in printed["methods"].as_array().expect("methods") {
+            assert_eq!(m["served_by"], "hub", "{}", m["name"]);
+        }
+        let row: Method = crate::methods::method!(
+            "t/elsewhere", Ping(crate::methods::Empty) -> bool,
+            size: Small,
+            classes: [User], writes: false, served_by: Runners,
+            doc: "a row of a service",
+        );
+        assert_eq!(row.served_by, Some(crate::service::Service::Runners));
+        assert_eq!(served_by(&row), "runners");
+        assert_eq!(served_by(find("ping").expect("ping")), "hub");
     }
 
     #[test]

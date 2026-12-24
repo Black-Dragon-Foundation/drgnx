@@ -2178,7 +2178,10 @@ mod tests {
             let a = Arc::new(Outbox::new(s.conn));
             f.line(&mut s, &a, r#"{"id":1,"method":"subscribe"}"#).await;
             assert_eq!(answers(&a), vec![json!({"id": 1, "result": true})]);
-            let mut child = Supervised::new("t-front-child", Policy::Transient);
+            let mut child = Supervised::new(
+                "t-front-child",
+                Policy::on_spawn(saman::supervise::Restart::Transient),
+            );
             for _ in 0..=INTENSITY + 1 {
                 child.started();
                 child.ended(false);

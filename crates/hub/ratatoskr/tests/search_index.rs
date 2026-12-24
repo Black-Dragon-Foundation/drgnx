@@ -434,7 +434,8 @@ fn the_embed_worker_runs_under_the_supervisor() {
                 ChildState::Down {
                     reason: DownReason::Intensity {
                         restarts: INTENSITY,
-                        within: WINDOW
+                        within: WINDOW,
+                        how: saman::supervise::How::Died,
                     }
                 }
             );
@@ -475,7 +476,7 @@ fn an_idle_exit_of_the_embed_worker_is_not_a_crash() {
             }
             e.embed_docs(&texts, false).await.unwrap();
             assert_eq!(e.facts().spawns, rounds + 1, "started again each time");
-            assert_eq!(e.child_state(), ChildState::Running);
+            assert_eq!(e.child_state(), ChildState::Running { pid: None });
         })
     })
     .unwrap()

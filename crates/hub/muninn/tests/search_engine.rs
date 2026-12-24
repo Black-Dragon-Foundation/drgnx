@@ -1180,7 +1180,8 @@ fn the_engine_runs_under_the_supervisor() {
                 ChildState::Down {
                     reason: DownReason::Intensity {
                         restarts: INTENSITY,
-                        within: WINDOW
+                        within: WINDOW,
+                        how: saman::supervise::How::Died,
                     }
                 }
             );
@@ -1216,7 +1217,11 @@ fn an_idle_stop_is_not_a_crash() {
             for round in 0..rounds {
                 e.embed_docs(&texts(&["a"])).await.unwrap();
                 let pid = e.pid().expect("running");
-                assert_eq!(e.child_state(), ChildState::Running, "round {round}");
+                assert_eq!(
+                    e.child_state(),
+                    ChildState::Running { pid: None },
+                    "round {round}"
+                );
                 clock::advance(Duration::from_secs(1)).await;
                 skuld::wait_until("the engine exits after its idle time", 30, || {
                     (!alive(pid)).then_some(())

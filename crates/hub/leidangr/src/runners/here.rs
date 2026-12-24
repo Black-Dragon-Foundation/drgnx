@@ -200,8 +200,10 @@ pub fn start(b: &saman::Blocking, queue: &Arc<Queue>, spec: Spec) -> villa::Resu
     );
     queue.register_runner(runner, session);
     let mut first = Some(first.child);
-    let child =
-        saman::supervise::Supervised::new("local-runner", saman::supervise::Policy::Permanent);
+    let child = saman::supervise::Supervised::new(
+        "local-runner",
+        saman::supervise::Policy::on_spawn(saman::supervise::Restart::Permanent),
+    );
     let beat = child.beat().clone();
     // the queue keeps the task: its stop ends it ([`Queue::stop`]), and with it the process's pipes
     queue.keep_runner(crate::clock::spawn("runners:local-runner", async move {
