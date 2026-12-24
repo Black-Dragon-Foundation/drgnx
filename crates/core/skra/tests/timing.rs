@@ -1,6 +1,6 @@
 //! The timing tests of the log (real time is what they measure): append p99, a journal that never waits on a stalled
 //! reader (Review Focus 2), and the log's overhead on opening a 100 MB document (Review Focus 1). The stalled-reader
-//! test runs in the gate; the two bars marked `K-perf` run on the perf island.
+//! test runs in the gate; the bars marked `K-perf` run on the perf island.
 //!
 //! test-pattern: timing (real time on purpose; files in the sandbox's temp HOME).
 
@@ -55,6 +55,32 @@ fn append_p99_under_50us() {
         }
         let p = p99(us);
         assert!(p < 50.0, "append p99 is {p} us");
+    })
+    .unwrap();
+}
+
+#[test]
+#[ignore = "K-perf: a timing bar"]
+fn append_p99_under_50us_with_a_stalled_reader() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = dir(b, &sb, "perf-reader");
+        let j = Journal::open(b, &root, DocId(1)).expect("open");
+        let seg_path = root.join(format!("{:016x}", 1)).join("0000.seg");
+        // a reader that holds the file open and reads nothing
+        let held = eitri::open_read(b, &seg_path).expect("the reader's handle");
+        let mut us = Vec::with_capacity(20_000);
+        for i in 0..20_000 {
+            let t = stund::real::Instant::now();
+            j.append(b, &ev(i, "a typed character")).expect("append");
+            us.push(t.elapsed().as_secs_f64() * 1e6);
+            if i % 1_000 == 999 {
+                j.sync(b).expect("sync");
+            }
+        }
+        let p = p99(us);
+        assert!(p < 50.0, "append p99 is {p} us with a stalled reader");
+        drop(held);
     })
     .unwrap();
 }
