@@ -337,7 +337,7 @@ mod nested {
     #[test]
     fn no_write_passes_a_read_only_view() {
         use sleipnir::linux::ownmount::{OwnMount, options, point};
-        const TRY: &str = include_str!("data/write-read-only.sh");
+        const TRY: &str = include_str!("../data/write-read-only.sh");
         saman::entry(|b| {
             for (who, nested) in [("job", false), ("container", true)] {
                 let dir = std::env::temp_dir().join(format!("view-row-{who}"));

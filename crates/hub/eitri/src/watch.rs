@@ -296,7 +296,8 @@ fn owner() -> villa::Result<Arc<Owner>> {
     Ok(o)
 }
 
-/// The owner is gone (its reader failed): the next watch makes a new one.
+/// The owner is gone (its reader failed): the next watch makes a new one. Only the inotify reader can fail so.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn forget() {
     saman::lock(&door().owner).take();
 }

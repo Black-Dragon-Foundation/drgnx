@@ -183,11 +183,12 @@ pub fn clear_stale_report(
     if m.layer.is_some() {
         return Ok(());
     }
-    let old = m.host.join(rest);
-    match eitri::fs::remove_file(b, &old) {
+    // An earlier job wrote in this folder, and may have left a link on the way to the report: the removal opens each
+    // folder without following one, so it cannot leave the folder. With a link in the way the attempt does not start.
+    match eitri::remove_tree(b, &m.host, &rest) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(villa::Error::io(format!(
-            "an old report {} can't be removed: {e}",
-            old.display()
+            "an old report {} can't be removed (a link on the way to it is never followed): {e}",
+            m.host.join(&rest).display()
         ))),
         _ => Ok(()),
     }
@@ -197,6 +198,7 @@ pub fn clear_stale_report(
 /// layer's upper folder when it has a layer (what an earlier job wrote is only in the lower folder, which is not read);
 /// else the output's own folder, from which the tables of an earlier job are removed first (same rule as
 /// [`clear_stale_report`]: the tables are only ever read where THIS attempt wrote them).
+#[cfg(target_os = "linux")]
 pub fn tables_folder(b: &saman::Blocking, first: &OutputMount) -> villa::Result<PathBuf> {
     let base = first.layer.as_ref().map_or(&first.host, |l| &l.upper);
     let dir = base.join(crate::helper::tables::DIR);
@@ -454,8 +456,41 @@ mod tests {
         .unwrap();
     }
 
+    /// [D] a link that an earlier job left in a direct output is never followed: the file outside stays, and the attempt
+    /// is refused with the report's path
+    #[test]
+    fn a_link_in_a_direct_output_cannot_lead_the_report_removal_out() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let decls = vec![decl(
+                "target",
+                "target",
+                Point::Env("CARGO_TARGET_DIR".into()),
+            )];
+            let mounts = vec![OutputMount {
+                host: d.path().join("pool"),
+                inside: "/work/target".into(),
+                layer: None,
+            }];
+            let outside = d.path().join("outside/ci/junit.xml");
+            write_at(b, &outside, "not the job's");
+            eitri::fs::create_dir_all(b, d.path().join("pool")).unwrap();
+            eitri::fs::symlink(b, d.path().join("outside"), d.path().join("pool/nextest")).unwrap();
+            let rel = "target/nextest/ci/junit.xml";
+            let e = clear_stale_report(b, rel, Path::new(""), &decls, &mounts);
+            assert!(
+                eitri::fs::present(b, &outside),
+                "a file outside was removed"
+            );
+            let e = e.expect_err("the attempt started").to_string();
+            assert!(e.contains("pool/nextest/ci/junit.xml"), "{e}");
+        })
+        .unwrap();
+    }
+
     /// [D] the recording's tables are read where this attempt's script wrote them: under a layer, from its upper folder;
     /// under an output written directly, from the folder, with the tables of an earlier job removed first
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_recordings_tables_are_the_attempts_own() {
         saman::entry(|b| {

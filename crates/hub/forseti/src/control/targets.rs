@@ -11,6 +11,9 @@ use crate::ceiling::Mode;
 use crate::model::JobId;
 use crate::model::MachineRole;
 
+/// The pressure name of [`Signal::MemCritical`]: its words name no percentage.
+pub const CRITICAL_MEMORY: &str = "critical memory";
+
 /// One pressure the controller reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -35,6 +38,9 @@ pub enum Signal {
     /// Memory some of the cgroups outside the work slice: the maximum of the user session's slices and the system's
     /// slices (sibling files: PSI values do not add). The shell reads it; no target names it.
     MemSomeOutside,
+    /// The machine's own word that its memory is critical (macOS's memory-pressure level, which is an event and no
+    /// share of a window): present in [`Pressure::pct`] while it holds. No target names it; it has a rule of its own.
+    MemCritical,
 }
 
 impl Signal {
@@ -48,6 +54,7 @@ impl Signal {
             | Signal::MemSomeOutside => "memory",
             Signal::CpuSomeUser | Signal::CpuSomeWork => "cpu",
             Signal::IoFullSystem => "io",
+            Signal::MemCritical => CRITICAL_MEMORY,
         }
     }
 

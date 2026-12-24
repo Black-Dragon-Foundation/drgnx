@@ -101,35 +101,41 @@ path = "tests/main.rs"
 # the job helper's rows inside a fake runner: its keys, its socket, its disk watch, drgnx-key in a container
 [[test]]
 name = "runner_host_helper"
+path = "tests/linux/runner_host_helper.rs"
 required-features = ["runner", "test-hooks"]
 
 # the pool's rules on one mounted file system of each type (the runner's `fs-matrix` feature); the `fsmatrix` stage runs
 # it by name and nextest's default filter leaves it out by name (.config/nextest.toml)
 [[test]]
 name = "fs_matrix"
+path = "tests/linux/fs_matrix.rs"
 required-features = ["linux"]
 
 # the rows of a job with the runner's `nested-containers` feature (`nested::`, the `fleet` stage) and of a job without it
 # (`plain::`, the `nested-plain` stage); each stage runs it by name and nextest's default filter leaves it out by name
 [[test]]
 name = "nested_job"
+path = "tests/linux/nested_job.rs"
 required-features = ["linux"]
 
 # run inside a fake runner (tests/runner_host.rs): test/runners/fleet.sh builds this program alone, without the
 # default features, and runs it in every runner
 [[test]]
 name = "runner_host"
+path = "tests/linux/runner_host.rs"
 required-features = ["linux"]
 
 # the hub's side of `serve`, run in the fake fleet's harness (tests/fleet_serve.rs); test-hooks so the runner's
 # machine is the rows' figures, not the host's
 [[test]]
 name = "fleet_serve"
+path = "tests/linux/fleet_serve.rs"
 required-features = ["runner", "test-hooks"]
 
 # sync's rows run inside a fake runner too (the real binary's git-receive and credential-helper modes)
 [[test]]
 name = "runner_host_sync"
+path = "tests/linux/runner_host_sync.rs"
 required-features = ["linux", "sync", "test-hooks"]
 
 # sync's rows over real SSH, from the fleet's harness to a fake runner (the binary's test-hooks bundle mode)

@@ -796,7 +796,7 @@ impl Core {
             .filter(|r| r.machine == machine)
             .collect();
         forseti::Basis {
-            estimate: self.estimate_on(spec, project, machine, evictions),
+            estimate: self.estimate_on(spec, project, machine, evictions, false),
             mode: forseti::warm::mode(&here, &settings),
             evictions,
             settings,
@@ -833,6 +833,7 @@ impl Core {
         project: Option<&Value>,
         machine: &str,
         evictions: u32,
+        oomed: bool,
     ) -> forseti::estimate::KeyEstimate {
         let settings = self.settings_of(machine, project);
         let rows = self.estimate_rows(spec, machine);
@@ -845,7 +846,7 @@ impl Core {
             forseti::WarmMode::Warm => forseti::estimate::RunMode::Warm,
             forseti::WarmMode::Cold { .. } => forseti::estimate::RunMode::Cold,
         };
-        forseti::estimate::of(
+        let mut est = forseti::estimate::of(
             &rows,
             mode,
             &forseti::estimate::ShedHistory {
@@ -854,7 +855,14 @@ impl Core {
             },
             settings.evict_max,
             &settings.history,
-        )
+        );
+        // a job that ran out of memory starts again with an estimate that the machine admits when it is empty (the
+        // history keeps the measured peak)
+        if oomed && let Some(ceiling) = self.runners.get(machine).and_then(|r| r.ceiling_mib) {
+            let most = forseti::control::largest_admitted(ceiling, settings.cache_margin_mib);
+            est.mem_p95_mib = est.mem_p95_mib.map(|m| m.min(most));
+        }
+        est
     }
 
     /// The CPU time SPEC may use on MACHINE, in CPU seconds, from its history there ([`forseti::history::cpu_limit_s`]):

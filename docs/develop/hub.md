@@ -4311,7 +4311,7 @@ command stays the hub's child. `Runner::open` re-attaches every folder without a
 job's (its meta names a `relay`): its relay died with the old hub, so the job's container is removed and the job
 recorded `infra` ("the hub restarted, and a networked job can't keep its relay"); a graceful stop ends the running
 ones the same way first (`Runner::end_networked`, "the hub stopped"). Then it sweeps: the containers labelled `drgnx.owner=<this hub's
-tag>` whose `drgnx.job` isn't running, job containers before sidecars (`sleipnir::linux::sweep::leftovers`, shared with
+tag>` whose `drgnx.job` isn't running, job containers before sidecars (`sleipnir::jobs::sweep::leftovers`, shared with
 the runners), and relay images (`localhost/drgnx-px:<tag>`) other than the current binary's. A sibling hub's
 containers carry its own tag and stay; unlabelled ones (made before the labels) are left. Every job but the editor's
 servers (a user's `no_timebox` job, up for days, started at once) goes through the queue ("Runners: the queue"), whose
@@ -4427,7 +4427,7 @@ Tests: `exec::feed::tests::`, `exec::logbytes::tests::`, `exec::tests::log_push:
 
 ## Test progress and the quiet mark
 
-A stage's `progress` names a reader of its test output (`sleipnir::linux::testrun`, docs/develop/sleipnir.md, "Test
+A stage's `progress` names a reader of its test output (`sleipnir::jobs::testrun`, docs/develop/sleipnir.md, "Test
 progress"). The runner's `serve` sends a `tests` frame (`proto::TestProgress`, the whole progress each time) and, when
 job-exec saw CPU above the guard's floor, an `active` frame. The queue's owner keeps them in `queue::live::Live`
 (`Core::live`: the one writer; in memory only, set again by the next frame after a restart). Only a frame of the
@@ -4460,8 +4460,8 @@ current attempt counts (`frame_ok == Some(false)`); `Queue::apply` drops a job's
   that opens a check or ends a stage job of an open check names it in `Delta::Jobs.checks`
   (`Shared::touch`, drained at `writer::transition`); two jobs deltas join their checks.
 
-Tests: `queue::tests::live_facts::`, `queue::live::tests::`, `queue::views::tests::`, `sleipnir::linux::testrun::tests::`,
-`sleipnir::linux::cachestats::tests::`, `job::checks_list::tests::`, `job::check::tests::a_check_change_names_the_check_on_the_bus`,
+Tests: `queue::tests::live_facts::`, `queue::live::tests::`, `queue::views::tests::`, `sleipnir::jobs::testrun::tests::`,
+`sleipnir::jobs::cachestats::tests::`, `job::checks_list::tests::`, `job::check::tests::a_check_change_names_the_check_on_the_bus`,
 `jobs_cli::tests::the_frame_shows_test_progress`, conformance `jobs/tests-*`, the fleet row
 `fleet_runners::progress::a_nextest_stage_shows_progress_on_the_hub`.
 
@@ -5086,7 +5086,8 @@ project table; `jobs/project-add` names a project, `jobs/project-remove` takes t
 and the index stay), and `jobs/project-list` lists the named ones; all three are the user's. `os` is the start's `os` (`macos`: a Mac runner's host job, counted heavy, refused for a container
 or `local_only` job); a Mac job's `features` are `xcode-clt` and a `brew:NAME` for each of the project's
 `runners.mac-tools`, which the Mac's probe offers by name and at major.minor (`brew:cmake`, `brew:cmake@3.31`),
-and a `tool:PIN` for each of its `runners.mac-toolchains` (`tool:rust@1.95`). The registry installs every
+and a `tool:PIN` for each of its `runners.mac-toolchains` (`tool:rust@1.95`); a check's Mac stages ask the same, and
+their pass key names them. The registry installs every
 project's pins on a Mac (`Settings::values_everywhere`) with `sleipnir tools` over the runner's ssh, as the runner
 account and outside any job, at `runner add` (before the probe) and at `runner check` (its session closed first, then
 dialled again); a pin that fails is logged, and its jobs wait with "`ratatoskr runner check` on the Mac installs the
@@ -5412,7 +5413,7 @@ as a finish is (a `Pass` judged over the union), and the job layer gets its `Out
 
 At the verdict, `attempts::union_result` gives the runner's `result.json` the union's `counts`, `rows` (each with its
 attempt and machine) and `failing`: each row once, from its latest attempt. A `Pass` is judged again over the union
-(`sleipnir::linux::parse::judge` with the job's `expect`), so a row an earlier attempt failed keeps the job red; any other
+(`sleipnir::jobs::parse::judge` with the job's `expect`), so a row an earlier attempt failed keeps the job red; any other
 verdict stands. When the rows came from more than one attempt the result carries `split`, `exec::summary::split_line`'s
 words ("rows 1–212 on desktop (attempt 1), 213–240 on laptop (attempt 2)"), which the job layer puts first in the
 summary (the job folder's `split` file).
@@ -5728,6 +5729,11 @@ makes its check due at once. A pass writes `Healthy {at}` and puts it in rotatio
 `runner check`), and the next check, every 300 s or `runner check`, may prove it. A proven runner's failure is a strike
 as above and leaves its health alone. A restart keeps the store's word: an unproven runner stays out and checks again at
 its next link. The list's `checked` is the `Healthy` time; `runner remove` drops the row (`Queue::forget_health`).
+
+**Unknown is not missing.** `Remote::probed` says whether this hub has read an answer of the runner's probe. Until
+then placement lets the machine's features hide nothing: a job that asks for features waits for the answer (`the hub
+waits for the answer of NAME`), and an away machine is judged as away. So "no machine can take it" is said only of
+machines whose facts the hub has read. The end of the wait is the `probe-result` event.
 
 **`runner upgrade` drains first.** `Registry::upgrade` asks `Queue::upgrade_drain(name)`: the runner is offered no job
 (placement reads it as `Draining`; its row says `draining: its bundle is upgraded once its jobs end`), and each tick
@@ -7009,7 +7015,7 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   - **Hub phases are a view of `job_event`** (the one record of each phase change): `leidangr::runners::job::phase_rows`
     makes one row for each run of steps in the same phase. Nothing is kept a second time.
   - **Runner phases** are measured with `stund::Lap` (the installed clock; a test moves it with `Manual`). `serve` notes
-    `checkout`, `outputs-borrow` and `launch` in the attempt's `phases.json` (`sleipnir::linux::phases`); job-exec adds
+    `checkout`, `outputs-borrow` and `launch` in the attempt's `phases.json` (`sleipnir::jobs::phases`); job-exec adds
     `setup`, `command` and `results-write` and puts all of them in `result.json` as `phases`. The hub keeps them in the
     job's `End` (`End::phases`, as `cache` is kept) and shows them in `jobs why` and in the `phases` lines of
     `StageState` (`jobs/check-state`).

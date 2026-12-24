@@ -81,6 +81,11 @@ impl<W: Write + 'static> Hand<W> {
         true
     }
 
+    /// A bundle's import waits at most LIMIT for its mirror's writer.
+    pub fn set_lock_limit(&mut self, limit: std::time::Duration) {
+        self.s.lock_limit = limit;
+    }
+
     /// The calls that wait for the driver, oldest first.
     pub fn pending_calls(&self) -> Vec<PendingCall> {
         self.s

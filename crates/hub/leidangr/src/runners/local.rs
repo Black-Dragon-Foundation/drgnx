@@ -17,7 +17,7 @@
 use forseti::control::StateFrame;
 use forseti::estimate::KeyEstimate;
 use forseti::{Grant, JobSpec, WaitReason};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The slots of a hub that admits by count.
@@ -283,7 +283,7 @@ pub fn local_use(b: &saman::Blocking) -> crate::runners::queue::LocalUse {
 
 /// The cgroup folder of this process's user manager.
 #[cfg(target_os = "linux")]
-fn own_manager(b: &saman::Blocking) -> PathBuf {
+fn own_manager(b: &saman::Blocking) -> std::path::PathBuf {
     let uid = rustix::process::getuid().as_raw();
     let own = eitri::fs::read_to_string(b, "/proc/self/cgroup").unwrap_or_default();
     Path::new("/sys/fs/cgroup").join(sleipnir::linux::probe::manager_cgroup(&own, uid))
@@ -291,7 +291,7 @@ fn own_manager(b: &saman::Blocking) -> PathBuf {
 
 /// The cgroup folder of local job ID's slice (`drgnx-job-<id>.slice`) under this process's user manager.
 #[cfg(target_os = "linux")]
-pub fn job_slice_dir(b: &saman::Blocking, id: &str) -> PathBuf {
+pub fn job_slice_dir(b: &saman::Blocking, id: &str) -> std::path::PathBuf {
     own_manager(b).join(sleipnir::linux::probe::slice_path(
         &crate::exec::unit::job_slice_name(id),
     ))

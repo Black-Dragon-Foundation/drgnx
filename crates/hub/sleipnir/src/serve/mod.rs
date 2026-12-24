@@ -42,7 +42,8 @@ mod hand;
 pub use hand::{Hand, HandEvent, PendingCall};
 mod launch;
 mod listing;
-#[cfg(test)]
+// they wait on the words of the OS's watch (`watch::heard`): inotify
+#[cfg(all(test, target_os = "linux"))]
 mod loop_tests;
 mod merges;
 mod net_link;
@@ -109,12 +110,6 @@ fn count_pass(root: &Path) {
     *saman::lock(&PUMP_PASSES)
         .entry(root.to_path_buf())
         .or_default() += 1;
-}
-
-/// The pump passes of the `serve` of runner folder ROOT so far.
-#[cfg(test)]
-fn passes_of(root: &Path) -> u64 {
-    saman::lock(&PUMP_PASSES).get(root).copied().unwrap_or(0)
 }
 
 /// The slice root of every runner's jobs: `drgnx-runner.slice`, `drgnx-runner-work-<id>.slice`.
@@ -488,10 +483,6 @@ fn entry(e: ManifestEntry) -> Entry {
 /// How many of the attempt's `key-use` lines went up as `key-use` frames (kept beside them, so a reconnect sends
 /// each read once).
 const KEY_USE_SENT: &str = "key-use.sent";
-/// The hub's allow-list for the attempt's proxy (Linux: a Mac job has no network yet).
-#[cfg(target_os = "linux")]
-const NET_ALLOW: &str = "net-allow";
-
 enum Event {
     Frame(Frame),
     End,
@@ -558,6 +549,8 @@ enum Next {
 /// One `serve` process.
 pub struct Serve<W: Write + 'static> {
     cfg: std::sync::Arc<Config>,
+    /// The most a bundle's import waits for its mirror's writer: the git limit, unless a test says less.
+    lock_limit: std::time::Duration,
     w: FrameWriter<W>,
     /// The calls in flight on the blocking classes, and the frames that wait for their attempt ([`calls`]).
     calls: calls::Calls<W>,
@@ -806,6 +799,7 @@ impl<W: Write + 'static> Serve<W> {
             root_lock,
             arrived: None,
             cfg: cfg.into(),
+            lock_limit: crate::sync::git::GIT_LIMIT,
             w: FrameWriter::new(output),
             calls: Default::default(),
             platform: platform.into(),
@@ -2281,83 +2275,5 @@ pub(crate) fn tests_spec() -> forseti::JobSpec {
         writes: vec![],
         derived: Default::default(),
         artifacts: Default::default(),
-    }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod caps_tests {
-    use super::platform::job_caps;
-    use super::*;
-    use crate::proto::Nonce;
-
-    /// Pattern D.  The pins the hub sends with a start reach the job's caps, which its proxy pins by; a start from an
-    /// older hub, which has no `pins`, still reads, with none.
-    #[test]
-    fn a_starts_pins_reach_the_jobs_caps() {
-        let pins: Pins = vec![("registry.corp".into(), "10.0.0.5".parse().unwrap())];
-        assert_eq!(job_caps(256, "img".into(), pins.clone()).pins, pins);
-        let start = Frame::Start {
-            r: JobRef {
-                job: "a3f".into(),
-                attempt: 1,
-                nonce: Nonce([1; 16]),
-            },
-            image: None,
-            env: vec![],
-            net_hosts: vec![],
-            net: vec![],
-            pins,
-            parser: String::new(),
-        };
-        let mut v = serde_json::to_value(&start).unwrap();
-        v.as_object_mut().unwrap().remove("pins");
-        let old: Frame = serde_json::from_value(v).unwrap();
-        assert!(matches!(old, Frame::Start { pins, .. } if pins.is_empty()));
-    }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod net_tests {
-    use super::platform::net_helper;
-    use crate::linux::jobexec::HelperSpec;
-    use crate::linux::podman::RunnerArgs;
-
-    /// [D] Under Q8 a networked job's `job.json` names its relay: the sidecar `<prefix>-px-<id>` labelled with the hub
-    /// and the job, and the `podman run` that starts it from the relay image, for the helper; it reads back whole.
-    #[test]
-    fn job_json_names_the_sidecar() {
-        let ra = RunnerArgs::runner("run", "hub1", "drgnx-runner-work-x1a.slice");
-        let (net, argv) = net_helper(&ra, "x1a", "localhost/drgnx-px:0011aabb", false).unwrap();
-        assert_eq!(net.sidecar, "run-px-x1a");
-        assert!(!argv.iter().any(|a| a == "--keys"), "{argv:?}");
-        // a keyed job's sidecar listens for its keys too
-        let (_, keyed) = net_helper(&ra, "x1a", "localhost/drgnx-px:0011aabb", true).unwrap();
-        assert_eq!(keyed[keyed.len() - 2..], ["--keys", "drgnx-key"]);
-        assert_eq!(&argv[..2], ["run", "-i"]);
-        assert!(
-            argv.contains(&"run-px-x1a".to_string())
-                || argv.iter().any(|a| a == "--name=run-px-x1a"),
-            "{argv:?}"
-        );
-        assert!(
-            argv.iter().any(|a| a.contains("drgnx.runner=hub1")),
-            "{argv:?}"
-        );
-        assert!(argv.iter().any(|a| a.contains("drgnx.job=x1a")), "{argv:?}");
-        assert!(
-            argv.contains(&"localhost/drgnx-px:0011aabb".to_string()),
-            "{argv:?}"
-        );
-        let h = HelperSpec {
-            hub_allow: Some("/r/jobs/x1a/net-allow".into()),
-            net: Some(net.clone()),
-            sidecar_argv: argv.clone(),
-            ..HelperSpec::default()
-        };
-        let back: HelperSpec = serde_json::from_str(&serde_json::to_string(&h).unwrap()).unwrap();
-        assert_eq!(back, h);
-        // a helper spec from before the relay still reads, with none
-        let old: HelperSpec = serde_json::from_str(r#"{"root":"/r","keys":[]}"#).unwrap();
-        assert_eq!((old.net, old.sidecar_argv.len()), (None, 0));
     }
 }

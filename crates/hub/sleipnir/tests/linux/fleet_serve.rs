@@ -21,6 +21,7 @@ use std::io::BufReader;
 use std::path::PathBuf;
 use std::process::ChildStdin;
 
+#[path = "../support/mod.rs"]
 mod support;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};

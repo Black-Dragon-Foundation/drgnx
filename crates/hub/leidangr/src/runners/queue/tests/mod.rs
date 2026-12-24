@@ -927,6 +927,43 @@ fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, 
     (dir, q)
 }
 
+// [D] pure: the hub has one identity of the Macs' build tools only when every Mac runner offers the same one
+#[test]
+fn the_macs_are_one_only_when_every_mac_offers_the_same_tools() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let add = |name: &str, os: Os| {
+                q.add_runner_on_owner(
+                    RemoteRunner {
+                        os,
+                        image: None,
+                        ..remote(name, 600)
+                    },
+                    Session::start(name, Default::default(), idle(), q.route(), q.link_events()),
+                );
+            };
+            let offers = |name: &str, f: &str| q.set_features_on_owner(name, vec![f.to_string()]);
+            add("l1", Os::Linux);
+            assert_eq!(q.mac_id().await.unwrap(), None);
+            add("m1", Os::Macos);
+            assert_eq!(q.mac_id().await.unwrap(), None, "not probed");
+            offers("m1", "mac-id:a");
+            assert_eq!(q.mac_id().await.unwrap().as_deref(), Some("mac-id:a"));
+            add("m2", Os::Macos);
+            assert_eq!(q.mac_id().await.unwrap(), None, "m2 is not probed");
+            offers("m2", "mac-id:a");
+            assert_eq!(q.mac_id().await.unwrap().as_deref(), Some("mac-id:a"));
+            offers("m2", "mac-id:b");
+            assert_eq!(q.mac_id().await.unwrap(), None, "they differ");
+            offers("m2", "xcode-clt");
+            assert_eq!(q.mac_id().await.unwrap(), None, "m2 says no identity");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a Mac job needing a Homebrew package or a toolchain no Mac runner has waits, and its reason is the
 // user's line to fix it (the runner user never installs into Homebrew) and the check that installs the toolchain
 #[test]
@@ -945,6 +982,8 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
                 Session::start("m1", Default::default(), idle(), q.route(), q.link_events()),
             );
             hello(&q, "m1", true, 100);
+            // its probe answered: what it does not offer is lacking there
+            q.set_features_on_owner("m1", vec!["xcode-clt".to_string()]);
             let avail = |q: &TestQueue| q.free_terms_on_owner("m1").map(|t| t.avail_mib);
             assert_eq!(avail(&q), Some(0), "the hello's state: no available memory");
             say_state(&q, "m1", 100, false, None, |s| {
@@ -968,6 +1007,116 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
                 why.contains("`ratatoskr runner check` on the Mac installs the toolchains"),
                 "{why}"
             );
+        })
+    })
+    .unwrap();
+}
+
+/// A hub that just started, with Mac runner `m1` linked and no probe answered yet, and a Mac job that needs its
+/// Command Line Tools.
+fn mac_unanswered(b: &saman::Blocking) -> (tempfile::TempDir, TestQueue) {
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _rx) = test_queue(b, dir.path(), None, true);
+    prove(&q, "m1");
+    q.add_runner_on_owner(
+        RemoteRunner {
+            os: Os::Macos,
+            image: None,
+            ..remote("m1", 600)
+        },
+        Session::start("m1", Default::default(), idle(), q.route(), q.link_events()),
+    );
+    hello(&q, "m1", true, 100);
+    state_with(&q, "m1", 8192, &[], &[], false, 100);
+    let mut s = job("x1", Priority::P3, 64);
+    s.spec.os = Os::Macos;
+    s.spec.features = vec!["xcode-clt".into()];
+    s.place.image = None;
+    q.submit_on_owner(s, 100);
+    (dir, q)
+}
+
+// [D] pure (a Mac row, c60): a hub that has read no answer of a runner since it started does not know what that
+// machine lacks: a job submitted then waits for the answer, and goes there once it is in
+#[test]
+fn a_job_waits_for_a_runner_that_has_not_answered_yet() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (_dir, q) = mac_unanswered(b);
+            let t = q.tick(100);
+            assert_eq!(end_of(&t, "x1"), None);
+            let why = q
+                .row_on_owner("x1")
+                .and_then(|r| r.waiting)
+                .unwrap_or_default();
+            assert!(why.contains("the hub waits for the answer of m1"), "{why}");
+            q.set_features_on_owner("m1", vec!["xcode-clt".to_string()]);
+            assert_eq!(placed(&q, 101).as_deref(), Some("m1"));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (c60): once the machine answered and lacks what the job needs, the job ends saying so
+#[test]
+fn a_job_ends_once_the_runner_answered_without_what_it_needs() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (_dir, q) = mac_unanswered(b);
+            q.tick(100);
+            q.set_features_on_owner("m1", vec![]);
+            let t = q.tick(101);
+            let why = end_of(&t, "x1").unwrap_or_default();
+            assert!(why.contains("no xcode-clt"), "{why}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (c60): a machine that never answers and is lost is judged as any lost machine: the job waits for it
+#[test]
+fn a_job_for_a_lost_runner_that_never_answered_waits_as_for_any_lost_machine() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (_dir, q) = mac_unanswered(b);
+            q.tick(100);
+            assert!(q.row_on_owner("x1").is_some());
+            lost(&q, "m1", 110);
+            let t = q.tick(111);
+            assert_eq!(end_of(&t, "x1"), None);
+            let why = q
+                .row_on_owner("x1")
+                .and_then(|r| r.waiting)
+                .unwrap_or_default();
+            assert!(!why.contains("no xcode-clt"), "{why}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (a Mac row, c60): a check planned right after a hub restart waits for the Macs' answers, so the stage gets
+// the identity it had before; a lost Mac is not waited for
+#[test]
+fn the_macs_identity_is_read_once_their_answers_are_in() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (_dir, q) = mac_unanswered(b);
+            let waited = q.macs_answered(Duration::from_millis(50));
+            let mut waited = std::pin::pin!(waited);
+            let early = crate::clock::timeout(Duration::from_millis(10), waited.as_mut()).await;
+            assert!(early.is_err(), "it did not wait for m1");
+            let probe = Frame::ProbeResult {
+                facts: None,
+                missing: vec![],
+                limits: None,
+                features: vec!["mac-id:a".into()],
+                mem_available_mib: 8192,
+            };
+            frame(&q, "m1", probe, 101);
+            waited.await;
+            assert_eq!(q.mac_id().await.unwrap().as_deref(), Some("mac-id:a"));
+            lost(&q, "m1", 110);
+            q.macs_answered(Duration::from_secs(600)).await;
         })
     })
     .unwrap();

@@ -234,6 +234,10 @@ fn ended_with(
     add(&q, "r2", 600);
     hello(&q, "r2", true, 100);
     ready(&q, "r2", 8000, &[], &[], 100);
+    // both runners' probes answered: what they do not offer is lacking there
+    for r in ["r1", "r2"] {
+        q.set_features_on_owner(r, vec![]);
+    }
     q.set_features_on_owner(has, vec!["gpu-x".into()]);
     q.set_paused_on_owner(paused, true);
     let mut s = stage_job("x1", Priority::P3, 64);

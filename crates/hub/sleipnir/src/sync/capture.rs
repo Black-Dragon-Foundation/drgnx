@@ -464,12 +464,8 @@ mod tests {
                     (b"old \xc3\xa9\n", b"gone\n"),
                 ],
             );
-            // APFS refuses a name that is not UTF-8 (EILSEQ), so macOS gets a multi-byte one in its place
-            let not_utf8: &[u8] = if cfg!(target_os = "macos") {
-                b"\xc3\xbf\xc3\xbe.bin"
-            } else {
-                b"\xff\xfe.bin"
-            };
+            // a name that is not UTF-8, as this system takes it (APFS refuses one: EILSEQ)
+            let not_utf8: &[u8] = crate::platform::NOT_UTF8_NAME;
             let odd: [&[u8]; 4] = [b"a b", b"new\nline", not_utf8, b"dir with space/\x01ctl"];
             for (n, name) in odd.iter().enumerate() {
                 write(b, &repo, name, format!("odd {n}\n").as_bytes());

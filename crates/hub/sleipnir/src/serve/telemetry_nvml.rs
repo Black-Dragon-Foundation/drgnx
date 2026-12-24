@@ -305,10 +305,6 @@ mod tests {
     #[test]
     fn an_absent_library_is_no_reader() {
         assert!(Nvml::open("libdrgnx-no-such-nvml.so.9").is_none());
-        #[cfg(unix)]
-        {
-            let me = libloading::os::unix::Library::this();
-            assert!(Nvml::from_library(me.into()).is_none());
-        }
+        assert!(Nvml::from_library(crate::platform::own_library()).is_none());
     }
 }

@@ -1,12 +1,12 @@
 //! [`LinuxPlatform`]: transient systemd user units in job slices, containers under rootless podman, cgroups and PSI.
 
 use super::super::attempts::LOG;
-use super::super::{Config, NET_ALLOW, Pins, SLICE_ROOT};
+use super::super::{Config, Pins, SLICE_ROOT};
 use super::super::{cleanup, cleanup_host};
 use super::{LaunchReq, Platform, container};
-use crate::linux::cachestats;
+use crate::jobs::cachestats;
+use crate::jobs::parse::Parser;
 use crate::linux::jobexec::{HELPER_SOCK, HelperSpec, JobExec};
-use crate::linux::parse::Parser;
 use crate::linux::podman::{self, Caps, ContainerImage, RunnerArgs};
 use crate::linux::probe::{self, Probe};
 use crate::linux::psi;
@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+/// The hub's allow-list for the attempt's proxy (Linux: a Mac job has no network yet).
+const NET_ALLOW: &str = "net-allow";
 /// How long the relay sidecar's image check or import may take.
 const PX_IMAGE_LIMIT: Duration = Duration::from_secs(60);
 /// How long a stage's units command may run before the job goes without pass records.
@@ -81,6 +83,7 @@ impl LinuxPlatform {
             eitri::SMALL_FILE,
         )
         .unwrap_or_default();
+        let owner = super::OwnerConf::of(&conf);
         Ok(LinuxPlatform {
             probe,
             prefix: cfg.prefix.clone(),
@@ -100,14 +103,11 @@ impl LinuxPlatform {
             nested_off: podman::nested::owner_off(&conf),
             user: probe::own_name(b),
             fs_matrix: podman::fs_matrix(&conf),
-            disk_quota_gb: super::disk_quota_gb(&conf),
-            quota_unreadable: match super::disk_quota_reading(&conf) {
-                super::QuotaReading::Unreadable(raw) => Some(raw),
-                _ => None,
-            },
-            max_slots: super::max_slots(&conf),
-            end_tries: super::end_tries(&conf),
-            storage: super::storage(&conf),
+            disk_quota_gb: owner.disk_quota_gb,
+            quota_unreadable: owner.quota_unreadable,
+            max_slots: owner.max_slots,
+            end_tries: owner.end_tries,
+            storage: owner.storage,
             exe: exe.to_path_buf(),
             partition_said: AtomicBool::new(false),
             psi_armed: AtomicBool::new(false),
@@ -244,7 +244,7 @@ impl Platform for LinuxPlatform {
         b: &saman::Blocking,
         watches: &[probe::Watch],
         wake: Box<dyn Fn() -> bool + Send>,
-    ) -> bool {
+    ) -> villa::Result<()> {
         // the system file first; where the kernel refuses it, the runner's own cgroup (when it is delegated to us)
         let text = eitri::read_string(b, Path::new("/proc/self/cgroup"), eitri::SMALL_FILE)
             .unwrap_or_default();
@@ -329,7 +329,29 @@ impl Platform for LinuxPlatform {
             .is_ok();
         self.psi_armed
             .store(armed, std::sync::atomic::Ordering::Release);
-        armed
+        if armed {
+            Ok(())
+        } else {
+            Err(villa::Error::unavailable("no PSI trigger could be armed"))
+        }
+    }
+    /// Linux reads PSI, so it has no pressure level of its own.
+    fn pressure(&self) -> Option<forseti::safety::Level> {
+        None
+    }
+    fn cgroups(&self) -> bool {
+        true
+    }
+    fn podman_df(&self, b: &saman::Blocking) -> Option<String> {
+        let out = crate::tool::limited(
+            b,
+            Path::new("podman"),
+            &["system", "df", "--format", "json"],
+            &[],
+            Duration::from_secs(10),
+        )
+        .ok()?;
+        String::from_utf8(out.stdout).ok()
     }
     fn pressure_read(&self, b: &saman::Blocking, jobs: &[String]) -> Option<probe::PressureRead> {
         let slices: Vec<(String, String)> = jobs
@@ -344,11 +366,17 @@ impl Platform for LinuxPlatform {
         &self,
         b: &saman::Blocking,
         wake: Box<dyn Fn(super::super::presence::Seen) -> bool + Send>,
-    ) -> bool {
+    ) -> villa::Result<()> {
         let source = crate::linux::logind::Logind::start(b, "sleipnir-logind", wake);
         let armed = source.is_some();
         *saman::lock(&self.logind) = source;
-        armed
+        if armed {
+            Ok(())
+        } else {
+            Err(villa::Error::unavailable(
+                "this host has no logind, so the machine is always away",
+            ))
+        }
     }
     fn machine(&self, b: &saman::Blocking, now: u64, limits: &Limits) -> io::Result<MachineState> {
         let mut state = self.probe.machine(b, now, limits)?;
@@ -1082,11 +1110,9 @@ impl Platform for LinuxPlatform {
         Some(self.probe.slice_dir(&slice))
     }
 
-    fn job_procs(&self, b: &saman::Blocking, id: &str, comm: &str) -> u32 {
-        let Some(dir) = self.job_cgroup(b, id) else {
-            return 0;
-        };
-        count_procs(b, &dir, &self.probe.proc_root, comm, 3)
+    fn job_procs(&self, b: &saman::Blocking, id: &str, comm: &str) -> Option<u32> {
+        let dir = self.job_cgroup(b, id)?;
+        Some(count_procs(b, &dir, &self.probe.proc_root, comm, 3))
     }
 }
 
@@ -1271,6 +1297,15 @@ fn has_container(b: &saman::Blocking, dir: &Path) -> bool {
         return true;
     };
     spec["helper"]["container"].is_string()
+}
+
+/// This machine's platform on Linux ([`super::native`]).
+pub(super) fn native_platform(
+    b: &saman::Blocking,
+    cfg: &Config,
+    exe: &Path,
+) -> villa::Result<Box<dyn Platform>> {
+    Ok(Box::new(LinuxPlatform::new(b, cfg, exe)?))
 }
 
 #[cfg(test)]

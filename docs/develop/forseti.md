@@ -265,8 +265,12 @@ a timer or a count of runs.
   (a folder of the same epoch, not censored: the rule of the estimate's mode rows), else cold with how many of the
   newest rows in a row were warm. It is read from what the rows measured, never from what an offer predicted (every
   offer predicted cold, so no key earned the warm mode).
-- **The `oom` re-run** (`rerun::next(mode, max, prior, ceiling_mib)`, pure; the allocator design 5.3.7): a count only.
-  Every job slice has the same static `memory.max` (5.4), so a re-run runs as the first attempt did. `smart` runs
+- **The `oom` re-run** (`rerun::next(mode, max, prior, ceiling_mib, most_mib)`, pure; the allocator design 5.3.7): a
+  count, and one early end. `most_mib` is given for an attempt that held its own cap (`rerun::reached`): the largest cap
+  that any machine that may take the job gives it (the hub's `most_cap`). Where none gives more than the attempt had,
+  `smart` ends it at once. A job that ran out of memory is offered with its estimate cut to
+  `control::largest_admitted` of the machine; its history keeps the measured peak. Every job slice has the same static
+  `memory.max` (5.4), so a re-run gets no larger cap on the same machine. `smart` runs
   again up to `oom-rerun-max`, then ends `NeedsMoreThanTheMachine`; the user's `off` and `once` end
   `OomRerunsUsed` when their count is used; a protected job ends `NeedsMoreThanTheMachine` at once
   (`rerun::machine_end`). The job store carries it out (`Event::Oom`, `Requeue::Oom`, `Job::oom_grants`): its own

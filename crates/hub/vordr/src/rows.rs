@@ -39,6 +39,8 @@ pub enum Class {
     Timeout,
     /// The machine, not the test (a lost job, a relay that ended).
     Infra,
+    /// Somebody stopped the job: it has no result, and no test failed by it.
+    Stopped,
 }
 
 /// One row of a job.
@@ -272,7 +274,7 @@ pub fn close(rows: &mut Vec<Row>, status: &str, exit: Option<i32>) {
     let class = match status {
         "timed-out" => Class::Timeout,
         "infra" | "lost" => Class::Infra,
-        "stopped" => Class::Error,
+        "stopped" => Class::Stopped,
         _ if exit == Some(0) => return,
         _ if rows.iter().any(|r| r.verdict == Verdict::Fail) => return,
         _ => Class::Error,
@@ -381,6 +383,7 @@ mod tests {
         };
         assert_eq!(close_of("timed-out", None, vec![]), Some(Class::Timeout));
         assert_eq!(close_of("lost", None, vec![]), Some(Class::Infra));
+        assert_eq!(close_of("stopped", None, vec![]), Some(Class::Stopped));
         assert_eq!(close_of("infra", Some(1), vec![]), Some(Class::Infra));
         assert_eq!(close_of("done", Some(2), vec![]), Some(Class::Error));
         assert_eq!(close_of("done", Some(0), vec![]), None);

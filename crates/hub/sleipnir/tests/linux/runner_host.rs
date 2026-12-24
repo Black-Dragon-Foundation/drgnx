@@ -14,6 +14,7 @@ use draugr::StdChild as Child;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[path = "../support/mod.rs"]
 mod support;
 
 /// Starts this test binary as child ENTRY with ENV.
@@ -42,13 +43,13 @@ fn exists(b: &saman::Blocking, p: &Path) -> Option<()> {
 
 // ---- the executor: the slice tree, units, job-exec ----
 
+use sleipnir::jobs::parse::Parser;
+use sleipnir::jobs::result::ResultJson;
 use sleipnir::linux::jobexec::{JobExec, OwnStart, container_start};
-use sleipnir::linux::parse::Parser;
 use sleipnir::linux::podman::{
     self, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
 };
 use sleipnir::linux::probe::Probe;
-use sleipnir::linux::result::ResultJson;
 use sleipnir::linux::{slices, unit};
 
 /// The fake runner's base image, preloaded in its store.
@@ -817,7 +818,7 @@ impl WriteRow<'_> {
     /// How the job starts under CAPS, as `serve` starts it.
     fn start(&self, caps: &Caps) -> villa::Result<(Vec<String>, Option<OwnStart>)> {
         use podman::{Feature, UseMount};
-        const TRY: &str = include_str!("data/write-read-only.sh");
+        const TRY: &str = include_str!("../data/write-read-only.sh");
         let req = ContainerReq {
             features: vec![Feature::NestedContainers],
             image: "base".into(),

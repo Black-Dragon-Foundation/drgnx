@@ -17,8 +17,14 @@ use std::path::{Path, PathBuf};
 /// An attempt's folder of output folders, under its own folder (one subfolder per declared output).
 pub(in crate::serve) const OUTPUTS_DIR: &str = "outputs";
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "linux/admit_tests.rs"]
+mod admit_tests;
 #[cfg(target_os = "linux")]
 mod artifacts;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "linux/caps_tests.rs"]
+mod caps_tests;
 #[cfg(target_os = "linux")]
 mod container;
 #[cfg(target_os = "macos")]
@@ -27,22 +33,28 @@ mod darwin;
 pub mod fake;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "linux/net_tests.rs"]
+mod net_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "linux/sysfs_tests.rs"]
+mod sysfs_tests;
 
 #[cfg(target_os = "macos")]
 pub use darwin::DarwinPlatform;
+#[cfg(target_os = "macos")]
+use darwin::native_platform;
 #[cfg(target_os = "linux")]
 pub use linux::LinuxPlatform;
+#[cfg(target_os = "linux")]
+use linux::native_platform;
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::serve) use linux::{job_caps, mount_of, net_helper, unallocated};
 
 /// This machine's own platform for CFG (its binary, [`super::Config::exe_path`]).
 pub fn native(b: &saman::Blocking, cfg: &super::Config) -> villa::Result<Box<dyn Platform>> {
     let exe = cfg.exe_path()?;
-    #[cfg(target_os = "linux")]
-    let platform = LinuxPlatform::new(b, cfg, &exe)?;
-    #[cfg(target_os = "macos")]
-    let platform = DarwinPlatform::new(cfg, &exe)?;
-    Ok(Box::new(platform))
+    native_platform(b, cfg, &exe)
 }
 
 /// The owner's disk cap a runner's own config sets, GB: the `quota_gb = N` line under `[disk]` of its `runner.conf`.
@@ -221,6 +233,45 @@ pub struct PhaseRun {
     pub log: Vec<u8>,
 }
 
+/// What a runner's own `runner.conf` says of its machine, read the same on every platform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::serve) struct OwnerConf {
+    /// `[disk] ephemeral` and `hosted`.
+    pub storage: Storage,
+    /// `[disk] quota_gb`.
+    pub disk_quota_gb: Option<u64>,
+    /// A `quota_gb` line that is no number (its value): the quota is unknown.
+    pub quota_unreadable: Option<String>,
+    /// `[slots] max_slots`.
+    pub max_slots: u32,
+    /// `[retry] end_tries`.
+    pub end_tries: u32,
+}
+
+impl OwnerConf {
+    /// The conf of the runner folder ROOT; a folder with none reads as an empty file.
+    #[cfg(target_os = "macos")]
+    pub(in crate::serve) fn read(b: &saman::Blocking, root: &Path) -> OwnerConf {
+        let conf =
+            eitri::read_string(b, &root.join("runner.conf"), eitri::SMALL_FILE).unwrap_or_default();
+        OwnerConf::of(&conf)
+    }
+
+    /// The conf that the text CONF says.
+    pub(in crate::serve) fn of(conf: &str) -> OwnerConf {
+        OwnerConf {
+            storage: storage(conf),
+            disk_quota_gb: disk_quota_gb(conf),
+            quota_unreadable: match disk_quota_reading(conf) {
+                QuotaReading::Unreadable(raw) => Some(raw),
+                _ => None,
+            },
+            max_slots: max_slots(conf),
+            end_tries: end_tries(conf),
+        }
+    }
+}
+
 /// The kind of storage a runner works on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Storage {
@@ -293,27 +344,17 @@ pub trait Platform: Send + Sync {
         false
     }
     /// Whether this runner makes views for its test processes (its facts' `view`).
-    fn can_view(&self) -> bool {
-        false
-    }
+    fn can_view(&self) -> bool;
     /// The mount points of REQ's container by class, for the view's table; none: the runner makes no view for it.
     fn view_classes(
         &self,
-        _b: &saman::Blocking,
-        _req: &LaunchReq,
-    ) -> villa::Result<Option<crate::viewtable::MountClasses>> {
-        Ok(None)
-    }
+        b: &saman::Blocking,
+        req: &LaunchReq,
+    ) -> villa::Result<Option<crate::viewtable::MountClasses>>;
     /// Whether the attempt running under UNIT is still up.
     fn active(&self, b: &saman::Blocking, unit: &str) -> bool;
     /// [`Platform::active`] with a look that failed told apart: a platform that cannot fail the look answers as it does.
-    fn unit_state(&self, b: &saman::Blocking, unit: &str) -> UnitState {
-        if self.active(b, unit) {
-            UnitState::Up
-        } else {
-            UnitState::Down
-        }
-    }
+    fn unit_state(&self, b: &saman::Blocking, unit: &str) -> UnitState;
     /// Kills job ID's command (its attempt's folder is DIR); job-exec sees it end and writes the verdict the reason
     /// written before names. A job with no container of its own (a host job: an image build) is stopped by job-exec, which
     /// sees the reason at once and stops the job's slice: nothing here.
@@ -323,28 +364,20 @@ pub trait Platform: Send + Sync {
     /// Lets a frozen job ID go on.
     fn unpause(&self, b: &saman::Blocking, id: &str) -> villa::Result<()>;
     /// Asks the kernel to reclaim MIB MiB of frozen job ID's memory by a write of its cgroup FILE (the pool's order,
-    /// `memory.reclaim`): to swap, as the job is frozen. A platform with no such file does nothing.
-    fn reclaim(
-        &self,
-        _b: &saman::Blocking,
-        _id: &str,
-        _file: &str,
-        _mib: u64,
-    ) -> villa::Result<()> {
-        Ok(())
-    }
+    /// `memory.reclaim`): to swap, as the job is frozen. An error names why a platform cannot.
+    fn reclaim(&self, b: &saman::Blocking, id: &str, file: &str, mib: u64) -> villa::Result<()>;
     /// What job ID's CPU weight is set on; none: no weights on this platform.
     fn weight_unit(&self, b: &saman::Blocking, id: &str) -> Option<String>;
-    /// Sets PROPS on UNIT for this boot ([`pool::Order`] is the only caller: the pool writes every cgroup property); a
-    /// platform with no cgroups does nothing.
+    /// Whether this platform has cgroups, so that the pool has properties to write ([`Platform::set_properties`]).
+    fn cgroups(&self) -> bool;
+    /// Sets PROPS on UNIT for this boot ([`pool::Order`] is the only caller: the pool writes every cgroup property). An
+    /// error names why a platform cannot.
     fn set_properties(
         &self,
-        _b: &saman::Blocking,
-        _unit: &pool::Unit,
-        _props: &[(&'static str, String)],
-    ) -> villa::Result<()> {
-        Ok(())
-    }
+        b: &saman::Blocking,
+        unit: &pool::Unit,
+        props: &[(&'static str, String)],
+    ) -> villa::Result<()>;
     /// Hands key NAME's VALUE to the job helper of the attempt in DIR. `NotFound` or `ConnectionRefused`: the helper
     /// isn't listening yet (the key waits); any other error ends the key.
     fn hand_key(&self, b: &saman::Blocking, dir: &Path, name: &str, value: &[u8])
@@ -361,152 +394,98 @@ pub trait Platform: Send + Sync {
     ) -> Box<dyn FnOnce(&saman::Blocking) + Send>;
     /// The kernel's own memory-pressure level (a Mac's event), when the platform has one: the controller's look reads it
     /// in place of PSI. None: the look reads the machine's PSI.
-    fn pressure(&self) -> Option<forseti::safety::Level> {
-        None
-    }
+    fn pressure(&self) -> Option<forseti::safety::Level>;
     /// Whether the platform can wake the loop when pressure rises (a PSI trigger armed, or a macOS memory-pressure
     /// source). False: the controller runs on the estimates alone (`Facts.psi` is false).
-    fn pressure_trigger(&self) -> bool {
-        false
-    }
+    fn pressure_trigger(&self) -> bool;
     /// Arms the triggers WATCHES (each a stall of its size in the 2 s window of `probe::PSI_WINDOW_US`): WAKE is called
-    /// at each event (false: the loop is gone, the watcher ends). A trigger whose file is not there is left out. False:
-    /// no trigger armed.
+    /// at each event (false: the loop is gone, the watcher ends). A trigger whose file is not there is left out. An error
+    /// names why none is armed.
     fn arm_pressure(
         &self,
-        _b: &saman::Blocking,
-        _watches: &[crate::linux::probe::Watch],
-        _wake: Box<dyn Fn() -> bool + Send>,
-    ) -> bool {
-        false
-    }
+        b: &saman::Blocking,
+        watches: &[crate::linux::probe::Watch],
+        wake: Box<dyn Fn() -> bool + Send>,
+    ) -> villa::Result<()>;
     /// One look for the controller: the memory figures, the counters of the pressure files and, for each of JOBS, its
     /// figures. None: this platform reads no pressure files (the controller then holds on the estimates alone).
     fn pressure_read(
         &self,
-        _b: &saman::Blocking,
-        _jobs: &[String],
-    ) -> Option<crate::linux::probe::PressureRead> {
-        None
-    }
+        b: &saman::Blocking,
+        jobs: &[String],
+    ) -> Option<crate::linux::probe::PressureRead>;
     /// Starts the platform's source of presence: WAKE is called with every session of the machine, once at the start and
-    /// at each change (false: the loop is gone, the source ends). False: no source, so the machine is always away (a
-    /// Mac, or a host with no logind).
+    /// at each change (false: the loop is gone, the source ends). An error names why there is no source (a Mac, or a host
+    /// with no logind), and the machine is then always away.
     fn arm_presence(
         &self,
-        _b: &saman::Blocking,
-        _wake: Box<dyn Fn(super::presence::Seen) -> bool + Send>,
-    ) -> bool {
-        false
-    }
+        b: &saman::Blocking,
+        wake: Box<dyn Fn(super::presence::Seen) -> bool + Send>,
+    ) -> villa::Result<()>;
     /// Whether ISLAND (`--island`) may be this machine's timing island: whole L3 groups. A platform without a timing
     /// lane refuses any.
-    fn island_check(&self, _b: &saman::Blocking, island: &str) -> villa::Result<()> {
-        Err(villa::Error::unavailable(format!(
-            "this platform has no timing lane (--island {island})"
-        )))
-    }
+    fn island_check(&self, b: &saman::Blocking, island: &str) -> villa::Result<()>;
     /// The island on (its CPU list: timing jobs there, work on the rest) or off (work on every CPU again).
-    fn island(&self, _b: &saman::Blocking, _on: Option<&str>) -> villa::Result<()> {
-        Ok(())
-    }
+    fn island(&self, b: &saman::Blocking, on: Option<&str>) -> villa::Result<()>;
     /// The runner folder ROOT's filesystem, as the disk guard reads it (`statvfs`).
-    fn df(&self, b: &saman::Blocking, root: &Path) -> io::Result<crate::sync::guard::Df> {
-        crate::sync::guard::df(b, root)
-    }
+    fn df(&self, b: &saman::Blocking, root: &Path) -> io::Result<crate::sync::guard::Df>;
     /// The unallocated bytes of ROOT's filesystem when it is btrfs (sysfs, no root); none otherwise.
-    fn btrfs_unallocated(&self, _b: &saman::Blocking, _root: &Path) -> Option<u64> {
-        None
-    }
+    fn btrfs_unallocated(&self, b: &saman::Blocking, root: &Path) -> Option<u64>;
     /// Every filesystem the runner's roots (ROOTS: the runner folder first) live on, as the adapters read them; the
     /// common readings only where a platform has no adapters.
     fn fs_readings(
         &self,
-        _b: &saman::Blocking,
-        _roots: &[std::path::PathBuf],
-    ) -> Vec<forseti::disk::FsReading> {
-        Vec::new()
-    }
+        b: &saman::Blocking,
+        roots: &[std::path::PathBuf],
+    ) -> Vec<forseti::disk::FsReading>;
     /// What podman holds, as the JSON of `podman system df --format json` (read with a time limit); none where there is
     /// no podman or it does not answer in time. A fake platform answers none: no test runs podman.
-    fn podman_df(&self, b: &saman::Blocking) -> Option<String> {
-        let out = crate::tool::limited(
-            b,
-            Path::new("podman"),
-            &["system", "df", "--format", "json"],
-            &[],
-            std::time::Duration::from_secs(10),
-        )
-        .ok()?;
-        String::from_utf8(out.stdout).ok()
-    }
+    fn podman_df(&self, b: &saman::Blocking) -> Option<String>;
     /// What kind of storage the runner works on (`runner.conf` `[disk] ephemeral` and `hosted`).
-    fn storage(&self) -> Storage {
-        Storage::default()
-    }
+    fn storage(&self) -> Storage;
     /// The machine owner's cap on what drgnx keeps here, GB (`runner.conf` `[disk] quota_gb`); none: no cap of its own.
-    fn disk_quota_gb(&self) -> Option<u64> {
-        None
-    }
+    fn disk_quota_gb(&self) -> Option<u64>;
     /// The value of a `quota_gb` line of `runner.conf` that is no number (none: the line is absent or a number): the
     /// quota is unknown then, and the policy's notices say so.
-    fn disk_quota_unreadable(&self) -> Option<String> {
-        None
-    }
+    fn disk_quota_unreadable(&self) -> Option<String>;
     /// Whether this machine has no IO pressure stall information (PSI): the guard's wait for a quiet disk then reads no
     /// stall, and the policy's notices say so.
-    fn io_pressure_missing(&self, _b: &saman::Blocking) -> bool {
-        false
-    }
+    fn io_pressure_missing(&self, b: &saman::Blocking) -> bool;
     /// The most instances one slot family may have here (`runner.conf` `[slots] max_slots`).
-    fn max_slots(&self) -> u32 {
-        crate::sync::slot::DEFAULT_MAX_SLOTS
-    }
+    fn max_slots(&self) -> u32;
     /// How many times an attempt's end may fail before the runner gives it up (`runner.conf` `[retry] end_tries`).
-    fn end_tries(&self) -> u32 {
-        super::wait::END_TRIES
-    }
+    fn end_tries(&self) -> u32;
     /// An artifact build of SPEC in DIR ended: PASSED commits what it made into the store, else drops it; a key the
-    /// store holds already is used as it is ([`ArtifactEnd::AlreadyPresent`]). A platform without artifacts has nothing
-    /// to do.
+    /// store holds already is used as it is ([`ArtifactEnd::AlreadyPresent`]). An error names why a platform keeps no
+    /// artifacts.
     fn artifact_done(
         &self,
-        _b: &saman::Blocking,
-        _dir: &Path,
-        _spec: &forseti::JobSpec,
-        _passed: bool,
-    ) -> villa::Result<ArtifactEnd> {
-        Ok(ArtifactEnd::Committed)
-    }
+        b: &saman::Blocking,
+        dir: &Path,
+        spec: &forseti::JobSpec,
+        passed: bool,
+    ) -> villa::Result<ArtifactEnd>;
     /// An attempt (ATTEMPT, `<job>.<attempt>`) of SPEC in DIR ended: what it kept for itself alone goes (a networked
-    /// job's private caches). A platform with none has nothing to do.
+    /// job's private caches; a Mac's links to its lent folders).
     fn attempt_ended(
         &self,
-        _b: &saman::Blocking,
-        _dir: &Path,
-        _spec: &forseti::JobSpec,
-        _attempt: &str,
-    ) -> villa::Result<()> {
-        Ok(())
-    }
+        b: &saman::Blocking,
+        dir: &Path,
+        spec: &forseti::JobSpec,
+        attempt: &str,
+    ) -> villa::Result<()>;
     /// Where resource telemetry reads (the machine's files, its cgroup tree) and its GPU reader, where there is one;
     /// none on a platform that has no such files (no series there, and no error).
     fn telemetry_source(
         &self,
-        _b: &saman::Blocking,
+        b: &saman::Blocking,
     ) -> Option<(
         crate::serve::telemetry::Roots,
         Option<Box<dyn crate::serve::telemetry::GpuReader>>,
-    )> {
-        None
-    }
+    )>;
     /// Job ID's cgroup directory, where it has one.
-    fn job_cgroup(&self, _b: &saman::Blocking, _id: &str) -> Option<std::path::PathBuf> {
-        None
-    }
+    fn job_cgroup(&self, b: &saman::Blocking, id: &str) -> Option<std::path::PathBuf>;
     /// How many processes of job ID's cgroup run a program named COMM (`rustc`) now: the parallelism a build has, which
-    /// the job's result records. A platform with no cgroups counts none.
-    fn job_procs(&self, _b: &saman::Blocking, _id: &str, _comm: &str) -> u32 {
-        0
-    }
+    /// the job's result records. None: this platform counts none.
+    fn job_procs(&self, b: &saman::Blocking, id: &str, comm: &str) -> Option<u32>;
 }

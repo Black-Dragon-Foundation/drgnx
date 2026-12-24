@@ -86,12 +86,24 @@ pub struct OomRun {
     pub grant: forseti::OomGrant,
     /// The most memory a job may be given (MiB).
     pub ceiling_mib: u64,
+    /// The most the attempt held, MiB (0: not measured).
+    pub peak_mib: u64,
+    /// For an attempt that reached its own cap: the largest cap any machine that could take the job gives it.
+    pub most_mib: Option<u64>,
     pub mode: forseti::RerunMode,
     /// `oom-rerun-max`.
     pub max: u32,
     /// The job is protected (shed `evict-max` times): the runner did not shed it before the kernel's OOM, so the machine
     /// can not give it what it needs, and its `oom` ends it at once (allocator design, 5.3.5).
     pub protected: bool,
+}
+
+/// WHY with the attempt's measured peak, where the runner gave one.
+fn measured(mut why: forseti::OomEnd, peak: u64) -> forseti::OomEnd {
+    if let forseti::OomEnd::NeedsMoreThanTheMachine { peak_mib, .. } = &mut why {
+        *peak_mib = (peak > 0).then_some(peak);
+    }
+    why
 }
 
 /// An attempt its runner's memory ladder evicted: the rule that decides between another run and the end.
@@ -885,18 +897,21 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             if run.protected {
                 return Ok(end(
                     Verdict::Oom,
-                    How::Oom(forseti::rerun::machine_end(
-                        Some(&run.grant),
-                        run.ceiling_mib,
+                    How::Oom(measured(
+                        forseti::rerun::machine_end(Some(&run.grant), run.ceiling_mib),
+                        run.peak_mib,
                     )),
                 ));
             }
             let mut prior = job.oom_grants.clone();
             prior.push(run.grant);
             Ok(
-                match forseti::rerun::next(run.mode, run.max, &prior, run.ceiling_mib) {
+                match forseti::rerun::next(run.mode, run.max, &prior, run.ceiling_mib, run.most_mib)
+                {
                     forseti::Rerun::Again => requeue(Requeue::Oom),
-                    forseti::Rerun::End(why) => end(Verdict::Oom, How::Oom(why)),
+                    forseti::Rerun::End(why) => {
+                        end(Verdict::Oom, How::Oom(measured(why, run.peak_mib)))
+                    }
                 },
             )
         }

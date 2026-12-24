@@ -394,7 +394,7 @@ proptest! {
         let mut reruns = 0u32;
         let allowed = match m { RerunMode::Off => 0, RerunMode::Once => 1, RerunMode::Smart => max };
         for _ in 0..12 {
-            match next(m, max, &prior, ceiling) {
+            match next(m, max, &prior, ceiling, None) {
                 Rerun::Again => {
                     reruns += 1;
                     prop_assert!(reruns <= allowed, "{} re-runs, allowed {}", reruns, allowed);

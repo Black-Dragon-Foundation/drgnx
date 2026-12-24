@@ -892,20 +892,21 @@ impl Registry {
             return Err(refused(why.clone()));
         }
         let mac = bundle_dir == MAC_BUNDLE;
-        tokio::fs::read(self.cfg.bundles.join(bundle_dir).join("sleipnir"))
-            .await
-            .map_err(|_| {
-                refused(if mac {
-                    format!(
-                        "no runner bundle for {MAC_BUNDLE}: macOS CI builds it, and `ratatoskr update` installs it"
-                    )
-                } else {
-                    format!(
-                        "no runner bundle for {arch}: {}",
-                        bundle::build_hint(Some(arch))
-                    )
-                })
+        let file = self.cfg.bundles.join(bundle_dir).join("sleipnir");
+        tokio::fs::read(&file).await.map_err(|_| {
+            refused(if mac {
+                format!(
+                    "no runner bundle for {MAC_BUNDLE}: the hub has no {}. Build `sleipnir` on a Mac, from the hub's \
+                     commit, and copy it there (docs/guide/runners.md, \"Add a Mac\")",
+                    file.display()
+                )
+            } else {
+                format!(
+                    "no runner bundle for {arch}: {}",
+                    bundle::build_hint(Some(arch))
+                )
             })
+        })
     }
 
     /// The hub's bundle for BUNDLE_DIR copied over CFG's sessions into `<ROOT>/bin/<version>/`, each file checked

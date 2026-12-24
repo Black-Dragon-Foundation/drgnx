@@ -2517,7 +2517,7 @@ impl Queue {
     /// with PARSER and recorded as that attempt's: a runner sends its `row` frames at an attempt's end, and a lost attempt
     /// sends none.
     fn rows_from_log(&self, st: &mut Core, job: &str, n: u32, parser: &str, log: &[u8]) {
-        use sleipnir::linux::parse;
+        use sleipnir::jobs::parse;
         let Some(a) = st.attempts.attempt(job, n) else {
             return;
         };
@@ -2711,6 +2711,19 @@ impl Queue {
             .map(|r| r.r.arch.clone())
             .find(|a| !a.is_empty())
             .unwrap_or_else(|| LOCAL_ARCH.to_string())
+    }
+
+    /// The [`forseti::MAC_ID`] feature that every Mac runner offers. None: there is no Mac runner, one offers none (not
+    /// probed, or it does not say its Command Line Tools version), or two differ: then no record answers a Mac stage.
+    pub(super) fn mac_id_in(&self, st: &mut Core) -> Option<String> {
+        let mut one: Option<&String> = None;
+        for r in st.runners.values().filter(|r| r.r.os == Os::Macos) {
+            let id = r.features.iter().find(|f| f.starts_with(forseti::MAC_ID))?;
+            if one.replace(id).is_some_and(|other| other != id) {
+                return None;
+            }
+        }
+        one.cloned()
     }
 
     /// The machines that are the user's own: this one, and the runners of trust `mine`.

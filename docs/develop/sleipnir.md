@@ -158,6 +158,12 @@ addition"); a per-user folder that can't be resolved refuses the launch. The tim
 awake while the job runs, and the verdict comes from `forseti::classify` like Linux's. A Mac has no pause, live
 resize, CPU weights or keys: those methods answer none or refuse.
 
+**Lent output folders.** A Mac has no mounts, so each folder the output pool lends an attempt is a symbolic link at the
+output's path under the source (`darwin::sandbox::link_pooled`), with the folder writable in the profile and the
+variable of an `env` output naming the link. A real folder at that path moves into the attempt folder (the link hides it,
+as a mount does). The links go when the attempt ends (`attempt_ended`), and a launch removes any that an earlier attempt
+left, so no job writes into a folder that was not lent to it. A folder under a layer is refused: a Mac has no overlay.
+
 **A Mac job's network** (`darwin::proxy`). A job the hub grants hosts (its `net_hosts`) gets Gleipnir's CONNECT proxy
 with that allow-list (`crate::net`, shared with Linux's job helper: no metadata service, no address that isn't public,
 connections only to public addresses), served by its own job-exec on a loopback port for the job's life; a Mac has no
@@ -205,8 +211,11 @@ first SIGKILLs the runner user's processes whose marker names this hub and an at
 **Machine-wide pressure** (`darwin::pressure`): a Mac has no PSI, so `DarwinPlatform::pressure` answers the
 kernel's own event instead (a `DISPATCH_SOURCE_TYPE_MEMORYPRESSURE` source, the level read once at start; no polling),
 and the controller's look takes it in place of PSI, as memory `some` of the system: *warn* is 3 %, *pressure* 6 % and
-*critical* 20 %, so the controller's targets hold, slow, shed and freeze on it as on Linux. Linux's platform answers
-none and keeps PSI (`the_platforms_pressure_event_holds_the_offers`).
+*critical* 20 %, so the controller's targets hold starts on it. A Mac can neither slow nor freeze a job, so *critical*
+has a rule of its own (`Signal::MemCritical`): each window it ends one job, the first of the rank and never a
+protected one, and it asks for no other until that job is gone and one full window more has passed. While the job stays,
+each window asks it again; after four windows the log names it as not ended, and another job may be ended. Linux's platform
+answers none and keeps PSI (`the_platforms_pressure_event_holds_the_offers`).
 
 ## The podman argv
 
@@ -726,7 +735,7 @@ arrives; `jobs/peaks` reads those files (no migration). The pattern travels as `
 `JobExec.unit_from_argv`; one that does not compile is warned about and the plain rule used. The hub looks for the
 pattern in the stage's entry and not in its preset, so no job gets one yet and every peak uses the plain rule. A Mac job samples nothing.
 
-### `result.json` (`linux::result`)
+### `result.json` (`jobs::result`)
 
 `ResultJson { verdict, step?, infra, counts { ran, passed, failed, skipped, crashed }, rows [{ name, verdict, attempt,
 machine }], failing, machine, grant, wall_s, cpu_s, mem_peak_mib, peak_with_cache_mib, io_mib, written_mib, disturbed,
@@ -769,7 +778,7 @@ script that writes `drgnx-step N of M` to stderr before each step (`artifact::co
 takes the last mark in the log as the step (1 of 1 where there is none) and leaves the marks out of the tail. The hub
 reads it into the job's typed failure (`docs/develop/hub.md`, "Runners: the job store").
 
-### Row parsers (`linux::parse`)
+### Row parsers (`jobs::parse`)
 
 | Parser | Reads |
 |---|---|
@@ -786,16 +795,16 @@ verdict; the same row from two sources (`merge`) is an error. The fixtures are w
 than `expect.max_skipped`, is `suspect` (a set that silently ran nothing never passes), and the `exit` parser can't
 claim `min_ran` at all.
 
-### Test progress (`linux::testrun`, `serve::testfeed`)
+### Test progress (`jobs::testrun`, `serve::testfeed`)
 
-A stage's `progress` names a reader of its test output (`linux::testrun::READERS`; the hub's pack check,
+A stage's `progress` names a reader of its test output (`jobs::testrun::READERS`; the hub's pack check,
 `vordr::jobs::PROGRESS`, holds the same list). `serve` feeds the attempt's log to the reader as it sends it, and sends a
 `tests` frame (`proto::TestProgress`: counts, the total and the running tests) when the progress changed: at most one a
 second, the last state of the second wins, and one more when the attempt ends. A hub that reattaches at a log offset
 gets the log's start read again, so the progress is never stored. The frame is the whole progress, not a change.
 
 The one reader is `nextest`: the human status lines of cargo-nextest 0.9.152 (the version `test/container/mise.toml`
-pins; the fixture in `linux/testrun/` is assembled from real runs). The choice, and what it cannot do:
+pins; the fixture in `jobs/testrun/` is assembled from real runs). The choice, and what it cannot do:
 
 - The default status level prints no `START` line, so a test is "running" only once nextest calls it `SLOW` (after 60 s).
   The counts (`PASS`, `FAIL`, `SIG*`, `TIMEOUT`) and the `Starting N tests (K tests skipped)` line are exact.
@@ -807,11 +816,11 @@ pins; the fixture in `linux/testrun/` is assembled from real runs). The choice, 
 job-exec writes the `active` file (the time, in milliseconds) at each guard reading in which the job used CPU above the
 guard's floor; `serve` sends an `active` frame when it changes. A job-exec cannot send frames: it is a process of its own.
 
-### Cache hits (`linux::cachestats`)
+### Cache hits (`jobs::cachestats`)
 
-A cache of a pack may name a `stats` command and a reader (`linux::cachestats::READERS`; the hub's pack check,
+A cache of a pack may name a `stats` command and a reader (`jobs::cachestats::READERS`; the hub's pack check,
 `vordr::jobs::STATS_READERS`, holds the same list). The one reader is `cache-json`: the JSON of sccache 0.19.0's
-`--show-stats --stats-format json` (the fixture in `linux/cachestats/` is hand-written from that version's documented
+`--show-stats --stats-format json` (the fixture in `jobs/cachestats/` is hand-written from that version's documented
 shape, not captured), whose `stats.cache_hits.counts` and `stats.cache_misses.counts` it sums over the languages. A
 count it cannot find makes no stats; hits and misses both zero make none either (no cache was used).
 
@@ -2208,7 +2217,10 @@ after 45 s without a frame (the hub pings every 10 s, and so does `serve`). Noth
 connections the runner has its folder and, with linger, the attempts still running in their own units. It is blocking
 and threaded (`serve::frame_loop`): one thread reads frames, the main loop handles them and ticks after each event or at the nearest deadline no event can replace (`Serve::next_wait`: the ping, the link-lost bound, a held attempt's grace, a parked units plan; an idle runner wakes only for the ping), and one
 writer thread (`serve::outbox`) writes the loop's frames from a bounded queue (1024 frames, a start value). The loop never
-waits on the link: a full queue ends the link at once, and the attempts run on in their units. The fault names what
+waits on the link: a full queue ends the link at once, and the attempts run on in their units. A frame for an attempt
+that a blocking call holds waits for that call ("one call at a time per attempt", `serve::calls`); a `cancel` of an
+attempt that has not started does not wait for the calls that bring its inputs, so a fetch that does not come back
+cannot keep a stopped job. The fault names what
 filled the queue (frames by kind) and whether the writer was inside a write; it does not claim that the hub did not read
 (proof run 10j2: the hub's reader was current, and the logs of five builds filled the queue). The log pump is the one
 producer of many frames, so it keeps to a mark: while more than half the queue is held (`Backlog::above_mark`) it makes
@@ -2619,6 +2631,13 @@ cgroups and PSI); `DarwinPlatform` is a Mac's ("A Mac runner", above). What a pl
 | cleanup | `cleanup` | containers, units, attempt folders, bundles (`serve::cleanup`) |
 | disk | `df`, `btrfs_unallocated`, `disk_quota_gb` | `statvfs` of the root (with `test-hooks`, the facts file's disk); `/sys/fs/btrfs`; `runner.conf`'s `[disk] quota_gb` |
 
+**No method has a default body**, so each platform states its own answer for each. A platform that lacks a feature says
+so with a type, never with a success that did nothing: an action answers an error that names why (`reclaim`,
+`set_properties`, `arm_pressure`, `arm_presence`, `island` on, `artifact_done`, `pause`), and a question answers none or
+false (`weight_unit`, `cgroups`, `job_procs`, `job_cgroup`, `telemetry_source`, `pressure_read`, `can_view`,
+`view_classes`, `btrfs_unallocated`, `podman_df`). A Mac reads its `runner.conf` as Linux does (`OwnerConf`), says that
+it has no IO pressure information, and has no cgroups, so the pool writes no runner weight there.
+
 A platform that has no pause or CPU weights says so (`weight_unit` answers none), and the
 loop skips them. The rows in `serve/platform_tests.rs` run the loop on a fake platform: hello and probe answer from
 it, and an attempt goes from offer to `finished` through its `launch`, `active` and `kill`.
@@ -2833,7 +2852,7 @@ whose folder it did not read; and it never stops what the serve's live map holds
 attempts whose record counts), whatever the reads say. `SystemHost` reads the containers before the slices.
 
 - containers of its prefix labelled `drgnx.runner=<hub id>` whose `drgnx.job` attempt doesn't run, the job's
-  container (`<prefix>-<run id>`) before its relay sidecar (`<prefix>-px-<run id>`): `linux::sweep::leftovers`, the
+  container (`<prefix>-<run id>`) before its relay sidecar (`<prefix>-px-<run id>`): `jobs::sweep::leftovers`, the
   sweep the hub shares, over `podman ps -a --format json` (a running job's sidecar stays). An attempt keeps its
   containers while it is held; while its folder of this hub is read alive and its slice `drgnx-runner-work-<run
   id>.slice` is up (`cleanup::slices`, from `systemctl --user list-units`; when that can't be asked, the folders alone

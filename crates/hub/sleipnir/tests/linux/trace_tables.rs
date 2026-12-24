@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-const SCRIPT: &str = include_str!("../../../../test/jobs/trace-tables.sh");
+const SCRIPT: &str = include_str!("../../../../../test/jobs/trace-tables.sh");
 
 fn write(b: &saman::Blocking, p: &Path, text: &str) {
     if let Some(d) = p.parent() {
@@ -192,7 +192,7 @@ fn the_tables_of_a_real_cargo_build_name_existing_dep_files() {
     .unwrap();
 }
 
-const NEXTEST: &str = include_str!("../../../../test/jobs/nextest.sh");
+const NEXTEST: &str = include_str!("../../../../../test/jobs/nextest.sh");
 
 /// The code lines of a script: no comment, no empty line.
 fn code(script: &str) -> Vec<&str> {

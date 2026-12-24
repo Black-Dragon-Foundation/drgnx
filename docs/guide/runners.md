@@ -57,6 +57,61 @@ While you are present on a shared machine, the runner's jobs get the least CPU a
 slice): your programs go first. When you are away, or on a dedicated machine, the weight is 100 again. A change of mode
 changes only these weights; it sets no memory limit and stops no job.
 
+## Add a Mac
+
+A Mac runner runs stages with `os = "macos"` and jobs that ask for macOS, with the Mac's own tools. Each job runs under
+the macOS sandbox (Seatbelt).
+
+A Mac runner cannot do these things:
+
+- containers, images, artifacts and fetch stages: a Mac job runs on the host;
+- keys: a Mac runner never gets one;
+- recorded keys and output keys: they need Linux;
+- `git = "ro"`, `inputs`, `uses` and `outputs-mode = "scratch"` on a Mac stage ([job packs](job-packs.md), "Stages on a
+  Mac");
+- pause a running job when the machine is short of memory;
+- tell that you are at the machine: a Mac is always `away`;
+- show a GPU series.
+
+To add one:
+
+1. Use a Mac with Apple silicon and macOS 15 or newer, with 40 GB free on the volume of the runner's folder.
+   `runner add` refuses a Mac with less.
+2. In your own account on the Mac, install the Command Line Tools (`xcode-select --install`), Homebrew, and mise
+   (`brew install mise`).
+3. Create a standard account `drgnx-runner`. Allow it in Remote Login. Add the hub machine's public SSH key to its
+   `~/.ssh/authorized_keys`. Do this in System Settings (Users & Groups, then General, Sharing, Remote Login), or in a
+   terminal from an administrator account:
+
+   ```
+   sudo sysadminctl -addUser drgnx-runner -password -
+   sudo createhomedir -c -u drgnx-runner
+   sudo systemsetup -setremotelogin on
+   ```
+
+   `sysadminctl` asks for the new account's password. If Remote Login allows only some users, add the account to them:
+   `sudo dseditgroup -o edit -a drgnx-runner -t user com.apple.access_ssh`.
+4. Give the hub the Mac program. drgnx does not yet ship it, so build it on a Mac, from the same commit as your hub,
+   with Rust installed:
+
+   ```
+   cargo build --release --locked -p sleipnir --bin sleipnir
+   ```
+
+   Run `ratatoskr runner add` once. It refuses and names the file that the hub lacks. Copy
+   `target/release/sleipnir` from the Mac to that file on the hub machine. Do this again after each hub update.
+5. Run `ratatoskr runner add drgnx-runner@HOST --trust mine`. It checks the Mac and names each thing that is missing,
+   with the command that repairs it.
+
+To run jobs as an administrator or as your own account, add `--allow-admin` or `--allow-own-account`. The refusal
+says what the job can then reach.
+
+A Mac has no image, so name the tools a project needs in its settings: `runners.mac-tools` (Homebrew packages, which you
+install on the Mac) and `runners.mac-toolchains` (`rust@1.95`, which `runner add` and `runner check` install into the
+runner's folder). Both `jobs run` and `jobs check` ask a Mac for them, and a job waits, naming what is missing, until
+one has them. A tree that pins a toolchain (`rust-toolchain.toml`, `mise.toml`, `.tool-versions`) that the settings do
+not name is refused before a Mac stage starts, so that no other `cargo` or `node` of the Mac runs it.
+
 ## The host key
 
 When you add a runner, drgnx checks the machine's host key first. If your own `known_hosts` already knows the host,

@@ -4,7 +4,7 @@
 //! test-pattern: [D] `serve` driven by hand with the fake platform.
 
 use super::*;
-use crate::linux::result::ResultJson;
+use crate::jobs::result::ResultJson;
 use crate::proto::OutputSpec;
 
 /// What a `start` that ends at once left: its frames, its result, its log, and what the platform was asked to launch.

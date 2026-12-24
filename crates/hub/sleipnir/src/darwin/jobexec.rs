@@ -15,11 +15,11 @@
 //! is refused (a Mac runner never gets keys). Plain Unix: the rows run on Linux.
 
 use super::memwatch::{self, MARKER};
+use crate::jobs::parse;
+use crate::jobs::result::{ResultJson, RowResult};
 use crate::linux::disk;
 use crate::linux::jobexec::{HelperSpec, JobExec, KILL_REASON, read_kill_reason};
-use crate::linux::parse;
 use crate::linux::probe::Probe;
-use crate::linux::result::{ResultJson, RowResult};
 use forseti::Verdict;
 use forseti::classify::{ExitEvidence, infra};
 use std::fs;
@@ -376,14 +376,22 @@ fn watch(
 }
 
 fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
-    let mut log = vec![];
-    if let Ok(f) = eitri::fs::open(b, &spec.log) {
-        // what could be read is what the parser gets; a log that ends early is no reason to lose the verdict
-        if let Err(e) = f.take(crate::linux::jobexec::LOG_CAP).read_to_end(&mut log) {
-            tracing::debug!(error = %e, "reading the job's log");
-        }
+    // the stage's report when it names one, else the log
+    let (text, missing) = crate::linux::overlay::report_text(b, spec.report.as_ref(), &spec.log);
+    if let Some(why) = &missing {
+        crate::linux::jobexec::note_in_log(b, &spec.log, why);
     }
-    let parsed = parse::parse(&spec.parser, &log);
+    let text = text.unwrap_or_else(|| {
+        let mut log = vec![];
+        if let Ok(f) = eitri::fs::open(b, &spec.log) {
+            // what could be read is what the parser gets; a log that ends early is no reason to lose the verdict
+            if let Err(e) = f.take(crate::linux::jobexec::LOG_CAP).read_to_end(&mut log) {
+                tracing::debug!(error = %e, "reading the job's log");
+            }
+        }
+        log
+    });
+    let parsed = parse::parse(&spec.parser, &text);
     let reason = read_kill_reason(b, dir);
     let evicted = reason.as_deref() == Some(crate::linux::jobexec::EVICTED);
     let ev = ExitEvidence {
@@ -412,6 +420,12 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
     let disturbed = eitri::fs::present(b, dir.join(crate::linux::jobexec::DISTURBED));
     let verdict = match forseti::classify::classify(&ev) {
         Verdict::Red if disturbed => Verdict::Suspect("disturbed: evicted while it ran".into()),
+        // a report the stage names and did not write is its red when it must show rows (as on Linux)
+        Verdict::Pass | Verdict::Suspect(_)
+            if missing.is_some() && spec.expect.min_ran.is_some_and(|n| n > 0) =>
+        {
+            Verdict::Red
+        }
         v => v,
     };
     let infra = match &verdict {
@@ -472,7 +486,7 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::linux::parse::Parser;
+    use crate::jobs::parse::Parser;
     use forseti::{Expect, Grant};
     use std::path::PathBuf;
 
@@ -596,7 +610,7 @@ mod tests {
             assert!(!stop && !eitri::fs::present(b, &marker));
             assert!(eitri::fs::present(
                 b,
-                d.path().join(crate::linux::result::RESULT)
+                d.path().join(crate::jobs::result::RESULT)
             ));
         })
         .unwrap();
@@ -634,6 +648,44 @@ mod tests {
                 run_unchecked(b, d.path(), &red, None).0.verdict,
                 Verdict::Red
             );
+        })
+        .unwrap();
+    }
+
+    /// [D] The rows come from the report the stage writes; a report that must show rows and is not written is a red
+    /// job, and the log says which.
+    #[test]
+    fn the_rows_come_from_the_stages_report() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            // the real place: a Mac's temporary folder is under a link, and a report is read following none
+            let report = eitri::fs::canonicalize(b, d.path())
+                .unwrap()
+                .join("junit.xml");
+            let xml = "<testsuite><testcase name=\"b\"><failure/></testcase></testsuite>";
+            let mut s = spec(
+                d.path(),
+                &[
+                    "/bin/sh",
+                    "-c",
+                    &format!("printf '%s' '{xml}' > '{}'", report.display()),
+                ],
+            );
+            s.parser = Parser::from_name("junit").unwrap();
+            s.expect.min_ran = Some(1);
+            s.report = Some(crate::linux::overlay::ReportFile {
+                rel: "junit.xml".into(),
+                host: report.clone(),
+            });
+            let r = run_unchecked(b, d.path(), &s, None).0;
+            assert_eq!(r.failing, ["b"], "{:?}", r.verdict);
+            assert_eq!(r.verdict, Verdict::Red);
+            eitri::fs::remove_file(b, &report).unwrap();
+            s.argv = vec!["/usr/bin/true".into()];
+            let r = run_unchecked(b, d.path(), &s, None).0;
+            assert_eq!(r.verdict, Verdict::Red, "rows asked, no report");
+            let log = eitri::read_string(b, &d.path().join("log"), eitri::SMALL_FILE).unwrap();
+            assert!(log.contains("junit.xml"), "{log}");
         })
         .unwrap();
     }
