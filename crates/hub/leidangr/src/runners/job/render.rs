@@ -68,8 +68,8 @@ fn requeue(r: &Requeue) -> std::borrow::Cow<'static, str> {
             "its attempt stalled (no progress for its stall limit); it runs once more"
         }
         Requeue::Setup => "its attempt could not start on its runner (infra: setup); it runs again",
-        Requeue::NotStarted => "the hub restarted before its start here, which never ran",
-        Requeue::HubRestarted => "the hub restarted; it is still queued",
+        Requeue::NotStarted => "the jobs service restarted before its start here, which never ran",
+        Requeue::HubRestarted => "the jobs service restarted; it is still queued",
         Requeue::Rebooted => "its machine started again while it was frozen: it runs again",
     };
     text.into()
@@ -158,15 +158,15 @@ pub fn phase(p: &Phase) -> String {
                 super::super::queue::wait_text(r)
             ),
             How::Lost(r) => format!("infra: runner {r} lost"),
-            How::HubRestarted => "infra: the hub restarted".into(),
+            How::HubRestarted => "infra: the jobs service restarted".into(),
             How::ProcessLost(super::phase::Lost::ProcessGone) => {
-                "infra: the hub restarted and the job's process was gone".into()
+                "infra: the jobs service restarted, and the job's process was gone. Its work can be half done: look at what it wrote, then start it again".into()
             }
             How::ProcessLost(super::phase::Lost::Rebooted) => {
                 "infra: the machine started again; the job's process went with it".into()
             }
             How::ProcessLost(super::phase::Lost::TimeBoxOver) => {
-                "infra: the job's time box ended while the hub was down, and its process is gone"
+                "infra: the job's time box ended while the jobs service was down, and its process is gone"
                     .into()
             }
             How::Oom(forseti::OomEnd::NeedsMoreThanTheMachine {

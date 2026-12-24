@@ -1,13 +1,13 @@
 //! test-pattern: pure (D): [`transition`] on a job built by hand and a `HubRestarted` event. A queued job stays queued
-//! across the hub's restart (`ratatoskr update` does not wait for it), and its why line says the hub restarted.
+//! across the restart of the jobs service (with the hub, as `ratatoskr update` does it, or alone), and its why line says it.
 
-use super::phase::{End, Found, Held, How, Job, Lost, Phase, Proc, Site, Stop, Why};
+use super::phase::{End, Found, Held, How, Job, Kind, Lost, Phase, Proc, Site, Stop, Why};
 use super::render;
 use super::testkit::*;
 use super::transition::{Effect, Event, transition};
 
 // [D] pure: a job that waits to be placed is still ready after the restart, with its wait as it was (its time and its
-// deadline), and `jobs why` says the hub restarted, whatever it waited for before
+// deadline), and `jobs why` says that the jobs service restarted, whatever it waited for before
 #[test]
 fn a_ready_job_stays_queued_across_a_restart_and_its_why_line_says_so() {
     let mut j = job("q1", &[]);
@@ -28,7 +28,41 @@ fn a_ready_job_stays_queued_across_a_restart_and_its_why_line_says_so() {
     };
     assert_eq!((since, deadline), (150, Some(900)));
     let line = render::why(&why);
-    assert!(line.contains("the hub restarted"), "{line}");
+    assert!(line.contains("the jobs service restarted"), "{line}");
+}
+
+/// The advice for a job that a restart cut in its work: nothing starts it again by itself.
+const HALF_DONE: &str = "can be half done: look at what it wrote, then start it again";
+
+// [D] pure: who reads the end of a job that a restart ended learns what restarted, and, when the job had begun its work,
+// that the work can be half done and that only the user starts it again. The hub may have run all the time
+#[test]
+fn an_end_by_a_restart_names_the_jobs_service_and_says_what_to_do() {
+    let gone = render::phase(&Phase::Ended(end_of(&ran_here(None), GONE, 500)));
+    for (what, line) in [
+        ("its process is gone", gone.as_str()),
+        ("it has keys", crate::exec::KEYED_RESTART),
+        ("it has the network", crate::exec::net::HUB_RESTARTED),
+    ] {
+        assert!(
+            line.contains("the jobs service restarted"),
+            "{what}: {line}"
+        );
+        assert!(line.contains(HALF_DONE), "{what}: {line}");
+    }
+
+    let mut server = ran_here(None);
+    server.kind = Kind::Server;
+    server.phase = Phase::Starting {
+        site: Site::Local,
+        attempt: 1,
+        since: 100,
+        unit: String::new(),
+    };
+    server.proc = None;
+    let never = render::phase(&Phase::Ended(end_of(&server, GONE, 500)));
+    assert!(never.contains("the jobs service restarted"), "{never}");
+    assert!(!never.contains("half done"), "it never ran: {never}");
 }
 
 /// A job that ran here since 100 with a time box of 60 s, in the unit UNIT.
@@ -64,7 +98,7 @@ fn end_of(j: &Job, found: Found, now: u64) -> End {
 }
 
 // [D] pure: a job here whose process is gone when the hub is back, after the time at which its scope ends it by itself
-// (its time box and the slack), says that its time box ended while the hub was down. Before that time, with no scope to
+// (its time box and the slack), says that its time box ended while the service was down. Before that time, with no scope to
 // end it, with no time box, or after a reboot, it is lost as before
 #[test]
 fn a_job_past_its_time_box_while_the_hub_was_down_ends_with_that_reason() {
@@ -77,7 +111,7 @@ fn a_job_past_its_time_box_while_the_hub_was_down_ends_with_that_reason() {
     assert!(matches!(e.verdict, forseti::Verdict::Infra(_)), "{e:?}");
     let line = render::phase(&Phase::Ended(e));
     assert!(
-        line.contains("time box ended while the hub was down"),
+        line.contains("time box ended while the jobs service was down"),
         "{line}"
     );
 

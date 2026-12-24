@@ -660,9 +660,8 @@ impl Net {
     }
 }
 
-/// The end of a keyed job a restarted hub found running.
-const KEYED_RESTART: &str =
-    "infra: the hub restarted (a keyed job's key socket and log went with it)";
+/// The end of a keyed job that a restarted jobs service found running.
+pub(crate) const KEYED_RESTART: &str = "infra: the jobs service restarted, and a keyed job's key socket and log went with it. Its work can be half done: look at what it wrote, then start it again";
 /// A keyed job's keys and the `drgnx-key` that asks for them, made before its launch: a command job's own key socket
 /// and the hub's `drgnx-key`; a container job's copy of the static one in its folder (it asks its sidecar, no socket).
 struct KeySocket {
@@ -1585,9 +1584,9 @@ impl Runner {
         self.opened()?.queue.prefer(session, to).await
     }
 
-    /// A graceful hub stop (channel review S9): end every running networked job `infra: proxy` ("the hub stopped"),
+    /// A graceful stop of the jobs service (channel review S9): end every running networked job `infra: proxy`,
     /// its container before its sidecar, and wait until each end is recorded.  Jobs without network are left as they
-    /// are (the next hub adopts them).
+    /// are (the next start adopts them).
     pub async fn end_networked(&self) {
         let Some(i) = self.inner.get() else { return };
         let stops: Vec<NetStop> = saman::lock(&i.nets).drain().map(|(_, s)| s).collect();

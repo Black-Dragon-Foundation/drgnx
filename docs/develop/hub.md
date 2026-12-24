@@ -4580,8 +4580,8 @@ read with `gleipnir::read_status`; the user's runs with the user's rights. The c
 and records the exit, and (Linux with a user systemd) by `systemd-run --user --scope -p MemoryMax=…`, a scope so the
 command stays the hub's child. `Runner::open` re-attaches every folder without a result, except a networked container
 job's (its meta names a `relay`): its relay died with the old hub, so the job's container is removed and the job
-recorded `infra` ("the hub restarted, and a networked job can't keep its relay"); a graceful stop ends the running
-ones the same way first (`Runner::end_networked`, "the hub stopped"). Then it sweeps: the containers labelled `drgnx.owner=<this hub's
+recorded `infra` ("the jobs service restarted, and a networked job can't keep its relay"); a graceful stop ends the running
+ones the same way first (`Runner::end_networked`, "the jobs service stopped"). Then it sweeps: the containers labelled `drgnx.owner=<this hub's
 tag>` that are no live attempt's (`drgnx.job` and `drgnx.attempt`, against the job store), job containers before sidecars (`sleipnir::jobs::sweep::leftovers`, shared with
 the runners), and relay images (`localhost/drgnx-px:<tag>`) other than the current binary's. A sibling hub's
 containers carry its own tag and stay; unlabelled ones (made before the labels) are left. Every job but the editor's
@@ -5594,7 +5594,7 @@ The restart reads the store: a job queued or on a runner is the store's restart'
 process lives; one the store ended has its end recorded. The user's servers (no time box) enter the store as
 `Kind::Server`, running here at once (`Store::serve`): never placed and taking no room, their running a wait on the
 user ("the user stops it"), stopped and ended by the same transition as any job; a restart keeps one whose process
-lives and ends the rest `hub restarted: the server … was gone`.
+lives and ends the rest `the jobs service restarted: the server … was gone`.
 
 **The attempt number only goes up.** A job id is made from its content, so the same job submitted again is the same id.
 `Store::enter` (and `submit_ended`) keep the attempt the job had, and a placement is the next number (`Store::serve`
