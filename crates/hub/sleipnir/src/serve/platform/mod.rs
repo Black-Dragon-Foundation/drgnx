@@ -358,7 +358,9 @@ pub trait Platform: Send + Sync {
     /// Kills job ID's command (its attempt's folder is DIR); job-exec sees it end and writes the verdict the reason
     /// written before names. A job with no container of its own (a host job: an image build) is stopped by job-exec, which
     /// sees the reason at once and stops the job's slice: nothing here.
-    fn kill(&self, b: &saman::Blocking, dir: &Path, id: &str) -> villa::Result<()>;
+    /// FILE is the cgroup file whose write ends a whole container (the pool's name, `cgroup.kill`); a platform with no
+    /// cgroups does without it.
+    fn kill(&self, b: &saman::Blocking, dir: &Path, id: &str, file: &str) -> villa::Result<()>;
     /// Freezes job ID (the cgroup freezer): the controller's freeze, and the user's `jobs pause`.
     fn pause(&self, b: &saman::Blocking, id: &str) -> villa::Result<()>;
     /// Lets a frozen job ID go on.

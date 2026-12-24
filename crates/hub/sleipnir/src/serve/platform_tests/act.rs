@@ -580,7 +580,7 @@ fn a_start_takes_an_older_slow_off() {
         let clock = on_clock();
         let _clock = clock.on_this_thread();
         let d = tempfile::tempdir().unwrap();
-        let (mut s, _out, _, up, dir) = running_j1(b, d.path(), MachineRole::Shared, false, false);
+        let (s, _out, _, up, dir) = running_j1(b, d.path(), MachineRole::Shared, false, false);
         s.end(b);
         Control {
             slowed: true,

@@ -198,8 +198,8 @@ impl<W: Write + 'static> Serve<W> {
     /// NEED_OF gives the need of a job (MiB) the facts held.
     pub(super) fn act(&mut self, a: &Action, why: FreezeWhy, need_of: impl Fn(&JobId) -> u64) {
         match a {
-            Action::Slow { job } => self.slow(job, true),
-            Action::Unslow { job } => self.slow(job, false),
+            Action::Slow { job } => self.slow_job(job, true),
+            Action::Unslow { job } => self.slow_job(job, false),
             Action::Shed { job } | Action::KillPresent { job } => self.shed(job, why),
             Action::Unended { job } => annall::eline!(
                 "sleipnir serve: job {} did not end though it was asked to for critical memory; another job may be ended",
@@ -228,7 +228,7 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// Slows JOB's live attempt, or (not SLOW) lifts its slow.
-    fn slow(&mut self, job: &JobId, slow: bool) {
+    fn slow_job(&mut self, job: &JobId, slow: bool) {
         if let Some((r, _)) = self.acted_on(job) {
             self.slow_attempt(&r, slow);
         }
