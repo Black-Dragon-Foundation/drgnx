@@ -16,6 +16,8 @@ use serde_json::Value;
 use sha1::{Digest, Sha1};
 use tokio::sync::watch;
 
+use crate::hidden;
+
 /// The hub's current list, the one that every door of the hub reads: replaced whole by a reload (Task 9b), read as a
 /// snapshot, and a change of it is an event ([`SharedDeny::changes`]). Whoever keeps a snapshot works by an old list from
 /// the next [`SharedDeny::set`] on. The search asks for a list that says all that the user keeps out
@@ -540,8 +542,9 @@ impl DenyList {
     }
 
     /// PATH's verdict, resolved first (`..`, `//`, links); the hard tier before the opt-ins. PATH is denied when its
-    /// resolved form is, and also when the name it was given by is (a link in `~/org` to a file elsewhere). A relative
-    /// path is denied.
+    /// resolved form is, and also when the name it was given by is (a link in `~/org` to a file elsewhere). A hidden file
+    /// of a mirror ([`crate::hidden`]) has the text of its file, so it is denied when its file is. A relative path is
+    /// denied.
     pub fn check(&self, b: &saman::Blocking, path: &Path) -> Verdict {
         if !path.is_absolute() {
             return denied("not an absolute path", Tier::Hard);
@@ -552,13 +555,18 @@ impl DenyList {
         let Some(real) = resolve(b, path) else {
             return denied("the path cannot be resolved", Tier::Hard);
         };
-        let resolved = self.verdict(&real);
-        let named = self.verdict(&lexical(path));
-        if strictness(&named) > strictness(&resolved) {
-            named
-        } else {
-            resolved
+        let named = lexical(path);
+        let mut worst = self.verdict(&real);
+        let mut others = vec![self.verdict(&named)];
+        for at in [&real, &named] {
+            others.extend(hidden::file_of(at).map(|file| self.check(b, &file)));
         }
+        for v in others {
+            if strictness(&v) > strictness(&worst) {
+                worst = v;
+            }
+        }
+        worst
     }
 
     /// A record's verdict: denied when any path it carries ([`paths_of`]) is, the hard tier first; otherwise
@@ -684,11 +692,12 @@ impl DenyList {
     }
 
     /// Whether this list may deny a path under ROOT, canonical: false only when none can be. Links are not followed: for a
-    /// reader that never reads through one.
+    /// reader that never reads through one. An entry for a file reaches the hidden files of its mirror ([`crate::hidden`]).
     pub fn reaches(&self, root: &Path) -> bool {
         overlap(&self.org, root)
             || self.sessions.iter().any(|s| overlap(s, root))
             || self.user.iter().any(|e| overlap(e.zone(), root))
+            || hidden::file_of(root).is_some_and(|file| self.reaches(&file))
     }
 
     /// Whether OLD and this list may differ about being [`Verdict::Allowed`] for a path under ROOT, canonical. The opt-ins
@@ -1804,6 +1813,74 @@ mod tests {
             h.deny(b, json!([]));
             h.allow(b, &["$HOME/org/reading.org"]);
             assert!(!h.load(b).moved_under(&none, &h.path("$HOME")));
+        })
+        .unwrap();
+    }
+
+    /// A hidden file that the hub writes beside a mirror has the text of its file, so it is never more open than its file:
+    /// under an entry for the file alone, a glob, an entry for the file that a link leads to, and the hidden file of a
+    /// hidden file. A name that only looks like one, and the hidden file of an open file, are judged as any name.
+    #[test]
+    fn a_hidden_file_of_a_mirror_is_never_more_open_than_its_file() {
+        saman::entry(|b| {
+            let h = Home::new(b);
+            for rel in ["a/x.md", "a/y.txt", "c/real.md", "org/reading.org"] {
+                h.file(b, rel);
+            }
+            h.link(b, "a/link.md", "$HOME/c/real.md");
+            h.deny(
+                b,
+                json!([
+                    {"kind": "file", "path": "~/a/x.md"},
+                    {"kind": "glob", "path": "~/a/*.txt"},
+                    {"kind": "file", "path": "~/c/real.md"},
+                ]),
+            );
+            let list = h.load(b);
+            for rel in [
+                "a/.x.md.mirror-swap",
+                "a/.x.md.mirror-save-1",
+                "a/.x.md.mirror-save-27",
+                "a/.y.txt.mirror-swap",
+                "a/.link.md.mirror-save-1",
+                "a/..x.md.mirror-save-1.mirror-swap",
+            ] {
+                let at = h.path(&format!("$HOME/{rel}"));
+                assert!(list.refusal(b, &at).is_some(), "{rel} is open");
+            }
+            for rel in [
+                "a/.z.md.mirror-swap",
+                "a/x.md.mirror-swap",
+                "a/.x.md.mirror-save-",
+                "a/.x.md.mirror-save-1b",
+                "a/.mirror-swap",
+            ] {
+                let at = h.path(&format!("$HOME/{rel}"));
+                assert_eq!(list.check(b, &at), Verdict::Allowed, "{rel}");
+            }
+
+            // an opt-in opens the one file that it names, and the hidden file stays under the rule of its folder
+            h.deny(b, json!([]));
+            h.allow(b, &["$HOME/org/reading.org"]);
+            let list = h.load(b);
+            let hidden = h.path("$HOME/org/.reading.org.mirror-save-1");
+            assert!(list.refusal(b, &hidden).is_some());
+        })
+        .unwrap();
+    }
+
+    /// A reader asks about a path only when an entry of the list is near it, and an entry is near the hidden files of its
+    /// file.
+    #[test]
+    fn a_deny_entry_is_near_the_hidden_files_of_its_file() {
+        saman::entry(|b| {
+            let h = Home::new(b);
+            h.file(b, "a/x.md");
+            h.deny(b, json!([{"kind": "file", "path": "~/a/x.md"}]));
+            let list = h.load(b);
+            assert!(list.reaches(&h.path("$HOME/a/.x.md.mirror-swap")));
+            assert!(list.reaches(&h.path("$HOME/a/.x.md.mirror-save-1")));
+            assert!(!list.reaches(&h.path("$HOME/a/.z.md.mirror-swap")));
         })
         .unwrap();
     }

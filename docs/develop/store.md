@@ -470,7 +470,9 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
 - **Paths are resolved, never trusted as text.** `check` resolves `..`, doubled slashes, a trailing `/` and links
   with `std::fs::canonicalize` (no `/proc`); a path that does not exist is resolved from its nearest existing parent,
   and a dangling link is followed to its target. A path is denied when its resolved form is, and also when the name
-  it was given by is (a link in `~/org` to a file elsewhere). A relative path or a link loop is denied. macOS folds
+  it was given by is (a link in `~/org` to a file elsewhere). A hidden file of a mirror (`.NAME.mirror-swap`,
+  `.NAME.mirror-save-1`: `norn::hidden`) has the text of its file, so it is denied when its file is, for the search, the
+  reads of agents, the export and the watch alike. A relative path or a link loop is denied. macOS folds
   case (`cfg(target_os = "macos")`); Linux and Android compare bytes; the hard names fold case everywhere.
 - **Every path a record carries.** `paths_of(source, id, data)` gives the source's path (`Source::File`,
   `Source::Spec`), the path inside a path-form id (`spec:`, `plan:`, `file:` whole; `task:`, `step:`, `ruling:`,

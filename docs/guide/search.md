@@ -170,6 +170,15 @@ opt-in out, the hub deletes its records and does not change the file. From then 
 date, and the notice says so. If the hub still held a save of yours, it puts that save back into the file first, or beside
 it when you saved a newer text since. If it cannot write there, the notice says that a save waits, and the hub tries again.
 
+**A save beside an adopted file.** The hub never writes over a save of yours. When it has a save that the file does not have,
+and the file has a newer text, it puts the save into a hidden file in the same folder. For `plan.md` that file is
+`.plan.md.mirror-save-1`, then `.plan.md.mirror-save-2` and so on. This is rare: the hub stopped in the middle of a write
+while you saved, or you put the file on the deny-list or forgot it while a save waited. A notice says how many files have
+such a text, and the hub's log has the names. If the hub cannot tell whether the text is a save of yours or an old text of
+its own, it keeps it too. Compare it with your file, take what you need, and delete it: the hub never
+changes or deletes it. If your file is on the deny-list, the hidden file is kept out too. git shows these files as
+untracked, so `git add .` adds them unless your project ignores them.
+
 While the deny-list has a problem, an adopted file waits. You can edit it: the hub reads your edit, and writes the changes
 of its records into the file, when the deny-list is right again.
 

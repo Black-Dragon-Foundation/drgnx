@@ -64,6 +64,8 @@ impl Watch {
             .cloned()
             .collect();
         send_seen(worker, missed).await;
+        // a pass moves the mirrors by itself, not through the worker
+        worker.tell_kept();
         if self.listed.as_ref() == Some(&now) {
             return;
         }
@@ -169,9 +171,12 @@ async fn send_seen(worker: &Worker, paths: Vec<PathBuf>) {
 /// Another deny list is in force: each mirror is looked at again, because one may have waited while the user's file had a
 /// problem ([`mirror::Lane::refusal`]).  First the files: an edit that waited is taken as an edit, by the agent of a claim
 /// that is still open or by nobody.  Then the pass: the records that changed in that time are rendered, and a decision or a
-/// research that got no file then gets it now.
+/// research that got no file then gets it now.  A mirror that ended waits too, when a text is left in its swap file.
 pub async fn on_list(front: &dyn Host, worker: &Worker, watch: &mut Watch) {
     send_seen(worker, live(worker).await).await;
+    if let Err(e) = worker.look_at_ended().await {
+        tracing::warn!("records: the ended mirrors not looked at: {}", e.message());
+    }
     stjorn::records::pass(front).await;
     watch.follow(worker).await;
 }
