@@ -2117,12 +2117,10 @@ mod tests {
 
     /// A gate for a test: the returned function blocks its thread until the first value is dropped.
     fn gate() -> (std::os::fd::OwnedFd, impl FnOnce() + Send + 'static) {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-        let mut fds = [0; 2];
-        // SAFETY: pipe2(2) fills two descriptors.
-        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
-        // SAFETY: both are fresh descriptors that nothing else owns.
-        let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        use std::os::fd::{AsRawFd, OwnedFd};
+        // close-on-exec at both ends, on Linux and on a Mac
+        let (read, write) = std::io::pipe().expect("a pipe");
+        let (read, write) = (OwnedFd::from(read), OwnedFd::from(write));
         (write, move || {
             let mut byte = 0u8;
             // SAFETY: read(2) into one local byte; it returns 0 when the write end is gone.

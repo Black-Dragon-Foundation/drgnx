@@ -48,6 +48,9 @@ pub(crate) struct Proc {
     ready: Option<AsyncFd<OwnedFd>>,
     reaped: bool,
     rt: Option<Handle>,
+    /// The row of the early event: the next event finds the child not yet reapable.
+    #[cfg(test)]
+    early_event: bool,
 }
 
 /// The status of PID if it has ended, without waiting, and reaps it then.
@@ -132,6 +135,8 @@ impl Proc {
             ready: None,
             reaped: false,
             rt,
+            #[cfg(test)]
+            early_event: false,
         }
     }
 
@@ -167,20 +172,20 @@ impl Proc {
             return Err(io::Error::other("the child's watch is gone"));
         };
         loop {
-            let mut guard = ready.readable().await?;
-            if let Some(status) = reap_now(self.pid)? {
+            let guard = ready.readable().await?;
+            #[cfg(test)]
+            let early = std::mem::take(&mut self.early_event);
+            #[cfg(not(test))]
+            let early = false;
+            if !early && let Some(status) = reap_now(self.pid)? {
                 self.reaped = true;
                 return Ok(status);
             }
             // A Mac can give the event of the end before the child can be reaped (measured on macOS 27: 12 of 22,092
-            // starts of `true`), and its watch gives no second event. The child is ending, so a blocking thread waits
-            // for it; the readiness stays, and the next round of this loop reaps.
-            if cfg!(target_os = "macos") {
-                drop(guard);
-                reapable(self.pid).await?;
-            } else {
-                guard.clear_ready();
-            }
+            // starts of `true`), and its watch gives no second event, so there is no second wait for one: the child is
+            // ending, a blocking thread waits for it, the readiness stays, and the next round of this loop reaps.
+            drop(guard);
+            reapable(self.pid).await?;
         }
     }
 }
@@ -199,6 +204,8 @@ impl Drop for Proc {
             ready: self.ready.take(),
             reaped: false,
             rt: None,
+            #[cfg(test)]
+            early_event: false,
         };
         self.reaped = true;
         let _in_rt = rt.enter();
@@ -710,7 +717,7 @@ mod end_tests {
     /// What a wait that its caller dropped leaves behind: the status, still for the handle to reap.
     #[test]
     fn a_wait_for_the_end_leaves_the_status_to_the_one_who_reaps() {
-        let child = std::process::Command::new("true")
+        let mut child = std::process::Command::new("true")
             .spawn()
             .expect("true starts");
         let pid = child.id() as i32;
@@ -718,6 +725,29 @@ mod end_tests {
         super::await_end(pid).expect("the status is still there");
         assert!(super::reap_now(pid).expect("waitpid").is_some());
         assert!(super::await_end(pid).is_err(), "reaped: no child is left");
+        assert!(child.wait().is_err(), "reaped by the handle's own reap");
+    }
+
+    /// A Mac's event can come before the child can be reaped, and no second one comes: the wait still ends.
+    #[test]
+    fn a_wait_ends_when_its_event_comes_before_the_child_can_be_reaped() {
+        saman::block_on_current(async {
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", "read x"])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .expect("sh starts");
+            let mut proc = super::Proc::new(child.id() as i32, None);
+            proc.early_event = true;
+            let stdin = child.stdin.take();
+            let limit = std::time::Duration::from_secs(10);
+            // the wait is first, so it looks at a child that still runs; then the child's stdin closes
+            let (status, ()) = tokio::join!(stund::within(limit, proc.wait_async()), async move {
+                drop(stdin)
+            });
+            status.expect("the wait ended").expect("waited");
+            assert!(child.wait().is_err(), "the handle reaped it");
+        });
     }
 
     /// The wait for a short child ends, every time: a count and not a time is its size. The children are std's own,
@@ -731,7 +761,7 @@ mod end_tests {
                 .map(|_| {
                     saman::spawn("draugr-ends", async {
                         for n in 0..3000 {
-                            let child = std::process::Command::new("/usr/bin/true")
+                            let mut child = std::process::Command::new("/usr/bin/true")
                                 .spawn()
                                 .expect("true starts");
                             let mut proc = super::Proc::new(child.id() as i32, None);
@@ -741,6 +771,7 @@ mod end_tests {
                                 .unwrap_or_else(|_| panic!("child {n}: no end"))
                                 .expect("waited");
                             assert!(status.success(), "child {n}: {status}");
+                            assert!(child.wait().is_err(), "child {n}: not reaped by the handle");
                         }
                     })
                 })
