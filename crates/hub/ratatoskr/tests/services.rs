@@ -4,8 +4,10 @@
 
 use crate::support::{Client, Hub, Root};
 use runstav::paths::{self, Env};
+#[cfg(target_os = "linux")]
 use runstav::service::{HELLO, Service};
 use serde_json::{Value, json};
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 /// The one service of `services/list`.

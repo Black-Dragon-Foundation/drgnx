@@ -168,7 +168,7 @@ fn the_composed_service_opens_its_queue_at_the_settings() {
             .expect("asked");
         assert_eq!(busy.result, Value::Bool(false), "a queue with no job");
         assert!(
-            hub_dir.path().join("jobs.db").exists(),
+            eitri::fs::present_async(&hub_dir.path().join("jobs.db")).await,
             "the store of the hub's folder"
         );
         service.prepare_stop().await;
