@@ -275,6 +275,16 @@ pub mod calls {
     /// The hub's own start of a sealed job, made with a call of the hub so that the gate can be asked.
     pub const START_SEALED: &str = "jobs-port/start-sealed";
 
+    /// What `status` says of the jobs ([`Status`]).
+    pub const STATUS: &str = "jobs-port/status";
+
+    /// The jobs that a restart would cut short (`job:ID`), and the parts of the runners that are reduced.
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct Status {
+        pub busy: Vec<String>,
+        pub degraded: Vec<runstav::methods::hub::Degraded>,
+    }
+
     /// The request of a job by its id.
     #[derive(Debug, Serialize, Deserialize)]
     pub struct Id {
