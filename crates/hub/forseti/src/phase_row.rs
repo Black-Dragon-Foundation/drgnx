@@ -29,6 +29,9 @@ pub mod name {
     pub const CHECKOUT: &str = "checkout";
     /// The output folders borrowed for the job.
     pub const OUTPUTS_BORROW: &str = "outputs-borrow";
+    /// The look at what the output folders' file system can do, a real clone and a real mount (a part of
+    /// `outputs-borrow`).
+    pub const OUTPUTS_PROBE: &str = "outputs-probe";
     /// The output folders released after the job: the whole release, from the end of the command (the folders' records, the
     /// layer merges, the prune).
     pub const OUTPUTS_RELEASE: &str = "outputs-release";

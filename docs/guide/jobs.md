@@ -48,8 +48,9 @@ snapshot, whatever you edit meanwhile.
   it has the phase times of the check, one row for each line, as `phase WHO NAME
   start=EPOCH secs=S.S` (`start` is the time of day in seconds since the epoch, `secs` the length). `phase check check`
   is the whole check, `phase STAGE stage` one stage, and `phase STAGE NAME` each phase of that stage's job: the hub's
-  (`queued`, `held-inputs`, `held`, `starting`, `running`, `stopping`) and its runner's (`checkout`, `outputs-borrow`,
-  `launch`, `setup`, `command`, `results-write`, then `outputs-release`). A job's result goes to the hub before the
+  (`queued`, `held-inputs`, `held`, `starting`, `running`, `stopping`) and its runner's (`checkout`, `outputs-borrow`
+  with its part `outputs-probe`, the look at what the disk can share, `launch`, `setup`, `command`, `results-write`, then
+  `outputs-release`). A job's result goes to the hub before the
   merge of its output folder's layer: the runner merges it after the result. A job that runs what that stage built (a
   follower) does not wait for that merge: it reads the build's layer over the folder. It waits ("the folder of its output
   waits for a merge") only while the merge runs, or while another job waits for the merge. A job whose

@@ -16,6 +16,7 @@ use crate::sync::mirror::Mirror;
 use crate::sync::outputs;
 use crate::sync::register::Register;
 use crate::sync::slot::{self, Overlay, SlotFamily};
+use forseti::phase_row::PhaseRow;
 use forseti::{JobId, Kind, Limits, RunningJob, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -366,7 +367,7 @@ impl Ctx {
     /// None when nothing is pooled, or when the pool can not be read or written: the job then builds in folders of its own.
     /// An error when the job waits for a folder ([`crate::sync::choice`]): nothing is lent and no fact is recorded, and
     /// the job goes back to the hub's queue. WAITS_SINCE: when it was given back the first time (its fact says how long it
-    /// waited).
+    /// waited). With the folders comes the phase row of the pool's probe of the file system, when it made one.
     pub(super) fn lend(
         &self,
         b: &saman::Blocking,
@@ -375,7 +376,7 @@ impl Ctx {
         src: &Path,
         tree: Vec<(String, String)>,
         waits_since: Option<u64>,
-    ) -> Result<Option<PoolLent>, forseti::WaitReason> {
+    ) -> Result<(Option<PoolLent>, Option<PhaseRow>), forseti::WaitReason> {
         // a stage in its own layer gets its mountpoints there (the runtime makes them in the layer); only a private
         // copy, mounted as it is, needs them in the source
         for d in &meta.spec.derived.outputs {
@@ -389,14 +390,14 @@ impl Ctx {
         }
         if let Some(reason) = outputs::not_pooled(&meta.spec.derived, meta.spec.trust) {
             self.record_lend(b, dir, meta, &outputs::Lend::NotPooled { reason });
-            return Ok(None);
+            return Ok((None, None));
         }
         let Some(mut pool) = self.pool(b) else {
             let fact = outputs::Lend::Private {
                 reason: outputs::Private::PoolOpen,
             };
             self.record_lend(b, dir, meta, &fact);
-            return Ok(None);
+            return Ok((None, None));
         };
         let wants = outputs::keys_of(&meta.spec);
         let worktree = meta.spec.tree.display().to_string();
@@ -423,7 +424,7 @@ impl Ctx {
                     "the pool's lease file",
                     outputs::again::write(b, dir, &lent),
                 );
-                Ok(Some(lent))
+                Ok((Some(lent), pool.take_probed()))
             }
             Err(outputs::BorrowError::Busy(reason)) => Err(reason),
             Err(outputs::BorrowError::Io(e)) => {
@@ -433,7 +434,7 @@ impl Ctx {
                 );
                 let reason = outputs::Private::Io;
                 self.record_lend(b, dir, meta, &outputs::Lend::Private { reason });
-                Ok(None)
+                Ok((None, pool.take_probed()))
             }
         }
     }

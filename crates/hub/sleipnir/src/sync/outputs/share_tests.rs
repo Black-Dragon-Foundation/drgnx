@@ -11,7 +11,7 @@ pub(super) fn pick_of(
     tree: &[(String, String)],
 ) -> Picked {
     let names = (stage, "objects", LeaseKind::Keep);
-    p.select(b, k, "w", names, tree).unwrap()
+    p.select(b, p.share_facts(b), k, "w", names, tree).unwrap()
 }
 
 // [D] (cache design P4: `clippy` started from a compiled folder, 22.5 GB of output it never reads, and its cost record said

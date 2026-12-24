@@ -839,6 +839,27 @@ fn an_attempt_records_the_folders_it_was_lent_and_returns_them_in_its_result() {
     .unwrap();
 }
 
+/// [D] (desktop, 2026-12-24: a borrow of 144 s, and no row said which part of it) The probe of the file system inside a
+/// borrow has a phase row of its own, before the row of the whole borrow.
+#[test]
+fn the_probe_inside_a_borrow_has_its_own_phase_row() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, _up) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        offer_and_start(b, &mut s, &out, &spec_with_target());
+        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+        let phases: Vec<String> = crate::jobs::phases::read(b, &dir)
+            .into_iter()
+            .map(|r| r.phase)
+            .filter(|p| p.starts_with("outputs-"))
+            .collect();
+        assert_eq!(phases, ["outputs-probe", "outputs-borrow"]);
+    })
+    .unwrap();
+}
+
 /// The partition of SPEC's output under ROOT, broken: its lock file is a directory, so no choice can be made in it.
 fn break_partition(b: &saman::Blocking, root: &Path, src: &Path, spec: &forseti::JobSpec) {
     use crate::sync::outputs::{Pool, key_of};
