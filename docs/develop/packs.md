@@ -206,7 +206,7 @@ arguments, a list). A capture whose name starts with `_` only feeds a predicate;
   built-in language's ranges on a fixture (`test/conformance/fixtures/folds`).
 
 The built-in packs' fold queries are drgnx's own; which nodes fold follows nvim-treesitter's `folds.scm` files
-(Apache-2.0, `LICENSES/Apache-2.0.txt`).
+(Apache-2.0, `LICENSES/third-party/Apache-2.0.txt`).
 
 ## Inline values, origin trails and debug adapters from packs
 
