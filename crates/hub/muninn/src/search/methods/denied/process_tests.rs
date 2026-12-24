@@ -163,12 +163,12 @@ fn a_pass_after_the_end_of_the_link_takes_no_row_out() {
             });
             read.await.unwrap()
         };
-        project.index_now().await.unwrap();
+        project.refresh_now().await.unwrap();
         assert_eq!(rows().await, ["a.txt", "kept.rs"]);
 
         hub.link_ended();
         eitri::fs::write(b, root.join("kept.rs"), "pub fn three() {}\n").unwrap();
-        project.index_now().await.unwrap();
+        project.refresh_now().await.unwrap();
         assert_eq!(rows().await, ["a.txt", "kept.rs"]);
         drop(project);
         hub.close_projects().await;

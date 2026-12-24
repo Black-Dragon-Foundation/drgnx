@@ -37,16 +37,25 @@ fn write(b: &saman::Blocking, file: &Path, text: &str) {
     eitri::replace_file(b, file, text.as_bytes()).unwrap();
 }
 
-/// Until the value of KEY for the project at PROJ is VALUE. No question of the search is asked.
-fn in_force(asks: &mut Asks, proj: &Path, key: &str, value: &Value) {
-    skuld::wait_until("the setting is in force", FAILED_AFTER.as_secs(), || {
+/// Until the value of KEY for the project at PROJ is one that IS says. No question of the search is asked.
+fn until_set(asks: &mut Asks, proj: &Path, key: &str, is: impl Fn(&Value) -> bool) {
+    let what = format!("the new {key} is in force");
+    skuld::wait_until(&what, FAILED_AFTER.as_secs(), || {
         let got = asks.call("settings/get", json!({"key": key, "project": proj}));
-        (got["result"]["value"] == *value).then_some(())
+        is(&got["result"]["value"]).then_some(())
     });
 }
 
-fn rules(ignore: &[&str]) -> Value {
-    json!({"include": [], "ignore": ignore, "no-embed": []})
+fn in_force(asks: &mut Asks, proj: &Path, key: &str, value: &Value) {
+    until_set(asks, proj, key, |is| is == value);
+}
+
+/// Until the lines of what is ignored in PROJ are LINES. A value of one file is as the file has it, so the other lists can be
+/// missing.
+fn ignored(asks: &mut Asks, proj: &Path, lines: &[&str]) {
+    until_set(asks, proj, "search.rules", |is| {
+        is["ignore"] == json!(lines)
+    });
 }
 
 /// Pattern C. What the files say before the hub starts holds for its first answer, with no editor that sends anything: the
@@ -105,7 +114,7 @@ fn a_change_of_the_rules_holds_for_the_next_answer() {
             &of_the_user(&root),
             "search.rules = { ignore = [\"den/burrow.rs\"] }\n",
         );
-        in_force(&mut asks, &proj, "search.rules", &rules(&["den/burrow.rs"]));
+        ignored(&mut asks, &proj, &["den/burrow.rs"]);
         assert_eq!(burrow(&mut asks), NONE);
         assert!(!asks.line_in_history(&proj, &sha, "quokka_twice"));
         assert_eq!(
@@ -118,8 +127,7 @@ fn a_change_of_the_rules_holds_for_the_next_answer() {
             &of_the_repository(&proj),
             "search.rules = { ignore = [\"!den/burrow.rs\"] }\n",
         );
-        let joined = rules(&["!den/burrow.rs", "den/burrow.rs"]);
-        in_force(&mut asks, &proj, "search.rules", &joined);
+        ignored(&mut asks, &proj, &["!den/burrow.rs", "den/burrow.rs"]);
         assert_eq!(burrow(&mut asks), NONE);
 
         // the user's own file for the project replaces both
@@ -131,7 +139,7 @@ fn a_change_of_the_rules_holds_for_the_next_answer() {
             );
             assert!(a.get("error").is_none(), "{a}");
         };
-        set(&mut asks, "search.rules", rules(&[]));
+        set(&mut asks, "search.rules", json!({"ignore": []}));
         asks.indexed(&proj, "quokka_dig");
         assert_eq!(burrow(&mut asks), OF_THE_INDEX);
 

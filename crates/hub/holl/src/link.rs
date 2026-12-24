@@ -166,7 +166,8 @@ impl Link {
 
     fn push_text(&self, mut text: String) -> bool {
         text.push('\n');
-        self.out.push(text.into())
+        // at once, also under the test-hooks sequencer: that holds what clients are sent, and a link has none
+        self.out.push_now(text.into())
     }
 
     /// Answers the request ID. An answer that is longer than a line may be is a `too-large` failure.

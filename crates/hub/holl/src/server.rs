@@ -510,6 +510,17 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     if let Err(e) = crate::proc_record::reap_recorded(&runtime).await {
         tracing::warn!("{e}");
     }
+    // before the process rows, so it holds the store after their last write (each stop has one: the search's process is gone)
+    #[cfg(feature = "test-hooks")]
+    if args.test_hold_store {
+        let db = runtime.clone();
+        tree.add(Spec::new("test-hold-store", Kind::Task), move || {
+            Box::pin(async move {
+                hold_store(&db).await;
+                End::Stopped
+            })
+        });
+    }
     // from here on `runtime.db`'s `proc` rows follow the hub's children (the next start reaps what a killed hub left); the
     // writer is taken before the first child of this hub is spawned, and reads the groups once at its start. The stop
     // path ends it (its last diff) before runtime.db's thread closes; a start that ends early drops it, which ends it
@@ -1173,7 +1184,6 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         // the end is held on purpose until SIGUSR1: the stop's 10 s clock must not end it first (under load a test's
         // steps took longer, the hub was forced to end, released its lock and `ensure` started a second hub)
         stop.hold_the_clock();
-        hold_store(&runtime).await;
     }
     // nothing serves and nothing is asked: the tree ends every owner, last started first: the tasks that write to a store
     // (their futures are dropped, and each is gone when it ends), so no write is queued behind a thread's stop and lost

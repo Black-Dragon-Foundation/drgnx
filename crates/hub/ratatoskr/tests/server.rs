@@ -258,14 +258,21 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
         assert_eq!(mode(b, &socket), 0o600);
         assert_eq!(mode(b, socket.parent().unwrap()), 0o700);
         // no temporary file of the cap's is left beside it
-        let names: Vec<String> = eitri::fs::read_dir(b, socket.parent().unwrap())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
+        let names = || -> Vec<String> {
+            eitri::fs::read_dir(b, socket.parent().unwrap())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+        let of_the_search = |names: &[String]| {
+            let its = names.iter().filter(|n| n.ends_with(".index.ctl.sock"));
+            its.count()
+        };
+        let there = names();
         assert_eq!(
-            names.len(),
-            4,
-            "socket, control socket, cap and lock only: {names:?}"
+            (there.len(), of_the_search(&there)),
+            (5, 1),
+            "socket, control socket, the search's control socket, cap and lock only: {there:?}"
         );
         hub.term();
         let status = hub.wait_exit(b);
@@ -275,6 +282,7 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
             !eitri::fs::present(b, &socket),
             "the socket is removed at stop"
         );
+        assert_eq!(of_the_search(&names()), 0, "the search removes its own");
         // the log never holds the cap
         for e in eitri::fs::read_dir(b, root.log_dir()).unwrap() {
             let log = eitri::fs::read_to_string(b, e.unwrap().path()).unwrap();
@@ -986,7 +994,7 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
             "session-sockets",
             "settings:watch",
             "streams:note",
-            "search:shots",
+            "service:index",
             "browser:nevers",
             "browser:host-addrs-thread",
         ] {

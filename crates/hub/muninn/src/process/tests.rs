@@ -107,8 +107,19 @@ impl Rig {
         assert_eq!(ready, Ok(json!(true)));
     }
 
+    /// The project at ROOT is opened. The hub reads the project's settings files for that, so its settings move meanwhile, and
+    /// it tells the process each of them.
     async fn open(&self, root: &Path) -> Result<Value, Error> {
-        self.ask("index/open", json!(root)).await
+        let mut moved = self.host.settings.view_changes();
+        let told = async {
+            while moved.changed().await.is_ok() {
+                self.process.event(SETTINGS, self.settings()).unwrap();
+            }
+        };
+        tokio::select! {
+            opened = self.ask("index/open", json!(root)) => opened,
+            () = told => panic!("the hub's settings are gone"),
+        }
     }
 
     /// The hub's bus has a store whose name begins with PREFIX.

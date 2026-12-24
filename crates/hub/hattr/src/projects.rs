@@ -488,11 +488,12 @@ fn a_strict_read_has_the_projects_files_and_no_fallback() {
         assert_eq!(id[1], "a");
         sent("a", "search.off", true.into());
         assert!(OFF.strict_for(from, &id).unwrap());
-        sent("a", "search.fresh-ms", 5.into());
+        let other_key = || serde_json::json!({"ignore": ["out/**"]});
+        sent("a", "search.rules", other_key());
         assert!(OFF.strict_for(from, &id).is_err());
         sent(&id[0], "search.off", true.into());
         assert!(OFF.strict_for(from, &id).unwrap());
-        sent(&id[0], "search.fresh-ms", 5.into());
+        sent(&id[0], "search.rules", other_key());
         // the user's own broken file keeps its last good value, for every project alike
         project_file(b, &a, "");
         user_file(b, &h, "search.off = \"no\"\n");
