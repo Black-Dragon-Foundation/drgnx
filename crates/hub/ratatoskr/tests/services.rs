@@ -3,6 +3,7 @@
 #![cfg(feature = "test-hooks")]
 
 use crate::support::{Client, Hub, Root};
+use runstav::paths::{self, Env};
 use serde_json::{Value, json};
 
 /// The one service of `services/list`.
@@ -61,6 +62,98 @@ fn a_killed_service_fails_its_call_and_is_started_again() {
         let (answer, _) = c.answer(4);
         assert_eq!(answer["result"]["pid"], second["pid"], "{answer}");
         hub.end(b);
+    })
+    .unwrap();
+}
+
+/// The hub with the probe in the index's place, a client that said hello, and the running probe.
+fn with_probe(
+    b: &saman::Blocking,
+    check: impl FnOnce(&Root, &std::path::Path, &mut Client, &mut u64, Value),
+) {
+    let mut root = Root::new(b);
+    root.extra.push(("DRGNX_TEST_PROBE".into(), "index".into()));
+    let socket = root.socket(b);
+    let mut hub = Hub::start(b, &root, 2);
+    hub.wait_ready(b, &socket);
+    let mut c = Client::open(b, &socket);
+    c.hello(b, &socket);
+    let mut ids = 100;
+    let first = running(&mut c, &mut ids, 0);
+    check(&root, &socket, &mut c, &mut ids, first);
+    hub.end(b);
+}
+
+#[test]
+fn a_call_that_only_reads_ends_in_its_service_when_its_client_goes() {
+    saman::entry(|b| {
+        with_probe(b, |_, socket, c, ids, _| {
+            let mut gone = Client::open(b, socket);
+            gone.hello(b, socket);
+            probe(&mut gone, 2, "runners/list");
+            // the call before this one is in the process when this one is answered
+            probe(&mut gone, 3, "probe/echo");
+            let (answer, _) = gone.answer(3);
+            assert!(answer["result"].is_object(), "{answer}");
+            drop(gone);
+            skuld::wait_until("the held call is given up", 30, || {
+                *ids += 1;
+                probe(c, *ids, "probe/dropped");
+                let (answer, _) = c.answer(*ids);
+                (answer["result"] == 1).then_some(())
+            });
+        });
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_service_has_a_control_socket_and_logs_its_stop() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    saman::entry(|b| {
+        with_probe(b, |root, socket, c, ids, first| {
+            // its own watchdog and forced end answer beside the hub's
+            let ctl = paths::ctl_path(&socket.with_extension("index.sock"));
+            let line = saman::block_on_current(async {
+                let mut stream = tokio::net::UnixStream::connect(&ctl)
+                    .await
+                    .unwrap_or_else(|e| panic!("{}: {e}", ctl.display()));
+                stream
+                    .write_all(b"{\"id\":1,\"method\":\"status\"}\n")
+                    .await
+                    .expect("asked");
+                let mut line = String::new();
+                stund::real::timeout(
+                    std::time::Duration::from_secs(10),
+                    BufReader::new(stream).read_line(&mut line),
+                )
+                .await
+                .expect("in time")
+                .expect("answered");
+                line
+            });
+            let answer: Value = serde_json::from_str(&line).expect("json");
+            assert!(answer["result"].is_object(), "{answer}");
+
+            let pid = i32::try_from(first["pid"].as_u64().expect("a pid")).expect("a pid");
+            // SAFETY: a signal to the process the hub named as its service; no memory is touched
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+            let second = running(c, ids, u64::from(pid.unsigned_abs()));
+            assert!(second["pid"] != first["pid"], "{second}");
+            let vars = root.vars();
+            let pairs: Vec<(&str, &str)> =
+                vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let env = Env::new(&pairs, unsafe { libc::geteuid() });
+            let log = paths::state_dir(&env).join("hub/service/index");
+            skuld::wait_until("the stop is in the service's log", 30, || {
+                let entries = eitri::fs::read_dir(b, &log).ok()?;
+                entries
+                    .filter_map(Result::ok)
+                    .filter_map(|e| eitri::fs::read_to_string(b, e.path()).ok())
+                    .any(|text| text.contains("SIGTERM"))
+                    .then_some(())
+            });
+        });
     })
     .unwrap();
 }

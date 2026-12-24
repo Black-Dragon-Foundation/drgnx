@@ -52,7 +52,7 @@ const RUNTIME_WORKERS: usize = 2;
 
 /// `DRGNX_TEST_PROBE` (test-hooks): the test probe runs as the service it names, in that service's place.
 #[cfg(feature = "test-hooks")]
-fn keep_probe(front: &Arc<Front>) {
+fn keep_probe(front: &Arc<Front>, socket: &Path, hub_dir: &Path) {
     let Some(name) = stig::var("DRGNX_TEST_PROBE") else {
         return;
     };
@@ -71,7 +71,12 @@ fn keep_probe(front: &Arc<Front>) {
             ),
             launch: Arc::new(crate::services::Exe {
                 program,
-                args: vec!["service".into(), name.into()],
+                args: vec![
+                    "service".into(),
+                    name.clone().into(),
+                    hub_dir.join("service").join(&name).into(),
+                    socket.with_extension(format!("{name}.sock")).into(),
+                ],
             }),
             settings: {
                 let settings = front.settings.clone();
@@ -657,7 +662,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // them; the hub's stop ends them after the tasks that call them
     front.start_owners();
     #[cfg(feature = "test-hooks")]
-    keep_probe(&front);
+    keep_probe(&front, &socket, &hub_dir);
     // the sessions' sockets: those of live owners bound again (a bridge redials the same path), before serving
     front
         .mcp

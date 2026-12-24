@@ -197,7 +197,7 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
                 || owner_gone::serve(&front, &out, &l).await
                 || advance::serve(&out, &l).await
                 || runner_line::serve(&front, &out, &l).await
-                || probe::serve(&front, &out, &l).await
+                || probe::serve(&front, &out, &l, session.conn).await
                 || matrix_ask::serve(&front, &out, &l).await
                 || browser_endpoint::serve(&out, &l).await
                 || real_wait::serve(&out, &l)
@@ -276,7 +276,7 @@ async fn sequenced(
                             || owner_gone::serve(front, out, &l).await
                             || advance::serve(out, &l).await
                             || runner_line::serve(front, out, &l).await
-                            || probe::serve(front, out, &l).await
+                            || probe::serve(front, out, &l, session.conn).await
                             || matrix_ask::serve(front, out, &l).await
                             || browser_endpoint::serve(out, &l).await
                             || real_wait::serve(out, &l)
@@ -700,7 +700,7 @@ mod probe {
     use std::sync::Arc;
 
     /// Serve LINE when it is a `__test_probe` request (true), else leave it to the dispatcher.
-    pub(super) async fn serve(front: &Front, out: &Arc<Outbox>, line: &str) -> bool {
+    pub(super) async fn serve(front: &Front, out: &Arc<Outbox>, line: &str, conn: u64) -> bool {
         let Ok(req) = serde_json::from_str::<Request>(line) else {
             return false;
         };
@@ -711,9 +711,17 @@ mod probe {
         let (Ok(service), Some(method)) = (service, req.params["method"].as_str()) else {
             return true;
         };
-        let answer = front
-            .services
-            .call(service, method, req.params["params"].clone(), None);
+        let answer = front.services.call(
+            service,
+            method,
+            req.params["params"].clone(),
+            Some(runstav::service::LinkCaller {
+                class: runstav::registry::Class::User,
+                sid: None,
+                job: None,
+                conn_id: conn,
+            }),
+        );
         if let Some(id) = req.id {
             let out = out.clone();
             saman::spawn("test:probe", async move {

@@ -10,7 +10,9 @@
 use bytes::BytesMut;
 use kall::Outbox;
 use runstav::line::MAX_HUB_LINE;
-use runstav::service::{LinkCaller, LinkEvent, LinkFailure, LinkLine, LinkRequest, decode, encode};
+use runstav::service::{
+    GONE, LinkCaller, LinkEvent, LinkFailure, LinkLine, LinkRequest, decode, encode,
+};
 use runstav::wire;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -52,7 +54,8 @@ pub struct Link {
 #[derive(Default)]
 struct Calls {
     next: u64,
-    waiting: HashMap<u64, oneshot::Sender<Reply>>,
+    /// The calls by their id: the client's connection that each is for, and where its answer goes.
+    waiting: HashMap<u64, (Option<u64>, oneshot::Sender<Reply>)>,
     ended: bool,
 }
 
@@ -109,6 +112,7 @@ impl Link {
         }
         calls.next += 1;
         let id = calls.next;
+        let conn = caller.as_ref().map(|c| c.conn_id);
         let line = LinkLine::Request(LinkRequest {
             id,
             method: method.to_string(),
@@ -119,7 +123,7 @@ impl Link {
             return Err(NotSent::Ended);
         }
         let (answer, waiting) = oneshot::channel();
-        calls.waiting.insert(id, answer);
+        calls.waiting.insert(id, (conn, answer));
         Ok(waiting)
     }
 
@@ -158,6 +162,27 @@ impl Link {
             event: event.to_string(),
             data,
         }))
+    }
+
+    /// Waits no longer for the calls of the client's connection CONN, and tells the other side which they are.
+    pub fn forget(&self, conn: u64) {
+        // the line is queued under the lock that gives the ids, after each call that it names
+        let mut calls = saman::lock(&self.calls);
+        let mut ids = Vec::new();
+        calls.waiting.retain(|id, (of, _)| {
+            let gone = *of == Some(conn);
+            if gone {
+                ids.push(*id);
+            }
+            !gone
+        });
+        if !ids.is_empty() {
+            ids.sort_unstable();
+            self.push(&LinkLine::Event(LinkEvent {
+                event: GONE.to_string(),
+                data: serde_json::json!({"ids": ids}),
+            }));
+        }
     }
 
     /// Ends the link from this side: what is queued is written, then the other side reads the end.
@@ -225,7 +250,7 @@ async fn read_lines(
 /// Gives the call ID its answer. A late one, after the caller went, is dropped.
 fn answered(calls: &Mutex<Calls>, id: u64, reply: Reply) {
     let waiting = saman::lock(calls).waiting.remove(&id);
-    if let Some(waiting) = waiting {
+    if let Some((_, waiting)) = waiting {
         saman::delivered(waiting.send(reply), "link: a call's answer");
     }
 }
@@ -273,7 +298,6 @@ mod tests {
                     id: 0,
                     result: json!("first"),
                     ignored: vec!["x".into()],
-                    truncated: Vec::new(),
                 }),
             );
             let got = first.await.expect("answered").expect("a result");
@@ -304,7 +328,6 @@ mod tests {
                     id: 0,
                     result: json!(1),
                     ignored: Vec::new(),
-                    truncated: Vec::new(),
                 }),
             );
             assert!(from_service.recv().await.is_none());

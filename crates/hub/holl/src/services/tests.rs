@@ -1,5 +1,5 @@
 use super::*;
-use crate::service_child::{Handler, serve};
+use crate::service_child::{Handler, Served, serve};
 use runstav::service::{Hello, Register, SETTINGS};
 use serde_json::json;
 use std::sync::Mutex;
@@ -25,7 +25,7 @@ impl Handler for Probe {
         method: String,
         params: Value,
         _: Option<LinkCaller>,
-    ) -> Boxed<'_, Result<Value, wire::Error>> {
+    ) -> Boxed<'_, Result<Served, wire::Error>> {
         saman::lock(&self.asked).push(method.clone());
         Box::pin(async move {
             match method.as_str() {
@@ -33,7 +33,10 @@ impl Handler for Probe {
                 "probe/hold" => std::future::pending().await,
                 _ => {}
             }
-            Ok(json!({"echo": params}))
+            Ok(Served {
+                result: json!({"echo": params}),
+                ignored: Vec::new(),
+            })
         })
     }
 
@@ -333,6 +336,56 @@ fn a_service_with_no_hello_in_time_is_ended() {
             .unwrap_or_default();
         assert!(why.contains("hello"), "{why}");
     });
+}
+
+// the hello limit is for the hello: a service that opens a large store while its first lines wait is left to do it
+#[test]
+fn a_service_that_said_hello_is_not_ended_as_silent() {
+    test(BUILD, true, true, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("the settings are asked", |_| {
+            saman::lock(&probe.asked).as_slice() == [SETTINGS]
+        })
+        .await;
+        crate::clock::advance(Duration::from_secs(31)).await;
+        for _ in 0..1000 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(r.state(), ServiceState::Starting);
+        probe.let_first.notify_one();
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+    });
+}
+
+// a service's process gets the variables by name that the hub's own ssh, podman and session bus calls need
+#[test]
+fn a_service_gets_the_environment_its_tools_need() {
+    let named = [
+        "PATH",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "SSH_AUTH_SOCK",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "LC_ALL",
+        "TMPDIR",
+        "SHELL",
+        "KRB5CCNAME",
+        "https_proxy",
+        "NO_PROXY",
+        "DRGNX_RATATOSKR_STALL_MS",
+    ];
+    let source = named
+        .iter()
+        .chain(&["AWS_SECRET_ACCESS_KEY", "LD_PRELOAD"])
+        .map(|name| (name.into(), "v".into()));
+    let got: BTreeSet<std::ffi::OsString> =
+        draugr::env::build_from(source, &service_env_names(), SERVICE_ENV_PREFIXES, &[])
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+    assert_eq!(got, named.iter().map(Into::into).collect());
 }
 
 // the service's store is on the hub's bus; a restarted service that published nothing still resyncs its subscribers

@@ -53,8 +53,34 @@ pub struct Exe {
     pub args: Vec<std::ffi::OsString>,
 }
 
-/// The prefix of the program's own variables: a service's process gets each of them, its folders' variables and PATH.
-const SERVICE_ENV_PREFIXES: &[&str] = &["DRGNX_"];
+/// The variables a service's process gets by their prefix: the program's own, and the locale's.
+const SERVICE_ENV_PREFIXES: &[&str] = &["DRGNX_", "LC_"];
+
+/// The variables a service's process gets by name, with PATH and its folders': what the programs that the hub's code
+/// starts read (ssh: the agent's socket, its proxy and ticket; podman and the user's session: the bus, who the user is).
+const SERVICE_ENV: &[&str] = &[
+    "PATH",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "SSH_AUTH_SOCK",
+    "KRB5CCNAME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "TMPDIR",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+];
+
+fn service_env_names() -> Vec<&'static str> {
+    [SERVICE_ENV, stig::DIR_VARS].concat()
+}
 
 struct Child(draugr::Child);
 
@@ -89,11 +115,7 @@ impl Launch for Exe {
             let spec = draugr::Spec {
                 program: self.program.clone(),
                 args: self.args.clone(),
-                env: draugr::env::build(
-                    &[&["PATH"], stig::DIR_VARS].concat(),
-                    SERVICE_ENV_PREFIXES,
-                    &[],
-                ),
+                env: draugr::env::build(&service_env_names(), SERVICE_ENV_PREFIXES, &[]),
                 cwd: None,
                 stdin_null: true,
                 pass_fds: vec![draugr::spawn::PassFd {
@@ -326,6 +348,15 @@ impl Services {
         }
     }
 
+    /// The client's connection CONN has ended: no service's link waits for its calls any more.
+    pub fn conn_ended(&self, conn: u64) {
+        for row in saman::lock(&self.rows).values() {
+            if let Some(link) = &row.link {
+                link.forget(conn);
+            }
+        }
+    }
+
     /// Ends every service: its link closes, and a process that does not end is killed.
     pub async fn stop(&self) {
         self.stopping.send_replace(true);
@@ -423,13 +454,22 @@ impl Services {
             follower: None,
             settings: 0,
         };
-        let outcome = tokio::select! {
-            outcome = self.start(spec, &mut run, &mut incoming) => outcome,
+        let hello = tokio::select! {
+            hello = self.hello(spec, &mut run, &mut incoming) => hello,
             // timer: peer-may-vanish — a process that hangs before its hello sends no event
             () = crate::clock::sleep_until(hello_by.unwrap_or_else(crate::clock::now)), if hello_by.is_some() => {
-                Start::Ended(Some(How::NoHello))
+                Err(Start::Ended(Some(How::NoHello)))
             }
-            () = stopped(stopping) => Start::Ended(None),
+            () = stopped(stopping) => Err(Start::Ended(None)),
+        };
+        // no limit from here: a service that said hello opens its stores while these lines wait, however long that
+        // takes; its own watchdog ends it when it stalls
+        let outcome = match hello {
+            Ok(()) => tokio::select! {
+                outcome = self.first_lines(spec, &mut run, &mut incoming) => outcome,
+                () = stopped(stopping) => Start::Ended(None),
+            },
+            Err(outcome) => outcome,
         };
         match outcome {
             Start::Ready => {
@@ -486,18 +526,18 @@ impl Services {
         self.show(service, child, None);
     }
 
-    /// The hello of the service's process and the lines that come before `Running`.
-    async fn start(
+    /// The hello of the service's process, answered; else how its start ends.
+    async fn hello(
         &self,
         spec: &Spec,
         run: &mut Run,
         incoming: &mut mpsc::Receiver<Incoming>,
-    ) -> Start {
+    ) -> Result<(), Start> {
         let hello = loop {
             match incoming.recv().await {
                 Some(Incoming::Request(r)) if r.method == HELLO => break r,
                 Some(message) => self.take(run, message),
-                None => return Start::Ended(None),
+                None => return Err(Start::Ended(None)),
             }
         };
         let said = serde_json::from_value::<Hello>(hello.params)
@@ -506,7 +546,7 @@ impl Services {
         let Some(said) = said else {
             let error = wire::Error::new(wire::ErrorCode::Proto, Refusal::AnotherBuild.to_string());
             run.link.answer(hello.id, Err(error));
-            return Start::Refused(Refusal::AnotherBuild);
+            return Err(Start::Refused(Refusal::AnotherBuild));
         };
         run.link.answer(hello.id, Ok(done(hello.id)));
         if !said.follows.is_empty() {
@@ -520,6 +560,16 @@ impl Services {
                 follow(subscription, run.link.clone()),
             ));
         }
+        Ok(())
+    }
+
+    /// The lines that must be answered before `Running`, in their order.
+    async fn first_lines(
+        &self,
+        spec: &Spec,
+        run: &mut Run,
+        incoming: &mut mpsc::Receiver<Incoming>,
+    ) -> Start {
         // read before the data: a change that comes now is sent again once it runs
         run.settings = *spec.settings.moved.borrow();
         let settings = (SETTINGS.to_string(), (spec.settings.data)());
@@ -615,7 +665,6 @@ fn done(id: u64) -> LinkAnswer {
         id,
         result: Value::Bool(true),
         ignored: Vec::new(),
-        truncated: Vec::new(),
     }
 }
 

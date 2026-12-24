@@ -364,8 +364,8 @@ restarts, with one WARN in the log and one `notice` event
 
 ### Services
 
-A service is a part of the hub that runs as a process of its own: `ratatoskr service NAME`, started by the hub
-(`holl::services`). No product service is a process yet; `runners`, `index` and `sessions` are the names that the
+A service is a part of the hub that runs as a process of its own: `ratatoskr service NAME DIR SOCKET`, started by the
+hub (`holl::services`). No product service is a process yet; `runners`, `index` and `sessions` are the names that the
 registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the place of that service.
 
 - **The link.** The hub and the service have the two ends of a socket pair; the service's end is its descriptor 3. It
@@ -376,6 +376,11 @@ registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the pla
   of another build is `down` until the hub restarts. Then the hub sends the lines that come first, the settings before
   all others, and each of them must be answered before the service is `running`. No client call goes to a service before
   that.
+- **The process.** It gets these variables of the hub and no other: `PATH`, the variables of the hub's folders, `USER`,
+  `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TMPDIR`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `KRB5CCNAME`, the proxy
+  variables and `DRGNX_*`. `DIR` holds its own daily log and its hang records. It has its own runtime, the hub's stall
+  watchdog and a control socket beside `SOCKET` with the hub's forced end, so a service that stalls ends and is started
+  again; it closes its link and ends on `SIGTERM` or `SIGINT`.
 - **The settings.** A service has no settings files and no store of them. `link/settings` carries the data of a
   `hattr::View`, which gives the same reads as the hub's `Settings` (`values_for`, `effective`, `project_value`) and
   has no writer. The hub sends each newer generation to a running service: when the change happens, and always before
@@ -383,6 +388,8 @@ registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the pla
 - **A call.** A row of the registry that a service serves is not decoded by the hub: after the checks of class and
   protocol, the client's params cross as they came (`dispatch`, step 3). No code of the hub may read the params of such a
   row; a test holds this. The connection does not wait for the answer.
+  The answer says which params the service did not take (`ignored`). When the client goes, the hub waits no longer
+  for its calls: a call that only reads ends in the service too (`link/gone`), and one that writes runs to its end.
   A forwarded call names no project: the service reads `project` from the params itself, so each row of a service that
   works for one project has that param.
 - **`unavailable`.** A service that is not `running` answers `unavailable` with `data.sent: false`. A link that ends with
@@ -392,7 +399,7 @@ registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the pla
   events; the hub publishes only the changes of registered stores. A service that starts again registers a new instance,
   so each subscriber gets a `bus/resync`.
 - **State.** Each service is `starting`, `running`, `backoff` or `down` under `saman::supervise` (permanent; 30 s for the
-  hello). `services/list` gives the states, and the bus store `services` announces each change.
+  hello, and only for it: a service opens its stores while the first lines wait, with no time limit). `services/list` gives the states, and the bus store `services` announces each change.
 - **The end.** The hub closes the link, gives the process 1 s, then kills its process group.
 
 ### Debug: the hub's own state (`ratatoskr debug stacks`)

@@ -455,6 +455,7 @@ impl Front {
     /// The connection CONN is gone: no more events for it.
     pub fn gone(&self, conn: u64) {
         lock_conns(&self.conns).remove(&conn);
+        self.services.conn_ended(conn);
         self.editors.gone(conn);
         self.bus.gone(conn);
         self.pair.editor_gone(conn);

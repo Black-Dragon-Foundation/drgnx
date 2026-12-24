@@ -2,7 +2,6 @@
 //! (docs/develop/hub.md, "Services"). The link is one end of a socket pair at fd 3 of the service; it carries
 //! [`crate::wire`]'s answers and events, and [`LinkRequest`]s both ways. No client sees these lines.
 
-use crate::cap::Truncated;
 use crate::registry::Class;
 use crate::wire;
 use schemars::JsonSchema;
@@ -20,6 +19,9 @@ pub const REGISTER: &str = "link/register";
 
 /// The hub gives a service the settings it runs on.
 pub const SETTINGS: &str = "link/settings";
+
+/// The hub waits no longer for the calls it names (`ids`): the client that made them is gone.
+pub const GONE: &str = "link/gone";
 
 /// The events of the bus that cross a link: a change of a store, and a subscriber's resync.
 pub const CHANGE: &str = "bus/change";
@@ -127,9 +129,6 @@ pub struct LinkAnswer {
     /// As [`wire::Answer::ignored`], for a call the hub forwards.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored: Vec<String>,
-    /// As [`wire::Answer::truncated`].
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub truncated: Vec<Truncated>,
 }
 
 /// A call's failure on a link.
@@ -328,7 +327,6 @@ mod tests {
                 id: 7,
                 result: json!(null),
                 ignored: vec!["x".into()],
-                truncated: Vec::new(),
             }),
             LinkLine::Failure(LinkFailure {
                 id: 8,
@@ -354,7 +352,6 @@ mod tests {
                 id: 7,
                 result: json!({"secret": KEY}),
                 ignored: vec![KEY.into()],
-                truncated: Vec::new(),
             }),
             LinkLine::Failure(LinkFailure {
                 id: 7,

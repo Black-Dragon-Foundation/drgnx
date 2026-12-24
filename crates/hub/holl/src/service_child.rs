@@ -3,11 +3,28 @@
 
 use crate::link::{Incoming, Link, LinkAnswer};
 use crate::services::Boxed;
-use runstav::service::{HELLO, Hello, LinkCaller, Service};
+use runstav::service::{GONE, HELLO, Hello, LinkCaller, Service};
 use runstav::wire;
 use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use tokio::net::UnixStream;
+use tokio::signal::unix::{SignalKind, signal};
+
+/// A call that the service serves.
+struct Running {
+    writes: bool,
+    /// Ends with this handle.
+    task: saman::Task<()>,
+}
+
+/// What a service answers a call with.
+pub struct Served {
+    pub result: Value,
+    /// The params it did not take (`wire::Answer::ignored`).
+    pub ignored: Vec<String>,
+}
 
 /// What a service does with what its hub sends.
 pub trait Handler: Send + Sync + 'static {
@@ -17,7 +34,7 @@ pub trait Handler: Send + Sync + 'static {
         method: String,
         params: Value,
         caller: Option<LinkCaller>,
-    ) -> Boxed<'_, Result<Value, wire::Error>>;
+    ) -> Boxed<'_, Result<Served, wire::Error>>;
 
     /// An event of the hub.
     fn event(&self, _event: &str, _data: Value) {}
@@ -47,26 +64,40 @@ pub async fn serve(
     }
     handler.linked(link.clone());
     // dropped with this future: a call runs no longer than its link
-    let mut running: Vec<saman::Task<()>> = Vec::new();
+    let mut running: BTreeMap<u64, Running> = BTreeMap::new();
     while let Some(message) = incoming.recv().await {
         match message {
             Incoming::Request(request) => {
                 let (handler, link) = (handler.clone(), link.clone());
-                running.retain(|task| !task.is_finished());
-                running.push(saman::spawn("service:call", async move {
+                running.retain(|_, call| !call.task.is_finished());
+                let id = request.id;
+                // a method of no row may write
+                let writes = runstav::registry::find(&request.method).is_none_or(|m| m.writes);
+                let task = saman::spawn("service:call", async move {
                     let reply = handler
                         .call(request.method, request.params, request.caller)
                         .await;
                     link.answer(
                         request.id,
-                        reply.map(|result| LinkAnswer {
+                        reply.map(|served| LinkAnswer {
                             id: request.id,
-                            result,
-                            ignored: Vec::new(),
-                            truncated: Vec::new(),
+                            result: served.result,
+                            ignored: served.ignored,
                         }),
                     );
-                }));
+                });
+                running.insert(id, Running { writes, task });
+            }
+            // a call that only reads ends; one that writes runs to its end, and its answer finds no call
+            Incoming::Event(event) if event.event == GONE => {
+                for id in event.data["ids"].as_array().into_iter().flatten() {
+                    let Some(id) = id.as_u64() else {
+                        continue;
+                    };
+                    if running.get(&id).is_some_and(|call| !call.writes) {
+                        running.remove(&id);
+                    }
+                }
             }
             Incoming::Event(event) => handler.event(&event.event, event.data),
         }
@@ -74,8 +105,13 @@ pub async fn serve(
     Ok(())
 }
 
-/// `ratatoskr service NAME`: serves the service NAME on the link its hub gave it as descriptor 3, until the link ends.
-pub fn run(name: &str) -> villa::Result<()> {
+/// The service's runtime has this many workers, as the hub's: the watchdog runs one canary on each.
+const WORKERS: usize = 2;
+
+/// `ratatoskr service NAME DIR SOCKET`: serves the service NAME on the link its hub gave it as descriptor 3, until the
+/// link ends or a SIGTERM or SIGINT. Its log and its stall records are in DIR; its control socket is beside SOCKET. It
+/// has the hub's own watchdog and forced end, so one that stalls ends and the hub starts it again.
+pub fn run(name: &str, dir: &Path, socket: &Path) -> villa::Result<()> {
     let service = serde_json::from_value::<Service>(Value::String(name.to_string()))
         .map_err(|_| villa::Error::invalid(format!("no service {name}")))?;
     let stream = std::os::unix::net::UnixStream::from(
@@ -91,16 +127,63 @@ pub fn run(name: &str) -> villa::Result<()> {
         follows: Vec::new(),
     };
     let handler = handler(service)?;
-    saman::block_on_current(async move {
+    let runtime = saman::Executor::tuned(WORKERS, |_| {})?;
+    let (dir, socket) = (dir.to_path_buf(), socket.to_path_buf());
+    runtime.block_on(async move {
+        let at = dir.clone();
+        let _log = crate::clock::blocking(move |b| {
+            runstav::paths::private_dir(b, &at)?;
+            annall::daily::init(b, &at)
+        })
+        .await
+        .map_err(|e| villa::Error::io(e.to_string()))?
+        .map_err(|e| villa::Error::io(format!("the log of the service: {e}")))?;
+        let threshold =
+            crate::stall::threshold(stig::var("DRGNX_RATATOSKR_STALL_MS").as_deref(), false);
+        let watchdog = threshold.map(|t| crate::stall::start(t, WORKERS, None));
+        let stop = Arc::new(vaka::control::Stop::new());
+        let published = vaka::control::Published::new(crate::version::commit());
+        let asked = stop.clone();
+        let control = crate::clock::blocking(move |b| {
+            vaka::control::start(b, &socket, &dir, asked, published, true)
+        })
+        .await
+        .map_err(|e| villa::Error::io(e.to_string()))??;
+        control.ready();
+        let failed = |e: std::io::Error| villa::Error::io(format!("no signal handler: {e}"));
+        let mut term = signal(SignalKind::terminate()).map_err(failed)?;
+        let mut int = signal(SignalKind::interrupt()).map_err(failed)?;
         let stream = UnixStream::from_std(stream).map_err(|e| villa::Error::io(e.to_string()))?;
-        serve(stream, hello, handler).await
+        // the link ends with this future, so the hub reads the end
+        let served = tokio::select! {
+            served = serve(stream, hello, handler) => served,
+            _ = term.recv() => {
+                tracing::info!("SIGTERM: stopping");
+                Ok(())
+            }
+            _ = int.recv() => {
+                tracing::info!("SIGINT: stopping");
+                Ok(())
+            }
+            _ = stop.stopped() => {
+                tracing::info!("asked on the control socket: stopping");
+                Ok(())
+            }
+        };
+        if let Some(watchdog) = watchdog {
+            watchdog.stop();
+        }
+        crate::clock::blocking(move |b| control.remove_socket(b))
+            .await
+            .map_err(|e| villa::Error::io(e.to_string()))?;
+        served
     })
 }
 
 /// The handler of SERVICE: the probe of a test, until the service has its own.
 #[cfg(feature = "test-hooks")]
 fn handler(_: Service) -> villa::Result<Arc<dyn Handler>> {
-    Ok(Arc::new(probe::Probe))
+    Ok(Arc::new(probe::Probe::default()))
 }
 
 #[cfg(not(feature = "test-hooks"))]
@@ -111,14 +194,27 @@ fn handler(service: Service) -> villa::Result<Arc<dyn Handler>> {
     )))
 }
 
-/// The service of the tests (`DRGNX_TEST_PROBE`): `probe/echo` answers its params and its process id, `probe/hold`
-/// never answers.
+/// The service of the tests (`DRGNX_TEST_PROBE`): `probe/echo` answers its params and its process id; `probe/hold`
+/// and `runners/list` never answer, and `probe/dropped` says how many of them were given up.
 #[cfg(feature = "test-hooks")]
 mod probe {
-    use super::{Boxed, Handler, LinkCaller, Value, wire};
+    use super::{Boxed, Handler, LinkCaller, Served, Value, wire};
     use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    pub(super) struct Probe;
+    #[derive(Default)]
+    pub(super) struct Probe {
+        dropped: AtomicUsize,
+    }
+
+    /// A call that is held: counted when the service gives it up.
+    struct Held<'a>(&'a AtomicUsize);
+
+    impl Drop for Held<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 
     impl Handler for Probe {
         fn call(
@@ -126,18 +222,169 @@ mod probe {
             method: String,
             params: Value,
             _: Option<LinkCaller>,
-        ) -> Boxed<'_, Result<Value, wire::Error>> {
+        ) -> Boxed<'_, Result<Served, wire::Error>> {
+            let held = matches!(method.as_str(), "probe/hold" | "runners/list")
+                .then(|| Held(&self.dropped));
             Box::pin(async move {
-                match method.as_str() {
-                    "probe/hold" => std::future::pending().await,
-                    runstav::service::SETTINGS => Ok(Value::Bool(true)),
-                    "probe/echo" => Ok(json!({"echo": params, "pid": std::process::id()})),
-                    other => Err(wire::Error::new(
-                        wire::ErrorCode::NoMethod,
-                        format!("the probe has no {other}"),
-                    )),
-                }
+                let result = match method.as_str() {
+                    "probe/hold" | "runners/list" => {
+                        let _held = held;
+                        std::future::pending().await
+                    }
+                    runstav::service::SETTINGS => Value::Bool(true),
+                    "probe/echo" => json!({"echo": params, "pid": std::process::id()}),
+                    "probe/dropped" => json!(self.dropped.load(Ordering::SeqCst)),
+                    other => {
+                        return Err(wire::Error::new(
+                            wire::ErrorCode::NoMethod,
+                            format!("the probe has no {other}"),
+                        ));
+                    }
+                };
+                Ok(Served {
+                    result,
+                    ignored: Vec::new(),
+                })
             })
         }
+    }
+}
+
+#[cfg(all(test, feature = "test-hooks"))]
+mod tests {
+    use super::*;
+    use runstav::registry::Class;
+    use serde_json::json;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    /// The methods it was asked, and those it gave up.
+    #[derive(Default)]
+    struct Holds {
+        asked: Mutex<Vec<String>>,
+        dropped: Arc<Mutex<Vec<String>>>,
+    }
+
+    struct Held(String, Arc<Mutex<Vec<String>>>);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            saman::lock(&self.1).push(std::mem::take(&mut self.0));
+        }
+    }
+
+    impl Handler for Holds {
+        fn call(
+            &self,
+            method: String,
+            _: Value,
+            _: Option<LinkCaller>,
+        ) -> Boxed<'_, Result<Served, wire::Error>> {
+            saman::lock(&self.asked).push(method.clone());
+            let held = Held(method.clone(), self.dropped.clone());
+            Box::pin(async move {
+                if method == "probe/ignores" {
+                    return Ok(Served {
+                        result: Value::Null,
+                        ignored: vec!["extra".into()],
+                    });
+                }
+                let _held = held;
+                std::future::pending().await
+            })
+        }
+    }
+
+    /// The hub's end of the link of a service that HANDLER serves, after its hello; the task is the service.
+    async fn served(handler: Arc<Holds>) -> (Link, saman::Task<()>) {
+        let (hub, service) = UnixStream::pair().expect("a socket pair");
+        let (link, mut incoming) = Link::open(hub);
+        let hello = Hello {
+            build: "b".into(),
+            service: Service::Index,
+            follows: Vec::new(),
+        };
+        let task = saman::spawn("test:service", async move {
+            drop(serve(service, hello, handler).await);
+        });
+        let Some(Incoming::Request(hello)) = incoming.recv().await else {
+            panic!("no hello");
+        };
+        link.answer(
+            hello.id,
+            Ok(LinkAnswer {
+                id: 0,
+                result: json!(true),
+                ignored: Vec::new(),
+            }),
+        );
+        (link, task)
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        let waited = crate::clock::real_timeout(Duration::from_secs(10), async {
+            while !done() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "never: {what}");
+    }
+
+    fn caller(conn_id: u64) -> Option<LinkCaller> {
+        Some(LinkCaller {
+            class: Class::User,
+            sid: None,
+            job: None,
+            conn_id,
+        })
+    }
+
+    // what a service did not take from the params reaches the client
+    #[test]
+    fn a_service_says_which_params_it_did_not_take() {
+        crate::clock::on_virtual(async {
+            let (link, _service) = served(Arc::default()).await;
+            let answer = link.call("probe/ignores", json!({}), None).expect("sent");
+            let answer = crate::clock::real_timeout(Duration::from_secs(10), answer)
+                .await
+                .expect("in time")
+                .expect("answered")
+                .expect("a result");
+            assert_eq!(answer.ignored, ["extra"]);
+        });
+    }
+
+    // the calls of a client that went: the read one is given up, the write one runs on
+    #[test]
+    fn a_call_that_only_reads_ends_when_its_client_goes() {
+        crate::clock::on_virtual(async {
+            let holds = Arc::new(Holds::default());
+            let (link, _service) = served(holds.clone()).await;
+            let read = link
+                .call("runners/list", json!({}), caller(7))
+                .expect("sent");
+            let write = link
+                .call("runners/add", json!({}), caller(7))
+                .expect("sent");
+            let other = link
+                .call("runners/list", json!({}), caller(8))
+                .expect("sent");
+            until("the calls are asked", || {
+                saman::lock(&holds.asked).len() == 3
+            })
+            .await;
+            link.forget(7);
+            until("the read is given up", || {
+                !saman::lock(&holds.dropped).is_empty()
+            })
+            .await;
+            assert_eq!(*saman::lock(&holds.dropped), ["runners/list"]);
+            for gone in [read, write] {
+                let ended = crate::clock::real_timeout(Duration::from_secs(10), gone).await;
+                assert!(matches!(ended, Ok(Err(_))), "it waits no longer");
+            }
+            drop(other);
+        });
     }
 }
