@@ -258,7 +258,7 @@ impl Hub {
 
     /// Deletes the index of each project whose root the user's list refuses, open or not. Only the list without a problem says
     /// it. An index that could not be deleted is tried again at the next change of the list and at the next start.
-    async fn delete_refused(&self, host: &dyn Host) {
+    pub(super) async fn delete_refused(&self, host: &dyn Host) {
         let (Ok(dirs), Ok(list)) = (self.dirs(), self.deny()) else {
             return;
         };

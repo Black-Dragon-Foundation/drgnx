@@ -289,8 +289,12 @@ const THE_SEARCH: [&str; 4] = [
     "muninn::search::DocEmbedder",
 ];
 
-/// The lines under DIR that name the search, without the tests' files.
+/// The lines under DIR that name the search, without the tests' files and the folders that are not compiled.
 fn names_the_search(b: &saman::Blocking, dir: &Path, out: &mut Vec<String>) {
+    let kept = eitri::fs::read_to_string(b, dir.join("REPLACED.md"));
+    if kept.is_ok_and(|note| !note.lines().any(|line| line.starts_with("files:"))) {
+        return;
+    }
     for entry in eitri::fs::read_dir(b, dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
