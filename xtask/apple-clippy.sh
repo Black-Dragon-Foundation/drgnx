@@ -29,6 +29,6 @@ for arch in aarch64 x86_64; do
   mv -f "$zcc-ar.new" "$zcc-ar"
   export "CC_$tv=$zcc" "AR_$tv=$zcc-ar"
   echo "== $triple"
-  cargo clippy --locked --keep-going --target "$triple" -p sleipnir -p leidangr -p ratatoskr --all-targets --all-features -j "$jobs" -- -D warnings || rc=1
+  cargo clippy --locked --keep-going --target "$triple" -p sleipnir -p leidangr -p ratatoskr -p draugr --all-targets --all-features -j "$jobs" -- -D warnings || rc=1
 done
 exit "$rc"

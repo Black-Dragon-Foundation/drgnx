@@ -1287,6 +1287,7 @@ mod tests {
     /// Fd numbers are the process's: under `cargo test` the other tests' threads open files meanwhile and can take the
     /// numbers this test frees before std's report pipe does, so the guard never fires (the escape lane, 2026-11-22).
     /// The test therefore runs itself again as the only test of a process of its own (nextest gives each test one).
+    #[cfg(target_os = "linux")] // the start it forks for is the seccomp filter's
     #[test]
     fn a_failed_exec_is_reported_when_a_held_number_was_closed() {
         saman::block_on_current(async {
