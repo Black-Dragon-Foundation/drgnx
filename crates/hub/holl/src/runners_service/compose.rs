@@ -4,12 +4,14 @@
 //! The runner opens at the first settings data, which the hub sends before all other lines. So the service is `running`
 //! only with an open queue. The store is the hub's `exec` folder: a hub with this service opens no runner of its own.
 
+use crate::front::index::linked::Line;
 use crate::link::Link;
 use crate::service_child::{Handler, Served};
 use crate::services::{Boxed, Needs};
 use hattr::View;
 use leidangr::exec::{Events, Hooks, Runner, SessionMachines, Work};
 use leidangr::port::{self, hub, service, service_events};
+use leidangr::runners::queue::SendMode;
 use norn::write::exec::{ExecEnd, ExecNew};
 use runstav::service::{LinkCaller, SETTINGS};
 use runstav::wire::{self, ErrorCode};
@@ -50,14 +52,15 @@ pub const NEEDS: Needs = Needs {
 /// The handler of the jobs service whose log folder is DIR (`<hub>/service/runners`).
 pub fn composed(dir: &Path) -> Arc<dyn Handler> {
     let hub_dir = dir.parent().and_then(Path::parent).unwrap_or(dir);
+    let bus = straumr::Bus::new(straumr::Limits::default());
     Arc::new(Jobs(Arc::new(Inner {
         exec_root: hub_dir.join("exec"),
         link: OnceLock::new(),
         view: RwLock::new(None),
         generation: watch::channel(0).0,
-        runner: Runner::default(),
+        runner: Runner::with_bus(bus.clone()),
         keys: Arc::default(),
-        bus: straumr::Bus::new(straumr::Limits::default()),
+        bus,
         tree: saman::tree::Tree::strict("runners-service", saman::tree::Mode::InOrder),
         #[cfg(all(unix, not(target_os = "android")))]
         registry: OnceLock::new(),
@@ -74,7 +77,7 @@ pub(super) struct Inner {
     pub(super) runner: Runner,
     /// The job keys that the service holds for its jobs.
     pub(super) keys: Arc<leidangr::runners::keys::Keys>,
-    /// The service's own bus, of the runners' events.
+    /// The service's own bus: its job store publishes there, and the hub is told of each of its stores.
     pub(super) bus: straumr::Bus,
     /// The owners of the registry's tasks, ended at prepare-stop.
     tree: saman::tree::Tree,
@@ -140,7 +143,26 @@ impl Inner {
         let generation = view.generation();
         *self.view.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(view));
         self.generation.send_replace(generation);
+        self.settings_changed();
         Ok(())
+    }
+
+    /// Puts the settings to work in a queue that is open; one that opens later reads them then.
+    fn settings_changed(&self) {
+        let Some(queue) = self.runner.queue() else {
+            return;
+        };
+        queue.sizing_changed();
+        let views = self.views();
+        queue.send_modes_changed(move |project| {
+            // a project whose own values do not read answers none: never the global value in its place
+            let (value, seen) = views
+                .view()
+                .ok()?
+                .effective("runners.send", Some(project))
+                .ok()?;
+            value.as_str().filter(|_| seen).and_then(SendMode::parse)
+        });
     }
 
     pub(super) fn views(&self) -> Views {
@@ -390,9 +412,14 @@ impl Handler for Jobs {
     }
 
     fn linked(&self, link: Arc<Link>) {
-        if self.0.link.set(link).is_err() {
+        if self.0.link.set(link.clone()).is_err() {
             tracing::warn!("the jobs service was linked two times");
+            return;
         }
+        let bus = self.0.bus.clone();
+        crate::clock::spawn_in(&self.0.tree, "runners:stores", async move {
+            muninn::far::tell_stores(&bus, &[], &Line(link)).await;
+        });
     }
 
     fn event(&self, event: &str, data: Value) {

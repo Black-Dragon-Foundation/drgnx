@@ -183,3 +183,55 @@ fn the_composed_service_opens_its_queue_at_the_settings() {
         front.end_now().await;
     })
 }
+
+// the jobs store is the service's own: the hub learns of it over the link, so its followers see the service's jobs
+#[test]
+fn the_composed_service_registers_its_jobs_store_with_the_hub() {
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let front = crate::runner::graph_plan_tests::front(hub_dir.path()).await;
+        let data = front.settings.view_data(NEEDS.settings);
+        let service = composed(&hub_dir.path().join("service").join("runners"));
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (service_end, mut from_hub) = Link::open(ours);
+        let (hub_end, mut from_service) = Link::open(theirs);
+        saman::spawn("test:service-end", async move {
+            while from_hub.recv().await.is_some() {}
+        })
+        .detach("ends with the link");
+        let (told, mut stores) = tokio::sync::mpsc::unbounded_channel();
+        saman::spawn("test:hub-end", async move {
+            while let Some(message) = from_service.recv().await {
+                if let Incoming::Request(r) = message {
+                    if r.method == runstav::service::REGISTER && told.send(r.params).is_err() {
+                        return;
+                    }
+                    hub_end.answer(
+                        r.id,
+                        Ok(LinkAnswer {
+                            id: r.id,
+                            result: Value::Null,
+                            ignored: Vec::new(),
+                        }),
+                    );
+                }
+            }
+        })
+        .detach("ends with the link");
+        service.linked(Arc::new(service_end));
+        service
+            .clone()
+            .call(runstav::service::SETTINGS.into(), data, None)
+            .await
+            .expect("the settings are taken");
+        let within = std::time::Duration::from_secs(10);
+        let said = crate::clock::real_timeout(within, stores.recv())
+            .await
+            .expect("the hub is told of a store")
+            .expect("the hub");
+        let said: runstav::service::Register = serde_json::from_value(said).unwrap();
+        assert_eq!(said.store.0, "jobs");
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}
