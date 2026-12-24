@@ -17,15 +17,13 @@
 #![cfg(target_os = "linux")]
 
 use forseti::{Expect, JobSpec, Kind, Lane, Priority, Range, RunnerTrust, Weight};
-use ratatoskr::proc::{Command, Io};
-use ratatoskr::runners::link::{LinkEvent, Session};
-use ratatoskr::runners::local::{Admission, LocalRunner};
-use ratatoskr::runners::queue::{
-    Outcome, Placement, Queue, QueueCfg, RemoteRunner, SendMode, Submit,
-};
-use ratatoskr::runners::returned;
-use ratatoskr::runners::sync::{self, Frozen, Visibility};
-use ratatoskr::runners::transport::{Channel, Channels};
+use holl::proc::{Command, Io};
+use holl::runners::link::{LinkEvent, Session};
+use holl::runners::local::{Admission, LocalRunner};
+use holl::runners::queue::{Outcome, Placement, Queue, QueueCfg, RemoteRunner, SendMode, Submit};
+use holl::runners::returned;
+use holl::runners::sync::{self, Frozen, Visibility};
+use holl::runners::transport::{Channel, Channels};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
@@ -49,7 +47,7 @@ const COMMAND: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// SCRIPT's stdout on RUNNER; panics when it fails or takes longer than [`COMMAND`].
 fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
-    let out = ratatoskr::proc::Command::new("ssh")
+    let out = holl::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(script)
         .deadline(COMMAND)
@@ -85,8 +83,8 @@ fn serve(
     root: &str,
     prefix: &str,
     hub: &str,
-) -> (Channels, ratatoskr::proc::Piped) {
-    let mut child = ratatoskr::proc::Command::new("ssh")
+) -> (Channels, holl::proc::Piped) {
+    let mut child = holl::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(format!(
             "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub}"
@@ -137,7 +135,7 @@ async fn drive<T>(
 
 /// The user's git in DIR: no system or global config, a fixed identity.
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
-    let out = ratatoskr::proc::Command::new("git")
+    let out = holl::proc::Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -349,9 +347,9 @@ fn queue_shared(
     hub: &str,
     img: &str,
 ) -> (
-    ratatoskr::runners::queue::TestQueue,
+    holl::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
-    ratatoskr::proc::Piped,
+    holl::proc::Piped,
 ) {
     queue_on(b, dir, root, prefix, hub, img, RunnerTrust::Shared)
 }
@@ -366,9 +364,9 @@ fn queue_on(
     img: &str,
     trust: RunnerTrust,
 ) -> (
-    ratatoskr::runners::queue::TestQueue,
+    holl::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
-    ratatoskr::proc::Piped,
+    holl::proc::Piped,
 ) {
     let (q, events) = Queue::for_test(
         b,
@@ -748,7 +746,7 @@ mod pool_rows {
     /// of a stage fills them.
     fn with_locks(b: &saman::Blocking, mut s: Submit) -> Submit {
         let frozen = s.inputs.as_ref().expect("a pooled job has a tree");
-        let files = ratatoskr::runners::frozen::FrozenFiles::new(b, frozen).unwrap();
+        let files = holl::runners::frozen::FrozenFiles::new(b, frozen).unwrap();
         let listing: Vec<(String, String)> = files
             .files()
             .iter()
@@ -942,9 +940,9 @@ mod pool_rows {
     /// by the runner in the job's container as `lines`, and its "tool" counts its own runs in `$OUT/log` (it expects
     /// N earlier ones).
     fn recorded(b: &saman::Blocking, id: &str, n: u32, frozen: Frozen, img: &str) -> Submit {
-        use ratatoskr::runners::check::PackJob;
-        use ratatoskr::runners::frozen::FrozenFiles;
-        use ratatoskr::runners::unitcache::UnitCache;
+        use holl::runners::check::PackJob;
+        use holl::runners::frozen::FrozenFiles;
+        use holl::runners::unitcache::UnitCache;
         let script =
             format!("[ \"$(cat $OUT/log 2>/dev/null | wc -l)\" = {n} ] && echo ran >> $OUT/log");
         let files = FrozenFiles::new(b, &frozen).unwrap().files().to_vec();
@@ -1011,9 +1009,9 @@ mod pool_rows {
     /// A stage job like [`recorded`] whose stage has `key-paths` (one claimed folder per unit, `g1` and `g2`) and a
     /// selector dialect: SCRIPT gets the names of the units that run as its arguments.
     fn grouped(b: &saman::Blocking, id: &str, script: &str, frozen: Frozen, img: &str) -> Submit {
-        use ratatoskr::runners::check::PackJob;
-        use ratatoskr::runners::frozen::FrozenFiles;
-        use ratatoskr::runners::unitcache::UnitCache;
+        use holl::runners::check::PackJob;
+        use holl::runners::frozen::FrozenFiles;
+        use holl::runners::unitcache::UnitCache;
         let files = FrozenFiles::new(b, &frozen).unwrap().files().to_vec();
         let mut s = pooled(id, script, frozen.clone(), img, "/src/a", Reuse::Always);
         let template: Vec<String> = ["sh", "-c", script, "sh", "{rows}"]
@@ -1106,7 +1104,7 @@ mod pool_rows {
         }
 
         /// A lock file held shared by a process on the runner; [`Held::let_go`] ends the process.
-        struct Held(ratatoskr::proc::Piped);
+        struct Held(holl::proc::Piped);
 
         impl Held {
             async fn take(b: &saman::Blocking, lock: &str) -> Held {
@@ -1137,12 +1135,12 @@ mod pool_rows {
 
         /// The hub's queue and the runner r1.
         struct Rig {
-            q: ratatoskr::runners::queue::TestQueue,
+            q: holl::runners::queue::TestQueue,
             events: UnboundedReceiver<LinkEvent>,
             outcomes: Vec<Outcome>,
             seen: Seen,
             /// The `ssh` that carries `serve`: it lives as long as the rig.
-            _serve: ratatoskr::proc::Piped,
+            _serve: holl::proc::Piped,
             project: Project,
             root: String,
             prefix: &'static str,
@@ -1562,7 +1560,7 @@ mod pool_rows {
 mod telemetry_rows {
     use super::*;
     use hofr::telemetry::Level;
-    use ratatoskr::runners::telemetry::Sink;
+    use holl::runners::telemetry::Sink;
     use runstav::methods::runners::TelemetryBatch;
     use std::sync::Mutex;
 

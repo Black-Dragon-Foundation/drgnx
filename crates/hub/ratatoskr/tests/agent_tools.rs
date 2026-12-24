@@ -65,7 +65,7 @@ fn disk(b: &saman::Blocking, proj: &Path, path: &str) -> String {
 }
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-    let st = ratatoskr::proc::Command::new("git")
+    let st = holl::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -356,7 +356,7 @@ const DECOY: &str = "// MAX_ATTEMPTS was 5 before the May incident: this note st
 
 /// The output of the shell SCRIPT in DIR, and its cost as one call of a shell tool.
 fn shell(b: &saman::Blocking, dir: &Path, cost: &mut Cost, script: &str) -> String {
-    let out = ratatoskr::proc::Command::new("/bin/sh")
+    let out = holl::proc::Command::new("/bin/sh")
         .arg("-c")
         .arg(script)
         .current_dir(dir)

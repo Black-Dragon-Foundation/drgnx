@@ -9,8 +9,8 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ratatoskr::extensions::catalog::{Inputs, build, parse_catalog};
-use ratatoskr::extensions::rank;
+use holl::extensions::catalog::{Inputs, build, parse_catalog};
+use holl::extensions::rank;
 use runstav::methods::extensions as w;
 use serde_json::json;
 

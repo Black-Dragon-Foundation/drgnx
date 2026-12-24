@@ -5,7 +5,7 @@
 // Linux only: the reduced tier is Linux's (Android: no backend; fails closed). The command exists only with test-hooks.
 #![cfg(all(target_os = "linux", feature = "test-hooks"))]
 
-use ratatoskr::proc::{Command, Io, Output};
+use holl::proc::{Command, Io, Output};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -67,7 +67,7 @@ impl Fx {
     ) -> (Output, serde_json::Value) {
         let result = self.p("result.json");
         annall::done(eitri::fs::remove_file(b, &result), "std::fs::remove_file");
-        let out = ratatoskr::proc::Command::new(RATATOSKR)
+        let out = holl::proc::Command::new(RATATOSKR)
             .args(["sandbox", "run", "--tier", "reduced", "--spec"])
             .arg(spec)
             .arg("--result")
@@ -249,7 +249,7 @@ fn the_full_tier_without_bwrap_is_refused() {
         let fx = Fx::new(b);
         let spec = fx.spec(b, &fx.p("w"));
         let result = fx.p("result.json");
-        let out = ratatoskr::proc::Command::new(RATATOSKR)
+        let out = holl::proc::Command::new(RATATOSKR)
             .args(["sandbox", "run", "--tier", "full", "--bwrap"])
             .arg(fx.p("no-bwrap"))
             .arg("--spec")

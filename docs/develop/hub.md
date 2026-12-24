@@ -9,8 +9,8 @@ in this table, and `standards.toml` (`[[layer]]`) fails a back-edge, a dev-depen
 re-exports each moved module under its old path (`holl::fsio`, `crate::soft`), so callers did not change. What
 is in `holl` is the server, the front and the method handlers that take it, the command lines, the
 sessions' MCP sockets and the tests that build a front; its `lib.rs` lists
-them. Above it is the binary `ratatoskr`, whose library re-exports `holl` for its tests, benches and examples. The
-log targets that come from a module path are `holl::…`. The crates below `holl` reach the front through the `Host` traits of `skyggna`, `stjorn`, `starf` and `einherjar` and
+them. Above it is the package `ratatoskr`: the binary `ratatoskr`, and the tests, benches and examples, which name
+`holl`. It has no library. The log targets that come from a module path are `holl::…`. The crates below `holl` reach the front through the `Host` traits of `skyggna`, `stjorn`, `starf` and `einherjar` and
 their ports, which `holl::Front` implements (`front/hosts.rs`). The hub's jobs are one of those ports
 (`stjorn::host::Jobs`: a job's row, end, meta and evidence, a session's running jobs, the ends as `JobEnds`), so
 `starf` and `einherjar` name no type of the job runner (`leidangr`); `einherjar`'s host gives a session's launch the

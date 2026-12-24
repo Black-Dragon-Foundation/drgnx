@@ -1556,7 +1556,7 @@ fn git_scope(kind: ScopeKind, changed_lines: bool) -> scoped::GitScope {
 /// that changed 50 of them, 50 more staged and 50 more changed in the tree; 20 lists of each scope after one to warm
 /// up, the p95 printed against its budget (Changed 60 ms, Staged 40 ms, Branch 120 ms). Reported, never failed: the
 /// time is git's and the disk's. Ignored in normal runs; run optimized and alone on the perf island:
-/// `cargo test --release -p ratatoskr --lib -- git_scope_lists_at_a_checkouts_size --ignored --nocapture`.
+/// `cargo test --release -p holl --lib -- git_scope_lists_at_a_checkouts_size --ignored --nocapture`.
 #[test]
 #[ignore = "timing: the git scopes' p50/p95 at a checkout's size, against the spec's budgets"]
 fn git_scope_lists_at_a_checkouts_size() {

@@ -3,9 +3,9 @@
 //! request said; the command stays after the image.
 #![no_main]
 
+use holl::exec::container::{Caps, ContainerReq, JobNet, argv, net_names, placement};
+use holl::settings::ContainerImage;
 use libfuzzer_sys::fuzz_target;
-use ratatoskr::exec::container::{Caps, ContainerReq, JobNet, argv, net_names, placement};
-use ratatoskr::settings::ContainerImage;
 
 const TAG: &str = "0a1b2c3d";
 

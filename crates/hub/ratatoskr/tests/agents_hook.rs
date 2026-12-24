@@ -8,15 +8,15 @@
 
 use crate::support;
 
-use ratatoskr::agents_kit::events::{
+use holl::agents_kit::events::{
     self, Changed, agent_id, bash_report, claim_end, edit_tool, guard, named_mirrors, stamp_path,
     stop, stop_asked, user_messages,
 };
-use ratatoskr::agents_kit::hook::{
+use holl::agents_kit::hook::{
     Context, Exempt, Served, command_files, decide, decide_grep, decide_monitor, grep_files, judge,
     judge_run, message, served, worktrees_of,
 };
-use ratatoskr::agents_kit::log::{self, Entry};
+use holl::agents_kit::log::{self, Entry};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -510,7 +510,7 @@ fn a_repositorys_worktrees_are_found() {
         let wt = d.path().join("elsewhere/wt");
         eitri::fs::create_dir_all(b, &repo).unwrap();
         let git = |dir: &Path, args: &[&str]| {
-            let st = ratatoskr::proc::Command::new("git")
+            let st = holl::proc::Command::new("git")
                 .arg("-C")
                 .arg(dir)
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -603,7 +603,7 @@ fn the_hook_command_asks_the_running_hub() {
         &["add", "-A"],
         &["commit", "-q", "-m", "one"],
     ] {
-        let st = ratatoskr::proc::Command::new("git")
+        let st = holl::proc::Command::new("git")
             .arg("-C")
             .arg(&repo)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -616,15 +616,15 @@ fn the_hook_command_asks_the_running_hub() {
     let run = |input: &Value| -> (i32, String) {
         eitri::fs::write(b, &input_file, input.to_string()).unwrap();
         let stdin = eitri::fs::open(b, &input_file).unwrap();
-        let child = ratatoskr::proc::Command::new(support::BIN)
+        let child = holl::proc::Command::new(support::BIN)
             .args(["agents", "hook", "pre-bash", "--project"])
             .arg(&proj)
             .env_clear()
             .envs(root.vars())
             .spawn(b,
-                ratatoskr::proc::Io::file(stdin),
-                ratatoskr::proc::Io::Pipe,
-                ratatoskr::proc::Io::Null,
+                holl::proc::Io::file(stdin),
+                holl::proc::Io::Pipe,
+                holl::proc::Io::Null,
             )
             .unwrap();
         let out = child.wait_with_output().unwrap();
@@ -688,7 +688,7 @@ fn the_hook_command_guards_a_repositorys_worktree() {
         eitri::fs::create_dir_all(b, &repo).unwrap();
         eitri::fs::write(b, repo.join("x.rs"), "fn alpha() {}\n").unwrap();
         let git = |args: &[&str]| {
-            let st = ratatoskr::proc::Command::new("git")
+            let st = holl::proc::Command::new("git")
                 .arg("-C")
                 .arg(&repo)
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -720,16 +720,16 @@ fn the_hook_command_guards_a_repositorys_worktree() {
             json!({"tool_input": {"command": cmd}, "cwd": proj}).to_string(),
         )
         .unwrap();
-        let child = ratatoskr::proc::Command::new(support::BIN)
+        let child = holl::proc::Command::new(support::BIN)
             .args(["agents", "hook", "pre-bash", "--project"])
             .arg(&proj)
             .env_clear()
             .envs(root.vars())
             .spawn(
                 b,
-                ratatoskr::proc::Io::file(eitri::fs::open(b, &input_file).unwrap()),
-                ratatoskr::proc::Io::Pipe,
-                ratatoskr::proc::Io::Null,
+                holl::proc::Io::file(eitri::fs::open(b, &input_file).unwrap()),
+                holl::proc::Io::Pipe,
+                holl::proc::Io::Null,
             )
             .unwrap();
         let out = child.wait_with_output().unwrap();
@@ -1200,7 +1200,7 @@ fn the_files_a_shell_command_changed_are_those_newer_than_the_sessions_last_call
         let repo = eitri::fs::canonicalize(b2, d.path()).unwrap().join("repo");
         eitri::fs::create_dir_all(b2, repo.join("src")).unwrap();
         let git = |args: &[&str]| {
-            let st = ratatoskr::proc::Command::new("git")
+            let st = holl::proc::Command::new("git")
                 .arg("-C")
                 .arg(&repo)
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -1520,7 +1520,7 @@ fn a_grep_for_one_heading_is_allowed_and_a_listing_of_headings_is_refused() {
 /// grep and the native Grep for it), grep stays for docs, kb, plans, files Hrafn does not hold, counts and file lists.
 #[test]
 fn the_search_skill_and_the_hook_say_the_same() {
-    use ratatoskr::agents_kit::texts::TEXTS;
+    use holl::agents_kit::texts::TEXTS;
     let kit = TEXTS
         .iter()
         .find(|t| t.name == "drgnx-search-and-read")
@@ -1607,16 +1607,16 @@ fn hook_call(
 ) -> (i32, String) {
     let input_file = root.dir.path().join("t/hook-input.json");
     eitri::fs::write(b, &input_file, input.to_string()).unwrap();
-    let child = ratatoskr::proc::Command::new(support::BIN)
+    let child = holl::proc::Command::new(support::BIN)
         .args(["agents", "hook", event, "--project"])
         .arg(proj)
         .env_clear()
         .envs(root.vars())
         .spawn(
             b,
-            ratatoskr::proc::Io::file(eitri::fs::open(b, &input_file).unwrap()),
-            ratatoskr::proc::Io::Pipe,
-            ratatoskr::proc::Io::Null,
+            holl::proc::Io::file(eitri::fs::open(b, &input_file).unwrap()),
+            holl::proc::Io::Pipe,
+            holl::proc::Io::Null,
         )
         .unwrap();
     let out = child.wait_with_output().unwrap();
@@ -1718,7 +1718,7 @@ fn the_hook_search_setting_changes_the_search_verdict() {
             &["add", "-A"],
             &["commit", "-q", "-m", "one"],
         ] {
-            let st = ratatoskr::proc::Command::new("git")
+            let st = holl::proc::Command::new("git")
                 .arg("-C")
                 .arg(&repo)
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])

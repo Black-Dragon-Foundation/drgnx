@@ -571,7 +571,7 @@ fn untrusted_remote_never_receives_text() {
 // ---- Task 15: the chains of a project, one pass at a time
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-    let st = ratatoskr::proc::Command::new("git")
+    let st = holl::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -616,7 +616,7 @@ async fn project_judged(
         caches: Caches::shared(state.path()),
         state: state.path().to_path_buf(),
         deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
-        parsers: ratatoskr::parse_worker::test_parsers(b),
+        parsers: holl::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: Path::new("/nonexistent").to_path_buf(),

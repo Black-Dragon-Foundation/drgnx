@@ -16,7 +16,7 @@
 
 use glugg::proto::{In, Out};
 use glugg::registry::{self, Record};
-use ratatoskr::term::{Sink, Spawn, Terms};
+use holl::term::{Sink, Spawn, Terms};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,7 +38,7 @@ fn worker_bin() -> String {
 }
 
 fn systemctl(b: &saman::Blocking, args: &[&str]) -> bool {
-    ratatoskr::proc::Command::new("systemctl")
+    holl::proc::Command::new("systemctl")
         .arg("--user")
         .args(args)
         .status(b)
@@ -92,7 +92,7 @@ fn worker_survives_hub_restart_under_kill_mode_mixed() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
             assert!(
-                ratatoskr::exec::unit::systemd_user(b),
+                holl::exec::unit::systemd_user(b),
                 "a user systemd (the fake runner's)"
             );
             let home = stig::var(stig::HOME_VAR).unwrap_or_else(|| "/tmp".into());
@@ -101,7 +101,7 @@ fn worker_survives_hub_restart_under_kill_mode_mixed() {
             let unit = format!("drgnx-term-hub-{}", std::process::id());
             let me = std::env::current_exe().unwrap();
             let env = |k: &str| format!("{k}={}", stig::var(k).unwrap_or_default());
-            let ok = ratatoskr::proc::Command::new("systemd-run")
+            let ok = holl::proc::Command::new("systemd-run")
                 .args([
                     "--user",
                     "--quiet",
@@ -144,7 +144,7 @@ fn worker_survives_hub_restart_under_kill_mode_mixed() {
                 (!systemctl(b, &["is-active", "--quiet", &unit])).then_some(())
             });
             assert!(
-                ratatoskr::term::adopt::alive(b, &before),
+                holl::term::adopt::alive(b, &before),
                 "the worker outlived the hub's cgroup"
             );
             assert_eq!(
@@ -205,7 +205,7 @@ fn cgroup_memory_limit_reaches_scope() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
             assert!(
-                ratatoskr::exec::unit::systemd_user(b),
+                holl::exec::unit::systemd_user(b),
                 "a user systemd (the fake runner's)"
             );
             let home = stig::var(stig::HOME_VAR).unwrap_or_else(|| "/tmp".into());
@@ -239,7 +239,7 @@ fn cgroup_memory_limit_reaches_scope() {
                 .expect("the terminal starts");
             let scope = format!("drgnx-term-{}.scope", rec.id);
             let shown = skuld::wait_until("the scope's limits", WAIT, || {
-                let out = ratatoskr::proc::Command::new("systemctl")
+                let out = holl::proc::Command::new("systemctl")
                     .args([
                         "--user",
                         "show",

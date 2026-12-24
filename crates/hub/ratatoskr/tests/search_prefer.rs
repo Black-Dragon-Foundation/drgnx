@@ -8,6 +8,10 @@
 #![cfg(feature = "test-hooks")]
 
 use draugr::StdChild as Child;
+use holl::dispatch::Caller;
+use holl::gateway::Gate;
+use holl::proc::{Command, Io};
+use holl::settings::providers::ChainStep;
 use hrafn::Lag;
 use hrafn_embed::default_model;
 use hrafn_embed::fingerprint::Fingerprint;
@@ -16,10 +20,6 @@ use muninn::search::worker::{WorkerEmbedder, WorkerSpec};
 use muninn::search::{DocEmbedder, builtin_identity, prefer};
 use norn::deny::SharedDeny;
 use norn::store::CoordDb;
-use ratatoskr::dispatch::Caller;
-use ratatoskr::gateway::Gate;
-use ratatoskr::proc::{Command, Io};
-use ratatoskr::settings::providers::ChainStep;
 use runstav::methods::gateway::{ProviderConfig, SpendParams};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};

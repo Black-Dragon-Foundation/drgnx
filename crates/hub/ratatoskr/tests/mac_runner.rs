@@ -14,12 +14,12 @@
 
 use crate::support::{self, BIN, Root};
 use forseti::{Expect, JobSpec, Kind, Lane, Priority, Range, Weight};
-use ratatoskr::runners::link::LinkEvent;
-use ratatoskr::runners::local::{Admission, LocalRunner};
-use ratatoskr::runners::queue::{Outcome, Placement, Queue, QueueCfg, SendMode, Submit};
-use ratatoskr::runners::registry::{Cfg, MAC_BUNDLE, MemStore, Registry};
-use ratatoskr::runners::sync::{self, Frozen, Visibility};
-use ratatoskr::runners::transport::OpensshTransport;
+use holl::runners::link::LinkEvent;
+use holl::runners::local::{Admission, LocalRunner};
+use holl::runners::queue::{Outcome, Placement, Queue, QueueCfg, SendMode, Submit};
+use holl::runners::registry::{Cfg, MAC_BUNDLE, MemStore, Registry};
+use holl::runners::sync::{self, Frozen, Visibility};
+use holl::runners::transport::OpensshTransport;
 use runstav::methods::runners::AddParams;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -40,7 +40,7 @@ fn host() -> String {
 
 /// SCRIPT's stdout as the runner account; panics when it fails.
 fn sh(b: &saman::Blocking, script: &str) -> String {
-    let out = ratatoskr::proc::Command::new("ssh")
+    let out = holl::proc::Command::new("ssh")
         .args(["-o", "BatchMode=yes", &host(), script])
         .output(b)
         .expect("ssh");
@@ -54,7 +54,7 @@ fn sh(b: &saman::Blocking, script: &str) -> String {
 
 /// SCRIPT's output as the runner account, whatever its exit (for a report written while a row fails).
 fn sh_lossy(b: &saman::Blocking, script: &str) -> String {
-    match ratatoskr::proc::Command::new("ssh")
+    match holl::proc::Command::new("ssh")
         .args(["-o", "BatchMode=yes", &host(), script])
         .output(b)
     {
@@ -159,7 +159,7 @@ fn lane_bundle() -> PathBuf {
 struct Hub {
     _owners: saman::tree::Tree,
     reg: Arc<Registry>,
-    q: ratatoskr::runners::queue::TestQueue,
+    q: holl::runners::queue::TestQueue,
     events: UnboundedReceiver<LinkEvent>,
     outcomes: Vec<Outcome>,
     dir: PathBuf,
@@ -339,7 +339,7 @@ fn freeze(b: &saman::Blocking, work: &Path, blobs: &Path) -> Frozen {
 
 /// The user's git in DIR: no system or global config, a fixed identity.
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
-    let out = ratatoskr::proc::Command::new("git")
+    let out = holl::proc::Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -560,7 +560,7 @@ impl OnMac {
 
     /// `ratatoskr ARGS` in DIR against this hub: its exit code and its output.
     fn cli(&self, b: &saman::Blocking, dir: &Path, args: &[&str]) -> (i32, String) {
-        let out = ratatoskr::proc::Command::new(BIN)
+        let out = holl::proc::Command::new(BIN)
             .args(args)
             .env_clear()
             .envs(self.root.vars())
@@ -608,7 +608,7 @@ impl OnMac {
         let out = self.root.dir.path().join(format!("out-{tag}"));
         let (w, o) = (wt.display().to_string(), out.display().to_string());
         let tag = format!("tag={tag}");
-        let ran = ratatoskr::proc::Command::new(BIN)
+        let ran = holl::proc::Command::new(BIN)
             .args(["jobs", "check", &w, &tag, stage, "--wait", "--out", &o])
             .env_clear()
             .envs(self.root.vars())
@@ -635,7 +635,7 @@ impl OnMac {
         let (_, jobs) = self.cli(b, wt, &["jobs", "--once"]);
         let on_mac = "ps -axo pid,ppid,etime,stat,command; for p in $(pgrep -f 'sleipnir serve'); do lsof -p $p; \
                       sample $p 3 -file /dev/stdout; done";
-        let mac = ratatoskr::proc::Command::new("ssh")
+        let mac = holl::proc::Command::new("ssh")
             .args([host().as_str(), on_mac])
             .env_clear()
             .envs(self.root.vars())
@@ -982,7 +982,7 @@ mod rows {
             // the ssh master killed, as a dropped connection would end it (`-O stop` keeps open sessions by design): the
             // link is lost, the job runs on
             let run = dir.path().join("run");
-            let killed = ratatoskr::proc::Command::new("pkill")
+            let killed = holl::proc::Command::new("pkill")
                 .args(["-KILL", "-f", &run.display().to_string()])
                 .status_async()
                 .await

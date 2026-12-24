@@ -8,12 +8,12 @@ use crate::support::FAILED_AFTER;
 use crate::support::{self, SETTLED_AFTER, wait_with_hub};
 use bifrost::Uri;
 use draugr::StdChild as Child;
+use holl::proc::{Command, Io};
+use holl::settings;
 use hrafn_embed::cache::{self, ModelState, model_dir};
 use hrafn_embed::{Arch, EngineAsset, ModelFile, ModelSpec, download_bytes};
 use muninn::search::engine_install;
 use muninn::search::{Consent, DownloadError, download, model_base};
-use ratatoskr::proc::{Command, Io};
-use ratatoskr::settings;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader};
@@ -654,7 +654,7 @@ fn no_download_on_an_idle_path() {
             &["add", "-A"],
             &["commit", "-q", "-m", "one"],
         ] {
-            let st = ratatoskr::proc::Command::new("git")
+            let st = holl::proc::Command::new("git")
                 .arg("-C")
                 .arg(&proj)
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])

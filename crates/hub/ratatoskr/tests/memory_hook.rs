@@ -3,11 +3,11 @@
 //!
 //! test-pattern: pure (D): values in, values out.
 
-use ratatoskr::agents_kit::events::{
+use holl::agents_kit::events::{
     CAPTURE_ASK, capture, context_output, corrections, looks_like_memory, recalled_text, route_of,
     route_refused_output, routed_output, stop_block,
 };
-use ratatoskr::agents_kit::hook::Context;
+use holl::agents_kit::hook::Context;
 use serde_json::{Value, json};
 
 fn cx() -> Context {

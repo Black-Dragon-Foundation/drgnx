@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-    let st = ratatoskr::proc::Command::new("git")
+    let st = holl::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -75,7 +75,7 @@ async fn open_judged(
         caches: Caches::new(state),
         state: state.to_path_buf(),
         deny: SharedDeny::load(b, home, &home.join(".config/drgnx")),
-        parsers: ratatoskr::parse_worker::test_parsers(b),
+        parsers: holl::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: home.join("power"),

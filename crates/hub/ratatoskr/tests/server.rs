@@ -3,7 +3,7 @@
 
 use crate::support;
 
-use ratatoskr::proc::{Command, Io};
+use holl::proc::{Command, Io};
 use runstav::paths;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -26,7 +26,7 @@ fn mode(b: &saman::Blocking, p: &Path) -> u32 {
 fn methods_prints_the_registry_in_code() {
     saman::entry(|b| {
         let run = |flag: &str| {
-            let out = ratatoskr::proc::Command::new(BIN)
+            let out = holl::proc::Command::new(BIN)
                 .args(["methods", flag])
                 .output(b)
                 .unwrap();
@@ -38,7 +38,7 @@ fn methods_prints_the_registry_in_code() {
         let table = run("--markdown");
         assert!(table.starts_with("| Method | Class |"), "{table}");
         assert_eq!(table, runstav::registry::markdown_table());
-        let out = ratatoskr::proc::Command::new(BIN)
+        let out = holl::proc::Command::new(BIN)
             .arg("methods")
             .output(b)
             .unwrap();
@@ -49,7 +49,7 @@ fn methods_prints_the_registry_in_code() {
 
 #[test]
 fn peer_uid_is_checked() {
-    use ratatoskr::conn::peer_allowed;
+    use holl::conn::peer_allowed;
     assert!(peer_allowed(1000, 1000));
     assert!(!peer_allowed(1001, 1000), "another user");
     assert!(!peer_allowed(0, 1000), "root is another uid too");
@@ -119,7 +119,7 @@ fn two_hubs_started_together_serve_exactly_one() {
 #[test]
 fn the_path_is_statted_not_proc_self_exe() {
     saman::entry(|b| {
-        use ratatoskr::idle::ExeWatch;
+        use holl::idle::ExeWatch;
         let dir = tempfile::tempdir().unwrap();
         let sleep = ["/usr/bin/sleep", "/bin/sleep"]
             .into_iter()
@@ -193,7 +193,7 @@ fn the_stop_command_ends_a_hub_and_signals_nothing_for_a_stale_lock() {
         let root = Root::new(b);
         let socket = root.socket(b);
         let stop = |extra: &[&str]| {
-            ratatoskr::proc::Command::new(BIN)
+            holl::proc::Command::new(BIN)
                 .arg("stop")
                 .args(extra)
                 .env_clear()
@@ -1020,8 +1020,8 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
 
 /// `ratatoskr stop`/`ensure` in ROOT's environment, with ARGS.
 #[cfg(feature = "test-hooks")]
-fn cli(b: &saman::Blocking, root: &Root, args: &[&str]) -> ratatoskr::proc::Output {
-    ratatoskr::proc::Command::new(BIN)
+fn cli(b: &saman::Blocking, root: &Root, args: &[&str]) -> holl::proc::Output {
+    holl::proc::Command::new(BIN)
         .args(args)
         .env_clear()
         .envs(root.vars())
@@ -1032,7 +1032,7 @@ fn cli(b: &saman::Blocking, root: &Root, args: &[&str]) -> ratatoskr::proc::Outp
 /// `ensure` in ROOT, then `stop` of the hub it started (none: nothing to stop): what `ensure` answered. The socket's folder
 /// is there first, as after any earlier start: the wait for the new hub watches it.
 #[cfg(feature = "test-hooks")]
-fn ensure_then_stop(b: &saman::Blocking, root: &Root) -> ratatoskr::proc::Output {
+fn ensure_then_stop(b: &saman::Blocking, root: &Root) -> holl::proc::Output {
     paths::private_dir(b, root.socket(b).parent().unwrap()).unwrap();
     let budget = FAILED_AFTER.as_secs().to_string();
     let out = cli(b, root, &["ensure", "--timeout", &budget]);

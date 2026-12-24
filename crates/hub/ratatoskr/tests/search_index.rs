@@ -12,6 +12,8 @@
 #![cfg(feature = "test-hooks")]
 
 use draugr::StdChild as Child;
+use holl::clock;
+use holl::proc::{Command, Io};
 use muninn::search::DocEmbedder;
 use muninn::search::project::{
     Doubt, Project, ProjectError, ProjectSpec, Status, Tier2, TreeState, UnwatchedWhy, Wait,
@@ -19,8 +21,6 @@ use muninn::search::project::{
 };
 use muninn::search::worker::{WorkerEmbedder, WorkerSpec};
 use norn::deny::SharedDeny;
-use ratatoskr::clock;
-use ratatoskr::proc::{Command, Io};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -482,7 +482,7 @@ fn an_idle_exit_of_the_embed_worker_is_not_a_crash() {
 }
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-    let st = ratatoskr::proc::Command::new("git")
+    let st = holl::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -562,7 +562,7 @@ fn project_spec_on(
         caches: muninn::search::caches::Caches::new(f.state.path()),
         state: f.state.path().to_path_buf(),
         deny: SharedDeny::load(b, f.home.path(), &f.home.path().join(".config/drgnx")),
-        parsers: ratatoskr::parse_worker::test_parsers(b),
+        parsers: holl::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: embedders
             .into_iter()
@@ -797,7 +797,7 @@ fn denied_root_refused_and_canary_never_embedded() {
             caches: muninn::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
             deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
-            parsers: ratatoskr::parse_worker::test_parsers(b),
+            parsers: holl::parse_worker::test_parsers(b),
             config: hrafn::Config::default(),
             embedders: vec![],
             power_root: PathBuf::from("/nonexistent"),
@@ -2454,11 +2454,7 @@ fn a_grammar_built_later_makes_the_tick_parse_again_without_an_edit() {
             );
 
             // the grammar is built: the next tick parses the unedited file again
-            assert!(
-                parsers
-                    .replace(ratatoskr::parse_worker::test_set(b))
-                    .moved()
-            );
+            assert!(parsers.replace(holl::parse_worker::test_set(b)).moved());
             assert!(
                 p.run_due().await.unwrap().is_some(),
                 "the moved stamp runs tier 1"

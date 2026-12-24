@@ -7,11 +7,11 @@
 //! adds the user's cancel. A second core holds two attempts' rows (`every_order_each_row_counted_once_latest_wins`).
 
 use hofr::{JobRef, Nonce};
-use ratatoskr::runners::attempts::{
+use holl::runners::attempts::{
     AttemptState, Core as Attempts, Effect, Event, Listed, ListedState, PREEMPTED, Rows,
     union_result,
 };
-use ratatoskr::runners::health::{StrikeCtx, is_strike};
+use holl::runners::health::{StrikeCtx, is_strike};
 use serde_json::{Value, json};
 use skuld::{Bound, Core, Partial, every_order, random_orders};
 

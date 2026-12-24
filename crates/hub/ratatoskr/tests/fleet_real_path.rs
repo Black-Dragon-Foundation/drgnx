@@ -15,13 +15,13 @@
 #![cfg(target_os = "linux")]
 
 use crate::support::{BIN, Hub, Root};
-use ratatoskr::runners::job::{Kind, Phase, Site, Store};
+use holl::runners::job::{Kind, Phase, Site, Store};
 use std::path::{Path, PathBuf};
 
 /// `ssh -F <harness config> r1 SCRIPT`'s stdout; panics when it fails.
 pub(crate) fn on_r1(b: &saman::Blocking, script: &str) -> String {
     let config = format!("{}/.ssh/config", stig::var(stig::HOME_VAR).unwrap());
-    let out = ratatoskr::proc::Command::new("ssh")
+    let out = holl::proc::Command::new("ssh")
         .args(["-F", &config, "-o", "BatchMode=yes", "r1"])
         .arg(script)
         .output(b)
@@ -53,7 +53,7 @@ pub(crate) fn cli(
     dir: &Path,
     args: &[&str],
 ) -> (i32, String) {
-    let out = ratatoskr::proc::Command::new(bin)
+    let out = holl::proc::Command::new(bin)
         .args(args)
         .env_clear()
         .envs(root.vars())
@@ -86,7 +86,7 @@ pub(crate) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
         "commit.gpgsign=false",
     ];
     all.extend_from_slice(args);
-    let out = ratatoskr::proc::Command::new("git")
+    let out = holl::proc::Command::new("git")
         .current_dir(dir)
         .args(&all)
         .output(b)

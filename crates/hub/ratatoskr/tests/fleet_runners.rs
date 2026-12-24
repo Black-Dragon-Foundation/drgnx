@@ -16,13 +16,11 @@
 
 use forseti::{Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, Weight};
 use hofr::{AttemptState, Frame, JobRef, Nonce, PROTO_VERSION};
-use ratatoskr::proc::Command;
-use ratatoskr::runners::link::{LinkEvent, Route, Session};
-use ratatoskr::runners::local::{Admission, LocalRunner};
-use ratatoskr::runners::queue::{
-    Outcome, Placement, Queue, QueueCfg, RemoteRunner, SendMode, Submit,
-};
-use ratatoskr::runners::transport::{Channel, Channels};
+use holl::proc::Command;
+use holl::runners::link::{LinkEvent, Route, Session};
+use holl::runners::local::{Admission, LocalRunner};
+use holl::runners::queue::{Outcome, Placement, Queue, QueueCfg, RemoteRunner, SendMode, Submit};
+use holl::runners::transport::{Channel, Channels};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -134,7 +132,7 @@ impl Route for OneLog {
 struct Link {
     session: Session,
     events: UnboundedReceiver<LinkEvent>,
-    child: ratatoskr::proc::Piped,
+    child: holl::proc::Piped,
 }
 
 impl Link {
@@ -163,7 +161,7 @@ fn serve(
     root: &str,
     prefix: &str,
     hub: &str,
-) -> (Channels, ratatoskr::proc::Piped) {
+) -> (Channels, holl::proc::Piped) {
     serve_with(b, runner, root, prefix, hub, "")
 }
 
@@ -175,8 +173,8 @@ fn serve_with(
     prefix: &str,
     hub: &str,
     extra: &str,
-) -> (Channels, ratatoskr::proc::Piped) {
-    let mut child = ratatoskr::proc::Command::new("ssh")
+) -> (Channels, holl::proc::Piped) {
+    let mut child = holl::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(format!(
             "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub} {extra}"
@@ -311,9 +309,9 @@ fn queue_with_r1(
     hub: &str,
     img: &str,
 ) -> (
-    ratatoskr::runners::queue::TestQueue,
+    holl::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
-    ratatoskr::proc::Piped,
+    holl::proc::Piped,
 ) {
     // this machine takes light jobs only, but while its heavy mode is on: the rows may place a heavy job here
     let local = LocalRunner::new(b, Admission::Fixed(1), dir);
@@ -688,7 +686,7 @@ mod queue {
 
 mod drill {
     use super::*;
-    use ratatoskr::runners::queue::{ROWS, Suite};
+    use holl::runners::queue::{ROWS, Suite};
 
     /// [`drive`], with a lost link handed to the queue as the hub's own loop does.
     async fn drive_through_losses<T>(
