@@ -136,7 +136,7 @@ up() {
     run_ip=(); [ -z "$rootfs" ] || run_ip=(--ip "$OFFLINE_NET.$((10 + i))")
     podman run -d --name "$(name r$i)" --hostname "r$i" --network "$NET" --network-alias "r$i" \
       ${run_ip[@]+"${run_ip[@]}"} ${hosts[@]+"${hosts[@]}"} \
-      --memory 3g --memory-swap 3g --systemd=always ${devs[@]+"${devs[@]}"} \
+      --memory 3g --memory-swap 4g --systemd=always ${devs[@]+"${devs[@]}"} \
       --security-opt label=disable --security-opt unmask=ALL --cap-add SYS_ADMIN ${DRGNX_FLEET_RUNNER_OPTS:-} \
       --sysctl net.ipv4.ip_unprivileged_port_start=22 \
       -v "$STATE/load-base-caps.conf:/etc/systemd/system/fleet-load-base.service.d/caps.conf:ro" \

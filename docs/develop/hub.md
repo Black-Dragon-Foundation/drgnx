@@ -6075,8 +6075,11 @@ the job store, never from the frame.
 - A runner freezes the attempt (a safety step: no round trip) and reports the fact with a `froze` frame (`need_mib`, the
   `signal` and its `pct`, `since_ms`, `box_left_s`). The queue applies `Event::Froze` for the job's current attempt; a
   frame for another attempt changes nothing. The store notes the attempt (`Job::frozen_attempt`). The deadline is a
-  backstop: the hub's now plus `box_left_s` plus the runner's `freeze-max` (the runner kills a freeze past `freeze-max`
-  itself).
+  backstop: the hub's now plus `box_left_s` plus the runner's `freeze-max` (after `freeze-max` the runner lets the job go on,
+  or ends it on a machine with a user at it).
+- **The priority of a running job** (`Queue::tell_priorities`, in each placing pass): when the effective priority of an open
+  attempt changes (a job of another priority starts or stops to wait for it), the hub says it to the runner with a
+  `priority` frame. `Remote::prio_told` holds what each runner heard on this link.
 - **Thaw.** The runner thaws the job and sends `thawed` (`frozen_ms`). The queue grows the attempt's time box by the
   frozen time (`Attempts::boxed`: frozen time is not run time) and applies `Event::Thawed`. The hub never thaws a
   controller's freeze; its `thaw` frame is only the user's `jobs resume`.

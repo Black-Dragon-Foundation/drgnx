@@ -284,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_import_says_what_podman_said_and_a_slow_one_is_killed() {
+    fn a_failed_import_says_what_podman_said() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let p = fake_podman(
@@ -295,35 +295,33 @@ mod tests {
             let e =
                 ensure_image(b, &p, &[], &image_tar(b"px"), Duration::from_secs(20)).unwrap_err();
             assert!(e.to_string().contains("no space left"), "{e}");
-            let t2 = tempfile::tempdir().unwrap();
+        })
+        .unwrap();
+    }
+
+    /// [D] (the proof run ipf11: the relay image's import had the same fixed bound as the podman calls of F3) The limit is the
+    /// window of `draugr`'s supervised run, not a deadline: a podman that hangs is killed within it (it would end by itself
+    /// after 30 s, with success), in the words that only that run has. That a slow podman which works outlives its window
+    /// is the rule of that run, and `draugr`'s own test.
+    #[test]
+    fn an_import_that_hangs_is_ended_by_the_supervised_run_with_the_limit_as_its_window() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
             let p = fake_podman(
                 b,
-                t2.path(),
+                t.path(),
                 "[ \"$1 $2\" = \"image exists\" ] && exit 1\nexec sleep 30",
             );
             let e = ensure_image(b, &p, &[], &image_tar(b"px"), Duration::from_millis(300))
                 .unwrap_err();
             assert!(e.to_string().contains("no progress"), "{e}");
             assert_eq!(e.kind(), villa::Kind::Timeout);
-        })
-        .unwrap();
-    }
-
-    /// [D] (the proof run ipf11: the relay image's import has the same fixed bound as the podman calls of F3) A podman that
-    /// is slow but works for many times the limit still imports the image; the limit is a window without progress.
-    #[test]
-    fn a_slow_import_that_works_is_not_killed() {
-        saman::entry(|b| {
-            let t = tempfile::tempdir().unwrap();
-            let p = fake_podman(
-                b,
-                t.path(),
-                "[ \"$1 $2\" = \"image exists\" ] && exit 1\ncat > /dev/null\n\
-                 i=0; while [ $i -lt 3000000 ]; do i=$((i+1)); done\nexit 0",
+            let run = std::error::Error::source(&e).map(ToString::to_string);
+            assert!(
+                run.as_deref()
+                    .is_some_and(|r| r.starts_with("the child made no progress for")),
+                "another run ended it: {run:?}"
             );
-            let tar = image_tar(b"px");
-            let image = ensure_image(b, &p, &[], &tar, Duration::from_millis(100)).unwrap();
-            assert_eq!(image, image_ref(&tar));
         })
         .unwrap();
     }

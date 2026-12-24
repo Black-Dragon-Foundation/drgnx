@@ -88,7 +88,7 @@ fn a_key_that_ended_oom_at_its_cap_needs_more_than_the_old_written_ceiling() {
     );
     let need = (4566.0 * forseti::estimate::OOM_BUMP).ceil() as u64;
     assert!(need > 5120);
-    assert_eq!(forseti::grant::reserve_mib(&e, 0), need);
+    assert_eq!(forseti::grant::reserve_mib(&e, 0, 0), need);
 }
 
 /// [D] pure: a peak measured while the run was disturbed (memory under pressure, paused, squeezed) never lowers the

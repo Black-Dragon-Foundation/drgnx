@@ -1467,7 +1467,8 @@ fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
             let q2 = q.clone();
             let (cands, off) = q.core(move |st| {
                 let qj = st.job("x1").unwrap();
-                q2.candidates(st, &Queue::forseti_job(&qj), &qj, Some(101))
+                let at = Some((101, forseti::Priority::P3));
+                q2.candidates(st, &Queue::forseti_job(&qj), &qj, at)
             });
             assert!(cands.iter().all(|c| c.name != LOCAL), "{cands:?}");
             assert!(

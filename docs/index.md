@@ -24,6 +24,9 @@ any other way, a documentation page and a conformance test. Feature code starts 
 
 ## How the code is organised
 
+The [interactive architecture map](architecture/map.html) shows the whole system. Click a box to go inside it, down to
+the crates.
+
 One Cargo workspace:
 
 | Path | What it holds |

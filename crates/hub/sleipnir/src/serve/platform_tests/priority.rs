@@ -40,7 +40,7 @@ fn an_urgent_head_on_a_full_machine_freezes_starts_and_thaws() {
                     need_mib: 8000,
                     current_mib: 8000,
                     peak_mib: 8000,
-                    mem_some_us: 0,
+                    ..JobRead::default()
                 },
             );
         }

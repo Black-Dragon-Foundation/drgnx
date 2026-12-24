@@ -1,0 +1,642 @@
+// The C4 model of drgnx, drawn by LikeC4 (https://likec4.dev). map.html beside it is built from this file:
+// likec4 build --output-single-file --use-hash-history
+specification {
+  tag dev
+  element person { style { shape person
+    color secondary } }
+  element outside { style { color muted } }
+  element system { style { color primary
+    size large } }
+  element container { style { color primary } }
+  element component { style { color indigo } }
+  element crate { style { color slate } }
+  element database { style { shape storage
+    color amber } }
+  relationship owns { line dotted }
+}
+model {
+  you = person 'You' { description 'You write code, start agents, and decide what they may do.' }
+  programs = outside 'Agent programs' { technology 'Claude Code, Codex, opencode, …'
+    description 'The agents that you already use.' }
+  models = outside 'Model providers' { description 'Cloud or local models that answer the agents.' }
+  repos = outside 'Your projects' { description 'The files and git repositories on your disk.'
+    style { shape storage } }
+  drgnx = system 'drgnx' {
+    description 'An editor, and a hub that agents and people share.'
+    editor = container 'Editor' {
+      #dev
+      technology 'native Rust program'
+      description 'The window: text, panels and views. It draws everything itself.'
+      c_app = crate 'app' { description 'the editor program' }
+      c_erindi = crate 'erindi' { description 'The editor’s async client of the hub' }
+      c_vefr = crate 'vefr' { description 'The editor’s text' }
+      c_skra = crate 'skra' { description 'The event record' }
+      c_hlidskjalf = crate 'hlidskjalf' { description 'A buffer text’s line model' }
+      c_skjal = crate 'skjal' { description 'The document' }
+      c_skuggsja = crate 'skuggsja' { description 'The buffer’s display layers' }
+      c_smidja = crate 'smidja' { description 'The workbench model' }
+      c_tafl = crate 'tafl' { description 'The UI’s reactive engine' }
+      c_sja = crate 'sja' { description 'A hub-fed view’s model' }
+      c_stafr = crate 'stafr' { description 'The text stack' }
+      c_glitnir = crate 'glitnir' { description 'The editor’s compositor library' }
+      c_logi = crate 'logi' { description 'Logi : the editor’s transient GPU path' }
+      c_skel = crate 'skel' { description 'Skel, drgnx’s native shell layer' }
+      c_mynd = crate 'mynd' { description 'The UI’s documents' }
+      c_greidi = crate 'greidi' { description 'The accessibility tree' }
+    }
+    cli = container 'Command line' {
+      technology 'ratatoskr'
+      description 'Each command asks the hub.'
+      c_kvedja = crate 'kvedja' { description 'The greeting' }
+      c_heiti = crate 'heiti' { description 'The command line' }
+    }
+    ext = container 'Extensions' {
+      #dev
+      technology 'Luau, WebAssembly'
+      description 'Your own additions to the editor.'
+      c_mal = crate 'mal' { description 'The extension API’s WIT package' }
+      c_mal_gen = crate 'mal-gen' { description 'The binding generator' }
+      c_sattr = crate 'sattr' { description 'The extension API' }
+    }
+    helpers = container 'Helper processes' {
+      technology 'one process each'
+      description 'A terminal, or the browser of an agent.'
+      c_glugg = crate 'glugg' { description 'Drgnx’s terminal worker' }
+      c_ghostty_vt_sys = crate 'ghostty-vt-sys' { description 'the terminal engine' }
+      c_kanna = crate 'kanna' { description 'The agent’s browser' }
+      c_heimdall = crate 'heimdall' { description 'The CDP broker’s pure part' }
+    }
+    runner = container 'Runner' {
+      technology 'sleipnir'
+      description 'On each build machine. Runs each job in its own container.'
+      c_sleipnir = crate 'sleipnir' { description 'The runner: the machine probe and executor on Linux' }
+      c_ferja = crate 'ferja' { description 'A networked container job’s relay sidecar' }
+    }
+    hub = container 'Hub' {
+      technology 'one background process for each user'
+      description 'Holds the state, and does the work for the editor, the command line and the agents.'
+      door = component 'Front door' {
+        description 'Where every program meets the hub.'
+        protocol = component 'Protocol' {
+          technology 'JSON lines over a Unix socket'
+          description 'Proves who asks, checks the class of the call, and sends it to its owner.'
+          c_runstav = crate 'runstav' { description 'The hub protocol’s contract' }
+          c_rodd = crate 'rodd' { description 'Hub-built view rows' }
+          c_kall = crate 'kall' { description 'The hub’s call to the editors' }
+          c_ratatoskr = crate 'ratatoskr' { description 'the hub, and the program of the command line' }
+        }
+        tools = component 'Agent tools' {
+          technology 'MCP server'
+          description 'The same tools for every agent program: search, work, memory, edits.'
+          c_mimir = crate 'mimir' { description 'A tools-only MCP server for both protocol eras' }
+          c_verk = crate 'verk' { description 'The coordination tools' }
+          c_hefill = crate 'hefill' { description 'The agent workbench’s core' }
+        }
+        watch = component 'Watch' {
+          technology 'control thread'
+          description 'Notices a hub that stands still, writes down its state, and ends it when nothing else helps.'
+        }
+      }
+      agentwork = component 'Agent control' {
+        description 'Runs agents and keeps them inside what you allow.'
+        sessions = component 'Agent sessions' {
+          technology 'ACP client'
+          description 'Starts agents, keeps their turns, and can rewind or fork a session.'
+          c_einherjar = crate 'einherjar' { description 'The hub’s agent sessions' }
+          c_hermod = crate 'hermod' { description 'An ACP client on the schema crate' }
+          c_fylgja = crate 'fylgja' { description 'What goes with every agent session and outlives it' }
+          c_minni = crate 'minni' { description 'Other agent CLIs’ session files read into transcript entries' }
+          c_las = crate 'las' { description 'The agent CLIs’ lock' }
+        }
+        control = component 'Permissions and plans' {
+          description 'Decides what an agent may do. Runs plans, budgets and reviews.'
+          c_stjorn = crate 'stjorn' { description 'The hub’s control layer' }
+          c_starf = crate 'starf' { description 'The hub’s work facts' }
+          c_vordr = crate 'vordr' { description 'The orchestration gates’ pure core' }
+          c_vegvisir = crate 'vegvisir' { description 'The Work space’s map core' }
+        }
+        gateway = component 'Model gateway' {
+          description 'Holds your provider keys in memory, forwards model calls, and counts the cost.'
+          c_bifrost = crate 'bifrost' { description 'The gateway: admission' }
+        }
+        sandbox = component 'Sandbox' {
+          technology 'bwrap, Landlock, seccomp, Seatbelt'
+          description 'Walls that the operating system enforces around an agent.'
+          c_gleipnir = crate 'gleipnir' { description 'The sandbox: a spec' }
+          c_dromi = crate 'dromi' { description 'The second fetter' }
+          c_njosn = crate 'njosn' { description 'The one seccomp reader' }
+        }
+        plugins = component 'Plugins' {
+          technology 'WebAssembly'
+          description 'Plugins that give agents more tools, after your approval.'
+          c_brokkr = crate 'brokkr' { description 'The plugin host' }
+          c_safn = crate 'safn' { description 'The hub’s collection' }
+        }
+      }
+      knowledge = component 'Knowledge' {
+        description 'What the project knows: its code, its work and its changes.'
+        search = component 'Search' {
+          technology 'Hrafn'
+          description 'Finds exact text, symbols and meaning in each project and worktree.'
+          c_muninn = crate 'muninn' { description 'The hub’s memory' }
+          c_hrafn = crate 'hrafn' { description 'Code search: the code store' }
+          c_hrafn_embed = crate 'hrafn-embed' { description 'Hrafn’s model table' }
+          c_skald = crate 'skald' { description 'The language pack format' }
+          c_skynja = crate 'skynja' { description 'The GPU as NVIDIA’s driver library tells it' }
+        }
+        records = component 'Work and memory' {
+          description 'Tasks, plans, decisions, notes and memory.'
+          c_norn = crate 'norn' { description 'Work.db’s coordination writer' }
+          c_saga = crate 'saga' { description 'The org folder’s record formats' }
+        }
+        history = component 'Edit history' {
+          #dev
+          description 'Each edit as an event, undo for each writer, and git.'
+          c_spor = crate 'spor' { description 'The trail: the hub’s streams of events' }
+          c_bru = crate 'bru' { description 'The bridge: a stream out as git commits and the stream/<task> mirror' }
+        }
+      }
+      work = component 'Jobs and debugging' {
+        description 'Runs and inspects programs.'
+        jobs = component 'Jobs' {
+          technology 'queue and scheduler'
+          description 'Puts builds and tests in order, picks a machine, and reuses results.'
+          c_leidangr = crate 'leidangr' { description 'The hub’s jobs and runners' }
+          c_forseti = crate 'forseti' { description 'The scheduler core' }
+        }
+        debug = component 'Debugger' {
+          technology 'DAP'
+          description 'Breakpoints, recorded runs and notebooks.'
+          c_skyggna = crate 'skyggna' { description 'The hub’s debugger' }
+          c_vor = crate 'vor' { description 'A Debug Adapter Protocol client on tokio' }
+          c_bok = crate 'bok' { description 'The hub’s Jupyter notebooks' }
+          c_spegill = crate 'spegill' { description 'The hub’s mirror' }
+        }
+      }
+      base = component 'Foundations' {
+        description 'Every part of the hub stands on these.'
+        platform = component 'Platform' {
+          description 'Stores, the change bus, settings, processes, files and time.'
+          c_urdr = crate 'urdr' { description 'A small SQLite store' }
+          c_straumr = crate 'straumr' { description 'The change bus' }
+          c_hattr = crate 'hattr' { description 'The hub’s settings' }
+          c_vitni = crate 'vitni' { description 'The hub’s witness' }
+          c_draugr = crate 'draugr' { description 'Ratatoskr’s process control' }
+          c_hlaup = crate 'hlaup' { description 'Files written or copied and then run' }
+          c_eitri = crate 'eitri' { description 'File access that never follows a link' }
+          c_eykt = crate 'eykt' { description 'The hub’s clock and its time-bound foundations' }
+          c_stund = crate 'stund' { description 'The time source the runtime’s timers read' }
+          c_stofn = crate 'stofn' { description 'The foundation of the hub' }
+        }
+        std = component 'Standards' {
+          description 'One owner for each common concern: errors, logs, secrets, settings, keys.'
+          c_annall = crate 'annall' { description 'Logging and the one way to print' }
+          c_bod = crate 'bod' { description 'Commands: one registry with arguments' }
+          c_hulda = crate 'hulda' { description 'Secrets that never print' }
+          c_kvardi = crate 'kvardi' { description 'Scale and zoom' }
+          c_lykill = crate 'lykill' { description 'Keys: one engine for chords' }
+          c_mot = crate 'mot' { description 'The UI kit’s token table' }
+          c_raun = crate 'raun' { description 'The test harness' }
+          c_saman = crate 'saman' { description 'Concurrency: the lock that survives a panic' }
+          c_skipan = crate 'skipan' { description 'Settings: one typed schema' }
+          c_spurn = crate 'spurn' { description 'Prompts: one non-blocking ask API' }
+          c_stig = crate 'stig' { description 'The editor’s directories' }
+          c_styri = crate 'styri' { description 'Control loops' }
+          c_tidindi = crate 'tidindi' { description 'Notices: one list of what wants attention' }
+          c_vag = crate 'vag' { description 'Measures the editor against its resource budgets' }
+          c_villa = crate 'villa' { description 'The one error type' }
+        }
+      }
+    }
+    data = container 'Databases' {
+      technology 'SQLite'
+      description 'Local files. Each table has one owner.'
+      style { shape storage
+    color amber }
+      db0 = database 'work.db' { description 'Tasks, plans, messages, memory' }
+      db1 = database 'jobs.db' { description 'Jobs, runners and results' }
+      db2 = database 'runtime.db' { description 'Sessions and what a restart needs' }
+      db3 = database 'streams/streams.db' { description 'Each edit' }
+      db4 = database 'hub/history.db' { description 'Past sessions' }
+      db5 = database 'code.db' { description 'Code index' }
+      db6 = database 'vectors/<fingerprint>.db' { description 'Vectors for search by meaning' }
+      db7 = database 'vector pack' { description 'Vectors that a project ships' }
+      db8 = database 'history/<id>.db' { description 'Commits, for search' }
+      db9 = database 'search.db' { description 'What search keeps' }
+      db10 = database 'decisions.db' { description 'Your grants and settings decisions' }
+    }
+    engine = container 'Embedding engine' { technology 'llama.cpp on your GPU'
+      description 'Turns code and text into vectors for search by meaning.' }
+  }
+  you -> drgnx.editor 'works in'
+  you -> drgnx.cli 'types commands'
+  drgnx.editor -> drgnx.hub.door.protocol 'asks and listens'
+  drgnx.cli -> drgnx.hub.door.protocol 'asks and listens'
+  drgnx.editor -> drgnx.ext 'loads'
+  programs -> drgnx.hub.door.tools 'use tools (MCP)'
+  programs -> drgnx.hub.agentwork.gateway 'call models'
+  drgnx.hub.agentwork.gateway -> models 'forwards calls'
+  drgnx.hub.agentwork.sessions -> programs 'starts (ACP)'
+  drgnx.hub.door.protocol -> drgnx.helpers 'starts'
+  drgnx.hub.work.jobs -> drgnx.runner 'sends jobs (SSH)'
+  drgnx.hub.knowledge.search -> drgnx.engine 'asks for vectors'
+  drgnx.hub.knowledge.search -> repos 'reads'
+  drgnx.hub.knowledge.history -> repos 'commits'
+  drgnx.hub.door.protocol -> drgnx.hub.agentwork.sessions 'steers'
+  drgnx.hub.door.protocol -> drgnx.hub.knowledge.search 'asks'
+  drgnx.hub.door.protocol -> drgnx.hub.work.jobs 'starts checks'
+  drgnx.hub.door.protocol -> drgnx.hub.work.debug 'steers'
+  drgnx.hub.door.tools -> drgnx.hub.knowledge.search 'finds code'
+  drgnx.hub.door.tools -> drgnx.hub.knowledge.records 'reads and writes'
+  drgnx.hub.door.tools -> drgnx.hub.knowledge.history 'changes files'
+  drgnx.hub.door.watch -> drgnx.hub.door.protocol 'is it alive?'
+  drgnx.hub.agentwork.sessions -> drgnx.hub.agentwork.control 'asks: allowed?'
+  drgnx.hub.agentwork.sessions -> drgnx.hub.agentwork.sandbox 'starts agents in'
+  drgnx.hub.agentwork.control -> drgnx.hub.agentwork.plugins 'approves'
+  drgnx.hub.knowledge.history -> drgnx.hub.agentwork.control 'asks: allowed?'
+  drgnx.hub.agentwork.control -> drgnx.hub.knowledge.records 'keeps plans in'
+  drgnx.editor.c_app -> drgnx.editor.c_erindi
+  drgnx.editor.c_app -> drgnx.editor.c_logi
+  drgnx.editor.c_app -> drgnx.editor.c_mynd
+  drgnx.editor.c_app -> drgnx.editor.c_skel
+  drgnx.editor.c_app -> drgnx.editor.c_smidja
+  drgnx.editor.c_skra -> drgnx.editor.c_vefr
+  drgnx.editor.c_hlidskjalf -> drgnx.editor.c_vefr
+  drgnx.editor.c_skjal -> drgnx.editor.c_skra
+  drgnx.editor.c_skuggsja -> drgnx.editor.c_skjal
+  drgnx.editor.c_skuggsja -> drgnx.editor.c_stafr
+  drgnx.editor.c_tafl -> drgnx.editor.c_sja
+  drgnx.editor.c_stafr -> drgnx.editor.c_glitnir
+  drgnx.editor.c_glitnir -> drgnx.editor.c_hlidskjalf
+  drgnx.editor.c_logi -> drgnx.editor.c_glitnir
+  drgnx.editor.c_skel -> drgnx.editor.c_glitnir
+  drgnx.editor.c_mynd -> drgnx.editor.c_greidi
+  drgnx.editor.c_mynd -> drgnx.editor.c_skuggsja
+  drgnx.editor.c_mynd -> drgnx.editor.c_tafl
+  drgnx.helpers.c_glugg -> drgnx.helpers.c_ghostty_vt_sys
+  drgnx.helpers.c_kanna -> drgnx.helpers.c_heimdall
+  drgnx.runner.c_sleipnir -> drgnx.runner.c_ferja
+  drgnx.hub.door.protocol.c_runstav -> drgnx.hub.door.protocol.c_rodd
+  drgnx.hub.door.protocol.c_kall -> drgnx.hub.door.protocol.c_runstav
+  drgnx.hub.door.protocol.c_ratatoskr -> drgnx.hub.door.protocol.c_kall
+  drgnx.hub.door.tools.c_verk -> drgnx.hub.door.tools.c_mimir
+  drgnx.hub.agentwork.sessions.c_einherjar -> drgnx.hub.agentwork.sessions.c_fylgja
+  drgnx.hub.agentwork.sessions.c_fylgja -> drgnx.hub.agentwork.sessions.c_las
+  drgnx.hub.agentwork.sessions.c_fylgja -> drgnx.hub.agentwork.sessions.c_minni
+  drgnx.hub.agentwork.sessions.c_las -> drgnx.hub.agentwork.sessions.c_hermod
+  drgnx.hub.agentwork.control.c_stjorn -> drgnx.hub.agentwork.control.c_vordr
+  drgnx.hub.agentwork.control.c_starf -> drgnx.hub.agentwork.control.c_stjorn
+  drgnx.hub.agentwork.control.c_starf -> drgnx.hub.agentwork.control.c_vegvisir
+  drgnx.hub.agentwork.sandbox.c_gleipnir -> drgnx.hub.agentwork.sandbox.c_njosn
+  drgnx.hub.agentwork.sandbox.c_dromi -> drgnx.hub.agentwork.sandbox.c_gleipnir
+  drgnx.hub.knowledge.search.c_muninn -> drgnx.hub.knowledge.search.c_hrafn
+  drgnx.hub.knowledge.search.c_muninn -> drgnx.hub.knowledge.search.c_hrafn_embed
+  drgnx.hub.knowledge.search.c_muninn -> drgnx.hub.knowledge.search.c_skynja
+  drgnx.hub.knowledge.search.c_hrafn -> drgnx.hub.knowledge.search.c_skald
+  drgnx.hub.knowledge.records.c_norn -> drgnx.hub.knowledge.records.c_saga
+  drgnx.hub.knowledge.history.c_bru -> drgnx.hub.knowledge.history.c_spor
+  drgnx.hub.work.jobs.c_leidangr -> drgnx.hub.work.jobs.c_forseti
+  drgnx.hub.work.debug.c_skyggna -> drgnx.hub.work.debug.c_vor
+  drgnx.hub.base.platform.c_urdr -> drgnx.hub.base.platform.c_eitri
+  drgnx.hub.base.platform.c_urdr -> drgnx.hub.base.platform.c_straumr
+  drgnx.hub.base.platform.c_urdr -> drgnx.hub.base.platform.c_stund
+  drgnx.hub.base.platform.c_hattr -> drgnx.hub.base.platform.c_vitni
+  drgnx.hub.base.platform.c_vitni -> drgnx.hub.base.platform.c_eykt
+  drgnx.hub.base.platform.c_draugr -> drgnx.hub.base.platform.c_hlaup
+  drgnx.hub.base.platform.c_hlaup -> drgnx.hub.base.platform.c_eitri
+  drgnx.hub.base.platform.c_hlaup -> drgnx.hub.base.platform.c_stund
+  drgnx.hub.base.platform.c_eykt -> drgnx.hub.base.platform.c_stofn
+  drgnx.hub.base.platform.c_eykt -> drgnx.hub.base.platform.c_urdr
+  drgnx.hub.base.platform.c_stofn -> drgnx.hub.base.platform.c_draugr
+  drgnx.hub.base.std.c_annall -> drgnx.hub.base.std.c_hulda
+  drgnx.hub.base.std.c_annall -> drgnx.hub.base.std.c_stig
+  drgnx.hub.base.std.c_bod -> drgnx.hub.base.std.c_villa
+  drgnx.hub.base.std.c_lykill -> drgnx.hub.base.std.c_bod
+  drgnx.hub.base.std.c_lykill -> drgnx.hub.base.std.c_saman
+  drgnx.hub.base.std.c_mot -> drgnx.hub.base.std.c_kvardi
+  drgnx.hub.base.std.c_mot -> drgnx.hub.base.std.c_saman
+  drgnx.hub.base.std.c_raun -> drgnx.hub.base.std.c_stig
+  drgnx.hub.base.std.c_saman -> drgnx.hub.base.std.c_villa
+  drgnx.hub.base.std.c_skipan -> drgnx.hub.base.std.c_mot
+  drgnx.hub.base.std.c_spurn -> drgnx.hub.base.std.c_bod
+  drgnx.hub.base.std.c_spurn -> drgnx.hub.base.std.c_saman
+  drgnx.hub.base.std.c_stig -> drgnx.hub.base.std.c_saman
+  drgnx.hub.base.std.c_styri -> drgnx.hub.base.std.c_villa
+  drgnx.hub.base.std.c_tidindi -> drgnx.hub.base.std.c_saman
+  drgnx.hub.base.std.c_vag -> drgnx.hub.base.std.c_saman
+  drgnx.hub.base.platform.c_urdr -[owns]-> drgnx.data.db0 'keeps data in'
+  drgnx.hub.knowledge.records.c_norn -[owns]-> drgnx.data.db0 'keeps data in'
+  drgnx.hub.agentwork.control.c_stjorn -[owns]-> drgnx.data.db0 'keeps data in'
+  drgnx.hub.work.jobs.c_leidangr -[owns]-> drgnx.data.db1 'keeps data in'
+  drgnx.hub.agentwork.sessions.c_einherjar -[owns]-> drgnx.data.db2 'keeps data in'
+  drgnx.hub.door.protocol.c_ratatoskr -[owns]-> drgnx.data.db2 'keeps data in'
+  drgnx.hub.door.tools.c_hefill -[owns]-> drgnx.data.db2 'keeps data in'
+  drgnx.hub.base.platform.c_vitni -[owns]-> drgnx.data.db2 'keeps data in'
+  drgnx.hub.agentwork.control.c_stjorn -[owns]-> drgnx.data.db2 'keeps data in'
+  drgnx.hub.knowledge.history.c_spor -[owns]-> drgnx.data.db3 'keeps data in'
+  drgnx.hub.agentwork.sessions.c_fylgja -[owns]-> drgnx.data.db4 'keeps data in'
+  drgnx.hub.knowledge.search.c_hrafn -[owns]-> drgnx.data.db5 'keeps data in'
+  drgnx.hub.knowledge.search.c_hrafn -[owns]-> drgnx.data.db6 'keeps data in'
+  drgnx.hub.knowledge.search.c_hrafn -[owns]-> drgnx.data.db7 'keeps data in'
+  drgnx.hub.knowledge.search.c_muninn -[owns]-> drgnx.data.db8 'keeps data in'
+  drgnx.hub.knowledge.search.c_muninn -[owns]-> drgnx.data.db9 'keeps data in'
+  drgnx.hub.base.platform.c_vitni -[owns]-> drgnx.data.db10 'keeps data in'
+}
+views {
+  view index {
+    title '1. drgnx and the world around it'
+    include you, programs, drgnx, models, repos
+    include you -> drgnx with { title 'edits, starts agents, runs checks' }
+    include programs -> drgnx with { title 'use its tools and model gateway' }
+    include drgnx -> repos with { title 'reads, edits, commits' }
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view containers of drgnx {
+    title '2. The programs inside drgnx'
+    include you, programs, models, drgnx, drgnx.*
+    include programs -> drgnx.hub with { title 'use tools, call models' }
+    include drgnx.editor -> drgnx.hub with { title 'asks and listens' }
+    include drgnx.cli -> drgnx.hub with { title 'asks and listens' }
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view hub of drgnx.hub {
+    title '3. Inside the hub'
+    include drgnx.hub, drgnx.hub.*, drgnx.editor, drgnx.cli, programs, drgnx.runner, models
+    include programs -> drgnx.hub.door with { title 'use tools (MCP)' }
+    include drgnx.hub.door -> drgnx.hub.knowledge with { title 'finds, reads, changes' }
+    include drgnx.hub.door -> drgnx.hub.work with { title 'starts and steers' }
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view hub_door of drgnx.hub.door {
+    title 'Hub: Front door'
+    include *
+    exclude drgnx.data
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view hub_agentwork of drgnx.hub.agentwork {
+    title 'Hub: Agent control'
+    include *
+    exclude drgnx.data
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view hub_knowledge of drgnx.hub.knowledge {
+    title 'Hub: Knowledge'
+    include *
+    exclude drgnx.data
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view hub_work of drgnx.hub.work {
+    title 'Hub: Jobs and debugging'
+    include *
+    exclude drgnx.data
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view hub_base of drgnx.hub.base {
+    title 'Hub: Foundations'
+    include *
+    exclude drgnx.data
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_editor of drgnx.editor {
+    title 'Code: Editor'
+    include drgnx.editor, drgnx.editor.*
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_cli of drgnx.cli {
+    title 'Code: Command line'
+    include drgnx.cli, drgnx.cli.*
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_ext of drgnx.ext {
+    title 'Code: Extensions'
+    include drgnx.ext, drgnx.ext.*
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_helpers of drgnx.helpers {
+    title 'Code: Helper processes'
+    include drgnx.helpers, drgnx.helpers.*
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_runner of drgnx.runner {
+    title 'Code: Runner'
+    include drgnx.runner, drgnx.runner.*
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_protocol of drgnx.hub.door.protocol {
+    title 'Code: Protocol'
+    include drgnx.hub.door.protocol, drgnx.hub.door.protocol.*, drgnx.data.db2
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_tools of drgnx.hub.door.tools {
+    title 'Code: Agent tools'
+    include drgnx.hub.door.tools, drgnx.hub.door.tools.*, drgnx.data.db2
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_sessions of drgnx.hub.agentwork.sessions {
+    title 'Code: Agent sessions'
+    include drgnx.hub.agentwork.sessions, drgnx.hub.agentwork.sessions.*, drgnx.data.db2, drgnx.data.db4
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_control of drgnx.hub.agentwork.control {
+    title 'Code: Permissions and plans'
+    include drgnx.hub.agentwork.control, drgnx.hub.agentwork.control.*, drgnx.data.db0, drgnx.data.db2
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_gateway of drgnx.hub.agentwork.gateway {
+    title 'Code: Model gateway'
+    include drgnx.hub.agentwork.gateway, drgnx.hub.agentwork.gateway.*
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_sandbox of drgnx.hub.agentwork.sandbox {
+    title 'Code: Sandbox'
+    include drgnx.hub.agentwork.sandbox, drgnx.hub.agentwork.sandbox.*
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_plugins of drgnx.hub.agentwork.plugins {
+    title 'Code: Plugins'
+    include drgnx.hub.agentwork.plugins, drgnx.hub.agentwork.plugins.*
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_search of drgnx.hub.knowledge.search {
+    title 'Code: Search'
+    include drgnx.hub.knowledge.search, drgnx.hub.knowledge.search.*, drgnx.data.db5, drgnx.data.db6, drgnx.data.db7, drgnx.data.db8, drgnx.data.db9
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_records of drgnx.hub.knowledge.records {
+    title 'Code: Work and memory'
+    include drgnx.hub.knowledge.records, drgnx.hub.knowledge.records.*, drgnx.data.db0
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_history of drgnx.hub.knowledge.history {
+    title 'Code: Edit history'
+    include drgnx.hub.knowledge.history, drgnx.hub.knowledge.history.*, drgnx.data.db3
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_jobs of drgnx.hub.work.jobs {
+    title 'Code: Jobs'
+    include drgnx.hub.work.jobs, drgnx.hub.work.jobs.*, drgnx.data.db1
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_debug of drgnx.hub.work.debug {
+    title 'Code: Debugger'
+    include drgnx.hub.work.debug, drgnx.hub.work.debug.*
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_platform of drgnx.hub.base.platform {
+    title 'Code: Platform'
+    include drgnx.hub.base.platform, drgnx.hub.base.platform.*, drgnx.data.db0, drgnx.data.db10, drgnx.data.db2
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view code_std of drgnx.hub.base.std {
+    title 'Code: Standards'
+    include drgnx.hub.base.std, drgnx.hub.base.std.*
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  view data of drgnx.data {
+    title 'The databases and who owns them'
+    include drgnx.data, drgnx.data.*, drgnx.hub.agentwork.control, drgnx.hub.agentwork.sessions, drgnx.hub.base.platform, drgnx.hub.door.protocol, drgnx.hub.door.tools, drgnx.hub.knowledge.history, drgnx.hub.knowledge.records, drgnx.hub.knowledge.search, drgnx.hub.work.jobs
+    style element.tag = #dev {
+      border dashed
+      opacity 40%
+    }
+    autoLayout TopBottom 90 70
+  }
+  dynamic view flow_check {
+    title 'How a check runs on a build machine'
+    you -> drgnx.cli 'ratatoskr jobs check'
+    drgnx.cli -> drgnx.hub.door.protocol 'asks for a check'
+    drgnx.hub.door.protocol -> drgnx.hub.work.jobs 'puts it in the queue'
+    drgnx.hub.work.jobs -> drgnx.runner 'sends the source and the job'
+    drgnx.runner -> drgnx.hub.work.jobs 'returns logs and the result'
+    drgnx.hub.work.jobs -> drgnx.data 'keeps the result for reuse'
+    drgnx.hub.door.protocol -> drgnx.cli 'shows pass or fail'
+  }
+  dynamic view flow_search {
+    title 'How an agent finds code'
+    programs -> drgnx.hub.door.tools 'asks a question'
+    drgnx.hub.door.tools -> drgnx.hub.knowledge.search 'searches the worktree'
+    drgnx.hub.knowledge.search -> drgnx.engine 'turns the question into a vector'
+    drgnx.hub.knowledge.search -> drgnx.data 'reads the index'
+    drgnx.hub.knowledge.search -> drgnx.hub.door.tools 'returns the best places'
+    drgnx.hub.door.tools -> programs 'answers'
+  }
+  dynamic view flow_agent {
+    title 'How an agent starts'
+    you -> drgnx.editor 'starts an agent'
+    drgnx.editor -> drgnx.hub.door.protocol 'asks'
+    drgnx.hub.door.protocol -> drgnx.hub.agentwork.sessions 'opens a session'
+    drgnx.hub.agentwork.sessions -> drgnx.hub.agentwork.control 'what may it do?'
+    drgnx.hub.agentwork.sessions -> drgnx.hub.agentwork.sandbox 'builds the walls'
+    drgnx.hub.agentwork.sessions -> programs 'starts the program inside'
+    programs -> drgnx.hub.agentwork.gateway 'calls a model'
+    drgnx.hub.agentwork.gateway -> models 'forwards the call'
+  }
+}

@@ -238,7 +238,7 @@ safer: fewer retries, a higher `owed-share`, a larger `cache-margin-mib`, a shor
 ```toml
 [jobs.sizing]
 oom-rerun = "smart"     # "off", "once" or "smart"; `oom-rerun-max = 3` bounds smart
-freeze-max = "10m"      # the longest freeze before the one-job kill
+freeze-max = "10m"      # the longest pause of a job
 
 [jobs.sizing.control.away]        # the runner's controller: dedicated, away or present
 slow = { mem-some-system = 5.0 }  # each stage (hold, slow, shed, freeze): signal = percent
@@ -249,8 +249,8 @@ comes from these keys:
 
 | Key | Default | What it sets |
 |---|---|---|
-| `control` | the design's table | per machine kind (`dedicated`, `away`, `present`), the targets of each stage (`hold`, `slow`, `shed`, `freeze`: signal names such as `mem-some-system` with a percent) and `runner-weight` |
-| `freeze-max` | `10m` | the longest freeze before the runner stops the job |
+| `control` | the design's table | per machine kind (`dedicated`, `away`, `present`), the targets of each stage (`hold`, `slow`, `shed`, `freeze`: signal names such as `mem-some-system` with a percent), `runner-weight` and `disk-freeze` (below) |
+| `freeze-max` | `10m` | the longest pause of a job: after it the job goes on (on a machine that you use now, it is stopped) |
 | `near-end` | 0.9 | a job past this share of its usual time is acted on only when no other job runs |
 | `cache-margin-mib` | 1024 | the memory over a job's need kept for the file cache (a frozen job goes on only with this much more free) |
 | `head-wait-windows` | 3 | the windows (2 s each) the head of the queue waits before one runner drains for it |
@@ -259,6 +259,10 @@ comes from these keys:
 | `history` | see below | how many past runs each estimate reads (a project may not change it) |
 | `link` | `{ ping-s = 10, lost-s = 45 }` | the hub's link to a runner: a ping every `ping-s` seconds each way, and a link with no frame for `lost-s` seconds (at least twice `ping-s`) is lost; a change applies at the next link (a machine's own) |
 | `store` | `{ depth-max = 256, age-max-s = 30, ask-bound-s = 30 }` | the job store's writer: new starts wait while more than `depth-max` batches or a batch older than `age-max-s` seconds are not written, and go on at half of both; an ask that waits on the writer ends after `ask-bound-s` seconds (a machine's own) |
+
+`disk-freeze` of `dedicated` and `away` says when a full disk pauses a job: `{ over = 70, windows = 15, under = 40, fall = 10,
+look = 5 }`. The IO full pressure is at `over` percent or more for `windows` windows (2 s each) with two or more jobs that run. The
+paused job goes on under `under` percent, or after `look` windows in which the pressure did not fall by `fall` points.
 
 `[jobs.sizing.history]` sets what the estimates read; each count is at least 1:
 
@@ -288,7 +292,8 @@ pressure stays under `io-target`, and a merge no job waits for runs only while t
 | `drain-at` | half the stack bound, at least 2 | the stack depth at which a folder's merge runs as soon as no job holds it (new jobs still stack on it up to the stack bound) |
 
 `jobs why J` shows the sizing of a job's key, from the same figure that its grant holds: `estimate for a cold run: memory
-p95 17000 MiB, wall p95 600 s, parallelism 6` (or `unknown`), the `need` (`need: 17000 MiB (the memory p95 of its key)`,
+p95 17000 MiB, wall p95 600 s, parallelism 6` (or `unknown`), the `need` (`need: 17000 MiB (the memory p95 of its key)`;
+on a machine that can pause a job, `need: about 12000 MiB (three of four runs of its key stay under it), up to 17000 MiB`;
 or the job's declared minimum while there is no estimate), the `no rows` line while its key has no runs at all, the
 `warm mode` (earned when the key's newest 5 runs on the machine were all warm, `warm-hits`), and one `oom re-run` line
 for each attempt that ended `oom`. A stage whose tree crossed a size bucket has no runs under its new key: its figure

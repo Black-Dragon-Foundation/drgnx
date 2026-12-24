@@ -15,6 +15,41 @@ fn why() -> FrozenWhy {
     }
 }
 
+/// [D] (the user, 2026-12-24) `jobs` and `jobs why` say in plain words that a job is paused, for what, and what it waits
+/// for.
+#[test]
+fn a_paused_job_says_what_for_and_what_it_waits_for() {
+    use forseti::control::Signal;
+    let control = |signal, pct| {
+        FrozenWhy::Control {
+            need_mib: 4000,
+            signal,
+            pct,
+        }
+        .text()
+    };
+    assert_eq!(
+        control(Some(Signal::MemFullWork), 22),
+        "paused by its runner: the memory was short (memory pressure 22%); it goes on when its memory fits again"
+    );
+    assert_eq!(
+        control(None, 0),
+        "paused by its runner: the memory was short; it goes on when its memory fits again"
+    );
+    assert_eq!(
+        control(Some(Signal::IoFullSystem), 82),
+        "paused by its runner: the disk was full of work (82%); it goes on when the disk is calm"
+    );
+    assert_eq!(
+        FrozenWhy::Priority {
+            need_mib: 4000,
+            for_prio: forseti::Priority::P1,
+        }
+        .text(),
+        "paused by its runner for a waiting P1 job; it goes on when that job has its room and its own memory fits"
+    );
+}
+
 fn runner() -> Site {
     Site::Runner("r1".into())
 }
@@ -324,7 +359,7 @@ fn a_reboot_sends_a_frozen_job_back_to_the_queue() {
 #[test]
 fn the_reason_names_the_numbers_it_was_read_at() {
     let t = why().text();
-    for n in ["4000", "12%", "memory"] {
+    for n in ["12%", "memory"] {
         assert!(t.contains(n), "{t}");
     }
 }

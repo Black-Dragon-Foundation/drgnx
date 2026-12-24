@@ -826,6 +826,13 @@ pub enum Frame {
     /// hub → runner: let the attempt the user paused (`jobs resume`) go on. The controller's own freezes are the runner's:
     /// a `thaw` for one of them changes nothing.
     Thaw { r: JobRef },
+    /// hub → runner: the attempt counts with PRIORITY from now on (the highest of its own and of the jobs that wait for it),
+    /// for the runner's order of what it pauses first and for the attempt's CPU and disk weights. Sent when it changes
+    /// during the run and once on each new link; a frame for an attempt that ended changes nothing.
+    Priority {
+        r: JobRef,
+        priority: forseti::Priority,
+    },
     /// hub → runner, after a `hello-ok` listed the attempt: stream its log from LOG_OFFSET (where the hub's copy
     /// ends), then its `finished` when it ends. A new attempt streams from 0 without it.
     Attach {
@@ -1140,6 +1147,7 @@ impl Frame {
             | Frame::Thawed { r, .. }
             | Frame::Freeze { r, .. }
             | Frame::Thaw { r }
+            | Frame::Priority { r, .. }
             | Frame::Attach { r, .. }
             | Frame::Done { r } => Some(r),
             _ => None,

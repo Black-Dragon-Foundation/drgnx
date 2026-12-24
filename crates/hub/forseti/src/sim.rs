@@ -3,7 +3,7 @@
 
 use crate::ceiling::{self, Mode};
 use crate::control::{
-    Action, Ctl, Event, Facts, KeyEstimate, Next, Pressure, Running, Targets, WINDOW_MS, step,
+    Action, Ctl, Event, Facts, KeyEstimate, Next, Pressure, Push, Running, Targets, WINDOW_MS, step,
 };
 use crate::model::{JobId, MachineRole, Priority};
 use crate::sizing::SizingSettings;
@@ -72,6 +72,13 @@ pub fn control_run(m: &ControlMachine, jobs: &[ControlJob], horizon_s: u64) -> C
                     tokens: 1,
                     freezes: 0,
                     cool_until_ms: 0,
+                    frozen_signal: None,
+                    swap_mib: 0,
+                    push: Push::Can,
+                    may_swap: true,
+                    test_job: false,
+                    shares_lock: false,
+                    held: false,
                 }
             })
             .collect();
@@ -84,7 +91,7 @@ pub fn control_run(m: &ControlMachine, jobs: &[ControlJob], horizon_s: u64) -> C
             floor_mib: m.floor_mib,
             ceiling_mib: ceiling::machine(m.mem_total_mib, m.floor_mib, m.role, &m.settings),
             user_need_mib: m.user_need_mib,
-            swap: false,
+            swap_free_mib: 0,
             cores: m.cores,
             pressure: Pressure::default(),
             running,
@@ -265,6 +272,7 @@ mod tests {
     fn desktop(mode: Mode) -> (ControlMachine, Vec<ControlJob>) {
         let est = |p95: u64, wall: f64| KeyEstimate {
             mem_p95_mib: Some(p95),
+            mem_usual_mib: None,
             wall_p50_s: Some(wall),
             wall_p95_s: Some(wall),
             cpu_p50: None,

@@ -1026,6 +1026,8 @@ fn a_pressure_event_makes_the_runner_send_a_state() {
         eitri::fs::create_dir_all(b, &runtime).unwrap();
         let fake = Fake::new(runtime);
         saman::lock(&fake.calls).psi_trigger = true;
+        // short of memory: with memory free, its pressure changes no state
+        *saman::lock(&fake.avail_mib) = 900;
         let wake = fake.pressure_wake.clone();
         let calls = fake.calls.clone();
         let hub = start(d.path(), fake);
