@@ -227,7 +227,8 @@ A terminal's worker outlives the hub that started it (`crates/hub/holl/src/term/
 drgnx-term-<id>`, with `MemoryMax` and `TasksMax` from the `linux-cgroup*` settings: a hub unit stopped with
 `KillMode=mixed` kills its own cgroup, not the scope. Elsewhere the worker gets a process group of its own. The worker
 binds `<state>/term/<id>.sock`; its stderr goes to `<state>/term/<id>.log`. The hub finds the binary at
-`DRGNX_TERM_BIN`, else beside its own.
+`DRGNX_TERM_BIN`, else beside its own. The process, its start time and its record are one step on a blocking thread. It
+runs to its end also when the hub stops in the middle, so the next hub has a record of each worker that runs.
 
 **Start** (`term/start.rs`): `term/open` waits for the first of three events. The folder's watch says that the socket
 came, and the worker says its hello: the terminal is open. The worker's process ends: the answer comes at once, with
@@ -256,7 +257,15 @@ unread.
 is-active`) when there is one, then by its pid and start time (a reused pid is not it). A live one is connected to
 again; a dead one's record and socket go. The worker's hello carries its `term` protocol: another major version
 marks the terminal "from before the update" (its program keeps running; the hub sends it nothing but `close`, and
-`term/list` shows it as old). A newer minor version is adopted as it is.
+`term/list` shows it as old). A newer minor version is adopted as it is. The records are read before this hub can start
+a terminal, so its own starts are never among them. An adopted terminal whose session has a connection already gets no
+grace: that session lives.
+
+A record with no shell's pid is a start that no hub finished: the hub stopped, or was killed, between the worker's
+process and its hello. Its scope can be not registered yet, so only its process says whether it runs. It has the time of
+a start (`START_WITHIN`) to say its hello, in a task of its own, so the other terminals do not wait for it. Then it is
+adopted, and its record gets the shell's pid. A worker that ended, or that does not serve by then, ends as at a start
+that fails, and its record goes. A worker whose start was finished is never ended for a hello that does not come.
 
 **Session end:** an editor's `hello` names its editor session. When the last connection carrying a session closes, its
 terminals are **orphaned** at once (the worker is told `detach`: it draws nothing) and wait 60 seconds for a hello with
@@ -283,7 +292,8 @@ ended), else from whether the shell has a child: Linux `/proc/<pid>/task/<pid>/c
 **Tests:** `cargo test -p holl --lib term::` (fake workers on the socket: adoption by pid and start time,
 the protocol versions, orphaned at once and detached after the grace with `term/detached`, an attached terminal not
 offered, a detached one surviving a hub restart, a clean exit that keeps some; and starts that fail: the reason with no
-key in it, the end of the worker and its shell, the time of a slow one), `drgnx-term`'s `tests/running.rs`
+key in it, the end of the worker and its shell, the time of a slow one; and starts that no hub finished: a worker that
+serves late, one that never does, one that ended, a call that is dropped), `drgnx-term`'s `tests/running.rs`
 (both ways of telling a program runs; the socket's mode and another uid's connection dropped, the latter as root, as in
 the test container) and `tests/worker.rs` (`detached_keep_ends_a_worker_with_no_client`, on the fake clock).
 

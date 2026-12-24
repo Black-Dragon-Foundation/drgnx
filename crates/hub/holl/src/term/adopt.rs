@@ -10,7 +10,6 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::oneshot;
 
 /// What a worker said when connected.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,7 +30,7 @@ impl Hello {
 /// Whether the worker REC names still runs: its scope is active (with a user systemd), else its pid is the process
 /// that started at its start time (a reused pid is not).
 pub fn alive(b: &saman::Blocking, rec: &Record) -> bool {
-    if let Some(unit) = &rec.unit
+    if let Some(unit) = scope_of(rec)
         && crate::exec::unit::systemd_user(b)
         && let Ok(s) = crate::proc::Command::new("systemctl")
             .args(["--user", "is-active", "--quiet", &scope_unit(unit)])
@@ -44,6 +43,22 @@ pub fn alive(b: &saman::Blocking, rec: &Record) -> bool {
         return false;
     }
     crate::exec::unit::same_process(b, rec.pid, rec.start_time)
+}
+
+/// The scope that says whether the worker REC names runs, if one does. Before a hub finished its start, the scope can be
+/// not registered yet, so only the process says it.
+pub(super) fn scope_of(rec: &Record) -> Option<&str> {
+    rec.shell_pid.and(rec.unit.as_deref())
+}
+
+/// The end of the worker REC names, which another hub started, so its status is not known. When its process cannot be
+/// watched, there is no end to tell.
+pub async fn ended(rec: &Record) -> Option<ExitStatus> {
+    if let Err(e) = draugr::exit::ended(rec.pid, Some(rec.start_time)).await {
+        tracing::warn!(id = %rec.id, error = %e, "a terminal's worker cannot be watched");
+        std::future::pending::<()>().await;
+    }
+    None
 }
 
 /// The scope's full unit name (`systemctl` reads a bare name as a `.service`).
@@ -76,19 +91,19 @@ pub enum Failed {
     Io(io::Error),
 }
 
-/// A connection to the worker just started on SOCKET, and its hello; or the end of its process, which ENDED tells; or
+/// A connection to the worker that starts on SOCKET, and its hello; or the end of its process, which ENDED tells; or
 /// WITHIN of real time.  The worker is a process outside the hub, and `term/open` waits for it inside its serving step,
 /// under which the test clock stands still: the one bound cannot wait on the hub's clock.
 pub async fn connect_started(
     socket: &std::path::Path,
-    ended: oneshot::Receiver<Option<ExitStatus>>,
+    ended: impl Future<Output = Option<ExitStatus>>,
     within: Duration,
 ) -> Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf, Hello), Failed> {
     let first = async {
         tokio::select! {
             biased;
             c = connected(socket) => c.map_err(Failed::Io),
-            status = ended => Err(Failed::Ended(status.unwrap_or(None))),
+            status = ended => Err(Failed::Ended(status)),
         }
     };
     // timer: deadline — a worker that hangs sends no event; its hello or its end comes sooner

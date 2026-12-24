@@ -163,20 +163,28 @@ impl Terms {
     /// Serve terminals from DIR (`<state>/term`) with events to SINK, patches stamped with HUB, and adopt the workers a
     /// hub before this one left. Runs inside a tokio runtime; a second call changes nothing.
     pub async fn open(&self, dir: PathBuf, sink: Arc<dyn Sink>, hub: u64) {
-        // 0700 (a wider one from before is narrowed); another user's is refused: nothing in it is adopted
+        self.open_within(dir, sink, hub, start::START_WITHIN).await;
+    }
+
+    /// [`Terms::open`], where a worker whose start no hub finished has LIMIT to say its hello.
+    async fn open_within(&self, dir: PathBuf, sink: Arc<dyn Sink>, hub: u64, limit: Duration) {
+        // 0700 (a wider one from before is narrowed); another user's is refused: nothing in it is adopted. The records
+        // are read before this hub can start a terminal: each is one that a hub before it left
         let made = dir.clone();
-        let private =
-            match crate::clock::blocking(move |b| runstav::paths::private_dir(b, &made)).await {
-                Ok(done) => done.map_err(|e| e.to_string()),
-                Err(e) => Err(e.to_string()),
-            };
+        let left = crate::clock::blocking(move |b| {
+            runstav::paths::private_dir(b, &made)
+                .map(|()| registry::read_all(b, &made))
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
         if self.inner.dir.set(dir).is_err() {
             return;
         }
         annall::done(self.inner.sink.set(sink), "mod");
         annall::done(self.inner.hub.set(hub), "mod");
-        match private {
-            Ok(()) => self.adopt().await,
+        match left {
+            Ok(recs) => self.adopt(recs, limit).await,
             Err(e) => tracing::warn!(error = %e, "terminals: their folder is not private"),
         }
         let weak = Arc::downgrade(&self.inner);
@@ -286,32 +294,12 @@ impl Terms {
             }
         }
         let begun = crate::clock::real_now();
-        let mut child = crate::clock::blocking(move |b| {
-            cmd.spawn(
-                b,
-                crate::proc::Io::Null,
-                crate::proc::Io::Null,
-                crate::proc::Io::file(log),
-            )
-        })
-        .await?
-        .map_err(|e| villa::Error::invalid(format!("{program}: {e}")))?;
-        let pid = child.id() as i32;
-        // reaped by a thread of its own while this hub lives; after a restart, by init. A start still waiting hears of it
-        let (tell_end, ended) = oneshot::channel();
-        saman::spawn_thread("ratatoskr:mod", move |_b| {
-            saman::delivered(tell_end.send(child.wait().ok()), "a worker's end");
-        })
-        .unwrap();
-        let start_time = saman::blocking::FS
-            .run("start-time", move |b| draugr::start_time(b, pid))
-            .await?
-            .unwrap_or(0);
-        let mut rec = Record {
+        let rec = Record {
             id: id.clone(),
             unit: systemd.then(|| scope::unit_name(&id)),
-            pid,
-            start_time,
+            // the process's own, once it is there
+            pid: 0,
+            start_time: 0,
             shell_pid: None,
             socket: socket.clone(),
             view: format!("term:{id}"),
@@ -323,14 +311,36 @@ impl Terms {
             place: s.place.clone(),
             remote: s.remote.clone(),
         };
-        let (written, to) = (rec.clone(), dir.clone());
-        let recorded = saman::blocking::FS
-            .run("write", move |b2| written.write(b2, &to))
-            .await
-            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        // the process and its record in one step, which runs to its end also when this call is dropped (the hub stops):
+        // the next hub finds each worker that runs
+        let to = dir.clone();
+        let (mut child, mut rec, recorded) = crate::clock::blocking(move |b| {
+            let child = cmd.spawn(
+                b,
+                crate::proc::Io::Null,
+                crate::proc::Io::Null,
+                crate::proc::Io::file(log),
+            )?;
+            let mut rec = rec;
+            rec.pid = child.id() as i32;
+            rec.start_time = draugr::start_time(b, rec.pid).unwrap_or(0);
+            let recorded = rec.write(b, &to);
+            Ok::<_, std::io::Error>((child, rec, recorded))
+        })
+        .await?
+        .map_err(|e| villa::Error::invalid(format!("{program}: {e}")))?;
+        // reaped by a thread of its own while this hub lives; after a restart, by init. A start still waiting hears of it
+        let (tell_end, ended) = oneshot::channel();
+        saman::spawn_thread("ratatoskr:mod", move |_b| {
+            saman::delivered(tell_end.send(child.wait().ok()), "a worker's end");
+        })
+        .unwrap();
         // the worker binds its socket once it runs
         let started = match recorded {
-            Ok(()) => adopt::connect_started(&socket, ended, how.limit).await,
+            Ok(()) => {
+                let ended = async { ended.await.ok().flatten() };
+                adopt::connect_started(&socket, ended, how.limit).await
+            }
             Err(e) => Err(adopt::Failed::Io(e)),
         };
         let took = begun.elapsed();
@@ -578,26 +588,27 @@ impl Terms {
         );
     }
 
-    /// Adopt the workers in the store's folder (at the hub's start).
-    async fn adopt(&self) {
+    /// Adopt the workers of LEFT, the records that a hub before this one wrote (at the hub's start). One whose start no hub
+    /// finished has LIMIT to say its hello.
+    async fn adopt(&self, left: Vec<Record>, limit: Duration) {
         let Some(dir) = self.dir().map(Path::to_path_buf) else {
             return;
         };
-        // the records read and each worker asked whether it runs (systemd, /proc): on a blocking thread; a gone one's
-        // record and socket go there too
+        // each worker asked whether it runs (systemd, /proc): on a blocking thread; a gone one's record and socket go
+        // there too
         let at = dir.clone();
         let live = crate::clock::blocking(move |b| {
             let mut live = Vec::new();
-            for rec in registry::read_all(b, &at) {
+            for rec in left {
                 if adopt::alive(b, &rec) {
                     live.push(rec);
                     continue;
                 }
                 tracing::info!(id = %rec.id, "terminal gone while no hub ran: its record goes");
                 Record::remove(b, &at, &rec.id);
-                annall::done(
+                glugg::removed(
                     eitri::fs::remove_file(b, &rec.socket),
-                    "a gone terminal's socket removed",
+                    "a gone terminal's socket",
                 );
             }
             live
@@ -605,26 +616,64 @@ impl Terms {
         .await
         .unwrap_or_default();
         for rec in live {
+            if rec.shell_pid.is_none() {
+                // the hub before this one ended in the middle of the start; the others do not wait for it
+                let (terms, dir) = (self.clone(), dir.clone());
+                crate::clock::spawn("term:adopt-start", async move {
+                    terms.adopt_start(dir, rec, limit).await;
+                });
+                continue;
+            }
             match adopt::connect(&rec.socket, Duration::from_secs(5)).await {
-                Ok((r, w, hello)) => {
-                    let old = hello.old();
-                    if old {
-                        tracing::warn!(id = %rec.id, proto = ?hello.proto, "terminal from before the update");
-                    }
-                    let mut st = lock(&self.inner.state);
-                    // until its session says hello: then it draws again, from a reset (a detached one waits for a
-                    // term/attach, however long)
-                    if let Some(s) = &rec.session
-                        && rec.detached_at.is_none()
-                    {
-                        st.life.closed(s, mono_ms());
-                        self.inner.grace_began.notify_one();
-                    }
-                    drop(st);
-                    self.serve(rec, r, w, None, old);
-                }
+                Ok((r, w, hello)) => self.adopted(rec, r, w, &hello),
                 Err(e) => tracing::warn!(id = %rec.id, error = %e, "terminal not adopted"),
             }
+        }
+    }
+
+    /// The start of REC's worker, from where the hub before this one left it: the worker may still come to serve, and has
+    /// LIMIT for it, as at a start. One that ended, or that does not serve by then, ends with its record in DIR: nobody
+    /// knows it but this hub.
+    async fn adopt_start(&self, dir: PathBuf, mut rec: Record, limit: Duration) {
+        match adopt::connect_started(&rec.socket, adopt::ended(&rec), limit).await {
+            Ok((r, w, hello)) => {
+                rec.shell_pid = Some(hello.shell_pid);
+                let written = rec.clone();
+                annall::done(
+                    crate::clock::blocking(move |b| written.write(b, &dir))
+                        .await
+                        .and_then(|done| Ok(done?)),
+                    "the record of an adopted worker",
+                );
+                self.adopted(rec, r, w, &hello);
+            }
+            Err(e) => {
+                tracing::warn!(id = %rec.id, "{}; its hub ended before", start::told(&e, limit, None));
+                start::end(dir, rec).await;
+            }
+        }
+    }
+
+    /// Serve the worker of REC, adopted with HELLO: until its session says hello it draws nowhere, then again from a reset
+    /// (a detached one waits for a term/attach, however long). A session with no connection has its grace from now.
+    fn adopted(
+        &self,
+        rec: Record,
+        r: BufReader<OwnedReadHalf>,
+        w: OwnedWriteHalf,
+        hello: &adopt::Hello,
+    ) {
+        if hello.old() {
+            tracing::warn!(id = %rec.id, proto = ?hello.proto, "terminal from before the update");
+        }
+        let session = rec.session.clone().filter(|_| rec.detached_at.is_none());
+        self.serve(rec, r, w, None, hello.old());
+        let mut st = lock(&self.inner.state);
+        if let Some(s) = session
+            && !st.sessions.values().any(|o| *o == s)
+        {
+            st.life.closed(&s, mono_ms());
+            self.inner.grace_began.notify_one();
         }
     }
 
