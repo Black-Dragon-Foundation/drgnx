@@ -208,7 +208,8 @@ pub async fn serve(
                 let flush = flush.clone();
                 let task = saman::spawn("service:call", async move {
                     let reply = call.await;
-                    // no answer crosses before the children that its call started are named to the hub
+                    // no answer is sent before the children that its call started are named: the names are at the hub, taken or
+                    // queued (link.rs), when the answer is
                     let (named, done) = oneshot::channel();
                     if flush.send(named).is_ok() && done.await.is_err() {
                         tracing::debug!("the link ends: the children are not named");

@@ -646,6 +646,13 @@ impl Services {
             }
             Start::Ended(_) => {}
         }
+        // what the service said before its answer to prepare is still queued when the answer is taken (link.rs); its
+        // requests are not taken: no link is left for their answers
+        while let Ok(message) = incoming.try_recv() {
+            if matches!(message, Incoming::Event(_)) {
+                self.take(&mut run, message);
+            }
+        }
         // no call goes on this link from here
         if let Some(row) = saman::lock(&self.rows).get_mut(&service) {
             row.link = None;

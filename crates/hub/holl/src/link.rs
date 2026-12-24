@@ -6,6 +6,12 @@
 //! - The link ends once: at the peer's end of file, at a line that is no link line, at a queue over its limit or a write
 //!   with no progress (`kall`'s rules), or at [`Link::close`]. Then each waiting call ends with no answer, and nothing
 //!   more is sent.
+//!
+//! The order that holds, and the one that does not. Requests and events reach the other side in one queue, in the order
+//! that they were sent. An answer does not go into that queue: it goes to its caller at once, so it can overtake an event
+//! that was sent before it. An answer that depends on state therefore carries the generation or version of that state,
+//! and its reader waits for it, with a bound. The one other way is for an owner of the queue to take what is queued
+//! when the answer arrives, which holds all that was sent before it.
 
 use bytes::BytesMut;
 use kall::Outbox;
