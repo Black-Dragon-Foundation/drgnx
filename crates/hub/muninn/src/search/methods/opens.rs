@@ -15,8 +15,8 @@ use std::sync::{Arc, Weak};
 mod tests;
 
 /// The one place that tells the hub a step.
-fn tell(_host: &dyn Host, _id: &str, _m: ProjectMove) -> Result<Option<u64>, String> {
-    Ok(Some(0))
+fn tell(host: &dyn Host, id: &str, m: ProjectMove) -> Result<Option<u64>, String> {
+    host.project_moved(id, m)
 }
 
 /// [`tell`] of a step that has happened: a refusal changes nothing here (the hub stops, or the user deleted the index

@@ -26,15 +26,13 @@ impl Opens {
     }
 
     /// The one way an event reaches the list.
-    pub(crate) fn apply(&self, _ev: Event) -> Result<(), Refused> {
-        if false {
-            // the change is published while the list is held: the bus has the changes in the list's order
-            let mut list = saman::lock(&self.list);
-            let ids = list.transition(_ev)?;
-            if !ids.is_empty() {
-                let ids = ids.into_iter().collect();
-                self.store.transition(Delta::Projects { ids });
-            }
+    pub(crate) fn apply(&self, ev: Event) -> Result<(), Refused> {
+        // the change is published while the list is held: the bus has the changes in the list's order
+        let mut list = saman::lock(&self.list);
+        let ids = list.transition(ev)?;
+        if !ids.is_empty() {
+            let ids = ids.into_iter().collect();
+            self.store.transition(Delta::Projects { ids });
         }
         Ok(())
     }

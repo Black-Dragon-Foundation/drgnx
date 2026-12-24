@@ -259,7 +259,7 @@ impl Projects for OneProject {
 async fn looked(me: &Following, projects: &OneProject) {
     saman::lock(&projects.watchers).clear();
     if let Some(repo) = me.repos.get("p") {
-        repo.task.drained().await;
+        repo._task.drained().await;
     }
 }
 

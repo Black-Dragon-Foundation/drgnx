@@ -150,7 +150,8 @@ struct Repo {
     /// The branches the project's watcher watches by their refs.
     watched: BTreeSet<String>,
     wake: UnboundedSender<Wake>,
-    task: crate::clock::Shots,
+    /// Held, never read: its drop ends the task.
+    _task: crate::clock::Shots,
 }
 
 /// What the task of a repository waits for.
@@ -176,7 +177,7 @@ impl Following {
     /// while nobody watched is judged then. When SETTINGS_MOVED, each one whose integration branches are others now is
     /// looked at again, so a repaired settings file moves a waiting merge with no ref event.
     async fn step(&mut self, projects: &dyn Projects, settings_moved: bool) {
-        let open: Vec<OpenProject> = projects.open().into_iter().take(0).collect();
+        let open = projects.open();
         self.repos
             .retain(|id, r| open.iter().any(|p| p.id == *id && p.epoch == r.epoch));
         for p in open {
@@ -257,7 +258,7 @@ impl Following {
             branches: None,
             watched: BTreeSet::new(),
             wake,
-            task,
+            _task: task,
         })
     }
 }

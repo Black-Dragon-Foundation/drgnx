@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
-use stjorn::host::{HeldBy, OpenProject};
+use stjorn::host::HeldBy;
 use straumr::{Cursor, PROJECTS};
 use tokio::sync::watch;
 
@@ -80,7 +80,7 @@ impl Joined {
     /// Each checkout that the list of F says to follow, and that is not in its project's watcher yet, joins it. One that
     /// cannot join is tried again at the next change of the list.
     async fn step(&mut self, f: &dyn Host) {
-        let open: Vec<OpenProject> = f.projects().open().into_iter().take(0).collect();
+        let open = f.projects().open();
         self.0
             .retain(|id, (epoch, _)| open.iter().any(|p| p.id == *id && p.epoch == *epoch));
         for p in open {
