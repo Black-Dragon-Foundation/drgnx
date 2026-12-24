@@ -170,7 +170,7 @@ fn with_no_service_no_answer_is_taken_for_no_job() {
 fn a_call_of_the_port_that_is_not_answered_ends_at_its_bound() {
     crate::clock::on_virtual(async {
         let double = Double::new(|_, _| Does::Hangs);
-        let (services, _tree) = with(&double).await;
+        let (services, tree) = with(&double).await;
         let jobs = RunnerJobs::new(services.clone());
         let mut asked = std::pin::pin!(jobs.get("1"));
         tokio::select! {
@@ -183,7 +183,7 @@ fn a_call_of_the_port_that_is_not_answered_ends_at_its_bound() {
             .await
             .expect("the call ends at its bound");
         assert!(answer.is_err(), "{answer:?}");
-        services.stop().await;
+        tree.stop(&saman::Cancel::new()).await;
     });
 }
 
@@ -199,7 +199,7 @@ fn lost_then_started(method: &str, n: usize) -> Does {
 fn a_start_whose_answer_is_lost_is_asked_once_more_with_the_same_id() {
     crate::clock::on_virtual(async {
         let double = Double::new(lost_then_started);
-        let (services, _tree) = with(&double).await;
+        let (services, tree) = with(&double).await;
         let jobs = RunnerJobs::new(services.clone());
         let sealed = Sealed {
             label: "l".into(),
@@ -227,7 +227,7 @@ fn a_start_whose_answer_is_lost_is_asked_once_more_with_the_same_id() {
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[0].1["req"], seen[1].1["req"]);
         assert!(seen[0].1["req"].as_str().is_some_and(|r| !r.is_empty()));
-        services.stop().await;
+        tree.stop(&saman::Cancel::new()).await;
     });
 }
 
@@ -252,7 +252,7 @@ fn set_of(generation: u64, sid: &str, id: &str) -> Value {
 fn an_answer_waits_for_the_live_set_that_it_saw() {
     crate::clock::on_virtual(async {
         let double = Double::new(|_, _| Does::Answers(Value::Null, 2));
-        let (services, _tree) = with(&double).await;
+        let (services, tree) = with(&double).await;
         let jobs = RunnerJobs::new(services.clone());
         let mut asked = std::pin::pin!(jobs.done("1"));
         let answered = async {
@@ -274,7 +274,7 @@ fn an_answer_waits_for_the_live_set_that_it_saw() {
         assert!(matches!(answer, Ok(None)), "{answer:?}");
         assert_eq!(jobs.running("s").len(), 1);
         assert_eq!(jobs.places("s")[0].at, "here");
-        services.stop().await;
+        tree.stop(&saman::Cancel::new()).await;
     });
 }
 
@@ -282,7 +282,7 @@ fn an_answer_waits_for_the_live_set_that_it_saw() {
 fn a_job_end_of_the_service_reaches_the_hubs_reader() {
     crate::clock::on_virtual(async {
         let double = Double::new(|_, _| Does::Hangs);
-        let (services, _tree) = with(&double).await;
+        let (services, tree) = with(&double).await;
         let mut ends = services.live().ends();
         double.tells(
             live::ENDED,
@@ -293,6 +293,6 @@ fn a_job_end_of_the_service_reaches_the_hubs_reader() {
             .expect("told")
             .expect("open");
         assert!(matches!(told, crate::live_jobs::Told::Done(d) if d.id == "1"));
-        services.stop().await;
+        tree.stop(&saman::Cancel::new()).await;
     });
 }

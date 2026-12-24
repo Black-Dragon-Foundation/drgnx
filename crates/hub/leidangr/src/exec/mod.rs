@@ -891,6 +891,8 @@ pub struct Runner {
     down: OnceLock<String>,
     /// `jobs.db` was missing at this start of the hub, on a machine where a hub ran before ([`Runner::store_missing`]).
     store_missing: OnceLock<()>,
+    /// The service's run ends: no job starts from here ([`Runner::prepare_stop`]).
+    stopping: OnceLock<()>,
     /// Held while [`Runner::open`] runs: one open at a time.
     opening: saman::Serial,
     live: Arc<Live>,
@@ -920,6 +922,7 @@ impl Runner {
             inner: OnceLock::new(),
             down: OnceLock::new(),
             store_missing: OnceLock::new(),
+            stopping: OnceLock::new(),
             opening: saman::Serial::new(),
             live: Arc::new(Live::with_bus(bus)),
             events: tokio::sync::broadcast::channel(256).0,
@@ -1390,7 +1393,7 @@ impl Runner {
     /// runs with the user's rights.  A session's job on a full machine is recorded as queued and the id answered at
     /// once; the user's servers (no time box) never queue.
     pub async fn start(&self, spec: ExecSpec) -> Result<String, Refusal> {
-        self.inner()?.clone().start(spec).await
+        self.taking()?.clone().start(spec).await
     }
 
     /// Submit a stage, an artifact build or a canary of a check, typed as the check holds it (its plan is
@@ -1400,7 +1403,15 @@ impl Runner {
         if spec.place.pack.is_none() {
             return Err(refusal("a pack job carries its plan"));
         }
-        self.inner()?.clone().start(spec).await
+        self.taking()?.clone().start(spec).await
+    }
+
+    /// The open runner, when it still takes new jobs.
+    fn taking(&self) -> Result<&Arc<Inner>, Refusal> {
+        if self.stopping.get().is_some() {
+            return Err(setup("the jobs service is stopping"));
+        }
+        self.inner()
     }
 
     /// Job ID's facts as recorded at its submit, with the machine it ran on (a runner's job: `runner/NAME`, its env
@@ -1583,6 +1594,23 @@ impl Runner {
     /// The user moves session SESSION's next jobs to TO ([`Queue::prefer`]).
     pub async fn prefer(&self, session: &str, to: Machine) -> villa::Result<()> {
         self.opened()?.queue.prefer(session, to).await
+    }
+
+    /// The end of the jobs service's run: no new start, the jobs with a network ended, the tasks stopped, the job store
+    /// flushed and closed. A second call does nothing.
+    pub async fn prepare_stop(&self) {
+        if self.stopping.set(()).is_err() {
+            return;
+        }
+        self.end_networked().await;
+        self.stop_tasks().await;
+        let owner = self.inner.get().and_then(|i| saman::lock(&i.owner).take());
+        if let Some(owner) = owner {
+            let ended = crate::clock::blocking(move |b| drop(owner.end(b))).await;
+            if let Err(e) = ended {
+                tracing::warn!("the queue did not stop: {e}");
+            }
+        }
     }
 
     /// A graceful hub stop (channel review S9): end every running networked job `infra: proxy` ("the hub stopped"),

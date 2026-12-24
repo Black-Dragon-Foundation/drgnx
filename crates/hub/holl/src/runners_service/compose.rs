@@ -208,6 +208,7 @@ impl Handler for Jobs {
             Ok(Served {
                 result,
                 ignored: Vec::new(),
+                generation: 0,
             })
         })
     }
