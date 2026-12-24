@@ -945,3 +945,22 @@ fn progress_starts_the_count_of_handled_ends_again() {
         assert_eq!(r.state(), ServiceState::Backoff);
     });
 }
+
+// a service that sends without a pause must not hold the hub's stop: what is queued when the take begins is what is
+// taken, and what comes during it is left
+#[test]
+fn what_arrives_while_the_queue_is_taken_is_left() {
+    let (send, mut queue) = mpsc::channel(8);
+    for n in 0..3 {
+        send.try_send(n).expect("room");
+    }
+    let mut taken = Vec::new();
+    take_queued(&mut queue, |n| {
+        taken.push(n);
+        // one more for each one taken, as a sender without a pause does; it ends at ten, so that a red run ends
+        if n < 10 {
+            send.try_send(n + 3).expect("room");
+        }
+    });
+    assert_eq!(taken, [0, 1, 2]);
+}
