@@ -11,6 +11,7 @@
 mod chain;
 #[cfg(feature = "fixture")]
 pub mod fixture;
+#[cfg(feature = "render")]
 mod icons;
 pub mod layout;
 pub mod list;

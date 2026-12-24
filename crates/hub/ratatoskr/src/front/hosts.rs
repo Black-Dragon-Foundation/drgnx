@@ -1,7 +1,7 @@
 //! The front as the moved crates' host: `stjorn`'s [`Host`] and its ports (the sessions, the timeline, the edit
 //! history, the jobs), `starf`'s host and `einherjar`'s (with its ports: the sessions' MCP sockets, the edit history),
-//! so a `&Front` is a `&dyn Host` of each at every call. The jobs port is the hub's runner (`leidangr`): no crate
-//! below the hub reaches it but through [`Jobs`].
+//! so a `&Front` is a `&dyn Host` of each at every call; and `vaka`'s port to the runners queue. The jobs port is the
+//! hub's runner (`leidangr`): no crate below the hub reaches it but through [`Jobs`].
 
 use super::Front;
 use crate::agents::session;
@@ -198,17 +198,17 @@ impl einherjar::host::Host for Front {
     fn edit_history(&self) -> Option<Arc<dyn einherjar::history::EditHistory>> {
         // the sessions write into the streams only
         let svc = self.streams.get()?.clone();
-        Some(Arc::new(crate::streams::Sessions::new(
+        Some(Arc::new(laekr::streams::Sessions::new(
             svc,
             // a session's tool call reaches the streams only while its process runs, so no row says "ended" here
             Arc::new(|_| false),
         )))
     }
     fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()> {
-        Box::pin(crate::streams::tap::watch_folder(self, root))
+        Box::pin(laekr::streams::tap::watch_folder(self, root))
     }
     fn finish_pending_reverts(&self) -> Boxed<'_, ()> {
-        Box::pin(crate::undo::revert::finish_pending(self))
+        Box::pin(laekr::undo::revert::finish_pending(self))
     }
     fn register_gateway<'a>(
         &'a self,
@@ -220,7 +220,7 @@ impl einherjar::host::Host for Front {
     ) -> Boxed<'a, Result<runstav::methods::gateway::Registration, Error>> {
         Box::pin(
             self.gate
-                .register_session(chain, job, agent, scope, &self.mcp, sid),
+                .register_session(chain, job, agent, scope, self, sid),
         )
     }
     fn unregister_gateway<'a>(&'a self, token: &'a str) -> Boxed<'a, Result<bool, Error>> {
@@ -388,7 +388,7 @@ impl Agents for Front {
 impl Timeline for Front {
     fn session_finished(&self, sid: &str) {
         self.core.timeline.session_finished(sid);
-        crate::undo::revert::session_ended(self, sid);
+        laekr::undo::revert::session_ended(self, sid);
     }
     fn wire_for(&self, s: norn::read::steps::Step) -> Boxed<'_, runstav::methods::timeline::Step> {
         Box::pin(self.core.timeline.wire_for_async(self, s))
@@ -403,7 +403,7 @@ impl History for Front {
         _source: &'a Path,
         old: Option<String>,
     ) -> Boxed<'a, ()> {
-        Box::pin(crate::streams::merged::record(self, target, old))
+        Box::pin(laekr::streams::merged::record(self, target, old))
     }
     fn base_commits(
         &self,
@@ -415,7 +415,7 @@ impl History for Front {
                 trees
                     .into_iter()
                     .filter_map(|t| {
-                        let commit = crate::timeline::snapshot::head_of(b, &t)?;
+                        let commit = laekr::snapshot::head_of(b, &t)?;
                         Some(BaseCommit {
                             tree: t.to_string_lossy().into_owned(),
                             commit,
@@ -434,10 +434,10 @@ impl History for Front {
         sid: &'a str,
     ) -> Boxed<'a, Option<i64>> {
         Box::pin(async move {
-            let svc = crate::streams::service_of(self)?;
+            let svc = laekr::streams::service_of(self)?;
             let branch = svc.branch_at(tree).await?;
             let (rel, sid) = (rel.to_owned(), sid.to_owned());
-            svc.call(move |b, st| crate::streams::work::newest_write(b, st, &branch, &rel, &sid))
+            svc.call(move |b, st| laekr::streams::work::newest_write(b, st, &branch, &rel, &sid))
                 .await
                 .ok()?
                 .ok()?
@@ -609,6 +609,37 @@ impl JobEnds for RunnerEnds {
     }
 }
 
+/// The edit history's port ([`laekr::host::Host`]).
+impl laekr::host::Host for Front {
+    fn ref_watches(&self) -> &stjorn::refs::RefWatches {
+        &self.ref_watches
+    }
+    fn streams(&self) -> &laekr::streams::Hub {
+        &self.streams
+    }
+    fn reverts(&self) -> &laekr::undo::revert::Reverts {
+        &self.core.reverts
+    }
+    fn taps(&self) -> &laekr::streams::tap::Taps {
+        &self.core.taps
+    }
+    fn remotes(&self) -> &laekr::git_actions::Remotes {
+        &self.core.git
+    }
+    fn send_to(&self, conn: u64, event: &str, data: Value) -> bool {
+        Front::send_to(self, conn, event, data)
+    }
+    fn disks(&self) -> urdr::disk::Disks {
+        self.search.disks()
+    }
+    fn index_project<'a>(
+        &'a self,
+        root: &'a Path,
+    ) -> Boxed<'a, Result<Arc<muninn::search::project::Project>, Error>> {
+        Box::pin(self.search.project(self, root))
+    }
+}
+
 /// The search service's port ([`muninn::host::Host`]).
 impl muninn::host::Host for Front {
     fn door(&self) -> norn::project::Door {
@@ -655,6 +686,56 @@ impl muninn::host::Host for Front {
     }
     fn runtime_db(&self) -> Option<urdr::Handle> {
         self.gate.runtime_db()
+    }
+}
+
+/// The runners queue as the dump of `debug stacks` reads it (`vaka`'s port). The queue and not the front, so that the dump
+/// takes nothing of the front's.
+pub(crate) struct DumpedQueue(pub(crate) Arc<leidangr::runners::queue::Queue>);
+
+impl vaka::host::QueueDump for DumpedQueue {
+    fn owner_report(&self) -> saman::owner::ReportNow {
+        self.0.owner_report()
+    }
+
+    fn owner_kinds(&self) -> String {
+        self.0.owner_kinds()
+    }
+
+    fn recent_frames(&self) -> Vec<String> {
+        self.0.recent_frames()
+    }
+}
+
+impl hlid::host::Host for Front {
+    fn gate(&self) -> &hlid::gateway::Gate {
+        &self.gate
+    }
+    fn is_live(&self, sid: &str) -> bool {
+        self.mcp.is_live(sid)
+    }
+    fn session_socket<'a>(
+        &'a self,
+        sid: &'a str,
+        serve: hlid::host::Serve,
+    ) -> Boxed<'a, Result<PathBuf, Error>> {
+        Box::pin(self.mcp.gateway_socket(sid, move |listener, cancel| {
+            self.mcp.serve("gateway", serve(listener, cancel));
+        }))
+    }
+    fn tool_results_cleared<'a>(&'a self, sid: &'a str) -> Boxed<'a, ()> {
+        Box::pin(async move {
+            crate::workbench::tool_results_cleared(&self.mcp, sid).await;
+            // the session's turn core counts the clear cycles; a session with no process has none to count
+            if let Ok(s) = self.core.agents.find_process(sid) {
+                s.tool_results_cleared();
+            }
+        })
+    }
+    fn context_input(&self, sid: &str, tokens: u64, trigger: u32) {
+        if let Ok(s) = self.core.agents.find_process(sid) {
+            s.context_input(tokens, trigger);
+        }
     }
 }
 

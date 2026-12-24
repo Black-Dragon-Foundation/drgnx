@@ -272,7 +272,7 @@ fn a_tree_whose_base_row_is_not_written_yet_has_a_base() {
             "git init -q -b main && echo one > x.rs && git add x.rs && \
              git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b b ../wt-b",
         );
-        crate::timeline::snapshot::head_of(b, &at).unwrap()
+        laekr::snapshot::head_of(b, &at).unwrap()
     })
     .await
     .unwrap();

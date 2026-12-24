@@ -1,0 +1,70 @@
+[package]
+name = "laekr"
+description = "Laekr, the hub's edit history: the streams service, the undo of agents' work and the git actions, without the hub's front"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The test-only surfaces that the hub's tests reach.
+# `revert-park`: the revert's parking seam alone.  It turns on no other crate's hooks, so the hub's dev-dependency on
+# it leaves the features of the crates below as the build chose them (the `clippy-lean` stage).
+revert-park = []
+test-hooks = ["revert-park", "eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "leidangr/test-hooks", "stjorn/test-hooks", "starf/test-hooks", "einherjar/test-hooks", "muninn/test-hooks", "norn/test-hooks", "urdr/test-hooks"]
+
+[dependencies]
+einherjar = { path = "../einherjar", version = "0.1.0" }  # the sessions an undo stops, prompts and rewinds
+starf = { path = "../starf", version = "0.1.0" }  # what a revert cannot undo, the step snapshots
+stjorn = { path = "../stjorn", version = "0.1.0" }
+stofn = { path = "../stofn", version = "0.1.0" }
+eykt = { path = "../eykt", version = "0.1.0" }
+hattr = { path = "../hattr", version = "0.1.0" }  # the base of the port and its future (`host::Boxed`)
+muninn = { path = "../muninn", version = "0.1.0" }  # the open index project of a folder, for its watch events
+urdr = { path = "../urdr", version = "0.1.0" }
+straumr = { path = "../straumr", version = "0.1.0" }
+runstav = { path = "../runstav", version = "0.1.0" }
+norn = { path = "../norn", version = "0.1.0" }  # work.db: the steps and the graph's rows an undo reads and writes
+spor = { path = "../spor", version = "0.1.0" }  # the streams' store: the hub's one log of every writer's events
+skra = { path = "../../core/skra", version = "0.1.0" }  # the events and the editor's journals, which the hub reads
+bru = { path = "../bru", version = "0.1.0" }  # a session's claimed files as edits of its stream
+forseti = { path = "../forseti", version = "0.1.0" }
+fylgja = { path = "../fylgja", version = "0.1.0" }  # the origin of what an undo tells an agent
+skyggna = { path = "../skyggna", version = "0.1.0" }  # the marks of the history views
+leidangr = { path = "../leidangr", version = "0.1.0" }  # the queue's disk sources
+dromi = { path = "../dromi", version = "0.1.0" }  # the sandbox a fork's commit runs in
+gleipnir = { path = "../gleipnir", version = "0.1.0" }
+draugr = { path = "../draugr", version = "0.1.0" }
+vitni = { path = "../vitni", version = "0.1.0" }
+las = { path = "../las", version = "0.1.0" }
+hrafn = { path = "../hrafn", version = "0.1.0" }
+stund = { path = "../stund", version = "0.1.0" }
+eitri = { path = "../eitri", version = "0.1.0" }
+annall.workspace = true
+hulda.workspace = true  # the seal key of the streams' store
+saman.workspace = true
+villa.workspace = true
+stig.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+rustix.workspace = true
+sha2.workspace = true
+similar = { workspace = true }
+getrandom.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+urdr = { path = "../urdr", version = "0.1.0", features = ["test-support"] }
+eitri = { path = "../eitri", version = "0.1.0", features = ["test-support"] }
+eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }
+saman = { workspace = true, features = ["test-util"] }
+skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests
+tempfile.workspace = true
+norn = { path = "../norn", version = "0.1.0", features = ["test-hooks"] }
+
+[lints]
+workspace = true

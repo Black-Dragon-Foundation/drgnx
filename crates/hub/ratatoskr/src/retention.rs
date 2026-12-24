@@ -135,7 +135,7 @@ pub(crate) async fn runtime(
 
 /// The retention of `streams.db` at NOW, on the streams owner thread.
 pub(crate) async fn streams(
-    svc: &crate::streams::Service,
+    svc: &laekr::streams::Service,
     r: &Retention,
     now: u64,
 ) -> villa::Result<(usize, usize)> {
@@ -183,7 +183,7 @@ async fn tick(front: &Front) {
         tracing::warn!("retention: runtime.db: {}", e.message());
         ok = false;
     }
-    if let Some(svc) = crate::streams::service_of(front)
+    if let Some(svc) = laekr::streams::service_of(front)
         && let Err(e) = streams(&svc, &r, now as u64).await
     {
         tracing::warn!("retention: streams.db: {}", e.message());

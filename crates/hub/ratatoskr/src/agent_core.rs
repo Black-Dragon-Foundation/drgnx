@@ -68,8 +68,8 @@ pub struct Core {
     pub stamps: std::sync::Arc<crate::work::conclusions::Stamps>,
     /// Who is in which file now ([`crate::work::presence`]).
     pub presence: std::sync::Arc<crate::work::presence::Live>,
-    /// The remote git commands running ([`crate::git_actions`]).
-    pub git: crate::git_actions::Remotes,
+    /// The remote git commands running ([`laekr::git_actions`]).
+    pub git: laekr::git_actions::Remotes,
     /// The editors' buffer views: the agents in each watched buffer ([`crate::editor`]).
     pub buffers: std::sync::Arc<crate::editor::Buffers>,
     /// The files shell steps opened, from Gleipnir's tracer ([`crate::work::trace`]).
@@ -78,10 +78,10 @@ pub struct Core {
     pub predict: std::sync::Arc<crate::runner::predict::Live>,
     /// The huddles: two agents' positions on a clash, for the user ([`crate::runner::huddle`]).
     pub huddles: std::sync::Arc<crate::runner::huddle::Huddles>,
-    /// The worktrees a revert, a redo or a take runs in, one at a time each ([`crate::undo`]).
-    pub reverts: crate::undo::revert::Reverts,
-    /// The watchers of the trees sessions work in, served once each ([`crate::streams::tap`]).
-    pub taps: crate::streams::tap::Taps,
+    /// The worktrees a revert, a redo or a take runs in, one at a time each ([`laekr::undo`]).
+    pub reverts: laekr::undo::revert::Reverts,
+    /// The watchers of the trees sessions work in, served once each ([`laekr::streams::tap`]).
+    pub taps: laekr::streams::tap::Taps,
     /// The planning sessions of Say it and the channel to their shell ([`crate::say`]).
     pub say: crate::say::Say,
     /// The terminals' workers and where their patches go ([`crate::term`]).
@@ -259,38 +259,38 @@ pub async fn serve(
         Params::RunnersUpgrade(p) => arm!(answer(runners::methods::upgrade(f, c, p).await)),
         Params::RunnersSet(p) => arm!(answer(runners::methods::set(f, c, p).await)),
         Params::HistoryRevertPreview(p) => {
-            arm!(answer(crate::undo::revert::preview(f, c, p).await))
+            arm!(answer(laekr::undo::revert::preview(f, c, p).await))
         }
         Params::HistoryRevertApply(p) => {
-            arm!(answer(crate::undo::revert::apply(f, c, p).await))
+            arm!(answer(laekr::undo::revert::apply(f, c, p).await))
         }
-        Params::HistoryFork(p) => arm!(answer(crate::undo::branches::fork(f, c, p).await)),
+        Params::HistoryFork(p) => arm!(answer(laekr::undo::branches::fork(f, c, p).await)),
         Params::HistoryForkDrop(p) => {
-            arm!(answer(crate::undo::branches::drop_fork(f, c, p).await))
+            arm!(answer(laekr::undo::branches::drop_fork(f, c, p).await))
         }
-        Params::HistoryCompare(p) => arm!(answer(crate::undo::branches::compare(f, c, p).await)),
-        Params::HistoryBlame(p) => arm!(answer(crate::streams::views::blame(f, c, p).await)),
-        Params::HistoryHunks(p) => arm!(answer(crate::streams::views::hunks(f, c, p).await)),
-        Params::GitBlame(p) => arm!(answer(crate::streams::views::git_blame(f, c, p).await)),
+        Params::HistoryCompare(p) => arm!(answer(laekr::undo::branches::compare(f, c, p).await)),
+        Params::HistoryBlame(p) => arm!(answer(laekr::streams::views::blame(f, c, p).await)),
+        Params::HistoryHunks(p) => arm!(answer(laekr::streams::views::hunks(f, c, p).await)),
+        Params::GitBlame(p) => arm!(answer(laekr::streams::views::git_blame(f, c, p).await)),
         Params::GitBlameLine(p) => {
-            arm!(answer(crate::streams::views::git_blame_line(f, c, p).await))
+            arm!(answer(laekr::streams::views::git_blame_line(f, c, p).await))
         }
-        Params::HistoryEolFit(p) => arm!(answer(crate::streams::views::eol_fit(f, c, p).await)),
+        Params::HistoryEolFit(p) => arm!(answer(laekr::streams::views::eol_fit(f, c, p).await)),
         Params::HistoryLinePositions(p) => {
-            arm!(answer(crate::streams::views::line_positions(f, c, p).await))
+            arm!(answer(laekr::streams::views::line_positions(f, c, p).await))
         }
-        Params::GitStageHunk(p) => arm!(answer(crate::streams::views::stage_hunk(f, c, p).await)),
+        Params::GitStageHunk(p) => arm!(answer(laekr::streams::views::stage_hunk(f, c, p).await)),
         Params::HistoryHunksHead(p) => {
-            arm!(answer(crate::streams::views::hunks_head(f, c, p).await))
+            arm!(answer(laekr::streams::views::hunks_head(f, c, p).await))
         }
-        Params::HistoryTake(p) => arm!(answer(crate::undo::branches::take(f, c, p).await)),
-        Params::HistoryRedo(p) => arm!(answer(crate::undo::branches::redo(f, c, p).await)),
-        Params::HistoryOpHunks(p) => arm!(answer(crate::streams::views::op_hunks(f, c, p).await)),
+        Params::HistoryTake(p) => arm!(answer(laekr::undo::branches::take(f, c, p).await)),
+        Params::HistoryRedo(p) => arm!(answer(laekr::undo::branches::redo(f, c, p).await)),
+        Params::HistoryOpHunks(p) => arm!(answer(laekr::streams::views::op_hunks(f, c, p).await)),
         Params::HistoryProvenance(p) => {
-            arm!(answer(crate::streams::views::provenance(f, c, p).await))
+            arm!(answer(laekr::streams::views::provenance(f, c, p).await))
         }
         Params::HistoryRevertHunk(p) => {
-            arm!(answer(crate::streams::views::revert_hunk(f, c, p).await))
+            arm!(answer(laekr::streams::views::revert_hunk(f, c, p).await))
         }
         Params::RunnersUnbench(p) => arm!(answer(runners::methods::unbench(f, c, p).await)),
         Params::RunnersPause(p) => arm!(answer(runners::methods::pause(f, c, p).await)),
@@ -366,27 +366,27 @@ pub async fn serve(
         Params::WorkFiles(p) => arm!(answer(work::edits::files(f, c, p).await)),
         Params::WorkHunks(p) => arm!(answer(work::edits::hunks(f, c, p).await)),
         Params::WorkFileAt(p) => arm!(answer(work::edits::file_at(f, c, p).await)),
-        Params::StreamsOpen(p) => arm!(answer(crate::streams::methods::open(f, c, p).await)),
-        Params::StreamsFork(p) => arm!(answer(crate::streams::methods::fork(f, c, p).await)),
-        Params::StreamsMerge(p) => arm!(answer(crate::streams::methods::merge(f, c, p).await)),
-        Params::StreamsList(p) => arm!(answer(crate::streams::methods::list(f, c, p).await)),
-        Params::StreamsStatus(p) => arm!(answer(crate::streams::methods::status(f, c, p).await)),
-        Params::StreamsEvents(p) => arm!(answer(crate::streams::methods::events(f, c, p).await)),
-        Params::StreamsText(p) => arm!(answer(crate::streams::methods::text(f, c, p).await)),
-        Params::StreamsUndo(p) => arm!(answer(crate::streams::methods::undo(f, c, p).await)),
+        Params::StreamsOpen(p) => arm!(answer(laekr::streams::methods::open(f, c, p).await)),
+        Params::StreamsFork(p) => arm!(answer(laekr::streams::methods::fork(f, c, p).await)),
+        Params::StreamsMerge(p) => arm!(answer(laekr::streams::methods::merge(f, c, p).await)),
+        Params::StreamsList(p) => arm!(answer(laekr::streams::methods::list(f, c, p).await)),
+        Params::StreamsStatus(p) => arm!(answer(laekr::streams::methods::status(f, c, p).await)),
+        Params::StreamsEvents(p) => arm!(answer(laekr::streams::methods::events(f, c, p).await)),
+        Params::StreamsText(p) => arm!(answer(laekr::streams::methods::text(f, c, p).await)),
+        Params::StreamsUndo(p) => arm!(answer(laekr::streams::methods::undo(f, c, p).await)),
         Params::StreamsResolve(p) => {
-            arm!(answer(crate::streams::methods::resolve(f, c, p).await))
+            arm!(answer(laekr::streams::methods::resolve(f, c, p).await))
         }
         Params::StreamsJournal(p) => {
-            arm!(answer(crate::streams::methods::journal(f, c, p).await))
+            arm!(answer(laekr::streams::methods::journal(f, c, p).await))
         }
         Params::StreamsSettingsSet(p) => {
-            arm!(answer(crate::streams::methods::setting_set(f, c, p).await))
+            arm!(answer(laekr::streams::methods::setting_set(f, c, p).await))
         }
         Params::StreamsSettings(p) => {
-            arm!(answer(crate::streams::methods::settings(f, c, p).await))
+            arm!(answer(laekr::streams::methods::settings(f, c, p).await))
         }
-        Params::StreamsEdit(p) => arm!(answer(crate::streams::methods::edit(f, c, p).await)),
+        Params::StreamsEdit(p) => arm!(answer(laekr::streams::methods::edit(f, c, p).await)),
         other => return Err(Box::new(other)),
     })
 }

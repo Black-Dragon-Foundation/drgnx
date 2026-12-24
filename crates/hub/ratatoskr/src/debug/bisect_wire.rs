@@ -10,7 +10,7 @@ use super::fork::{RunEnd, Watch};
 use crate::dispatch::Caller;
 use crate::exec::JobEvent;
 use crate::front::Front;
-use crate::timeline::snapshot::{repo_of, run_git};
+use laekr::snapshot::{repo_of, run_git};
 use runstav::methods::Params;
 use runstav::methods::debug_bisect::{
     DebugBisect, DebugBisectId, DebugBisectStarted, DebugBisectState, DebugBisectStateList,
@@ -225,7 +225,7 @@ pub fn commits(
 /// the take that starts at that list index), each as the base commit BASE with the files as they were after the take.
 fn records(
     b2: &saman::Blocking,
-    svc: &crate::streams::Service,
+    svc: &laekr::streams::Service,
     branch: &str,
     base: Option<String>,
     after: Option<usize>,
@@ -563,7 +563,7 @@ async fn gather(
     let at = rootp.clone();
     let (git_dir, common, branch, base) = crate::clock::blocking(move |b| {
         let (git_dir, common) = stofn::gitdirs::git_dirs(b, &at)?;
-        let branch = crate::streams::sessions::head_branch(b, &at);
+        let branch = laekr::streams::sessions::head_branch(b, &at);
         let base = run_git(
             b,
             &git_dir,
@@ -577,7 +577,7 @@ async fn gather(
     .await
     .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
     .ok_or_else(|| invalid(format!("{root} is not a git worktree")))?;
-    let svc = crate::streams::service_of(front);
+    let svc = laekr::streams::service_of(front);
     let rec = front.debug.debug(front).ok().and_then(|d| d.records());
     if let Some(r) = &rec {
         r.written().await;
@@ -673,7 +673,7 @@ async fn gather(
         let mut now_ref = None;
         if let Some(bid) = now {
             let name = format!("refs/drgnx/bisect/{bid}");
-            let t = crate::timeline::snapshot::take_kept(b, &cp, &rootp, "bisect-now", &name)
+            let t = laekr::snapshot::take_kept(b, &cp, &rootp, "bisect-now", &name)
                 .map_err(|e| err(ErrorCode::Internal, e))?;
             now_ref = Some(name);
             states.push(Pending {
@@ -779,8 +779,8 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
             crate::clock::blocking(move |b| {
                 if let Some(r) = l.now_ref {
                     annall::done(
-                        crate::timeline::snapshot::drop_kept(b, &cp, &root, &r),
-                        "crate::timeline::snapshot::drop_kept",
+                        laekr::snapshot::drop_kept(b, &cp, &root, &r),
+                        "laekr::snapshot::drop_kept",
                     );
                 }
                 eitri::fs::remove_dir_all(b, work)

@@ -77,13 +77,13 @@ async fn streams_in(
     dir: &std::path::Path,
     work: &std::path::Path,
 ) -> (
-    Arc<crate::streams::Service>,
+    Arc<laekr::streams::Service>,
     Arc<dyn einherjar::history::EditHistory>,
 ) {
     let at = dir.join("streams");
     let svc = Arc::new(
         crate::clock::blocking(move |b| {
-            crate::streams::Service::open(b, &at, straumr::Bus::new(straumr::Limits::default()))
+            laekr::streams::Service::open(b, &at, straumr::Bus::new(straumr::Limits::default()))
         })
         .await
         .unwrap()
@@ -91,7 +91,7 @@ async fn streams_in(
     );
     svc.open_project(work, "main").await.unwrap();
     let sessions: Arc<dyn einherjar::history::EditHistory> = Arc::new(
-        crate::streams::Sessions::new(svc.clone(), Arc::new(|_| false)),
+        laekr::streams::Sessions::new(svc.clone(), Arc::new(|_| false)),
     );
     (svc, sessions)
 }
@@ -311,7 +311,7 @@ fn an_edit_step_rescans_the_files_it_named() {
         seen.recv().await.unwrap();
         let base = |p: &str| (p == "a.txt").then(|| "one\n".to_string());
         let files = svc
-            .call(move |b, st| crate::streams::work::branch_edits(b, st, "main", &base))
+            .call(move |b, st| laekr::streams::work::branch_edits(b, st, "main", &base))
             .await
             .unwrap()
             .unwrap();

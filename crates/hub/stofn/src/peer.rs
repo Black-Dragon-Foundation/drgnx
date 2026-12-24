@@ -298,6 +298,14 @@ pub fn zombie(pid: i32) -> bool {
     pid > 0 && os::zombie(pid).unwrap_or(false)
 }
 
+/// PID's start time while it runs (a zombie has ended), else `None`.
+pub fn owner_start(b: &saman::Blocking, pid: i32) -> Option<u64> {
+    if pid <= 0 || !draugr::alive(pid) || zombie(pid) {
+        return None;
+    }
+    draugr::start_time(b, pid).ok()
+}
+
 /// The working directory of PID as the kernel holds it (an outside bridge's real folder, `outside::attach`):
 /// `/proc/PID/cwd` on Linux and Android, `proc_pidinfo(PROC_PIDVNODEPATHINFO)` on macOS; `Unsupported` elsewhere.
 pub fn cwd_of(b: &saman::Blocking, pid: i32) -> io::Result<std::path::PathBuf> {

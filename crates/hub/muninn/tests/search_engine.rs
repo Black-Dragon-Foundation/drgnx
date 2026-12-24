@@ -1674,8 +1674,10 @@ fn a_game_on_the_device_pauses_the_engine_after_its_batch_and_says_why() {
             assert!(!run.is_finished());
             game.store(false, Ordering::SeqCst);
             clock::advance(muninn::search::engine_hold::HOLD_POLL).await;
-            let out = run.await.unwrap().unwrap();
-            assert_eq!(out.len(), 5, "every text got its vector");
+            let out = clock::real_timeout(Duration::from_secs(10), run)
+                .await
+                .expect("the hold ended with the game");
+            assert_eq!(out.unwrap().unwrap().len(), 5, "every text got its vector");
             assert!(r.embeds(b).len() > 1);
             assert_eq!(e.holding(), None, "released once the game stopped");
             e.close().await;
@@ -1717,7 +1719,10 @@ fn video_memory_taken_by_another_program_pauses_the_engine_until_it_is_back() {
             );
             eitri::fs::write_async(&devices, ROCM_ONE).await.unwrap();
             clock::advance(muninn::search::engine_hold::HOLD_POLL).await;
-            assert_eq!(run.await.unwrap().unwrap().len(), 5);
+            let out = clock::real_timeout(Duration::from_secs(10), run)
+                .await
+                .expect("the hold ended when the memory came back");
+            assert_eq!(out.unwrap().unwrap().len(), 5);
             assert_eq!(e.holding(), None);
             e.close().await;
         })

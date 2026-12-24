@@ -3637,6 +3637,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "hlid"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "bifrost",
+ "draugr",
+ "eitri",
+ "eykt",
+ "hattr",
+ "hrafn",
+ "hrafn-embed",
+ "hulda",
+ "libc",
+ "muninn",
+ "norn",
+ "runstav",
+ "saman",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "skuld",
+ "spegill",
+ "stjorn",
+ "stofn",
+ "straumr",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "urdr",
+ "verk",
+ "villa",
+ "vitni",
+]
+
+[[package]]
 name = "hlidskjalf"
 version = "0.1.0"
 dependencies = [
@@ -4416,6 +4453,54 @@ dependencies = [
  "villa",
  "vitni",
  "vordr",
+]
+
+[[package]]
+name = "laekr"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "bru",
+ "draugr",
+ "dromi",
+ "einherjar",
+ "eitri",
+ "eykt",
+ "forseti",
+ "fylgja",
+ "getrandom 0.4.3",
+ "gleipnir",
+ "hattr",
+ "hrafn",
+ "hulda",
+ "las",
+ "leidangr",
+ "muninn",
+ "norn",
+ "proptest",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "similar",
+ "skra",
+ "skuld",
+ "skyggna",
+ "spor",
+ "starf",
+ "stig",
+ "stjorn",
+ "stofn",
+ "straumr",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "urdr",
+ "villa",
+ "vitni",
 ]
 
 [[package]]
@@ -6047,6 +6132,7 @@ dependencies = [
  "heimdall",
  "hermod",
  "hlaup",
+ "hlid",
  "hrafn",
  "hrafn-embed",
  "http",
@@ -6057,6 +6143,7 @@ dependencies = [
  "kall",
  "kanna",
  "kvedja",
+ "laekr",
  "las",
  "leidangr",
  "lexopt",
@@ -6113,6 +6200,7 @@ dependencies = [
  "tracing-subscriber",
  "tree-sitter",
  "urdr",
+ "vaka",
  "vegvisir",
  "verk",
  "villa",
@@ -8667,6 +8755,34 @@ dependencies = [
  "serde",
  "serde_json",
  "stund",
+]
+
+[[package]]
+name = "vaka"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "eitri",
+ "eykt",
+ "hulda",
+ "kvedja",
+ "libc",
+ "raun",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde_json",
+ "skuld",
+ "stig",
+ "stofn",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "urdr",
+ "villa",
+ "vitni",
 ]
 
 [[package]]

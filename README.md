@@ -299,6 +299,8 @@ All crate names are Old Norse, in ASCII and lower case. This table lists the mai
 | `hrafn` | Code search: the code store, the file list and the chunker |
 | `hrafn-embed` | Hrafn's model table, model cache checks and built-in embedder |
 | `muninn` | The hub's memory: Hrafn in the hub, with its tiers, sources and engine |
+| `hlid` | The hub's model gateway: providers, keys in memory, registrations and spend |
+| `laekr` | The hub's edit history: the streams service, the undo of agents' work and the git actions |
 | `leidangr` | Jobs and runners: the execution layer, the queue over every machine and the runners |
 | `forseti` | The scheduler core: the job model, priority, admission, the memory cap and placement |
 | `sleipnir` | The runner: the machine probe and the executor on Linux |
@@ -307,6 +309,7 @@ All crate names are Old Norse, in ASCII and lower case. This table lists the mai
 | `straumr` | The change bus: versioned changes per store, bounded rings and cursors |
 | `hattr` | The hub's settings: the settings files and the shipped defaults |
 | `kvedja` | The command-line client of the hub |
+| `vaka` | The hub's watch: the control thread, the watchdog, the forced end and the dump of the hub's state |
 | `draugr`, `eitri`, `eykt`, `stund` | The hub's process control, file access, clock and time source |
 | `skald` | The language pack format |
 | `spegill` | The hub's mirror: recording a run and replaying it |

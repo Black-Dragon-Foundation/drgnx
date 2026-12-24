@@ -8,8 +8,8 @@
 
 use crate::dispatch::Caller;
 use crate::front::Front;
-use crate::streams::{Service, work as sw};
-use crate::timeline::snapshot::{self, FileCount};
+use laekr::snapshot::{self, FileCount};
+use laekr::streams::{Service, work as sw};
 use norn::read::steps as table;
 use runstav::methods::work::{
     EditedFile, EditedFiles, EditedFilesList, FileAt, FileAtParams, Hunks, HunksParams,
@@ -144,7 +144,7 @@ async fn where_of(f: &Front, session: &str) -> Result<Where, Error> {
         .agents
         .worktree(session)
         .ok_or_else(|| fail(format!("no session {session}")))?;
-    let svc = crate::streams::service_of(f).ok_or_else(|| fail("the streams are not started"))?;
+    let svc = laekr::streams::service_of(f).ok_or_else(|| fail("the streams are not started"))?;
     let branch = svc.branch_at(&root).await;
     let wt = root.to_string_lossy().into_owned();
     let row = f
@@ -193,7 +193,7 @@ async fn base_texts(w: &Where, paths: Vec<String>) -> BTreeMap<String, Option<St
             .map(|p| {
                 let text = base
                     .as_deref()
-                    .and_then(|rev| crate::git_actions::blob::text_at(b, &gd, &root, rev, &p))
+                    .and_then(|rev| laekr::git_actions::blob::text_at(b, &gd, &root, rev, &p))
                     .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
                 (p, text)
             })
@@ -334,7 +334,7 @@ pub async fn record_hunks(f: &Front, session: &str) -> Result<Vec<RecordHunk>, E
     let sid = session.to_owned();
     let listed = w
         .svc
-        .call(move |b, st| crate::streams::views::hunks_of(b, st, &branch, None, Some(&sid)))
+        .call(move |b, st| laekr::streams::views::hunks_of(b, st, &branch, None, Some(&sid)))
         .await
         .map_err(|e| fail(e.to_string()))?
         .map_err(|e| fail(e.to_string()))?;
@@ -446,7 +446,7 @@ pub async fn file_at(f: &Front, _: &Caller, p: FileAtParams) -> Result<FileAt, E
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::timeline::snapshot::{take, take_base};
+    use laekr::snapshot::{take, take_base};
 
     fn dirs(b: &saman::Blocking) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
         let d = tempfile::tempdir().unwrap();
