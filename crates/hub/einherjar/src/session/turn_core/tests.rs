@@ -12,7 +12,7 @@
 //! holds; and a free session starts a turn with the next prompt.  At the end of each order, every turn the agent
 //! answered while the session was up has ended, once.
 
-use super::{HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent};
+use super::{ErrorKind, Hold, HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent};
 use crate::queue::{Origin, Queued};
 use runstav::methods::agents::SessionStatus;
 use skuld::{Bound, Core, Mode, Partial, every_order};
@@ -406,10 +406,31 @@ impl Shell {
         self.feed(TurnEvent::Written { turn: t });
     }
 
-    /// The line of the prompt `send_prompt` let go, if one waits.
+    /// The line of the prompt `send_prompt` let go, if one waits and the core still says that it goes.
     fn write_prompt(&mut self) {
-        if let Some((t, text)) = self.unwritten.take() {
+        if let Some((t, text)) = self.unwritten.take()
+            && self.core.writes(t)
+        {
             self.write(t, text);
+        }
+    }
+
+    /// The shell cannot write the line of the prompt `send_prompt` let go: the turn ends, and nothing starts before the
+    /// user delivers.
+    fn not_sent(&mut self) {
+        if let Some((t, _)) = self.unwritten.take()
+            && self.core.writes(t)
+        {
+            self.held = true;
+            // its prompt starts again, in a later turn
+            self.started.retain(|(s, _)| *s != t);
+            self.answer(
+                t,
+                TurnEvent::NotSent {
+                    turn: t,
+                    jobs: false,
+                },
+            );
         }
     }
 
@@ -916,6 +937,7 @@ fn every_order_a_send_while_the_hub_ends_is_kept() {
 enum SendEv {
     Send(&'static str),
     Prompt,
+    Write,
     Done,
     HubEnds,
     Exit,
@@ -923,6 +945,7 @@ enum SendEv {
 skuld::events!(SendEv {
     Send,
     Prompt,
+    Write,
     Done,
     HubEnds,
     Exit
@@ -938,6 +961,7 @@ impl Core for SendShell {
         match ev {
             SendEv::Send(t) => s.send(t),
             SendEv::Prompt => s.send_prompt(),
+            SendEv::Write => s.write_prompt(),
             SendEv::Done => s.done(),
             SendEv::HubEnds => {
                 s.kill(KillWhy::HubEnding);
@@ -1002,6 +1026,32 @@ fn every_order_the_hubs_end_keeps_a_prompt_that_has_not_reached_the_agent() {
         );
         assert_eq!(r.mode, Mode::Exhaustive);
         assert_eq!(r.orders, 2_520);
+    })
+    .unwrap();
+}
+
+/// The same with the line written in a step of its own after `Sending`, once the transcript and the row are on the disk:
+/// the hub's end (or the agent's exit after it) may come in between.
+#[test]
+fn every_order_the_hubs_end_keeps_a_prompt_whose_line_is_not_written() {
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source("user", vec![SendEv::Send("u1"), SendEv::Send("u2")]);
+        p.source(
+            "turn",
+            vec![SendEv::Prompt, SendEv::Write, SendEv::Prompt, SendEv::Write],
+        );
+        p.source("agent", vec![SendEv::Done, SendEv::Done]);
+        p.source("hub", vec![SendEv::HubEnds, SendEv::Exit]);
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || SendShell(Shell::with_write_gap()),
+            check_send,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert_eq!(r.orders, 18_900);
     })
     .unwrap();
 }
@@ -1099,6 +1149,7 @@ fn every_order_the_queue_on_disk_keeps_a_prompt_until_it_reaches_the_agent() {
 enum ExitEv {
     Send(&'static str),
     Prompt,
+    Write,
     Edit,
     Exit,
     Resume,
@@ -1106,6 +1157,7 @@ enum ExitEv {
 skuld::events!(ExitEv {
     Send,
     Prompt,
+    Write,
     Edit,
     Exit,
     Resume
@@ -1127,6 +1179,7 @@ impl Core for ExitShell {
         match ev {
             ExitEv::Send(t) => s.send(t),
             ExitEv::Prompt => s.send_prompt(),
+            ExitEv::Write => s.write_prompt(),
             ExitEv::Edit => {
                 s.feed(TurnEvent::QueueEdited(QueueEdit::SteerIn(NOTICE.into())));
             }
@@ -1207,6 +1260,228 @@ fn every_order_an_exit_before_the_send_keeps_the_prompt_for_the_next_start() {
         assert_eq!(r.orders, 15);
     })
     .unwrap();
+}
+
+/// The same with the line written in a step of its own after `Sending`: an exit in between keeps the prompt too, and the
+/// line does not go to the process that is gone.
+#[test]
+fn every_order_an_exit_before_the_prompts_line_keeps_the_prompt_for_the_next_start() {
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let user = p.source("user", vec![ExitEv::Send("u1")]);
+        let turn = p.source("turn", vec![ExitEv::Prompt, ExitEv::Write]);
+        p.source("gate", vec![ExitEv::Edit]);
+        let process = p.source("process", vec![ExitEv::Exit, ExitEv::Resume]);
+        p.before((user, 0), (turn, 0));
+        p.before((user, 0), (process, 0));
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || ExitShell {
+                s: Shell::with_write_gap(),
+                resumed: Vec::new(),
+            },
+            check_exit,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert_eq!(r.orders, 36);
+    })
+    .unwrap();
+}
+
+// ---- a prompt that cannot go ends its turn ----
+
+/// The user sends two prompts, stops and delivers; the turn's task lets a prompt go and cannot write its line (a disk
+/// that does not answer), then lets one go and writes it; the agent answers what it works on.
+#[derive(Clone, Debug)]
+enum NotSentEv {
+    Send(&'static str),
+    Stop,
+    Deliver,
+    Prompt,
+    NotSent,
+    Write,
+    Done,
+}
+skuld::events!(NotSentEv {
+    Send,
+    Stop,
+    Deliver,
+    Prompt,
+    NotSent,
+    Write,
+    Done
+});
+
+struct NotSentShell(Shell);
+
+impl Core for NotSentShell {
+    type Event = NotSentEv;
+
+    fn step(&mut self, _b: &saman::Blocking, ev: NotSentEv) -> Vec<NotSentEv> {
+        let s = &mut self.0;
+        match ev {
+            NotSentEv::Send(t) => s.send(t),
+            NotSentEv::Stop => {
+                s.feed(TurnEvent::Stop);
+            }
+            NotSentEv::Deliver => s.deliver(),
+            NotSentEv::Prompt => s.send_prompt(),
+            NotSentEv::NotSent => s.not_sent(),
+            NotSentEv::Write => s.write_prompt(),
+            NotSentEv::Done => s.done(),
+        }
+        Vec::new()
+    }
+}
+
+fn check_not_sent(q: &NotSentShell, _: &[NotSentEv]) -> Result<(), String> {
+    let s = &q.0;
+    s.settled()?;
+    s.no_stall()?;
+    // the user reads why nothing runs, and each prompt ran or waits (a Stop with no turn running ended the session: its
+    // queue went with it)
+    if s.killed_by_user {
+        return Ok(());
+    }
+    let mut seen = s.reached.clone();
+    seen.extend(s.core.kept().texts());
+    seen.sort();
+    let mut sent = s.sent.clone();
+    sent.sort();
+    if seen != sent {
+        return Err(format!(
+            "sent {sent:?}; reached the agent {:?}, waiting {:?}",
+            s.reached,
+            s.core.kept().texts()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn every_order_a_prompt_that_cannot_go_ends_its_turn_and_waits() {
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let user = p.source(
+            "user",
+            vec![
+                NotSentEv::Send("a"),
+                NotSentEv::Send("b"),
+                NotSentEv::Stop,
+                NotSentEv::Deliver,
+            ],
+        );
+        let turn = p.source(
+            "turn",
+            vec![
+                NotSentEv::Prompt,
+                NotSentEv::NotSent,
+                NotSentEv::Prompt,
+                NotSentEv::Write,
+            ],
+        );
+        let agent = p.source("agent", vec![NotSentEv::Done]);
+        p.before((user, 0), (turn, 0));
+        p.before((user, 0), (agent, 0));
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || NotSentShell(Shell::with_write_gap()),
+            check_not_sent,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert!(r.orders > 100, "{} orders", r.orders);
+    })
+    .unwrap();
+}
+
+/// Pure (D). What the user reads after it: the session is idle, the queue is held by an error, and the prompt is its
+/// first. A Stop that waited for the line sends no cancel.
+#[test]
+fn a_prompt_that_cannot_go_holds_the_queue_with_its_error() {
+    for stopped in [false, true] {
+        let mut c = TurnCore::new();
+        c.ready();
+        c.step(send("a"));
+        c.step(send("b"));
+        c.step(TurnEvent::Sending { turn: 1 });
+        if stopped {
+            c.step(TurnEvent::Stop);
+        }
+        let fx = c.step(TurnEvent::NotSent {
+            turn: 1,
+            jobs: false,
+        });
+        assert_eq!(
+            fx,
+            [
+                TurnEffect::EndTurn {
+                    turn: 1,
+                    waiting: false,
+                    paused: true
+                },
+                TurnEffect::Persist,
+                TurnEffect::Announce
+            ],
+            "stopped: {stopped}"
+        );
+        assert_eq!(c.status(), SessionStatus::Idle);
+        assert_eq!(c.queue().texts(), ["a", "b"]);
+        assert!(c.holds().contains(&Hold::Error {
+            kind: ErrorKind::NotSent
+        }));
+        assert!(!c.writes(1), "its line does not go after its end");
+        assert_eq!(c.step(TurnEvent::Written { turn: 1 }), []);
+        assert!(starts(
+            &c.step(TurnEvent::QueueEdited(QueueEdit::Deliver)),
+            "a"
+        ));
+    }
+}
+
+/// Pure (D). The agent that took no line exits: its exit says why, so the next start runs the prompt without a delivery.
+#[test]
+fn an_exit_lifts_the_hold_of_a_prompt_that_could_not_go() {
+    let mut c = TurnCore::new();
+    c.ready();
+    c.step(send("a"));
+    c.step(TurnEvent::Sending { turn: 1 });
+    c.step(TurnEvent::NotSent {
+        turn: 1,
+        jobs: false,
+    });
+    c.step(TurnEvent::Exited);
+    c.launched();
+    assert!(starts(&c.start_next(), "a"), "{:?}", c.holds());
+}
+
+/// Pure (D). A swap (a rewind, a move) or the user's kill while the line is not written: the prompt goes to the new
+/// conversation, or is discarded with the queue (its sender is told).
+#[test]
+fn a_swap_or_a_kill_takes_back_a_prompt_whose_line_is_not_written() {
+    let sending = || {
+        let mut c = TurnCore::new();
+        c.ready();
+        c.step(send("a"));
+        c.step(TurnEvent::Sending { turn: 1 });
+        c
+    };
+    let mut c = sending();
+    let fx = c.step(TurnEvent::Detach);
+    assert!(!fx.contains(&TurnEffect::CancelTurn), "{fx:?}");
+    assert!(!c.writes(1));
+    assert!(starts(&c.step(TurnEvent::Reattach { told: None }), "a"));
+
+    let mut c = sending();
+    let fx = c.step(TurnEvent::Kill { why: KillWhy::User });
+    assert!(!c.writes(1));
+    assert!(
+        fx.contains(&TurnEffect::Discard(vec![item("a", Origin::User)])),
+        "{fx:?}"
+    );
 }
 
 // ---- a Stop before the send wins ----

@@ -12,7 +12,7 @@ use runstav::wire::Error;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 
-async fn start(fx: &Fx) -> String {
+pub(super) async fn start(fx: &Fx) -> String {
     let p: StartParams =
         serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
     fx.front
@@ -25,7 +25,7 @@ async fn start(fx: &Fx) -> String {
 }
 
 /// Until session SID's status is STATUS.
-async fn until_status(fx: &Fx, sid: &str, status: SessionStatus) {
+pub(super) async fn until_status(fx: &Fx, sid: &str, status: SessionStatus) {
     let s = fx.front.core.agents.find_process(sid).unwrap();
     crate::clock::blocking(move |_b| {
         skuld::wait_until("the session's status", 60, || {
@@ -383,7 +383,7 @@ async fn resumes(fx: &Fx) -> usize {
 }
 
 /// Until the mock's log says TEXT (a prompt it was given).
-async fn until_said(fx: &Fx, text: &'static str) {
+pub(super) async fn until_said(fx: &Fx, text: &'static str) {
     let path = fx.dir.path().join("a.log");
     let got = crate::clock::blocking(move |b| {
         skuld::wait_until(&format!("the mock is prompted {text:?}"), 30, || {

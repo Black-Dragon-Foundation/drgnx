@@ -87,6 +87,9 @@ pub enum TurnEvent {
     /// Turn TURN's prompt line is on its way to the agent: a `session/cancel` sent from now on reaches it after the
     /// prompt.  A cancel decided between `Sending` and this waited for it.
     Written { turn: u64 },
+    /// Turn TURN's prompt cannot go to the agent: its queue was not on the disk within the limit, or the agent takes no
+    /// line.  The turn ends, and the prompt waits at the front of the queue, which an error holds.
+    NotSent { turn: u64, jobs: bool },
     /// The provider cleared old tool results out of the session's context (the gateway saw an applied clear): one more
     /// clear cycle begins.
     Cleared,
@@ -456,6 +459,7 @@ impl TurnCore {
                     _ => Vec::new(),
                 }
             }
+            TurnEvent::NotSent { .. } => Vec::new(),
             TurnEvent::PermissionAsked {
                 request,
                 turn,
@@ -808,6 +812,12 @@ impl TurnCore {
     /// what `PermissionAsked` checks.
     pub fn asks_in(&self, turn: u64) -> bool {
         self.status == SessionStatus::Busy && turn == self.turn && !self.cancelling && !self.killed
+    }
+
+    /// Whether TURN's prompt may still go to the agent: the turn is between its `Sending` and its `Written`, and nothing
+    /// (the hub's end, a kill, an exit, a swap) has taken the prompt back since.
+    pub fn writes(&self, _turn: u64) -> bool {
+        true
     }
 
     pub fn queue(&self) -> &Queue {

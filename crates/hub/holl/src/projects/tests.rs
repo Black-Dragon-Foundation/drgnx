@@ -40,6 +40,14 @@ fn reopen(id: &str, why: Again) -> Event {
     Event::Reopen { id: id.into(), why }
 }
 
+fn unopened(id: &str, kind: FailKind) -> Event {
+    Event::Unopened {
+        id: id.into(),
+        root: PathBuf::from(format!("/w/{id}")),
+        kind,
+    }
+}
+
 fn session(checkout: &str) -> Holder {
     Holder::Session {
         id: "s1".into(),
@@ -312,6 +320,26 @@ fn a_holder_that_lives_holds_again_when_its_project_opens() {
     }
 }
 
+/// Catches: a holder that nobody knows, because the project's opening never began: the user's deny file had a problem from
+/// the hub's start. The project says why it is closed, and the next opening follows the held checkout. Of a project that
+/// is in the list, such a report changes nothing.
+#[test]
+fn a_project_that_never_opened_can_be_held() {
+    let mut p = OpenProjects::default();
+    let denied = unopened("a", FailKind::Denied);
+    assert_eq!(p.transition(denied.clone()), Ok(vec!["a".into()]));
+    let why = ClosedWhy::OpenFailed(FailKind::Denied);
+    assert_eq!(state(&p, "a"), Some(State::Closed { why }));
+    p.transition(hold("a", &session("/w/a-wt"))).unwrap();
+    p.transition(asked("a")).unwrap();
+    assert_eq!(p.transition(denied.clone()), Ok(vec![]), "it opens");
+    assert_eq!(send(&mut p), ["a"]);
+    let e = epoch(&p, "a");
+    p.transition(opened("a", e)).unwrap();
+    assert_eq!(p.transition(denied), Ok(vec![]), "it is open");
+    assert_eq!(followed(&p, "a"), ["/w/a", "/w/a-wt"]);
+}
+
 /// A small generator: the same events on every run.
 struct Rng(u64);
 
@@ -460,7 +488,7 @@ fn random(rng: &mut Rng, p: &OpenProjects) -> Event {
             Event::Stop
         };
     }
-    match rng.below(49) {
+    match rng.below(51) {
         0..=5 => asked(&id),
         6 => asked_by(&id, Asker::User),
         7..=14 => sent(&id, epoch),
@@ -479,6 +507,7 @@ fn random(rng: &mut Rng, p: &OpenProjects) -> Event {
         44..=45 => Event::SessionGone {
             session: format!("s{conn}"),
         },
+        46..=47 => unopened(&id, FailKind::Denied),
         _ => Event::IndexEnded,
     }
 }
@@ -518,6 +547,13 @@ fn the_list_over_random_events() {
                 let now = epoch(&p, id);
                 if now != 0 && before.get(id).map(|e| epoch_of(&e.state)) != Some(now) {
                     assert!(epochs.insert(now), "{ev:?}: the epoch {now} again");
+                }
+            }
+            if let Event::Unopened { id, .. } = &ev {
+                let now = p.get(id);
+                assert!(now.is_some(), "{ev:?}: nobody can hold {id}");
+                if before.contains_key(id) {
+                    assert_eq!(now, before.get(id), "{ev:?}: a project of the list");
                 }
             }
             // the model of the holders

@@ -92,6 +92,10 @@ const EMIT_EVERY: Duration = Duration::from_millis(50);
 const STOP_GRACE: Duration = Duration::from_secs(3);
 /// A Stop that the agent has not answered by then ends its process.
 const STOP_ANSWER: Duration = Duration::from_secs(2);
+/// A turn whose snapshot is not taken by then goes on without it: the turn has no checkpoint.
+pub const SNAPSHOT_WITHIN: Duration = Duration::from_secs(60);
+/// A turn whose transcript and row are not on the disk by then ends, and its prompt waits in the queue.
+pub const DISK_WITHIN: Duration = Duration::from_secs(30);
 // a session's network, its budget scope and a new id: in `stjorn::runner` (the plan runner and the hook points read
 // them too)
 pub use stjorn::runner::{SESSION_NET, new_sid, scope_of};

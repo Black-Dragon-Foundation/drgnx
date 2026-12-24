@@ -201,6 +201,13 @@ pub enum Event {
         epoch: u64,
         kind: FailKind,
     },
+    /// Somebody asked for the project, whose main checkout is ROOT, and its opening did not begin. For a project that is in
+    /// the list it changes nothing.
+    Unopened {
+        id: String,
+        root: PathBuf,
+        kind: FailKind,
+    },
     /// The project must be closed and opened again.
     Reopen { id: String, why: Again },
     /// The user deletes the project's index.
@@ -349,6 +356,7 @@ impl OpenProjects {
                 }),
                 _ => Err(Refused::Late),
             }),
+            Event::Unopened { .. } => Ok(Vec::new()),
             // an opening that was not sent opens with what is true when it is sent
             Event::Reopen { id, why } => self.known(&id, |s| match s {
                 State::Opening {

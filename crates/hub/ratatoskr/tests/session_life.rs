@@ -39,6 +39,8 @@ enum Op {
     Deliver,
     Sending,
     Written,
+    /// The prompt cannot go to the agent (a disk that does not answer).
+    NotSent,
     ToolCompleted,
     Answer {
         cancelled: bool,
@@ -95,6 +97,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Deliver),
         3 => Just(Op::Sending),
         2 => Just(Op::Written),
+        1 => Just(Op::NotSent),
         1 => Just(Op::ToolCompleted),
         3 => (any::<bool>(), any::<bool>()).prop_map(|(cancelled, jobs)| Op::Answer { cancelled, jobs }),
         1 => Just(Op::PromptFailed),
@@ -168,6 +171,7 @@ fn delivery_op() -> impl Strategy<Value = Op> {
         2 => (0u8..3).prop_map(|kind| Op::LaunchFail { kind }),
         3 => Just(Op::Sending),
         2 => Just(Op::Written),
+        1 => Just(Op::NotSent),
         3 => Just(Op::Answer { cancelled: false, jobs: false }),
         2 => Just(Op::Rewind),
         2 => (any::<u8>(), 0u8..4).prop_map(|(which, ev)| Op::Late { which, ev }),
@@ -276,6 +280,8 @@ struct Model {
     delivered: Vec<String>,
     /// The text of the turn that began and has not reached the agent yet.
     starting: Option<String>,
+    /// The text of the turn whose line the shell is writing (after `Sending`).
+    writing: Option<String>,
 }
 
 impl Model {
@@ -303,6 +309,7 @@ impl Model {
             sent: Vec::new(),
             delivered: Vec::new(),
             starting: None,
+            writing: None,
         }
     }
 
@@ -381,7 +388,7 @@ impl Model {
                     self.starting = Some(item.text.clone());
                 }
                 Effect::Turn(TurnEffect::Prompt { .. }) => {
-                    self.delivered.extend(self.starting.take());
+                    self.writing = self.starting.take();
                 }
                 Effect::Turn(TurnEffect::KillProcess) => self.exits.push(AgentExit {
                     signal: Some(9),
@@ -427,6 +434,12 @@ impl Model {
                 r1.life, r2.life
             ));
         }
+        // a turn whose line is being written has left the row, which the shell writes right before the line: it counts as
+        // gone out
+        let line = self.writing.take();
+        if self.core.writes(self.core.turn()) {
+            self.delivered.extend(line);
+        }
         self.row = r1;
         self.core = core_of(&self.row);
         self.timers.clear();
@@ -435,6 +448,16 @@ impl Model {
         // a turn not yet sent is at the queue's front again
         self.starting = None;
         self.effects(fx, self.ended())
+    }
+
+    /// The shell writes the line of TURN's prompt when the core still says so, and steps `Written`.
+    fn written(&mut self, turn: u64) -> Result<(), String> {
+        let line = self.writing.take();
+        if !self.core.writes(turn) {
+            return Ok(());
+        }
+        self.delivered.extend(line);
+        self.proc(TurnEvent::Written { turn })
     }
 
     fn step(&mut self, op: Op) -> Result<(), String> {
@@ -470,7 +493,11 @@ impl Model {
             })),
             Op::Deliver => self.apply(Event::Turn(TurnEvent::QueueEdited(QueueEdit::Deliver))),
             Op::Sending => self.proc(TurnEvent::Sending { turn }),
-            Op::Written => self.proc(TurnEvent::Written { turn }),
+            Op::Written => self.written(turn),
+            Op::NotSent => {
+                self.writing = None;
+                self.proc(TurnEvent::NotSent { turn, jobs: false })
+            }
             Op::ToolCompleted => self.proc(TurnEvent::ToolCompleted),
             Op::Answer { cancelled, jobs } => {
                 if jobs {
@@ -705,7 +732,7 @@ impl Model {
             if self.core.status() == SessionStatus::Busy && self.running.is_some() {
                 let turn = self.core.turn();
                 self.proc(TurnEvent::Sending { turn })?;
-                self.proc(TurnEvent::Written { turn })?;
+                self.written(turn)?;
                 self.proc(TurnEvent::PromptDone {
                     turn,
                     cancelled: false,
@@ -984,7 +1011,7 @@ fn each_send_once(policy: Policy, ops: &[Op]) -> Result<(), String> {
     };
     for op in ops {
         // an agent answers only a prompt it was sent
-        if matches!(op, Op::Answer { .. }) && m.starting.is_some() {
+        if matches!(op, Op::Answer { .. }) && (m.starting.is_some() || m.writing.is_some()) {
             continue;
         }
         m.step(op.clone())?;
@@ -997,10 +1024,15 @@ fn each_send_once(policy: Policy, ops: &[Op]) -> Result<(), String> {
             m.row.life,
             Life::Exited { .. } | Life::LaunchFailed { .. } | Life::Closed { .. }
         );
-        if !down || m.row.queue.is_empty() {
+        if m.row.queue.is_empty() {
             break;
         }
-        m.apply(Event::Resume)?;
+        // a prompt that could not go is the user's to deliver; without a process, its resume runs the queue
+        if down {
+            m.apply(Event::Resume)?;
+        } else {
+            m.step(Op::Deliver)?;
+        }
     }
     m.check()?;
     twice(&m)?;
