@@ -15,6 +15,8 @@ const DENY: &str = "index/deny";
 #[derive(Default)]
 struct HubSide {
     log: Mutex<Vec<String>>,
+    /// What `ended` answers: the cause of the end is removed.
+    handled: std::sync::atomic::AtomicBool,
 }
 
 impl HubSide {
@@ -51,8 +53,9 @@ impl Handler for HubSide {
         self.note("linked");
     }
 
-    fn ended(&self) {
+    fn ended(&self) -> bool {
         self.note("ended");
+        self.handled.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -897,4 +900,75 @@ fn the_groups_a_service_names_are_recorded_until_its_run_ends() {
         let _second = r.restarted().await;
         assert_eq!(named(r), 0);
     });
+}
+
+// an end whose cause the handler removed is a handled end: the third in a row with no progress puts the service down,
+// where three crashes would be tried once more
+#[test]
+fn three_handled_ends_with_no_progress_put_a_service_down() {
+    test(BUILD, true, false, async |r| {
+        r.hub
+            .handled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        for end in 1..=3 {
+            let (_probe, stop) = if end == 1 {
+                r.start().await
+            } else {
+                r.restarted().await
+            };
+            r.until("running", |r| r.state() == ServiceState::Running)
+                .await;
+            drop(stop);
+        }
+        r.until("down", |r| r.state() == ServiceState::Down).await;
+    });
+}
+
+// progress starts that count again: two handled ends on each side of it leave the service to be started again. Four
+// crashes would not
+#[test]
+fn progress_starts_the_count_of_handled_ends_again() {
+    test(BUILD, true, false, async |r| {
+        r.hub
+            .handled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        for end in 1..=4 {
+            let (_probe, stop) = if end == 1 {
+                r.start().await
+            } else {
+                r.restarted().await
+            };
+            r.until("running", |r| r.state() == ServiceState::Running)
+                .await;
+            if end == 3 {
+                r.services.progress(Service::Index);
+            }
+            drop(stop);
+        }
+        r.until("ended four times", |r| {
+            r.hub.log().iter().filter(|l| *l == "ended").count() == 4
+                && r.state() != ServiceState::Running
+        })
+        .await;
+        assert_eq!(r.state(), ServiceState::Backoff);
+    });
+}
+
+// a service that sends without a pause must not hold the hub's stop: what is queued when the take begins is what is
+// taken, and what comes during it is left
+#[test]
+fn what_arrives_while_the_queue_is_taken_is_left() {
+    let (send, mut queue) = mpsc::channel(8);
+    for n in 0..3 {
+        send.try_send(n).expect("room");
+    }
+    let mut taken = Vec::new();
+    take_queued(&mut queue, |n| {
+        taken.push(n);
+        // one more for each one taken, as a sender without a pause does; it ends at ten, so that a red run ends
+        if n < 10 {
+            send.try_send(n + 3).expect("room");
+        }
+    });
+    assert_eq!(taken, [0, 1, 2]);
 }

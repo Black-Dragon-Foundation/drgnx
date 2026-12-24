@@ -136,8 +136,11 @@ pub trait Handler: Send + Sync + 'static {
         caller: Option<LinkCaller>,
     ) -> Boxed<'static, Result<Served, wire::Error>>;
 
-    /// The link has ended: before the calls in flight are dropped.
-    fn ended(&self) {}
+    /// The link has ended: before the calls in flight are dropped. In the hub, true says that the cause of this end is
+    /// removed: the supervisor then counts it as a handled end. A service's side answers nobody.
+    fn ended(&self) -> bool {
+        false
+    }
 
     /// An event of the hub.
     fn event(&self, _event: &str, _data: Value) {}
@@ -491,8 +494,9 @@ mod tests {
     }
 
     impl Handler for Holds {
-        fn ended(&self) {
+        fn ended(&self) -> bool {
             self.note_end();
+            false
         }
 
         fn call(

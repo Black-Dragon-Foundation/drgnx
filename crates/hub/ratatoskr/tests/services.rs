@@ -325,3 +325,21 @@ fn a_proxy_with_a_password_reaches_only_the_link_of_a_service_that_declares_it()
     })
     .unwrap();
 }
+
+/// A service holds keys (`link/secrets`), so its process is as closed as the hub's: no other process of the user reads
+/// its memory or its environment (`server::harden`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_service_s_process_is_closed_to_other_processes() {
+    saman::entry(|b| {
+        with_probe(b, None, |_, _, _, _, first| {
+            let pid = first["pid"].as_u64().expect("a pid");
+            let read = eitri::fs::read_to_string(b, format!("/proc/{pid}/environ"));
+            assert_eq!(
+                read.map(|_| "it reads").map_err(|e| e.kind()),
+                Err(std::io::ErrorKind::PermissionDenied)
+            );
+        });
+    })
+    .unwrap();
+}

@@ -442,6 +442,9 @@ impl Services {
         true
     }
 
+    /// SERVICE's process did useful work since its last start: its handled ends are counted from none again.
+    pub fn progress(&self, _service: Service) {} // stub of the red run
+
     /// SERVICE's start is at STEP from now.
     fn step(&self, service: Service, step: StartStep) {
         let now = crate::clock::wall()
@@ -648,11 +651,11 @@ impl Services {
         }
         // what the service said before its answer to prepare is still queued when the answer is taken (link.rs); its
         // requests are not taken: no link is left for their answers
-        while let Ok(message) = incoming.try_recv() {
+        take_queued(&mut incoming, |message| {
             if matches!(message, Incoming::Event(_)) {
                 self.take(&mut run, message);
             }
-        }
+        });
         // no call goes on this link from here
         if let Some(row) = saman::lock(&self.rows).get_mut(&service) {
             row.link = None;
@@ -874,6 +877,14 @@ struct Run {
     /// The name that its groups are recorded under, and where.
     name: &'static str,
     groups: Groups,
+}
+
+/// Gives TAKE each line that is queued now.
+fn take_queued<T>(queue: &mut mpsc::Receiver<T>, mut take: impl FnMut(T)) {
+    // the red run's form: it takes until the queue is empty
+    while let Ok(message) = queue.try_recv() {
+        take(message);
+    }
 }
 
 /// Ends the process groups that the service's last run named, and forgets those that are gone: false when one lives on.
