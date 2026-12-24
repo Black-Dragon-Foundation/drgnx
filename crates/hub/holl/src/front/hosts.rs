@@ -15,6 +15,7 @@ use leidangr::runners::queue::{Machine, Moved};
 use muninn::host::texts;
 use runstav::methods::agents::{ById, DoParams, MoveParams, Snapshot, Started, Transcript};
 use runstav::methods::exec::{ExecDone, ExecRow};
+use runstav::methods::search::ChainEntry;
 use runstav::wire::Error;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -836,6 +837,20 @@ impl muninn::host::Host for Front {
                 .await
                 .map_err(|e| villa::Error::internal(e.to_string()))
         })
+    }
+    fn chain_moved(&self, retry: bool) {
+        let entities = self.search.entities();
+        if retry {
+            entities.retry_now();
+        } else {
+            entities.moved();
+        }
+    }
+    fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>> {
+        Box::pin(std::future::ready(Ok(self.search.entities().entries())))
+    }
+    fn packs_loaded(&self) -> Boxed<'_, Result<(), Error>> {
+        Box::pin(self.search.load_parsers())
     }
 }
 

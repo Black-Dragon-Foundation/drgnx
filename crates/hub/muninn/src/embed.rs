@@ -2369,7 +2369,7 @@ pub(crate) mod tests {
     #[test]
     fn the_chain_is_never_reordered_or_extended() {
         let server = |id: &str| {
-            ProviderEmbedder::tei(1, "t".into(), id, &format!("http://127.0.0.1:80{id}"))
+            ProviderEmbedder::tei(1, "t".to_owned(), id, &format!("http://127.0.0.1:80{id}"))
         };
         let servers = || vec![server("b"), server("a"), server("c")];
         let builtin: std::sync::Arc<dyn Embedder> = std::sync::Arc::new(Toy::new("builtin", true));
@@ -2430,8 +2430,8 @@ pub(crate) mod tests {
     /// (a remote source) never gets a place in it, whatever the role names.
     #[test]
     fn entity_chain_has_no_remote_vectors_source() {
-        let near = ProviderEmbedder::tei(1, "t".into(), "near", "http://127.0.0.1:8080");
-        let far = ProviderEmbedder::tei(1, "t".into(), "far", "https://vectors.example.com");
+        let near = ProviderEmbedder::tei(1, "t".to_owned(), "near", "http://127.0.0.1:8080");
+        let far = ProviderEmbedder::tei(1, "t".to_owned(), "far", "https://vectors.example.com");
         let engine: std::sync::Arc<dyn Embedder> = std::sync::Arc::new(Toy::new("engine", true));
         let builtin: std::sync::Arc<dyn Embedder> = std::sync::Arc::new(Toy::new("builtin", true));
         let step = |p: &str| crate::settings::ChainStep {

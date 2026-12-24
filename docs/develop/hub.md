@@ -81,7 +81,8 @@ connection too, but not a `Host`: the rule does not check it.
 A part of the hub that can run in a service reads each setting by its name, so the same code runs in the hub and in the
 service.
 
-- `hattr::reads::Reads` is where the values come from. The hub's settings (`hattr::Settings`) implement it.
+- `hattr::reads::Reads` is where the values come from. The hub's settings (`hattr::Settings`) implement it, and the view of
+  a service (`hattr::View`) too.
 - The part has one file with its settings, written with `hattr::reads!` (the search: `muninn/src/search/reads.rs`). A line
   gives the constant, its type, the name of the setting and its field of `hattr::RuntimeValues`. A name that is no
   runtime setting does not build.
@@ -137,14 +138,31 @@ the open. The parts below the hub read the list through the port `stjorn::host::
 
 ## The hub and its search
 
-The hub and the search ask each other in questions, so that the search can be a process of its own. Each question and
-each answer is a value: no call gives a handle of a database, a lock or a shared object, and each answer is awaited. A
-test of `muninn` reads the two traits and refuses any other call.
+The search is a process of its own, the service `index` ([Services](#services)). It has the indexes, the vectors, the engine,
+the vector server and `search.db`. The hub and the search ask each other in questions. Each question and each answer is a
+value: no call gives a handle of a database, a lock or a shared object, and each answer is awaited. A test of `muninn`
+reads the two traits and refuses any other call.
 
-| Direction | Trait | Implemented by |
-|---|---|---|
-| the search asks the hub | `muninn::host::Host` | the front (`holl/src/front/hosts.rs`) |
-| the hub asks its search | `muninn::index::Index` | `muninn::index::Here`, the search in this process |
+| Direction | Trait | Implemented by | Over the link by |
+|---|---|---|---|
+| the search asks the hub | `muninn::host::Host` | the front (`holl/src/front/hosts.rs`) | `muninn::far::FarHost`, in the process |
+| the hub asks its search | `muninn::index::Index` | `muninn::index::Here`, in the process | `muninn::far::FarIndex`, in the hub |
+
+- **The two sides.** `muninn::process::Process` is the whole search in its process: it takes the lines of the hub and
+  knows no socket. `holl/src/front/index/linked.rs` joins it to the link, declares what it gets (`muninn::search::needs`)
+  and answers its questions with the front.
+- **The lines that come first** are the settings, the user's deny list (`index/deny`) and the secrets, in this order. The
+  search opens `search.db` when it has the settings, and answers nothing before it has the deny list. A later line of
+  these that it cannot read ends the process: it would go on with what the user has changed.
+- **The projects.** The hub's list says which projects are open ([Open projects](#open-projects)). A task of the hub
+  (`linked::follow`) has each new process open the projects of the list. When the search is down, each project is closed
+  with that reason, and it opens again after `services/restart`.
+- **Settings and answers.** An answer can overtake an event on the link. The answer of the question for a project's settings
+  (`Host::settings_of`) thus names the generation of the settings that it is about, and the search waits until it has that
+  generation: for at most 10 s, and until the link ends. Both are errors.
+- **The bus.** The search publishes its stores to the hub, and follows two of the hub's: the streams and the records. The
+  pressure of its disks crosses under a name of its own (`disk-pressure/index:<disk>`), so it does not write the hub's.
+- **`search/read` and `search/bypass-deny`** are the hub's own rows. They work while the search has no process.
 
 - **One file has the search:** `holl/src/front/index.rs`. The rows of the wire and the agents' tools go through its
   `serve`, and every other part of the hub asks `front.search`. A test of `holl` refuses the search's own names in any
@@ -230,10 +248,10 @@ test of `muninn` reads the two traits and refuses any other call.
      `jobs.db` is opened right after it, on a store thread of its own: the queue's commits never wait for the
      sessions' and the gateway's. The wait for a file another connection holds (5 s) is `stund`'s clock; a held file
      ends the start with a typed `Busy` (the store named), and no retry follows.
-     `search.db` follows, also on a store thread of its own: Hrafn's kept decisions (the consents, the install rows and the
-     server pins). It is a source store: an update moves it forward and never makes it again, so the rebuild of
-     `runtime.db` above does not take these rows. The first hub that opens it moves in the rows an older hub kept in
-     `runtime.db`'s `kv`.
+     `search.db` is the store of the search's process, which opens it on a store thread of its own: Hrafn's kept decisions
+     (the consents, the install rows and the server pins). It is a source store: an update moves it forward and never makes
+     it again, so the rebuild of `runtime.db` above does not take these rows. The hub opens it only here, and only when
+     `runtime.db`'s `kv` has rows of an older hub: it moves them in and closes it before the process starts.
      `decisions.db` is opened with it, on a store thread of its own: what the user decided in the hub (the editor's
      settings sets, the budgets, the plugin approvals). It is a source store too, so a rebuild of `runtime.db` does not
      take these rows either. Each owner moves in, once, what an older hub kept in `runtime.db` (the `settings-override:*`
@@ -248,7 +266,7 @@ test of `muninn` reads the two traits and refuses any other call.
   lock is still held. It then closes every connection, after what is queued for each is written (at most 1 s for all
   of them), and the outside bridges' connections `mcp/attach` handed to MCP, so its clients see the end before the hub
   waits on anything that can hang. Last, it stops its store
-  threads (runtime.db's, jobs.db's, decisions.db's, search.db's and work.db's writer), and with them the threads of the
+  threads (runtime.db's, jobs.db's, decisions.db's and work.db's writer), and with them the threads of the
   read connections that no one else ends: work.db's coordination reader and the past sessions' index (history.db): each is
   asked to end and joined, never dropped (a drop is an error line in the hub log). Each writes what is queued to it first: no queued write is dropped
   unless the user ends the wait (a second signal, below), and the wait has no time limit. Every 5 s while a thread is still stopping, the log names it as an error, with how many
@@ -457,8 +475,8 @@ restarts, with one WARN in the log and one `notice` event
 ### Services
 
 A service is a part of the hub that runs as a process of its own: `ratatoskr service NAME DIR SOCKET`, started by the
-hub (`holl::services`). No product service is a process yet; `runners` and `index` are the names that the
-registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the place of that service.
+hub (`holl::services`). The search is one (`index`); `runners` is a name that the registry knows, and no process yet. In a
+test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the place of that service.
 
 - **The link.** The hub and the service have the two ends of a socket pair; the service's end is its descriptor 3. It
   carries one JSON value per line (`runstav::service`), with the line limit of the wire and at most 256 calls in flight
@@ -905,7 +923,7 @@ pure core tested in every order.
 **`__test_sql {"store": name, "sql": [statement, ...]}`** is the write of a conformance case into a store while its hub
 runs. The store's own writer makes it, in one transaction, so no outside connection writes a live store. `work.db`
 writes through the graph's writer and answers `{store, version}`, where the version is the transaction's `tx` id.
-`search.db` writes through its store's writer and answers `{store}`. Any other store is refused (`invalid-params`). The
+`search.db` writes in the search's process, through its store's writer, and answers `{store}`. Any other store is refused (`invalid-params`). The
 harness has two more doors in `urdr`: `urdr::seed` makes a new file only (a path that exists is `Error::Exists`), and
 `urdr::seed_into` writes an existing file between a stop and a start, under the file's writer lease (a live store is
 `Error::Leased`). The harness picks the door from the case: a hub that runs and holds the file, a file that exists, or

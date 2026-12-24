@@ -269,7 +269,7 @@ impl Front {
             editors,
             pair,
             follows,
-            search: index::Search::new(&tree),
+            search: index::Search::new(&services, &tree),
             extensions: crate::extensions::Hub::default(),
             orch: crate::orch::gates::Runs::default(),
             queue: crate::orch::queue::Queue::default(),
@@ -339,13 +339,16 @@ impl Front {
         self.core.predict.start(&self.tree);
     }
 
-    /// The tasks that follow the open projects, until the hub's stop: the merge queue's refs, and the checkouts that
-    /// somebody works in. The stop ends them before the projects close ([`Front::close_projects`]).
+    /// The tasks that follow the open projects, until the hub's stop: the merge queue's refs, the checkouts that somebody
+    /// works in, and what has each process of the search open the projects of the list. The stop ends them before the
+    /// projects close ([`Front::close_projects`]).
     pub fn start_followers(self: &Arc<Self>) {
         let refs = stjorn::refs::follow(Arc::<Front>::downgrade(self));
         crate::clock::spawn_in(&self.tree, "refs:follow", refs);
         let checkouts = laekr::streams::tap::follow(Arc::<Front>::downgrade(self));
         crate::clock::spawn_in(&self.tree, "search:follow", checkouts);
+        let reopen = index::linked::follow(Arc::<Front>::downgrade(self));
+        crate::clock::spawn_in(&self.tree, "search:reopen", reopen);
     }
 
     /// The search ends at the hub's stop: no project opens from now on, and each open one closes.
@@ -1704,6 +1707,7 @@ impl Front {
                         saman::lock(&told).push((name.to_owned(), body))
                     })
                 };
+                let of_deny_list = matches!(p, Params::GraphPrivacy(_));
                 let answer = crate::graph::serve(
                     &self.writer,
                     &self.tools,
@@ -1718,6 +1722,10 @@ impl Front {
                 )
                 .await
                 .unwrap_or_else(|_| unserved(method));
+                // the user's answer comes when what they keep out is out of the open projects
+                if of_deny_list && answer.is_ok() {
+                    self.search.deny_followed().await;
+                }
                 for (name, body) in std::mem::take(&mut *saman::lock(&told)) {
                     self.broadcast(&name, body);
                 }

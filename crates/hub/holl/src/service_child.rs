@@ -263,7 +263,7 @@ pub fn run(name: &str, dir: &Path, socket: &Path) -> villa::Result<()> {
     let hello = Hello {
         build: crate::version::build_id().to_string(),
         service,
-        follows: Vec::new(),
+        follows: follows(service),
     };
     let handler = handler(service)?;
     // the kernel ends a service before the hub, and leaves what the service starts as the hub's own children are
@@ -322,18 +322,29 @@ pub fn run(name: &str, dir: &Path, socket: &Path) -> villa::Result<()> {
     })
 }
 
-/// The handler of SERVICE: the probe of a test, until the service has its own.
-#[cfg(feature = "test-hooks")]
-fn handler(_: Service) -> villa::Result<Arc<dyn Handler>> {
-    Ok(Arc::new(probe::Probe::default()))
+/// The handler of SERVICE, or the probe of a test in its place.
+fn handler(service: Service) -> villa::Result<Arc<dyn Handler>> {
+    #[cfg(feature = "test-hooks")]
+    if stig::var_os("DRGNX_TEST_PROBE").is_some() {
+        return Ok(Arc::new(probe::Probe::default()));
+    }
+    match service {
+        Service::Index => Ok(crate::front::index::linked::in_process(
+            runstav::paths::Env::process(),
+        )),
+        Service::Runners => Err(villa::Error::unavailable(
+            "the runners service is not a process yet",
+        )),
+    }
 }
 
-#[cfg(not(feature = "test-hooks"))]
-fn handler(service: Service) -> villa::Result<Arc<dyn Handler>> {
-    Err(villa::Error::unavailable(format!(
-        "the {} service is not a process yet",
-        service.name()
-    )))
+/// The stores of the hub's bus that SERVICE follows.
+fn follows(service: Service) -> Vec<String> {
+    let names = match service {
+        Service::Index => muninn::search::needs::FOLLOWS,
+        Service::Runners => &[],
+    };
+    names.iter().map(ToString::to_string).collect()
 }
 
 /// The service of the tests (`DRGNX_TEST_PROBE`): `probe/echo` answers its params and its process id; `probe/hold`

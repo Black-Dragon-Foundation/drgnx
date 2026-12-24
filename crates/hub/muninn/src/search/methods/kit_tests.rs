@@ -2,6 +2,7 @@
 //! runtime database. What the service broadcasts is kept, and there is no gateway: no server, no vector provider.
 
 use super::Hub;
+pub(crate) use super::engine::tests::repo;
 use crate::host::texts::{EditorHeld, HeldBody, HeldText, TextHash, told};
 use crate::host::{
     Anchored, EditorTexts, Host, ProjectIs, ProjectMove, Providers, Unknown, WhichProject,
@@ -19,7 +20,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-pub(super) struct FakeHost {
+pub(crate) struct FakeHost {
     pub settings: Arc<hattr::Settings>,
     bus: straumr::Bus,
     door: norn::project::Door,
@@ -53,7 +54,7 @@ pub(super) struct FakeHost {
 
 /// The questions to the host, counted as a link would take them: those that are on their way at the same time are one round.
 #[derive(Default)]
-pub(super) struct Rounds {
+pub(crate) struct Rounds {
     on_their_way: usize,
     pub count: usize,
 }
@@ -252,7 +253,7 @@ pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, ur
 }
 
 /// The environment of a search whose folders are under DIR.
-pub(super) fn env_of(dir: &Path) -> Env {
+pub(crate) fn env_of(dir: &Path) -> Env {
     let home = dir.join("home");
     Env::new(
         &[(stig::HOME_VAR, home.to_str().unwrap())],
@@ -260,11 +261,8 @@ pub(super) fn env_of(dir: &Path) -> Env {
     )
 }
 
-/// [`rig`] under the deny-list DENY.
-pub(super) async fn rig_under(
-    dir: &Path,
-    deny: norn::deny::SharedDeny,
-) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, urdr::Store) {
+/// A host with its stores in DIR: `runtime.db`, which stays open as long as the caller holds it, and its handle.
+pub(crate) async fn host_in(dir: &Path) -> (Arc<FakeHost>, urdr::Store, urdr::Handle) {
     let at = dir.to_owned();
     let (runtime_store, db, coord) = crate::clock::blocking(move |b| {
         let (store, db) = vitni::runtime_db::open(b, &at).unwrap();
@@ -285,10 +283,6 @@ pub(super) async fn rig_under(
     settings.start_turns(&tree);
     settings.open(dir.to_path_buf(), db.clone());
     settings.refresh().await;
-    let (kept_store, kept) = crate::search::kept::open(dir, &db, &urdr::disk::Disks::default())
-        .await
-        .unwrap();
-    let env = env_of(dir);
     let host = Arc::new(FakeHost {
         settings,
         bus,
@@ -305,12 +299,24 @@ pub(super) async fn rig_under(
         asked_providers: Mutex::default(),
         sent: Mutex::default(),
         rounds: Mutex::default(),
-        tree: tree.clone(),
+        tree,
     });
-    let hub = Hub::new(&tree);
+    (host, runtime_store, db)
+}
+
+/// [`rig`] under the deny-list DENY.
+pub(super) async fn rig_under(
+    dir: &Path,
+    deny: norn::deny::SharedDeny,
+) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, urdr::Store) {
+    let (host, runtime_store, db) = host_in(dir).await;
+    let (kept_store, kept) = crate::search::kept::open(dir, &db, &urdr::disk::Disks::default())
+        .await
+        .unwrap();
+    let hub = Hub::new(&host.tree);
     hub.bind(Arc::<FakeHost>::downgrade(&host));
     hub.configure(
-        &env,
+        &env_of(dir),
         deny,
         kept,
         Arc::new(hrafn::chunk::Parsers::text_only()),

@@ -206,7 +206,7 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
                 || test_group::serve(&out, &l).await
                 || nofile::serve(&out, &l).await
                 || buffer_views::serve(&front, &out, &l)
-                || projects_ended::serve(&front, &out, &l)
+                || projects_ended::serve(&front, &out, &l).await
                 || hold_fsync::serve(&front, &out, &l)
                 || test_sql::serve(&front, &out, &l).await
                 || barrier_refused(&out, &l)
@@ -455,20 +455,18 @@ mod projects_ended {
     use serde_json::json;
 
     /// Serve LINE when it is a `__test_projects_ended` request (true), else leave it to the dispatcher.
-    pub(super) fn serve(front: &Front, out: &Outbox, line: &str) -> bool {
+    pub(super) async fn serve(front: &Front, out: &Outbox, line: &str) -> bool {
         let Ok(req) = serde_json::from_str::<Request>(line) else {
             return false;
         };
         if req.method != "__test_projects_ended" {
             return false;
         }
+        let answer = front.search.test_call("__test_projects_ended", json!({}));
+        let answer = answer.await;
         if let Some(id) = req.id {
-            super::hook_answer(
-                out,
-                &req.method,
-                id,
-                json!({"ended": front.search.projects_ended()}),
-            );
+            let method = Some(req.method.as_str());
+            out.push(crate::front::answer_line(0, method, id, answer, vec![]));
         }
         true
     }
@@ -540,13 +538,8 @@ mod test_sql {
                 Ok(json!({"store": store, "version": version}))
             }
             "search.db" => {
-                let Some(kept) = front.search.kept() else {
-                    return Err(failed("search.db is not open yet".into()));
-                };
-                kept.write(move |c| Ok(c.execute_batch(&script)?))
-                    .await
-                    .map_err(|e| failed(e.to_string()))?;
-                Ok(json!({"store": store}))
+                let params = json!({"sql": script});
+                front.search.test_call("__test_sql", params).await
             }
             other => Err(failed(format!(
                 "{other}: no store with a test write door (work.db, search.db)"

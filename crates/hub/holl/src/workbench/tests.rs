@@ -450,6 +450,7 @@ fn a_range_sent_too_many_reads_ago_is_sent_in_full_again() {
                     .unwrap();
             w.f.gate.open_store(w.db.clone());
             w.f.search.configure(
+                &w.f,
                 &env,
                 deny,
                 kept,

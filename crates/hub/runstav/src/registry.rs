@@ -835,7 +835,8 @@ mod tests {
     fn every_row_says_who_serves_it() {
         let printed = methods_json();
         for m in printed["methods"].as_array().expect("methods") {
-            assert_eq!(m["served_by"], "hub", "{}", m["name"]);
+            let row = find(m["name"].as_str().expect("a name")).expect("a row");
+            assert_eq!(m["served_by"], served_by(row), "{}", m["name"]);
         }
         let row: Method = crate::methods::method!(
             "t/elsewhere", Ping(crate::methods::Empty) -> bool,

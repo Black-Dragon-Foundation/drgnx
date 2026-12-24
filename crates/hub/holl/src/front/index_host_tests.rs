@@ -3,10 +3,11 @@
 //! test-pattern: plain (A): each row sets the state through the front and asks the port once.
 
 use super::Front;
-use super::index::linked::{Line, hub_side};
+use super::index::linked::Line;
+use super::index::linked::tests::keep;
 use crate::link::Link;
-use crate::service_child::{Handler, NoCalls, Served, serve};
-use crate::services::{Boxed, Launch, Process, Spec};
+use crate::service_child::{Handler, NoCalls, Served};
+use crate::services::Boxed;
 use crate::store::WorkDb;
 use hattr::host::Reader;
 use hattr::overrides::Override;
@@ -14,19 +15,17 @@ use muninn::far::FarHost;
 use muninn::host::{Host, OpenFail, ProjectMove};
 use runstav::proof::Cap;
 use runstav::registry;
-use runstav::service::{Hello, LinkCaller, Service};
+use runstav::service::LinkCaller;
 use runstav::wire::Error;
-use saman::supervise::{How, Policy, Restart};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::UnixStream;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta, link};
 
 /// A front over a work.db with its graph, in DIR.
-async fn front_on(dir: &Path) -> Arc<Front> {
+pub(super) async fn front_on(dir: &Path) -> Arc<Front> {
     let at = dir.to_owned();
     let front = crate::clock::blocking(move |b| {
         let work = at.join("work.db");
@@ -251,12 +250,12 @@ fn a_late_step_of_an_earlier_opening_does_not_pass_a_later_one() {
     with_front(async |front, dir| late_steps_change_nothing(&*front, &dir.join("p")).await)
 }
 
-/// The process of the search as a task of the test, which gives the test its end of the link.
-struct InTask {
+/// A search that answers nothing, and gives the test its end of the link.
+struct Silent {
     linked: tokio::sync::mpsc::UnboundedSender<Arc<Link>>,
 }
 
-impl Handler for InTask {
+impl Handler for Silent {
     fn call(
         self: Arc<Self>,
         method: String,
@@ -271,53 +270,14 @@ impl Handler for InTask {
     }
 }
 
-/// The task that is the process. Its end ends the task.
-struct Running(Option<saman::Task<()>>);
-
-impl Process for Running {
-    fn pid(&self) -> u32 {
-        41
-    }
-
-    fn end(&mut self, _: Duration) -> Boxed<'_, How> {
-        self.0 = None;
-        Box::pin(async { How::Signal(9) })
-    }
-}
-
-impl Launch for InTask {
-    fn launch(&self) -> Boxed<'_, std::io::Result<(UnixStream, Box<dyn Process>)>> {
-        Box::pin(async move {
-            let (hub, service) = UnixStream::pair()?;
-            let handler = Arc::new(InTask {
-                linked: self.linked.clone(),
-            });
-            let hello = Hello {
-                build: crate::version::build_id().to_string(),
-                service: Service::Index,
-                follows: Vec::new(),
-            };
-            let task = saman::spawn("test:search", async move {
-                annall::done(serve(service, hello, handler).await, "test: the search");
-            });
-            let process: Box<dyn Process> = Box::new(Running(Some(task)));
-            Ok((hub, process))
-        })
-    }
-}
-
 /// F with the port to FRONT as the process of the search has it: over the link of its service.
 async fn over_the_link(front: &Arc<Front>, f: impl AsyncFnOnce(&dyn Host)) {
     let (linked, mut links) = tokio::sync::mpsc::unbounded_channel();
-    let spec = Spec {
-        service: Service::Index,
-        policy: Policy::on_hello(Restart::Permanent, Duration::from_secs(30)),
-        launch: Arc::new(InTask { linked }),
-        feeds: Vec::new(),
-        hub: hub_side(front),
-        first: Arc::new(Vec::new),
-    };
-    front.services.keep(&front.tree, spec);
+    keep(front, move || {
+        Arc::new(Silent {
+            linked: linked.clone(),
+        })
+    });
     let link = crate::clock::real_timeout(Duration::from_secs(10), links.recv())
         .await
         .expect("in time")
@@ -326,6 +286,7 @@ async fn over_the_link(front: &Arc<Front>, f: impl AsyncFnOnce(&dyn Host)) {
         Arc::new(Line(link)),
         Reader::reads(&**front),
         front.bus.bus().clone(),
+        saman::Cancel::new(),
     );
     f(&port).await;
 }

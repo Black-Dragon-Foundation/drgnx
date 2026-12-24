@@ -954,7 +954,6 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
         };
         for name in [
             "stores/runtime.db's thread",
-            "stores/search.db's thread",
             "stores/decisions.db's thread",
             "stores/work.db's writer thread",
             "work-db",

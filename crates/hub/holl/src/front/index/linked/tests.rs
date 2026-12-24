@@ -1,0 +1,291 @@
+//! What opens the projects of the hub's list in each process of the search: at its start, after its end, and when somebody
+//! starts it again.
+//!
+//! test-pattern: handshake (C): the search is a task that notes each project that it is told to open, on the virtual clock.
+//! The bus says when a state has changed.
+
+use super::*;
+use crate::projects::{Asker, ClosedWhy, State};
+use crate::service_child::serve;
+use crate::services::{Launch, Process};
+use muninn::host::ProjectMove;
+use runstav::service::Hello;
+use saman::supervise::{How, INTENSITY, Policy, Restart};
+use serde_json::json;
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+use tokio::net::UnixStream;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+/// The most real time that a test waits for what the tasks do by themselves: a red, never a hang.
+const WITHIN: Duration = Duration::from_secs(10);
+
+/// Starts the search as a task, with a new handler of MAKE for each process.
+struct InTask<F> {
+    make: F,
+    pids: AtomicU32,
+}
+
+/// The task that is the process. Its end ends the task.
+struct Running {
+    pid: u32,
+    task: Option<saman::Task<()>>,
+}
+
+impl Process for Running {
+    fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    fn end(&mut self, _: Duration) -> Boxed<'_, How> {
+        self.task = None;
+        Box::pin(async { How::Signal(9) })
+    }
+}
+
+impl<F: Fn() -> Arc<dyn Handler> + Send + Sync> Launch for InTask<F> {
+    fn launch(&self) -> Boxed<'_, std::io::Result<(UnixStream, Box<dyn Process>)>> {
+        Box::pin(async move {
+            let (hub, service) = UnixStream::pair()?;
+            let handler = (self.make)();
+            let hello = Hello {
+                build: crate::version::build_id().to_string(),
+                service: Service::Index,
+                follows: Vec::new(),
+            };
+            let task = saman::spawn("test:search", async move {
+                annall::done(serve(service, hello, handler).await, "test: the search");
+            });
+            let process: Box<dyn Process> = Box::new(Running {
+                pid: self.pids.fetch_add(1, Ordering::SeqCst),
+                task: Some(task),
+            });
+            Ok((hub, process))
+        })
+    }
+}
+
+/// The hub of FRONT keeps a search whose processes are the handlers of MAKE.
+pub(crate) fn keep(
+    front: &Arc<Front>,
+    make: impl Fn() -> Arc<dyn Handler> + Send + Sync + 'static,
+) {
+    front.services.keep(&front.tree, spec_of(front, make));
+}
+
+/// The search of the hub of FRONT, whose processes are the handlers of MAKE. It is sent nothing first.
+pub(super) fn spec_of(
+    front: &Arc<Front>,
+    make: impl Fn() -> Arc<dyn Handler> + Send + Sync + 'static,
+) -> Spec {
+    Spec {
+        service: Service::Index,
+        policy: Policy::on_hello(Restart::Permanent, Duration::from_secs(30)),
+        launch: Arc::new(InTask {
+            make,
+            pids: AtomicU32::new(41),
+        }),
+        feeds: Vec::new(),
+        hub: hub_side(front),
+        groups: tokio::sync::watch::channel(Default::default()).0,
+        first: Arc::new(Vec::new),
+    }
+}
+
+/// A search that notes which folders it is told to open. It opens none of them: the test says what became of each.
+struct Notes {
+    opens: UnboundedSender<PathBuf>,
+    links: UnboundedSender<Arc<Link>>,
+}
+
+impl Handler for Notes {
+    fn call(
+        self: Arc<Self>,
+        method: String,
+        params: Value,
+        _: Option<LinkCaller>,
+    ) -> Boxed<'static, Result<Served, Error>> {
+        assert_eq!(method, "index/open");
+        let root = PathBuf::from(params.as_str().unwrap());
+        let broken = root.ends_with("broken");
+        saman::delivered(self.opens.send(root), "test: an open");
+        Box::pin(async move {
+            if broken {
+                return Err(Error::new(ErrorCode::Internal, "no such luck"));
+            }
+            Ok(Served {
+                result: json!("an id"),
+                ignored: Vec::new(),
+            })
+        })
+    }
+
+    fn linked(&self, link: Arc<Link>) {
+        saman::delivered(self.links.send(link), "test: the link of the search");
+    }
+}
+
+struct Rig {
+    front: Arc<Front>,
+    opens: UnboundedReceiver<PathBuf>,
+    links: UnboundedReceiver<Arc<Link>>,
+}
+
+impl Rig {
+    /// Until DONE says so, looked at again at each change of STORE.
+    async fn until(&self, what: &str, store: &str, done: impl Fn(&Front) -> bool) {
+        let mut news = self
+            .front
+            .bus
+            .bus()
+            .subscribe([Cursor::start(store.into())]);
+        let waited = crate::clock::real_timeout(WITHIN, async {
+            while !done(&self.front) {
+                news.next().await;
+            }
+        });
+        assert!(waited.await.is_ok(), "never: {what}");
+    }
+
+    /// The process runs until the test ends its link.
+    async fn runs(&mut self) -> Arc<Link> {
+        let link = crate::clock::real_timeout(WITHIN, self.links.recv()).await;
+        let link = link.ok().flatten().expect("a process of the search");
+        self.is("running", ServiceState::Running).await;
+        link
+    }
+
+    async fn is(&self, what: &str, state: ServiceState) {
+        self.until(what, STORE, |front| {
+            front.services.list().services[0].state == state
+        })
+        .await;
+    }
+
+    /// The next N folders that the search is told to open.
+    async fn told(&mut self, n: usize) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        while roots.len() < n {
+            let root = crate::clock::real_timeout(WITHIN, self.opens.recv()).await;
+            let had = format!("only {roots:?} of {n}");
+            roots.push(root.ok().flatten().expect(&had));
+        }
+        roots.sort();
+        roots
+    }
+
+    /// Somebody needs the project ID, before a process of the search has it.
+    fn asked(&self, id: &str) {
+        let asked = Event::Asked {
+            id: id.to_owned(),
+            root: at(id),
+            by: Asker::Need,
+        };
+        self.front.opens.apply(asked).unwrap();
+    }
+
+    /// The process opens the project ID well.
+    async fn opened(&self, id: &str) {
+        let port: &dyn Host = &*self.front;
+        let opens = port.project_moved(id, ProjectMove::Opens { root: at(id) });
+        let epoch = opens.await.unwrap().expect("it opens");
+        let opened = port.project_moved(id, ProjectMove::Opened { epoch });
+        assert_eq!(opened.await, Ok(Some(epoch)));
+    }
+
+    async fn becomes(&self, id: &str, state: State) {
+        let is = |front: &Front| front.opens.read(|l| l.get(id).map(|p| p.state)) == Some(state);
+        self.until("the project's state", straumr::PROJECTS, is)
+            .await;
+    }
+}
+
+fn at(id: &str) -> PathBuf {
+    Path::new("/projects").join(id)
+}
+
+fn test(body: impl AsyncFnOnce(&mut Rig)) {
+    crate::clock::on_virtual(async {
+        let dir = tempfile::tempdir().unwrap();
+        let front = crate::front::index_host_tests::front_on(dir.path()).await;
+        let ((open, opens), (linked, links)) = (unbounded_channel(), unbounded_channel());
+        keep(&front, move || {
+            Arc::new(Notes {
+                opens: open.clone(),
+                links: linked.clone(),
+            })
+        });
+        let following = follow(Arc::downgrade(&front));
+        crate::clock::spawn_in(&front.tree, "search:reopen", following);
+        let mut rig = Rig {
+            front: front.clone(),
+            opens,
+            links,
+        };
+        body(&mut rig).await;
+        front.end_now().await;
+    });
+}
+
+/// Catches: a project that somebody asked for before the search ran, and that stays closed until the next question; and one
+/// that nothing opens after the end of the process that had it.
+#[test]
+fn each_process_of_the_search_opens_the_projects_of_the_list() {
+    test(async |r| {
+        r.asked("a");
+        let first = r.runs().await;
+        assert_eq!(r.told(1).await, [at("a")]);
+        r.opened("a").await;
+        // one that is asked for while the process runs
+        r.asked("b");
+        assert_eq!(r.told(1).await, [at("b")]);
+        r.opened("b").await;
+
+        first.close();
+        r.is("its end", ServiceState::Backoff).await;
+        crate::clock::advance(Duration::from_secs(5)).await;
+        r.runs().await;
+        assert_eq!(r.told(2).await, [at("a"), at("b")]);
+        r.opened("a").await;
+        r.opened("b").await;
+        assert!(r.opens.try_recv().is_err(), "each is told once");
+    });
+}
+
+/// Catches: a project that waits for a search that nobody starts any more, with no reason for the user; and one that stays
+/// closed after the user has started the search again.
+#[test]
+fn a_search_that_is_down_closes_its_projects_until_it_is_started_again() {
+    test(async |r| {
+        r.asked("a");
+        for end in 0..=INTENSITY {
+            r.runs().await.close();
+            if end < INTENSITY {
+                r.is("its end", ServiceState::Backoff).await;
+                crate::clock::advance(Duration::from_secs(10)).await;
+            }
+        }
+        r.is("down", ServiceState::Down).await;
+        let why = ClosedWhy::IndexDown;
+        r.becomes("a", State::Closed { why }).await;
+
+        while r.opens.try_recv().is_ok() {}
+        assert!(r.front.services.restart(Service::Index));
+        r.runs().await;
+        assert_eq!(r.told(1).await, [at("a")]);
+    });
+}
+
+/// Catches: an opening that failed before its first step, and that says for ever that it opens.
+#[test]
+fn a_project_that_the_search_cannot_open_is_closed_with_the_reason() {
+    test(async |r| {
+        r.runs().await;
+        r.asked("broken");
+        assert_eq!(r.told(1).await, [at("broken")]);
+        let why = ClosedWhy::OpenFailed(FailKind::Index);
+        r.becomes("broken", State::Closed { why }).await;
+        assert!(r.opens.try_recv().is_err(), "it is told once");
+    });
+}

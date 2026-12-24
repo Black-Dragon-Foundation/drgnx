@@ -79,7 +79,8 @@ settings.set_scoped("editor.tab-width", json!(2), skipan::Level::Language, "rust
   search.ignore-remove = ["target"]
   ```
 
-  The provenance of a union is the most specific level that took part.
+  The provenance of a union is the most specific level that took part. The third way, `Merge::Narrow`, is for a setting
+  that a repository can only make stricter ([A repository's file](#a-repositorys-file)).
 - **On error.** `OnError::Strict` (the default: a refused entry is skipped and the level below shows) or
   `OnError::LastGood` (the entry that was good before the file changed stays). The mode is `snapshot.on_error(key)`.
 
@@ -95,6 +96,27 @@ A repository is not the user. `Settings::restrict(level, rules)` replaces the ru
   load, and `set` refuses it. The root is the one given to `attach_project`; a level with no known root skips the key.
 - A restriction is a property of the level, not a second schema: `project-local` carries none, since it is the user's
   own file.
+
+### A repository's file
+
+Some settings say what the search may show. A repository can make it show less than the user wants, and never more.
+`Merge::Narrow(join)` at the key's definition says so: `join` gets the value of the repository's file (`project`) and the
+value below it (the user's), and gives the value for the project. Each other level replaces the whole value, as with
+`Merge::Replace`. `settings get` names each file of a joined value.
+
+| Key | The join (`hattr::narrow`) |
+|---|---|
+| `search.off` | off when the repository or the user says off |
+| `search.rules` | the repository's lines, then the user's: the last line that matches counts, so the user's line wins. `include` is the user's list when the user has one, else the repository's |
+
+- **A link can move a path.** `Rule::InsideProject` looks at the path when the file is read. A link can take the path out
+  of the project later, so a reader of `search.base` checks it again at each use, with the same function
+  (`skipan::inside`), for a relative path and an absolute one. A base from the user's own file is not bound to the project.
+- **A file that cannot be read.** When the project's file, or its entry of one of these three keys, does not read, the
+  search of that project is an error that names the file, the key and the type (`snap.unread_in`). A fallback could show
+  what the user keeps out. Other projects, and other keys, go on.
+- **A change counts at once.** A project of the search opens again when one of its three values moves. The open first takes
+  out the rows and the vectors of what is out now, and answers nothing before that.
 
 ## Snapshots
 

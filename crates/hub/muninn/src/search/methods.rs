@@ -23,7 +23,7 @@ mod denied;
 mod embedder;
 mod engine;
 #[cfg(test)]
-mod kit_tests;
+pub(crate) mod kit_tests;
 mod models;
 mod of_project;
 mod opens;

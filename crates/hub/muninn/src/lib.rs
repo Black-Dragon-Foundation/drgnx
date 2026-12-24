@@ -7,7 +7,7 @@
 //! - [`parse_worker`]: Hrafn's parse worker in the sandbox.
 //! - [`workbench`]: the text of a file and the hash of its lines, for the reads by handle;
 //! - [`host`]: what the search service asks of the hub; [`index`]: what the hub asks of its search;
-//!   [`far`]: both when the search is a process of its own.
+//!   [`far`]: both when the search is a process of its own; [`process`]: that process.
 //!
 //! The `search/*` and `embed/*` method handlers are here too ([`search::methods`]); the MCP backend and the calls to the
 //! running hub (`search`, `embed serve`) stay in `ratatoskr`. The index reads nothing of the edit history: the project's
@@ -36,5 +36,6 @@ pub mod far;
 pub mod host;
 pub mod index;
 pub mod parse_worker;
+pub mod process;
 pub mod search;
 pub mod workbench;

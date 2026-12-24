@@ -1177,11 +1177,47 @@ impl Runner<'_> {
             .unwrap_or(true)
         {
             hub.wait_ready(b, Duration::from_secs(10))
+                .and_then(|()| Self::search_runs(b, &hub, Duration::from_secs(10)))
         } else {
             Ok(())
         };
         self.hubs.push(hub);
         ready
+    }
+
+    /// Wait until the process of HUB's search runs: the hub answers before it, and a question to the search is an error
+    /// until then. A hub that keeps no such process, or has no `services/list`, is ready.
+    fn search_runs(b: &saman::Blocking, hub: &Hub, within: Duration) -> R {
+        let mut conn = Conn::open(b, &hub.socket, Duration::from_secs(2))?;
+        let (user, caps) = (HelloSpec::user(), &mut Captures::default());
+        Self::do_hello(b, &mut conn, &hub.cap(), &user, caps, None)?;
+        let mut ask = |conn: &mut Conn, method: &str, params: Value| {
+            let id = conn.next_id;
+            conn.next_id += 1;
+            let line = json!({"id": id, "method": method, "params": params});
+            conn.send_line(&line.to_string(), true)?;
+            conn.expect(b, &json!({"id": id}), within, caps)
+        };
+        let mut follows = false;
+        loop {
+            let answer = ask(&mut conn, "services/list", json!({}))?;
+            let all = answer["result"]["services"].as_array();
+            let search = all.and_then(|all| all.iter().find(|s| s["service"] == "index"));
+            if search.is_none_or(|s| s["state"] == "running") {
+                return Ok(());
+            }
+            if !follows {
+                let cursor = answer["result"]["cursor"].clone();
+                ask(&mut conn, "bus/subscribe", json!({"cursors": [cursor]}))?;
+                follows = true;
+            }
+            let moved = json!({"event": "bus/change", "data": {"store": "services"}});
+            conn.expect(b, &moved, within, &mut Captures::default())
+                .map_err(|e| {
+                    let log = hub.log_tail(b);
+                    format!("the search does not run ({answer}): {e}; the hub's log:\n{log}")
+                })?;
+        }
     }
 
     /// The hub of ROOT (found with ENV, as a `run` finds it) asked for its dump (`debug stacks`): the dump lands in the hub's
