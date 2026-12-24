@@ -113,9 +113,9 @@ pub fn discover(b: &saman::Blocking, role: Role, src: &dyn Source) -> villa::Res
 }
 
 fn load(text: &str, file: &str) -> villa::Result<JobPack> {
-    // tests and `test-hooks` builds with `DRGNX_TEST_OUTPUT_KEYS` set: the conformance cases of the output keys' frames
+    // tests and `test-hooks` builds with `TEST_OUTPUT_KEYS` set: the conformance cases of the output keys' frames
     let read = if cfg!(any(test, feature = "test-hooks", feature = "test-support"))
-        && stig::var_os("DRGNX_TEST_OUTPUT_KEYS").is_some()
+        && stig::var_os("TEST_OUTPUT_KEYS").is_some()
     {
         jobs::load_with_output_keys
     } else {
