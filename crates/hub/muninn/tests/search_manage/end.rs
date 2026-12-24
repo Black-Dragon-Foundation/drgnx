@@ -4,7 +4,17 @@
 //! test-pattern: handshake (C): the test holds the work in a step, and lets it go when the project says that it waits.
 
 use super::*;
-use muninn::search::project::EndWait;
+use muninn::search::project::{EndWait, RoundHold};
+
+/// Lets the held work go at the end of the test, also of one that failed: the project's owners wait for that work, so a
+/// test that keeps it would hang and not fail.
+struct LetGo(Arc<RoundHold>);
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        self.0.let_go();
+    }
+}
 
 /// END, a stop or the close of P, begins and has to wait for WHAT, because of WHY. Fails when END is over first.
 async fn begins_to_wait<F: Future>(
@@ -79,13 +89,13 @@ fn close_waits_for_the_job_of_a_worktree() {
             git(b, root, &["worktree", "add", "-q", "-b", "w", named]);
             // the query that opens the worktree does not wait for its seed
             p.set_gate_wait(Duration::ZERO);
-            let hold = p.hold_tree_job();
+            let hold = LetGo(p.hold_tree_job());
             p.view_for(&tree, false).await.unwrap();
-            hold.reached(1).await;
+            hold.0.reached(1).await;
             let mut closing = std::pin::pin!(p.close());
             let why = "a worktree's job ran";
             begins_to_wait(p, closing.as_mut(), EndWait::Owners, why).await;
-            hold.let_go();
+            drop(hold);
             closing.await;
             assert_eq!(p.holders(), 1, "only this handle is left");
         });
@@ -105,16 +115,16 @@ fn close_ends_a_task_that_the_last_pass_starts() {
             let never = Some(urdr::pressure::Limits::never_moved());
             let wiring = (power.as_path(), &permits);
             let p = unread(b, home.path(), state.path(), &root, wiring, never).await;
-            let hold = p.hold_pass();
+            let hold = LetGo(p.hold_pass());
             let mut pass = Box::pin(p.refresh_now());
             tokio::select! {
                 r = &mut pass => panic!("the pass was not held: {r:?}"),
-                () = hold.reached(1) => {}
+                () = hold.0.reached(1) => {}
             }
             let mut closing = std::pin::pin!(p.close());
             let why = "a pass ran";
             begins_to_wait(&p, closing.as_mut(), EndWait::Owners, why).await;
-            hold.let_go();
+            drop(hold);
             let (_, r) = tokio::join!(closing, pass);
             r.unwrap();
             assert_eq!(p.holders(), 1, "only this handle is left");
