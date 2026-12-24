@@ -1,4 +1,4 @@
-{"scenario": "restart/message-delivered-once-across-a-crash", "requires": ["v1", "test-hooks"], "doc": "Task 24: the hub dies (test hook) after a message prompt is queued in its session and before the message is marked read. At the next start the message is found sending, the session already holds its prompt, so it is marked read and not delivered again."}
+{"scenario": "restart/message-delivered-once-across-a-crash", "requires": ["v1", "test-hooks"], "doc": "Task 24: the hub dies (test hook) after a message prompt is queued in its session and before the message is marked read. The session's turn holds until the sender has its answer: the delivery runs beside that answer, and a hub that dies at once can take it with it. At the next start the message is found sending, the session already holds its prompt, so it is marked read and not delivered again."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
@@ -7,8 +7,12 @@
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-agent", "cwd": "$ROOT/work"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "hold $ROOT/go"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "hold $ROOT/go", "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "messages/send", "params": {"recipient": "$sid", "text": "once only"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"ok": true, "id": "$capture:m", "state": "queued"}}}
+{"do": "write_file", "path": "$ROOT/go", "mode": "600", "text": "now"}
 {"do": "expect_exit", "hub": "h", "code": 9, "within_ms": 30000}
 {"do": "sql_expect", "sql": "select state from message where id = $m", "rows": [["sending"]]}
 {"do": "start", "hub": "h2", "same_root_as": "h"}
@@ -16,4 +20,4 @@
 {"do": "sql_expect", "sql": "select state from message where id = $m", "rows": [["read"]], "within_ms": 30000}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "once only", "count": 0, "at_most": 1}
 {"do": "send", "conn": "c2", "json": {"id": 1, "method": "agents/get", "params": {"id": "$sid"}}}
-{"do": "expect", "conn": "c2", "json": {"id": 1, "result": {"session": {"id": "$sid"}, "seq": "$number", "entries": {"$contains": [{"type": "user", "text": "$string"}]}}}}
+{"do": "expect", "conn": "c2", "json": {"id": 1, "result": {"session": {"id": "$sid"}, "seq": "$number", "entries": {"$contains": [{"type": "user", "text": {"$text": "once only"}}]}}}}
