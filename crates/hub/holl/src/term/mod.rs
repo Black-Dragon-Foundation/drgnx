@@ -5,10 +5,12 @@
 //!
 //! - [`adopt`]: finding the workers a hub before this one left, and their hellos.
 //! - [`life`]: when an editor session is gone and its terminals end.
+//! - `start`: a worker's start, its limits, and the end of one that fails.
 
 pub mod adopt;
 pub mod life;
 pub mod methods;
+mod start;
 #[cfg(test)]
 mod tests;
 
@@ -16,6 +18,7 @@ use glugg::proto::{In, Out};
 use glugg::registry::{self, Record};
 use glugg::scope::{self, Limits};
 use serde_json::{Value, json};
+use start::Start;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -210,6 +213,19 @@ impl Terms {
         s: Spawn,
         systemd: bool,
     ) -> villa::Result<Record> {
+        self.spawn_from(conn, session, s, systemd, &Start::default())
+            .await
+    }
+
+    /// [`Terms::spawn_as`] with a worker that starts as HOW says.
+    async fn spawn_from(
+        &self,
+        conn: u64,
+        session: Option<String>,
+        s: Spawn,
+        systemd: bool,
+        how: &Start,
+    ) -> villa::Result<Record> {
         let dir = self
             .dir()
             .ok_or_else(|| villa::Error::invalid("terminals: the store is not open yet"))?
@@ -232,7 +248,7 @@ impl Terms {
             );
         }
         let mut worker = vec![
-            worker_bin().to_string_lossy().into_owned(),
+            how.bin.to_string_lossy().into_owned(),
             "--socket".into(),
             socket.to_string_lossy().into_owned(),
             "--cols".into(),
@@ -269,6 +285,7 @@ impl Terms {
                 }
             }
         }
+        let begun = crate::clock::real_now();
         let mut child = crate::clock::blocking(move |b| {
             cmd.spawn(
                 b,
@@ -280,9 +297,10 @@ impl Terms {
         .await?
         .map_err(|e| villa::Error::invalid(format!("{program}: {e}")))?;
         let pid = child.id() as i32;
-        // reaped by a thread of its own while this hub lives; after a restart, by init
+        // reaped by a thread of its own while this hub lives; after a restart, by init. A start still waiting hears of it
+        let (tell_end, ended) = oneshot::channel();
         saman::spawn_thread("ratatoskr:mod", move |_b| {
-            annall::done(child.wait(), "mod");
+            saman::delivered(tell_end.send(child.wait().ok()), "a worker's end");
         })
         .unwrap();
         let start_time = saman::blocking::FS
@@ -306,26 +324,34 @@ impl Terms {
             remote: s.remote.clone(),
         };
         let (written, to) = (rec.clone(), dir.clone());
-        saman::blocking::FS
+        let recorded = saman::blocking::FS
             .run("write", move |b2| written.write(b2, &to))
-            .await??;
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
         // the worker binds its socket once it runs
-        let (r, w, hello) =
-            match adopt::connect_started(&socket, Duration::from_secs(5), Duration::from_secs(5))
-                .await
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    let (gone_in, gone) = (dir.clone(), id.clone());
-                    annall::done(
-                        crate::clock::blocking(move |b| Record::remove(b, &gone_in, &gone)).await,
-                        "mod",
-                    );
-                    return Err(villa::Error::invalid(format!(
-                        "the terminal worker did not answer: {e}"
-                    )));
+        let started = match recorded {
+            Ok(()) => adopt::connect_started(&socket, ended, how.limit).await,
+            Err(e) => Err(adopt::Failed::Io(e)),
+        };
+        let took = begun.elapsed();
+        let (r, w, hello) = match started {
+            Ok(c) => {
+                if took >= how.slow {
+                    tracing::warn!(id, took_ms = took.as_millis(), "a terminal started slowly");
                 }
-            };
+                c
+            }
+            Err(e) => {
+                let secrets: Vec<String> =
+                    s.env.into_iter().map(|(_, v)| v).chain(command).collect();
+                let last = start::last_line(&dir.join(format!("{id}.log")), &secrets).await;
+                let why = start::told(&e, how.limit, last.as_deref());
+                tracing::warn!(id, took_ms = took.as_millis(), "{why}");
+                // the answer does not wait for the worker's end: the connection has waited long enough
+                crate::clock::spawn("term:end-start", start::end(dir, rec));
+                return Err(villa::Error::invalid(why));
+            }
+        };
         rec.shell_pid = Some(hello.shell_pid);
         let (written, to) = (rec.clone(), dir.clone());
         annall::done(

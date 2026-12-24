@@ -702,7 +702,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             move || {
                 Box::pin(async move {
                     if let Some(f) = weak.upgrade() {
-                        f.search.close_projects().await;
+                        f.close_projects().await;
                     }
                     End::Stopped
                 })
@@ -859,6 +859,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             "the jobs, the disk sources and the streams opened",
         );
     }
+    // before the sessions are back and before the hub serves: whoever opens a project finds it followed
+    front.start_followers();
     phases.done("the jobs, the disk sources and the streams opened");
     phases.starting("the plugins");
     // the terminals a hub before this one left running are connected to again (in the background)

@@ -255,6 +255,12 @@ pub trait Hub: Send + Sync {
         Box::pin(async { None })
     }
 
+    /// The lines that a `code` read of FILE (absolute) adds: one for each memory that is about it. The default (no hub):
+    /// none.
+    fn read_memories(&self, _file: PathBuf) -> BoxFuture<'_, Vec<String>> {
+        Box::pin(async { Vec::new() })
+    }
+
     /// The question OP of the `code` tool (`search`, `symbols`, `outline`, …) with ARGS, about the project at ROOT, the
     /// folder the caller works in: the hub's index answers it. SESSION names the caller for its seen ledger (an outside
     /// agent's bridge identity, or `session:SID`); none: no ledger. The default (no hub): refused.
@@ -320,6 +326,13 @@ pub trait Hub: Send + Sync {
     /// `{name, value, source}`: NAMES only, or all.
     fn known_settings(&self, _names: Option<&[String]>) -> Vec<serde_json::Value> {
         Vec::new()
+    }
+
+    /// The integration branches (`work.integration-branches`) of the project that FOLDER is in; an error when its settings
+    /// cannot be read (the branches of no project never stand in for them). The default (a hub with no settings): the
+    /// shipped ones.
+    fn integration_branches(&self, _folder: PathBuf) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async { Ok(vec!["main".to_owned(), "master".to_owned()]) })
     }
 
     /// What the Extensions catalog says of ID (`pkg:NAME`, `plugin:NAME`): its name and source; `None` for an id it

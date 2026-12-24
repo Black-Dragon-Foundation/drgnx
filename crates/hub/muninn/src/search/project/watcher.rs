@@ -1,5 +1,5 @@
-//! The project's watcher: its stream, the main checkout's join, the trees that join it, the tap and the tasks and threads
-//! the project owns.
+//! The project's watcher: its stream, the main checkout's join, the trees that join it, the tap and the tasks the project
+//! owns.
 
 use super::*;
 
@@ -150,12 +150,6 @@ impl Project {
         let mut o = saman::lock(&self.inner.owned);
         o.retain(|t| !t.is_finished());
         o.push(task);
-    }
-
-    /// THREAD is the project's own: [`Project::close`] joins it, so it must end when the project closes (a channel it
-    /// reads closes then, or it looks at the project's end).
-    pub fn own_thread(&self, thread: std::thread::JoinHandle<()>) {
-        saman::lock(&self.inner.threads).push(thread);
     }
 
     /// Another tree of this project (a worktree) joins the project's one watcher; its events are tagged with

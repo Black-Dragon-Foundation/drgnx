@@ -2,6 +2,8 @@
 //! its `args`. The ops are the search tools of `kvedja::mcp`; the hub answers them ([`super::Hub::code`]) for the folder the
 //! caller works in, so the caller names no root and cannot ask about another project. Every op is a read, in every tier.
 
+use std::path::PathBuf;
+
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
 use serde_json::{Value, json};
 
@@ -92,12 +94,49 @@ impl Tool<Ctx> for Code {
                     "code is about the folder you work in, and this call has none".to_string(),
                 );
             };
-            ctx.0
+            let file = read_of(op, &args, &root);
+            let answer = ctx
+                .0
                 .hub()
                 .code(root, session_of(&ctx.1), op.to_string(), args)
-                .await
+                .await;
+            with_memories(ctx, answer, file).await
         })
     }
+}
+
+/// The file that OP with ARGS reads in the folder ROOT (the call's `worktree`, when it names one); None for an op that
+/// reads no one file.
+fn read_of(op: &str, args: &Value, root: &std::path::Path) -> Option<PathBuf> {
+    if !matches!(op, "read" | "outline") {
+        return None;
+    }
+    let path = args.get("path").and_then(Value::as_str)?;
+    let base = args
+        .get("worktree")
+        .and_then(Value::as_str)
+        .map_or(root, std::path::Path::new);
+    Some(base.join(path))
+}
+
+/// ANSWER with a line for each memory that is about FILE: the hub tells which ([`Hub::read_memories`]). An answer that
+/// failed stays as it is.
+async fn with_memories(ctx: &Ctx, answer: ToolResult, file: Option<PathBuf>) -> ToolResult {
+    let Some(file) = file else {
+        return answer;
+    };
+    let ToolResult::Ok {
+        mut text,
+        structured,
+    } = answer
+    else {
+        return answer;
+    };
+    for line in ctx.0.hub().read_memories(file).await {
+        text.push('\n');
+        text.push_str(&line);
+    }
+    ToolResult::Ok { text, structured }
 }
 
 /// The op and the arguments of a call: the op is one of [`OPS`], `args` is an object (none: an empty one).

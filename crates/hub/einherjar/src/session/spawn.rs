@@ -888,6 +888,7 @@ pub async fn open_with(
     let (s, done) = assemble(ident, workspace, cell, &profile, l, front, hub.step_bus());
     let first = s.landed(1, None, false).unwrap_or_default();
     hub.insert(s.clone());
+    follow_folder(front, &s);
     crate::stall::spawn("session:run", s.clone().run(rx, done));
     s.perform(first);
     if let Some(db) = hub.db() {
@@ -911,6 +912,18 @@ pub async fn open_with(
     s.cell().told();
     s.changed();
     Ok((Started { id: sid, name }, level))
+}
+
+/// The hub follows the folder that S works in until S ends. S is in the hub's table before this: a session that is not
+/// there holds nothing, so one that ends meanwhile leaves no hold behind.
+pub(super) fn follow_folder(front: &dyn Host, s: &Arc<Session>) {
+    let Some(front) = front.hub_cell().get() else {
+        return;
+    };
+    let (cwd, sid) = (s.cwd.clone(), s.id.clone());
+    crate::clock::spawn("session:follow-folder", async move {
+        front.watch_folder(&cwd, &sid).await;
+    });
 }
 
 /// The names of the MCP servers MCP, as the agent sees them.
@@ -1562,13 +1575,6 @@ pub(super) fn assemble(
                 i.cwd.clone(),
             ),
         );
-    }
-    // the project's one watcher reaches the edit history of the session's folder: what the agent's own tools write
-    if let Some(fa) = front.hub_cell().get() {
-        let cwd = i.cwd.clone();
-        crate::clock::spawn("session:history-watch", async move {
-            fa.watch_folder(&cwd).await;
-        });
     }
     // its identity: the lowest free ordinal of its workspace, and a handle unique there
     let identities = front.agent_hub().identities.clone();

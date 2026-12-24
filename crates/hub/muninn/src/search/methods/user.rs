@@ -212,7 +212,7 @@ mod tests {
     use super::super::engine::tests::repo;
     use super::super::kit_tests::{FakeHost, rig};
     use super::super::slots::Slot;
-    use super::super::{Hub, Open, close_all};
+    use super::super::{Hub, Open, opens::close_all};
     use crate::search::manage::{META_STATE, PauseWhy, RootState};
     use crate::search::project::Project;
     use runstav::methods::search as w;
@@ -499,7 +499,7 @@ mod tests {
     fn a_pause_of_a_closed_index_is_kept_and_opens_nothing() {
         with_roots(1, async |hub, host, roots| {
             let id = opened(hub, host, &roots[0]).await.id().to_owned();
-            close_all(&hub.projects).await;
+            close_all(&hub.projects, hub.host(), None).await;
             let answer = hub
                 .manage(&**host, "pause", one_root(&roots[0]))
                 .await

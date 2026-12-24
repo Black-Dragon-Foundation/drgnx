@@ -52,21 +52,30 @@ fn not_allowed(message: String) -> Error {
 }
 
 /// `queue/write`, as the user. An add names a folder of its repository (`repo`), resolved here to the repository's
-/// common git dir before the write; its target is checked against `work.integration-branches`.
+/// common git dir before the write; its target is checked against that project's `work.integration-branches`. A project
+/// whose settings cannot be read queues no merge.
 pub async fn write(f: &dyn Host, _: &Caller, p: QueueWrite) -> Result<QueueWritten, Error> {
     let user = norn::scope::Caller::user();
-    let repo = match &p {
+    let (repo, watched) = match &p {
         QueueWrite::Add { repo, .. } => {
             let dir = std::path::PathBuf::from(repo);
-            let found = crate::clock::blocking(move |b| norn::project::repo_of(b, &dir))
+            let at = dir.clone();
+            let found = crate::clock::blocking(move |b| norn::project::repo_of(b, &at))
                 .await
                 .map_err(|e| not_allowed(format!("git: {e}")))?
                 .map_err(|e| not_allowed(format!("git: {e}")))?;
-            Some(found.ok_or_else(|| not_allowed(format!("{repo} is not in a git repository")))?)
+            let found =
+                found.ok_or_else(|| not_allowed(format!("{repo} is not in a git repository")))?;
+            let watched = f
+                .settings()
+                .integration_branches_in(&dir)
+                .await
+                .map_err(|e| not_allowed(e.to_string()))?;
+            (Some(found), watched)
         }
-        _ => None,
+        // only an add has a target to check
+        _ => (None, Vec::new()),
     };
-    let watched = f.settings().values_for(None).work_integration_branches;
     let id = f
         .writer()
         .db

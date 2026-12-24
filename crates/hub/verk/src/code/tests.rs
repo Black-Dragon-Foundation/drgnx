@@ -1,9 +1,91 @@
-//! The `code` tool's call: the op and the arguments are checked before the hub is asked.
+//! The `code` tool's call: the op and the arguments are checked before the hub is asked, and a read says which memories
+//! anchor what it shows.
 //!
-//! test-pattern: pure (A). A call in, the check's answer out.
+//! test-pattern: pure (A) for the checks; D (a temp work.db behind the tools) for the read.
+
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::*;
+use crate::{Coord, Hub, SessionRow};
 use serde_json::json;
+
+/// A hub whose index answers each question with one line of code, and that names one memory for each read.
+#[derive(Default)]
+struct OneLine {
+    /// The files whose memories were asked for.
+    asked: std::sync::Mutex<Vec<PathBuf>>,
+}
+
+impl Hub for OneLine {
+    fn sessions(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>> {
+        Box::pin(async { None::<Vec<SessionRow>> })
+    }
+    fn notify(&self) {}
+    fn read_memories(&self, file: PathBuf) -> BoxFuture<'_, Vec<String>> {
+        saman::lock(&self.asked).push(file);
+        Box::pin(async { vec!["memory memory:1: a fact".to_owned()] })
+    }
+    fn code(
+        &self,
+        _root: PathBuf,
+        _session: Option<String>,
+        _op: String,
+        _args: Value,
+    ) -> BoxFuture<'_, ToolResult> {
+        Box::pin(async {
+            ToolResult::Ok {
+                text: "fn a() {}".into(),
+                structured: None,
+            }
+        })
+    }
+}
+
+async fn text_of(tool: &dyn Tool<Ctx>, ctx: &Ctx, args: Value) -> String {
+    match tool.call(ctx, args).await {
+        ToolResult::Ok { text, .. } | ToolResult::Rich { text, .. } => text,
+        ToolResult::Err(e) => panic!("{e}"),
+    }
+}
+
+#[test]
+fn a_read_or_an_outline_ends_with_the_memories_of_its_file() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let db = norn::scope::testkit::coord_at(dir.path().join("work.db")).await;
+        let who = Identity::Session {
+            agent: "s-1".into(),
+            sid: "s1".into(),
+            profile: None,
+            job: None,
+            task: None,
+            home: PathBuf::from("/w/proj"),
+        };
+        let hub = Arc::new(OneLine::default());
+        let ctx: Ctx = (Arc::new(Coord::new(db, hub.clone())), who);
+
+        for call in [
+            json!({"op": "read", "args": {"path": "src/a.rs"}}),
+            json!({"op": "outline", "args": {"path": "src/a.rs", "worktree": "/w/proj-fix"}}),
+        ] {
+            assert_eq!(
+                text_of(&Code, &ctx, call).await,
+                "fn a() {}\nmemory memory:1: a fact"
+            );
+        }
+        // a search names no one file
+        let search = json!({"op": "search", "args": {"query": "x", "path": "src/a.rs"}});
+        assert_eq!(text_of(&Code, &ctx, search).await, "fn a() {}");
+        assert_eq!(
+            *saman::lock(&hub.asked),
+            [
+                PathBuf::from("/w/proj/src/a.rs"),
+                PathBuf::from("/w/proj-fix/src/a.rs")
+            ]
+        );
+    });
+}
 
 #[test]
 fn a_call_names_one_of_the_ops_and_an_object_of_arguments() {

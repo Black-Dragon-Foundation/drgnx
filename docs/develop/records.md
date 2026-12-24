@@ -387,13 +387,17 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   `repo`, `ratatoskr queue list|add [--repo DIR]|order|refuse`), and the outside tools `queue op=read`, `queue op=write` (a
   bound manager; `repo` defaults to the agent's home folder). A merge into a target that is not one of
   `work.integration-branches` is refused at once (target not watched).
-- **The ref watcher** (`stjorn::refs`): a reader of the project's watcher; on a git event it checks each open merge
-  of that repository into one of `work.integration-branches` (`git merge-base --is-ancestor HEAD TARGET`), lands it
-  at the target's head, moves it to its branch's new head, or refuses it when its branch is gone or its target is no
+- **The ref watcher** (`stjorn::refs`): it follows each [open project](hub.md#open-projects) as a reader of the
+  project's watcher. When the project opens, when its integration branches change and on a git event it checks each
+  open merge of that repository into one of `work.integration-branches` (`git merge-base --is-ancestor HEAD TARGET`),
+  lands it at the target's head, moves it to its branch's new head, or refuses it when its branch is gone or its target is no
   longer watched. A landed merge whose head left its target stays landed with one `rule` note.
   It watches the integration branches' refs themselves (`refs/heads/<branch>` in the repository's git dir, the
   watcher's `Ref` event), so a merge made in a worktree the hub does not watch lands at once too.
   A ledger's branch counts as merged once it is in one of the same branches.
+  The branches are those of the repository's own project. While its settings file cannot be read, no merge is queued,
+  landed or refused, and what a plan says of its branch stays as it was. When the file is right again, the waiting
+  merges are judged at once.
 - **The notice** (`norn::tracker::notices::wait_cleared`): when a wait clears, "B2 landed in rel/0.1.0 at SHA; A3 is
   ready" (or "B2 is now in-review; …") goes to each attached outside agent the user bound as manager and to the
   waiting task's assignee, and a `wait-cleared` note on the waiting task wakes a hub-run manager through its digest.
@@ -585,7 +589,19 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
 - **Stale.** The event `anchor_changed` moves an active record to `stale`, which keeps the first changed anchor. A
   stale record is still recalled, its line says which anchor changed, and a list of `active` records holds it. A
   confirm or a plain write of the same memory makes it active again. A `file:` or `symbol:` anchor can end in `@HASH`
-  (12 hex digits); the link's entity has no hash. No part of the hub sends `anchor_changed` yet.
+  (12 hex digits); the link's entity has no hash.
+- **Who sends `anchor_changed`.** Each open project looks at the files that the `file:` anchors of the current memories
+  name (`muninn`, `methods/anchors.rs`): when it opens, when its index publishes a snapshot and when a memory is
+  written. There is no timer. The first look pins the content id of each file as `@HASH`; a write or a confirm takes the
+  hash away, so that the next look pins the files as they are then. A later look that finds another content, or no file,
+  makes the memory stale. A file that the index has not read yet, or has read as it was before the last change, gives no
+  verdict. A `symbol:` anchor is not looked at. A `code` read does not open a project, and a change between a write and
+  the first look is not seen.
+- **Which file an anchor means.** `muninn::anchored` is the one rule, for the stale check and for the lines that a
+  `code` read adds: the records' folder's own file of the path, else that of the first repository directly below it. A
+  read asks it with no open project: the file in a linked worktree is that of the repository's main checkout, and the
+  checkout's folder names the project that a `project:NAME` memory must have. The read looks at the records' folder only
+  when an anchor's path ends the file's.
 - **Authority.** `rule` (the user's own words are in `source.words`), `fact`, or `observation`. A capture writes only
   observations, as candidates. A rule is rewritten, forgotten or replaced by the user or the hub only.
 - **Writes.** `write::memory::write` checks the name, the secrets (`runstav::secrets::looks_like_secret`) and the

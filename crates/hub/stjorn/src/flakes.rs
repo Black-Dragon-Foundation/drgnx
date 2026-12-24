@@ -91,10 +91,15 @@ fn flaky_kind(r: &vordr::rows::Row) -> bool {
 }
 
 /// The run E (its job) of a task, recorded: its failing rows where its lane's branch touched nothing are flakes, and its
-/// passing rows count toward their fixed flakes' proof (PROOF_RUNS green runs) when the lane's worktree has the fix
-/// commit.  A task with no lane has no branch to judge by: its failures open nothing and its passes prove nothing; a
-/// git that cannot say is no verdict either way.
-pub async fn on_evidence(db: &CoordDb, e: &Evidence, proof_runs: u32) -> villa::Result<()> {
+/// passing rows count toward their fixed flakes' proof when the lane's worktree has the fix commit (as many green runs as
+/// `work.flake-proof-runs` of the lane's project says in SETTINGS).  A task with no lane has no branch to judge by: its
+/// failures open nothing and its passes prove nothing; a git that cannot say is no verdict either way.  When the
+/// project's settings cannot be read, the failures are kept, no pass counts, and the error is the answer.
+pub async fn on_evidence(
+    db: &CoordDb,
+    e: &Evidence,
+    settings: &std::sync::Arc<hattr::Settings>,
+) -> villa::Result<()> {
     let internal = |e: norn::store::CoordError| villa::Error::internal(e.to_string());
     let failed: Vec<String> = e
         .rows
@@ -131,6 +136,15 @@ pub async fn on_evidence(db: &CoordDb, e: &Evidence, proof_runs: u32) -> villa::
     let Some(l) = lane else {
         return Ok(());
     };
+    let proof_runs = if fixes.is_empty() {
+        // no fixed flake passed: nothing counts, so nothing is asked
+        Ok(0)
+    } else {
+        settings
+            .flake_proof_runs_in(std::path::Path::new(&l.worktree))
+            .await
+    };
+    let counted = proof_runs.as_ref().ok().copied();
     let want_changed = !failed.is_empty();
     let (changed, has_fix) = crate::clock::blocking(move |b| {
         let wt = std::path::Path::new(&l.worktree);
@@ -157,13 +171,16 @@ pub async fn on_evidence(db: &CoordDb, e: &Evidence, proof_runs: u32) -> villa::
         if !failed.is_empty() {
             flakes::from_run(tx, &run, &failed, changed.as_deref())?;
         }
-        for (t, has) in &has_fix {
-            flakes::passed(tx, t, &run, *has, proof_runs)?;
+        if let Some(proof_runs) = counted {
+            for (t, has) in &has_fix {
+                flakes::passed(tx, t, &run, *has, proof_runs)?;
+            }
         }
         Ok(())
     })
     .await
-    .map_err(internal)
+    .map_err(internal)?;
+    proof_runs.map(|_| ())
 }
 
 /// The rows ROWS a gate held as flaky in the run RUN: each one a flake.
@@ -178,3 +195,6 @@ pub async fn on_hold(db: &CoordDb, rows: &[String], run: &str) -> villa::Result<
     .await
     .map_err(|e| villa::Error::internal(e.to_string()))
 }
+
+#[cfg(test)]
+mod tests;

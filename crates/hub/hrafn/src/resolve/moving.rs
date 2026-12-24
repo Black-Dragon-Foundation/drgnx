@@ -53,6 +53,32 @@ fn visibility(item: Node<'_>) -> Option<Node<'_>> {
         .find(|c| c.kind() == "visibility_modifier")
 }
 
+/// Whether every place of the crate sees what has the visibility of ITEM: `pub` or `pub(crate)`. Each other form, and
+/// none, names a set of modules that depends on where the item stands.
+fn seen_from_anywhere(p: &Parsed, item: Node<'_>) -> bool {
+    visibility(item).is_some_and(|v| matches!(p.src(v), "pub" | "pub(crate)"))
+}
+
+/// Whether N is the `super` or the `self` of a path, in code or in the tokens of a macro. The `super` of a visibility is
+/// none: it says who sees the item.
+fn relative_path(n: Node<'_>) -> bool {
+    let of_a_path = match n.kind() {
+        "super" => true,
+        "self" => n.next_sibling().is_some_and(|s| s.kind() == "::"),
+        _ => false,
+    };
+    of_a_path
+        && !std::iter::successors(n.parent(), |a| a.parent())
+            .any(|a| a.kind() == "visibility_modifier")
+}
+
+/// Whether the file of TEXT declares or imports NAME at its top.
+pub fn binds(set: &ParserSet, text: &str, name: &str) -> bool {
+    Parsed::of(set, text).is_some_and(|p| {
+        declared(&p).iter().any(|(n, _)| *n == name) || imports(&p).iter().any(|i| i.local == name)
+    })
+}
+
 /// The bytes of ITEM with its doc comments and attributes, in whole lines.
 fn whole(p: &Parsed, item: Node<'_>) -> std::ops::Range<usize> {
     let mut first = item;
@@ -129,7 +155,7 @@ fn private_fields<'t>(p: &'t Parsed, item: Node<'t>) -> (BTreeSet<&'t str>, bool
         let mut public = false;
         for child in body.named_children(&mut cursor) {
             match child.kind() {
-                "visibility_modifier" => public = true,
+                "visibility_modifier" => public = matches!(p.src(child), "pub" | "pub(crate)"),
                 "attribute_item" | "line_comment" | "block_comment" => {}
                 _ => {
                     tuple |= !public;
@@ -140,7 +166,7 @@ fn private_fields<'t>(p: &'t Parsed, item: Node<'t>) -> (BTreeSet<&'t str>, bool
     } else {
         for field in body.named_children(&mut cursor) {
             if field.kind() == "field_declaration"
-                && visibility(field).is_none()
+                && !seen_from_anywhere(p, field)
                 && let Some(name) = field.child_by_field_name("name")
             {
                 named.insert(p.src(name));
@@ -166,7 +192,7 @@ fn private_members<'t>(p: &'t Parsed, moved: &str) -> BTreeSet<&'t str> {
             "impl_item" if node.child_by_field_name("trait").is_none() => {
                 walk(node, &mut |n| {
                     if n.kind() == "function_item"
-                        && visibility(n).is_none()
+                        && !seen_from_anywhere(p, n)
                         && let Some(name) = n.child_by_field_name("name")
                     {
                         out.insert(p.src(name));
@@ -449,9 +475,7 @@ pub fn move_item(
             None => moved_text.insert_str(item.start_byte(), "pub(crate) "),
         }
     }
-    if walk_has(item, &alone, |n, src| {
-        n.kind() == "scoped_identifier" && (src.starts_with("super::") || src.starts_with("self::"))
-    }) {
+    if walk_has(item, &alone, |n, _| relative_path(n)) {
         return Err(invalid(format!(
             "`{name}` holds a `self::` or `super::` path, which would mean another place: write it from `crate` first"
         )));

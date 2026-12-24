@@ -1,0 +1,26 @@
+{"scenario": "records/an-anchored-file-that-changes-makes-the-memory-stale", "requires": ["v1"], "doc": "A memory that anchors a file of a repository below the records' folder is named under a read of that file; the open project pins the file's content, and a change of the file makes the memory stale, which the next read says."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/org/docs/research/drgnx/a.md", "text": "# A short survey\n\n## Lessons\n\n1. **Keep memory small** [S1]. Retrieve it on demand.\n\n## Sources\n\n- S1 https://example.org/paper\n"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/org/proj/src && cd $ROOT/org/proj && git init -q -b main && printf 'pub fn zulu() {}\\n' > src/a.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "records/adopt", "params": {"root": "$ROOT/org", "paths": ["$ROOT/org/docs/research/drgnx/a.md"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"dry_run": false, "adopted": [{"path": "$ROOT/org/docs/research/drgnx/a.md"}]}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "outside/bind", "params": {"kind": "claude", "root": "$ROOT/org/proj", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": "$any"}}
+{"do": "install_bin", "to": "$ROOT/bin/ratatoskr"}
+{"do": "spawn_conn", "conn": "b", "argv": ["$ROOT/bin/ratatoskr", "mcp-bridge", "--outside", "--kind", "claude", "--cwd", "$ROOT/org/proj"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}, "cwd": "$ROOT/org/proj"}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "memory", "arguments": {"op": "write", "args": {"name": "zulu-fact", "description": "what zulu is for", "body": "The function zulu marks the last step of the run.", "type": "project", "anchors": ["file:src/a.rs"]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "$string"}], "isError": "$absent"}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "read", "args": {"path": "src/a.rs", "lines": "1-1"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["zulu", "memory memory:", "what zulu is for"]}}]}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "search", "args": {"query": "zulu"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["src/a.rs"]}}]}}, "within_ms": 20000}
+{"do": "poll", "conn": "c", "json": {"id": 3,"method": "memory/read", "params": {"op": "list"}}, "expect": {"id": 3, "result": {"rows": [{"name": "zulu-fact", "state": "active", "anchors": [{"$text": ["file:src/a.rs@"]}]}]}}, "within_ms": 30000, "every_ms": 200}
+{"do": "write_file", "path": "$ROOT/org/proj/src/a.rs", "text": "pub fn zulu() {\n    // another step\n}\n"}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "memory/read", "params": {"op": "list"}}, "expect": {"id": 4, "result": {"rows": [{"name": "zulu-fact", "state": "stale"}]}}, "within_ms": 30000, "every_ms": 200}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "read", "args": {"path": "src/a.rs", "lines": "1-1"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["(stale: file:src/a.rs@"]}}]}}, "within_ms": 20000}

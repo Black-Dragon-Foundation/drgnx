@@ -26,6 +26,7 @@ use runstav::methods::coord as api;
 use runstav::registry::{self, Class};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 #[cfg(test)]
@@ -298,6 +299,29 @@ impl Hub for ToolHub {
             } else {
                 format!("{}: {}", r.path, r.message)
             }
+        })
+    }
+
+    /// Which memories are about FILE is [`muninn::anchored`]'s rule; the records' folder is asked only when an anchor can
+    /// mean the file.
+    fn read_memories(&self, file: PathBuf) -> BoxFuture<'_, Vec<String>> {
+        let front = self.front();
+        Box::pin(async move {
+            use stjorn::host::Host as _;
+            let Some(front) = front else {
+                return Vec::new();
+            };
+            let db = front.tools().db();
+            let records = async {
+                let live = stjorn::records::mirror::live(db).await.ok()?;
+                stjorn::records::memories::memory_root(&live, None).ok()
+            };
+            muninn::anchored::of_read(db, file, records)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!("code: {e}");
+                    Vec::new()
+                })
         })
     }
 
@@ -741,6 +765,18 @@ impl Hub for ToolHub {
             })
             .collect()
     }
+
+    fn integration_branches(
+        &self,
+        folder: std::path::PathBuf,
+    ) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            self.settings
+                .integration_branches_in(&folder)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
 }
 
 #[cfg(test)]
@@ -930,6 +966,23 @@ mod tests {
             })
         })
         .unwrap();
+    }
+
+    /// Catches: the queue's tool judging a merge by the shipped branches, because its hub never asks the settings. (These
+    /// settings have no table of projects, so they cannot answer.)
+    #[test]
+    fn the_tools_ask_the_settings_for_a_projects_branches() {
+        saman::block_on_current(async move {
+            let hub = ToolHub {
+                signals: Arc::new(Signals::default()),
+                editors: Arc::new(Default::default()),
+                settings: Arc::new(crate::settings::Settings::new()),
+                front: Default::default(),
+                cell: Default::default(),
+            };
+            let e = hub.integration_branches("/w/p".into()).await.unwrap_err();
+            assert!(e.contains("work.integration-branches"), "{e}");
+        })
     }
 
     #[test]

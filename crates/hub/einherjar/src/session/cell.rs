@@ -573,6 +573,11 @@ impl SessionCell {
         // the session's socket closes here and nowhere else
         annall::done(front.mcp().close(&self.id).await, "session");
         hub.drop_cell(self);
+        // after the cell left the table: a hold that is made from now on finds no session, and is not kept. A newer cell of
+        // the session keeps its hold
+        if hub.find_cell(&self.id).is_err() {
+            front.projects().release(&self.id);
+        }
         // the workers it started end with it: the one path of every manager that is gone (`end_orphan_workers`)
         for (worker, why) in
             stjorn::manager::end_orphan_workers(&*front, stjorn::manager::Gone::Session(&self.id))

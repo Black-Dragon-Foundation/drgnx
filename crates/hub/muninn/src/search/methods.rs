@@ -1,8 +1,8 @@
 //! The hub's search methods and the projects they hold (`search/*`; docs/develop/runtime.md, "Hrafn").
 //!
 //! - **Projects.** [`Hub`] opens a project (its store, tier 1, tier 2) the first time a method names its root, keeps it
-//!   while its embedders stay the same, and runs its driver: a task that gives tier 1 its tick (`Project::tick`) twice a
-//!   second until the project is dropped. The watcher is the host's (`notify`); without one a query diffs the blobs.
+//!   until the hub stops, and runs its driver, which works when an event comes. The hub is told of each open and close
+//!   (`methods/opens.rs`). The watcher is the host's (`notify`); without one a query diffs the blobs.
 //! - **Rules.** What is indexed follows three layers (`hrafn::rules`): the built-in defaults, the repo's
 //!   `.drgnx/search.toml` (read as data by tier 1 at every listing, not here; one that does not read is an error the
 //!   listing reports, never the defaults) and the user's `search.rules` for the project (the editor sends them
@@ -17,6 +17,7 @@
 //!   with its `Start` and end with `Done` or `Fail`; a second one while one runs joins it (`started: false`) or, for an
 //!   import, is refused.
 
+mod anchors;
 mod commits;
 mod denied;
 mod embedder;
@@ -24,6 +25,7 @@ mod engine;
 #[cfg(test)]
 mod kit_tests;
 mod models;
+mod opens;
 mod overlay;
 mod serve;
 mod slots;
@@ -41,12 +43,13 @@ use super::worker::WorkerEmbedder;
 use super::{DocEmbedder, Search, download, power, prefer, saved, scope};
 use crate::clock;
 use crate::embed::ProviderEmbedder;
-use crate::host::Host;
+use crate::host::{Host, ProjectMove, Reopen};
 use embedder::{device_of, text_of};
 pub use embedder::{embedder_of, embedder_of_plan};
 use hrafn::{Config, Lag, Query, Scope};
 use hrafn_embed::default_model;
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
+use opens::reopen;
 use runstav::methods::Params;
 use runstav::methods::search as w;
 use runstav::page::{Page, after_key, cursor_after};
@@ -84,6 +87,8 @@ type Downloads = Arc<Mutex<HashMap<String, Progress>>>;
 
 struct Open {
     project: Arc<Project>,
+    /// Its opening in the hub's list of open projects ([`opens`]).
+    epoch: u64,
     /// Its base checkout: another base is another project.
     sig: String,
     /// What its sources are (the models' fingerprints and the engine's wait): another set is a transition of the same
@@ -101,60 +106,6 @@ const MAX_USER_WATCHES: &str = "/proc/sys/fs/inotify/max_user_watches";
 
 /// The open projects, one slot each: a project's open, close or delete holds its own slot, never the others'.
 type Projects = Arc<slots::Slots<Open>>;
-
-/// Every open project ended, its store closed and awaited: the roots they had.
-async fn close_all(projects: &Projects) -> Vec<PathBuf> {
-    let mut ended: Vec<Open> = Vec::new();
-    for slot in projects.all() {
-        // the project's own turn: after the open or the delete that runs now
-        if let Ok(held) = slot.turn(|held| async move { (None, held) }).await {
-            ended.extend(held);
-        }
-    }
-    let roots: Vec<PathBuf> = ended
-        .iter()
-        .map(|o| o.project.root().to_path_buf())
-        .collect();
-    for o in ended {
-        let Open {
-            project, _watch, ..
-        } = o;
-        project.close().await;
-        // the watcher's last handle: its thread is joined on the blocking pool, never on a worker
-        annall::done(
-            crate::clock::blocking(move |_b| drop(_watch)).await,
-            "search: a project's watcher",
-        );
-    }
-    roots
-}
-
-/// The hub's stop for search: every open project ends, then the vector caches (the projects hold them, so they end
-/// after the projects), each with what is queued to it written.
-async fn end_search(projects: &Projects, caches: Option<&super::caches::Caches>) {
-    close_all(projects).await;
-    if let Some(caches) = caches {
-        caches.close().await;
-    }
-}
-
-/// An install has finished: the open projects are dropped (their embedders are formed again) and each root is opened
-/// again at once, so tier 2 starts with the new engine or model rather than at the next call that names the root.
-async fn reopen(projects: &Projects, hub: Weak<Hub>) {
-    // each project ends (its store closed and awaited) before any root is opened again: the new project never meets the
-    // old connection on the file, whoever still holds a clone of the old one
-    let roots = close_all(projects).await;
-    let Some(hub) = hub.upgrade() else {
-        return;
-    };
-    let Some(host) = hub.host() else {
-        return;
-    };
-    for root in roots {
-        // a root that cannot be opened now is opened (and its error told) by the call that names it
-        annall::done(hub.project(&*host, &root).await, "search: reopen a project");
-    }
-}
 
 /// Hrafn's state in the hub: the built-in model's worker, the open projects, the model download.
 pub struct Hub {
@@ -192,6 +143,7 @@ pub struct Hub {
 
 /// What [`Hub::project`] worked out before the project's turn, which its open needs.
 struct OpenWith {
+    id: String,
     real: PathBuf,
     base: Option<PathBuf>,
     sig: String,
@@ -513,7 +465,8 @@ impl Hub {
     /// The hub is stopping: every open project ends and its store is closed and awaited, so no code store's write is
     /// dropped at the exit.
     pub async fn close_projects(&self) {
-        end_search(&self.projects, self.dirs.get().map(|d| &*d.caches)).await;
+        let caches = self.dirs.get().map(|d| &*d.caches);
+        opens::end_search(&self.projects, self.host(), caches).await;
         self.projects.end();
         // the steps were the projects' tasks: what they made goes now
         self.meaning.retain(|_, _| false);
@@ -1032,6 +985,7 @@ impl Hub {
         let (me, given) = (
             me,
             OpenWith {
+                id,
                 real,
                 base,
                 sig,
@@ -1044,7 +998,7 @@ impl Hub {
         );
         let held = slot.clone();
         slot.turn(move |mut open| async move {
-            let opened = me.open_project(&*bound, given, &held, &mut open).await;
+            let opened = me.open_project(&bound, given, &held, &mut open).await;
             (open, opened)
         })
         .await
@@ -1055,12 +1009,14 @@ impl Hub {
     /// open), and what it holds after is what the slot keeps.
     async fn open_project(
         &self,
-        host: &dyn Host,
+        bound: &Arc<dyn Host>,
         given: OpenWith,
         slot: &slots::Slot<Open>,
         open: &mut Option<Open>,
     ) -> Result<Arc<Project>, Error> {
+        let host = &**bound;
         let OpenWith {
+            id,
             real,
             base,
             sig,
@@ -1107,29 +1063,39 @@ impl Hub {
         // another base, or a list that names other files of it: the old project ends (its work joined, its store closed and
         // awaited) before the new one opens the file and takes out what the list names
         if let Some(old) = open.take() {
-            old.project.close().await;
+            let why = if old.sig == sig {
+                Reopen::DenyListMoved
+            } else {
+                Reopen::BaseMoved
+            };
+            opens::end(Some(host), old, Some(why)).await;
         }
-        let project = Arc::new(
-            Project::open(ProjectSpec {
-                root: real.clone(),
-                state: paths::state_dir(&dirs.env),
-                caches: dirs.caches.clone(),
-                deny: dirs.deny.clone(),
-                parsers: dirs.parsers.clone(),
-                door: host.door(),
-                config,
-                // its sources come with the transition below, as every change of them does
-                embedders: Vec::new(),
-                power_root: power::root(),
-                base,
-                #[cfg(feature = "test-hooks")]
-                test_permits: None,
-                #[cfg(feature = "test-hooks")]
-                test_pressure: None,
-            })
-            .await
-            .map_err(project_error)?,
-        );
+        let opening = opens::Opening::of(bound.clone(), &id, &real)?;
+        let opened = Project::open(ProjectSpec {
+            root: real.clone(),
+            state: paths::state_dir(&dirs.env),
+            caches: dirs.caches.clone(),
+            deny: dirs.deny.clone(),
+            parsers: dirs.parsers.clone(),
+            door: host.door(),
+            config,
+            // its sources come with the transition below, as every change of them does
+            embedders: Vec::new(),
+            power_root: power::root(),
+            base,
+            #[cfg(feature = "test-hooks")]
+            test_permits: None,
+            #[cfg(feature = "test-hooks")]
+            test_pressure: None,
+        })
+        .await;
+        let project = match opened {
+            Ok(project) => Arc::new(project),
+            Err(e) => {
+                opening.failed(&e);
+                return Err(project_error(e));
+            }
+        };
         // the index's snapshots are changes on the hub's bus from now on
         if let Err(e) = project.publish_to(host.bus().clone()).await {
             tracing::warn!(
@@ -1180,8 +1146,17 @@ impl Hub {
         project.set_battery_engine(battery_engine);
         project.start_tier2();
         project.start_driver();
+        // after `publish_to`: the check wakes on the index's snapshots
+        if let Some(bound) = self.host.get() {
+            project.own_task(crate::clock::spawn(
+                "search:anchors",
+                anchors::follow(bound.clone(), host.bus().clone(), Arc::downgrade(&project)),
+            ));
+        }
         *open = Some(Open {
             project: project.clone(),
+            // told in the turn: who follows the list and asks for this opening gets it after the turn
+            epoch: opening.opened(),
             sig,
             sources: sources_sig,
             deny,
@@ -2355,22 +2330,38 @@ impl Hub {
         let slot = self.projects.slot(id);
         let caches = self.dirs()?.caches.clone();
         let (at, named) = (real.to_path_buf(), id.to_owned());
+        let Some(bound) = self.host() else {
+            return Err(internal("search: the hub is not bound to its host"));
+        };
         // the project's own turn: its close, its files' removal and nothing else of it run between
         let held = slot.clone();
         let gone = slot
             .turn(move |open| async move {
                 held.doing("the index is deleted");
+                // the user asked for it; for a list that refuses the root of a closed project the hub's own reason stays
+                let waits = if open.is_some() || packs {
+                    opens::say(&*bound, &named, ProjectMove::Deletes)
+                } else {
+                    None
+                };
                 let base = match open {
                     Some(o) => {
                         let base = o.project.base_root().to_path_buf();
-                        if let Err(e) = o.project.stop().await {
+                        let stopped = o.project.stop().await;
+                        // its store closed and awaited before the files go
+                        opens::end(Some(&*bound), o, None).await;
+                        if let Err(e) = stopped {
                             return (None, Err(project_error(e)));
                         }
-                        // its store closed and awaited before the files go
-                        o.project.close().await;
                         base
                     }
-                    None => at,
+                    None => {
+                        // it waited to be opened again (the deny-list has a problem): there is nothing to close
+                        if let Some(epoch) = waits {
+                            opens::say(&*bound, &named, ProjectMove::Closed { epoch });
+                        }
+                        at
+                    }
                 };
                 let base = packs.then_some(base.as_path());
                 let gone = super::manage::delete_root(&caches, &named, base)
@@ -2786,7 +2777,7 @@ pub async fn answer(
 
 #[cfg(all(test, feature = "test-hooks"))]
 mod end_tests {
-    use super::{Projects, end_search};
+    use super::{Projects, opens::end_search};
     use crate::search::caches::Caches;
     use crate::search::{TEST_TINY, builtin_identity};
 
@@ -2801,7 +2792,7 @@ mod end_tests {
             assert!(!c.is_closed());
             let tree = saman::tree::Tree::strict("search-end-test", saman::tree::Mode::Together);
             let projects: Projects = std::sync::Arc::new(super::slots::Slots::new(&tree));
-            end_search(&projects, Some(&caches)).await;
+            end_search(&projects, None, Some(&caches)).await;
             assert!(c.is_closed(), "the stop ended the cache");
         })
     }

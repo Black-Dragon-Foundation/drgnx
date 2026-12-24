@@ -1030,6 +1030,11 @@ type = "HeldControl"
 file = "crates/hub/sleipnir/src/serve/act.rs"
 only_from = { set_control = "acted", set = "set_control" }
 
+[[state_type]]
+type = "OpenProjects"
+file = "crates/hub/holl/src/projects.rs"
+writers = ["transition"]
+
 # Control loops (docs/develop/standards/control-loops.md "Enforced by"; rules `loop-row`, `loop-step-pure`,
 # `loop-fixed-const`, `loop-one-executor`, `loop-reason`): one row for each loop that exists in the standard's shape.
 # `loop_later` lists the rules whose findings in the row's files wait for its lane's next batch (counted, not enforced;

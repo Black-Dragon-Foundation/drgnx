@@ -655,6 +655,7 @@ impl SessionCell {
             crate::clock::sleep(Duration::from_millis(ms)).await;
         }
         hub.insert(s.clone());
+        super::spawn::follow_folder(front, &s);
         crate::stall::spawn("session:run", s.clone().run(rx, done));
         // what the launch decided (its first turn), now that the session serves its sid; then the wait on its jobs
         s.perform(first);

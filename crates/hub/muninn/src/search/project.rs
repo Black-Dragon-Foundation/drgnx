@@ -395,10 +395,10 @@ enum Job {
     Seed,
     /// A re-diff: a git event, a lost event, new rules, or a query whose needs the rows do not have.
     Check,
-    /// Re-check these paths: the hints that a step took from the watcher (its number), or those of the edit history (none).
+    /// Re-check these paths: the hints that the step with this number took from the watcher.
     Recheck {
         paths: Vec<String>,
-        step: Option<u64>,
+        step: u64,
     },
 }
 
@@ -509,13 +509,13 @@ struct Inner {
     pace: Mutex<pace::Pace>,
     /// The project's one watcher, which more trees (worktrees) join.
     watcher: Mutex<Option<Arc<hrafn::ProjectWatch>>>,
-    /// Others reading the same events (the edit history): each event is copied to them as a step takes it.
+    /// Others reading the same events (the follower of the refs): each event is copied to them as a step takes it.
     taps: Mutex<Vec<std::sync::mpsc::Sender<WatchEvent>>>,
     /// The worktree overlays' state in the hub, by tree.
     trees: Mutex<HashMap<hrafn::TreeId, Live>>,
     /// The trees' running work (seeds, checks, re-checks, sweeps).
     jobs: Mutex<Vec<crate::clock::Spawned<()>>>,
-    /// The tasks the project owns for its whole life (its driver, its history feed, the typing hold's timer): ended by
+    /// The tasks the project owns for its whole life (its driver, its anchor check, the typing hold's timer): ended by
     /// [`Project::close`], which waits for each.
     owned: Mutex<Vec<crate::clock::Spawned<()>>>,
     /// Asks the index's merger (a task of `owned`, started by the first ask) to look for merges: what a pass, a save or
@@ -527,12 +527,8 @@ struct Inner {
     merge_done: watch::Sender<u64>,
     /// The merger task is started.
     merger_started: std::sync::atomic::AtomicBool,
-    /// The threads the project owns (the watcher's reader, the edit history's tap): joined by [`Project::close`].
-    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     /// [`Project::close`] has begun: a thread that polls for it ends.
     ending: std::sync::atomic::AtomicBool,
-    /// The history feed is attached.
-    fed: std::sync::atomic::AtomicBool,
     /// The sequence of the saves the main checkout's watcher gave (it only grows): a save's, and a pass's mark.
     save_seq: std::sync::atomic::AtomicU64,
     /// When the trees were last swept.
@@ -695,12 +691,6 @@ impl Drop for Inner {
     }
 }
 
-/// What [`Project::feed`] reads of the edit history's `file-version` event (`ratatoskr::history::FileVersion`, which
-/// implements it): the worktree and the path a version was made of. The port keeps the history above this crate.
-pub trait FileVersion: Clone + Send + 'static {
-    fn worktree_path(self) -> (String, String);
-}
-
 /// One project's index. Dropping it stops tier 2; its workers exit when their stdin closes.
 pub struct Project {
     inner: Arc<Inner>,
@@ -853,9 +843,7 @@ impl Project {
                 merge_asked: 0.into(),
                 merge_done: watch::channel(0).0,
                 merger_started: false.into(),
-                threads: Mutex::new(Vec::new()),
                 ending: false.into(),
-                fed: false.into(),
                 save_seq: last_save.into(),
                 swept: Mutex::new(None),
                 idle: watch::channel(0).0,
@@ -1264,7 +1252,7 @@ impl Project {
     }
 
     /// The files open in the editor and the ones edited lately: tier 2 embeds their chunks first (MP-14); the rest
-    /// follow by git recency. A history version of a file also makes it a recently edited one.
+    /// follow by git recency. A change that the watcher tells of a file also makes it a recently edited one.
     pub fn order_hint(&self, open: &[String], recent: &[String]) {
         {
             let mut o = saman::lock(&self.inner.open_paths);
@@ -1331,7 +1319,7 @@ impl Project {
         self.inner
             .ending
             .store(true, std::sync::atomic::Ordering::Release);
-        // the edit history's taps end with their channels
+        // the taps end with their channels
         saman::lock(&self.inner.taps).clear();
         // the step that runs ends first (what it writes needs the store, and it may start a tree's job, collected below);
         // events that come after it are found by the next open's first pass
@@ -1340,16 +1328,12 @@ impl Project {
             tracing::warn!("search: {name} did not end cleanly: {end}");
         }
         self.inner.end_tasks(self.take_tasks()).await;
-        // the watcher and the threads that read it: joined on the blocking pool
+        // the watcher: its end can block, so on the blocking pool
         let watcher = saman::lock(&self.inner.watcher).take();
-        let threads: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.threads));
         annall::done(
-            crate::clock::blocking(move |b| {
+            crate::clock::blocking(move |_b| {
                 if let Some(w) = &watcher {
                     hrafn::Watch::end(&**w);
-                }
-                for t in threads {
-                    annall::done(saman::join(b, t), "project");
                 }
             })
             .await,

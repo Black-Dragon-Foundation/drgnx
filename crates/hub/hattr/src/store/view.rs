@@ -19,6 +19,8 @@ struct Data {
     generation: u64,
     /// The stack's values ([`SettingsSnapshot::entries`]).
     entries: Vec<Value>,
+    /// The files that the last read did not take in whole ([`SettingsSnapshot::refused`]).
+    refused: Vec<Value>,
     /// The values in effect for no project: they hold the last good ones of a file that does not read, too.
     values: BTreeMap<String, Value>,
     /// The projects whose set the editor sent, each with it.
@@ -51,7 +53,7 @@ impl View {
             .map_err(|_| villa::Error::invalid("the settings data does not read"))?;
         let stack = load::build_stack(&load::Kv::default())
             .snapshot()
-            .with_entries(&data.entries, data.generation)?;
+            .with_entries(&data.entries, &data.refused, data.generation)?;
         let mut values = defaults().values.clone();
         for (name, value) in &data.values {
             overrides::from_json(name, value, &mut values).map_err(|r| {
@@ -175,9 +177,11 @@ impl Settings {
                 main: s.main.to_string_lossy().into_owned(),
             })
             .collect();
+        let snapshot = self.stack.snapshot();
         let data = Data {
             generation,
-            entries: self.stack.snapshot().entries(),
+            entries: snapshot.entries(),
+            refused: snapshot.refused(),
             values,
             projects,
             served,

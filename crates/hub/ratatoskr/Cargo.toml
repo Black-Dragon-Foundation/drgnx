@@ -115,6 +115,8 @@ annall = { workspace = true, features = ["test-support"] }  # daily::capture, th
 skyggna = { path = "../skyggna", version = "0.1.0", features = ["test-support"] }  # marks::with_limit
 leidangr = { path = "../leidangr", version = "0.1.0", features = ["test-support"] }  # Hooks::plain_sessions, Live::started
 sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["fake-platform"] }  # the in-process runner on a double of the OS, no systemd
+jord = { path = "../jord", version = "0.1.0" }  # the host layer, in the runner rows of tests/
+hofr = { path = "../hofr", version = "0.1.0" }  # the runners' frames, in the fleet and order rows of tests/
 stjorn = { path = "../stjorn", version = "0.1.0", features = ["test-support"] }  # the helpers the tests that build a front reach
 starf = { path = "../starf", version = "0.1.0", features = ["test-support"] }  # timeline::Snap::for_test
 fylgja = { path = "../fylgja", version = "0.1.0", features = ["test-support"] }  # past::fixture

@@ -24,6 +24,8 @@ use crate::lifecycle::{Reason, Refused};
 use crate::recorded::{self, Record};
 use crate::scope::Caller;
 
+pub mod anchors;
+
 fn bad(text: impl Into<String>) -> Refused {
     Refused::Store(urdr::graph::WriteError::Refused(text.into()))
 }
@@ -636,6 +638,10 @@ fn put(
     if f.anchors.is_empty() {
         f.anchors = anchors_from_text(&f.body);
     }
+    // a write says what is true of the files now: the next look pins their content
+    for a in &mut f.anchors {
+        anchors::clear(a);
+    }
     let existing = find(tx.sql(), &f.scope, &f.name)?;
     let (id, created) = match existing {
         Some(cur) => {
@@ -891,7 +897,9 @@ pub fn forget(tx: &mut Tx<'_>, id: &str, reason: &str, caller: &Caller) -> Resul
 /// Memory ID confirmed: a candidate becomes active, an active memory gets `confirmed_at`.
 pub fn confirm(tx: &mut Tx<'_>, id: &str, caller: &Caller) -> Result<State, Refused> {
     let now = tx.at();
-    validity::transition(tx, id, Event::Confirm, caller, now)
+    let state = validity::transition(tx, id, Event::Confirm, caller, now)?;
+    anchors::unpin(tx, id)?;
+    Ok(state)
 }
 
 /// A candidate dropped with a reason.

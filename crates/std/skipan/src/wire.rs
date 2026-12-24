@@ -1,7 +1,7 @@
 //! A snapshot's values as plain JSON: what a process that holds the same definitions (a build of the same commit) makes
 //! the same snapshot from. A definition's decoder is used only when a value is read or set, so it does not cross.
 
-use crate::{Entry, Level, SettingsSnapshot, Source};
+use crate::{Entry, Level, SettingsSnapshot, Source, Unread};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -24,10 +24,24 @@ impl SettingsSnapshot {
             .collect()
     }
 
-    /// This snapshot's definitions with ENTRIES ([`SettingsSnapshot::entries`]) as its values, at GENERATION.
+    /// What the last read of each file did not take in: a reader of the other side must know it too, so that it does
+    /// not go on with a fallback ([`SettingsSnapshot::unread_in`]).
+    pub fn refused(&self) -> Vec<Value> {
+        self.unread
+            .iter()
+            .map(|((level, tag), unread)| match unread {
+                Unread::File(why) => json!({"level": level.name(), "tag": tag, "file": why}),
+                Unread::Keys(keys) => json!({"level": level.name(), "tag": tag, "keys": keys}),
+            })
+            .collect()
+    }
+
+    /// This snapshot's definitions with ENTRIES ([`SettingsSnapshot::entries`]) as its values and REFUSED
+    /// ([`SettingsSnapshot::refused`]) as what its files did not give, at GENERATION.
     pub fn with_entries(
         &self,
         entries: &[Value],
+        refused: &[Value],
         generation: u64,
     ) -> villa::Result<SettingsSnapshot> {
         let mut read = BTreeMap::new();
@@ -45,9 +59,21 @@ impl SettingsSnapshot {
                 entry,
             );
         }
+        let mut unread = BTreeMap::new();
+        for r in refused {
+            let bad = || villa::Error::invalid("a refused file's note that is no note");
+            let text = |name: &str| r[name].as_str().ok_or_else(bad);
+            let level = Level::from_name(text("level")?).ok_or_else(bad)?;
+            let note = match r["file"].as_str() {
+                Some(why) => Unread::File(why.to_string()),
+                None => Unread::Keys(serde_json::from_value(r["keys"].clone()).map_err(|_| bad())?),
+            };
+            unread.insert((level, text("tag")?.to_string()), note);
+        }
         Ok(SettingsSnapshot {
             defs: self.defs.clone(),
             entries: read,
+            unread,
             generation,
         })
     }

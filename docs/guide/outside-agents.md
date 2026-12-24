@@ -87,7 +87,8 @@ matrix's `debug.*` cells decide. The debugger's
   merge's head, refuse with a reason). You see and change the same queue with
   `ratatoskr queue list|add [--repo DIR]|order|refuse`. A merge queued again after it landed is a new one; a merge
   whose branch is gone, whose target is not one of `work.integration-branches`, or that waits a day after its gate
-  is refused, with the reason shown. drgnx marks a merge landed itself when its head is in one of
+  is refused, with the reason shown. These branches are the ones of the merge's own project, so a team's settings file in
+  that repository counts; when it cannot be read, the merge is not added and the answer says why. drgnx marks a merge landed itself when its head is in one of
   `work.integration-branches`, and a task waiting for it (`work op=task_write args={op: "link", kind: "blocks", wait: "landed"}`) becomes ready;
   the manager and the waiting task's assignee are told. No agent is started by it.
 - It keeps its lane of a plan with `lane op=write` (its branch, worktree and base; its current task, next step, last run
@@ -166,7 +167,7 @@ gets an error that names the op and its tier.
 | `change` | core | bound, not chat | op `replace`: replaces in the named places in the caller's overlay; a chat changes no file |
 | `change` | core | bound, not chat | op `rename`: renames a definition and its proven uses in the caller's overlay; a chat changes no file |
 | `change` | core | bound, not chat | op `imports`: adds, removes and prunes `use` items in the caller's overlay; a chat changes no file |
-| `change` | core | bound, not chat | op `signature`: edits a function's parameters and its proven calls in the caller's overlay; a chat changes no file |
+| `change` | core | bound, not chat | op `signature`: edits a function's parameters and its proven calls in the caller's overlay; a chat changes no file. `move`, and `add` before another parameter, change the order in which the arguments are evaluated; the answer names each removed argument that can do something |
 | `change` | core | bound, not chat | op `move`: moves an item to another file of its crate, with its imports and proven uses; a chat changes no file |
 | `tx` | core | - | op `check`: the problems of the changed lines and the token; the overlay is not changed |
 | `tx` | core | bound, not chat | op `commit`: writes the overlay's files to the disk when the token is the one check gave |

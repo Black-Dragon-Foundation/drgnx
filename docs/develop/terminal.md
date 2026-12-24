@@ -226,10 +226,21 @@ A terminal's worker outlives the hub that started it (`crates/hub/holl/src/term/
 **Spawn:** with a user systemd, the worker runs in a scope of its own, `systemd-run --user --scope --unit
 drgnx-term-<id>`, with `MemoryMax` and `TasksMax` from the `linux-cgroup*` settings: a hub unit stopped with
 `KillMode=mixed` kills its own cgroup, not the scope. Elsewhere the worker gets a process group of its own. The worker
-binds `<state>/term/<id>.sock`; its stderr goes to `<state>/term/<id>.log`. `term/open` connects every 20 ms of real
-time until the worker binds, for at most 5 s, on a blocking thread (the request waits inside its serving step, under
-which the test clock stands still), then reads its hello within 5 s. The hub finds the binary at
+binds `<state>/term/<id>.sock`; its stderr goes to `<state>/term/<id>.log`. The hub finds the binary at
 `DRGNX_TERM_BIN`, else beside its own.
+
+**Start** (`term/start.rs`): `term/open` waits for the first of three events. The folder's watch says that the socket
+came, and the worker says its hello: the terminal is open. The worker's process ends: the answer comes at once, with
+the exit status and the last line of the worker's log. Or 20 s of real time pass (`START_WITHIN`): the answer is "the
+terminal did not start in 20 s". The connection that asked reads no other call during this wait, so the limit is also
+the longest time that a worker that hangs holds up its editor. (The request waits inside its serving step, under which
+the test clock stands still, so the limit is on the real clock.) The worker's last line loses each value of the
+terminal's environment and each word of its command before it is told or logged: they can hold keys. The hub's log has
+one warning with the time (`took_ms`) for a start that failed, and for one that took 5 s or more.
+
+A start that fails ends its worker: SIGTERM to the worker's group, then SIGKILL, only when the pid still has the recorded
+start time. The shell leads a group of its own and hears SIGHUP when the worker's terminal closes, as at `term/close`.
+Then the record and the socket go. A worker that did not end keeps its record, so the next hub finds it.
 
 **Registry:** `<state>/term/<id>.json` holds the unit, the worker's pid and start time, the shell's pid, the view
 (`term:<id>`), the display class, the cwd, the editor session, the command, where the editor showed it (`place`) and
@@ -271,7 +282,8 @@ ended), else from whether the shell has a child: Linux `/proc/<pid>/task/<pid>/c
 
 **Tests:** `cargo test -p holl --lib term::` (fake workers on the socket: adoption by pid and start time,
 the protocol versions, orphaned at once and detached after the grace with `term/detached`, an attached terminal not
-offered, a detached one surviving a hub restart, a clean exit that keeps some), `drgnx-term`'s `tests/running.rs`
+offered, a detached one surviving a hub restart, a clean exit that keeps some; and starts that fail: the reason with no
+key in it, the end of the worker and its shell, the time of a slow one), `drgnx-term`'s `tests/running.rs`
 (both ways of telling a program runs; the socket's mode and another uid's connection dropped, the latter as root, as in
 the test container) and `tests/worker.rs` (`detached_keep_ends_a_worker_with_no_client`, on the fake clock).
 
