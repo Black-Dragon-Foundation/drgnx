@@ -170,7 +170,7 @@ fn a_changed_anchor_makes_an_active_record_stale_not_gone() {
     let mut fx = Fx::new();
     born(&mut fx, "memory:s", "memory", Some("fact"), active());
     let hub = super::super::hub();
-    let mut send = |fx: &mut Fx, event: Event| {
+    let send = |fx: &mut Fx, event: Event| {
         as_(fx, &hub, |tx| transition(tx, "memory:s", event, &hub, 20.0)).unwrap()
     };
     let stale = send(&mut fx, Event::AnchorChanged("file:a.rs".into()));

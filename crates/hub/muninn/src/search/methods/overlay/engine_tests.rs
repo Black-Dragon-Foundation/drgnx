@@ -8,7 +8,6 @@
 use super::super::engine::tests::repo;
 use super::super::kit_tests::{FakeHost, rig};
 use super::super::{Hub, w};
-use crate::host::Host;
 use crate::search::download::Consent;
 use crate::search::{engine_install, engine_pick, install, models_root, store_engine_consent};
 use hattr::host::Base;

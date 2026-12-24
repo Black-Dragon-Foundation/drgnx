@@ -473,14 +473,7 @@ pub fn transition(
             valid_from: *valid_from,
             confirmed_at: Some(now),
         },
-        (
-            State::Stale {
-                valid_from,
-                confirmed_at: _,
-                ..
-            },
-            Event::Confirm,
-        ) => State::Active {
+        (State::Stale { valid_from, .. }, Event::Confirm) => State::Active {
             valid_from: *valid_from,
             confirmed_at: Some(now),
         },

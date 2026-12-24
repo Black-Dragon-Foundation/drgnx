@@ -106,12 +106,11 @@ fn fields_named<'t>(p: &'t Parsed, node: Node<'t>) -> BTreeSet<&'t str> {
             }
         }
         // `value.0`
-        "integer_literal" => {
+        "integer_literal"
             if n.parent()
-                .is_some_and(|parent| parent.child_by_field_name("field") == Some(n))
-            {
-                out.insert(p.src(n));
-            }
+                .is_some_and(|parent| parent.child_by_field_name("field") == Some(n)) =>
+        {
+            out.insert(p.src(n));
         }
         _ => {}
     });
@@ -288,8 +287,7 @@ fn repoint(
 fn with_line(p: &Parsed, vis: &str, item: &str) -> String {
     let at = top(p)
         .into_iter()
-        .filter(|n| n.kind() == "use_declaration")
-        .last()
+        .rfind(|n| n.kind() == "use_declaration")
         .map_or(0, |n| {
             p.text[n.end_byte()..]
                 .find('\n')
