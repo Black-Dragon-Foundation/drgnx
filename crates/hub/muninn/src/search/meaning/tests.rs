@@ -128,7 +128,7 @@ fn owner() -> Owner {
 
 fn run<F: Future<Output = ()>>(f: impl FnOnce(&saman::Blocking) -> F) {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(f(b)).unwrap();
+        saman::Executor::new(2).unwrap().block_on(f(b));
     })
     .unwrap();
 }
