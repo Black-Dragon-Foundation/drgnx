@@ -453,7 +453,7 @@ impl Queue {
                                 r.link.link(),
                                 fitness::Link::Up | fitness::Link::Down { since: 0 }
                             );
-                            r.r.os == Os::Macos && !r.probed && coming && !r.session.ended()
+                            r.r.os == Os::Macos && !r.probed && coming
                         })
                     })
                     .await;
