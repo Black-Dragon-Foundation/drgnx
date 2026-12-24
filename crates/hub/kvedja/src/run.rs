@@ -5,8 +5,9 @@
 use crate::cli::Command;
 use crate::{
     agents_cli, bridge, door_cli, embed_serve, eval, graph_cli, job_cli, jobs_cli, machines_cli,
-    outside_cli, packs_cli, plugins_cli, recording_cli, runner_cli, search_cli, settings_cli,
-    setups_cli, stacks_cli, store_cli, supervise, trust_cli, update, version, workbench_cli,
+    outside_cli, packs_cli, plugins_cli, recording_cli, runner_cli, search_cli, services_cli,
+    settings_cli, setups_cli, stacks_cli, store_cli, supervise, trust_cli, update, version,
+    workbench_cli,
 };
 use runstav::paths::Env;
 use std::process::ExitCode;
@@ -85,6 +86,7 @@ pub fn run_client(
         Command::Runner(r) => code(runner_cli::run(b2, &env(), r)),
         Command::Packs(p) => code(packs_cli::run(b2, p)),
         Command::Plugins(p) => code(plugins_cli::run(b2, &env(), p)),
+        Command::Services(s) => code(services_cli::run(b2, &env(), s)),
         // Hrafn from a terminal.
         Command::Search(s) => code(search_cli::run(b2, &env(), s)),
         // The vector server lives in the hub: one call to it.

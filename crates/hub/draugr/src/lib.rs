@@ -22,6 +22,7 @@ pub mod git;
 pub mod groups;
 pub mod ioclass;
 mod native;
+pub mod oom;
 pub mod places;
 pub mod progress;
 pub mod reap;

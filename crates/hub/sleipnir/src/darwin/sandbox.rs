@@ -613,29 +613,32 @@ mod tests {
         .unwrap();
     }
 
-    /// [D] A listing builds the project's test programs, so it takes as long as it takes: its window ends only a
-    /// listing that does no work. The work here is a process below the listing's own, which waits for it, as a build
-    /// is below `cargo`.
+    /// [D] A listing builds the project's test programs, so its limit is the window of `draugr`'s supervised run, not a
+    /// deadline: a listing that hangs is killed within it (it would end by itself after 30 s, with success), in the words
+    /// that only that run has. That a slow child which works outlives its window is the rule of that run, and `draugr`'s
+    /// own test.
     #[test]
-    fn a_mac_listing_that_works_longer_than_its_window_is_not_ended() {
+    fn a_mac_listing_that_hangs_is_ended_by_the_supervised_run_with_the_limit_as_its_window() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let profile = d.path().join("job.sb");
-            let works = "i=0; while [ $i -lt 3000000 ]; do i=$((i+1)); done";
-            let script = format!("/bin/sh -c '{works}'; echo listed\n");
-            eitri::replace_file(b, &profile, script.as_bytes()).unwrap();
+            eitri::replace_file(b, &profile, b"exec sleep 30\n").unwrap();
             let chdir = eitri::fs::canonicalize(b, d.path()).unwrap();
-            let out = listing(
+            let e = listing(
                 b,
                 Path::new("/bin/sh"),
                 &profile,
                 &[("PATH".to_string(), "/usr/bin:/bin".to_string())],
                 &chdir,
                 &["units".to_string()],
-                std::time::Duration::from_millis(100),
+                std::time::Duration::from_millis(300),
             )
-            .unwrap();
-            assert_eq!(out.stdout, b"listed\n");
+            .unwrap_err();
+            assert!(
+                e.to_string()
+                    .contains("the units command: the child made no progress for"),
+                "another run ended it: {e}"
+            );
         })
         .unwrap();
     }

@@ -513,6 +513,9 @@ fn an_armed_re_read_is_the_one_wake_of_an_acting_controller() {
             sent: None,
             room_head: None,
             room: None,
+            above: None,
+            disk_windows: 0,
+            pause: None,
         });
         assert!(
             s.next_wait() <= Duration::from_secs(1),

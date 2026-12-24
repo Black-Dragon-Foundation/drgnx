@@ -519,6 +519,8 @@ mod tests {
                 "search/resume",
                 "search/stop",
             ]);
+            // the user starts a service again
+            want.extend(["services/restart"]);
             // the vector server: a listener, its token
             want.extend(["embed/serve-start", "embed/serve-stop", "embed/serve-token"]);
             want.extend([

@@ -34,12 +34,14 @@ that started last:
 - **Hold:** it takes no new job.
 - **Slow:** it gives the job the least CPU. The job goes on, more slowly, and its memory gets no limit. The slow ends
   when the pressure is under the target, or the memory is no longer short, for two windows (4 s).
-- **Shed** (dedicated, or you are away): it stops the job, which goes back to the queue (`shed`; `jobs why J` says so).
-  After `evict-max` sheds (2) no runner sheds that job again.
-- **Freeze** (you are present and the machine has swap): it freezes the job and gives back its memory. The job goes on by
-  itself when the pressure is low again and the memory has room for it. A frozen job's time does not count against its
-  time limit. If the job fails after a freeze, it runs once more, and that run is not counted as a fail or a retry. A job
-  frozen longer than `freeze-max` (10 minutes) is stopped.
+- **Freeze** (the machine has swap): it pauses the job and moves as much of its memory to swap as the machine needs. The
+  job goes on by itself when the memory has room for it. Builds and code checks are paused before test jobs of the same
+  priority. The time of a pause does not count against the job's time limit. If the job fails after a pause, it runs once
+  more, and that run is not counted as a fail or a retry. After `freeze-max` (10 minutes) the job goes on, whatever the
+  memory; only when you are present is it stopped. While a job is paused for memory, the runner starts only jobs that are
+  more important.
+- **Shed** (dedicated, or you are away): when no pause can help, it stops the job, which goes back to the queue (`shed`;
+  `jobs why J` says so). After `evict-max` sheds (2) no runner sheds that job again.
 - **Kill** (you are present and there is no swap): it stops one job, as for a shed.
 
 The memory pressure of the machine (`mem-some-system`, `mem-full-work`) slows, sheds or freezes a job only when the
@@ -53,7 +55,17 @@ An `urgent` or `gate` job (P1 or P2) that waits for memory on a runner gets room
 priority there: the runner slows the lowest, youngest of them, and if the job still does not fit after one window, it
 freezes them (only with swap) until there is room. It never stops a job for priority. A job near its end, a protected
 job and a job that was just thawed are left alone. When the urgent job starts, ends or no longer waits, the frozen jobs
-go on (`jobs why J` says `frozen by its runner for a waiting P1 job` while they wait).
+go on (`jobs why J` says `paused by its runner for a waiting P1 job; …` while they wait).
+
+On a dedicated machine, or one you are away from, a disk that stays full of work for 30 seconds pauses one job too, when two
+or more run (`disk-freeze` in `jobs.sizing.control`). The job goes on when the disk is calm, or after 10 seconds when the pause did not
+help. A full disk never stops a job.
+
+`jobs why J` says why a job is paused and what it waits for, for example `paused by its runner: the memory was short (memory
+pressure 22%); it goes on when its memory fits again`.
+
+The jobs of a machine share its CPU and its disk by priority: a job gets at least twice the share of one of the next
+priority when both want it, and all of it when it is alone. A job that a more important one waits for counts as that one.
 
 While you are present on a shared machine, the runner's jobs get the least CPU and disk time (weight 1 of the runner
 slice): your programs go first. When you are away, or on a dedicated machine, the weight is 100 again. A change of mode

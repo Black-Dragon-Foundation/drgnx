@@ -63,7 +63,7 @@ fn jobs(n: u32) -> String {
     }
 }
 
-/// The key's estimate for a run in MODE: its memory p95, wall p95 and parallelism, or that no run says anything of its
+/// The key's estimate for a run in MODE: its usual memory, its memory p95, wall p95 and parallelism, or that no run says anything of its
 /// memory yet.
 pub fn estimate_line(e: &KeyEstimate, mode: RunMode) -> String {
     let runs = match mode {
@@ -73,7 +73,11 @@ pub fn estimate_line(e: &KeyEstimate, mode: RunMode) -> String {
     let Some(m) = e.mem_p95_mib else {
         return "estimate: unknown (no run of this key says anything of memory yet)".into();
     };
-    let mut s = format!("estimate for a {runs} run: memory p95 {}", mib(m));
+    let mut s = format!("estimate for a {runs} run: memory ");
+    if let Some(u) = e.mem_usual_mib.filter(|u| *u < m) {
+        s.push_str(&format!("usually {}, ", mib(u)));
+    }
+    s.push_str(&format!("p95 {}", mib(m)));
     if let Some(w) = e.wall_p95_s {
         s.push_str(&format!(", wall p95 {w:.0} s"));
     }
@@ -86,10 +90,16 @@ pub fn estimate_line(e: &KeyEstimate, mode: RunMode) -> String {
     s
 }
 
-/// The memory the job's grant reserves ([`reserve_mib`]): the key's memory p95, else the MIN_MIB the job declares.
-pub fn need_line(e: &KeyEstimate, min_mib: u64) -> String {
-    let need = reserve_mib(e, min_mib);
+/// The memory the job's grant reserves ([`reserve_mib`]) on a machine where a freeze may push PAUSE_SWAP_MIB to swap: the
+/// key's usual need or its memory p95, else the MIN_MIB the job declares.
+pub fn need_line(e: &KeyEstimate, min_mib: u64, pause_swap_mib: u64) -> String {
+    let need = reserve_mib(e, min_mib, pause_swap_mib);
     match e.mem_p95_mib {
+        Some(p95) if need < p95 => format!(
+            "need: about {} (three of four runs of its key stay under it), up to {}",
+            mib(need),
+            mib(p95)
+        ),
         Some(_) => format!("need: {} (the memory p95 of its key)", mib(need)),
         None => format!(
             "need: {} (its declared minimum; no estimate yet)",
@@ -215,13 +225,36 @@ mod tests {
     #[test]
     fn the_need_line_names_the_grants_reserve() {
         assert_eq!(
-            need_line(&known(), 512),
+            need_line(&known(), 512, 0),
             "need: 17000 MiB (the memory p95 of its key)"
         );
-        assert_eq!(reserve_mib(&known(), 512), 17_000);
+        assert_eq!(reserve_mib(&known(), 512, 0), 17_000);
         assert_eq!(
-            need_line(&KeyEstimate::default(), 512),
+            need_line(&KeyEstimate::default(), 512, 0),
             "need: 512 MiB (its declared minimum; no estimate yet)"
+        );
+    }
+
+    // [D] pure (allocator design 5.2.1): where the usual need counts, the line names it and how far the job may go
+    #[test]
+    fn the_need_line_names_the_usual_need_where_it_counts() {
+        let e = KeyEstimate {
+            mem_usual_mib: Some(15_000),
+            mem_p95_mib: Some(21_000),
+            ..Default::default()
+        };
+        assert_eq!(
+            need_line(&e, 512, 6000),
+            "need: about 15000 MiB (three of four runs of its key stay under it), up to 21000 MiB"
+        );
+        assert_eq!(
+            need_line(&e, 512, 0),
+            "need: 21000 MiB (the memory p95 of its key)",
+            "a machine that pauses no job"
+        );
+        assert_eq!(
+            estimate_line(&e, RunMode::Cold),
+            "estimate for a cold run: memory usually 15000 MiB, p95 21000 MiB"
         );
     }
 

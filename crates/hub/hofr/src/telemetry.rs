@@ -47,7 +47,7 @@ impl Level {
 
 /// The metrics a series may carry, by name; the position in this list (from 1) is the byte a stored record keeps, so
 /// the order is the file format: a new metric goes last.
-pub const METRICS: [&str; 22] = [
+pub const METRICS: [&str; 24] = [
     "cpu",           // cores busy
     "mem_mib",       // memory in use
     "mem_avail_mib", // the machine's MemAvailable
@@ -70,6 +70,8 @@ pub const METRICS: [&str; 22] = [
     "gpu_mem_total_mib", // the card's memory
     "gpu_temp_c",
     "gpu_power_w",
+    "workingset_refault_file", // MiB/s of page cache read again from the disk after the kernel dropped it
+    "workingset_refault_anon", // MiB/s of memory read back from swap
 ];
 
 /// The stored byte of metric NAME (1-based), none for a name that is not one.

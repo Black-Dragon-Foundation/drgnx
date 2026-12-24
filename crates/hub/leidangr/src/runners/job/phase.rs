@@ -61,6 +61,7 @@ impl Refusal {
                     | WaitReason::Busy
                     | WaitReason::NoPull
                     | WaitReason::PriorityRoom { .. }
+                    | WaitReason::PausedFirst(_)
                     | WaitReason::OutputBusy { .. }
                     | WaitReason::MergeWaiting { .. }
                     | WaitReason::StoreBehind { .. }
@@ -334,8 +335,8 @@ pub use sleipnir::jobs::cachestats::CacheStats;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FrozenWhy {
     /// The runner's controller froze it (allocator design, 5.3.5): SIGNAL was over its target at PCT percent (none: the
-    /// memory alone), and the job needed NEED_MIB. The runner thaws it when the pressure and the memory allow; a freeze
-    /// longer than `freeze-max` ends in the one-job kill and a rerun.
+    /// memory alone), and the job needed NEED_MIB. The runner thaws it when the pressure and the memory allow. After
+    /// `freeze-max` it goes on whatever they say; on a machine with a user at it, it ends in the one-job kill and a rerun.
     Control {
         need_mib: u64,
         signal: Option<forseti::control::Signal>,
@@ -363,20 +364,23 @@ impl FrozenWhy {
         match self {
             FrozenWhy::User { by } => format!("paused by {by}"),
             FrozenWhy::Control {
-                need_mib,
-                signal: Some(s),
+                signal: Some(forseti::control::Signal::IoFullSystem),
                 pct,
-            } => format!(
-                "frozen by its runner: {} at {pct}%; it needs {need_mib} MiB",
-                s.pressure_name()
-            ),
-            FrozenWhy::Control {
-                need_mib,
-                signal: None,
                 ..
-            } => format!("frozen by its runner for memory; it needs {need_mib} MiB"),
-            FrozenWhy::Priority { need_mib, for_prio } => format!(
-                "frozen by its runner for a waiting P{} job; it needs {need_mib} MiB",
+            } => format!(
+                "paused by its runner: the disk was full of work ({pct}%); it goes on when the disk is calm"
+            ),
+            FrozenWhy::Control { signal, pct, .. } => {
+                let read = signal
+                    .map(|s| format!(" ({} pressure {pct}%)", s.pressure_name()))
+                    .unwrap_or_default();
+                format!(
+                    "paused by its runner: the memory was short{read}; it goes on when its memory fits again"
+                )
+            }
+            FrozenWhy::Priority { for_prio, .. } => format!(
+                "paused by its runner for a waiting P{} job; it goes on when that job has its room and its own memory \
+                 fits",
                 for_prio.number()
             ),
         }

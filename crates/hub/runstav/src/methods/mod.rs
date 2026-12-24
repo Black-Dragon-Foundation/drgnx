@@ -466,6 +466,7 @@ params! {
     EmbedServeStop(Empty),
     EmbedServeToken(Empty),
     ServicesList(Empty),
+    ServicesRestart(crate::methods::services::RestartParams),
     RunnersList(Empty),
     RunnersProbeHost(runners::ProbeParams),
     RunnersAdd(runners::AddParams),

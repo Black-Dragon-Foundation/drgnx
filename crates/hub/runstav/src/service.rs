@@ -27,11 +27,37 @@ pub const GONE: &str = "link/gone";
 pub const CHANGE: &str = "bus/change";
 pub const RESYNC: &str = "bus/resync";
 
+/// The hub asks a service to finish what it must before the link ends; it answers when it has.
+pub const PREPARE_STOP: &str = "link/prepare-stop";
+
+/// A service names the process groups of its own children ([`LinkGroups`]), at each change.
+pub const GROUPS: &str = "link/groups";
+
+/// The hub gives a service the secrets that it declares, by name.
+pub const SECRETS: &str = "link/secrets";
+
+/// The process groups of a service's children, for the hub to record and to end after the service. A job's process is
+/// never one of them: it outlives the service on purpose.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkGroups {
+    pub groups: Vec<LinkGroup>,
+}
+
+/// One process group, by its leader.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkGroup {
+    pub pid: i32,
+    pub start_time: u64,
+    pub boot_id: String,
+}
+
 /// The calls a service makes into the hub over its link. The hub refuses every other method.
 pub const INTO_HUB: &[&str] = &[HELLO, REGISTER];
 
 /// The calls the hub makes into a service that are no method of the registry (those cross with their own name).
-pub const INTO_SERVICE: &[&str] = &[SETTINGS];
+pub const INTO_SERVICE: &[&str] = &[SETTINGS, SECRETS, PREPARE_STOP];
 
 /// A service the hub starts as a process.
 #[derive(
@@ -41,7 +67,6 @@ pub const INTO_SERVICE: &[&str] = &[SETTINGS];
 pub enum Service {
     Runners,
     Index,
-    Sessions,
 }
 
 impl Service {
@@ -49,7 +74,6 @@ impl Service {
         match self {
             Service::Runners => "runners",
             Service::Index => "index",
-            Service::Sessions => "sessions",
         }
     }
 }
@@ -294,7 +318,7 @@ mod tests {
             serde_json::to_string(&call).expect("a call encodes"),
             r#"{"id":7,"method":"exec/list","params":{"all":true},"caller":{"class":"agent","sid":"s1","conn_id":3}}"#
         );
-        for service in [Service::Runners, Service::Index, Service::Sessions] {
+        for service in [Service::Runners, Service::Index] {
             let wire = serde_json::to_value(service).expect("a name");
             assert_eq!(wire, json!(service.name()));
         }

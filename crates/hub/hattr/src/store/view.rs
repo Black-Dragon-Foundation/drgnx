@@ -8,7 +8,7 @@ use crate::{RUNTIME, RuntimeValues, defaults, load, providers};
 use runstav::methods::gateway::ProviderConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use skipan::{Scope, SettingsSnapshot};
+use skipan::{Level, Scope, SettingsSnapshot};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -17,6 +17,8 @@ use std::path::Path;
 #[serde(deny_unknown_fields)]
 struct Data {
     generation: u64,
+    /// The settings that the service declares: it gets no other.
+    names: Vec<String>,
     /// The stack's values ([`SettingsSnapshot::entries`]).
     entries: Vec<Value>,
     /// The files that the last read did not take in whole ([`SettingsSnapshot::refused`]).
@@ -44,6 +46,7 @@ pub struct View {
     projects: BTreeMap<String, Vec<Override>>,
     served: Vec<Folders>,
     generation: u64,
+    names: Vec<String>,
 }
 
 impl View {
@@ -66,6 +69,7 @@ impl View {
             projects: data.projects,
             served: data.served,
             generation: data.generation,
+            names: data.names,
         })
     }
 
@@ -73,36 +77,73 @@ impl View {
         self.generation
     }
 
-    /// The runtime values in effect for no project (`Current::loaded.values`).
-    pub fn values(&self) -> &RuntimeValues {
-        &self.values
+    /// The settings that the service declares.
+    pub fn names(&self) -> &[String] {
+        &self.names
     }
 
-    /// The gateway's table of providers (`Current::loaded.providers`).
-    pub fn providers(&self) -> Vec<ProviderConfig> {
-        providers::table(&defaults().presets, &self.values.ai_providers).0
+    fn declared(&self, name: &str) -> villa::Result<()> {
+        if self.names.iter().any(|n| n == name) {
+            return Ok(());
+        }
+        Err(villa::Error::invalid(format!(
+            "the service does not declare the setting {name}"
+        )))
     }
 
-    /// As [`Settings::values_for`].
-    pub fn values_for(&self, project: Option<&str>) -> RuntimeValues {
-        let key = self.project_key(project);
-        load::values_in(&self.stack, &super::scope(key.as_deref()))
+    /// The gateway's table of providers (`Current::loaded.providers`), for a service that declares `ai.providers`.
+    pub fn providers(&self) -> villa::Result<Vec<ProviderConfig>> {
+        self.declared("ai.providers")?;
+        Ok(providers::table(&defaults().presets, &self.values.ai_providers).0)
     }
 
-    /// As [`Settings::effective`].
-    pub fn effective(&self, name: &str, project: Option<&str>) -> Option<(Value, bool)> {
-        let key = self.project_key(project);
+    /// NAME's value for PROJECT, and whether PROJECT sent its values, for a setting that the service declares. With no
+    /// project it is the value in effect (`Current::loaded.values`); with one, as [`Settings::effective`]. A file of
+    /// the project that the hub refused and that can say another value is an error, never a fallback.
+    pub fn effective(&self, name: &str, project: Option<&str>) -> villa::Result<(Value, bool)> {
+        self.declared(name)?;
+        let unknown = || villa::Error::invalid(format!("no runtime setting {name}"));
+        let Some(project) = project else {
+            let value = overrides::to_json(name, &self.values).ok_or_else(unknown)?;
+            return Ok((value, true));
+        };
+        if let Some(why) = self.unread_in(name, project) {
+            return Err(villa::Error::invalid(format!(
+                "`{name}` of the project is not known: {why}"
+            )));
+        }
+        let key = self.project_key(Some(project));
         let project = key.as_deref();
         let seen = project.is_none_or(|p| self.projects.contains_key(p));
-        Some((
-            effective_in(&self.stack, name, &super::scope(project))?,
-            seen,
-        ))
+        let value = effective_in(&self.stack, name, &super::scope(project)).ok_or_else(unknown)?;
+        Ok((value, seen))
     }
 
-    /// As [`Settings::project_value`].
-    pub fn project_value(&self, name: &str, project: &str) -> Option<Value> {
-        own_value(self.projects.get(project)?, name)
+    /// As [`Settings::project_value`], for a setting that the service declares.
+    pub fn project_value(&self, name: &str, project: &str) -> villa::Result<Option<Value>> {
+        self.declared(name)?;
+        let set = self.projects.get(project);
+        Ok(set.and_then(|set| own_value(set, name)))
+    }
+
+    /// Why a file of PROJECT can say another value of NAME than the one here; the file's text does not cross.
+    pub fn unread_in(&self, name: &str, project: &str) -> Option<String> {
+        let key = self.project_key(Some(project));
+        match self.stack.unread_in(name, &super::scope(key.as_deref())) {
+            Some((Level::Project | Level::ProjectLocal, why)) => Some(why.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Where the file is that [`View::unread_in`] names, and the line of the entry when it is known.
+    pub fn unread_place(&self, name: &str, project: &str) -> Option<(String, Option<u32>)> {
+        let key = self.project_key(Some(project));
+        match self.stack.unread_place(name, &super::scope(key.as_deref())) {
+            Some((Level::Project | Level::ProjectLocal, path, line)) => {
+                Some((path.to_string(), line))
+            }
+            _ => None,
+        }
     }
 
     fn project_key(&self, project: Option<&str>) -> Option<String> {
@@ -146,14 +187,33 @@ pub(super) fn own_value(set: &[Override], name: &str) -> Option<Value> {
         .map(|o| o.value.clone())
 }
 
+/// NOTE ([`SettingsSnapshot::refused`]) with the declared keys only and none of a file's text, which can quote a line
+/// that holds a secret.
+fn hide(note: &mut Value, declared: &impl Fn(&str) -> bool) {
+    const WHY: &str =
+        "the hub refused settings.toml of this level; its log and `ratatoskr doctor` say why";
+    if note.get("file").is_some() {
+        note["file"] = Value::from(WHY);
+    }
+    if let Some(lines) = note.get_mut("lines").and_then(Value::as_object_mut) {
+        lines.retain(|key, _| declared(key));
+    }
+    if let Some(keys) = note.get_mut("keys").and_then(Value::as_object_mut) {
+        keys.retain(|key, _| declared(key));
+        keys.values_mut().for_each(|why| *why = Value::from(WHY));
+    }
+}
+
 impl Settings {
-    /// What a [`View`] is made of, as plain JSON.
-    pub fn view_data(&self) -> Value {
+    /// What a [`View`] is made of, as plain JSON, for a service that declares the settings NAMES.
+    pub fn view_data(&self, names: &[&str]) -> Value {
         // read before the values: a change that comes while they are read moves it past this one, and is sent again
         let generation = *self.view_moved.borrow();
         let current = self.current();
+        let declared = |name: &str| names.contains(&name);
         let values = RUNTIME
             .iter()
+            .filter(|s| declared(s.name))
             .filter_map(|s| {
                 let value = overrides::to_json(s.name, &current.loaded.values)?;
                 Some((s.name.to_string(), value))
@@ -164,7 +224,8 @@ impl Settings {
             overrides
                 .projects()
                 .map(|p| {
-                    let set = overrides.scope(Some(p)).unwrap_or_default().to_vec();
+                    let mut set = overrides.scope(Some(p)).unwrap_or_default().to_vec();
+                    set.retain(|o| declared(&o.name));
                     (p.to_string(), set)
                 })
                 .collect()
@@ -178,10 +239,15 @@ impl Settings {
             })
             .collect();
         let snapshot = self.stack.snapshot();
+        let mut entries = snapshot.entries();
+        entries.retain(|e| e["key"].as_str().is_some_and(declared));
+        let mut refused = snapshot.refused();
+        refused.iter_mut().for_each(|note| hide(note, &declared));
         let data = Data {
             generation,
-            entries: snapshot.entries(),
-            refused: snapshot.refused(),
+            names: names.iter().map(|n| (*n).to_string()).collect(),
+            entries,
+            refused,
             values,
             projects,
             served,

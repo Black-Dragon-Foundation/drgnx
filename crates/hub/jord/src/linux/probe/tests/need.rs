@@ -39,6 +39,22 @@ fn slab_reclaimable_is_not_need() {
     .unwrap();
 }
 
+/// [D] (5.2.1) A job that a pause pushed to swap still needs that memory: the peak its history row learns counts it, and
+/// the need that stands in the way of others now does not.
+#[test]
+fn the_learned_need_counts_what_is_in_swap() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        fixture_slice(b, d.path(), 3000);
+        let swap = format!("{}\n", 2000 * MIB);
+        eitri::fs::write(b, d.path().join("memory.swap.current"), swap).unwrap();
+        let s = CgroupStat::read(b, d.path()).unwrap();
+        assert_eq!(s.need_mib(), 3000);
+        assert_eq!(s.need_with_swap_bytes(), 5000 * MIB);
+    })
+    .unwrap();
+}
+
 fn fixture_slice(b: &saman::Blocking, dir: &std::path::Path, anon_mib: u64) {
     eitri::fs::create_dir_all(b, dir).unwrap();
     for (f, text) in [
@@ -83,20 +99,17 @@ fn user_session_need_sums_app_and_session() {
     .unwrap();
 }
 
-/// [D] zram and swap files show in `SwapTotal` like a partition: swap is usable while it has room, not when it is full or absent.
+/// [D] zram and swap files show in `SwapTotal` like a partition; swap that is full or absent has no room.
 #[test]
 fn zram_counts_as_swap() {
     use super::super::parse_swap;
     let zram = parse_swap("MemTotal: 1 kB\nSwapTotal:    8388608 kB\nSwapFree:     8000000 kB\n");
     assert_eq!((zram.total_mib, zram.free_mib), (8192, 7812));
-    assert!(zram.usable());
-    assert!(
-        !parse_swap("SwapTotal: 4194304 kB\nSwapFree: 0 kB\n").usable(),
-        "full"
-    );
-    assert!(
-        !parse_swap("SwapTotal: 0 kB\nSwapFree: 0 kB\n").usable(),
-        "none"
-    );
-    assert!(!parse_swap("MemTotal: 1 kB\n").usable(), "no lines");
+    for (text, what) in [
+        ("SwapTotal: 4194304 kB\nSwapFree: 0 kB\n", "full"),
+        ("SwapTotal: 0 kB\nSwapFree: 0 kB\n", "none"),
+        ("MemTotal: 1 kB\n", "no lines"),
+    ] {
+        assert_eq!(parse_swap(text).free_mib, 0, "{what}");
+    }
 }

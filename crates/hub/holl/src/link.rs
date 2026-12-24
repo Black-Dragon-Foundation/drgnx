@@ -35,6 +35,8 @@ pub enum NotSent {
     Ended,
     /// [`IN_FLIGHT`] calls wait already.
     Full,
+    /// Its line is over the wire's limit.
+    TooLong,
 }
 
 /// What the other side asks or tells.
@@ -50,12 +52,23 @@ pub struct Link {
     calls: Arc<Mutex<Calls>>,
 }
 
+/// One call this end made.
+struct Waiting {
+    /// The client's connection it is for.
+    conn: Option<u64>,
+    /// It may write, so it runs to its end when its client goes.
+    writes: bool,
+    /// Where its answer goes; none when nobody waits for it.
+    answer: Option<oneshot::Sender<Reply>>,
+}
+
 /// The calls this end made and waits for.
 #[derive(Default)]
 struct Calls {
     next: u64,
-    /// The calls by their id: the client's connection that each is for, and where its answer goes.
-    waiting: HashMap<u64, (Option<u64>, oneshot::Sender<Reply>)>,
+    /// The calls by their id. One holds its place until the other side answers it or, for one that only reads, until
+    /// its client goes.
+    waiting: HashMap<u64, Waiting>,
     ended: bool,
 }
 
@@ -119,16 +132,33 @@ impl Link {
             params,
             caller,
         });
-        if !self.push(&line) {
+        let text = encode(&line);
+        // the other side would end the link at such a line
+        if text.len() >= MAX_HUB_LINE {
+            return Err(NotSent::TooLong);
+        }
+        if !self.push_text(text) {
             return Err(NotSent::Ended);
         }
         let (answer, waiting) = oneshot::channel();
-        calls.waiting.insert(id, (conn, answer));
+        // a method of no row may write
+        let writes = runstav::registry::find(method).is_none_or(|m| m.writes);
+        calls.waiting.insert(
+            id,
+            Waiting {
+                conn,
+                writes,
+                answer: Some(answer),
+            },
+        );
         Ok(waiting)
     }
 
     fn push(&self, line: &LinkLine) -> bool {
-        let mut text = encode(line);
+        self.push_text(encode(line))
+    }
+
+    fn push_text(&self, mut text: String) -> bool {
         text.push('\n');
         self.out.push(text.into())
     }
@@ -153,28 +183,34 @@ impl Link {
         self.push(&line);
     }
 
-    /// Tells the other side EVENT. False when the link has ended.
+    /// Tells the other side EVENT. False when the link has ended, or the event is over the line limit.
     pub fn event(&self, event: &str, data: Value) -> bool {
         if saman::lock(&self.calls).ended {
             return false;
         }
-        self.push(&LinkLine::Event(LinkEvent {
+        let text = encode(&LinkLine::Event(LinkEvent {
             event: event.to_string(),
             data,
-        }))
+        }));
+        text.len() < MAX_HUB_LINE && self.push_text(text)
     }
 
-    /// Waits no longer for the calls of the client's connection CONN, and tells the other side which they are.
+    /// The client's connection CONN is gone: nobody waits for its calls any more. A call that only reads gives its
+    /// place back, and the other side is told to end it; one that may write holds its place until it is answered, so
+    /// that a client that comes and goes starts no writes without a limit.
     pub fn forget(&self, conn: u64) {
         // the line is queued under the lock that gives the ids, after each call that it names
         let mut calls = saman::lock(&self.calls);
         let mut ids = Vec::new();
-        calls.waiting.retain(|id, (of, _)| {
-            let gone = *of == Some(conn);
-            if gone {
+        calls.waiting.retain(|id, call| {
+            if call.conn != Some(conn) {
+                return true;
+            }
+            call.answer = None;
+            if !call.writes {
                 ids.push(*id);
             }
-            !gone
+            call.writes
         });
         if !ids.is_empty() {
             ids.sort_unstable();
@@ -250,7 +286,7 @@ async fn read_lines(
 /// Gives the call ID its answer. A late one, after the caller went, is dropped.
 fn answered(calls: &Mutex<Calls>, id: u64, reply: Reply) {
     let waiting = saman::lock(calls).waiting.remove(&id);
-    if let Some((_, waiting)) = waiting {
+    if let Some(waiting) = waiting.and_then(|call| call.answer) {
         saman::delivered(waiting.send(reply), "link: a call's answer");
     }
 }
@@ -309,6 +345,46 @@ mod tests {
                 second.await.expect("answered").expect_err("a failure").code,
                 wire::ErrorCode::NoMethod
             );
+        })
+    }
+
+    // the client that goes ends its wait for every call; a call that writes holds its place until its service ends it
+    #[test]
+    fn a_write_keeps_its_place_until_the_service_ends_it() {
+        saman::block_on_current(async {
+            let ((hub, mut from_service), (service, mut from_hub)) = pair();
+            let caller = || {
+                Some(LinkCaller {
+                    class: runstav::registry::Class::User,
+                    sid: None,
+                    job: None,
+                    conn_id: 7,
+                })
+            };
+            let call = || hub.call("runners/add", json!({}), caller());
+            let mut waiting = Vec::new();
+            let mut asked = Vec::new();
+            for _ in 0..IN_FLIGHT {
+                waiting.push(call().expect("a place"));
+                asked.push(request(&mut from_hub).await);
+            }
+            hub.forget(7);
+            for one in waiting {
+                assert!(one.await.is_err(), "the client's wait ends");
+            }
+            assert_eq!(call().err(), Some(NotSent::Full), "each keeps its place");
+            service.answer(
+                asked[0].id,
+                Ok(LinkAnswer {
+                    id: 0,
+                    result: json!(1),
+                    ignored: Vec::new(),
+                }),
+            );
+            // the hub reads this line after the answer
+            service.call("b/after", json!({}), None).expect("sent");
+            request(&mut from_service).await;
+            call().expect("the ended call gave its place back");
         })
     }
 
@@ -374,6 +450,22 @@ mod tests {
                 .expect("written");
             assert!(from_service.recv().await.is_none());
             assert!(waiting.await.is_err());
+        })
+    }
+
+    // a line over the wire's limit would end the link at the other side: it is not sent, and the link goes on
+    #[test]
+    fn a_line_over_the_limit_is_not_sent_and_the_link_stays() {
+        saman::block_on_current(async {
+            let ((hub, _from_service), (_service, mut from_hub)) = pair();
+            let big = json!("x".repeat(MAX_HUB_LINE));
+            assert_eq!(
+                hub.call("a/b", big.clone(), None).err(),
+                Some(NotSent::TooLong)
+            );
+            assert!(!hub.event("e", big), "nor is an event");
+            let _waiting = hub.call("a/b", json!({}), None).expect("sent");
+            assert_eq!(request(&mut from_hub).await.method, "a/b");
         })
     }
 }

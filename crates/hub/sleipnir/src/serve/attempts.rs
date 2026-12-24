@@ -61,6 +61,10 @@ pub struct Meta {
     /// Why the attempt is not recorded (recorded keys): its slot does not hold the tree the hub keyed. Set by the checkout.
     #[serde(default)]
     pub no_trace: Option<forseti::recorded::NoTraceReason>,
+    /// Its stage names a parser that reads rows: a test job, which gives its room before a build of the same priority
+    /// does. Set at the launch, from the parser the hub named.
+    #[serde(default)]
+    pub test_job: bool,
 }
 
 impl Meta {

@@ -75,7 +75,10 @@ pub use testprogress::{RunningTest, TestProgress};
 /// 26: `units-plan` says `why` the job makes no pass record, and the output spec of `units-ask` names the folder of the
 /// program `lists` that the runner removes before the build. `starting` says, before the `hello-ok`, the step that the
 /// start of the runner's `serve` came to.
-pub const PROTO_VERSION: u32 = 26;
+/// 27: the frame `priority` (hub → runner: a running attempt counts with another priority), the `state` frame says which
+/// priorities may start beside a paused job (`above`) and how much of a job a pause can move to swap (`pause_swap_mib`),
+/// the `job` frame's estimate carries `mem_usual_mib`, and the `machine` frame's targets carry `disk_freeze`.
+pub const PROTO_VERSION: u32 = 27;
 
 #[cfg(test)]
 mod shape;
@@ -358,6 +361,8 @@ mod tests {
                     },
                     cache_margin_mib: 1024,
                     backfill: None,
+                    above: Some(Priority::P4),
+                    pause_swap_mib: 24_000,
                 },
                 running: vec![r()],
                 slots: vec!["s1".into()],
@@ -397,6 +402,10 @@ mod tests {
                 by: "user".into(),
             },
             Frame::Thaw { r: r() },
+            Frame::Priority {
+                r: r(),
+                priority: Priority::P2,
+            },
             Frame::Pull {
                 version: forseti::attempt::Version {
                     epoch: 3,
@@ -411,6 +420,7 @@ mod tests {
                 input_key: "k1".into(),
                 est: forseti::estimate::KeyEstimate {
                     mem_p95_mib: Some(700),
+                    mem_usual_mib: Some(500),
                     wall_p50_s: Some(60.0),
                     wall_p95_s: Some(90.0),
                     cpu_p50: Some(1.5),

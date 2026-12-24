@@ -62,6 +62,11 @@ impl Parser {
         })
     }
 
+    /// Whether the parser NAME reads rows: the stage runs tests. With no parser, or `exit`, the exit code alone decides.
+    pub fn reads_rows(name: &str) -> bool {
+        !matches!(name, "" | "exit")
+    }
+
     /// The name the wire and the key carry.
     pub fn name(&self) -> String {
         match self {

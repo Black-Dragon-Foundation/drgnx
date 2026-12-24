@@ -1928,6 +1928,8 @@ mod tests {
     use super::redial::RedialRound;
     use super::*;
 
+    mod redial_wait;
+
     // [D] pure (audits D5, D7): the queue's view of a record carries its opt-ins (taken with the link, in one message),
     // and the grace a lingering runner gets whatever the record said of linger at its add: the runner's `hello` says
     // whether it lingers now
@@ -2170,95 +2172,6 @@ mod tests {
     use super::super::local::{Admission, LocalRunner};
     use super::super::queue::QueueCfg;
     use super::budgeted::{Budgeted, NOW};
-    use super::redial::{Wake, wake_on};
-
-    // [D] (runner networking design §8; no tick): the redial loop wakes for a change of the hub's addresses and for its
-    // one deadline, each alone; a source that ended is told once and is not waited on again. Each wait is bounded, so a
-    // wake that does not come fails in seconds.
-    #[test]
-    fn the_redial_wait_wakes_on_an_address_change_and_its_deadline() {
-        saman::entry(|b| {
-            saman::block_on_current(async move {
-                let r = rig(b).await;
-                let q = &r.reg.cfg.queue;
-                let (tx, rx) = tokio::sync::watch::channel(0u64);
-                let mut addresses = Some(rx);
-                let hour = Duration::from_secs(3600);
-                let bound = Duration::from_secs(10);
-                // nothing came: only the deadline wakes it
-                assert_eq!(
-                    crate::clock::timeout(bound, wake_on(q, &mut addresses, Duration::ZERO)).await,
-                    Ok(Wake::Due)
-                );
-                // the hub's addresses changed
-                tx.send_modify(|n| *n += 1);
-                assert_eq!(
-                    crate::clock::timeout(bound, wake_on(q, &mut addresses, hour)).await,
-                    Ok(Wake::Address(true))
-                );
-                // the source of the addresses ended: told once, then not waited on
-                drop(tx);
-                assert_eq!(
-                    crate::clock::timeout(bound, wake_on(q, &mut addresses, hour)).await,
-                    Ok(Wake::Address(false))
-                );
-                assert!(addresses.is_none());
-            })
-        })
-        .unwrap();
-    }
-
-    fn lost_r1() -> crate::runners::link::LinkEvent {
-        crate::runners::link::LinkEvent::Lost {
-            runner: "r1".into(),
-            why: "test".into(),
-        }
-    }
-
-    // [D] (same design) a runner's lost link, applied by the hand-fed queue, wakes the redial wait
-    #[test]
-    fn the_redial_wait_wakes_on_a_lost_link() {
-        saman::entry(|b| {
-            saman::block_on_current(async move {
-                let r = rig(b).await;
-                let q = &r.reg.cfg.queue;
-                let mut addresses = None;
-                r.q.on_link(lost_r1(), 0);
-                assert_eq!(
-                    crate::clock::timeout(
-                        Duration::from_secs(10),
-                        wake_on(q, &mut addresses, Duration::from_secs(3600))
-                    )
-                    .await,
-                    Ok(Wake::Lost)
-                );
-            })
-        })
-        .unwrap();
-    }
-
-    // [D] (same design) a lost link that the owner thread applies from its mailbox (the production path: a session's
-    // event goes to `send_link`) wakes the redial wait through the owner's own announcement
-    #[test]
-    fn a_lost_link_the_owner_thread_applies_wakes_the_redial_wait() {
-        saman::entry(|b| {
-            saman::block_on_current(async move {
-                let r = rig(b).await;
-                let q = &r.reg.cfg.queue;
-                let mut addresses = None;
-                r.q.send_link(lost_r1()).await;
-                assert_eq!(
-                    crate::clock::timeout(
-                        Duration::from_secs(10),
-                        wake_on(q, &mut addresses, Duration::from_secs(3600))
-                    )
-                    .await,
-                    Ok(Wake::Lost)
-                );
-            })
-        })
-        .unwrap();
-    }
 
     /// A registry over [`Budgeted`] with runner `r1` recorded (not linked yet), its queue fed by its links' events.
     struct Rig {
@@ -2267,6 +2180,7 @@ mod tests {
         rec: Record,
         store: Arc<MemStore>,
         opened: Arc<Mutex<Vec<Vec<String>>>>,
+        opens: Arc<tokio::sync::Notify>,
         /// The transport's [`Budgeted::sh_fail`], [`Budgeted::part`] and [`Budgeted::inputs`].
         sh_fail: Arc<Mutex<Option<String>>>,
         part: Arc<Mutex<Option<u64>>>,
@@ -2316,6 +2230,7 @@ mod tests {
             .await
             .unwrap();
         let opened = Arc::new(Mutex::new(vec![]));
+        let opens = Arc::new(tokio::sync::Notify::new());
         let (q, links) = Queue::for_test(
             b2,
             QueueCfg {
@@ -2351,6 +2266,7 @@ mod tests {
             transport: Arc::new(Budgeted {
                 budget: Arc::new(tokio::sync::Semaphore::new(3)),
                 opened: opened.clone(),
+                opens: opens.clone(),
                 sh_fail: sh_fail.clone(),
                 gate,
                 part: part.clone(),
@@ -2383,6 +2299,7 @@ mod tests {
             rec,
             store,
             opened,
+            opens,
             sh_fail,
             part,
             inputs,
@@ -2481,29 +2398,37 @@ mod tests {
         r
     }
 
-    /// START (the hub's start task) polled, a count of executor turns and never a clock, until the copy has opened its
-    /// N-th copy command (each holds the runner's sessions until its gate place comes; a part's size question is none).
+    /// STEP, which ends by an event; WHAT did not come in 30 s. The bound is real time and only for a failure: the store,
+    /// the files and the queue answer from threads of their own, so a count of executor turns can run out before them on a
+    /// loaded machine.
+    async fn bounded<T>(what: impl Fn() -> String, step: impl Future<Output = T>) -> T {
+        let given = stund::real::timeout(Duration::from_secs(30), step).await;
+        given.unwrap_or_else(|_| panic!("not in 30 s: {}", what()))
+    }
+
+    /// START (the hub's start task) polled until the copy has opened its N-th copy command (each holds the runner's
+    /// sessions until its gate place comes; a part's size question is none). Each open wakes the wait.
     async fn until_copy_command<S: std::future::Future<Output = ()> + Unpin>(
         start: &mut S,
         r: &Rig,
         n: usize,
     ) {
-        for _ in 0..10_000 {
-            if saman::lock(&r.opened)
-                .iter()
-                .filter(|c| c[0] == "sh" && !c[2].contains("wc -c"))
-                .count()
-                >= n
-            {
-                return;
+        let copies = || {
+            let opened = saman::lock(&r.opened);
+            let copy = |c: &&Vec<String>| c[0] == "sh" && !c[2].contains("wc -c");
+            opened.iter().filter(copy).count()
+        };
+        let what = || format!("copy command {n} of the start, opened: {}", copies());
+        bounded(what, async {
+            while copies() < n {
+                tokio::select! {
+                    biased;
+                    () = &mut *start => panic!("the start ended before its copy command {n} opened"),
+                    () = r.opens.notified() => {}
+                }
             }
-            tokio::select! {
-                biased;
-                () = &mut *start => panic!("the start ended before its copy command {n} opened"),
-                () = tokio::task::yield_now() => {}
-            }
-        }
-        panic!("the start's copy command {n} never opened");
+        })
+        .await;
     }
 
     /// A `check` of r1 while START's copy holds the sessions: its answer (the start polled meanwhile, as the hub's task
@@ -2565,13 +2490,7 @@ mod tests {
                 );
                 // the copy ends: the start ends, the copy is recorded and the state is the link's own
                 gate.add_permits(100);
-                for _ in 0..20_000 {
-                    tokio::select! {
-                        biased;
-                        () = &mut start => break,
-                        () = tokio::task::yield_now() => {}
-                    }
-                }
+                bounded(|| "the start's end".into(), start).await;
                 assert_eq!(
                     stored(&r).await.bundle,
                     bundle::version(&[
@@ -2616,16 +2535,16 @@ mod tests {
                 }
             }
             drop(start);
-            // the turn of the dropped start runs on: the copy is still under way until it ends
+            // the turn of the dropped start runs on: the copy is still under way until it ends, and `serve` opens after it
+            assert!(state(&r.reg).await.starts_with("copying"));
             gate.add_permits(100);
-            let mut left = String::new();
-            for _ in 0..20_000 {
-                left = state(&r.reg).await;
-                if !left.starts_with("copying") {
-                    break;
+            bounded(|| "the dropped start's serve".into(), async {
+                while serves(&r).is_empty() {
+                    r.opens.notified().await;
                 }
-                tokio::task::yield_now().await;
-            }
+            })
+            .await;
+            let left = state(&r.reg).await;
             assert!(
                 !left.starts_with("copying"),
                 "the dropped start left its copy state: {left}"
@@ -2890,16 +2809,16 @@ mod tests {
     }
 
     /// Lets the link's tasks and the pump run, the queue ticking, until runner r1 is `ready` (an unproven one's check
-    /// runs on those ticks; a bound, never a wait on time).
+    /// runs on those ticks, so the ticks go on until it passed).
     async fn until_ready(q: &Queue) {
-        for _ in 0..10_000 {
-            if q.runner_on_owner("r1").is_some_and(|r| r.state.is_ready()) {
-                return;
+        let row = || format!("r1 ready: {:?}", q.runner_on_owner("r1"));
+        bounded(row, async {
+            while !q.runner_on_owner("r1").is_some_and(|r| r.state.is_ready()) {
+                q.tick(NOW);
+                tokio::task::yield_now().await;
             }
-            q.tick(NOW);
-            tokio::task::yield_now().await;
-        }
-        panic!("r1 is not ready: {:?}", q.runner_on_owner("r1"));
+        })
+        .await;
     }
 
     /// The queue ticking at NOW as the hub's does, until the handle drops.
@@ -2970,18 +2889,18 @@ mod tests {
                 assert_eq!(r.reg.list().await.unwrap()[0].checked, Some(5.0));
                 r.q.check_now("r1").await.unwrap();
                 r.q.tick(NOW);
-                for _ in 0..10_000 {
-                    // the probe's answer, the clock and the canary's pass come back through the pump; the next tick judges
-                    r.q.tick(NOW + 1);
-                    if r.reg.list().await.unwrap()[0].checked == Some((NOW + 1) as f64) {
-                        return;
+                let row = || format!("the check's time: {:?}", r.q.runner_on_owner("r1"));
+                bounded(row, async {
+                    loop {
+                        // the probe's answer, the clock and the canary's pass come back through the pump; the next tick judges
+                        r.q.tick(NOW + 1);
+                        if r.reg.list().await.unwrap()[0].checked == Some((NOW + 1) as f64) {
+                            break;
+                        }
+                        tokio::task::yield_now().await;
                     }
-                    tokio::task::yield_now().await;
-                }
-                panic!(
-                    "the list's checked time after a passing check: {:?}",
-                    r.reg.list().await.unwrap()[0].checked
-                );
+                })
+                .await;
             })
         })
         .unwrap();

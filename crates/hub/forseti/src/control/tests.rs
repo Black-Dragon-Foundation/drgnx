@@ -5,6 +5,12 @@ use std::collections::BTreeMap;
 
 use super::*;
 
+mod pause;
+mod usual;
+
+/// The free swap of a machine that has some, MiB: more than all the jobs of a test hold.
+const SWAP: u64 = 64_000;
+
 fn id(s: &str) -> JobId {
     JobId(s.into())
 }
@@ -13,6 +19,7 @@ fn id(s: &str) -> JobId {
 fn no_rows() -> KeyEstimate {
     KeyEstimate {
         mem_p95_mib: None,
+        mem_usual_mib: None,
         wall_p50_s: None,
         wall_p95_s: None,
         cpu_p50: None,
@@ -39,7 +46,7 @@ fn facts(role: MachineRole, mode: Mode) -> Facts {
         floor_mib: 1536,
         ceiling_mib: 26_112,
         user_need_mib: 0,
-        swap: false,
+        swap_free_mib: 0,
         cores: 8,
         pressure: Pressure::default(),
         running: vec![],
@@ -66,6 +73,13 @@ fn job(name: &str, p: Priority, need: u64, current: u64, p95: u64, elapsed: f64)
         tokens: 1,
         freezes: 0,
         cool_until_ms: 0,
+        frozen_signal: None,
+        swap_mib: 0,
+        push: Push::Can,
+        may_swap: true,
+        test_job: false,
+        shares_lock: false,
+        held: false,
     }
 }
 
@@ -104,13 +118,25 @@ fn owed_counts_only_the_growth_a_job_can_still_have() {
     );
 }
 
+/// J frozen since SINCE_MS, with the whole of its memory pushed to swap.
 fn frozen(mut j: Running, since_ms: u64) -> Running {
     j.frozen_since_ms = Some(since_ms);
+    j.swap_mib = j.need_mib;
     j
 }
 
 fn map(v: &[(Signal, f64)]) -> BTreeMap<Signal, f64> {
     v.iter().copied().collect()
+}
+
+fn spec_disk_freeze() -> DiskFreeze {
+    DiskFreeze {
+        over: 70.0,
+        windows: 15,
+        under: 40.0,
+        fall: 10.0,
+        look: 5,
+    }
 }
 
 /// The table of the design (5.3.2), written out: the default must equal it.
@@ -122,6 +148,7 @@ fn spec_targets() -> Targets {
             slow: map(&[(Signal::MemSomeSystem, 10.0)]),
             shed: map(&[(Signal::MemFullWork, 20.0)]),
             freeze: map(&[]),
+            disk_freeze: Some(spec_disk_freeze()),
             runner_weight: 100,
         },
         away: StageTargets {
@@ -134,6 +161,7 @@ fn spec_targets() -> Targets {
             slow: map(&[(Signal::MemSomeSystem, 5.0)]),
             shed: map(&[(Signal::MemFullWork, 10.0)]),
             freeze: map(&[]),
+            disk_freeze: Some(spec_disk_freeze()),
             runner_weight: 100,
         },
         present: StageTargets {
@@ -147,6 +175,7 @@ fn spec_targets() -> Targets {
             slow: map(&[(Signal::MemSomeUser, 0.5), (Signal::CpuSomeUser, 5.0)]),
             shed: map(&[]),
             freeze: map(&[(Signal::MemSomeUser, 2.0)]),
+            disk_freeze: None,
             runner_weight: 1,
         },
     }
@@ -404,21 +433,21 @@ fn a_hold_target_over_stops_a_start() {
     });
     let c = ctl_in(&f, State::Fill);
     assert_eq!(pulls(&run(&c, &f, Event::Window).1), 1);
-    press(&mut f, Signal::MemSomeOutside, 1.5);
+    press(&mut f, Signal::CpuSomeWork, 55.0);
     let (n, a) = run(&c, &f, Event::Window);
     assert_eq!(pulls(&a), 0, "{a:?}");
     assert!(
         matches!(
             n.state,
             State::Hold(Reason::Over {
-                signal: Signal::MemSomeSystem,
+                signal: Signal::CpuSomeWork,
                 ..
             })
         ),
         "{:?}",
         n.state
     );
-    press(&mut f, Signal::MemSomeOutside, 0.5);
+    press(&mut f, Signal::CpuSomeWork, 45.0);
     let (n, a) = run(&n, &f, Event::Window);
     assert_eq!(pulls(&a), 1, "under the hold target again: {a:?}");
     assert_eq!(n.state, State::Fill);
@@ -439,7 +468,7 @@ fn a_protected_job_is_never_shed_frozen_or_killed() {
     assert!(!a.contains(&Action::Shed { job: id("prot") }), "{a:?}");
     // present, with swap: the freeze names the unprotected job
     let mut g = facts(MachineRole::Shared, Mode::Present);
-    g.swap = true;
+    g.swap_free_mib = SWAP;
     g.running = f.running.clone();
     press(&mut g, Signal::MemSomeUser, 5.0);
     let (_, a) = run(&ctl_in(&g, State::Fill), &g, Event::Window);
@@ -449,7 +478,7 @@ fn a_protected_job_is_never_shed_frozen_or_killed() {
         "{a:?}"
     );
     // present, no swap: the kill names it
-    g.swap = false;
+    g.swap_free_mib = 0;
     let (_, a) = run(&ctl_in(&g, State::Fill), &g, Event::Window);
     assert!(a.contains(&Action::KillPresent { job: id("b") }), "{a:?}");
     // only the protected job runs: nothing is shed, frozen or killed
@@ -495,7 +524,7 @@ fn no_freeze_without_swap_kills_one_present() {
         "one window after the kill: {:?}",
         n.state
     );
-    f.swap = true;
+    f.swap_free_mib = SWAP;
     let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
     assert!(
         a.contains(&Action::Freeze {
@@ -512,7 +541,7 @@ fn no_freeze_without_swap_kills_one_present() {
 #[test]
 fn a_thaw_needs_memory_too() {
     let mut f = facts(MachineRole::Shared, Mode::Present);
-    f.swap = true;
+    f.swap_free_mib = SWAP;
     f.running = vec![frozen(
         job("c", Priority::P5, 3000, 100, 3500, 30.0),
         50_000,
@@ -550,7 +579,7 @@ fn the_freeze_cooldown_doubles() {
     assert_eq!(freeze::cooldown_windows(2), 4);
     assert_eq!(freeze::cooldown_windows(3), 8);
     let mut f = facts(MachineRole::Shared, Mode::Present);
-    f.swap = true;
+    f.swap_free_mib = SWAP;
     let mut c = frozen(job("c", Priority::P5, 500, 100, 600, 30.0), 50_000);
     c.freezes = 2;
     f.running = vec![c];
@@ -573,7 +602,7 @@ fn the_freeze_cooldown_doubles() {
     );
     // inside the cooldown (the record's) the job is not frozen again: the next one in the rank is
     let mut g = facts(MachineRole::Shared, Mode::Present);
-    g.swap = true;
+    g.swap_free_mib = SWAP;
     let mut c = job("c", Priority::P5, 500, 500, 600, 10.0);
     c.cool_until_ms = 101_000;
     g.running = vec![job("b", Priority::P4, 500, 500, 600, 20.0), c];
@@ -594,7 +623,7 @@ fn the_freeze_cooldown_doubles() {
 #[test]
 fn a_job_frozen_past_freeze_max_is_killed_once() {
     let mut f = facts(MachineRole::Shared, Mode::Present);
-    f.swap = true;
+    f.swap_free_mib = SWAP;
     f.now_ms = 1_000_000;
     f.running = vec![
         frozen(
@@ -879,11 +908,8 @@ fn a_mode_change_writes_weights_and_tokens_only() {
         "{a:?}"
     );
     assert!(a.contains(&Action::Thaw { job: id("c") }), "{a:?}");
-    assert!(
-        !matches!(n.state, State::Hold(Reason::ModeChange)),
-        "{:?}",
-        n.state
-    );
+    // the change holds one window, as each change does; the thaw does not end it
+    assert_eq!(n.state, State::Hold(Reason::ModeChange));
 }
 
 #[test]
@@ -1043,13 +1069,14 @@ fn a_draining_runner_backfills_jobs_that_never_delay_the_head() {
     assert!(may_backfill(&long_small, &fr), "its room is spare then");
     assert!(!may_backfill(&long_big, &fr), "it would delay the head");
     assert!(!may_backfill(&no_rows(), &fr), "no estimate: never");
-    assert_eq!(holds_for(&fr, &id("s"), &short, true), None);
+    let p3 = Priority::P3;
+    assert_eq!(holds_for(&fr, &id("s"), p3, &short, true), None);
     assert_eq!(
-        holds_for(&fr, &id("b"), &long_big, true),
-        Some(&Reason::Drain { head: id("h") })
+        holds_for(&fr, &id("b"), p3, &long_big, true),
+        Some(Reason::Drain { head: id("h") })
     );
     assert_eq!(
-        holds_for(&fr, &id("h"), &est(13_900), true),
+        holds_for(&fr, &id("h"), p3, &est(13_900), true),
         None,
         "the head itself"
     );
@@ -1172,7 +1199,7 @@ fn critical_memory_ends_one_job_with_no_pressure_file() {
     }
     for swap in [false, true] {
         let mut f = critical(MachineRole::Shared, Mode::Present);
-        f.swap = swap;
+        f.swap_free_mib = if swap { SWAP } else { 0 };
         let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
         assert_eq!(
             ends_a_job(&a),
@@ -1340,7 +1367,7 @@ fn room_ctl(f: &Facts, prio: Priority) -> Ctl {
 /// 3000 MiB) and `c` (P3, 2000 MiB).
 fn room_facts() -> Facts {
     let mut f = facts(MachineRole::Shared, Mode::Away);
-    f.swap = true;
+    f.swap_free_mib = SWAP;
     f.avail_mib = 17_000;
     f.running = vec![
         job("a", Priority::P5, 4000, 4000, 4000, 10.0),
@@ -1569,7 +1596,7 @@ fn no_freeze_when_candidates_cannot_free_the_head_need() {
 #[test]
 fn no_freeze_without_swap() {
     let mut f = room_facts();
-    f.swap = false;
+    f.swap_free_mib = 0;
     let (_, a) = run(&room_ctl(&f, Priority::P1), &f, Event::Window);
     assert!(room_acts(&a).is_empty(), "{a:?}");
 }
@@ -1753,7 +1780,7 @@ fn a_priority_rooms_hold_is_its_own_wait_reason() {
 #[test]
 fn a_restart_keeps_a_jobs_cooldown_from_its_record() {
     let mut g = facts(MachineRole::Shared, Mode::Present);
-    g.swap = true;
+    g.swap_free_mib = SWAP;
     let mut c = job("c", Priority::P5, 500, 500, 600, 10.0);
     c.freezes = 1;
     c.cool_until_ms = 101_000;
@@ -1773,7 +1800,7 @@ fn a_restart_keeps_a_jobs_cooldown_from_its_record() {
 #[test]
 fn a_thaw_tells_serve_the_cooldown_to_record() {
     let mut f = facts(MachineRole::Shared, Mode::Present);
-    f.swap = true;
+    f.swap_free_mib = SWAP;
     let mut c = frozen(job("c", Priority::P5, 500, 100, 600, 30.0), 50_000);
     c.freezes = 2;
     f.running = vec![c];
@@ -1801,7 +1828,7 @@ fn a_thaw_tells_serve_the_cooldown_to_record() {
 #[test]
 fn a_refused_thaw_names_the_job_frozen_again() {
     let mut f = facts(MachineRole::Shared, Mode::Present);
-    f.swap = true;
+    f.swap_free_mib = SWAP;
     f.running = vec![frozen(job("c", Priority::P5, 500, 100, 600, 30.0), 50_000)];
     let c = ctl_in(
         &f,
@@ -1919,13 +1946,14 @@ fn the_io_hold_holds_a_new_job_within_its_band_and_never_an_idle_machine() {
         fr.takes_pulls(),
         "an IO hold still pulls a light job: {fr:?}"
     );
-    assert_eq!(holds_for(&fr, &id("fmt"), &est(100), false), None);
-    assert!(holds_for(&fr, &id("b4"), &est(100), true).is_some());
-    assert!(holds_for(&fr, &id("new"), &no_rows(), false).is_some());
+    let p3 = Priority::P3;
+    assert_eq!(holds_for(&fr, &id("fmt"), p3, &est(100), false), None);
+    assert!(holds_for(&fr, &id("b4"), p3, &est(100), true).is_some());
+    assert!(holds_for(&fr, &id("new"), p3, &no_rows(), false).is_some());
     // a present user is protected from a light job's reads too, and no other hold lets one in
     fr.mode = Mode::Present;
     assert!(!fr.takes_pulls());
-    assert!(holds_for(&fr, &id("fmt"), &est(100), false).is_some());
+    assert!(holds_for(&fr, &id("fmt"), p3, &est(100), false).is_some());
     fr.mode = Mode::Away;
     fr.state = State::Hold(Reason::Over {
         signal: Signal::MemSomeSystem,
@@ -1933,7 +1961,7 @@ fn the_io_hold_holds_a_new_job_within_its_band_and_never_an_idle_machine() {
         target: 2.0,
     });
     assert!(!fr.takes_pulls());
-    assert!(holds_for(&fr, &id("fmt"), &est(100), false).is_some());
+    assert!(holds_for(&fr, &id("fmt"), p3, &est(100), false).is_some());
     // no job of ours runs: the IO is someone else's, and the hold would only leave the machine idle
     let mut idle = f.clone();
     idle.running.clear();
@@ -1959,6 +1987,8 @@ fn the_largest_admitted_estimate_fits_an_empty_machine_and_one_more_does_not() {
             terms: FreeTerms::default(),
             cache_margin_mib: margin,
             backfill: None,
+            above: None,
+            pause_swap_mib: 0,
         };
         let est = |m| KeyEstimate {
             mem_p95_mib: Some(m),

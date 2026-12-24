@@ -10,7 +10,7 @@
 //! writer shows as its [`Beat`] (`Busy`, label `write`, a growing age) for the control thread, not as a full queue.
 //! A hub killed between a child's spawn and the row's commit leaves that one child unrecorded.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,6 +32,8 @@ const KILL_AFTER: Duration = Duration::from_secs(1);
 pub struct Delta {
     /// Groups that are live and have no row, with their owners.
     pub add: Vec<(Owner, draugr::Record)>,
+    /// Those of a service's children, with the service's name as their owner.
+    pub services: Vec<(&'static str, draugr::Record)>,
     /// Rows (pid, start time) of groups that are gone.
     pub remove: Vec<(i32, u64)>,
 }
@@ -42,16 +44,33 @@ fn key(r: &draugr::Record) -> Option<(i32, u64)> {
 }
 
 /// What turns the rows WRITTEN into the rows LIVE says.
-pub fn diff(written: &BTreeSet<(i32, u64)>, live: &[(Owner, draugr::Record)]) -> Delta {
+pub fn diff(
+    written: &BTreeSet<(i32, u64)>,
+    live: &[(Owner, draugr::Record)],
+    services: &BTreeMap<&'static str, Vec<draugr::Record>>,
+) -> Delta {
     // a job's process is the job store's alone (jobs.db, store batch 6d): only the hub's own children have rows
     let live: Vec<&(Owner, draugr::Record)> =
         live.iter().filter(|(o, _)| *o == Owner::Hub).collect();
-    let live_keys: BTreeSet<(i32, u64)> = live.iter().filter_map(|(_, r)| key(r)).collect();
+    let theirs: Vec<(&'static str, &draugr::Record)> = services
+        .iter()
+        .flat_map(|(name, records)| records.iter().map(move |r| (*name, r)))
+        .collect();
+    let live_keys: BTreeSet<(i32, u64)> = live
+        .iter()
+        .filter_map(|(_, r)| key(r))
+        .chain(theirs.iter().filter_map(|(_, r)| key(r)))
+        .collect();
     Delta {
         add: live
             .into_iter()
             .filter(|(_, r)| key(r).is_some_and(|k| !written.contains(&k)))
             .cloned()
+            .collect(),
+        services: theirs
+            .into_iter()
+            .filter(|(_, r)| key(r).is_some_and(|k| !written.contains(&k)))
+            .map(|(name, r)| (name, r.clone()))
             .collect(),
         remove: written
             .iter()
@@ -65,6 +84,8 @@ pub fn diff(written: &BTreeSet<(i32, u64)>, live: &[(Owner, draugr::Record)]) ->
 pub struct Recorder {
     /// The writer's beat: `Busy` with label `write` while a commit is out.
     pub beat: Arc<Beat>,
+    /// The groups of the services' children, which get rows too.
+    pub groups: crate::services::Groups,
     /// How many times the rows were made equal to the groups (a sync with nothing to write counts); a test waits on it.
     pub synced: watch::Receiver<u64>,
     stop: oneshot::Sender<()>,
@@ -88,6 +109,7 @@ pub async fn run<W, F>(
     mut changes: watch::Receiver<u64>,
     beat: Arc<Beat>,
     synced: watch::Sender<u64>,
+    mut services: watch::Receiver<BTreeMap<&'static str, Vec<draugr::Record>>>,
     mut stop: oneshot::Receiver<()>,
     mut write: W,
 ) where
@@ -98,7 +120,7 @@ pub async fn run<W, F>(
     let mut written = BTreeSet::new();
     let mut round = 0u64;
     loop {
-        sync(&mut written, &beat, &mut write).await;
+        sync(&mut written, &services, &beat, &mut write).await;
         round += 1;
         synced.send_replace(round);
         // `changed` marks the count seen before the next read of the groups, so a change in between wakes the next turn
@@ -108,6 +130,8 @@ pub async fn run<W, F>(
                     return;
                 }
             }
+            // a service named its groups, or they are gone; a sender that is gone says nothing more
+            Ok(()) = services.changed() => {}
             // the owner's stop, or its end: the rows follow the children that are still ending (the local runner's
             // process is waited for a moment after its queue's end) until none is live, within STOP_DRAIN; then one
             // last diff, and the task ends
@@ -115,7 +139,7 @@ pub async fn run<W, F>(
                 // timer: deadline — the grace period for the hub's children to end; the loop inside wakes on changes
                 let drained = timeout(TERM_AFTER, async {
                     loop {
-                        sync(&mut written, &beat, &mut write).await;
+                        sync(&mut written, &services, &beat, &mut write).await;
                         // a job's process outlives the hub: only the hub's own children are waited for
                         let none_live = crate::clock::blocking(move |b| {
                             draugr::groups::live_of(b, Owner::Hub).is_empty()
@@ -161,7 +185,7 @@ pub async fn run<W, F>(
                         annall::done(task.await, "ending a child of the hub");
                     }
                 }
-                sync(&mut written, &beat, &mut write).await;
+                sync(&mut written, &services, &beat, &mut write).await;
                 synced.send_replace(round + 1);
                 return;
             }
@@ -183,22 +207,28 @@ fn describe(b2: &saman::Blocking, pid: i32) -> String {
 
 /// One diff of the live groups against the rows written, and its write. A write that failed is logged and left for
 /// the next turn: WRITTEN holds only what was committed.
-async fn sync<W, F>(written: &mut BTreeSet<(i32, u64)>, beat: &Beat, write: &mut W)
-where
+async fn sync<W, F>(
+    written: &mut BTreeSet<(i32, u64)>,
+    services: &watch::Receiver<BTreeMap<&'static str, Vec<draugr::Record>>>,
+    beat: &Beat,
+    write: &mut W,
+) where
     W: FnMut(Delta) -> F,
     F: Future<Output = villa::Result<()>>,
 {
     let live = crate::clock::blocking(draugr::groups::live_all)
         .await
         .unwrap_or_default();
-    let delta = diff(written, &live);
-    if delta.add.is_empty() && delta.remove.is_empty() {
+    let theirs = services.borrow().clone();
+    let delta = diff(written, &live, &theirs);
+    if delta.add.is_empty() && delta.services.is_empty() && delta.remove.is_empty() {
         return;
     }
     beat.busy(0);
     match write(delta.clone()).await {
         Ok(()) => {
             written.extend(delta.add.iter().filter_map(|(_, r)| key(r)));
+            written.extend(delta.services.iter().filter_map(|(_, r)| key(r)));
             for k in &delta.remove {
                 written.remove(k);
             }
@@ -212,11 +242,16 @@ where
 async fn write_rows(db: urdr::Handle, delta: Delta) -> villa::Result<()> {
     let at = crate::clock::wall_secs();
     db.write(move |c| {
-        for (owner, r) in &delta.add {
+        let rows = delta
+            .add
+            .iter()
+            .map(|(owner, r)| (owner.purpose(), r))
+            .chain(delta.services.iter().map(|(name, r)| (*name, r)));
+        for (purpose, r) in rows {
             let start = r.start_time.and_then(|t| i64::try_from(t).ok());
             c.execute(
                 "insert into proc (purpose, pid, start_time, pgid, boot_id, at) values (?1, ?2, ?3, ?4, ?5, ?6)",
-                urdr::sql::params![owner.purpose(), r.pid, start, r.pgid, r.boot_id, at],
+                urdr::sql::params![purpose, r.pid, start, r.pgid, r.boot_id, at],
             )?;
         }
         for (pid, start) in &delta.remove {
@@ -243,16 +278,18 @@ pub fn start(db: urdr::Handle) -> Recorder {
     );
     let (tx, synced) = watch::channel(0);
     let (stop, stop_rx) = oneshot::channel();
+    let (groups, theirs) = watch::channel(BTreeMap::new());
     let (done_tx, done) = oneshot::channel();
     let task_beat = beat.clone();
     crate::clock::spawn("proc:record", async move {
-        run(changes, task_beat, tx, stop_rx, move |d| {
+        run(changes, task_beat, tx, theirs, stop_rx, move |d| {
             write_rows(db.clone(), d)
         })
         .await;
         saman::delivered(done_tx.send(()), "the process rows' owner");
     });
     Recorder {
+        groups,
         beat,
         synced,
         stop,

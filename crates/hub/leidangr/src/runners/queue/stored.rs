@@ -28,6 +28,8 @@ pub(super) struct StoredRun {
     pub(super) peak_par: i64,
     /// The most jobserver tokens the run's pool held (`forseti::RowSizing::tokens`); 0: none was recorded.
     pub(super) tokens_max: i64,
+    /// The run was paused while it ran: its peak counts, its times do not.
+    pub(super) disturbed: bool,
 }
 
 impl StoredRun {
@@ -45,7 +47,7 @@ impl StoredRun {
             cpu_s: self.cpu,
             mem_peak_mib: self.peak.unwrap_or(0).max(0) as u64,
             verdict: serde_json::from_str(&self.verdict).ok()?,
-            disturbed: false,
+            disturbed: self.disturbed,
             at: self.at.max(0.0) as u64,
             in_place: self.in_place,
             disk_gib: None,

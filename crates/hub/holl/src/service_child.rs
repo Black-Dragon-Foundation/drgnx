@@ -3,7 +3,9 @@
 
 use crate::link::{Incoming, Link, LinkAnswer};
 use crate::services::Boxed;
-use runstav::service::{GONE, HELLO, Hello, LinkCaller, Service};
+use runstav::service::{
+    GONE, GROUPS, HELLO, Hello, LinkCaller, LinkGroup, LinkGroups, PREPARE_STOP, SECRETS, Service,
+};
 use runstav::wire;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -11,12 +13,107 @@ use std::path::Path;
 use std::sync::Arc;
 use tokio::net::UnixStream;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::{mpsc, oneshot};
 
-/// A call that the service serves.
-struct Running {
-    writes: bool,
-    /// Ends with this handle.
-    task: saman::Task<()>,
+/// The hub's handler of a service that asks it nothing.
+pub struct NoCalls;
+
+impl Handler for NoCalls {
+    fn call(
+        self: Arc<Self>,
+        method: String,
+        _: Value,
+        _: Option<LinkCaller>,
+    ) -> Boxed<'static, Result<Served, wire::Error>> {
+        Box::pin(async move {
+            Err(wire::Error::new(
+                wire::ErrorCode::NoMethod,
+                format!("the hub takes no such call from a service: {method}"),
+            ))
+        })
+    }
+}
+
+/// The secrets of a `link/secrets` line.
+fn secrets(data: Value) -> Secrets {
+    let Value::Object(named) = data else {
+        return Secrets::new();
+    };
+    named
+        .into_iter()
+        .filter_map(|(name, value)| match value {
+            Value::String(value) => Some((name, hulda::Secret::new(value))),
+            _ => None,
+        })
+        .collect()
+}
+
+fn done(id: u64) -> LinkAnswer {
+    LinkAnswer {
+        id,
+        result: Value::Bool(true),
+        ignored: Vec::new(),
+    }
+}
+
+/// Names the groups of the service's own children to the hub at each change, and before the answer that FLUSHES asks
+/// for. One writer, so that an older list never crosses after a newer one.
+async fn report_groups(link: Arc<Link>, mut flushes: mpsc::UnboundedReceiver<oneshot::Sender<()>>) {
+    let mut changes = draugr::groups::subscribe();
+    let mut sent = LinkGroups::default();
+    loop {
+        let flushed = tokio::select! {
+            biased;
+            flushed = flushes.recv() => match flushed {
+                Some(flushed) => Some(flushed),
+                None => return,
+            },
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                None
+            }
+        };
+        // with no change since the last look, what was sent then is what is live
+        if flushed.is_none() || changes.has_changed().unwrap_or(false) {
+            changes.borrow_and_update();
+            let groups =
+                crate::clock::blocking(|b| draugr::groups::live_of(b, draugr::groups::Owner::Hub))
+                    .await
+                    .unwrap_or_default();
+            let groups = LinkGroups {
+                groups: groups
+                    .into_iter()
+                    .filter_map(|record| {
+                        Some(LinkGroup {
+                            pid: record.pid?,
+                            start_time: record.start_time?,
+                            boot_id: record.boot_id?,
+                        })
+                    })
+                    .collect(),
+            };
+            if groups != sent
+                && let Ok(data) = serde_json::to_value(&groups)
+                && link.event(GROUPS, data)
+            {
+                sent = groups;
+            }
+        }
+        if let Some(flushed) = flushed {
+            saman::delivered(flushed.send(()), "a call's answer");
+        }
+    }
+}
+
+/// Says [`Handler::ended`] when the serving ends, however it ends.
+struct Ended(Arc<dyn Handler>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.ended();
+    }
 }
 
 /// What a service answers a call with.
@@ -26,18 +123,32 @@ pub struct Served {
     pub ignored: Vec<String>,
 }
 
+/// Secrets of the hub by their name; their `Debug` shows no value.
+pub type Secrets = BTreeMap<String, hulda::Secret<String>>;
+
 /// What a service does with what its hub sends.
 pub trait Handler: Send + Sync + 'static {
     /// Serves the call METHOD with PARAMS, made by CALLER.
     fn call(
-        &self,
+        self: Arc<Self>,
         method: String,
         params: Value,
         caller: Option<LinkCaller>,
-    ) -> Boxed<'_, Result<Served, wire::Error>>;
+    ) -> Boxed<'static, Result<Served, wire::Error>>;
+
+    /// The link has ended: before the calls in flight are dropped.
+    fn ended(&self) {}
 
     /// An event of the hub.
     fn event(&self, _event: &str, _data: Value) {}
+
+    /// The hub ends the link soon: what must reach it or the disk goes now. The hub waits for the answer, with a bound.
+    fn prepare_stop(self: Arc<Self>) -> Boxed<'static, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
+    /// The secrets that the service declares, as the hub has them.
+    fn secrets(&self, _secrets: Secrets) {}
 
     /// The link, once, before any call: for what the service tells the hub on its own.
     fn linked(&self, _link: Arc<Link>) {}
@@ -64,46 +175,74 @@ pub async fn serve(
     }
     handler.linked(link.clone());
     // dropped with this future: a call runs no longer than its link
-    let mut running: BTreeMap<u64, Running> = BTreeMap::new();
+    let mut running: BTreeMap<u64, saman::Task<()>> = BTreeMap::new();
+    // declared after the calls, so dropped before them: the service takes back what it holds, then its calls drop
+    let _ended = Ended(handler.clone());
+    let (flush, flushes) = mpsc::unbounded_channel();
+    let _groups = saman::spawn("service:groups", report_groups(link.clone(), flushes));
     while let Some(message) = incoming.recv().await {
         match message {
+            Incoming::Request(request) if request.method == SECRETS => {
+                handler.secrets(secrets(request.params));
+                link.answer(request.id, Ok(done(request.id)));
+            }
             Incoming::Request(request) => {
-                let (handler, link) = (handler.clone(), link.clone());
-                running.retain(|_, call| !call.task.is_finished());
+                let link = link.clone();
+                running.retain(|_, task| !task.is_finished());
                 let id = request.id;
-                // a method of no row may write
-                let writes = runstav::registry::find(&request.method).is_none_or(|m| m.writes);
-                let task = saman::spawn("service:call", async move {
-                    let reply = handler
+                // called here, in the order of the lines: only its future runs in a task
+                let call = if request.method == PREPARE_STOP {
+                    let prepared = handler.clone().prepare_stop();
+                    Box::pin(async move {
+                        prepared.await;
+                        Ok(Served {
+                            result: Value::Bool(true),
+                            ignored: Vec::new(),
+                        })
+                    }) as Boxed<'static, _>
+                } else {
+                    handler
+                        .clone()
                         .call(request.method, request.params, request.caller)
-                        .await;
+                };
+                let flush = flush.clone();
+                let task = saman::spawn("service:call", async move {
+                    let reply = call.await;
+                    // no answer crosses before the children that its call started are named to the hub
+                    let (named, done) = oneshot::channel();
+                    if flush.send(named).is_ok() && done.await.is_err() {
+                        tracing::debug!("the link ends: the children are not named");
+                    }
                     link.answer(
-                        request.id,
+                        id,
                         reply.map(|served| LinkAnswer {
-                            id: request.id,
+                            id,
                             result: served.result,
                             ignored: served.ignored,
                         }),
                     );
                 });
-                running.insert(id, Running { writes, task });
+                running.insert(id, task);
             }
-            // a call that only reads ends; one that writes runs to its end, and its answer finds no call
+            // the hub names the calls that nobody waits for and that only read
             Incoming::Event(event) if event.event == GONE => {
                 for id in event.data["ids"].as_array().into_iter().flatten() {
-                    let Some(id) = id.as_u64() else {
-                        continue;
-                    };
-                    if running.get(&id).is_some_and(|call| !call.writes) {
+                    if let Some(id) = id.as_u64() {
                         running.remove(&id);
                     }
                 }
+            }
+            Incoming::Event(event) if event.event == SECRETS => {
+                handler.secrets(secrets(event.data));
             }
             Incoming::Event(event) => handler.event(&event.event, event.data),
         }
     }
     Ok(())
 }
+
+/// A service's `oom_score_adj`.
+const OOM_SCORE: i32 = 500;
 
 /// The service's runtime has this many workers, as the hub's: the watchdog runs one canary on each.
 const WORKERS: usize = 2;
@@ -127,6 +266,9 @@ pub fn run(name: &str, dir: &Path, socket: &Path) -> villa::Result<()> {
         follows: Vec::new(),
     };
     let handler = handler(service)?;
+    // the kernel ends a service before the hub, and leaves what the service starts as the hub's own children are
+    saman::entry(|b| draugr::oom::raise(b, OOM_SCORE))
+        .map_err(|e| villa::Error::io(e.to_string()))?;
     let runtime = saman::Executor::tuned(WORKERS, |_| {})?;
     let (dir, socket) = (dir.to_path_buf(), socket.to_path_buf());
     runtime.block_on(async move {
@@ -200,38 +342,98 @@ fn handler(service: Service) -> villa::Result<Arc<dyn Handler>> {
 mod probe {
     use super::{Boxed, Handler, LinkCaller, Served, Value, wire};
     use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Default)]
     pub(super) struct Probe {
         dropped: AtomicUsize,
+        /// Each settings data that reached it, as its bytes.
+        settings: Mutex<String>,
+        secrets: Mutex<super::Secrets>,
+        /// Its children, kept so that they run on.
+        children: Mutex<Vec<draugr::Child>>,
+    }
+
+    /// A child that lives until it is killed; a JOB's outlives its service.
+    async fn child(job: bool) -> Result<(draugr::Child, u32), wire::Error> {
+        let failed = |e: std::io::Error| wire::Error::new(wire::ErrorCode::Internal, e.to_string());
+        let spec = draugr::Spec {
+            program: "/bin/sleep".into(),
+            args: vec!["600".into()],
+            env: Vec::new(),
+            cwd: None,
+            stdin_null: true,
+            pass_fds: Vec::new(),
+            new_session: false,
+        };
+        let opts = draugr::Opts {
+            owner: if job {
+                draugr::groups::Owner::JobStore
+            } else {
+                draugr::groups::Owner::Hub
+            },
+            stdout: draugr::Redirect::Null,
+            stderr: draugr::Redirect::Null,
+            ..draugr::Opts::default()
+        };
+        let child = draugr::spawn_with(spec, &opts).await.map_err(failed)?;
+        let pid = child.id().unsigned_abs();
+        Ok((child, pid))
     }
 
     /// A call that is held: counted when the service gives it up.
-    struct Held<'a>(&'a AtomicUsize);
+    struct Held(Arc<Probe>);
 
-    impl Drop for Held<'_> {
+    impl Drop for Held {
         fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.0.dropped.fetch_add(1, Ordering::SeqCst);
         }
     }
 
     impl Handler for Probe {
+        fn secrets(&self, secrets: super::Secrets) {
+            saman::lock(&self.secrets).extend(secrets);
+        }
+
+        fn event(&self, event: &str, data: Value) {
+            if event == runstav::service::SETTINGS {
+                saman::lock(&self.settings).push_str(&data.to_string());
+            }
+        }
+
         fn call(
-            &self,
+            self: Arc<Self>,
             method: String,
             params: Value,
             _: Option<LinkCaller>,
-        ) -> Boxed<'_, Result<Served, wire::Error>> {
+        ) -> Boxed<'static, Result<Served, wire::Error>> {
             let held = matches!(method.as_str(), "probe/hold" | "runners/list")
-                .then(|| Held(&self.dropped));
+                .then(|| Held(self.clone()));
             Box::pin(async move {
                 let result = match method.as_str() {
                     "probe/hold" | "runners/list" => {
                         let _held = held;
                         std::future::pending().await
                     }
-                    runstav::service::SETTINGS => Value::Bool(true),
+                    runstav::service::SETTINGS => {
+                        saman::lock(&self.settings).push_str(&params.to_string());
+                        Value::Bool(true)
+                    }
+                    "probe/child" => {
+                        let (started, pid) = child(params["job"] == true).await?;
+                        saman::lock(&self.children).push(started);
+                        json!(pid)
+                    }
+                    "probe/secrets" => json!(
+                        saman::lock(&self.secrets)
+                            .iter()
+                            .map(|(name, value)| (name.clone(), value.expose().clone()))
+                            .collect::<std::collections::BTreeMap<_, _>>()
+                    ),
+                    "probe/env" => json!(stig::var(params["name"].as_str().unwrap_or_default())),
+                    "probe/settings" => json!(saman::lock(&self.settings).clone()),
                     "probe/echo" => json!({"echo": params, "pid": std::process::id()}),
                     "probe/dropped" => json!(self.dropped.load(Ordering::SeqCst)),
                     other => {
@@ -263,25 +465,33 @@ mod tests {
     struct Holds {
         asked: Mutex<Vec<String>>,
         dropped: Arc<Mutex<Vec<String>>>,
+        /// What happened, in its order.
+        log: Arc<Mutex<Vec<String>>>,
     }
 
-    struct Held(String, Arc<Mutex<Vec<String>>>);
+    struct Held(String, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>);
 
     impl Drop for Held {
         fn drop(&mut self) {
+            saman::lock(&self.2).push(format!("dropped {}", self.0));
             saman::lock(&self.1).push(std::mem::take(&mut self.0));
         }
     }
 
     impl Handler for Holds {
+        fn ended(&self) {
+            self.note_end();
+        }
+
         fn call(
-            &self,
+            self: Arc<Self>,
             method: String,
             _: Value,
             _: Option<LinkCaller>,
-        ) -> Boxed<'_, Result<Served, wire::Error>> {
+        ) -> Boxed<'static, Result<Served, wire::Error>> {
             saman::lock(&self.asked).push(method.clone());
-            let held = Held(method.clone(), self.dropped.clone());
+            saman::lock(&self.log).push(format!("call {method}"));
+            let held = Held(method.clone(), self.dropped.clone(), self.log.clone());
             Box::pin(async move {
                 if method == "probe/ignores" {
                     return Ok(Served {
@@ -292,6 +502,12 @@ mod tests {
                 let _held = held;
                 std::future::pending().await
             })
+        }
+    }
+
+    impl Holds {
+        fn note_end(&self) {
+            saman::lock(&self.log).push("ended".to_string());
         }
     }
 
@@ -385,6 +601,29 @@ mod tests {
                 assert!(matches!(ended, Ok(Err(_))), "it waits no longer");
             }
             drop(other);
+        });
+    }
+
+    // the service takes what it holds back before the calls of its link are dropped
+    #[test]
+    fn a_service_is_told_of_the_end_of_its_link_before_its_calls_drop() {
+        crate::clock::on_virtual(async {
+            let holds = Arc::new(Holds::default());
+            let (link, service) = served(holds.clone()).await;
+            let waiting = link.call("probe/a", json!({}), None).expect("sent");
+            until("asked", || !saman::lock(&holds.asked).is_empty()).await;
+            link.close();
+            crate::clock::real_timeout(Duration::from_secs(10), service)
+                .await
+                .expect("in time")
+                .expect("the service ends");
+            // a call that is aborted drops at the runtime's next turn
+            until("dropped", || saman::lock(&holds.log).len() == 3).await;
+            assert_eq!(
+                *saman::lock(&holds.log),
+                ["call probe/a", "ended", "dropped probe/a"]
+            );
+            assert!(waiting.await.is_err());
         });
     }
 }

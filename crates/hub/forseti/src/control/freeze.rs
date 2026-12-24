@@ -2,7 +2,7 @@
 
 use crate::model::JobId;
 
-use super::{Action, Facts, Knobs, Running, WINDOW_MS};
+use super::{Action, Facts, Knobs, Running, WINDOW_MS, growth_left};
 
 /// The cooldown after a thaw, in windows: 2 for the first freeze of a job, doubled at each one after.
 pub(super) fn cooldown_windows(freezes: u32) -> u64 {
@@ -42,10 +42,24 @@ pub(super) fn cool(f: &Facts, job: &JobId) -> Action {
     }
 }
 
-/// Whether the frozen job J may thaw: the user's pressure is under its hold targets AND the memory left is more than
-/// the job's need plus its cache margin.
-pub(super) fn may_thaw(j: &Running, avail_left_mib: u64, pressure_under: bool, k: &Knobs) -> bool {
-    pressure_under && avail_left_mib > j.need_mib + k.margin(j.est.mem_p95_mib.unwrap_or(0))
+/// The cooldown of JOB, which went on at `freeze-max` and not because its room was there: it runs for `freeze-max` before a
+/// new freeze.
+pub(super) fn cool_long(f: &Facts, job: &JobId, k: &Knobs) -> Action {
+    Action::Cool {
+        job: job.clone(),
+        until_ms: f.now_ms + k.freeze_max_s * 1000,
+    }
+}
+
+/// The memory that the thaw of J asks for, MiB: what it has in swap and reads back, the growth it can still have, and its
+/// cache margin. Not what it still holds: that is counted as used already.
+pub(super) fn thaw_need(j: &Running, f: &Facts, k: &Knobs) -> u64 {
+    takes(j, f) + k.margin(j.est.mem_p95_mib.unwrap_or(0))
+}
+
+/// The memory that J takes after its thaw, MiB.
+pub(super) fn takes(j: &Running, f: &Facts) -> u64 {
+    j.swap_mib + growth_left(j, f)
 }
 
 /// Whether J was frozen longer than `freeze-max` at NOW_MS.

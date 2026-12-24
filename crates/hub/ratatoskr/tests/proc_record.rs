@@ -100,16 +100,17 @@ fn the_rows_are_the_hubs_live_children_minus_the_rows_already_written() {
     let hub = |pid, start| (Owner::Hub, rec(pid, start));
     let written: BTreeSet<(i32, u64)> = [(10, 1), (11, 2)].into();
     let live = [hub(11, 2), (Owner::JobStore, rec(12, 3)), hub(13, 4)];
-    let d = diff(&written, &live);
+    let d = diff(&written, &live, &Default::default());
     assert_eq!(
         d,
         Delta {
             add: vec![hub(13, 4)],
             remove: vec![(10, 1)],
+            ..Delta::default()
         }
     );
     // a pid reused (another start time) is a new group: its old row goes, a new one comes
-    let d = diff(&written, &[hub(10, 9), hub(11, 2)]);
+    let d = diff(&written, &[hub(10, 9), hub(11, 2)], &Default::default());
     assert_eq!((d.add, d.remove), (vec![hub(10, 9)], vec![(10, 1)]));
 }
 
@@ -317,7 +318,14 @@ fn a_held_writer_never_holds_a_spawn_and_its_beat_says_so() {
                 }
             };
             let (_stop, stop_rx) = oneshot::channel();
-            let writer = run(changes, beat.clone(), tx, stop_rx, write);
+            let writer = run(
+                changes,
+                beat.clone(),
+                tx,
+                watch::channel(Default::default()).1,
+                stop_rx,
+                write,
+            );
             let body = async {
                 draugr::groups::register(b2, group, Owner::Hub);
                 timeout(LIMIT, entered.notified())
@@ -578,4 +586,22 @@ fn a_row_of_a_reused_pid_is_never_killed() {
         assert!(group_exists(pid), "a reused pid is left alone");
         assert!(rows(&db).await.is_empty());
     })).unwrap()
+}
+
+/// The groups of a service's children have rows under the service's name, and a row goes when its group is named no
+/// more.
+#[test]
+fn the_groups_of_a_services_children_have_rows_under_its_name() {
+    let written: BTreeSet<(i32, u64)> = [(21, 1)].into();
+    let live = [(Owner::Hub, rec(11, 2)), (Owner::JobStore, rec(12, 3))];
+    let services = [("service:index", vec![rec(31, 5)])].into();
+    let d = diff(&written, &live, &services);
+    assert_eq!(d.add, vec![(Owner::Hub, rec(11, 2))]);
+    assert_eq!(d.services, vec![("service:index", rec(31, 5))]);
+    assert_eq!(d.remove, vec![(21, 1)]);
+    let kept = diff(&[(31, 5)].into(), &[], &services);
+    assert!(
+        kept.remove.is_empty() && kept.services.is_empty(),
+        "{kept:?}"
+    );
 }
