@@ -8,7 +8,7 @@
 use super::attach_tests::Fx;
 #[cfg(feature = "test-hooks")]
 use super::life_tests::until_said;
-use super::life_tests::{start, until_status};
+use super::life_tests::{mocks_in, start, until_status};
 use super::*;
 use runstav::methods::agents::SessionStatus;
 use std::path::PathBuf;
@@ -80,11 +80,12 @@ impl Drop for HeldSnapshot {
 async fn held_writer(db: &urdr::Handle) -> std::sync::mpsc::Sender<()> {
     let (go, wait) = std::sync::mpsc::channel::<()>();
     let (tell, told) = tokio::sync::oneshot::channel();
-    let held = db.write(move |_| {
-        saman::delivered(tell.send(()), "the test that holds the writer");
-        Ok(wait.recv().is_ok())
-    });
+    let db = db.clone();
     saman::spawn("test:held-writer", async move {
+        let held = db.write(move |_| {
+            saman::delivered(tell.send(()), "the test that holds the writer");
+            Ok(wait.recv().is_ok())
+        });
         annall::done(held.await, "the held write");
     })
     .detach("it ends when the test lets the writer go");
@@ -239,8 +240,19 @@ fn an_exit_before_the_send_keeps_the_prompt_that_left_the_queue() {
             .send(&sid, "kept prompt".into())
             .unwrap();
         until_sending(&s).await;
-        let group = rustix::process::Pid::from_raw(s.conn.pid()).unwrap();
-        rustix::process::kill_process_group(group, rustix::process::Signal::KILL).unwrap();
+        let dir = fx.dir.path().to_path_buf();
+        let mocks = crate::clock::blocking(move |b| mocks_in(b, &dir))
+            .await
+            .unwrap();
+        assert!(!mocks.is_empty(), "the agent runs");
+        for pid in mocks {
+            let pid = rustix::process::Pid::from_raw(pid).unwrap();
+            // one of them can end with another
+            annall::done(
+                rustix::process::kill_process(pid, rustix::process::Signal::KILL),
+                "the kill of the mock agent",
+            );
+        }
         until_status(&fx, &sid, SessionStatus::Exited).await;
         assert_eq!(queued(&s), ["kept prompt"]);
         drop(go);

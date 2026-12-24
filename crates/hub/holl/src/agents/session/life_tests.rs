@@ -256,15 +256,24 @@ async fn until_resuming(s: &std::sync::Arc<Session>) {
     }
 }
 
-/// Whether a process of a fixture's mock agent still runs (its command line names the fixture's folder DIR).
-fn mock_runs_in(b: &saman::Blocking, dir: &std::path::Path) -> bool {
+/// The processes of a fixture's mock agent that still run (their command line names the fixture's folder DIR).
+pub(super) fn mocks_in(b: &saman::Blocking, dir: &std::path::Path) -> Vec<i32> {
     let mark = dir.to_string_lossy().into_owned();
     eitri::fs::read_dir(b, "/proc")
         .unwrap()
         .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().parse::<u32>().is_ok())
-        .filter_map(|e| eitri::fs::read(b, e.path().join("cmdline")).ok())
-        .any(|c| String::from_utf8_lossy(&c).contains(&mark))
+        .filter_map(|e| Some((e.file_name().to_string_lossy().parse().ok()?, e.path())))
+        .filter(|(_, at)| {
+            eitri::fs::read(b, at.join("cmdline"))
+                .is_ok_and(|c| String::from_utf8_lossy(&c).contains(&mark))
+        })
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+/// Whether a process of a fixture's mock agent still runs.
+fn mock_runs_in(b: &saman::Blocking, dir: &std::path::Path) -> bool {
+    !mocks_in(b, dir).is_empty()
 }
 
 /// A closed session resumed, and EV done to it once its launch is under way (its object as the hub's table has it,
