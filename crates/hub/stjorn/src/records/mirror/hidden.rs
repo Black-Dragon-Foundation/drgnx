@@ -8,7 +8,9 @@
 
 use super::{Digest, disk, io};
 use saga::view;
+use std::fs::Permissions;
 use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// The hidden files of the mirror at FILE.
@@ -53,7 +55,7 @@ impl Hidden {
     }
 
     /// TEXT in the swap file, after what is there now went ([`Hidden::clear`], by the KNOWN texts): whether that made a save
-    /// file.
+    /// file.  The swap file becomes the mirror's file, so it has the permission bits of the one that it replaces.
     pub(super) fn write(
         &self,
         b: &saman::Blocking,
@@ -61,26 +63,28 @@ impl Hidden {
         known: &[Digest],
     ) -> villa::Result<bool> {
         let kept = self.clear(b, known)?;
-        eitri::fs::write(b, &self.swap, text).map_err(|e| io(&self.swap, e))?;
+        let bits = match eitri::fs::symlink_metadata(b, &self.file) {
+            Ok(meta) => meta.is_file().then(|| meta.permissions().mode() & 0o777),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(io(&self.file, e)),
+        };
+        let written = match bits {
+            // made with these bits less the umask, so nobody reads it who can't read the file, and then given all of them
+            Some(bits) => eitri::fs::write_mode(b, &self.swap, text, bits).and_then(|()| {
+                eitri::fs::set_permissions(b, &self.swap, Permissions::from_mode(bits))
+            }),
+            // no file to replace: the bits of any new file
+            None => eitri::fs::write(b, &self.swap, text),
+        };
+        written.map_err(|e| io(&self.swap, e))?;
         Ok(kept)
     }
 
     /// The text of the swap file put into the mirror's file: whether that displaced a text, which is in the swap file then.
     pub(super) fn swap_in(&self, b: &saman::Blocking) -> villa::Result<bool> {
-        // a link is made only when there is no file, so a file that the user makes in this moment is displaced as any other
-        match eitri::fs::hard_link(b, &self.swap, &self.file) {
-            Ok(()) => {
-                self.remove(b)?;
-                return Ok(false);
-            }
-            // a file system with no hard links
-            Err(e)
-                if e.kind() != ErrorKind::AlreadyExists && !eitri::fs::present(b, &self.file) =>
-            {
-                eitri::fs::rename(b, &self.swap, &self.file).map_err(|e| io(&self.file, e))?;
-                return Ok(false);
-            }
-            Err(_) => {}
+        // this rename replaces nothing, so a file that the user makes in this moment is displaced as any other
+        if eitri::rename_new(b, &self.swap, &self.file)? {
+            return Ok(false);
         }
         eitri::exchange(b, &self.swap, &self.file)?;
         Ok(true)

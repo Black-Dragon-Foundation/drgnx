@@ -229,7 +229,9 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   pieces' stamps read in one snapshot). The text goes to a swap file beside the mirror, which is exchanged with it
   (`eitri::exchange`), so the bytes it displaced are never lost: bytes other than the ones the row expected are a
   save that raced the render and are seen as an edit. They stay in the swap file until the store has them. Then `clean`,
-  with the last 32 render digests.
+  with the last 32 render digests. The swap file has the permission bits of the file that it replaces, from its making.
+  When there is no file, the swap file is renamed only to a free name (`eitri::rename_new`), so a file that the user makes
+  in that moment is exchanged as any other.
 - **The hidden files of a mirror** are its swap file, `.NAME.mirror-swap`, and its save files, `.NAME.mirror-save-1`, `-2`
   and so on (`norn::hidden` has the names). `mirror::hidden::Hidden` is the only code that writes, moves and removes them.
   - A text in the swap file goes only when the hub knows it: a render, what the row expected in the file, or a stored edit.

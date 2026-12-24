@@ -763,6 +763,119 @@ fn a_deleted_mirror_is_rendered_again() {
     })
 }
 
+/// Pattern D. A deleted mirror is rendered again, and the user makes the file in the instant before the render goes in: the
+/// user's text is an edit as any other, and it is not lost.
+#[test]
+fn a_file_that_the_user_makes_before_the_swap_is_an_edit() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        let mine = text(&p)
+            .await
+            .replacen("- [ ] y", "- [ ] y, my own words", 1);
+        eitri::fs::remove_file_async(&p).await.unwrap();
+        let at = p.clone();
+        on_step(f.mirrors.lane(), &p, Step::BeforeSwap, move || {
+            let (at, mine) = (at.clone(), mine.clone());
+            async move {
+                eitri::fs::write_async(&at, mine).await.unwrap();
+                Hook::Go
+            }
+        });
+        let s = file_seen(f.mirrors.lane(), &f.db, &p, Author::Unattributed)
+            .await
+            .unwrap();
+        assert!(matches!(s, State::Clean { .. }), "{s:?}");
+        let now = text(&p).await;
+        assert!(now.contains("my own words"), "the text is lost: {now}");
+        assert_eq!(beside(&p).await, [""; 0]);
+    })
+}
+
+/// The permission bits of the file at P.
+async fn mode(p: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = eitri::fs::symlink_metadata_async(p).await.unwrap();
+    meta.permissions().mode() & 0o777
+}
+
+/// Pattern D. A render has the permission bits of the file that it replaces, also while it waits in the swap file: a file
+/// that only the user can read stays so, and one that a group can write too.
+#[test]
+fn a_render_has_the_permission_bits_of_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        for (bits, word) in [(0o600, "parked"), (0o664, "open")] {
+            eitri::fs::set_permissions_async(&p, std::fs::Permissions::from_mode(bits))
+                .await
+                .unwrap();
+            let waits = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let (w, swap) = (waits.clone(), swap_of(&p));
+            on_step(f.mirrors.lane(), &p, Step::BeforeSwap, move || {
+                let (w, swap) = (w.clone(), swap.clone());
+                async move {
+                    let bits = mode(&swap).await;
+                    saman::lock(&w).replace(bits);
+                    Hook::Go
+                }
+            });
+            set_status(&f, &p, "1", word).await;
+            let s = records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+            assert!(matches!(s, State::Clean { .. }), "{s:?}");
+            assert!(text(&p).await.contains(word));
+            let waiting = saman::lock(&waits).expect("the render waited in the swap file");
+            assert_eq!(waiting, bits, "the swap file: {waiting:o}, not {bits:o}");
+            let now = mode(&p).await;
+            assert_eq!(now, bits, "the file: {now:o}, not {bits:o}");
+        }
+    })
+}
+
+/// Pattern D. A held save that goes back into a denied file has the permission bits of that file.
+#[test]
+fn a_save_that_goes_back_has_the_permission_bits_of_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            set_status(&f, &p, "1", "parked").await;
+            save_before_the_swap(&f, &p, "- [ ] x", "- [ ] x, my own words");
+            let s = records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+            assert_eq!(s.reason(), Some("piece-conflict"), "{s:?}");
+            eitri::fs::set_permissions_async(&p, std::fs::Permissions::from_mode(0o600))
+                .await
+                .unwrap();
+            assert!(privacy(b, &f, &[], &[&p]).await > 0);
+            assert!(text(&p).await.contains("my own words"));
+            let bits = mode(&p).await;
+            assert_eq!(bits, 0o600, "{bits:o}");
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. A save file is the user's alone, whatever the mirror's file lets others do.
+#[test]
+fn a_save_file_is_readable_by_the_user_only() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        let (from, to) = ("- [ ] y", "- [ ] y, my own words");
+        crash_over_a_save(&f, &p, Step::Swapped, from, to).await;
+        edit(&p, from, "- [ ] y, my newer words").await;
+        eitri::fs::set_permissions_async(&p, std::fs::Permissions::from_mode(0o664))
+            .await
+            .unwrap();
+        restart(f.mirrors.lane(), &f.db).await.unwrap();
+        let bits = mode(&norn::hidden::save(&p, 1)).await;
+        assert_eq!(bits, 0o600, "{bits:o}");
+    })
+}
+
 /// Pattern D. An edit made while the hub was down is applied when it starts.
 #[test]
 fn an_edit_made_while_the_hub_was_down_is_applied_at_start() {
