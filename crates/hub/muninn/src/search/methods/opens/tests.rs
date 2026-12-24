@@ -45,7 +45,7 @@ fn each_step_of_a_project_is_told_in_order() {
                 ]
             );
 
-            hub.delete_index(&*host, &id, &real, true, "the test")
+            hub.delete_index(&id, &real, true, "the test")
                 .await
                 .unwrap();
             assert_eq!(

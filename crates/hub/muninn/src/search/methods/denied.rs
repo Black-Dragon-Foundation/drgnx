@@ -286,7 +286,7 @@ impl Hub {
                 continue;
             }
             let gone = self
-                .delete_index(host, &id, &base, false, "the user's deny-list")
+                .delete_index(&id, &base, false, "the user's deny-list")
                 .await;
             if let Err(e) = gone {
                 tracing::warn!("search: a denied project's index stays: {}", e.message);

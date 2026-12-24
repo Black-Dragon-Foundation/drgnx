@@ -3362,8 +3362,8 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
   `search.gpus-noticed` (the set's key) into the global overrides, "use" also writes `search.gpus` `"all"`, and the notice is cleared (`clear: true`).
   A different set of GPUs shows it once more. It is a notice, never a prompt: nothing waits on it. With no extra GPUs known the answer is `{gpus: [], changed: false}` and nothing is written.
 - `search/delete {root, confirm: true}` → `{root, bytes, vectors, packs}`: the project is closed, then the files of its
-  code store and of its change history, its `.drgnx/packs/` and the vectors only it held (`VectorCache::drop_holder`: a key another store holds stays) go;
-  `runtime.db`'s `kv` records it (`search.deleted.<id>`: the root, the reason, when, what was freed). `confirm` must be
+  code store and of its change history, its `.drgnx/packs/` and the vectors only it held (`VectorCache::drop_holder`: a key another store holds stays) go.
+  The hub's log says it (the root, the reason, what was freed); nothing else keeps a record of it. `confirm` must be
   true: the CLI asks (`[y/N]`, a terminal only) unless `--yes`. The hub deletes the index of a project whose root the user's
   deny-list refuses in the same way, at its start and at a change of the list, but leaves the packs in the project's folder.
 - **Agents.** An agent reads the index with the MCP tools `code op=index` (`search/list`) and `code op=status`

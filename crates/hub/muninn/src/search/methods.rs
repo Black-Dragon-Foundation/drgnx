@@ -2279,8 +2279,7 @@ impl Hub {
         })
     }
 
-    /// `search/delete`: the root's project closed, then its store, packs and unshared vectors removed; the deletion is
-    /// recorded in `runtime.db` (`search.deleted.<id>`) with its reason.
+    /// `search/delete`: the root's project closed, then its store, packs and unshared vectors removed.
     async fn delete(&self, host: &dyn Host, p: w::DeleteParams) -> Result<w::DeleteAnswer, Error> {
         if !p.confirm {
             return Err(error(
@@ -2307,7 +2306,7 @@ impl Hub {
             ));
         }
         let gone = self
-            .delete_index(host, &id, &real, true, "the user's search/delete")
+            .delete_index(&id, &real, true, "the user's search/delete")
             .await?;
         Ok(w::DeleteAnswer {
             root: real.to_string_lossy().into_owned(),
@@ -2317,10 +2316,9 @@ impl Hub {
         })
     }
 
-    /// The index ID of the project REAL deleted, with its PACKS or without them, and recorded with REASON.
+    /// The index ID of the project REAL deleted, with its PACKS or without them; the log says it with REASON.
     async fn delete_index(
         &self,
-        host: &dyn Host,
         id: &str,
         real: &Path,
         packs: bool,
@@ -2371,14 +2369,7 @@ impl Hub {
             })
             .await
             .map_err(|e| internal(format!("search: the project's turn: {e}")))??;
-        let record = json!({
-            "root": real, "reason": reason, "at": clock::wall_secs() as i64,
-            "bytes": gone.bytes, "vectors": gone.vectors, "packs": gone.packs,
-        });
-        tracing::info!(root = %real.display(), bytes = gone.bytes, vectors = gone.vectors, "search: an index deleted");
-        if let Some(db) = host.runtime_db() {
-            vitni::kv::kv_set(&db, &format!("search.deleted.{id}"), &record.to_string()).await;
-        }
+        tracing::info!(root = %real.display(), reason, bytes = gone.bytes, vectors = gone.vectors, "search: an index deleted");
         Ok(gone)
     }
 
