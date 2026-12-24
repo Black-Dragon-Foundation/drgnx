@@ -138,7 +138,8 @@ runner's unit helpers (`SessionUnits`).
   stall watchdog (`stall.rs`) watches the runtime's two async workers: a task beats every 50 ms, and a plain thread
   warns `the runtime stalled` when a beat is later than the threshold or a named task's poll has run that long, with
   every poll in progress (thread, task name, how long) and, on Linux, each worker's kernel state, wait channel and
-  syscall from `/proc`. `DRGNX_RATATOSKR_STALL_MS` sets the threshold; without it the watchdog runs at 250 ms in a
+  syscall from `/proc`; a worker that waits for a lock (`saman::lock`) also shows the line that asked for it and how long
+  it waits (`waits 397 ms for the lock asked for at FILE:LINE`). `DRGNX_RATATOSKR_STALL_MS` sets the threshold; without it the watchdog runs at 250 ms in a
   `test-hooks` build (conformance, the perf and UI runs) and is off in the installed hub, whose idle wakeups it would
   multiply; it is always off on the virtual clock. `DRGNX_RATATOSKR_STALL_FILE` also appends each report to that
   file. The watchdog stops as the server's run returns, before the runtime shuts down (whose end stops the heartbeat:

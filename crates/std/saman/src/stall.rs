@@ -2,11 +2,13 @@
 //!
 //! The watchdog (`eykt::stall`) is a thread that asks this registry what holds a worker. The registry is here, with the
 //! rest of the concurrency standard's process-wide state: one slot per thread that polled a [`Named`] task, written only
-//! by that thread's polls ([`Named`]'s `poll`), read by the watchdog ([`holders`]) and by [`polling`].
+//! by that thread's polls ([`Named`]'s `poll`), read by the watchdog ([`holders`]) and by [`polling`]. The slot also says
+//! where the thread waits for a lock now ([`lock_wait`]), written by [`crate::lock`] only when it must wait.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::future::Future;
+use std::panic::Location;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -21,8 +23,58 @@ static ON: AtomicBool = AtomicBool::new(false);
 #[derive(Default)]
 struct Slot {
     now: Mutex<Option<(Cow<'static, str>, Instant)>>,
+    /// The place that asked for the lock the thread waits for now, and since when. Locked only through [`Slot::waits`]:
+    /// [`crate::lock`] writes here, so its own lock cannot be one of `crate::lock`'s.
+    waits: Mutex<Option<LockWait>>,
     thread: String,
     tid: i64,
+}
+
+impl Slot {
+    fn waits(&self) -> std::sync::MutexGuard<'_, Option<LockWait>> {
+        self.waits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// A wait for a lock that another thread holds: the place of its [`crate::lock`] call, and since when it waits.
+#[derive(Clone, Copy, Debug)]
+pub struct LockWait {
+    pub at: &'static Location<'static>,
+    pub since: Instant,
+}
+
+/// The record of one wait for a lock: gone from the thread's slot when it is dropped.
+pub(crate) struct Waits(Arc<Slot>);
+
+impl Drop for Waits {
+    fn drop(&mut self) {
+        *self.0.waits() = None;
+    }
+}
+
+/// This thread waits for the lock asked for AT, until the answer is dropped. None on a thread that never polled a
+/// [`Named`] task (it has no slot), while its slot is made, and while the thread ends.
+pub(crate) fn waits_at(at: &'static Location<'static>) -> Option<Waits> {
+    let slot = MINE
+        .try_with(|m| m.try_borrow().ok().and_then(|s| s.clone()))
+        .ok()
+        .flatten()?;
+    *slot.waits() = Some(LockWait {
+        at,
+        since: stund::real::instant(),
+    });
+    Some(Waits(slot))
+}
+
+/// The lock that thread TID waits for now ([`crate::lock`]); none when it waits for none, and off Linux (no thread ids).
+pub fn lock_wait(tid: i64) -> Option<LockWait> {
+    let slot = crate::lock(slots())
+        .iter()
+        .find(|s| s.tid == tid && tid != 0)
+        .cloned()?;
+    *slot.waits()
 }
 
 fn slots() -> &'static Mutex<Vec<Arc<Slot>>> {
@@ -55,6 +107,7 @@ fn mine() -> Arc<Slot> {
             .get_or_insert_with(|| {
                 let slot = Arc::new(Slot {
                     now: Mutex::new(None),
+                    waits: Mutex::new(None),
                     thread: std::thread::current().name().unwrap_or("?").to_owned(),
                     tid: tid(),
                 });

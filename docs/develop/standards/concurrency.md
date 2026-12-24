@@ -46,6 +46,10 @@ let mut guard = saman::lock(&state);     // also after a holder panicked
 - The UI loop runs posted closures with `UiLoop::run_pending`, never waiting, each under the `Watchdog`: over 8 ms is
   a warning, over 100 ms an error event with the handler's name.
 - `lock` recovers a poisoned mutex: the next caller sees what the panicking holder left, and the editor keeps going.
+- `lock` on a runtime worker records the line that asked for the lock while it waits (`saman::stall::lock_wait`), and the
+  stall watchdog's line prints it with the time of the wait. Only a caller that must wait pays for the record; a free lock
+  costs one compare-exchange, as `Mutex::lock` does. The thread that holds the lock is not recorded: that would be a write
+  at every lock.
 
 **Blocking classes** (`saman::blocking`). Work that blocks a thread (git, a file walk, SQLite, a long computation) runs
 through a `Class`, never on a runtime worker: `saman::blocking::GIT.run("task-name", move || …).await`.
