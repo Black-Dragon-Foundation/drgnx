@@ -208,7 +208,7 @@ fn a_service_is_sent_only_the_settings_it_declares() {
 fn the_user_restarts_a_service_from_the_command_line() {
     saman::entry(|b| {
         with_probe(b, None, |root, _, c, ids, first| {
-            let out = ratatoskr::proc::Command::new(crate::support::BIN)
+            let out = holl::proc::Command::new(crate::support::BIN)
                 .args(["services", "restart", "index"])
                 .env_clear()
                 .envs(root.vars())
