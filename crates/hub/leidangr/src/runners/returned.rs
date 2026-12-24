@@ -11,6 +11,7 @@
 //!   reaches an agent's wake labelled.
 
 use eitri::{FsError, Kind};
+use forseti::artifact::glob_ok;
 use forseti::{JobSpec, RunnerTrust};
 use hofr::JobRef;
 use rustix::fs::Mode;
@@ -464,12 +465,6 @@ pub fn protected(rel: &Path) -> Option<String> {
         .map(|c| c.as_os_str())
         .find(|c| *c == ".git" || NEVER_RESTORED.iter().any(|p| c == p))
         .map(|c| c.to_string_lossy().into_owned())
-}
-
-/// Whether PATH matches the `writes` glob PATTERN: the runner's own match ([`sleipnir::sync::returned::glob_ok`]), so
-/// both sides pick the same files.
-pub(crate) fn glob_ok(pattern: &str, path: &str) -> bool {
-    sleipnir::sync::returned::glob_ok(pattern, path)
 }
 
 /// Whether PATCH may be applied to the caller's tree: every path is one of JOB's `writes` globs, none is protected,

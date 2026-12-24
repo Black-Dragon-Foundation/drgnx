@@ -8,14 +8,22 @@ The scheduling decisions are [`forseti`](forseti.md)'s; sleipnir reads the machi
 
 | Feature | What | Dependencies |
 |---|---|---|
-| `linux` | the machine probe, process start times, the executor | std, rustix, libc, serde, `forseti`; blocking, never tokio |
-| `sync` | a job's inputs, the hardened git, checkout slots, mirrors, bundles, blobs, caches, the disk guard | std, rustix, `sha2`, `secrecy`, `forseti`; blocking, never tokio |
+| `linux` | the executor, the whole runner contract | `sync`, `jord`, `hofr`; blocking, never tokio |
+| `sync` | a job's inputs, the hardened git, checkout slots, mirrors, bundles, blobs, caches, the disk guard | std, rustix, `sha2`, `secrecy`, `forseti`, `jord`; blocking, never tokio |
 | `runner` (default) | the binary's modes, the job helper's proxy | all of the above, `gleipnir` and tokio (the proxy only) |
 | `test-hooks` | test-only entry points | compiled away otherwise |
 
 The hub–runner protocol is a crate of its own, `crates/hub/hofr` (the frames, their wire and `PROTO_VERSION`; "The
 protocol" below). `linux` needs it: the probe's `Facts` and `Missing` are the protocol's types, since `hello-ok` and
 `probe-result` carry them.
+
+The host layer is a crate of its own too, `crates/hub/jord`: what the hub and the runners ask of the machine, with no
+pool, slot or attempt in it. In this page `linux::X` and `darwin::X` are its modules (the probe, the units and slices,
+the pressure files, the network, the podman argv, the mounts, a Mac's toolchains and attempt processes), but for these,
+which are the run of a job and stay here: `linux::{jobexec, disk, peaks, contract}` and
+`darwin::{jobexec, proxy, sandbox, stage}`. The podman argv takes paths and plain values; a caller checks them first
+where the pool or a slot decides. `sleipnir::linux::contract` gives the host's contract what only a runner knows (its
+pool's probe of the runner folder, its recorder's key facts) and adds the per-unit view of its bundle.
 
 jobq depends with `default-features = false, features = ["linux", "sync"]`, so no async runtime reaches it. The
 Android check builds `--no-default-features --features sync`, and CI builds jobq's shape static too
@@ -512,8 +520,8 @@ A running job's memory cap never moves (the allocator design, 5.4). The cap is a
 reclaim, and `memory.low` is set on no slice. What is left of live resizing:
 
 - **One writer.** The cgroup property names (`MemoryMax`, `MemoryHigh`, `MemoryLow`, `CPUWeight`, `IOWeight`, the files
-  `memory.max`, `cgroup.freeze` and the like) are written in `serve/pool.rs` and in no other file of the crate (the
-  source scan in `tests/one_writer.rs` holds that; reads in `linux/probe.rs` are allowed). A change is an `Order`;
+  `memory.max`, `cgroup.freeze` and the like) are written in `serve/pool.rs` and in no other file of the crate or of
+  `jord` (the source scan in `tests/one_writer.rs` reads both; reads in `linux/probe.rs` are allowed). A change is an `Order`;
   `Serve::pool_write` sends it to the control class, off the event loop, so a blocked write never stalls the loop
   (`pool_writes_run_off_the_event_thread`). `slices::ensure_tree` only creates the slices.
 - **The start limits** of a job slice (`pool::job_limits`: `MemoryMax`, `MemoryHigh` off, the weights) are applied by the
@@ -2755,7 +2763,7 @@ globs match that differ, were added or were removed; a binary file, a link and a
 each with its reason, and the copy's `.git` is never read. `outputs` makes a ustar archive of the regular files the
 `outputs` globs match and of `reports/`, folders first. Each goes back in `returned` frames before `finished`; one
 over its limit (16 MiB for the patch, 256 MiB for the outputs) is sent `kept`, without its bytes. Glob matching is
-`returned::glob_ok`, which the hub's `patch_ok` calls too, so both sides pick the same files. A unit that ended without job-exec's result was killed from outside: its
+`forseti::artifact::glob_ok`, which the hub's `patch_ok` calls too, so both sides pick the same files. A unit that ended without job-exec's result was killed from outside: its
 result is written as `infra: killed`. `cancel` moves the record to `Cancelling` and writes the kill reason, then kills the container, so
 job-exec writes the verdict, which `serve` reports as `Cancelled`.
 

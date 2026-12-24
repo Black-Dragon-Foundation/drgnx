@@ -1090,7 +1090,10 @@ pub fn conflicts(planned: &[Planned], listing: &[(String, String)]) -> Option<Re
                     .iter()
                     .map(|(p, _)| p.as_str())
                     .find(|p| {
-                        w.job.writes.iter().any(|g| super::returned::glob_ok(g, p))
+                        w.job
+                            .writes
+                            .iter()
+                            .any(|g| forseti::artifact::glob_ok(g, p))
                             && (r.inputs.is_empty()
                                 || r.inputs.iter().any(|g| forseti::artifact::glob_match(g, p)))
                     })
