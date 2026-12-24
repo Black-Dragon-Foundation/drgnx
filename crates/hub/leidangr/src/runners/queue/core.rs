@@ -871,6 +871,11 @@ impl Core {
             let most = forseti::control::largest_admitted(ceiling, settings.cache_margin_mib);
             est.mem_p95_mib = est.mem_p95_mib.map(|m| m.min(most));
         }
+        // the usual need is for a job that a pause can help when it needs more: a keyed job's memory never goes to swap, and
+        // a job that ran out of memory once is started with care
+        if oomed || !spec.keys.is_empty() {
+            est.mem_usual_mib = None;
+        }
         est
     }
 

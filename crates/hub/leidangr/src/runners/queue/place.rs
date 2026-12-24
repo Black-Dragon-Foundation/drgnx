@@ -222,6 +222,7 @@ impl Queue {
             .map(|j| Self::forseti_job(j))
             .collect();
         let eff = Self::effective_in(st, &all);
+        Self::tell_priorities(st, &eff);
         Self::drains(st, &eff, now);
         t.evict = self.drain_evict(b, st, &eff, now, &mut t.outcomes);
         if queued.is_empty() {
@@ -300,6 +301,42 @@ impl Queue {
             .collect();
         self.tell_runners(st, &waiting, now);
         t
+    }
+
+    /// Tells each runner the priority that its jobs count with now, by EFF (the effective priorities): a job that a more
+    /// important one waits for counts as that one, for the runner's rank and for the job's CPU and disk weights. Only a
+    /// change is sent.
+    fn tell_priorities(st: &mut Core, eff: &HashMap<JobId, Priority>) {
+        let mut open: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for j in st.store.live_arcs() {
+            let Some((attempt, a)) = st.attempts.current(&j.id) else {
+                continue;
+            };
+            if !a.state.open() || is_canary(&j.id) {
+                continue;
+            }
+            let (runner, nonce) = (a.runner.clone(), a.nonce);
+            let priority = eff.get(&JobId(j.id.clone())).copied().unwrap_or(j.own);
+            if let Some(rr) = st.runners.get_mut(&runner)
+                && rr.prio_told.get(&j.id) != Some(&(attempt, priority))
+            {
+                rr.session.send(Frame::Priority {
+                    r: JobRef {
+                        job: j.id.clone(),
+                        attempt,
+                        nonce,
+                    },
+                    priority,
+                });
+                rr.prio_told.insert(j.id.clone(), (attempt, priority));
+            }
+            open.entry(runner).or_default().insert(j.id.clone());
+        }
+        for (name, rr) in &mut st.runners {
+            let here = open.get(name);
+            rr.prio_told
+                .retain(|job, _| here.is_some_and(|h| h.contains(job)));
+        }
     }
 
     /// This tick's drains (design §5.6, `forseti::drain`): a whole-machine timing run waits while any P1–P2 job is
@@ -1563,6 +1600,7 @@ impl Queue {
         // the job answers the pull: it is used up, and the runner pulls again when it fills
         if let Some(rr) = st.runners.get_mut(name) {
             rr.pull = None;
+            rr.prio_told.insert(id.clone(), (r.attempt, eff));
         }
         Self::put_attempts(st, &id);
         // the offer leaves after the ack of the batch that holds the job's `Starting`; once it is out, the job is offered

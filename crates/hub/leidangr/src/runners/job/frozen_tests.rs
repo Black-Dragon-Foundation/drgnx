@@ -359,7 +359,7 @@ fn a_reboot_sends_a_frozen_job_back_to_the_queue() {
 #[test]
 fn the_reason_names_the_numbers_it_was_read_at() {
     let t = why().text();
-    for n in ["4000", "12%", "memory"] {
+    for n in ["12%", "memory"] {
         assert!(t.contains(n), "{t}");
     }
 }

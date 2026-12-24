@@ -463,8 +463,9 @@ fn a_filled_jobs_db_at_15_keeps_its_queue_and_its_history() {
 
             let (q, _rx) = test_queue_unrestored(b, dir.path(), None, true);
             let alive = ["xbusy".to_string()].into_iter().collect();
-            q.restore_owned(Kept::default(), alive).await.unwrap();
-            assert_eq!(number_and_rows(&path), ("16".to_string(), before));
+            // what the file held, as the hub's start reads it
+            let was = kept(&q, None).await;
+            q.restore_owned(was, alive).await.unwrap();
             let rows = q.core(move |st| {
                 st.history_of(&key)
                     .iter()
@@ -477,6 +478,12 @@ fn a_filled_jobs_db_at_15_keeps_its_queue_and_its_history() {
             hello(&q, "r1", true, 100);
             assert_eq!(placed(&q, 102).as_deref(), Some("r1"), "the job goes on");
             assert!(q.end(b).is_some(), "the queue ended");
+            // read once the queue let go of the file: it has one writer. The health check of r1 is one more job
+            let [jobs, passes, runs] = before;
+            assert_eq!(
+                number_and_rows(&path),
+                ("16".to_string(), [jobs + 1, passes, runs])
+            );
 
             let install = urdr::schema::install(&path);
             let copy = urdr::schema::snapshot_path(&path, &install.backup_root, install.commit);

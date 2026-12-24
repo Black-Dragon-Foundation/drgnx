@@ -714,6 +714,9 @@ struct Remote {
     /// The demand for its pool folders the runner was last told (`demand`, read from `busy_held`): sent again only when it
     /// changes. None: nothing told on this link (the runner's demand is empty).
     demand_told: Option<Vec<forseti::settle::Demand>>,
+    /// The priority that the runner was last told for each job it has, with the attempt it was told for (its offer, or a
+    /// `priority` frame): sent again only when it changes, and once for each open attempt on a new link.
+    prio_told: BTreeMap<String, (u32, Priority)>,
     /// The runner's settle scheduler's view (`settle` frame), whole: each frame replaces it, and the link's loss drops it,
     /// so `jobs why` never says a decision of a link that is gone.
     settle: Vec<forseti::settle::Why>,
@@ -935,9 +938,9 @@ pub fn selects_rows(spec: &JobSpec, suite: Option<&Suite>) -> bool {
     })
 }
 
-/// The history row a runner's result leaves: a pass or a red, undisturbed (a disturbed run's time says little, and
-/// `rq_history` keeps no mark for it), and an `oom`, a timeout or an eviction (their peak is a lower bound of the
-/// need: the row is censored, [`forseti::RowSizing`]); none otherwise.
+/// The history row a runner's result leaves: a pass or a red, and an `oom`, a timeout or an eviction (their peak is a lower
+/// bound of the need: the row is censored, [`forseti::RowSizing`]); none otherwise. A run that was paused is marked
+/// `disturbed`: its time says nothing, and its peak is a lower bound too.
 fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<HistRow> {
     use forseti::Verdict;
     let verdict = verdict_of(result)?;
@@ -946,7 +949,7 @@ fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<H
         Verdict::Oom | Verdict::Timeout | Verdict::Shed | Verdict::ContentionOom
     );
     let full_run = matches!(verdict, Verdict::Pass | Verdict::Red);
-    if !(ended_short || (full_run && result["disturbed"].as_bool() != Some(true))) {
+    if !(ended_short || full_run) {
         return None;
     }
     let peak = result["mem_peak_mib"].as_u64().unwrap_or(0);
@@ -980,7 +983,7 @@ fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<H
         cpu_s,
         mem_peak_mib: peak,
         verdict: verdict.clone(),
-        disturbed: false,
+        disturbed: result["disturbed"].as_bool() == Some(true),
         at: now,
         // set by the queue for a runner's start it knew to find its slot and image there
         in_place,
@@ -2054,6 +2057,7 @@ impl Queue {
                 waiting_told: None,
                 head_told: None,
                 demand_told: None,
+                prio_told: BTreeMap::new(),
                 settle: vec![],
                 busy_held: BTreeMap::new(),
                 never_held: BTreeMap::new(),

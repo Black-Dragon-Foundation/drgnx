@@ -26,6 +26,6 @@
 {"do": "expect", "conn": "r1", "json": {"t": "job", "r": "$capture:r"}, "within_ms": 10000}
 {"do": "send", "conn": "r1", "json": {"t": "admit", "r": "$r", "grant": {"cores": 1, "mem_cap_mib": 512, "reserve_mib": 512}}}
 {"do": "send", "conn": "r1", "json": {"t": "started", "r": "$r", "unit": "u2", "at": 1}}
-{"do": "send", "conn": "c", "json": {"id": 3, "method": "jobs/priority", "params": {"job": "$job", "priority": "urgent"}}}
-{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"jobs": ["$job"], "priority": "urgent"}}, "within_ms": 10000}
-{"do": "expect", "conn": "r1", "json": {"t": "priority", "r": "$r", "priority": "P1"}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "jobs/priority", "params": {"job": "$job", "priority": "background"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"jobs": ["$job"], "priority": "background"}}, "within_ms": 10000}
+{"do": "expect", "conn": "r1", "json": {"t": "priority", "r": "$r", "priority": "P5"}, "within_ms": 10000}

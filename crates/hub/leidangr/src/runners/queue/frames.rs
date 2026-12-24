@@ -659,6 +659,7 @@ impl Queue {
             r.waiting_told = None;
             r.head_told = None;
             r.demand_told = None;
+            r.prio_told.clear();
             // the settle view was that link's: `jobs why` never says a decision of a dead link
             r.settle.clear();
         }
