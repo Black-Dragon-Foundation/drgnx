@@ -18,9 +18,8 @@ pub const CRITICAL_MEMORY: &str = "critical memory";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Signal {
-    /// The memory row of hold and slow (the design, 5.3.2, "Our own slow is not machine pressure"): with PSI, the
-    /// maximum of [`Signal::MemSomeOutside`] and [`Signal::MemSomeOtherJobs`], so the stall of a slowed slice never counts
-    /// (the system's own file counts it, and is not read for this row). Without PSI (macOS) it is the platform's
+    /// The memory row of hold and slow (the design, 5.3.2): with PSI, the maximum of [`Signal::MemSomeOutside`] and
+    /// [`Signal::MemSomeOtherJobs`]; the system's own file is not read for it. Without PSI (macOS) it is the platform's
     /// memory-pressure signal, as the shell gives it.
     MemSomeSystem,
     /// Memory full of the work slice.
@@ -33,7 +32,7 @@ pub enum Signal {
     CpuSomeWork,
     /// IO full of the whole system.
     IoFullSystem,
-    /// The highest memory some of the job slices that are not slowed (computed from `Pressure::per_job_mem_some`).
+    /// The highest memory some of the job slices (computed from `Pressure::per_job_mem_some`).
     MemSomeOtherJobs,
     /// Memory some of the cgroups outside the work slice: the maximum of the user session's slices and the system's
     /// slices (sibling files: PSI values do not add). The shell reads it; no target names it.
@@ -58,10 +57,9 @@ impl Signal {
         }
     }
 
-    /// Whether the signal measures the user's session, the other jobs or the cgroups outside the work slice, not the
-    /// work slice. Only these (and the memory row of hold and slow, which is made of them) move `Slow` on to `Shed` or
-    /// `Freeze` after four windows, and only these are a claimant of a slow: a slowed job's own stall is the intended
-    /// effect.
+    /// Whether the signal measures the user's session, the jobs or the cgroups outside the work slice, not the work
+    /// slice. Only these (and the memory row of hold and slow, which is made of them) start and keep a slow, and move
+    /// `Slow` on to `Shed` or `Freeze` after four windows.
     pub fn senses_others(self) -> bool {
         matches!(
             self,

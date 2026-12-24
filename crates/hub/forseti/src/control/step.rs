@@ -144,9 +144,8 @@ struct Cx<'a> {
 
 impl Cx<'_> {
     /// The value of SIG in the last window, percent. Without a pressure file only the platform's signal (carried as
-    /// memory some of the system) is read. With one, the memory row is the others' (the design, 5.3.2): the cgroups
-    /// outside the work slice and the job slices that are not slowed; the system's own file, which counts the stall of a
-    /// slowed slice, is not read for it.
+    /// memory some of the system) is read. With one, the memory row is the most stalled of the cgroups outside the work
+    /// slice and the job slices (the design, 5.3.2).
     fn val(&self, sig: Signal) -> f64 {
         let raw = |s: Signal| self.f.pressure.pct.get(&s).copied().unwrap_or(0.0);
         if !self.f.psi {
@@ -161,7 +160,6 @@ impl Cx<'_> {
                 .f
                 .running
                 .iter()
-                .filter(|r| !r.slowed)
                 .map(|r| {
                     self.f
                         .pressure
@@ -176,6 +174,30 @@ impl Cx<'_> {
             }
             _ => raw(sig),
         }
+    }
+
+    /// Whether the machine is short of memory: free for jobs is under the cache margin, the room that the start rule keeps
+    /// for a cache.
+    fn short(&self) -> bool {
+        self.frame_of(State::Fill).free_for_jobs_mib < self.k.cache_margin_mib as i64
+    }
+
+    /// Whether a stage may act on a job for SIG (the design, 5.3.5). The machine's own memory pressure acts only when the
+    /// memory is short: with memory free it is page cache that is read again from the disk, and to slow or end a job
+    /// frees nothing that anybody waits for (the desktop, 2026-12-24: 312 of 318 sheds). A signal of the user's session
+    /// always acts, and so does the platform's signal of a machine with no pressure file.
+    fn acts_for(&self, sig: Signal) -> bool {
+        !self.f.psi || !matches!(sig, Signal::MemSomeSystem | Signal::MemFullWork) || self.short()
+    }
+
+    /// [`Cx::over`] of the signals that may act on a job now ([`Cx::acts_for`]).
+    fn over_acting(&self, targets: &BTreeMap<Signal, f64>) -> Option<Reason> {
+        let acting = targets
+            .iter()
+            .filter(|(sig, _)| self.acts_for(**sig))
+            .map(|(sig, target)| (*sig, *target))
+            .collect();
+        self.over(&acting)
     }
 
     /// The first signal of TARGETS at or over its target.
@@ -222,29 +244,14 @@ impl Cx<'_> {
     }
 
     /// Whether the OTHERS are at their slow targets: the user session's signals, and the memory row (the cgroups outside
-    /// the work slice and the jobs that are not slowed). A slowed job's own stall never counts.
+    /// the work slice and the jobs) while the memory is short. Only this starts a slow and keeps it: a slow takes CPU from
+    /// a job and frees no memory, so a job that waits for room gets nothing from it.
     fn others_over(&self) -> bool {
         self.tg.slow.iter().any(|(sig, target)| {
-            (sig.senses_others() || *sig == Signal::MemSomeSystem) && self.val(*sig) >= *target
+            (sig.senses_others() || *sig == Signal::MemSomeSystem)
+                && self.acts_for(*sig)
+                && self.val(*sig) >= *target
         })
-    }
-
-    /// Whether a slow has a claimant (the design, 5.3.5: no clamp without one): the others' pressure at a slow target,
-    /// or a job that waits for room here whose need is more than `free for jobs` (the next job, or the room head).
-    fn claimant(&self, n: &Ctl) -> bool {
-        if self.others_over() {
-            return true;
-        }
-        let free = self.frame_of(State::Fill).free_for_jobs_mib;
-        let lacks = |need: u64| (need + self.k.margin(need)) as i64 > free;
-        let next = self
-            .cand()
-            .0
-            .is_some_and(|c| lacks(est_mib(c, self.f).max(self.cand_min())));
-        let head = n
-            .room_head
-            .is_some_and(|h| h.takes_room() && lacks(h.need_mib));
-        next || head
     }
 
     /// The free cores: the machine's cores less the threads the mode keeps for the user (none on a dedicated machine).
@@ -446,14 +453,10 @@ impl Cx<'_> {
             if sum < lack || !n.slowed.is_empty() || room_state {
                 return false;
             }
-            // a job whose memory reads 0 (not read yet, or its cgroup gone) has no figure to slow it at
-            let Some(r) = cands.iter().find(|r| !r.slowed && r.current_mib > 0) else {
+            let Some(r) = cands.iter().find(|r| !r.slowed) else {
                 return false;
             };
-            acts.push(Action::Slow {
-                job: r.job.clone(),
-                memory_high_mib: r.current_mib,
-            });
+            acts.push(Action::Slow { job: r.job.clone() });
             n.slowed.push(r.job.clone());
             n.state = State::Slow {
                 reason: Reason::PriorityRoom { prio },
@@ -532,7 +535,7 @@ impl Cx<'_> {
     fn evaluate(&self, c: &Ctl, n: &mut Ctl, acts: &mut Vec<Action>, window: bool) {
         let f = self.f;
         let hold = self.hold_over(c);
-        let slow = self.over(&self.tg.slow);
+        let slow = self.over_acting(&self.tg.slow);
         if hold.is_some() {
             // rule 2 of the priority room: a hold target over is the pressure rules' (5.3.5), and ends the room
             n.room = None;
@@ -573,7 +576,7 @@ impl Cx<'_> {
             {
                 *windows += 1;
             }
-            if self.claimant(n) {
+            if self.others_over() {
                 n.under_windows = 0;
             } else {
                 n.under_windows += 1;
@@ -585,8 +588,8 @@ impl Cx<'_> {
             acted = self.past_max_kill(n, acts);
             if !acted {
                 let direct = match self.mode {
-                    Mode::Away => self.over(&self.tg.shed),
-                    Mode::Present => self.over(&self.tg.freeze),
+                    Mode::Away => self.over_acting(&self.tg.shed),
+                    Mode::Present => self.over_acting(&self.tg.freeze),
                 };
                 if let Some(r) = direct {
                     acted = self.stage_three(n, acts, r, true);
@@ -621,7 +624,7 @@ impl Cx<'_> {
             && !acted
             && matches!(n.state, State::Fill | State::Hold(_) | State::Slow { .. })
             && let Some(r) = slow
-            && self.claimant(n)
+            && self.others_over()
         {
             acted = self.slow_one(n, acts, r);
         }
@@ -632,8 +635,8 @@ impl Cx<'_> {
             // (a room would take the state, and the wait with it)
             acted = self.room(n, acts);
         }
-        // no claimant left for two windows: the last slow is undone (reverse order), whatever the slowed job's own stall
-        // and the hold targets say (a job that grows under its `memory.high` keeps its own stall high)
+        // the others are under the slow targets, or the memory is not short, for two windows: the last slow is undone
+        // (reverse order), whatever the hold targets say
         if window
             && !acted
             && n.room.is_none()
@@ -760,9 +763,7 @@ impl Cx<'_> {
         true
     }
 
-    /// Slow the first job of the rank that is not slowed: `memory.high` at its `memory.current` of now, never lower. A job
-    /// whose memory reads 0 (not read yet, or its cgroup gone) is no candidate: a limit of 0 would stop it, not slow it
-    /// (desktop, 2026-12-22: `MemoryHigh=0M` refused 102 times).
+    /// Slow the first job of the rank that is not slowed.
     fn slow_one(&self, n: &mut Ctl, acts: &mut Vec<Action>, reason: Reason) -> bool {
         let f = self.f;
         let skip: Vec<JobId> = n
@@ -772,13 +773,10 @@ impl Cx<'_> {
             .chain(f.running.iter().filter(|r| r.slowed).map(|r| r.job.clone()))
             .collect();
         let list = rank::order(f, &self.k, &skip, false);
-        let Some(r) = list.iter().find(|r| r.current_mib > 0) else {
+        let Some(r) = list.first() else {
             return false;
         };
-        acts.push(Action::Slow {
-            job: r.job.clone(),
-            memory_high_mib: r.current_mib,
-        });
+        acts.push(Action::Slow { job: r.job.clone() });
         n.slowed.push(r.job.clone());
         if !matches!(n.state, State::Slow { .. }) {
             n.state = State::Slow { reason, windows: 0 };

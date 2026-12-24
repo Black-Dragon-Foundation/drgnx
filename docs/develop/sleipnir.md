@@ -520,11 +520,9 @@ reclaim, and `memory.low` is set on no slice. What is left of live resizing:
   platform before the job starts, so a job never runs unguarded; the job slice is made with no memory property of its own.
 - **CPU weight.** `weights(running, waiting_p12)`: while P1–P2 jobs wait for CPU, the running P4–P5 job slices get
   `CPUWeight=20`; once they no longer wait, 100 again.
-- **Slow.** The controller's slow of a job is one pool order (`Order::JobSlow`): the slice's `MemoryHigh` at its use and
-  `CPUWeight=1`; the unslow lifts both. The priority weights leave a slowed job alone. A job whose memory reads 0 MiB
-  (its slice not read yet) is never a slow candidate (`MemoryHigh=0` would stop it at once), and the order refuses
-  `mib 0` with a typed error (tests: `a_job_whose_memory_reads_zero_is_never_slowed`,
-  `a_slow_at_zero_mib_is_refused_with_a_typed_reason`).
+- **Slow.** The controller's slow of a job is one pool order (`Order::JobSlow`): `CPUWeight=1`, and no memory property.
+  The unslow gives the weight back and sets `MemoryHigh=infinity`, which takes off the limit an older `serve` set. The
+  priority weights leave a slowed job alone.
 - **The runner slice's weights** (`<root>.slice`, the allocator design 5.3.6) are the mode's `runner_weight`: 1 while a
   person is at a shared machine, 100 away and on a dedicated one. The pool writes them (`Serve::pool_runner_weight`,
   `Order::RunnerWeights`) at the first look of a `serve` and at each change of mode (the controller's `RunnerWeights`
@@ -1002,7 +1000,8 @@ per job, so `serve` knows which tokens each job holds and can steer them to the 
 parallelism, its fifo, its tokens), made at its admission and dropped, with its folder, at its end. On every look,
 after the controller's step, `serve` shares the controller's token total (the allocator design, 5.3.4, approved by the
 user 2026-12-21: the free cores, the work slice's cpuset less the mode's reserve threads; our own CPU contention never
-lowers it) with `forseti::alloc::share`: work-conserving, each job bounded by its measured parallelism, ordered by
+lowers it) with `forseti::alloc::share`: work-conserving, each job's measured parallelism first (its first share, not a limit: the
+tokens left go out evenly past it, so a lone build holds them all), ordered by
 priority, then the jobs that wait for it (`Derived::dependents`, counted by `leidangr` from the `needs` graph), then the
 time one more token saves (from the key's `wall_p50`); every job that is not frozen keeps its first process, and a
 frozen job holds no token. There is no other count of cores (no `cores − Σ expected`). A rise writes tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
@@ -2588,7 +2587,8 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
   act that failed writes nothing. `serve` keeps a write-through copy. The hub's health canary is never acted on
   (`the_controller_never_sheds_a_health_canary`).
 - **A restart keeps the acts.** A `serve` that stops lets nothing go; one that starts reads each running attempt's
-  `control` record, so the controller's start rebuilds the slowed and frozen jobs from it, never from the cgroups. An
+  `control` record, so the controller's start rebuilds the slowed and frozen jobs from it, never from the cgroups. A slow
+  found there is lifted at once (`Serve::lift_left`): the new controller slows the job again if the memory is short now. An
   attempt that an earlier `serve` left paused (its `disturbed` file says `paused`) with no freeze in its record and no
   mark of the user's goes on.
 - **Frozen time is not run time.** job-exec reads the record at each wake: the time box grows by the frozen time
@@ -2628,7 +2628,7 @@ cgroups and PSI); `DarwinPlatform` is a Mac's ("A Mac runner", above). What a pl
 | Area | Methods | Linux |
 |---|---|---|
 | probe and contract | `machine`, `limits`, `boot_id`, `contract`, `survives_link`, `job_runner` | `linux::probe`, linger, podman's caps check (`podman` feature), `Probe::devices` (`gpu`: a DRM render node of a real driver, not `vgem`/`vkms`, or NVIDIA's `nvidiactl` with a `nvidiaN`; `kvm`: `/dev/kvm`; each only when this user may open it read-write, by permissions alone: nothing is opened). Jobs don't get these devices yet: no `--device` goes into a job's container |
-| attempts | `launch`, `active`, `kill` | `job.json`, `sleipnir job-exec` in a transient unit; `podman kill` |
+| attempts | `launch`, `active`, `kill` | `job.json`, `sleipnir job-exec` in a transient unit; the kill (`resize::kill_job`, with the pool's `KILL` writes) takes the memory limit off the job's slice, because job-exec is in that slice too and a small limit holds its verdict back, then writes `cgroup.kill` of the job's container scope; it asks `podman kill` only when no scope is there |
 | caps | `current_mib`, `pause`, `unpause`, `weight_unit`, `set_properties` | the job slice's cgroup (`set_properties` takes the pool's `Order`s, the one writer), `linux::resize` |
 | cleanup | `cleanup` | containers, units, attempt folders, bundles (`serve::cleanup`) |
 | disk | `df`, `btrfs_unallocated`, `disk_quota_gb` | `statvfs` of the root (with `test-hooks`, the facts file's disk); `/sys/fs/btrfs`; `runner.conf`'s `[disk] quota_gb` |
@@ -2761,10 +2761,15 @@ job-exec writes the verdict, which `serve` reports as `Cancelled`.
 
 **The controller's acts** (allocator design, 5.3.5; `serve::act`, `forseti::control`). The controller holds new starts
 while a pressure is over its hold target, then acts on one job at a time, the rank's first (`rank::order`: lowest
-priority, youngest, acted on least; never a protected job, the health canary or one near its end):
+priority, youngest, acted on least; never a protected job, the health canary, one near its end or one that holds no
+memory). An act names a job and goes to its newest attempt that has not ended (`Serve::live_attempt`, which the pool reads
+too): the runner can still end an older attempt that the hub gave up on, and that one is no target.
 
-- **Slow:** `MemoryHigh` at the job's use and `CPUWeight=1` (`Order::JobSlow`); a slowed job's own stall is the
-  intended effect and never moves the controller on.
+The machine's memory pressure acts on a job only while free for jobs is under the cache margin (forseti, "Stages"); with
+memory free it holds starts and nothing more.
+
+- **Slow:** `CPUWeight=1` (`Order::JobSlow`), and no memory limit: a job held at a `MemoryHigh` under its need stalls
+  without an end, and a kill waits for it too.
 - **Shed** (dedicated and away): the kill with the reason `evicted`; the verdict is `shed`, and the hub requeues the job
   against `evict-max`. After `evict-max` sheds the job is protected: no runner sheds it again, and its `oom` ends it
   `needs more than the machine` at once.

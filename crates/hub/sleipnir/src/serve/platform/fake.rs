@@ -566,7 +566,13 @@ impl Platform for Fake {
             super::UnitState::Down
         }
     }
-    fn kill(&self, b: &saman::Blocking, _dir: &Path, id: &str) -> villa::Result<()> {
+    fn kill(
+        &self,
+        b: &saman::Blocking,
+        _dir: &Path,
+        id: &str,
+        _w: &crate::linux::resize::KillWrites,
+    ) -> villa::Result<()> {
         // recorded before the gate hears it: a test that heard the kill reads it in `killed` (said first, a loaded
         // machine let the test read `killed` between the two)
         {
