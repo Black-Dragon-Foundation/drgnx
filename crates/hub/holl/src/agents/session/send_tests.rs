@@ -84,7 +84,10 @@ async fn held_writer(db: &urdr::Handle) -> std::sync::mpsc::Sender<()> {
     saman::spawn("test:held-writer", async move {
         let held = db.write(move |_| {
             saman::delivered(tell.send(()), "the test that holds the writer");
-            Ok(wait.recv().is_ok())
+            // the store's own thread: no runtime owns it. The end of the sender is what lets it go
+            let end = saman::entry(|b| saman::recv(b, &wait)).expect("the store's thread");
+            assert!(end.is_err(), "nothing is sent, the sender is dropped");
+            Ok(())
         });
         annall::done(held.await, "the held write");
     })
