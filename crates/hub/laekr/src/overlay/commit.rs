@@ -81,6 +81,8 @@ pub struct Request<'a> {
     pub base: &'a BTreeMap<String, String>,
     /// The texts that the user's editor holds and has not saved.
     pub unsaved: &'a [(String, Arc<[u8]>)],
+    /// The journal ids of the editor's unsaved documents that have no path.
+    pub unplaced: &'a [u64],
 }
 
 /// Why a commit wrote nothing, or not all.
@@ -147,30 +149,35 @@ pub fn unsaved_over(
     root: &Path,
     texts: &BTreeMap<String, Option<String>>,
     unsaved: &[(String, Arc<[u8]>)],
+    unplaced: &[u64],
 ) -> Vec<String> {
     // a disk text that cannot be read is no proof that the editor holds the same
-    unsaved
+    let mut held: BTreeSet<String> = unsaved
         .iter()
         .filter(|(path, held)| {
             texts.contains_key(path)
                 && !matches!(files.read(b, root, path), Ok(Some(disk)) if disk == held.as_ref())
         })
         .map(|(path, _)| path.clone())
-        .collect()
+        .collect();
+    // a document without a path is known by its journal id only, which is that of its file
+    held.extend(
+        texts
+            .keys()
+            .filter(|path| unplaced.contains(&skra::doc_id_of(&root.join(path)).0))
+            .cloned(),
+    );
+    held.into_iter().collect()
 }
 
-/// The steps 1 to 5 of the module's order, over FILES.
-pub fn write_all(
-    b: &saman::Blocking,
-    files: &dyn Files,
-    req: &Request<'_>,
-) -> Result<Written, Refusal> {
+/// The steps 1 to 3: whether a commit of REQ may write now. Nothing is written.
+pub fn verify(b: &saman::Blocking, files: &dyn Files, req: &Request<'_>) -> Result<(), Refusal> {
     // 1) the token is the hash of the texts as they are now
     if spor::overlay::overlay_hash(req.texts) != req.token {
         return Err(Refusal::StaleToken);
     }
     // 2) the editor's unsaved text of a file is the user's: it is not written over
-    let held = unsaved_over(b, files, req.root, req.texts, req.unsaved);
+    let held = unsaved_over(b, files, req.root, req.texts, req.unsaved, req.unplaced);
     if !held.is_empty() {
         return Err(Refusal::Unsaved { files: held });
     }
@@ -187,6 +194,16 @@ pub fn write_all(
     if !differs.is_empty() {
         return Err(Refusal::DiskDiffers { files: differs });
     }
+    Ok(())
+}
+
+/// The steps 1 to 5 of the module's order, over FILES.
+pub fn write_all(
+    b: &saman::Blocking,
+    files: &dyn Files,
+    req: &Request<'_>,
+) -> Result<Written, Refusal> {
+    verify(b, files, req)?;
     // 4) every file is written, a failure is kept and the others go on (the answer names both). Each is compared again
     // just before its own write, so that a save of the user since step 3 is not lost, and its path is judged again, so
     // that a folder that became a link leads no write elsewhere

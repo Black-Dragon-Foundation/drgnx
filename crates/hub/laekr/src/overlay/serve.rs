@@ -222,7 +222,7 @@ async fn outcomes(
     }
     let unsaved = f.editor_unsaved(&seat.root).await?;
     let mut out = svc.overlay_edit(seat, changes.clone()).await?;
-    hefill::apply::name_unsaved(&changes, &mut out, &unsaved);
+    hefill::apply::name_unsaved(&changes, &mut out, &unsaved.texts);
     let lines: Vec<String> = out
         .iter()
         .enumerate()
@@ -284,13 +284,17 @@ async fn commit(
     if let Err(why) = door_of_files(f, svc, seat).await {
         return Ok(refused(format!("nothing is written: {why}")));
     }
-    if by == By::Agent
-        && let Err(why) =
-            super::door::commit(f, &seat.key, &seat.root, &files, message.is_some(), token).await
-    {
-        return Ok(refused(format!("nothing is written: {why}")));
-    }
     let unsaved = f.editor_unsaved(&seat.root).await?;
+    if by == By::Agent {
+        if let Err(why) = svc.overlay_ready(seat, token, &unsaved).await? {
+            return Ok(not_committed(why));
+        }
+        if let Err(why) =
+            super::door::commit(f, &seat.key, &seat.root, &files, message.as_deref(), token).await
+        {
+            return Ok(refused(format!("nothing is written: {why}")));
+        }
+    }
     Ok(
         match svc
             .overlay_commit(seat, token.to_owned(), message, unsaved)
@@ -316,11 +320,16 @@ async fn commit(
                     files.join(", ")
                 ))
             }
-            Err(why) => refused(format!(
-                "nothing is committed: {why}. Your overlay is kept; use tx rebase (disk changed) or tx check (changed since the check)."
-            )),
+            Err(why) => not_committed(why),
         },
     )
+}
+
+/// The answer to a commit that wrote nothing, or not all.
+fn not_committed(why: Refusal) -> WorkbenchAnswer {
+    refused(format!(
+        "nothing is committed: {why}. Your overlay is kept; use tx rebase (disk changed) or tx check (changed since the check)."
+    ))
 }
 
 /// [`super::door::paths`] of the files that the overlay of SEAT holds.

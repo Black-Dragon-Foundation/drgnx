@@ -93,7 +93,7 @@ impl Hub {
             Some(key) => host.overlay_texts(key, &of.root).await.map_err(internal)?,
             None => Vec::new(),
         };
-        let unsaved = host.unsaved_texts(&of.root).await.map_err(internal)?;
+        let unsaved = host.unsaved_texts(&of.root).await.map_err(internal)?.texts;
         if overlay.is_empty() && unsaved.is_empty() {
             return Ok(Asides::default());
         }

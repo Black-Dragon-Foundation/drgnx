@@ -284,7 +284,7 @@ impl Service {
     /// The journals are read as files first, so a checkout with nothing unsaved costs no work of the store. A journal or
     /// a trunk that cannot be read is an error, never an empty list; so is unsaved text of a document that the intake
     /// could not take in full (the error names it), since its file would else count as saved.
-    pub async fn unsaved_texts(&self, root: &Path) -> villa::Result<Vec<(String, Arc<[u8]>)>> {
+    pub async fn unsaved_texts(&self, root: &Path) -> villa::Result<muninn::host::EditorTexts> {
         // the project at ROOT, and each one that an editor opened on a folder of this checkout (not on another one below it)
         let mut roots = vec![root.to_path_buf()];
         let opened: Vec<PathBuf> = saman::lock(&self.opened).keys().cloned().collect();
@@ -333,7 +333,7 @@ impl Service {
             })
             .await??;
         if unsaved.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         let branch = self.branch_at(root).await.ok_or_else(|| {
             villa::Error::invalid(format!("{} is on no branch the hub knows", root.display()))
@@ -354,48 +354,58 @@ impl Service {
             let trunk = st.trunk(&branch)?;
             let known = st.paths(b, trunk)?;
             let mut out = BTreeMap::new();
+            let mut unplaced = Vec::new();
             for (journals, project, docs) in &unsaved {
                 for &doc in docs {
+                    // a document's journal is named by the trunk's id of it, or by the id the editor gave the file
+                    let placed: Vec<_> = known
+                        .iter()
+                        .filter(|(rel, d)| **d == doc || skra::doc_id_of(&project.join(rel)) == doc)
+                        .collect();
+                    if placed.is_empty() {
+                        // not an error, whatever the intake said: an old journal of a file that is gone would refuse
+                        // every commit of the checkout
+                        unplaced.push(doc.0);
+                        continue;
+                    }
                     let why = if let Some((_, _, why)) =
                         failed.iter().find(|f| &f.0 == journals && f.1 == doc)
                     {
-                        why.clone()
+                        Some(why.clone())
                     } else if !st.quarantined(journals, doc)?.is_empty() {
-                        "a record of its journal is set aside".to_owned()
+                        Some("a record of its journal is set aside".to_owned())
                     } else if saman::lock(&waits.seen)
                         .keys()
                         .any(|k| &k.0 == journals && k.1 == doc)
                     {
-                        "an edit of it waits for another".to_owned()
+                        Some("an edit of it waits for another".to_owned())
                     } else {
-                        continue;
+                        None
                     };
-                    let name = known
-                        .iter()
-                        .find(|(rel, d)| **d == doc || skra::doc_id_of(&project.join(rel)) == doc)
-                        .map_or_else(
-                            || format!("the journal {:016x}", doc.0),
-                            |(rel, _)| project.join(rel).display().to_string(),
-                        );
-                    return Err(villa::Error::invalid(format!(
-                        "{name}: the editor holds unsaved text that cannot be read ({why})"
-                    )));
-                }
-                for (rel, doc) in &known {
-                    // a document's journal is named by the trunk's id of it, or by the id the editor gave the file
-                    let file = project.join(rel);
-                    if !docs.contains(doc) && !docs.contains(&skra::doc_id_of(&file)) {
-                        continue;
-                    }
-                    let Ok(below) = file.strip_prefix(&checkout) else {
-                        continue;
-                    };
-                    if let Some(text) = st.text(b, trunk, rel)? {
-                        out.insert(below.to_string_lossy().into_owned(), Arc::from(text));
+                    for (rel, _) in placed {
+                        let file = project.join(rel);
+                        if let Some(why) = &why {
+                            return Err(villa::Error::invalid(format!(
+                                "{}: the editor holds unsaved text that cannot be read ({why})",
+                                file.display()
+                            )));
+                        }
+                        let Ok(below) = file.strip_prefix(&checkout) else {
+                            continue;
+                        };
+                        match st.text(b, trunk, rel)? {
+                            Some(text) => {
+                                out.insert(below.to_string_lossy().into_owned(), Arc::from(text));
+                            }
+                            None => unplaced.push(doc.0),
+                        }
                     }
                 }
             }
-            Ok(out.into_iter().collect())
+            Ok(muninn::host::EditorTexts {
+                texts: out.into_iter().collect(),
+                unplaced,
+            })
         })
         .await?
     }

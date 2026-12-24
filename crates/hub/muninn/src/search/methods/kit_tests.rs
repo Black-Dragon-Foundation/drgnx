@@ -107,8 +107,8 @@ impl Host for FakeHost {
     fn unsaved_texts<'a>(
         &'a self,
         _root: &'a Path,
-    ) -> Boxed<'a, villa::Result<hrafn::aside::Unsaved>> {
-        Box::pin(async { Ok(Vec::new()) })
+    ) -> Boxed<'a, villa::Result<crate::host::EditorTexts>> {
+        Box::pin(async { Ok(Default::default()) })
     }
 }
 

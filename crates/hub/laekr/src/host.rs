@@ -35,7 +35,7 @@ pub trait Host: einherjar::host::Host {
     fn editor_unsaved<'a>(
         &'a self,
         root: &'a Path,
-    ) -> Boxed<'a, villa::Result<hrafn::aside::Unsaved>>;
+    ) -> Boxed<'a, villa::Result<muninn::host::EditorTexts>>;
 }
 
 impl<H: Host + ?Sized> Host for Arc<H> {
@@ -75,7 +75,7 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     fn editor_unsaved<'a>(
         &'a self,
         root: &'a Path,
-    ) -> Boxed<'a, villa::Result<hrafn::aside::Unsaved>> {
+    ) -> Boxed<'a, villa::Result<muninn::host::EditorTexts>> {
         (**self).editor_unsaved(root)
     }
 }

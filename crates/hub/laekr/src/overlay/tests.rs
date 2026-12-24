@@ -191,7 +191,7 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
             .await
             .unwrap();
         let v = svc
-            .overlay_check(&s, set().await, Commands::default(), Vec::new())
+            .overlay_check(&s, set().await, Commands::default(), Default::default())
             .await
             .unwrap();
         assert!(!v.token.is_empty());
@@ -202,7 +202,7 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
         // the user saves the file between check and commit
         disk(&root, "a.rs", "fn a() {}\n\nfn b_by_the_user() {}\n").await;
         let refused = svc
-            .overlay_commit(&s, v.token.clone(), None, Vec::new())
+            .overlay_commit(&s, v.token.clone(), None, Default::default())
             .await
             .unwrap()
             .unwrap_err();
@@ -224,11 +224,11 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
         // rebase, check again, commit
         assert!(svc.overlay_rebase(&s).await.unwrap().conflicts.is_empty());
         let v = svc
-            .overlay_check(&s, set().await, Commands::default(), Vec::new())
+            .overlay_check(&s, set().await, Commands::default(), Default::default())
             .await
             .unwrap();
         let done = svc
-            .overlay_commit(&s, v.token, None, Vec::new())
+            .overlay_commit(&s, v.token, None, Default::default())
             .await
             .unwrap()
             .unwrap();
@@ -258,11 +258,11 @@ fn a_git_commit_that_fails_after_the_write_names_the_files_as_not_committed() {
             .await
             .unwrap();
         let v = svc
-            .overlay_check(&s, set().await, Commands::default(), Vec::new())
+            .overlay_check(&s, set().await, Commands::default(), Default::default())
             .await
             .unwrap();
         let refused = svc
-            .overlay_commit(&s, v.token, Some("message".to_owned()), Vec::new())
+            .overlay_commit(&s, v.token, Some("message".to_owned()), Default::default())
             .await
             .unwrap()
             .unwrap_err();
@@ -378,7 +378,10 @@ fn unsaved_text_is_named_by_check_and_stops_commit_with_the_overlay_kept() {
         svc.overlay_edit(&s, vec![line("a.rs", 2, "TWO\n")])
             .await
             .unwrap();
-        let typed = vec![("a.rs".to_owned(), Arc::from(&b"typed\n"[..]))];
+        let typed = muninn::host::EditorTexts {
+            texts: vec![("a.rs".to_owned(), Arc::from(&b"typed\n"[..]))],
+            unplaced: Vec::new(),
+        };
         let v = svc
             .overlay_check(&s, set().await, Commands::default(), typed.clone())
             .await
@@ -405,7 +408,12 @@ fn a_change_during_a_commit_is_refused_and_a_restart_opens_the_overlay() {
             .await
             .unwrap();
         let v = svc
-            .overlay_check(&s, set().await, check::Commands::default(), Vec::new())
+            .overlay_check(
+                &s,
+                set().await,
+                check::Commands::default(),
+                Default::default(),
+            )
             .await
             .unwrap();
         let (at, token) = (s.clone(), v.token.clone());
@@ -423,7 +431,7 @@ fn a_change_during_a_commit_is_refused_and_a_restart_opens_the_overlay() {
             .to_string();
         assert!(e.contains("a commit of this overlay is running"), "{e}");
         let again = svc
-            .overlay_commit(&s, v.token, None, Vec::new())
+            .overlay_commit(&s, v.token, None, Default::default())
             .await
             .unwrap();
         assert_eq!(again, Err(Refusal::Running));

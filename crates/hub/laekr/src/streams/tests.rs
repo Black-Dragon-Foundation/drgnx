@@ -1150,7 +1150,7 @@ fn a_journal_that_is_not_taken_in_full_is_an_error_that_names_the_file() {
             let other = person(&svc, "second window").await;
             let mut bad = Editor::new(b2, &root, other, 2, "b.txt", None);
             bad.type_text(b2, "bad\n");
-            let texts = svc.unsaved_texts(d.path()).await.unwrap();
+            let texts = svc.unsaved_texts(d.path()).await.unwrap().texts;
             let names: Vec<&str> = texts.iter().map(|(p, _)| p.as_str()).collect();
             assert_eq!(names, ["a.txt", "b.txt"]);
             drop(bad);
@@ -1162,6 +1162,36 @@ fn a_journal_that_is_not_taken_in_full_is_an_error_that_names_the_file() {
             drop(f);
             let e = svc.unsaved_texts(d.path()).await.unwrap_err().to_string();
             assert!(e.contains("b.txt"), "{e}");
+        })
+    })
+    .unwrap();
+}
+
+/// An editor's journal whose document has no path in the trunk (it has edits and no `Create`) is not left out without a
+/// word: the answer holds its journal id, which is the one of its file.
+#[test]
+fn unsaved_text_of_a_document_without_a_path_is_told_by_its_id() {
+    saman::entry(|b2| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = editor_writer(&svc).await;
+            let doc = skra::doc_id_of(&d.path().join("new.rs"));
+            let mut e = Editor {
+                journal: Journal::open(b2, &root, doc).unwrap(),
+                w,
+                doc,
+                seq: 0,
+                last: None,
+                chars: 0,
+                task: None,
+            };
+            e.type_text(b2, "typed\n");
+            let got = svc.unsaved_texts(d.path()).await.unwrap();
+            assert!(got.texts.is_empty(), "{:?}", got.texts);
+            assert_eq!(got.unplaced, [doc.0]);
         })
     })
     .unwrap();

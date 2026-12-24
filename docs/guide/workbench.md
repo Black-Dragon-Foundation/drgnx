@@ -93,8 +93,11 @@ that drgnx runs): commit or discard first.
 - A file on your deny list is refused, with the words of a denied `code` read. `commit` asks again, so a list that you
   change after the edit stops it.
 - `commit` asks the permissions matrix for the agent: `code.edit`, `code.ci-config` when a file is a CI or build file,
-  and `commit` when there is a `message`. When the matrix asks you, the commit is refused and names your card; after you
-  settle it, the agent commits again. A refusal writes nothing.
+  and `commit` when there is a `message`. It asks only for a commit that can happen (the token is valid and the files
+  are as they were). When the matrix asks you, the commit is refused and names your cards, one for each of these that
+  asks, each with the message and the files. After you allow them, the agent commits again with the same token. A
+  refusal writes nothing.
+- Unsaved editor text of a file that the hub does not know yet stops the commit of that file too.
 
 After a commit, the files are reported as the agent's edit (the same record that a report of edited files makes), so the Work
 cockpit shows them.

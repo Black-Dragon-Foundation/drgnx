@@ -61,6 +61,7 @@ fn a_commit_writes_exactly_what_check_saw() {
                 texts: &texts,
                 base: &base,
                 unsaved: &[],
+                unplaced: &[],
             },
         )
         .unwrap();
@@ -91,6 +92,7 @@ fn a_stale_token_is_refused() {
                 texts: &texts,
                 base: &base,
                 unsaved: &[],
+                unplaced: &[],
             },
         );
         assert_eq!(r, Err(Refusal::StaleToken));
@@ -118,6 +120,7 @@ fn a_disk_change_after_check_refuses_the_whole_commit_and_keeps_the_overlay() {
                 texts: &texts,
                 base: &base,
                 unsaved: &[],
+                unplaced: &[],
             },
         );
         assert_eq!(
@@ -149,6 +152,7 @@ fn a_disk_change_after_check_refuses_the_whole_commit_and_keeps_the_overlay() {
                 texts: &texts,
                 base: &base,
                 unsaved: &[],
+                unplaced: &[],
             },
         );
         assert_eq!(
@@ -195,6 +199,7 @@ fn a_write_that_does_not_read_back_is_an_error_never_success() {
                 texts: &texts,
                 base: &base,
                 unsaved: &[],
+                unplaced: &[],
             },
         );
         match r {
@@ -248,6 +253,7 @@ fn a_commit_that_failed_in_part_names_both_lists_and_can_be_made_again() {
             texts: &texts,
             base: &base,
             unsaved: &[],
+            unplaced: &[],
         };
         let faulty = Faulty {
             fails: "c.rs",
@@ -284,6 +290,7 @@ fn a_save_between_the_compare_and_the_write_is_not_lost() {
                 texts: &texts,
                 base: &base,
                 unsaved: &[],
+                unplaced: &[],
             },
         );
         assert_eq!(
@@ -346,6 +353,7 @@ fn a_commit_with_a_message_makes_one_git_commit_of_those_files_with_the_hooks() 
                 texts: &texts,
                 base: &base,
                 unsaved: &[],
+                unplaced: &[],
             },
         )
         .unwrap();
@@ -390,6 +398,7 @@ fn unsaved_text_of_a_changed_file_refuses_the_whole_commit() {
                     texts: &texts,
                     base: &base,
                     unsaved,
+                    unplaced: &[],
                 },
             )
         };
@@ -402,6 +411,38 @@ fn unsaved_text_of_a_changed_file_refuses_the_whole_commit() {
         assert_eq!(text(b, &root, "a.rs").as_deref(), Some("fn a() {}\n"));
         assert_eq!(text(b, &root, "c.rs"), None, "no file is written");
         assert!(commit(&held("fn a() {}\n")).is_ok());
+    })
+    .unwrap();
+}
+
+/// The editor holds unsaved text of a document that the trunk gives no path, and its journal id is the one of a file that
+/// the commit writes: that file's text would be lost, so the commit writes nothing.
+#[test]
+fn unsaved_text_without_a_path_refuses_a_commit_of_its_file() {
+    saman::entry(|b| {
+        let (_d, root) = on_disk(b);
+        let (texts, base) = overlay();
+        let token = overlay_hash(&texts);
+        let unplaced = [skra::doc_id_of(&root.join("a.rs")).0];
+        let r = write_all(
+            b,
+            &Disk,
+            &Request {
+                root: &root,
+                token: &token,
+                texts: &texts,
+                base: &base,
+                unsaved: &[],
+                unplaced: &unplaced,
+            },
+        );
+        assert_eq!(
+            r,
+            Err(Refusal::Unsaved {
+                files: vec!["a.rs".to_owned()]
+            })
+        );
+        assert_eq!(text(b, &root, "a.rs").as_deref(), Some("fn a() {}\n"));
     })
     .unwrap();
 }

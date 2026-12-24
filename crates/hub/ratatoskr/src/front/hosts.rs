@@ -654,7 +654,7 @@ impl laekr::host::Host for Front {
     fn editor_unsaved<'a>(
         &'a self,
         root: &'a Path,
-    ) -> Boxed<'a, villa::Result<hrafn::aside::Unsaved>> {
+    ) -> Boxed<'a, villa::Result<muninn::host::EditorTexts>> {
         muninn::host::Host::unsaved_texts(self, root)
     }
     fn remotes(&self) -> &laekr::git_actions::Remotes {
@@ -736,7 +736,7 @@ impl muninn::host::Host for Front {
     fn unsaved_texts<'a>(
         &'a self,
         root: &'a Path,
-    ) -> Boxed<'a, villa::Result<hrafn::aside::Unsaved>> {
+    ) -> Boxed<'a, villa::Result<muninn::host::EditorTexts>> {
         // the editors' journals, which the streams service reads: the one source, for searches and for `tx`
         Box::pin(async move {
             match laekr::streams::service_of(self) {

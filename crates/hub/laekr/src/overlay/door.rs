@@ -90,15 +90,34 @@ pub(super) async fn paths(
     Ok(())
 }
 
+/// The most files that a card's command names, and the most paths that its facts hold.
+const CARD_FILES: usize = 10;
+const CARD_PATHS: usize = 64;
+
+/// What a card shows of a commit: the message and the files.
+fn command(files: &[String], message: Option<&str>) -> String {
+    let mut out = "tx commit".to_owned();
+    if let Some(m) = message {
+        let m: String = m.chars().take(2000).collect();
+        out.push_str(&format!(" -m {m:?}"));
+    }
+    out.push_str(": ");
+    out.push_str(&files[..files.len().min(CARD_FILES)].join(", "));
+    if files.len() > CARD_FILES {
+        out.push_str(&format!(" and {} more", files.len() - CARD_FILES));
+    }
+    out
+}
+
 /// The matrix's answer for the agent KEY committing FILES of ROOT: the same decision that its own edit tool gets
-/// (`code.edit`, `code.ci-config` for a CI or build file, `commit` when a git commit is made). A card that waits for the
-/// user is a refusal that names it; TOKEN binds the answer to these texts.
+/// (`code.edit`, `code.ci-config` for a CI or build file, `commit` when a git commit is made). All of them are asked at
+/// once: a card that waits for the user is a refusal that names it. TOKEN binds the answer to these texts.
 pub(super) async fn commit(
     f: &dyn Host,
     key: &str,
     root: &Path,
     files: &[String],
-    git: bool,
+    message: Option<&str>,
     token: &str,
 ) -> Result<(), String> {
     use norn::matrix::Action;
@@ -116,21 +135,19 @@ pub(super) async fn commit(
     if files.iter().any(|p| stjorn::runner::git::is_ci_or_build(p)) {
         actions.push(Action::CodeCiConfig);
     }
-    if git {
+    if message.is_some() {
         actions.push(Action::Commit);
     }
     let paths: Vec<String> = files
         .iter()
+        .take(CARD_PATHS)
         .map(|p| root.join(p).to_string_lossy().into_owned())
         .collect();
     let facts: Facts = serde_json::from_value(serde_json::json!({
-        "command": "tx commit", "paths": paths, "diff_hash": token,
+        "command": command(files, message), "paths": paths, "diff_hash": token,
     }))
     .map_err(|e| e.to_string())?;
-    for a in actions {
-        stjorn::manager::gate_in(f, sid, &who, base.clone(), a, None, &facts)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    stjorn::manager::gate_all(f, sid, &who, base, &actions, None, &facts)
+        .await
+        .map_err(|e| e.to_string())
 }

@@ -30,7 +30,7 @@ use spor::overlay::{ABSENT, OverlayEvent, OverlayState, text_hash};
 use spor::{Cause, Store, TakeFrom};
 
 use self::check::{Changed, Commands, Verdict, check, texts_of};
-use self::commit::{Disk, Refusal, Request, git_commit, unsaved_over, write_all};
+use self::commit::{Disk, Refusal, Request, git_commit, unsaved_over, verify, write_all};
 use crate::streams::Service;
 use crate::streams::edit::{Agent, agent_writer, whole_text_events};
 use crate::streams::sessions::DISK_BASE;
@@ -459,7 +459,7 @@ impl Service {
         seat: &Seat,
         set: Arc<ParserSet>,
         commands: Commands,
-        unsaved: hrafn::aside::Unsaved,
+        unsaved: muninn::host::EditorTexts,
     ) -> villa::Result<Verdict> {
         let files = self.overlay_files(seat).await?;
         let root = seat.root.clone();
@@ -472,7 +472,8 @@ impl Service {
                 texts: &texts,
             };
             let mut verdict = check(b, &set, &view, &seen, &commands)?;
-            verdict.unsaved = unsaved_over(b, &Disk, &root, &texts, &unsaved);
+            verdict.unsaved =
+                unsaved_over(b, &Disk, &root, &texts, &unsaved.texts, &unsaved.unplaced);
             villa::Result::Ok(verdict)
         })
         .await??;
@@ -487,6 +488,53 @@ impl Service {
         Ok(verdict)
     }
 
+    /// Whether `commit` with TOKEN would write the files now: the token of the last check, no unsaved editor text and
+    /// each file on the disk as it was. Nothing is written; a disk that differs makes the overlay `Diverged`, as at a
+    /// commit. It comes before the user is asked, so that no card is raised for a commit that is refused anyway.
+    pub(crate) async fn overlay_ready(
+        &self,
+        seat: &Seat,
+        token: &str,
+        unsaved: &muninn::host::EditorTexts,
+    ) -> villa::Result<Result<(), Refusal>> {
+        let state = self.overlay_state(seat).await?;
+        match &state {
+            OverlayState::Checked { token: checked, .. } if checked == token => {}
+            OverlayState::Committing { .. } => return Ok(Err(Refusal::Running)),
+            _ => return Ok(Err(Refusal::StaleToken)),
+        }
+        let files = self.overlay_files(seat).await?;
+        let (texts, base, root) = (texts_of(&files), base_of(&state), seat.root.clone());
+        let (token, unsaved) = (token.to_owned(), unsaved.clone());
+        let ready = crate::clock::blocking(move |b| {
+            verify(
+                b,
+                &Disk,
+                &Request {
+                    root: &root,
+                    token: &token,
+                    texts: &texts,
+                    base: &base,
+                    unsaved: &unsaved.texts,
+                    unplaced: &unsaved.unplaced,
+                },
+            )
+        })
+        .await?;
+        if let Err(Refusal::DiskDiffers { files }) = &ready {
+            let seat = seat.clone();
+            let ev = OverlayEvent::DiskDiffers {
+                files: files.clone(),
+            };
+            self.call(move |_, st| match find(st, &seat)? {
+                Some(s) => st.overlay_event(s, &ev).map(|_| ()),
+                None => Ok(()),
+            })
+            .await??;
+        }
+        Ok(ready)
+    }
+
     /// `commit` of the overlay of SEAT with TOKEN (and a git commit of the files when MESSAGE is given). A refusal leaves the
     /// overlay as it was, except that a disk that differs makes it `Diverged`.
     pub async fn overlay_commit(
@@ -494,7 +542,7 @@ impl Service {
         seat: &Seat,
         token: String,
         message: Option<String>,
-        unsaved: hrafn::aside::Unsaved,
+        unsaved: muninn::host::EditorTexts,
     ) -> villa::Result<Result<Committed, Refusal>> {
         // one step of the store's writer: no change of this session goes in between the check of the token, the texts
         // that are written and the state that says so
@@ -516,7 +564,8 @@ impl Service {
                     token: &token,
                     texts: &texts,
                     base: &base,
-                    unsaved: &unsaved,
+                    unsaved: &unsaved.texts,
+                    unplaced: &unsaved.unplaced,
                 },
             )
         })

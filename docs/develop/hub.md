@@ -6151,8 +6151,11 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
     at `commit` the permissions matrix through `stjorn::manager::gate_in` (`code.edit`, `code.ci-config`, `commit`). A new
     tool that writes files goes through it.
   - **Unsaved editor text** comes from one reader, `laekr::streams::Service::unsaved_texts(root)`, which search and `tx`
-    share: the editors' journals of that checkout, taken into the branch's trunk. A journal that cannot be taken in full
-    is an error that names its file.
+    share: the editors' journals of that checkout, taken into the branch's trunk. It answers `muninn::host::EditorTexts`:
+    the texts by path, and `unplaced`, the journal ids of the documents that the trunk gives no path (`tx commit` refuses
+    a file whose `skra::doc_id_of` is one of them). A journal of a placed file that cannot be taken in full is an error
+    that names the file. `stjorn::manager::gate_all` asks the matrix for all actions of a commit in one call and keeps
+    each yes while another card waits.
 - **Texts that are not on disk.** A query takes one `hrafn::aside::Asides` value at its start (the asking session's
   overlay, then the editor's unsaved texts, through `muninn::host::Host`) and reads these texts in place of the stored rows
   of the same paths: the structural answers parse them (`hrafn::live::read_asides`), the exact engine scans them
