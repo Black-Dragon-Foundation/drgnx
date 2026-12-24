@@ -299,12 +299,10 @@ impl<W: Write + 'static> Serve<W> {
                 });
             }
         }
-        let mine: Vec<String> = self
-            .live
-            .values()
-            // a job whose pool is made is in the sharing from its start under way: its tokens are there when it runs
-            .filter(|l| l.meta.spec.derived.jobserver && !l.ended())
-            .map(|l| l.meta.r.job.clone())
+        // each job once, also with two live attempts. A job whose pool is made is in the sharing from its start under way:
+        // its tokens are there when it runs
+        let mine: Vec<String> = alive
+            .into_iter()
             .filter(|id| self.pool_jobs.get(id).is_some_and(|e| e.fifo.is_some()))
             .collect();
         if mine.is_empty() {
@@ -313,10 +311,7 @@ impl<W: Write + 'static> Serve<W> {
         let mut jobs = vec![];
         for id in &mine {
             let run = m.running.iter().find(|r| &r.id.0 == id);
-            let (Some(e), Some(l)) = (
-                self.pool_jobs.get(id),
-                self.live.values().find(|l| &l.meta.r.job == id),
-            ) else {
+            let (Some(e), Some(l)) = (self.pool_jobs.get(id), self.live_attempt(id)) else {
                 continue;
             };
             jobs.push(forseti::alloc::PoolJob {
@@ -361,13 +356,7 @@ impl<W: Write + 'static> Serve<W> {
         let look: Vec<(String, String)> = look
             .into_iter()
             .filter_map(|id| {
-                let run = self
-                    .live
-                    .values()
-                    .find(|l| l.meta.r.job == id && !l.ended())?
-                    .meta
-                    .r
-                    .run_id();
+                let run = self.live_attempt(&id)?.meta.r.run_id();
                 Some((id, run))
             })
             .collect();

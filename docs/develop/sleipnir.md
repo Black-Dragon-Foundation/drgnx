@@ -2762,7 +2762,9 @@ job-exec writes the verdict, which `serve` reports as `Cancelled`.
 
 **The controller's acts** (allocator design, 5.3.5; `serve::act`, `forseti::control`). The controller holds new starts
 while a pressure is over its hold target, then acts on one job at a time, the rank's first (`rank::order`: lowest
-priority, youngest, acted on least; never a protected job, the health canary or one near its end):
+priority, youngest, acted on least; never a protected job, the health canary, one near its end or one that holds no
+memory). An act names a job and goes to its newest attempt that has not ended (`Serve::live_attempt`, which the pool reads
+too): the runner can still end an older attempt that the hub gave up on, and that one is no target.
 
 - **Slow:** `MemoryHigh` at the job's use and `CPUWeight=1` (`Order::JobSlow`); a slowed job's own stall is the
   intended effect and never moves the controller on.

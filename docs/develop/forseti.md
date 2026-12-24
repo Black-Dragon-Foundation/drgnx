@@ -389,7 +389,8 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   estimate in, by the one room formula; a heavy job, and a light one with no estimate, stay held. A present machine
   holds both.
 - **Stages** (on a window event only, one job per window; the rank is `rank::order`: lowest priority, youngest, fewest
-  actions; a job near its end waits unless it is alone; a protected job is never shed, frozen or killed):
+  actions; a job near its end waits unless it is alone; a protected job is never shed, frozen or killed; a job that
+  holds no memory, because its inputs are still on their way, is never named):
   slow when a slow target is reached and there is a claimant (`memory.high` = `memory.current` of that moment); away
   and dedicated shed one job when a shed target is reached; present freezes one job (with swap, not in its cooldown) or,
   with no swap, kills one when the freeze target is reached. `Slow` goes on to shed or freeze only after four windows
