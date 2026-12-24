@@ -258,8 +258,7 @@ impl Inner {
                     return Some((r, Job::Check));
                 }
                 let paths = taken.hints.get(&r.key)?.iter().cloned().collect();
-                let step = Some(at);
-                Some((r, Job::Recheck { paths, step }))
+                Some((r, Job::Recheck { paths, step: at }))
             })
             .collect();
         // before the step counts as written, or a query could take a tree for current whose job has only begun

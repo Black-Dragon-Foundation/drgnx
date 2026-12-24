@@ -16,8 +16,8 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 use stjorn::host::{
-    AgentSession, Agents, BaseCommit, EndsGap, History, Host, JobEnds, JobMeta, JobMoved, JobPlace,
-    Jobs, MovedTree, Recorded, RunningJob, SlotCounts, Timeline,
+    AgentSession, Agents, BaseCommit, EndsGap, HeldBy, History, Host, JobEnds, JobMeta, JobMoved,
+    JobPlace, Jobs, MovedTree, Projects, Recorded, RunningJob, SlotCounts, Timeline,
 };
 use stofn::caller::Caller;
 use stofn::origin::{HoldSource, Origin};
@@ -132,6 +132,9 @@ impl Host for Front {
     fn jobs(&self) -> &dyn Jobs {
         &self.core
     }
+    fn projects(&self) -> &dyn Projects {
+        self
+    }
 }
 
 impl starf::host::Host for Front {
@@ -220,8 +223,9 @@ impl einherjar::host::Host for Front {
             Arc::new(|_| false),
         )))
     }
-    fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()> {
-        Box::pin(laekr::streams::tap::watch_folder(self, root))
+    fn watch_folder<'a>(&'a self, root: &'a Path, sid: &'a str) -> Boxed<'a, ()> {
+        let session = HeldBy::Session(sid.to_owned());
+        Box::pin(laekr::streams::tap::watch_folder(self, root, session))
     }
     fn finish_pending_reverts(&self) -> Boxed<'_, ()> {
         Box::pin(laekr::undo::revert::finish_pending(self))
@@ -633,17 +637,14 @@ impl JobEnds for RunnerEnds {
 
 /// The edit history's port ([`laekr::host::Host`]).
 impl laekr::host::Host for Front {
-    fn ref_watches(&self) -> &stjorn::refs::RefWatches {
-        &self.ref_watches
-    }
     fn streams(&self) -> &laekr::streams::Hub {
         &self.streams
     }
     fn reverts(&self) -> &laekr::undo::revert::Reverts {
         &self.core.reverts
     }
-    fn taps(&self) -> &laekr::streams::tap::Taps {
-        &self.core.taps
+    fn followed(&self) -> &laekr::streams::tap::Followed {
+        &self.core.followed
     }
     fn parser_set(&self) -> Arc<hrafn::chunk::ParserSet> {
         self.search.parsers().current()
@@ -683,16 +684,13 @@ impl laekr::host::Host for Front {
     fn disks(&self) -> urdr::disk::Disks {
         self.search.disks()
     }
-    fn index_project<'a>(
-        &'a self,
-        root: &'a Path,
-    ) -> Boxed<'a, Result<Arc<muninn::search::project::Project>, Error>> {
-        Box::pin(self.search.project(self, root))
-    }
 }
 
 /// The search service's port ([`muninn::host::Host`]).
 impl muninn::host::Host for Front {
+    fn project_moved(&self, id: &str, m: muninn::host::ProjectMove) -> Result<Option<u64>, String> {
+        self.opens.moved(id, m).map_err(|why| why.to_string())
+    }
     fn door(&self) -> norn::project::Door {
         Front::door(self)
     }

@@ -322,6 +322,13 @@ pub trait Hub: Send + Sync {
         Vec::new()
     }
 
+    /// The integration branches (`work.integration-branches`) of the project that FOLDER is in; an error when its settings
+    /// cannot be read (the branches of no project never stand in for them). The default (a hub with no settings): the
+    /// shipped ones.
+    fn integration_branches(&self, _folder: PathBuf) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async { Ok(vec!["main".to_owned(), "master".to_owned()]) })
+    }
+
     /// What the Extensions catalog says of ID (`pkg:NAME`, `plugin:NAME`): its name and source; `None` for an id it
     /// does not hold.  The default (a hub with no catalog): none.
     fn extension_fact(&self, _id: &str) -> BoxFuture<'_, Option<extensions::ExtensionFact>> {

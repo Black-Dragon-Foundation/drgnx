@@ -396,7 +396,7 @@ fn random(rng: &mut Rng, p: &OpenProjects) -> Event {
             Event::Stop
         };
     }
-    match rng.below(47) {
+    match rng.below(49) {
         0..=5 => asked(&id),
         6 => asked_by(&id, Asker::User),
         7..=14 => sent(&id, epoch),
@@ -412,6 +412,9 @@ fn random(rng: &mut Rng, p: &OpenProjects) -> Event {
         35..=39 => Event::Hold { id, holder },
         40..=41 => Event::Release { id, holder },
         42..=43 => Event::ConnGone { conn },
+        44..=45 => Event::SessionGone {
+            session: format!("s{conn}"),
+        },
         _ => Event::IndexEnded,
     }
 }
@@ -463,6 +466,11 @@ fn the_list_over_random_events() {
                 (Event::ConnGone { conn }, _) => {
                     for set in model.values_mut() {
                         set.retain(|h| !matches!(h, Holder::Editor { conn: c, .. } if c == conn));
+                    }
+                }
+                (Event::SessionGone { session }, _) => {
+                    for set in model.values_mut() {
+                        set.retain(|h| !matches!(h, Holder::Session { id, .. } if id == session));
                     }
                 }
                 (Event::Stop, _) => stopped = true,

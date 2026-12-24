@@ -11,8 +11,9 @@
 //!   can still be known of the list. Each answer that shows files says it ([`Told`]), nothing gets a vector and no pack is
 //!   written. The bypass ends with the problem, and then each project opens again, so what the right list names goes out.
 
+use super::opens::{close_all, not_opened};
 use super::{Hub, Open, error};
-use crate::host::Host;
+use crate::host::{Host, Reopen};
 use crate::search::project::project_id;
 use norn::deny::{Broken, DenyList, DenyState, Holds, RootVerdict};
 use runstav::methods::search as w;
@@ -189,27 +190,20 @@ impl Hub {
         }
     }
 
-    /// The root of each open project, taken in a turn of its slot, so a project that is being opened is in it; with END each
-    /// of them is ended.
-    async fn each_open(&self, end: bool) -> Vec<PathBuf> {
-        let mut roots = Vec::new();
+    /// The id and the root of each open project, taken in a turn of its slot, so a project that is being opened is in it.
+    async fn each_open(&self) -> Vec<(String, PathBuf)> {
+        let mut open = Vec::new();
         for slot in self.projects.all() {
-            let root = slot
-                .turn(move |open| async move {
-                    let root = open.as_ref().map(|o| o.project.root().to_path_buf());
-                    match open {
-                        Some(o) if end => {
-                            o.project.close().await;
-                            (None, root)
-                        }
-                        open => (open, root),
-                    }
-                })
-                .await;
+            let one = slot.turn(move |open| async move {
+                let named = open
+                    .as_ref()
+                    .map(|o| (o.project.id().to_owned(), o.project.root().to_path_buf()));
+                (open, named)
+            });
             // the owner of the turns has ended: the hub stops
-            roots.extend(root.ok().flatten());
+            open.extend(one.await.ok().flatten());
         }
-        roots
+        open
     }
 
     /// Starts, once, the task that follows the deny-list (when both the host and the folders are there): each open
@@ -226,7 +220,7 @@ impl Hub {
         let mut changes = dirs.deny.changes();
         let me = self.this.clone();
         self.shots.spawn("search:deny-follow", async move {
-            let mut ended: Vec<PathBuf> = Vec::new();
+            let mut ended: Vec<(String, PathBuf)> = Vec::new();
             if let (Some(host), Some(hub)) = (weak.upgrade(), me.upgrade()) {
                 hub.delete_refused(&*host).await;
             }
@@ -237,21 +231,24 @@ impl Hub {
                 // a list that changed can deny a path that has an overlay vector: they all go, and the next query makes
                 // those of the paths that the list allows
                 hub.meaning.retain(|_, _| false);
-                let stops = hub.deny().is_err();
-                let mut roots = hub.each_open(stops).await;
-                if stops {
-                    ended.append(&mut roots);
+                if hub.deny().is_err() {
+                    let why = Some(Reopen::DenyListMoved);
+                    ended.extend(close_all(&hub.projects, Some(host), why).await);
                     continue;
                 }
-                roots.append(&mut ended);
-                for root in roots {
+                let mut projects = hub.each_open().await;
+                projects.append(&mut ended);
+                for (id, root) in projects {
                     // a root that the list refuses now is closed, and the error is the next question's
                     let open = hub.project(&*host, &root).await;
                     if open.is_err() && hub.deny().is_err() {
-                        ended.push(root);
-                    } else {
-                        annall::done(open, "search: a project follows the deny-list");
+                        ended.push((id, root));
+                        continue;
                     }
+                    if let Err(e) = &open {
+                        not_opened(&*host, &id, &root, e).await;
+                    }
+                    annall::done(open, "search: a project follows the deny-list");
                 }
                 hub.delete_refused(&*host).await;
             }

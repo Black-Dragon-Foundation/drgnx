@@ -1,8 +1,8 @@
 //! What this crate's code reads of the hub it runs in (`docs/develop/hub.md`, "Crates of the hub"): [`Host`] (which
 //! extends [`Base`]), the hub's parts at or below this crate, and the ports for the calls that go up the layer order ([`Agents`] and
-//! [`AgentSession`] for the sessions, [`Timeline`], [`History`], and [`Jobs`] for the hub's jobs, so that this crate
-//! and the crates above it reach the job runner through no type of its own).  `ratatoskr::Front` implements them all
-//! (`front/hosts.rs`), so a `&Front` is a `&dyn Host` at every call.
+//! [`AgentSession`] for the sessions, [`Timeline`], [`History`], [`Jobs`] for the hub's jobs, so that this crate
+//! and the crates above it reach the job runner through no type of its own, and [`Projects`] for the open projects).
+//! `ratatoskr::Front` implements them all (`front/hosts.rs`), so a `&Front` is a `&dyn Host` at every call.
 //!
 //! Each port method returns owned values or `Arc`s, never a guard: no lock is held across a call into the hub.
 
@@ -69,6 +69,7 @@ pub trait Host: Base + 'static {
     fn timeline(&self) -> &dyn Timeline;
     fn history(&self) -> &dyn History;
     fn jobs(&self) -> &dyn Jobs;
+    fn projects(&self) -> &dyn Projects;
 }
 
 /// A shared host is the host: a `&Arc<dyn Host>` passes where a `&dyn Host` is taken (an unsizing coercion never
@@ -168,6 +169,53 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     fn jobs(&self) -> &dyn Jobs {
         (**self).jobs()
     }
+    fn projects(&self) -> &dyn Projects {
+        (**self).projects()
+    }
+}
+
+/// A project that the hub has open now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenProject {
+    pub id: String,
+    /// The number of this opening: a project that closes and opens again has another one.
+    pub epoch: u64,
+    /// The main checkout.
+    pub root: PathBuf,
+    /// The checkouts to follow: the main one and each one that somebody holds.
+    pub checkouts: Vec<PathBuf>,
+}
+
+/// Who needs a checkout followed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeldBy {
+    /// The agent's session with this id, until it ends.
+    Session(String),
+    /// The editor of this connection, until it closes.
+    Conn(u64),
+}
+
+/// The open projects (docs/develop/hub.md, "Open projects"). A follower reads the list when the bus store
+/// `straumr::PROJECTS` says that it changed. It does its work for one opening of a project, named by its EPOCH: a call
+/// about an opening that is over does nothing.
+pub trait Projects: Send + Sync {
+    /// The projects that are open now, by id.
+    fn open(&self) -> Vec<OpenProject>;
+    /// The events of the project's one watcher from now on; they end when it closes. None: that opening is over.
+    fn events<'a>(
+        &'a self,
+        id: &'a str,
+        epoch: u64,
+    ) -> Boxed<'a, Option<std::sync::mpsc::Receiver<hrafn::WatchEvent>>>;
+    /// The project's watcher watches each of BRANCHES by its ref, whatever checkout is on it. Give a branch once.
+    fn watch_refs<'a>(&'a self, id: &'a str, epoch: u64, branches: Vec<String>) -> Boxed<'a, ()>;
+    /// The checkout TREE joins the project's watcher; the checkout that the index takes as its base is in it already. False:
+    /// it is not watched.
+    fn join<'a>(&'a self, id: &'a str, epoch: u64, tree: hrafn::TreeSpec) -> Boxed<'a, bool>;
+    /// The project of CHECKOUT is open and BY holds the checkout. False: it is not (it does not open, or BY has ended).
+    fn hold<'a>(&'a self, checkout: &'a Path, by: HeldBy) -> Boxed<'a, bool>;
+    /// The session SID ended: it holds nothing any more.
+    fn release(&self, sid: &str);
 }
 
 /// A job the hub starts for a command it doesn't trust (`orch::gates`' runs: the command an agent ran, or the pack's

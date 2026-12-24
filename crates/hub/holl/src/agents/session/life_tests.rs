@@ -146,6 +146,40 @@ fn a_kill_leaves_a_tombstone_and_no_live_session() {
     })
 }
 
+/// Catches: a session that ended and still holds the checkout it worked in, so that the hub follows it for ever. (The list
+/// is told of a project here; no search opens one.)
+#[test]
+fn a_session_that_ends_holds_no_checkout() {
+    use crate::projects::{Asker, Event, Holder, State};
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        let sid = start(&fx).await;
+        let (agents, opens) = (&fx.front.core.agents, &fx.front.opens);
+        let checkout = std::path::PathBuf::from("/w/p");
+        let asked = Event::Asked {
+            id: "p".into(),
+            root: checkout.clone(),
+            by: Asker::Need,
+        };
+        opens.apply(asked).unwrap();
+        let holder = Holder::Session {
+            id: sid.clone(),
+            checkout,
+        };
+        assert!(opens.hold("p", holder, || agents.find_cell(&sid).is_ok()));
+        let holders = || {
+            opens.read(|l| match &l.get("p")?.state {
+                State::Opening { holders, .. } => Some(holders.len()),
+                _ => None,
+            })
+        };
+        assert_eq!(holders(), Some(1), "the session holds it");
+        agents.kill(&sid).await.unwrap();
+        assert_eq!(holders(), Some(0), "the session ended");
+        fx.front.end_now().await;
+    })
+}
+
 /// The norn review's C12: a session's snapshot says when it entered its state as its row keeps it (`since`), so a hub
 /// restart that keeps the state shows the same `since` (the pure restart row is `life_tests`'s).
 #[test]

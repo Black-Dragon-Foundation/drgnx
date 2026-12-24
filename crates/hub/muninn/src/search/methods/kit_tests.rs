@@ -2,7 +2,7 @@
 //! runtime database. What the service broadcasts is kept, and there is no gateway: no server, no vector provider.
 
 use super::Hub;
-use crate::host::{Anchored, Host, VectorsProvider};
+use crate::host::{Anchored, Host, ProjectMove, VectorsProvider};
 use hattr::host::{Base, Boxed};
 use norn::write::memory::anchors::Verdict;
 use runstav::paths::{self, Env};
@@ -27,6 +27,12 @@ pub(super) struct FakeHost {
     pub anchors: Mutex<Option<Anchored>>,
     /// Each verdict that a look handed on, in order.
     pub settled: Mutex<Vec<Verdict>>,
+    /// Each step of a project that the search told, in order.
+    pub moves: Mutex<Vec<ProjectMove>>,
+    /// The newest opening.
+    epoch: Mutex<u64>,
+    /// Why the hub opens no project (none: it opens each).
+    pub refuses: Mutex<Option<String>>,
     /// The owner of the settings' turns.
     tree: saman::tree::Tree,
 }
@@ -63,6 +69,19 @@ impl bifrost::engine::Ledger for NoLedger {
 }
 
 impl Host for FakeHost {
+    /// One project: its epoch is the count of its openings.
+    fn project_moved(&self, _id: &str, m: ProjectMove) -> Result<Option<u64>, String> {
+        if matches!(m, ProjectMove::Opens { .. })
+            && let Some(why) = saman::lock(&self.refuses).clone()
+        {
+            return Err(why);
+        }
+        let opens = u64::from(matches!(m, ProjectMove::Opens { .. }));
+        saman::lock(&self.moves).push(m);
+        let mut epoch = saman::lock(&self.epoch);
+        *epoch += opens;
+        Ok((*epoch > 0).then_some(*epoch))
+    }
     fn door(&self) -> norn::project::Door {
         self.door.clone()
     }
@@ -179,6 +198,9 @@ pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, ur
         overlay: Mutex::default(),
         anchors: Mutex::default(),
         settled: Mutex::default(),
+        moves: Mutex::default(),
+        epoch: Mutex::default(),
+        refuses: Mutex::default(),
         tree: tree.clone(),
     });
     let hub = Hub::new(&tree);

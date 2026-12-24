@@ -3,10 +3,11 @@
 //! test-pattern: D (a temp repository and work.db; git through the hub's own process seam).
 
 use super::*;
+use crate::host::HeldBy;
 use crate::records::fixture::fixed;
+use hattr::host::Boxed;
 use norn::lifecycle::merge::{RefuseWhy, State as MergeState};
 use norn::write::merges::{self, NewMerge};
-use std::path::PathBuf;
 
 fn git_in(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = crate::proc::Command::new("git")
@@ -192,6 +193,127 @@ fn a_look_judges_a_merge_by_its_own_projects_branches() {
         let landed = look(&f.db, &r, &f.settings).await.unwrap();
         assert_eq!(landed.len(), 1, "{landed:?}");
         assert!(matches!(state(&f.db, &id).await, MergeState::Landed { .. }));
+    })
+}
+
+/// One open project, as the hub lists it: its watcher's events are what a test sends, and the branches it was asked to
+/// watch are kept.
+struct OneProject {
+    epoch: u64,
+    root: PathBuf,
+    /// The watcher of each opening that was asked for its events.
+    watchers: std::sync::Mutex<BTreeMap<u64, std::sync::mpsc::Sender<hrafn::WatchEvent>>>,
+    watched: std::sync::Mutex<Vec<(u64, Vec<String>)>>,
+}
+
+impl OneProject {
+    fn at(root: &Path) -> OneProject {
+        OneProject {
+            epoch: 1,
+            root: root.to_owned(),
+            watchers: std::sync::Mutex::default(),
+            watched: std::sync::Mutex::default(),
+        }
+    }
+
+    /// The project closed and opened again: the events of the old opening end.
+    fn reopen(&mut self) {
+        saman::lock(&self.watchers).clear();
+        self.epoch += 1;
+    }
+}
+
+impl Projects for OneProject {
+    fn open(&self) -> Vec<OpenProject> {
+        vec![OpenProject {
+            id: "p".into(),
+            epoch: self.epoch,
+            root: self.root.clone(),
+            checkouts: vec![self.root.clone()],
+        }]
+    }
+    fn events<'a>(
+        &'a self,
+        _id: &'a str,
+        epoch: u64,
+    ) -> Boxed<'a, Option<std::sync::mpsc::Receiver<hrafn::WatchEvent>>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        saman::lock(&self.watchers).insert(epoch, tx);
+        Box::pin(async { Some(rx) })
+    }
+    fn watch_refs<'a>(&'a self, _id: &'a str, epoch: u64, branches: Vec<String>) -> Boxed<'a, ()> {
+        saman::lock(&self.watched).push((epoch, branches));
+        Box::pin(async {})
+    }
+    fn join<'a>(&'a self, _: &'a str, _: u64, _: hrafn::TreeSpec) -> Boxed<'a, bool> {
+        Box::pin(async { true })
+    }
+    fn hold<'a>(&'a self, _: &'a Path, _: HeldBy) -> Boxed<'a, bool> {
+        Box::pin(async { true })
+    }
+    fn release(&self, _: &str) {}
+}
+
+/// The task of the one repository that ME follows has done the looks it was asked for: the project's watcher ends, and
+/// then the task does.
+async fn looked(me: &Following, projects: &OneProject) {
+    saman::lock(&projects.watchers).clear();
+    if let Some(repo) = me.repos.get("p") {
+        repo.task.drained().await;
+    }
+}
+
+/// Catches: a repository that is followed once for the hub's life. The project closes and opens again, and the merge that
+/// landed between the two is seen by the new opening's own look; its refs are watched again in the new watcher.
+#[test]
+fn a_project_that_opens_again_is_followed_again() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let (r, head) = repo(f._dir.path()).await;
+        project_file(&f, &r, "work.integration-branches = [\"next\"]\n").await;
+        let id = queue(&f.db, &r, "next", &head).await;
+        let mut projects = OneProject::at(&r);
+        let mut me = Following::new(f.db.clone(), f.settings.clone());
+        me.step(&projects, false).await;
+        looked(&me, &projects).await;
+        assert!(matches!(state(&f.db, &id).await, MergeState::Queued { .. }));
+
+        merge_into(&r, "task/a", "next").await;
+        projects.reopen();
+        me.step(&projects, false).await;
+        looked(&me, &projects).await;
+        assert!(matches!(state(&f.db, &id).await, MergeState::Landed { .. }));
+        let next = vec!["next".to_owned()];
+        assert_eq!(
+            *saman::lock(&projects.watched),
+            [(1, next.clone()), (2, next)]
+        );
+    })
+}
+
+/// Catches: a waiting merge that a repaired settings file does not move until the next ref event. While the project's file
+/// cannot be read the merge waits; the file is right again, the settings say so, and the merge lands with no ref event.
+#[test]
+fn a_repaired_settings_file_lands_a_waiting_merge() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let (r, head) = repo(f._dir.path()).await;
+        project_file(&f, &r, "work.integration-branches = [\"next\"\n").await;
+        let id = queue(&f.db, &r, "next", &head).await;
+        merge_into(&r, "task/a", "next").await;
+        let projects = OneProject::at(&r);
+        let mut me = Following::new(f.db.clone(), f.settings.clone());
+        me.step(&projects, false).await;
+        assert!(matches!(state(&f.db, &id).await, MergeState::Queued { .. }));
+
+        project_file(&f, &r, "work.integration-branches = [\"next\"]\n").await;
+        me.step(&projects, true).await;
+        looked(&me, &projects).await;
+        assert!(matches!(state(&f.db, &id).await, MergeState::Landed { .. }));
+        assert_eq!(
+            *saman::lock(&projects.watched),
+            [(1, vec!["next".to_owned()])]
+        );
     })
 }
 

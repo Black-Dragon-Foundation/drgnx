@@ -211,6 +211,8 @@ pub enum Event {
     Release { id: String, holder: Holder },
     /// The connection CONN ended: every hold it made ends.
     ConnGone { conn: u64 },
+    /// The session SESSION ended: every hold it made ends.
+    SessionGone { session: String },
     /// The index process ended: nothing is open in it, and no report of it comes any more.
     IndexEnded,
     /// The index process ended too often and is not started any more.
@@ -236,6 +238,23 @@ pub enum Refused {
     EndedIndex,
     /// The index process is not started any more: nothing opens.
     IndexDown,
+}
+
+impl fmt::Display for Refused {
+    /// What the one whose event it is reads.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Refused::Stopping => "the hub stops",
+            Refused::Closing => "the project is being closed; ask again when it is closed",
+            Refused::NotOpen => "the project is not open",
+            Refused::Late => "the report is about an opening that is over",
+            Refused::NotNow => "another project is opened first",
+            Refused::EndedIndex => {
+                return ClosedWhy::OpenFailed(FailKind::EndedIndex).fmt(f);
+            }
+            Refused::IndexDown => return ClosedWhy::IndexDown.fmt(f),
+        })
+    }
 }
 
 /// The list. See the module.
@@ -372,12 +391,12 @@ impl OpenProjects {
                 Ok(s)
             }),
             Event::Release { id, holder } => self.known(&id, |s| keep(s, |h| *h != holder)),
-            Event::ConnGone { conn } => Ok(self.each(|p, _| {
-                p.state = keep(
-                    p.state.clone(),
-                    |h| !matches!(h, Holder::Editor { conn: c, .. } if *c == conn),
-                );
-            })),
+            Event::ConnGone { conn } => {
+                Ok(self.gone(|h| matches!(h, Holder::Editor { conn: c, .. } if *c == conn)))
+            }
+            Event::SessionGone { session } => {
+                Ok(self.gone(|h| matches!(h, Holder::Session { id, .. } if *id == session)))
+            }
             Event::IndexEnded => {
                 let mut ended = Vec::new();
                 let changed = self.each_named(|id, p, newest| {
@@ -482,6 +501,11 @@ impl OpenProjects {
             return Ok(Vec::new());
         }
         self.one(id, Refused::NotOpen, |s, _| Ok(f(s)))
+    }
+
+    /// The holders that ENDED says it of hold nothing any more.
+    fn gone(&mut self, ended: impl Fn(&Holder) -> bool) -> Vec<String> {
+        self.each(|p, _| p.state = keep(p.state.clone(), |h| !ended(h)))
     }
 
     fn each(&mut self, mut f: impl FnMut(&mut Project, &mut u64)) -> Vec<String> {

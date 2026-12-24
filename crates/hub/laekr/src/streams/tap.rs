@@ -1,63 +1,120 @@
-//! The project's watcher for the trees sessions work in: a second reader of its one stream of events (`Project::tap`), never a
-//! second `notify` watcher. It does three things for each project, once: the files that change reach the index's overlays
-//! as hints (the overlay of a worktree is checked again for them), the merge queue's ref watcher reads the same events,
-//! and the integration branches are watched by their refs. A tree joins the project's watcher once.
+//! The checkouts that sessions and editors work in, in their projects' watchers. A project has one watcher, which more
+//! checkouts join; the index's overlays and the merge queue's ref watcher read its one stream of events.
+//!
+//! Who works in a checkout holds it in the hub's list of open projects ([`watch_folder`]), and one task ([`follow`])
+//! brings each checkout that is held into the watcher of its project. A project that closes and opens again has a new
+//! watcher and a new epoch, so the task joins its checkouts again.
 //!
 //! The streams take what changed in a tree from the sessions' claims, never from this watcher.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Weak};
 
-use hrafn::WatchEvent;
+use stjorn::host::{HeldBy, OpenProject};
+use straumr::{Cursor, PROJECTS};
+use tokio::sync::watch;
 
 use crate::host::Host;
 
-/// The projects whose events reach the overlays, and the trees the watchers serve: each once.
+/// How far [`follow`] is: the version of the list of open projects whose checkouts have joined their watchers (none: the
+/// task does not run).
+pub struct Followed(Arc<watch::Sender<Option<u64>>>);
+
+impl Default for Followed {
+    fn default() -> Followed {
+        Followed(Arc::new(watch::Sender::new(None)))
+    }
+}
+
+impl Followed {
+    /// Waits until the task has followed the list as it was at VERSION. No wait when the task does not run: the hub does
+    /// not serve yet, or it stops.
+    async fn at(&self, version: u64) {
+        let mut now = self.0.subscribe();
+        let there = now.wait_for(|at| at.is_none_or(|at| at >= version)).await;
+        drop(there);
+    }
+}
+
+/// The task runs as long as this lives: whoever waits for it goes on when it ends.
+struct Runs(Arc<watch::Sender<Option<u64>>>);
+
+impl Runs {
+    fn followed(&self, version: u64) {
+        self.0.send_replace(Some(version));
+    }
+}
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        self.0.send_replace(None);
+    }
+}
+
+/// The checkouts that are in their project's watcher: for each project, its epoch and the checkouts that joined.
 #[derive(Default)]
-pub struct Taps {
-    projects: Mutex<BTreeSet<PathBuf>>,
-    trees: Mutex<BTreeSet<String>>,
-}
+struct Joined(BTreeMap<String, (u64, BTreeSet<PathBuf>)>);
 
-/// A file that changed in a tree of the project: the tree's key (`hrafn::MAIN_TREE` for the main checkout, else
-/// [`muninn::search::key::worktree_key`]) and the path relative to the tree's root.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Touched {
-    pub worktree: String,
-    pub path: String,
-}
-
-impl muninn::search::project::FileVersion for Touched {
-    fn worktree_path(self) -> (String, String) {
-        (self.worktree, self.path)
+/// The task that keeps each held checkout of the hub HOST's open projects in the watcher of its project, as long as the
+/// hub runs. It wakes when the list of open projects changes.
+pub async fn follow(host: Weak<dyn Host>) {
+    let Some(h) = host.upgrade() else { return };
+    let mut news = h.bus().subscribe([Cursor::start(PROJECTS.into())]);
+    let runs = Runs(h.followed().0.clone());
+    runs.followed(0);
+    drop(h);
+    let mut joined = Joined::default();
+    loop {
+        // the first delivery is the list's head: what was open before is followed too
+        news.next().await;
+        while news.try_next().is_some() {}
+        let version = news.cursors().map(|c| c.version).max().unwrap_or(0);
+        let Some(h) = host.upgrade() else { return };
+        joined.step(&*h).await;
+        runs.followed(version);
     }
 }
 
-/// What the watcher's event EV means to the index's overlays: the file it names. Git moves, locks and a lost queue are the
-/// overlays' own: they watch their trees.
-pub fn touched(ev: &WatchEvent) -> Option<Touched> {
-    match ev {
-        WatchEvent::File { tree, rel } => Some(Touched {
-            worktree: tree.clone(),
-            path: rel.clone(),
-        }),
-        _ => None,
+impl Joined {
+    /// Each checkout that the list of F says to follow, and that is not in its project's watcher yet, joins it. One that
+    /// cannot join is tried again at the next change of the list.
+    async fn step(&mut self, f: &dyn Host) {
+        let open: Vec<OpenProject> = f.projects().open().into_iter().take(0).collect();
+        self.0
+            .retain(|id, (epoch, _)| open.iter().any(|p| p.id == *id && p.epoch == *epoch));
+        for p in open {
+            let (_, joined) = self
+                .0
+                .entry(p.id.clone())
+                .or_insert_with(|| (p.epoch, BTreeSet::new()));
+            for root in p.checkouts {
+                if joined.contains(&root) {
+                    continue;
+                }
+                let Some(gitdir) = git_dir(f, &root).await else {
+                    continue;
+                };
+                let tree = hrafn::TreeSpec {
+                    key: muninn::search::key::worktree_key(&root, &gitdir),
+                    root: root.clone(),
+                    gitdir,
+                };
+                if f.projects().join(&p.id, p.epoch, tree).await {
+                    joined.insert(root);
+                }
+            }
+        }
     }
 }
 
-/// The watcher of the project the git worktree ROOT belongs to serves ROOT (a session starts there): its file events reach
-/// the project's overlays as hints, and the merge queue's ref watcher and the integration branches' refs are watched.
-/// None for a folder that is no git worktree, or one a sandboxed agent touched (plain git never runs there).
-pub async fn watch_folder(f: &dyn Host, root: &Path) {
+/// The git folder of the checkout ROOT. None for a folder that is no git worktree, or one a sandboxed agent touched (plain
+/// git never runs there).
+async fn git_dir(f: &dyn Host, root: &Path) -> Option<PathBuf> {
     let r = root.to_path_buf();
-    let dirs = crate::clock::blocking(move |b| stofn::gitdirs::git_dirs(b, &r))
+    let (git_dir, _common) = crate::clock::blocking(move |b| stofn::gitdirs::git_dirs(b, &r))
         .await
-        .ok()
-        .flatten();
-    let Some((git_dir, _common)) = dirs else {
-        return;
-    };
+        .ok()??;
     // the ledger read waits on work.db's read lock (std, held by others for a while): it runs on a blocking thread, never
     // on a worker (a worker held there stalls the runtime's tasks: `timeline/cap-prunes-finished-first`)
     let (git, handle, r) = (
@@ -70,129 +127,16 @@ pub async fn watch_folder(f: &dyn Host, root: &Path) {
     })
     .await
     .unwrap_or(true);
-    if sandboxed {
-        return;
-    }
-    let key = muninn::search::key::worktree_key(root, &git_dir);
-    if !saman::lock(&f.taps().trees).insert(key.clone()) {
-        return;
-    }
-    let Ok(project) = f.index_project(root).await else {
-        saman::lock(&f.taps().trees).remove(&key);
-        return;
-    };
-    // the tree's key among the project's watcher: main is `MAIN_TREE`, a worktree joins the one watcher under its key
-    let (t, p, g) = (root.to_path_buf(), project.clone(), git_dir);
-    let added = crate::clock::blocking(move |b| {
-        if eitri::fs::canonicalize(b, &t).is_ok_and(|r| r == p.base_root()) {
-            return true;
-        }
-        let spec = hrafn::TreeSpec {
-            key: muninn::search::key::worktree_key(&t, &g),
-            root: t.clone(),
-            gitdir: g,
-        };
-        match p.add_tree(b, spec) {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!("search: {} runs unwatched: {e}", t.display());
-                false
-            }
-        }
-    })
-    .await
-    .unwrap_or(false);
-    if !added {
-        saman::lock(&f.taps().trees).remove(&key);
-        return;
-    }
-    if !saman::lock(&f.taps().projects).insert(project.base_root().to_path_buf()) {
-        return;
-    }
-    // the merge queue's ref watcher reads the same watcher's git events (once per repository)
-    f.ref_watches().watch(
-        project.base_root().to_path_buf(),
-        project.tap(),
-        f.tools().db().clone(),
-        f.settings().clone(),
-    );
-    // the integration branches are watched by their refs: a merge made in a worktree the hub does not watch lands too
-    let watched = project.clone();
-    let branches = match f
-        .settings()
-        .integration_branches_in(project.base_root())
-        .await
-    {
-        Ok(branches) => branches,
-        Err(e) => {
-            tracing::warn!("search: the integration branches are not watched by their refs: {e}");
-            Vec::new()
-        }
-    };
-    annall::done(
-        crate::clock::blocking(move |b| {
-            for branch in &branches {
-                watched.watch_ref(b, branch);
-            }
-        })
-        .await,
-        "the integration branches' ref watches",
-    );
-    // the files that change reach the project's overlays (once per project): one thread owns the blocking read of the tap
-    let (tx, rx) = tokio::sync::broadcast::channel(1024);
-    // the feed's task and the tap's thread are the project's own: its close ends them (the tap's channel closes then)
-    if let Some(feed) = project.feed(rx) {
-        project.own_task(feed);
-    }
-    let tap = project.tap();
-    match saman::spawn_thread("search:tap", move |b| {
-        while let Ok(ev) = saman::recv(b, &tap) {
-            if let Some(t) = touched(&ev)
-                && tx.send(t).is_err()
-            {
-                return;
-            }
-        }
-    }) {
-        Ok(thread) => project.own_thread(thread),
-        Err(e) => {
-            tracing::warn!("search: {} runs unwatched: {e}", root.display());
-            saman::lock(&f.taps().projects).remove(project.base_root());
-        }
-    }
+    (!sandboxed).then_some(git_dir)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // pattern: D
-    #[test]
-    fn a_watcher_event_of_a_file_is_a_hint_for_its_overlay() {
-        let file = WatchEvent::File {
-            tree: "t1".into(),
-            rel: "src/a.rs".into(),
-        };
-        assert_eq!(
-            touched(&file),
-            Some(Touched {
-                worktree: "t1".into(),
-                path: "src/a.rs".into()
-            })
-        );
-        for other in [
-            WatchEvent::Git { tree: "t1".into() },
-            WatchEvent::Rules { tree: "t1".into() },
-            WatchEvent::Lock {
-                tree: "t1".into(),
-                held: true,
-            },
-            WatchEvent::Overflow,
-            WatchEvent::Ref {
-                branch: "main".into(),
-            },
-        ] {
-            assert_eq!(touched(&other), None, "{other:?}");
-        }
+/// WHO works in the checkout ROOT from now on: its project is open and WHO holds the checkout, so the hub follows it.
+/// Returns when it is in the project's watcher (or cannot be). Nothing for a folder that [`git_dir`] has none of.
+pub async fn watch_folder(f: &dyn Host, root: &Path, who: HeldBy) {
+    if git_dir(f, root).await.is_none() || !f.projects().hold(root, who).await {
+        return;
+    }
+    if let Some(list) = f.bus().head(&PROJECTS.into()) {
+        f.followed().at(list.version).await;
     }
 }

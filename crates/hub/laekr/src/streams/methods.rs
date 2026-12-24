@@ -560,7 +560,7 @@ async fn record(
         .map_err(vitni::coord::fail)
 }
 
-pub async fn open(f: &dyn Host, _c: &Caller, p: OpenParams) -> Result<Opened, Error> {
+pub async fn open(f: &dyn Host, c: &Caller, p: OpenParams) -> Result<Opened, Error> {
     let svc = service(f)?;
     let root = PathBuf::from(&p.root);
     if !root.is_absolute() {
@@ -572,9 +572,10 @@ pub async fn open(f: &dyn Host, _c: &Caller, p: OpenParams) -> Result<Opened, Er
         .await
         .and_then(|r| r)
         .map_err(wire)?;
-    // the hub watches the project an editor opens, as it does a folder a session starts in: the index's overlays and the
-    // merge queue's ref watcher
-    super::tap::watch_folder(f, &root).await;
+    // the hub follows the project an editor opens, as it does a folder a session starts in, until the editor's connection
+    // ends
+    let editor = stjorn::host::HeldBy::Conn(c.conn_id);
+    super::tap::watch_folder(f, &root, editor).await;
     record(f, "streams/open", trunk.0, Some(p.branch), None).await?;
     Ok(Opened {
         trunk: trunk.0,
