@@ -1002,7 +1002,8 @@ per job, so `serve` knows which tokens each job holds and can steer them to the 
 parallelism, its fifo, its tokens), made at its admission and dropped, with its folder, at its end. On every look,
 after the controller's step, `serve` shares the controller's token total (the allocator design, 5.3.4, approved by the
 user 2026-12-21: the free cores, the work slice's cpuset less the mode's reserve threads; our own CPU contention never
-lowers it) with `forseti::alloc::share`: work-conserving, each job bounded by its measured parallelism, ordered by
+lowers it) with `forseti::alloc::share`: work-conserving, each job's measured parallelism first (its first share, not a limit: the
+tokens left go out evenly past it, so a lone build holds them all), ordered by
 priority, then the jobs that wait for it (`Derived::dependents`, counted by `leidangr` from the `needs` graph), then the
 time one more token saves (from the key's `wall_p50`); every job that is not frozen keeps its first process, and a
 frozen job holds no token. There is no other count of cores (no `cores − Σ expected`). A rise writes tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs

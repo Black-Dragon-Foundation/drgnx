@@ -1,5 +1,5 @@
-//! test-pattern: pure (D) and property (P): the allocation of the pool's tokens is work-conserving, bounded by each job's
-//! parallelism, and ordered (priority, dependents, gain). Memory is no term of it (the allocator design, 5.3.3). Nothing
+//! test-pattern: pure (D) and property (P): the allocation of the pool's tokens is work-conserving, serves each job's
+//! measured parallelism first, and is ordered (priority, dependents, gain). Memory is no term of it (the allocator design, 5.3.3). Nothing
 //! is read and nothing sleeps; every figure is a number the test gives.
 
 use forseti::Priority;
@@ -22,7 +22,8 @@ fn bound(j: &PoolJob, total: u32) -> u32 {
 }
 
 /// [D] pure: a build that two jobs wait for takes the spare tokens before the test that nobody waits for; a P2 job that
-/// arrives takes its tokens at once; when the build ends its tokens go to the test, and what no job can use is spare.
+/// arrives takes its tokens at once; when the build ends its tokens go to the test, and what is past the measures is
+/// spread.
 /// The total is 12, each job's first process included.
 #[test]
 fn three_jobs_on_a_fake_machine_follow_the_order_and_waste_nothing() {
@@ -35,10 +36,10 @@ fn three_jobs_on_a_fake_machine_follow_the_order_and_waste_nothing() {
     // the P2 job arrives: it is served first, the build keeps its bound, the test gives way
     let s = share(&[build.clone(), test.clone(), lint.clone()], 12);
     assert_eq!(s.tokens, vec![8, 2, 2]);
-    // the build ends: the test grows to its bound, and the rest is spare
+    // the build ends: the test grows to its measure, and the two tokens left go one to each job
     let s = share(&[test, lint], 12);
-    assert_eq!(s.tokens, vec![8, 2]);
-    assert_eq!(s.spare_cores, 2);
+    assert_eq!(s.tokens, vec![9, 3]);
+    assert_eq!(s.spare_cores, 0);
 }
 
 /// [D] pure: priority comes before the critical path, and the critical path before the gain.
@@ -147,11 +148,11 @@ fn spec() -> impl Strategy<Value = Spec> {
 }
 
 proptest! {
-    /// [P] For any jobs and total: each job has at least its own process and at most its bound; the total is never
-    /// passed; the answer is the same for the same input; and it is work-conserving: a token is left only when every
-    /// job is at its bound.
+    /// [P] For any jobs and total: each job has at least its own process; the total is never passed; the answer is the
+    /// same for the same input; no token is left; and a job has more than its measure only when every job has its own,
+    /// with the tokens past the measures spread evenly.
     #[test]
-    fn shares_are_bounded_work_conserving_and_deterministic(
+    fn shares_are_work_conserving_measured_first_and_deterministic(
         specs in proptest::collection::vec(spec(), 1..6),
         total in 1u32..40,
     ) {
@@ -161,23 +162,21 @@ proptest! {
         prop_assert_eq!(s.tokens.len(), jobs.len());
         let cap = total.max(u32::try_from(jobs.len()).unwrap_or(u32::MAX));
         let used: u32 = s.tokens.iter().sum();
-        prop_assert!(used <= cap, "{:?} cap {}", s, cap);
-        for (j, t) in jobs.iter().zip(&s.tokens) {
-            prop_assert!(*t >= 1 && *t <= bound(j, total).max(1), "{:?} {}", j, t);
-        }
-        prop_assert_eq!(s.spare_cores, total.saturating_sub(used));
-        if used < cap {
-            for (j, t) in jobs.iter().zip(&s.tokens) {
-                prop_assert!(
-                    *t == bound(j, total).max(1),
-                    "a token is free while {:?} (tokens {}) could use it: {:?}", j, t, s
-                );
-            }
-        }
+        prop_assert_eq!(used, cap, "no token is left: {:?}", s);
+        prop_assert_eq!(s.spare_cores, 0);
+        prop_assert!(s.tokens.iter().all(|t| *t >= 1), "{:?}", s);
+        // how far each job is past its measure (under it: negative)
+        let past: Vec<i64> = jobs
+            .iter()
+            .zip(&s.tokens)
+            .map(|(j, t)| i64::from(*t) - i64::from(bound(j, total)))
+            .collect();
+        let (least, most) = (past.iter().min().unwrap(), past.iter().max().unwrap());
+        prop_assert!(*most <= 0 || (*least >= 0 && most - least <= 1), "{:?}: {:?}", past, s);
     }
 
     /// [P] With one extra token, the token goes to the first job in the order (priority, dependents, gain, then the
-    /// earlier one) among those that can still use one.
+    /// earlier one) among those under their measure, or among all when each has its own.
     #[test]
     fn the_one_spare_token_goes_first_in_the_order(
         specs in proptest::collection::vec(spec(), 1..6),
@@ -186,8 +185,9 @@ proptest! {
         let total = u32::try_from(jobs.len()).unwrap() + 1;
         let s = share(&jobs, total);
         let mut best: Option<usize> = None;
+        let none_under = jobs.iter().all(|j| bound(j, total) < 2);
         for (i, j) in jobs.iter().enumerate() {
-            if bound(j, total) < 2 {
+            if bound(j, total) < 2 && !none_under {
                 continue;
             }
             let better = match best {
@@ -204,9 +204,6 @@ proptest! {
                 best = Some(i);
             }
         }
-        match best {
-            Some(b) => prop_assert_eq!(s.tokens[b], 2, "{:?}", s),
-            None => prop_assert_eq!(s.tokens.iter().sum::<u32>(), u32::try_from(jobs.len()).unwrap()),
-        }
+        prop_assert_eq!(s.tokens[best.unwrap()], 2, "{:?}", s);
     }
 }

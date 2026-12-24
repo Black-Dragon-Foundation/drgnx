@@ -7,8 +7,8 @@
 //!     are written on the control class, one size at a time.
 //!   - **Tokens, not caps.** On every look, after the controller's step, [`forseti::alloc::share`] says how many
 //!     processes each job may run out of the controller's token total (the allocator design, 5.3.4: the free cores):
-//!     work-conserving, bounded by the job's measured parallelism, ordered by
-//!     priority, dependents and gain; a frozen job holds no token. A job's
+//!     work-conserving, each job's measured parallelism first (its first share, not a limit), then the rest evenly,
+//!     ordered by priority, dependents and gain; a frozen job holds no token. A job's
 //!     memory cap is a fixed guard ([`job_limits`]) that no sizing raises or lowers.
 //!   - **Per job, so the count is known.** One shared fifo cannot say who holds a token and cannot steer one to the job
 //!     that finishes the check soonest; a fifo per job can: `serve` wrote its tokens.
@@ -118,7 +118,7 @@ pub(super) struct Fifo {
 
 /// One job of the pool.
 pub(super) struct Entry {
-    /// The key's measured parallelism: the most tokens the job can use (none: the machine's cores).
+    /// The key's measured parallelism: the job's first share of the tokens (none: the machine's cores).
     pub(super) parallel: Option<f64>,
     /// Its fifo, made with its first start.
     fifo: Option<Fifo>,

@@ -303,12 +303,15 @@ a timer or a count of runs.
   of a key with no memory figure, the warm mode (earned, or how many of the newest runs in a row were warm), and each
   `oom` attempt with its end.
 - **The allocation** (`alloc`, pure): `share(&[PoolJob], total)` says how many parallel processes each pool job holds
-  out of the controller's token total (5.3.4: the free cores): work-conserving, each job bounded by `ceil(parallel)`
-  (else the whole total), by priority, then dependents (`Derived::dependents`), then the time one more token saves;
-  every job that is not frozen keeps its first process, and a frozen job holds none. No memory term sizes the tokens:
+  out of the controller's token total (5.3.4: the free cores): work-conserving. Each job's first share is `ceil(parallel)`
+  (else the whole total), by priority, then dependents (`Derived::dependents`), then the time one more token saves; the
+  tokens left after every first share go out evenly past it. The measure (`par_peak`) is no limit: it comes from passes
+  that had few tokens too, so as a limit it only fell (2026-12-24: a build ran on one token of 24 for hours). A job
+  that arrives gets its first share at the next look, and the others give their tokens back as their processes end.
+  Every job that is not frozen keeps its first process, and a frozen job holds none. No memory term sizes the tokens:
   memory is the start rule's alone. `sleipnir` keeps the fifos (`Derived::jobserver` jobs take part), one for each job.
-- **The grant's `{jobs}`** (`grant::grant_for(spec, est_mib, guard_mib, machine_cores)`): the key's `par_peak` within
-  the pack's `cores` range, never above the machine's cores; the jobserver's tokens bound what runs (the 2026-12-21
+- **The grant's `{jobs}`** (`grant::grant_for(spec, est_mib, guard_mib, machine_cores)`): the top of the pack's `cores`
+  range, never above the machine's cores; the jobserver's tokens bound what runs (the 2026-12-21
   old-code audit, L13). A pass whose parallelism reached its tokens (`RowSizing::tokens`, `rq_history.tokens_max`) was
   bound by them and gives no `par_peak`.
 
