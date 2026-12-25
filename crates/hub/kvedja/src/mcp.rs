@@ -488,9 +488,16 @@ fn strip_nulls(mut v: Value) -> Value {
     v
 }
 
-/// The hashes of RANGES under ROOT when the tool's answers carry handles; none (and no question asked) otherwise.
-async fn hashes_for(ctx: &SearchCtx, root: &Path, mut ranges: Vec<(String, u32, u32)>) -> Hashes {
-    if !ctx.handles {
+/// The hashes of RANGES under ROOT when the tool's answers carry handles; none (and no question asked) otherwise. None either
+/// when VIEW is the main checkout in place of the worktree ROOT: a handle would have the hash of the worktree's lines, which
+/// the answer does not show, and a change through it would write over text that nobody read.
+async fn hashes_for(
+    ctx: &SearchCtx,
+    view: &w::QueryView,
+    root: &Path,
+    mut ranges: Vec<(String, u32, u32)>,
+) -> Hashes {
+    if !ctx.handles || view.in_place_of().is_some() {
         return Hashes::new();
     }
     ranges.sort();
@@ -550,10 +557,11 @@ pub fn render_at(a: &w::QueryAnswer, hashes: &Hashes) -> String {
 /// [`render_at`]; with LINE_HASHES, each exact line carries the hash of its text (`path:line@hash: text`), which `change
 /// replace` takes as the proof that the line is still the one shown.
 fn render_marked(a: &w::QueryAnswer, hashes: &Hashes, line_hashes: bool) -> String {
-    let mut out = String::new();
-    if a.hits.is_empty() && a.exact.is_empty() {
-        out.push_str(&nothing(&a.view, "no results"));
-    }
+    let mut out = if a.hits.is_empty() && a.exact.is_empty() {
+        nothing(&a.view, "no results")
+    } else {
+        caution(&a.view)
+    };
     for e in a.exact.iter().take(EXACT_SHOWN) {
         let hash = if line_hashes {
             format!("@{}", hefill::handle::line_hash(&e.text))
@@ -714,7 +722,7 @@ impl Tool<SearchCtx> for Search {
                         .iter()
                         .map(|h| (h.path.clone(), h.line_start, h.line_end))
                         .collect();
-                    let hashes = hashes_for(ctx, &root, ranges).await;
+                    let hashes = hashes_for(ctx, &answer.view, &root, ranges).await;
                     ToolResult::Ok {
                         text: render_marked(&answer, &hashes, ctx.handles),
                         structured: serde_json::to_value(&answer).ok(),
@@ -751,6 +759,17 @@ fn nothing(view: &w::QueryView, plain: &str) -> String {
     }
 }
 
+/// The first line of an answer that shows the main checkout's text in place of a worktree's: an agent that changes a file by
+/// it would go by lines that its worktree may not have. Nothing for any other answer.
+fn caution(view: &w::QueryView) -> String {
+    view.in_place_of().map_or_else(String::new, |key| {
+        format!(
+            "CAUTION: this is the main checkout's text, not your worktree's ({key}): text and line numbers can differ. \
+             The worktree is being indexed now. Read the lines in your worktree before you change them.\n"
+        )
+    })
+}
+
 /// `search/symbols`' text answer: a head line when the match was not exact, then each definition's place, kind,
 /// name, the definition around it and its doc line, with its signature below. With `names`, a group per name: `NAME:`
 /// and its definitions, or `NAME: not found`. With none found and a grammar that is not built, it is not known.
@@ -760,7 +779,12 @@ pub fn render_symbols(a: &w::SymbolsAnswer) -> String {
 
 /// [`render_symbols`] with each definition's first line ending in its handle.
 pub fn render_symbols_at(a: &w::SymbolsAnswer, hashes: &Hashes) -> String {
-    let mut out = String::new();
+    let mut found = a.by_name.iter().flatten().flat_map(|g| &g.symbols);
+    let mut out = if a.symbols.is_empty() && found.next().is_none() {
+        String::new()
+    } else {
+        caution(&a.fresh.view)
+    };
     if a.matched != w::NameMatch::Exact {
         let m = serde_json::to_value(a.matched)
             .ok()
@@ -829,10 +853,12 @@ pub fn render_outline(a: &w::OutlineAnswer) -> String {
 
 /// [`render_outline`] with each definition's line ending in its handle.
 pub fn render_outline_at(a: &w::OutlineAnswer, hashes: &Hashes) -> String {
-    let mut out = format!("{} ({}){}\n", a.path, a.lang, source_mark(a.source));
-    if a.entries.is_empty() {
-        out.push_str(&nothing(&a.fresh.view, "no definitions"));
-    }
+    let head = format!("{} ({}){}\n", a.path, a.lang, source_mark(a.source));
+    let mut out = if a.entries.is_empty() {
+        head + &nothing(&a.fresh.view, "no definitions")
+    } else {
+        caution(&a.fresh.view) + &head
+    };
     for e in &a.entries {
         out.push_str(&format!(
             "{}{}-{}  {}  {}{}{}\n",
@@ -1018,7 +1044,7 @@ impl Tool<SearchCtx> for Symbols {
                             .chain(answer.by_name.iter().flatten().flat_map(|g| &g.symbols))
                             .map(|s| (s.path.clone(), s.line_start, s.line_end))
                             .collect();
-                        let hashes = hashes_for(ctx, &root, ranges).await;
+                        let hashes = hashes_for(ctx, &answer.fresh.view, &root, ranges).await;
                         ToolResult::Ok {
                             text: render_symbols_at(&answer, &hashes),
                             structured: Some(v),
@@ -1112,7 +1138,7 @@ impl Tool<SearchCtx> for OutlineTool {
                             .iter()
                             .map(|e| (answer.path.clone(), e.line_start, e.line_end))
                             .collect();
-                        let hashes = hashes_for(ctx, &root, ranges).await;
+                        let hashes = hashes_for(ctx, &answer.fresh.view, &root, ranges).await;
                         ToolResult::Ok {
                             text: render_outline_at(&answer, &hashes),
                             structured: Some(v),
@@ -1129,7 +1155,8 @@ impl Tool<SearchCtx> for OutlineTool {
 /// `search/map`'s text answer: the map (its last line has the counts and the estimate), then the freshness line.
 pub fn render_map(a: &w::MapAnswer) -> String {
     format!(
-        "{}\n\n{}\n{}",
+        "{}{}\n\n{}\n{}",
+        caution(&a.fresh.view),
         a.text,
         fresh_line(&a.fresh),
         notice_line(a.notice.as_deref())
@@ -1145,7 +1172,14 @@ pub fn render_usages(name: &str, a: &w::UsagesAnswer) -> String {
 
 /// [`render_usages`] with each using file's line ending in the handle of that line.
 pub fn render_usages_at(name: &str, a: &w::UsagesAnswer, hashes: &Hashes) -> String {
-    let mut out = String::new();
+    let mut groups = a.by_name.iter().flatten();
+    let found = !(a.defined.is_empty() && a.usages.is_empty())
+        || groups.any(|g| !(g.defined.is_empty() && g.usages.is_empty()));
+    let mut out = if found {
+        caution(&a.fresh.view)
+    } else {
+        String::new()
+    };
     match &a.by_name {
         Some(groups) => {
             for g in groups {
@@ -1416,7 +1450,7 @@ impl Tool<SearchCtx> for FindUsages {
                             .chain(answer.by_name.iter().flatten().flat_map(|g| &g.usages))
                             .map(|u| (u.path.clone(), u.line, u.line))
                             .collect();
-                        let hashes = hashes_for(ctx, &root, ranges).await;
+                        let hashes = hashes_for(ctx, &answer.fresh.view, &root, ranges).await;
                         ToolResult::Ok {
                             text: render_usages_at(
                                 a.name.as_deref().unwrap_or(""),

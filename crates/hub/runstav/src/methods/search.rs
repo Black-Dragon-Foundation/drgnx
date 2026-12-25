@@ -183,13 +183,26 @@ pub struct QueryViewLag {
 }
 
 impl QueryView {
+    /// The worktree that the question was about, when it has no rows of its own yet: the main checkout's text and lines are
+    /// the answer.
+    pub fn in_place_of(&self) -> Option<&str> {
+        self.worktree.as_deref().filter(|_| self.state == "seeding")
+    }
+
     /// The part of an answer's last line that is about the view: `worktree KEY at HEAD: N files differ from the base at
-    /// BASE` (or `base at BASE`), then `exact`, or each lag as `lags: why: paths`. Every tool prints this, so none says
-    /// "current" without the view having said so.
+    /// BASE` (or `base at BASE`, with the worktree it answers in place of), then `exact`, or each lag as `lags: why:
+    /// paths`. Every tool prints this, so none says "current" without the view having said so.
     pub fn line(&self) -> String {
         let short = |c: &str| c.chars().take(7).collect::<String>();
         let base = self.base.as_deref().map(short);
         let mut out = match (&self.worktree, &self.at) {
+            _ if self.in_place_of().is_some() => {
+                let base = base.map_or("base".to_string(), |b| format!("base at {b}"));
+                format!(
+                    "{base} in place of worktree {}",
+                    self.in_place_of().unwrap_or_default()
+                )
+            }
             (Some(key), at) => {
                 let at = at
                     .as_deref()
@@ -2861,6 +2874,23 @@ mod tests {
         assert!(
             line.ends_with("; lags: saved files not parsed yet: a.rs, b.rs (+3 more)"),
             "{line}"
+        );
+        let opens = QueryView {
+            state: "seeding".into(),
+            at: None,
+            ..view_of(
+                Some("standards"),
+                vec![QueryViewLag {
+                    why: "seeding".into(),
+                    files: vec![],
+                    more: 0,
+                }],
+            )
+        };
+        assert_eq!(
+            opens.line(),
+            "base at a96363f in place of worktree standards; lags: the worktree is opened now and its first rows are \
+             being made, the base answers"
         );
         let git = QueryViewLag {
             why: "git-locked".into(),
