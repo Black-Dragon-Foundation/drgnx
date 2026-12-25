@@ -412,7 +412,7 @@ it was recorded in, and computes the steps it rests on. `work/conclusions {sessi
 (docs/develop/bus.md): a change of the list is a `bus/change` naming the machines (types in
 `runstav/src/methods/work.rs`).
 
-- `Registry` is pure: `report(r, now)`, `expire(now) -> names`, `set_local(slots)`, `list()`; `local` is always first
+- `Registry` is pure: `report(r, now)`, `expire(now) -> names`, `set_local(pool)`, `list()`, `read()`; `local` is always first
   and never expires. `Machines` holds one behind a lock in `Core`.
 - The map hears the list with each runner's fact (`MachineFact.runner`: trust, state, jobs, icon, cost; `slots` and
   `used` are the runner's cores and jobs), from `Registry::map_facts` (`feed_map`, on every change of the runners, every
@@ -436,8 +436,11 @@ it was recorded in, and computes the steps it rests on. `work/conclusions {sessi
   (the pool does not say which job). The hub refreshes it, and drops expired reports, on every
   `machines/report` and `machines/list`, and every 2 s (`work::machines::run`, which waits on the clock only, a task named
   `machines:run` on the hub's clock, so `__test_advance` moves it). A change of the list is one `bus/change` of `machines`, and only
-  when it changed. The start seeds the local slots (`work::machines::seed`, once the job runner is open and before
-  anything is served), so the slots a hub starts with are its first list, not a change: a quiet hub sends none.
+  when it changed. The start seeds the local slots (`work::machines::seed`, before anything is served). The jobs service
+  can still be starting then: the list has one slot that says so, until the pool's first answer. That answer is the
+  list's first state and not a change, so a quiet hub sends none; but a client that read the list before it
+  (`Registry::read`, from `machines/list`) hears one change. A jobs service that goes away later, or comes back, is a
+  change.
 - The CLI is `ratatoskr machines report --machine M --ttl S [--json FILE|-]` (`machines_cli`): exit 0, 1 on a hub
   error, 2 on bad arguments. jobq calls it; its side is jobq's plan.
 - Tests: `registry::*` (pattern D), `machines_cli::parses_and_reports` (D), conformance

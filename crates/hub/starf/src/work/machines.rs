@@ -31,9 +31,45 @@ pub const LOCAL: &str = "local";
 #[derive(Debug, Default)]
 pub struct Registry {
     remote: BTreeMap<String, Reported>,
-    local: Vec<Slot>,
+    local: Local,
     /// The runners the hub keeps (`runners/registry`): listed after `local`, never expiring.
     runners: Vec<String>,
+}
+
+/// What the job pool said of the local slots.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pool {
+    /// Its slots.
+    Slots(Vec<Slot>),
+    /// It gave none (it is not open yet, or the jobs service did not answer): what the list shows in their place.
+    NoAnswer(Vec<Slot>),
+}
+
+/// The local machine's slots. The jobs service starts beside the hub, so the hub can serve before the pool's first
+/// answer. That answer is the list's first state, and a change only for a client that read the list before it.
+#[derive(Debug)]
+enum Local {
+    /// No answer of the pool yet: the list shows `shows`; `read` once a client was given it.
+    Awaited { shows: Vec<Slot>, read: bool },
+    /// The pool answered. What it says from now on is a change, also that it is away.
+    Known(Vec<Slot>),
+}
+
+impl Default for Local {
+    fn default() -> Local {
+        Local::Awaited {
+            shows: Vec::new(),
+            read: false,
+        }
+    }
+}
+
+impl Local {
+    fn slots(&self) -> &[Slot] {
+        match self {
+            Local::Awaited { shows: slots, .. } | Local::Known(slots) => slots,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -81,11 +117,27 @@ impl Registry {
         gone
     }
 
-    /// The local machine's slots as the job pool has them now. True when that changed the list.
-    pub fn set_local(&mut self, slots: Vec<Slot>) -> bool {
-        let changed = self.local != slots;
-        self.local = slots;
-        changed
+    /// The local machine's slots as POOL says now. True when that is a change to tell: the slots are other ones, and
+    /// the pool had answered before or a client has read the list ([`Registry::read`]).
+    pub fn set_local(&mut self, pool: Pool) -> bool {
+        let first = matches!(self.local, Local::Awaited { read: false, .. });
+        let (Pool::Slots(slots) | Pool::NoAnswer(slots)) = &pool;
+        let changed = self.local.slots() != slots;
+        self.local = match (pool, &self.local) {
+            (Pool::NoAnswer(shows), Local::Awaited { read, .. }) => {
+                Local::Awaited { shows, read: *read }
+            }
+            (Pool::Slots(slots) | Pool::NoAnswer(slots), _) => Local::Known(slots),
+        };
+        changed && !first
+    }
+
+    /// The list for a client: what differs from it later is a change that client must hear.
+    pub fn read(&mut self) -> Vec<Machine> {
+        if let Local::Awaited { read, .. } = &mut self.local {
+            *read = true;
+        }
+        self.list()
     }
 
     /// The hub's runners, by name. True when that changed the list.
@@ -104,7 +156,7 @@ impl Registry {
     pub fn list(&self) -> Vec<Machine> {
         let mut v = vec![Machine {
             machine: LOCAL.to_string(),
-            slots: self.local.clone(),
+            slots: self.local.slots().to_vec(),
             local: true,
             lease_until: None,
         }];
@@ -168,48 +220,45 @@ impl Machines {
 }
 
 /// The local pool as slots: one per agent-job slot, the busy ones held by "a job" (the pool does not say which).
-async fn local_slots(f: &dyn Host) -> Vec<Slot> {
+async fn local_slots(f: &dyn Host) -> Pool {
     let stjorn::host::SlotCounts { total, free } = match f.jobs().slot_counts().await {
         Ok(Some(counts)) => counts,
-        Ok(None) => return Vec::new(),
+        Ok(None) => return Pool::NoAnswer(Vec::new()),
         // no answer is not "no slots": one slot that says why
         Err(e) => {
-            return vec![Slot {
+            return Pool::NoAnswer(vec![Slot {
                 id: LOCAL.to_string(),
                 holder: Some(e.message().to_string()),
                 kind: "agent-job".to_string(),
-            }];
+            }]);
         }
     };
-    (0..total)
-        .map(|i| Slot {
-            id: format!("{LOCAL}-{}", i + 1),
-            holder: (i < total.saturating_sub(free)).then(|| "job".to_string()),
-            kind: "agent-job".to_string(),
-        })
-        .collect()
+    let slots = (0..total).map(|i| Slot {
+        id: format!("{LOCAL}-{}", i + 1),
+        holder: (i < total.saturating_sub(free)).then(|| "job".to_string()),
+        kind: "agent-job".to_string(),
+    });
+    Pool::Slots(slots.collect())
 }
 
 /// Bring the registry up to date (the local pool, expiries) and tell the subscribers when the list changed.
-async fn refresh(f: &dyn Host) -> Vec<Machine> {
+async fn refresh(f: &dyn Host) {
     let local = local_slots(f).await;
     let (list, changed) = {
         let mut g = f.machines().lock();
         let before = g.list();
         g.expire(clock::wall_secs());
-        g.set_local(local);
-        let after = g.list();
-        let changed = before != after;
-        (after, changed)
+        let expired = before != g.list();
+        let changed = g.set_local(local) || expired;
+        (g.list(), changed)
     };
     if changed {
         f.machines().transition(&list);
     }
-    list
 }
 
-/// The local slots the hub starts with, read once the job pool is open and before anything is served: they are the
-/// list's first state, not a change, so the first sweep publishes no change.
+/// The local slots the hub starts with, read before anything is served. The jobs service may still be starting then:
+/// the list says so, and its first answer is taken by a later refresh ([`Registry::set_local`]).
 pub async fn seed(f: &dyn Host) {
     let local = local_slots(f).await;
     f.machines().lock().set_local(local);
@@ -254,8 +303,9 @@ pub async fn report(f: &dyn Host, _: &Caller, p: MachineReport) -> Result<Machin
 
 /// `machines/list`.
 pub async fn list(f: &dyn Host, _: &Caller, _: Empty) -> Result<MachinesList, Error> {
+    refresh(f).await;
     Ok(MachinesList {
-        machines: refresh(f).await,
+        machines: f.machines().lock().read(),
     })
 }
 
@@ -458,15 +508,53 @@ mod tests {
         assert!(reg.expire(f64::MAX).is_empty());
         let l = reg.list();
         assert_eq!((l[0].machine.as_str(), l[0].local), (LOCAL, true));
-        let slot = Slot {
-            id: "local-1".into(),
-            holder: Some("job".into()),
-            kind: "agent-job".into(),
-        };
-        assert!(reg.set_local(vec![slot.clone()]));
-        assert!(!reg.set_local(vec![slot]));
+        reg.set_local(slots("job"));
         assert!(reg.expire(f64::MAX).is_empty());
         assert_eq!(reg.list()[0].slots.len(), 1);
+    }
+
+    fn one(holder: &str) -> Vec<Slot> {
+        vec![Slot {
+            id: "local-1".into(),
+            holder: Some(holder.into()),
+            kind: "agent-job".into(),
+        }]
+    }
+
+    fn slots(holder: &str) -> Pool {
+        Pool::Slots(one(holder))
+    }
+
+    fn away(why: &str) -> Pool {
+        Pool::NoAnswer(one(why))
+    }
+
+    /// [D] pure: the pool's first answer is the list's first state and no change, also after answers that failed; from
+    /// then on other slots, and a pool that is away, are changes.
+    #[test]
+    fn the_first_answer_of_the_pool_is_no_change() {
+        let mut reg = Registry::default();
+        assert!(!reg.set_local(away("starting")));
+        assert!(!reg.set_local(away("in backoff")));
+        assert_eq!(reg.list()[0].slots, one("in backoff"));
+        assert!(!reg.set_local(slots("a")), "the first state");
+        assert_eq!(reg.list()[0].slots, one("a"));
+        assert!(!reg.set_local(slots("a")), "the same slots");
+        assert!(reg.set_local(slots("b")), "a job started or ended");
+        assert!(reg.set_local(away("down")), "the pool went away");
+        assert!(reg.set_local(slots("b")), "and came back");
+    }
+
+    /// [D] pure: a client that read the list before the pool's first answer hears of that answer.
+    #[test]
+    fn a_list_read_before_the_first_answer_changes_with_it() {
+        let mut reg = Registry::default();
+        reg.set_local(away("starting"));
+        assert_eq!(reg.read()[0].slots, one("starting"));
+        assert!(!reg.set_local(away("starting")), "the same words");
+        assert!(reg.set_local(away("in backoff")), "other words");
+        assert!(reg.set_local(slots("a")), "the first answer");
+        assert!(!reg.set_local(slots("a")));
     }
 
     /// [D] pure: the card a move of a running job opens names the job, where it would go and where it runs, and offers
