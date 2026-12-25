@@ -11,6 +11,7 @@ use crate::{Handle, Mode, Schema, Store, StoreSpec};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const MIB: u64 = 1 << 20;
 
@@ -29,6 +30,18 @@ fn open_on(
     before: Option<Before>,
     disks: &Disks,
 ) -> (Store, Handle) {
+    open_as(b, dir, hard, before, disks, &BLOBS)
+}
+
+/// [`open_on`] with the file of SCHEMA.
+fn open_as(
+    b: &saman::Blocking,
+    dir: &Path,
+    hard: u64,
+    before: Option<Before>,
+    disks: &Disks,
+    schema: &'static Schema,
+) -> (Store, Handle) {
     let limits = Limits {
         wal_warn: hard / 2,
         wal_clear: hard / 4,
@@ -38,7 +51,7 @@ fn open_on(
     let spec = StoreSpec {
         path: dir.join("log.db"),
         mode: Mode::ReadWrite { file_mode: 0o600 },
-        schema: Some(&BLOBS),
+        schema: Some(schema),
     };
     let opts = Opts {
         limits,
@@ -80,6 +93,175 @@ async fn shutdown(store: Store) {
         .unwrap();
 }
 
+/// Four askers until STOP: always some question reads, each with a snapshot of its own time.
+fn questions(h: &Handle, stop: &Arc<AtomicBool>) -> Vec<saman::Task<()>> {
+    let ask = |_| {
+        let (h, stop) = (h.clone(), stop.clone());
+        saman::spawn("urdr-test-ask", async move {
+            while !stop.load(Ordering::SeqCst) {
+                h.read(|c| {
+                    Ok(c.query_row(
+                        "with recursive n(i) as (select 1 union all select i + 1 from n where i < 20000)
+                         select count(*) + (select count(*) from t) from n",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )?)
+                })
+                .await
+                .unwrap();
+            }
+        })
+    };
+    (0..4).map(ask).collect()
+}
+
+/// What [`load`] saw.
+struct Seen {
+    /// The largest log, in bytes.
+    largest: u64,
+    /// The interactive writes that were at a cut (the log was smaller after them than before), and the others.
+    at_cut: Vec<Duration>,
+    other: Vec<Duration>,
+}
+
+/// The whole load at once: MIB MiB of background writes, questions that overlap, and small interactive writes with PAUSE
+/// between them, until the background work is done.
+async fn load(h: &Handle, dir: &Path, mib: usize, pause: Duration) -> Seen {
+    let stop = Arc::new(AtomicBool::new(false));
+    let asking = questions(h, &stop);
+    let work = {
+        let (h, stop) = (h.background(), stop.clone());
+        saman::spawn("urdr-test-work", async move {
+            for _ in 0..mib {
+                write(&h, 1).await;
+            }
+            stop.store(true, Ordering::SeqCst);
+        })
+    };
+    let (mut at_cut, mut other, mut largest, mut before) = (Vec::new(), Vec::new(), 0, 0);
+    while !stop.load(Ordering::SeqCst) {
+        let start = stund::real::instant();
+        write(h, 0).await;
+        let took = start.elapsed();
+        let size = log_size(dir).await;
+        if size < before {
+            at_cut.push(took);
+        } else {
+            other.push(took);
+        }
+        (largest, before) = (largest.max(size), size);
+        stund::real::sleep(pause).await;
+    }
+    work.await.unwrap();
+    for q in asking {
+        q.await.unwrap();
+    }
+    Seen {
+        largest,
+        at_cut,
+        other,
+    }
+}
+
+/// Catches: a cut ran only when nothing was left to copy and waited for no read. With interactive writes that go on that
+/// moment does not come, and with questions that overlap some read always runs: the log was never cut.
+#[test]
+fn the_log_is_cut_while_interactive_writes_and_questions_go_on() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, h) = open(b, dir.path(), 4 * MIB, None);
+        saman::block_on_current(async {
+            let seen = load(&h, dir.path(), 40, Duration::from_millis(1)).await;
+            // the usual size is 5 MiB; the bound leaves room for a machine that stands still for some cuts
+            assert!(
+                seen.largest <= 20 * MIB,
+                "40 MiB written, the log's limit is 4 MiB, and it had {} bytes",
+                seen.largest
+            );
+            shutdown(store).await;
+        });
+    })
+    .unwrap();
+}
+
+static DURABLE: Schema = Schema {
+    commit: Some(crate::schema::Commit::Durable),
+    ..Schema::once("log.db", || "create table t(x blob);".into())
+};
+
+/// The middle, the 99th of 100 and the longest of TIMES.
+fn told(times: &mut [Duration]) -> String {
+    times.sort_unstable();
+    let Some(last) = times.len().checked_sub(1) else {
+        return "none".into();
+    };
+    let ms = |i: usize| times[i].as_secs_f64() * 1e3;
+    format!(
+        "{} writes, middle {:.1} ms, 99 % under {:.1} ms, longest {:.1} ms",
+        times.len(),
+        ms(last / 2),
+        ms(last * 99 / 100),
+        ms(last)
+    )
+}
+
+/// How long an interactive write waits at a cut, over at least 50 cuts on the disk that `TMPDIR` names. A control call must
+/// end within 250 ms. The rows write about 1 GB.
+#[test]
+#[ignore = "timing: interactive writes while the log is cut, on the real disk"]
+fn an_interactive_write_waits_less_than_a_control_call_may() {
+    for (name, schema, mib, pause) in [
+        ("fast, one each 5 ms", &BLOBS, 260, 5),
+        ("durable, one each 5 ms", &DURABLE, 260, 5),
+        ("fast, no pause", &BLOBS, 60, 0),
+    ] {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, h) = open_as(b, dir.path(), 4 * MIB, None, &Disks::default(), schema);
+            saman::block_on_current(async {
+                let mut seen = load(&h, dir.path(), mib, Duration::from_millis(pause)).await;
+                annall::cli_out(&format!(
+                    "{name}: the log had {:.1} MiB at most\n  at a cut: {}\n  else: {}",
+                    seen.largest as f64 / MIB as f64,
+                    told(&mut seen.at_cut),
+                    told(&mut seen.other)
+                ))
+                .unwrap();
+                shutdown(store).await;
+            });
+        })
+        .unwrap();
+    }
+}
+
+/// The same while a reader of another process holds the log: each try of a cut holds the writes for its whole time.
+#[test]
+#[ignore = "timing: interactive writes while a reader of another process holds the log, on the real disk"]
+fn an_interactive_write_waits_less_than_a_control_call_may_while_the_log_is_held_outside() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, h) = open(b, dir.path(), 4 * MIB, None);
+        saman::block_on_current(async {
+            write(&h, 1).await;
+            let program = crate::open_readonly(&dir.path().join("log.db")).unwrap();
+            let tx = program.unchecked_transaction().unwrap();
+            tx.query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))
+                .unwrap();
+            let mut seen = load(&h, dir.path(), 40, Duration::from_millis(5)).await;
+            seen.other.append(&mut seen.at_cut);
+            annall::cli_out(&format!(
+                "held outside: the log had {:.1} MiB at most\n  {}",
+                seen.largest as f64 / MIB as f64,
+                told(&mut seen.other)
+            ))
+            .unwrap();
+            drop(tx);
+            shutdown(store).await;
+        });
+    })
+    .unwrap();
+}
+
 /// Catches: the first pass over 175,000 files left a log of 34.6 GB beside a database of 0.6 GB. Each checkpoint copied
 /// what there was, and a commit came before it ended, so the log never began again.
 #[test]
@@ -89,26 +271,7 @@ fn the_log_stays_small_in_a_long_run_of_background_writes_while_questions_read()
         let (store, h) = open(b, dir.path(), 4 * MIB, None);
         saman::block_on_current(async {
             let stop = Arc::new(AtomicBool::new(false));
-            // always some question reads, each with a snapshot of its own time
-            let questions: Vec<_> = (0..4)
-                .map(|_| {
-                    let (h, stop) = (h.clone(), stop.clone());
-                    saman::spawn("urdr-test-ask", async move {
-                        while !stop.load(Ordering::SeqCst) {
-                            h.read(|c| {
-                                Ok(c.query_row(
-                                    "with recursive n(i) as (select 1 union all select i + 1 from n where i < 20000)
-                                     select count(*) + (select count(*) from t) from n",
-                                    [],
-                                    |r| r.get::<_, i64>(0),
-                                )?)
-                            })
-                            .await
-                            .unwrap();
-                        }
-                    })
-                })
-                .collect();
+            let questions = questions(&h, &stop);
             let work = h.background();
             let mut largest = 0;
             for _ in 0..40 {

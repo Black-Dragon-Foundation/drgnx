@@ -9,8 +9,8 @@
 //! and no question on an older state. In a long run of writes that moment does not come, and the log grew without an end. So a
 //! log at its limit is **cut** ([`Syncer::cut`]), and the store takes no background work until the cut has ended.
 //!
-//! The cut never waits inside SQLite, which would hold the store's writes for that time. When a question holds the log,
-//! the cut is tried again as soon as the reads that ran have ended ([`crate::running`]).
+//! The last step of a cut holds the store's writes, so it waits only a moment ([`CUT_HOLD`]). When a question holds the log
+//! for longer, the cut is tried again as soon as the reads that ran have ended ([`crate::running`]).
 
 use crate::{Connection, Error, Result};
 use std::sync::Arc;
@@ -67,10 +67,10 @@ enum Msg {
     Cut { waits: u8 },
 }
 
-/// How many times a cut waits for the reads that run. The first wait is for the reads of an older state, which keep the
-/// newest frames from being copied back. The second is for those that began before all was copied: from then on a read uses
-/// the database file alone. A cut that fails after both is held by a reader outside this process, whose end is no event, or by
-/// interactive writes that go on: the background work goes on too, and the next commit asks again.
+/// How many times a cut that a read held waits for the end of the reads that run. The first wait is for the reads of an older
+/// state, which keep the newest frames from being copied back. The second is for those that began meanwhile. A cut that
+/// fails after both is held by a reader outside this process, whose end is no event, or by long questions that overlap: the
+/// background work goes on, and the next commit asks again.
 const CUT_WAITS: u8 = 2;
 
 /// How many `PASSIVE` checkpoints a cut runs at most, until one leaves nothing to copy: each copies what was committed while
@@ -81,9 +81,15 @@ const CUT_COPIES: usize = 3;
 /// did not run (its thread is told all the same: work can wait for its end).
 pub(crate) type Ran = Option<(u64, u64)>;
 
-/// The log cut to nothing on CONN, if no reader holds it (the report says whether it is). `PASSIVE` checkpoints do the long
-/// part first, with the store's writes going on; `TRUNCATE` holds the writes, so it runs only when nothing is left to copy,
-/// and waits for nobody.
+/// How long the last step of a cut waits for the reads that hold the log, with the store's writes held: long enough for the
+/// questions that overlap in usual work, and with the flush well under the 250 ms that a control call may take. SQLite
+/// gives no event for the end of its locks; a read that runs longer is waited for by its own event ([`crate::running`]).
+const CUT_HOLD: Duration = Duration::from_millis(50);
+
+/// The log cut to nothing on CONN, if no read holds it for long (the report says whether it is). `PASSIVE` checkpoints do the
+/// long part first, with the store's writes going on. Then `TRUNCATE` holds the writes, so no commit comes: it copies the
+/// small rest and waits at most [`CUT_HOLD`] for the reads that began before all was copied. A read that begins after that
+/// uses the database file alone and holds nothing, so questions that overlap without an end do not stop a cut.
 fn cut(conn: &Connection) -> rusqlite::Result<Report> {
     let mut copied = checkpoint(conn, Kind::Passive)?;
     for _ in 1..CUT_COPIES {
@@ -92,10 +98,7 @@ fn cut(conn: &Connection) -> rusqlite::Result<Report> {
         }
         copied = checkpoint(conn, Kind::Passive)?;
     }
-    if copied.done != copied.log {
-        return Ok(copied);
-    }
-    conn.busy_timeout(Duration::ZERO)?;
+    conn.busy_timeout(CUT_HOLD)?;
     let ran = checkpoint(conn, Kind::Truncate);
     conn.busy_timeout(crate::open::BUSY)?;
     ran

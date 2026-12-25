@@ -97,15 +97,22 @@ then.
 
 **The log has a limit** (64 MiB, `Limits::wal_hard`). SQLite begins a log again only when a write finds all of it copied back
 and no question on an older state; in a long run of writes that moment does not come, and a first pass over 175,000 files
-left a log of 34 GB. So a commit that leaves the log at the limit asks for a cut: `PASSIVE` checkpoints until nothing is left
-to copy, then a `TRUNCATE` one that waits for nobody (it holds the writes of the store while it runs, so it copies nothing
-and is short). When a read holds the log, the cut is tried again as soon as the reads that ran have ended
-(`urdr/src/running.rs`: every read of a hub runs on a thread of urdr, so its end is an event, also when it only attached the
-file; the record belongs to the `Disks` that the hub's stores share). The store takes no background request until the cut has
-ended; an interactive one goes on. So the log grows over its limit by one background commit, and by what interactive writes
-add. A reader in another process gives no event: one background commit goes on for each cut that it held. In normal use there is none: only the copy that `ratatoskr update` makes
-before an install, and store commands by hand. A log that is at the limit when the store opens is cut then. The owner of
-the background lane needs no wait of its own for this.
+left a log of 34 GB. So a commit that leaves the log at the limit asks for a cut:
+- `PASSIVE` checkpoints copy most of the log back, and the writes go on.
+- Then one `TRUNCATE` holds the writes of the store: no commit comes, it copies the small rest, and waits 50 ms at most
+  (`CUT_HOLD`) for the reads that began before all was copied. A read that begins after that uses the database file alone.
+  So no question waits, and questions that overlap without an end do not stop a cut.
+- When a read holds the log for longer, the cut is tried again as soon as the reads that ran have ended
+  (`urdr/src/running.rs`: every read of a hub runs on a thread of urdr, so its end is an event, also when it only attached
+  the file; the record belongs to the `Disks` that the hub's stores share).
+- The store takes no background request until the cut has ended; an interactive one goes on. So the log grows over its limit
+  by one background commit, and by what interactive writes add. When one question runs for long and interactive writes go
+  on, the log grows until that question ends; the hub's log says it with the size, each time that it has doubled.
+- A reader in another process gives no event: one background commit goes on for each cut that it held. In normal use there
+  is none: only the copy that `ratatoskr update` makes before an install, and store commands by hand.
+- A log that is at the limit when the store opens is cut then.
+
+The owner of the background lane needs no wait of its own for this.
 
 What a commit waits for is the schema's `commit` (`Commit::Fast`: `synchronous=NORMAL`; `Commit::Durable`: `FULL`, for a
 store whose commit has an outward effect: jobs.db, search.db, streams.db). No call site sets `synchronous`. A derived file

@@ -266,7 +266,7 @@ pub fn open_store_within(
     match opened {
         (Some(conn), _) => {
             // the open waits by itself (above); from now on a write that meets the sync thread's cut of the log waits for it
-            // (a moment: nothing is copied under that lock) and does not fail as "locked"
+            // (a moment: `sync::CUT_HOLD` and the copy of a small rest) and does not fail as "locked"
             conn.busy_timeout(BUSY)?;
             keys_on(&conn)?;
             Ok(conn)

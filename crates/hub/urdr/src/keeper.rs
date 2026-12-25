@@ -23,7 +23,30 @@ pub(crate) struct Keeper {
     page: u64,
     /// The frames in the log after the last commit: SQLite's WAL hook on the owner's connection sets it.
     log: Arc<AtomicU64>,
+    /// What was said of a log that is far over its limit.
+    over: Over,
     syncer: Option<Syncer>,
+}
+
+/// The size at which a log over its limit was last said (none: 0), so that it is said each time that it has doubled and not
+/// at each commit.
+#[derive(Default)]
+struct Over(u64);
+
+impl Over {
+    /// Whether a log of SIZE bytes is to be said now: it is twice its LIMIT, or twice the size said last. A log under its
+    /// limit begins again.
+    fn doubled(&mut self, size: u64, limit: u64) -> bool {
+        if size < limit {
+            self.0 = 0;
+            return false;
+        }
+        let due = size >= self.0.max(limit).saturating_mul(2);
+        if due {
+            self.0 = size;
+        }
+        due
+    }
 }
 
 impl Keeper {
@@ -41,6 +64,7 @@ impl Keeper {
             due: false,
             page,
             log,
+            over: Over::default(),
             syncer,
         }
     }
@@ -81,10 +105,22 @@ impl Keeper {
         if wal > WAL_SOFT {
             self.due = true;
         }
-        if self.frames.total() * self.page >= self.gauge.limits().wal_hard
+        let (size, limit) = (
+            self.frames.total() * self.page,
+            self.gauge.limits().wal_hard,
+        );
+        if size >= limit
             && let Some(s) = &self.syncer
         {
             s.cut();
+        }
+        if self.over.doubled(size, limit) {
+            tracing::warn!(
+                store = %self.out.name,
+                bytes = size,
+                limit,
+                "urdr: the log of the store is over its limit: a read that does not end keeps it from being cut"
+            );
         }
     }
 
@@ -145,5 +181,27 @@ impl Keeper {
         if let Some(s) = self.syncer {
             s.end(b);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Over;
+
+    /// The log over its limit is said at twice the limit and then each time that it has doubled, not at each commit; after a
+    /// cut it begins again.
+    #[test]
+    fn a_log_over_its_limit_is_said_each_time_that_it_has_doubled() {
+        let mut over = Over::default();
+        let said = |over: &mut Over, sizes: &[u64]| -> Vec<u64> {
+            let due = |s: &&u64| over.doubled(**s, 64);
+            sizes.iter().filter(due).copied().collect()
+        };
+        assert_eq!(
+            said(&mut over, &[10, 64, 127, 130, 140, 259, 260, 500, 530]),
+            [130, 260, 530]
+        );
+        assert_eq!(said(&mut over, &[0, 100, 128]), [128], "after a cut");
+        assert_eq!(said(&mut Over::default(), &[u64::MAX - 1]), [u64::MAX - 1]);
     }
 }
