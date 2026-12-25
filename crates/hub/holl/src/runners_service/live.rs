@@ -101,8 +101,6 @@ fn changed(before: &Sessions, now: &Sessions) -> Vec<SessionJobs> {
 /// Follows the jobs for as long as its task runs. ENDS is taken before the queue opens, so no end is missed.
 pub(super) async fn follow(inner: Arc<Inner>, link: Arc<Link>, mut ends: Receiver<JobEvent>) {
     let mut changes = inner.runner.live().follow();
-    // a job that ended stays busy in its tree until the hub has taken its end
-    inner.runner.settling();
     loop {
         tokio::select! {
             biased;
@@ -113,10 +111,13 @@ pub(super) async fn follow(inner: Arc<Inner>, link: Arc<Link>, mut ends: Receive
                 Ok(_) => {}
                 // the ones that the hub has not taken are told again
                 Err(RecvError::Lagged(_)) => {
-                    for id in inner.runner.unsettled() {
-                        if let Some(done) = inner.runner.done(&id).await {
-                            link.event(ENDED, json!(done));
+                    match inner.runner.owed_ends().await {
+                        Ok(owed) => {
+                            for done in owed {
+                                link.event(ENDED, json!(done));
+                            }
                         }
+                        Err(e) => tracing::error!("the ends that were missed are not told: {e}"),
                     }
                 }
                 Err(RecvError::Closed) => return,

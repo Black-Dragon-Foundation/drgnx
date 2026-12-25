@@ -64,7 +64,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use unit::Meta;
@@ -643,7 +643,8 @@ pub struct Inner {
     /// The OS watch on the log of each running plain local job that a connection follows, by job id (dropped at the
     /// job's end).
     log_watches: Mutex<std::collections::HashMap<String, Box<dyn Send>>>,
-    unsettled: Arc<Unsettled>,
+    /// The ended jobs whose end is not recorded yet, because a read of the store failed ([`Inner::finish_left`]).
+    unfinished: Mutex<BTreeMap<String, Unfinished>>,
     /// The project registry: norn's project table through its door, made at its first use ([`Inner::projects`]).
     projects: tokio::sync::OnceCell<Projects>,
     /// The trees frozen for the checks under way, by check id: every job of a check syncs this one freeze, and it goes
@@ -686,13 +687,11 @@ impl Drop for Inner {
 /// A job's project id and, when its tree is in no registered project, why ([`crate::runners::projects::Resolved::for_job`]).
 pub type Who = (forseti::ProjectId, Option<String>);
 
-/// The ended jobs whose end the reader of the ends (the gates' evidence, [`Runner::settling`]) has not taken yet, by
-/// id and folder: such a job is still busy in its tree ([`Runner::busy_in`]), so a gate never judges between a run's
-/// end and its evidence.  Kept only once a reader said it takes them.
-#[derive(Default)]
-struct Unsettled {
-    on: std::sync::atomic::AtomicBool,
-    jobs: Mutex<Vec<(String, PathBuf)>>,
+/// An end that is not recorded yet: when the job ended, and why there is no record.
+#[derive(Clone)]
+struct Unfinished {
+    ended: f64,
+    why: String,
 }
 
 /// What ends a networked job from outside its watch: the reason, and who to tell once its end is recorded.
@@ -972,7 +971,8 @@ pub struct Runner {
     owners: saman::tree::Tree,
     /// The worktrees of the sessions whose `exec/start` is on its way (one entry per start; [`Runner::starting`]).
     starting: Mutex<Vec<PathBuf>>,
-    unsettled: Arc<Unsettled>,
+    /// Whether a reader takes the ends ([`Runner::settling`]).
+    owes_ends: AtomicBool,
     /// test-hooks: a merge gate asked about a tree and found a run with no result yet ([`Runner::held_start`] waits for
     /// it). A permit, so the order of the two never matters.
     #[cfg(feature = "test-hooks")]
@@ -997,7 +997,7 @@ impl Runner {
             live: Arc::new(Live::with_bus(bus)),
             events: tokio::sync::broadcast::channel(256).0,
             starting: Mutex::default(),
-            unsettled: Arc::default(),
+            owes_ends: AtomicBool::new(false),
             owners: saman::tree::Tree::strict("exec-owners", saman::tree::Mode::InOrder),
             unread_settings: Mutex::default(),
             closed: Mutex::default(),
@@ -1292,7 +1292,7 @@ impl Runner {
                 progress: Mutex::default(),
                 log_watches: Mutex::default(),
                 events: self.events.clone(),
-                unsettled: self.unsettled.clone(),
+                unfinished: Mutex::default(),
                 projects: tokio::sync::OnceCell::new(),
                 frozen: Mutex::default(),
                 freezing: saman::ordered::Ordered::new("exec-freeze"),
@@ -1351,6 +1351,10 @@ impl Runner {
             );
             inner
         };
+        // before the queue's restore, which ends jobs too: those ends are owed as any other
+        if self.owes_ends.load(Ordering::SeqCst) {
+            inner.queue.owe_ends();
+        }
         inner.reattach(b);
         Inner::run_queue(&inner, links);
     }
@@ -1534,8 +1538,11 @@ impl Runner {
 
     /// Job ID's facts as recorded at its submit, with the machine it ran on (a runner's job: `runner/NAME`, its env
     /// stamp the runner's name); none for a job outside a git tree, a server, or an unknown job.
-    pub async fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
-        self.inner.get()?.facts(id).await
+    pub async fn facts(&self, id: &str) -> villa::Result<Option<vordr::facts::Facts>> {
+        match self.inner.get() {
+            Some(i) => i.facts(id).await,
+            None => Ok(None),
+        }
     }
 
     /// Job ID's tree moved while it ran: the files that changed (maybe none known) and the facts it had at submit.
@@ -1552,8 +1559,11 @@ impl Runner {
     }
 
     /// What job ID is (its command, folder, kind and image), as saved when it started; none when it is unknown.
-    pub async fn meta(&self, id: &str) -> Option<unit::Meta> {
-        self.inner.get()?.meta(id).await
+    pub async fn meta(&self, id: &str) -> villa::Result<Option<unit::Meta>> {
+        match self.inner.get() {
+            Some(i) => i.meta(id).await,
+            None => Ok(None),
+        }
     }
 
     /// Whether job ID is in the queue, as the job store says: waiting to be placed, or on a runner.
@@ -1749,60 +1759,67 @@ impl Runner {
     }
 
     /// How job ID ended, as the event that announced it said; none while it runs (or when it is unknown).
-    pub async fn done(&self, id: &str) -> Option<ExecDone> {
-        let i = self.inner.get()?;
-        let (m, end) = (i.meta(id).await?, i.end(id).await?);
-        Some(ExecDone {
+    pub async fn done(&self, id: &str) -> villa::Result<Option<ExecDone>> {
+        let Some(i) = self.inner.get() else {
+            return Ok(None);
+        };
+        let (Some(m), Some(end)) = (i.meta(id).await?, i.end(id).await?) else {
+            return Ok(None);
+        };
+        Ok(Some(ExecDone {
             id: id.to_string(),
             session: m.session,
             status: end.status,
             exit: end.exit,
             summary: end.summary,
-        })
+        }))
     }
 
     /// Whether job ID did not run, or was stopped, because its tree does not compile, by the word of another stage of its
     /// check.
-    pub async fn not_run(&self, id: &str) -> bool {
+    pub async fn not_run(&self, id: &str) -> villa::Result<bool> {
         let Some(i) = self.inner.get() else {
-            return false;
+            return Ok(false);
         };
-        let job = i.queue.job(id).await.ok().flatten();
-        job.is_some_and(|j| j.phase.ended().is_some_and(|e| e.not_run().is_some()))
+        let job = i.queue.job(id).await?;
+        Ok(job.is_some_and(|j| j.phase.ended().is_some_and(|e| e.not_run().is_some())))
     }
 
     /// Job ID's rows (`vordr::rows`) once it ended; none while it runs or when it is unknown.
-    pub async fn rows(&self, id: &str) -> Option<Vec<vordr::rows::Row>> {
-        Some(self.inner.get()?.end(id).await?.rows)
+    pub async fn rows(&self, id: &str) -> villa::Result<Option<Vec<vordr::rows::Row>>> {
+        let Some(i) = self.inner.get() else {
+            return Ok(None);
+        };
+        Ok(i.end(id).await?.map(|end| end.rows))
     }
 
     /// Whether job ID's result may count for a gate or a job's `needs`: the job is known and didn't run on a `shared`
     /// runner.
-    pub async fn counts_for_gates(&self, id: &str) -> bool {
+    pub async fn counts_for_gates(&self, id: &str) -> villa::Result<bool> {
         let Some(i) = self.inner.get() else {
-            return false;
+            return Ok(false);
         };
-        i.meta(id).await.is_some() && !eitri::fs::present_async(&i.dir(id).join(SHARED)).await
+        Ok(i.meta(id).await?.is_some() && !eitri::fs::present_async(&i.dir(id).join(SHARED)).await)
     }
 
     /// Whether the job's row says running but its process is gone and nothing of this hub is ending it (the supervisor's
     /// `dead-wait`): a job whose watch waits for its end or records it is not lost, its end and its wake follow.
-    pub async fn process_gone(&self, id: &str) -> bool {
+    pub async fn process_gone(&self, id: &str) -> villa::Result<bool> {
         let Some(i) = self.inner.get() else {
-            return false;
+            return Ok(false);
         };
         if saman::lock(&i.watching).contains(id) || saman::lock(&i.finishing).contains(id) {
-            return false;
+            return Ok(false);
         }
-        match i.meta(id).await {
-            Some(m) => match (m.pid, m.start_time) {
-                (Some(p), Some(t)) => {
-                    i.end(id).await.is_none() && !unit::same_process_async(p, t).await
-                }
-                _ => false,
-            },
-            None => true,
-        }
+        let Some(m) = i.meta(id).await? else {
+            return Ok(true);
+        };
+        Ok(match (m.pid, m.start_time) {
+            (Some(p), Some(t)) => {
+                i.end(id).await?.is_none() && !unit::same_process_async(p, t).await
+            }
+            _ => false,
+        })
     }
 
     /// Connection CONN of the hub's has closed: what it followed of the jobs ends ([`Queue::conn_closed`]).
@@ -1822,25 +1839,39 @@ impl Runner {
     }
 
     /// The caller takes every job's end from the events and says when it has ([`Runner::settled`]): from now on a job
-    /// that ended is busy in its tree until then.
+    /// that ended is busy in its tree until then, also after a restart. Said before [`Runner::open`], no end is missed.
     pub fn settling(&self) {
-        self.unsettled.on.store(true, Ordering::SeqCst);
+        self.owes_ends.store(true, Ordering::SeqCst);
+        if let Some(q) = self.queue() {
+            q.owe_ends();
+        }
     }
 
     /// The end of job ID was taken (its evidence recorded, or it is no one's).
-    pub fn settled(&self, id: &str) {
-        saman::lock(&self.unsettled.jobs).retain(|(j, _)| j != id);
+    pub async fn settled(&self, id: &str) -> villa::Result<()> {
+        match self.inner.get() {
+            Some(i) => i.queue.end_taken(id).await,
+            None => Ok(()),
+        }
     }
 
-    /// The jobs whose end the reader of the ends has not taken yet.
-    pub fn unsettled(&self) -> Vec<String> {
-        let jobs = saman::lock(&self.unsettled.jobs);
-        jobs.iter().map(|(id, _)| id.clone()).collect()
-    }
-
-    /// Every end so far was taken (the reader missed some: they are no one's evidence).
-    pub fn settled_all(&self) {
-        saman::lock(&self.unsettled.jobs).clear();
+    /// The ends that the reader of the ends has not taken yet, for one that may have missed some. One that is not recorded
+    /// yet is not given: its record tells it.
+    pub async fn owed_ends(&self) -> villa::Result<Vec<ExecDone>> {
+        let Some(i) = self.inner.get() else {
+            return Ok(vec![]);
+        };
+        i.finish_left();
+        let mut owed = vec![];
+        for id in i.queue.owed_ends().await? {
+            if let Some(done) = self.done(&id).await? {
+                owed.push(done);
+            } else if i.queue.job(&id).await?.is_none() {
+                // the job's record is gone: there is nothing left to take
+                i.queue.end_taken(&id).await?;
+            }
+        }
+        Ok(owed)
     }
 
     /// [`Runner::busy_in`] of the tree TOP names, by its true name (read off the hub's workers): a job's folder is
@@ -1881,6 +1912,33 @@ impl Runner {
         self.gate_waited.notified().await;
     }
 
+    /// The rows of `status.degraded` for the ends that are not recorded yet: a merge may wait for them.
+    pub fn ends_degraded(&self) -> Vec<runstav::methods::hub::Degraded> {
+        let Some(i) = self.inner.get() else {
+            return vec![];
+        };
+        let row = |(id, end): (&String, &Unfinished)| runstav::methods::hub::Degraded {
+            part: "runners".into(),
+            kind: "job-end".into(),
+            why: format!(
+                "job {id} ended, but its end is not recorded yet, so what waits for its result goes on waiting; the hub \
+                 tries again: {}",
+                end.why
+            ),
+        };
+        saman::lock(&i.unfinished).iter().map(row).collect()
+    }
+
+    /// The live jobs and the ends that nobody has taken, in one look at the store; none before the runners open.
+    async fn open_work(&self) -> Result<Option<crate::runners::job::owed::OpenWork>, Error> {
+        let Some(i) = self.open_inner()? else {
+            return Ok(None);
+        };
+        // someone waits for this tree: an end that met a failed read is recorded now
+        i.finish_left();
+        Ok(Some(i.queue.open_work().await.map_err(owner_error)?))
+    }
+
     /// Whether a run in TOP (or a folder inside it) has no result yet: a session's `exec/start` there on its way, a
     /// job there queued or running, or one that ended whose end the reader of the ends has not taken yet.  TOP is a
     /// true name (no link on the way), as the jobs' folders are recorded: [`Runner::busy_in_tree`] finds it.
@@ -1888,11 +1946,8 @@ impl Runner {
         saman::lock(&self.starting)
             .iter()
             .any(|w| w.starts_with(top))
-            || saman::lock(&self.unsettled.jobs)
-                .iter()
-                .any(|(_, cwd)| cwd.starts_with(top))
-            || match self.list(None, true).await {
-                Ok(rows) => rows.iter().any(|r| Path::new(&r.cwd).starts_with(top)),
+            || match self.open_work().await {
+                Ok(work) => work.is_some_and(|w| w.is_in(top)),
                 // jobs that cannot be read cannot be shown to be absent: the tree counts as busy
                 Err(e) => {
                     tracing::warn!(

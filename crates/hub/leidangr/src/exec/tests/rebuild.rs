@@ -24,7 +24,7 @@ fn a_rebuild_of_the_queue_keeps_a_running_job_running() {
             // restart story then ends a job that never ran: its end is a whole second, before its start's fraction). The
             // store keeps the process once the launch answered, so that is the precondition; the deadline only bounds a failure.
             stund::real::timeout(Duration::from_secs(30), async {
-                while r.meta(&id).await.is_none_or(|m| m.pid.is_none()) {
+                while r.meta(&id).await.unwrap().is_none_or(|m| m.pid.is_none()) {
                     stund::real::sleep(Duration::from_millis(5)).await;
                 }
             })
@@ -111,7 +111,7 @@ fn the_restart_reads_acked_state_for_unrecorded_ends() {
                 .await
                 .unwrap();
             stund::real::timeout(Duration::from_secs(30), async {
-                while r.meta(&id).await.is_none_or(|m| m.pid.is_none()) {
+                while r.meta(&id).await.unwrap().is_none_or(|m| m.pid.is_none()) {
                     stund::real::sleep(Duration::from_millis(5)).await;
                 }
             })

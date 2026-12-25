@@ -17,7 +17,7 @@ impl Jobs for crate::agent_core::Core {
         Box::pin(async move { Ok(self.exec.get(id).await) })
     }
     fn done<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecDone>>> {
-        Box::pin(async move { Ok(self.exec.done(id).await) })
+        Box::pin(async move { self.exec.done(id).await })
     }
     fn live(&self) -> Boxed<'_, Result<Vec<ExecRow>, Error>> {
         Box::pin(self.exec.list(None, true))
@@ -32,7 +32,7 @@ impl Jobs for crate::agent_core::Core {
         Box::pin(self.exec.stop(id))
     }
     fn process_gone<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<bool>> {
-        Box::pin(async move { Ok(self.exec.process_gone(id).await) })
+        Box::pin(async move { self.exec.process_gone(id).await })
     }
     fn busy_in<'a>(&'a self, top: &'a Path) -> Boxed<'a, villa::Result<bool>> {
         Box::pin(async move { Ok(self.exec.busy_in(top).await) })
@@ -40,11 +40,11 @@ impl Jobs for crate::agent_core::Core {
     fn busy_in_tree<'a>(&'a self, top: &'a Path) -> Boxed<'a, villa::Result<bool>> {
         Box::pin(async move { Ok(self.exec.busy_in_tree(top).await) })
     }
-    fn settled(&self, id: &str) {
-        self.exec.settled(id);
+    fn settled<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<()>> {
+        Box::pin(self.exec.settled(id))
     }
-    fn settled_all(&self) {
-        self.exec.settled_all();
+    fn owed_ends(&self) -> Boxed<'_, villa::Result<Vec<ExecDone>>> {
+        Box::pin(self.exec.owed_ends())
     }
     fn slot_counts(&self) -> Boxed<'_, villa::Result<Option<SlotCounts>>> {
         Box::pin(async move {
@@ -75,18 +75,18 @@ impl Jobs for crate::agent_core::Core {
         id: &'a str,
         task: &'a str,
     ) -> Boxed<'a, villa::Result<Option<Evidence>>> {
-        Box::pin(async move { Ok(leidangr::exec::ends::of_job(&self.exec, id, task).await) })
+        Box::pin(leidangr::exec::ends::of_job(&self.exec, id, task))
     }
     fn no_evidence<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<String>> {
         Box::pin(async move {
             Ok(leidangr::exec::ends::no_evidence(&self.exec, id)
-                .await
+                .await?
                 .to_string())
         })
     }
     fn meta<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<JobMeta>>> {
         Box::pin(async move {
-            Ok(self.exec.meta(id).await.map(|m| JobMeta {
+            Ok(self.exec.meta(id).await?.map(|m| JobMeta {
                 cwd: m.cwd,
                 argv: m.argv,
                 kind: m.kind,

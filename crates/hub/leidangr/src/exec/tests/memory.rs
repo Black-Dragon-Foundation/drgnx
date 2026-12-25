@@ -105,7 +105,7 @@ fn many_ended_jobs_stay_within_their_memory() {
             let t = crate::clock::real_now();
             inner.queue.why(&one).await.unwrap();
             inner.queue.wait_lines(&one, 0).await.unwrap();
-            assert!(inner.end(&one).await.is_some());
+            assert!(inner.end(&one).await.unwrap().is_some());
             let why = t.elapsed();
             let t = crate::clock::real_now();
             assert!(!r.list(None, false).await.unwrap().is_empty());

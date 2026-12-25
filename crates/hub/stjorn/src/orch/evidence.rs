@@ -3,22 +3,38 @@
 
 use crate::dispatch::Caller;
 use crate::host::{EndsGap, Host, JobEnds, Jobs};
+use runstav::methods::exec::ExecDone;
 use runstav::methods::orch::{ByTask, EvidenceList};
 use runstav::wire::{Error, ErrorCode};
 use std::sync::Arc;
+use std::time::Duration;
 use vordr::evidence::Evidence;
 use vordr::rows::Verdict;
 
-/// Record E in the graph; its rows then feed the flake register (`crate::flakes::on_evidence`).
+/// How long after a failed read or write the ends that are left are taken again.
+const AGAIN: Duration = Duration::from_secs(5);
+
+/// Record E in the graph; its rows then feed the flake register (`crate::flakes::on_evidence`). A job's end that is told
+/// a second time is recorded once: a late copy of an old red would be the task's newest run.
 pub async fn record(front: &dyn Host, e: Evidence) -> Result<(), Error> {
     let tx = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "orch/evidence");
     let rows = e.clone();
-    front
+    let new = front
         .writer()
         .db
-        .write(tx, move |tx| norn::write::evidence::record(tx, &e, None))
+        .write(tx, move |tx| {
+            let of = norn::read::evidence::of_task(tx.sql(), &e.task)?;
+            let new = e.job.is_empty() || !of.iter().any(|old| old.job == e.job);
+            if new {
+                norn::write::evidence::record(tx, &e, None)?;
+            }
+            Ok(new)
+        })
         .await
         .map_err(crate::coord::fail)?;
+    if !new {
+        return Ok(());
+    }
     // the evidence is kept whatever the register makes of it
     if let Err(err) = crate::flakes::on_evidence(&front.writer().db, &rows, front.settings()).await
     {
@@ -41,35 +57,77 @@ fn task_of(front: &dyn Host, session: &str) -> Option<String> {
 /// task of its own; it ends with the runner's events).  Each end, once taken, is settled with the runner: until then
 /// the job is busy in its tree, so a gate never judges between a run's end and its evidence.
 pub async fn run(front: Arc<dyn Host>, mut ends: Box<dyn JobEnds>) {
+    // an end is left, because a read or a write failed: the runner still owes it
+    let mut left = false;
     loop {
-        let done = match ends.next().await {
-            Ok(d) => d,
-            // events were dropped: the gates' runs whose jobs ended meanwhile are settled now (a session's own job
-            // missed here is no one's evidence; its next run is)
-            Err(EndsGap::Lagged(n)) => {
-                tracing::warn!("the evidence watcher missed {n} job events");
-                let (done, mut all) = crate::orch::gates::ended_ids(front.as_ref()).await;
-                for (id, run) in front.orch().take_ended(|id| done.contains(id)) {
-                    all &= settle(&front, &id, run).await;
-                }
-                // a run that could not be read or settled keeps its job busy: the next end or gap takes it
-                if all {
-                    front.jobs().settled_all();
-                }
+        let next = tokio::select! {
+            next = ends.next() => next,
+            // timer: deadline — no event says that a store which failed works again
+            () = crate::clock::sleep(AGAIN), if left => {
+                left = !take_owed(front.as_ref()).await;
                 continue;
             }
-            Err(EndsGap::Closed) => return,
         };
-        // an end that was not taken stays unsettled: the service tells it again
-        if take(&front, &done).await {
-            front.jobs().settled(&done.id);
+        match next {
+            Ok(done) => left |= !take(front.as_ref(), &done).await,
+            // events were dropped: the runner says which ends nobody took
+            Err(EndsGap::Lagged(n)) => {
+                tracing::warn!("the evidence watcher missed {n} job events");
+                left = !take_owed(front.as_ref()).await;
+            }
+            Err(EndsGap::Closed) => return,
         }
     }
 }
 
-/// Job DONE's end: a gate's run settled, a task's session's run recorded. False when the jobs service did not answer:
-/// the end is not taken.
-async fn take(front: &dyn Host, done: &runstav::methods::exec::ExecDone) -> bool {
+/// Takes every end that the runner still owes. False when one is left.
+async fn take_owed(front: &dyn Host) -> bool {
+    let owed = match front.jobs().owed_ends().await {
+        Ok(owed) => owed,
+        Err(e) => {
+            tracing::warn!("the ends that nobody took are not read: {}", e.message());
+            return false;
+        }
+    };
+    let mut all = true;
+    for done in owed {
+        all &= take(front, &done).await;
+    }
+    all
+}
+
+/// Takes job DONE's end and tells the runner so. False when the end is left.
+async fn take(front: &dyn Host, done: &ExecDone) -> bool {
+    if !evidence_of_end(front, done).await {
+        return false;
+    }
+    match front.jobs().settled(&done.id).await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(
+                "job {}: the runner did not hear that its end is taken: {}",
+                done.id,
+                e.message()
+            );
+            false
+        }
+    }
+}
+
+/// Records E, the evidence of job ID. False when the store failed; a record that it refuses stays refused.
+async fn recorded(front: &dyn Host, id: &str, e: Evidence) -> bool {
+    match record(front, e).await {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!("job {id}: evidence not recorded: {}", err.message);
+            err.code != ErrorCode::Internal
+        }
+    }
+}
+
+/// Job DONE's end: a gate's run settled, a task's session's run recorded. False when the jobs service or the store did not
+/// answer: the end is not taken.
+async fn evidence_of_end(front: &dyn Host, done: &ExecDone) -> bool {
     // a run a gate started is its task's
     if let Some(run) = front.orch().take(&done.id) {
         return settle(front, &done.id, run).await;
@@ -78,18 +136,13 @@ async fn take(front: &dyn Host, done: &runstav::methods::exec::ExecDone) -> bool
         return true;
     };
     match front.jobs().evidence_of(&done.id, &task).await {
-        Ok(Some(e)) => {
-            if let Err(err) = record(front, e).await {
-                tracing::warn!("job {}: evidence not recorded: {}", done.id, err.message);
-            }
-        }
-        Ok(None) => {}
+        Ok(Some(e)) => recorded(front, &done.id, e).await,
+        Ok(None) => true,
         Err(err) => {
             tracing::warn!("job {}: evidence not read: {}", done.id, err.message());
-            return false;
+            false
         }
     }
-    true
 }
 
 /// Gate run ID whose tree moved while it ran, as TASK's run without a test result (`error`, so the gate holds at once
@@ -117,7 +170,8 @@ pub async fn moved_run(jobs: &dyn Jobs, id: &str, task: &str) -> villa::Result<O
 }
 
 /// Gate run RUN (job ID) ended: its evidence for its task (or, when its tree moved, the run that holds the gate), then
-/// its detached worktree goes. False when the jobs service did not answer: the run stays in flight.
+/// its detached worktree goes. False when the jobs service or the store did not answer: the run
+/// stays in flight.
 pub async fn settle(front: &dyn Host, id: &str, run: crate::orch::gates::Run) -> bool {
     let found = match front.jobs().evidence_of(id, &run.task).await {
         Ok(Some(e)) => Ok(Some(e)),
@@ -138,10 +192,11 @@ pub async fn settle(front: &dyn Host, id: &str, run: crate::orch::gates::Run) ->
     match found {
         Some(e) => {
             let kind = e.kind.clone();
-            match record(front, e).await {
-                Ok(()) => tracing::info!(task = run.task, job = id, "the gate's run ended: {kind}"),
-                Err(err) => tracing::warn!("job {id}: evidence not recorded: {}", err.message),
+            if !recorded(front, id, e).await {
+                front.orch().keep(id, run);
+                return false;
             }
+            tracing::info!(task = run.task, job = id, "the gate's run ended: {kind}");
         }
         None => {
             let why = front.jobs().no_evidence(id).await;

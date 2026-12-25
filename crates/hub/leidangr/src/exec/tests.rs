@@ -6,6 +6,7 @@ use runstav::methods::exec::{ExecKind, StartParams};
 
 mod busy;
 mod down;
+mod evidence;
 mod freeze;
 mod guard_job;
 mod job_ends;
@@ -183,7 +184,7 @@ async fn ended(r: &Runner, id: &str) -> ExecRow {
         loop {
             let row = r.get(id).await.expect("the job");
             if !matches!(row.status, ExecStatus::Running | ExecStatus::Queued)
-                && (row.summary.is_some() || r.meta(id).await.is_none())
+                && (row.summary.is_some() || matches!(r.meta(id).await, Ok(None)))
             {
                 return row;
             }
@@ -454,7 +455,7 @@ fn exec_survives_a_hub_restart() {
             assert_eq!(r.get(&id).await.unwrap().status, ExecStatus::Running);
             // the job store still holds it running here, its process adopted
             let i = r.inner.get().unwrap();
-            let m = i.meta(&id).await.unwrap();
+            let m = i.meta(&id).await.unwrap().unwrap();
             assert_eq!(
                 (
                     i.queue.job(&id).await.unwrap().map(|j| j.phase.word()),
@@ -493,7 +494,16 @@ fn a_job_whose_process_is_gone_is_lost() {
                 ))
                 .await
                 .unwrap();
-            let pid = r.inner.get().unwrap().meta(&id).await.unwrap().pid.unwrap();
+            let pid = r
+                .inner
+                .get()
+                .unwrap()
+                .meta(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .pid
+                .unwrap();
             // SAFETY: kill(2) of the job's own process group, which its unit made.
             assert_eq!(unsafe { libc::kill(-pid, libc::SIGKILL) }, 0);
             let row = ended(&r, &id).await;
@@ -750,7 +760,14 @@ fn a_user_job_without_a_time_box_is_recorded_without_one_and_stop_ends_it() {
             let row = r.get(&id).await.unwrap();
             assert_eq!(row.timebox_s, None);
             assert_eq!(
-                r.inner.get().unwrap().meta(&id).await.unwrap().deadline,
+                r.inner
+                    .get()
+                    .unwrap()
+                    .meta(&id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .deadline,
                 None
             );
             // a server is the job store's: it runs here, waiting on the user
@@ -1638,9 +1655,9 @@ fn a_shared_runners_result_is_labelled_and_never_counts_for_a_gate() {
             assert_eq!(row.status, ExecStatus::Done);
             let lines = row.summary.unwrap().lines;
             assert_eq!(lines.first().map(String::as_str), Some(label), "{lines:?}");
-            let wake = super::ends::wake_text(&r.done(&shared).await.unwrap());
+            let wake = super::ends::wake_text(&r.done(&shared).await.unwrap().unwrap());
             assert!(wake.contains(label), "{wake}");
-            assert!(!r.counts_for_gates(&shared).await);
+            assert!(!r.counts_for_gates(&shared).await.unwrap());
             let row = ended(&r, &mine).await;
             assert_eq!(row.status, ExecStatus::Done);
             assert!(
@@ -1650,7 +1667,7 @@ fn a_shared_runners_result_is_labelled_and_never_counts_for_a_gate() {
                     .iter()
                     .any(|l| l.contains("(shared)"))
             );
-            assert!(r.counts_for_gates(&mine).await);
+            assert!(r.counts_for_gates(&mine).await.unwrap());
             assert!(!r.counts_for_gates("xunknown").await);
         })
     })
@@ -2484,7 +2501,7 @@ fn a_job_whose_tree_moved_under_it_keeps_no_facts() {
             let a = r.start(moved.clone()).await.unwrap();
             let row = ended(&r, &a).await;
             assert_eq!(row.status, ExecStatus::Done);
-            assert_eq!(r.facts(&a).await, None, "the tree moved: no facts");
+            assert_eq!(r.facts(&a).await.unwrap(), None, "the tree moved: no facts");
             let b = r.start(moved).await.unwrap();
             assert!(b != a);
             ended(&r, &b).await;
@@ -2511,7 +2528,7 @@ fn an_edit_left_uncommitted_while_a_job_ran_moves_its_tree() {
             let row = ended(&r, &a).await;
             assert_eq!(row.status, ExecStatus::Done);
             assert_eq!(
-                r.facts(&a).await,
+                r.facts(&a).await.unwrap(),
                 None,
                 "a tracked file changed while it ran: no facts"
             );
@@ -2541,7 +2558,7 @@ fn a_moved_job_names_the_files_that_changed() {
         );
         let a = r.start(writes).await.unwrap();
         ended(&r, &a).await;
-        assert_eq!(r.facts(&a).await, None);
+        assert_eq!(r.facts(&a).await.unwrap(), None);
         let (files, facts) = r.moved(&a).await.expect("its tree moved");
         assert_eq!(
             files,
@@ -2552,7 +2569,7 @@ fn a_moved_job_names_the_files_that_changed() {
         assert!(facts.tree_key.contains('+'), "{}", facts.tree_key);
         let line = "its tree moved while it ran (a.txt, out1.log, out2.log, out3.log, out4.log and 2 more): no facts \
                 kept; a file a run writes belongs in .gitignore";
-        let lines = r.done(&a).await.expect("ended").summary.lines;
+        let lines = r.done(&a).await.unwrap().expect("ended").summary.lines;
         assert!(lines.iter().any(|l| l == line), "{lines:?}");
     })
 }).unwrap();
@@ -2612,7 +2629,7 @@ fn a_job_records_what_it_ran_on() {
             );
             let a = r.start(green.clone()).await.unwrap();
             ended(&r, &a).await;
-            let f = r.facts(&a).await.expect("the job's facts");
+            let f = r.facts(&a).await.unwrap().expect("the job's facts");
             assert_eq!(f.tree_key, tree);
             assert!(
                 f.platform.starts_with(std::env::consts::OS),
@@ -2637,87 +2654,10 @@ fn a_job_records_what_it_ran_on() {
                 r.facts(&c)
                     .await
                     .unwrap()
+                    .unwrap()
                     .tree_key
                     .starts_with(&format!("{tree}+"))
             );
-        })
-    })
-    .unwrap();
-}
-
-/// A task's job that ended is evidence for the task: `red` with its failing rows and their classes, or `green`, on the
-/// job's facts; written to the graph and read back by task.  A job outside a git tree is no evidence.
-#[test]
-fn a_tasks_jobs_are_its_evidence() {
-    saman::entry(|b2| {
-        saman::block_on_current(async move {
-            let d = tempfile::tempdir().unwrap();
-            let w = d.path().join("w");
-            let tree = repo_with_a_commit(b2, &w);
-            let r = open(b2, d.path());
-            let red = spec(
-                Starter::User,
-                &w,
-                "printf '%s\\n' 'test a ... ok' 'test b ... FAILED'; exit 101",
-                Duration::from_secs(30),
-            );
-            let id = r.start(red).await.unwrap();
-            ended(&r, &id).await;
-            let ev = super::ends::of_job(&r, &id, "task:J#1")
-                .await
-                .expect("evidence");
-            assert_eq!(
-                (ev.kind.as_str(), ev.task.as_str(), ev.job.as_str()),
-                ("red", "task:J#1", id.as_str())
-            );
-            assert_eq!(ev.facts.tree_key, tree);
-            let failed: Vec<_> = ev
-                .rows
-                .iter()
-                .filter(|r| r.verdict == vordr::rows::Verdict::Fail)
-                .map(|r| r.name.as_str())
-                .collect();
-            assert_eq!(failed, vec!["b"]);
-
-            let green = spec(
-                Starter::User,
-                &w,
-                "echo 'test a ... ok'",
-                Duration::from_secs(30),
-            );
-            let gid = r.start(green).await.unwrap();
-            ended(&r, &gid).await;
-            let gev = super::ends::of_job(&r, &gid, "task:J#1").await.unwrap();
-            assert_eq!(gev.kind, "green");
-
-            // written and read back by task
-            let file = d.path().join("work.db");
-            let db = blocking(b2, move |b| norn::store::CoordDb::spawn(b, file));
-            for e in [ev.clone(), gev] {
-                let tx = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "evidence");
-                db.write(tx, move |tx| norn::write::evidence::record(tx, &e, None))
-                    .await
-                    .unwrap();
-            }
-            let back = db
-                .read(|c| norn::read::evidence::of_task(c, "task:J#1"))
-                .await
-                .unwrap();
-            assert_eq!(
-                back.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
-                vec!["red", "green"]
-            );
-            assert_eq!(back[0], ev);
-            let none = db
-                .read(|c| norn::read::evidence::of_task(c, "task:J#2"))
-                .await
-                .unwrap();
-            assert!(none.is_empty());
-
-            let off = spec(Starter::User, d.path(), "true", Duration::from_secs(30));
-            let oid = r.start(off).await.unwrap();
-            ended(&r, &oid).await;
-            assert!(super::ends::of_job(&r, &oid, "task:J#1").await.is_none());
         })
     })
     .unwrap();
@@ -2785,7 +2725,7 @@ fn a_keyed_jobs_output_reaches_its_log_only_redacted() {
         assert!(log.ends_with("end\n"), "{log}");
         // the job's result is the store's (the folder holds outputs only): the row's summary and rows
         let row = r.get(&id).await.unwrap();
-        let result = serde_json::to_string(&(&row.summary, r.rows(&id).await))
+        let result = serde_json::to_string(&(&row.summary, r.rows(&id).await.unwrap()))
             .expect("the result serialises");
         assert!(
             !result.contains(value) && result.contains(&mask),
@@ -2902,7 +2842,16 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
                 "{job}"
             );
             assert!(!job.contains("PROXY"), "{job}");
-            assert!(r.inner.get().unwrap().meta(&id).await.unwrap().keyed);
+            assert!(
+                r.inner
+                    .get()
+                    .unwrap()
+                    .meta(&id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .keyed
+            );
             r.stop(&id).await.unwrap();
         })
     })
@@ -2929,7 +2878,7 @@ fn a_job_admitted_at_once_is_launched_before_start_answers() {
                 ))
                 .await
                 .unwrap();
-            let m = r.inner.get().unwrap().meta(&id).await.unwrap();
+            let m = r.inner.get().unwrap().meta(&id).await.unwrap().unwrap();
             assert!(m.pid.is_some(), "start answered before its launch: {m:?}");
         })
     })
@@ -2955,7 +2904,7 @@ fn a_job_the_queues_tick_takes_first_is_still_launched_before_start_answers() {
                     )
                     .await
                     .unwrap();
-                let m = i.meta(&id).await.unwrap();
+                let m = i.meta(&id).await.unwrap().unwrap();
                 assert!(m.pid.is_some(), "answered before its launch: {m:?}");
             }
         })

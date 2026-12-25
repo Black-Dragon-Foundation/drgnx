@@ -95,6 +95,8 @@ fn an_end_that_met_a_failed_read_is_recorded_later() {
             FAILED_READS.store(ALL, Ordering::SeqCst);
             r.inner.get().unwrap().finish(&id).await;
             FAILED_READS.store(0, Ordering::SeqCst);
+            let said = r.ends_degraded();
+            assert!(said.len() == 1 && said[0].why.contains(&id), "{said:?}");
             assert!(r.busy_in_tree(d.path()).await, "its end is not lost");
             told(&mut ends, &id).await;
             let_go(d.path()).await;

@@ -410,6 +410,9 @@ pub struct Store {
     pub(super) boot: Boot,
     /// What the open found in the outbox, until [`Store::started`] takes it.
     pub(super) found: Option<urdr::outbox::Start>,
+    /// Whether the hub takes the jobs' ends, and the ends it has not taken yet ([`super::owed`]).
+    pub(super) owes_ends: bool,
+    pub(super) owed: super::owed::OwedEnds,
     /// The open batch: this turn's rows.
     batch: Batch,
     /// How many times a call changed or asked for something that an answer must wait for ([`Store::touched`]).
@@ -446,12 +449,12 @@ pub(in crate::runners) enum RecordAt {
     InFile(urdr::Handle),
 }
 
-/// The records of the ended jobs IDS, from a reader of the file: it waits for no write. A job that the file no longer
-/// holds is left out.
+/// The records of the ended jobs IDS, one answer for each, from a reader of the file: it waits for no write. None for a
+/// job that the file no longer holds; an error for a row that cannot be read.
 pub(in crate::runners) async fn records_in(
     reader: urdr::Handle,
     ids: Vec<String>,
-) -> villa::Result<Vec<Job>> {
+) -> villa::Result<Vec<villa::Result<Option<Job>>>> {
     reader
         .read(move |c| {
             #[cfg(test)]
@@ -459,8 +462,8 @@ pub(in crate::runners) async fn records_in(
             let mut lists = Default::default();
             Ok(ids
                 .iter()
-                .filter_map(|id| super::check::job_of(c, id, &mut lists))
-                .collect())
+                .map(|id| super::check::job_of(c, id, &mut lists))
+                .collect::<Vec<_>>())
         })
         .await
         .map_err(super::writer::of_store)
@@ -655,6 +658,8 @@ impl Store {
             untold: mem.untold,
             art: mem.art,
             boot: mem.boot,
+            owes_ends: false,
+            owed: super::owed::of_start(&found),
             found: Some(found),
             batch: Batch::default(),
             touched: 0,
@@ -1420,6 +1425,7 @@ impl Store {
         let id = j.id.clone();
         let ended = j.phase.ended().is_some();
         if ended {
+            self.owe_end(&j);
             // an ended job leaves the map every turn changes (its copy at the next write is the live jobs', not the days of
             // ended ones); it shows as acknowledged from the batch that ends it, and keeps the number it had when it only changes
             let mut slot = saman::lock(&self.ended);

@@ -40,7 +40,9 @@ fn a_job_not_run_because_the_tree_does_not_compile_is_no_evidence() {
                     inner.pump();
                 }
                 assert_eq!(ended(&r, &id).await.status, ExecStatus::Stopped);
-                let ev = crate::exec::ends::of_job(&r, &id, "task:J#1").await;
+                let ev = crate::exec::ends::of_job(&r, &id, "task:J#1")
+                    .await
+                    .unwrap();
                 kinds.push(ev.map(|e| e.kind));
             }
             assert_eq!(kinds, [Some("red".to_string()), None]);
@@ -312,13 +314,19 @@ fn a_job_whose_end_is_being_recorded_is_not_a_dead_wait() {
                 .await
                 .unwrap();
             let inner = r.inner.get().unwrap().clone();
-            let pid = inner.meta(&id).await.unwrap().pid.expect("a process");
-            assert!(!r.process_gone(&id).await, "its process runs");
+            let pid = inner
+                .meta(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .pid
+                .expect("a process");
+            assert!(!r.process_gone(&id).await.unwrap(), "its process runs");
             // the end is being recorded (the job layer's `finish` holds the id), then the process ends
             saman::lock(&inner.finishing).insert(id.clone());
             draugr::kill_group(pid, Duration::from_secs(5), &draugr::RealSignaller).await;
             assert!(
-                !r.process_gone(&id).await,
+                !r.process_gone(&id).await.unwrap(),
                 "its end is being recorded: the process is gone, the job is not lost"
             );
             // the job's own watch sees the process end and returns (its record is held off by the mark): the order is the
@@ -328,7 +336,10 @@ fn a_job_whose_end_is_being_recorded_is_not_a_dead_wait() {
                 .expect("the watch returned");
             // nothing records it and nothing watches it: lost
             saman::lock(&inner.finishing).remove(&id);
-            assert!(r.process_gone(&id).await, "nothing records its end");
+            assert!(
+                r.process_gone(&id).await.unwrap(),
+                "nothing records its end"
+            );
         })
     })
     .unwrap();

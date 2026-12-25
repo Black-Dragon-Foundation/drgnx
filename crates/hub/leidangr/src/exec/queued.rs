@@ -47,8 +47,8 @@ impl Inner {
 
     /// What job ID is, from the job store: its `pending` (what it starts from) and its process; none for a job the store
     /// doesn't hold, or that has no start request (an artifact's build).
-    pub(super) async fn meta(&self, id: &str) -> Option<Meta> {
-        Self::meta_from(&self.queue.job(id).await.ok()??)
+    pub(super) async fn meta(&self, id: &str) -> villa::Result<Option<Meta>> {
+        Ok(self.queue.job(id).await?.as_ref().and_then(Self::meta_from))
     }
 
     /// [`Inner::meta`] of job J, as the store holds it.
@@ -59,9 +59,11 @@ impl Inner {
     /// How job ID ended, once the job layer recorded it: the job store's end (its status, its exit, when), and the
     /// summary and rows of its log that [`Inner::finish`] wrote beside it ([`Recorded`], an output). None while it runs,
     /// and between the store's end and that record, so a reader never sees an end without its summary.
-    pub(super) async fn end(&self, id: &str) -> Option<End> {
-        let j = self.queue.job(id).await.ok()??;
-        self.end_from_async(&j).await
+    pub(super) async fn end(&self, id: &str) -> villa::Result<Option<End>> {
+        match self.queue.job(id).await? {
+            Some(j) => Ok(self.end_from_async(&j).await),
+            None => Ok(None),
+        }
     }
 
     /// [`Inner::end`] of job J, as the store holds it.
@@ -142,21 +144,24 @@ impl Inner {
 
     /// Job ID's facts, with the machine it ran on: only while the job store holds the job (an older job's machine is
     /// not known, so it is no one's evidence).
-    pub(super) async fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
+    pub(super) async fn facts(&self, id: &str) -> villa::Result<Option<vordr::facts::Facts>> {
         let path = self.dir(id).join(FACTS);
-        let text = crate::clock::blocking(move |b| eitri::fs::read(b, path))
-            .await
-            .ok()?
-            .ok()?;
-        let mut f: vordr::facts::Facts = serde_json::from_slice(&text).ok()?;
-        let job = self.queue.job(id).await.ok()??;
+        let text = crate::clock::blocking(move |b| eitri::fs::read(b, path)).await;
+        let facts = (text.ok().and_then(Result::ok))
+            .and_then(|text| serde_json::from_slice::<vordr::facts::Facts>(&text).ok());
+        let Some(mut f) = facts else {
+            return Ok(None);
+        };
+        let Some(job) = self.queue.job(id).await? else {
+            return Ok(None);
+        };
         if let Some(m) = job.phase.site().map(|s| s.name().to_string())
             && m != queue::LOCAL
         {
             f.platform = format!("runner/{m}");
             f.env_stamp = format!("runner {m}");
         }
-        Some(f)
+        Ok(Some(f))
     }
 
     /// Job ID's row: what it is, where it is, its priority and why it waits, all from the job store, and its end once the
@@ -1104,7 +1109,15 @@ impl Inner {
     /// its lines go to the job's [`RETURNED`] file, which its summary reads. An applied patch is one history version,
     /// the starting session's (or the runner's, for the user's job).
     async fn take_back(&self, id: &str, back: crate::runners::returned::Back) {
-        let session = self.meta(id).await.and_then(|m| m.session);
+        let session = match self.meta(id).await {
+            Ok(meta) => meta.and_then(|m| m.session),
+            Err(e) => {
+                tracing::warn!(
+                    "job {id}: whose files these are was not read, so they are the runner's: {e}"
+                );
+                None
+            }
+        };
         let id = id.to_owned();
         let (dir, history) = (self.dir(&id), self.hooks.history.clone());
         annall::done(

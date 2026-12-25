@@ -35,18 +35,20 @@ pub fn wake_text(d: &ExecDone) -> String {
 /// Job ID of RUNNER as evidence for TASK: `green` when it ended `done` with exit 0 and no failed row, else `red`; none
 /// while it runs, for a job without facts (outside a git tree), one whose result never counts (a `shared` runner's) or one
 /// that did not run because its tree does not compile: the red is the job that found it.
-pub async fn of_job(runner: &Runner, id: &str, task: &str) -> Option<Evidence> {
-    if !runner.counts_for_gates(id).await || runner.not_run(id).await {
-        return None;
+/// A store that cannot be read is an error, never "no evidence".
+pub async fn of_job(runner: &Runner, id: &str, task: &str) -> villa::Result<Option<Evidence>> {
+    if !runner.counts_for_gates(id).await? || runner.not_run(id).await? {
+        return Ok(None);
     }
-    let facts = runner.facts(id).await?;
-    let done = runner.done(id).await?;
-    let rows = runner.rows(id).await?;
+    let (facts, done) = (runner.facts(id).await?, runner.done(id).await?);
+    let (Some(facts), Some(done), Some(rows)) = (facts, done, runner.rows(id).await?) else {
+        return Ok(None);
+    };
     let green = done.status == ExecStatus::Done
         && done.exit == Some(0)
         && !rows.iter().any(|r| r.verdict == Verdict::Fail);
     let (rows, truncated) = vordr::evidence::bounded(rows);
-    Some(Evidence {
+    Ok(Some(Evidence {
         kind: if green { "green" } else { "red" }.into(),
         task: task.to_string(),
         job: id.to_string(),
@@ -55,20 +57,20 @@ pub async fn of_job(runner: &Runner, id: &str, task: &str) -> Option<Evidence> {
         truncated,
         at: crate::clock::wall_secs(),
         note: None,
-    })
+    }))
 }
 
 /// Why job ID of RUNNER is no evidence ([`of_job`] gave none): the words for the log.
-pub async fn no_evidence(runner: &Runner, id: &str) -> &'static str {
-    if !runner.counts_for_gates(id).await {
+pub async fn no_evidence(runner: &Runner, id: &str) -> villa::Result<&'static str> {
+    Ok(if !runner.counts_for_gates(id).await? {
         "a shared runner's result, or no job"
-    } else if runner.not_run(id).await {
+    } else if runner.not_run(id).await? {
         "it did not run: its tree does not compile"
-    } else if runner.facts(id).await.is_none() {
+    } else if runner.facts(id).await?.is_none() {
         "no facts (its folder was outside a git tree)"
-    } else if runner.done(id).await.is_none() {
+    } else if runner.done(id).await?.is_none() {
         "it has not ended"
     } else {
         "no rows"
-    }
+    })
 }
