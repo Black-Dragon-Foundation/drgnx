@@ -180,6 +180,8 @@ struct Cookies {
     lost: std::sync::atomic::AtomicBool,
     /// The next cookie's file is made only when this has a word, or its sender is gone (a slow disk).
     slow: Mutex<Option<Receiver<()>>>,
+    /// The next cookie's file is not made at all.
+    fails: std::sync::atomic::AtomicBool,
     /// The ones that the project gave up.
     forgotten: Mutex<Vec<u64>>,
 }
@@ -202,6 +204,9 @@ impl hrafn::Watch for Feed {
         let slow = saman::lock(&self.cookies.slow).take();
         if let Some(slow) = slow {
             annall::done(saman::recv(b, &slow), "a slow disk");
+        }
+        if self.cookies.fails.swap(false, Ordering::SeqCst) {
+            return None;
         }
         if !self.cookies.lost.load(Ordering::SeqCst) {
             tx.send(WatchEvent::Cookie {
@@ -2663,6 +2668,21 @@ fn a_question_does_not_wait_for_a_disk_that_makes_the_file_of_a_proof_slowly() {
             .await;
             answered(&fx).await;
             assert_eq!(asked(), slow + 2, "the questions ask for proofs again");
+
+            // a disk that says no after a long time: no event can tell that, and the questions ask again as well
+            let failed = asked();
+            let (refused, disk) = channel();
+            *saman::lock(&cookies.slow) = Some(disk);
+            cookies.fails.store(true, Ordering::SeqCst);
+            limited(query(&fx)).await;
+            assert_eq!(asked(), failed + 1);
+            drop(refused);
+            unheld("the next proof", async {
+                while asked() == failed + 1 {
+                    answered(&fx).await;
+                }
+            })
+            .await;
         })
     })
     .unwrap()
