@@ -173,8 +173,9 @@ fn a_job_is_placed_only_where_its_builds_result_is() {
         b1.place.machine = Machine::Runner("r1".into());
         q.submit_on_owner(b1, 100);
         q.submit_on_owner(dependent("x1", "b1", None), 100);
-        built_on(q, "r1", "b1", 101);
-        ready(q, "r1", 0, &[], &[], 103);
+        place_on(q, "r1", "b1", 101);
+        ready(q, "r1", 0, &[], &[], 102);
+        finished_on(q, "r1", "b1", "Pass", 102);
         ready(q, "r2", 8000, &[], &[], 103);
         q.tick(103);
         assert_eq!(machine_of(q, "x1"), None, "r2 does not have the result");
