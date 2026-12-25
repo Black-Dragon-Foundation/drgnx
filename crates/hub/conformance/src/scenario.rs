@@ -106,9 +106,11 @@ fn err(line: usize, msg: impl Into<String>) -> ParseError {
 /// shortest window of a stage's progress guard (3 min), so a row that hangs is named before a guard stops its shard.
 pub const DEFAULT_BOUND_S: u64 = 120;
 
-/// The part of a row's bound that no step may wait into: a step that fails there still has its `on_failure` answers taken
-/// and its hub's log read.
-const BOUND_LEFT_S: u64 = 10;
+/// How long the steps of a row with BOUND_S may wait: the last 10 s (a quarter of a short bound) are left, so that a step
+/// which fails late still has its `on_failure` answers taken and its hub's log read.
+pub fn waits_s(bound_s: u64) -> u64 {
+    bound_s - (bound_s / 4).min(10)
+}
 
 /// One scenario file: line 1 is the header, every other non-blank line a step.
 pub fn parse(text: &str) -> Result<Scenario, ParseError> {
@@ -217,14 +219,14 @@ pub fn parse(text: &str) -> Result<Scenario, ParseError> {
 fn waits_end_before(bound_s: u64, steps: &[Step]) -> Result<(), ParseError> {
     for s in steps {
         let within = longest_wait(&Value::Object(s.obj.clone()));
-        if within > bound_s.saturating_sub(BOUND_LEFT_S) * 1000 {
+        if within > waits_s(bound_s) * 1000 {
             return Err(err(
                 s.line,
                 format!(
-                    "{} waits up to {within} ms, but the row ends after {bound_s} s: end each wait {BOUND_LEFT_S} s before \
-                     the bound, so that its failure says what it waited for (a smaller \"within_ms\", or a larger \
-                     \"bound_s\")",
-                    s.verb
+                    "{} waits up to {within} ms, but the row ends after {bound_s} s: a wait of it may take {} s, so that \
+                     its failure says what it waited for (a smaller \"within_ms\", or a larger \"bound_s\")",
+                    s.verb,
+                    waits_s(bound_s)
                 ),
             ));
         }

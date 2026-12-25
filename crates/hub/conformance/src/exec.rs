@@ -140,6 +140,8 @@ pub(crate) fn run_scenario(
         bound_s: s.bound_s,
         ended: false,
     };
+    let waits = Duration::from_secs(crate::scenario::waits_s(s.bound_s));
+    hub::row_waits_until(stund::real::instant() + waits);
     let ran = r.scenario(b, s);
     r.end(b);
     ran
