@@ -220,6 +220,9 @@ The names of the calls and events, and the type of each line, are once in `leida
   a machine (`runners/add`, `check`, `upgrade`, `probe-host`, `remove`) have none. A call that was lost is `unavailable`,
   and `data.sent` says whether it can have run. A reader that decides takes the careful side: a merge gate waits as if a
   job were busy (`runners_port::busy_in`), and a session counts as one that waits on a job (`LiveJobs::has_jobs`).
+  This is so while the service starts, or starts again. When the service is down for good, or says that its runner is down
+  (its job store does not open), no end of a job will come: then a session counts as free, and the messages that wait for
+  it are delivered. Only the delivery of messages reads it so. An update still takes jobs that are not known as busy.
 - **A start that was lost.** The hub's own start of a sealed job has a request id. When the link ends before the answer,
   the hub asks once more on the next link with the same id, and the job store gives the first outcome
   (`RunnerJobs::start_sealed`). A client's start has no such id, so it is not sent again: the client says that the outcome
