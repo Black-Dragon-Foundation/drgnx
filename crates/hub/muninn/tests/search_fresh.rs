@@ -27,8 +27,6 @@ use std::time::Duration;
 use tempfile::TempDir;
 use urdr::graph::search::{BoxFuture, EmbedError};
 
-#[cfg(target_os = "linux")]
-
 const DIMS: usize = 8;
 /// The longest a wait may take before the row fails (real time: it bounds a failure only).
 const BOUND: Duration = Duration::from_secs(30);
