@@ -75,6 +75,7 @@ fn a_new_link_is_a_gap_in_the_ends() {
     assert!(matches!(ends.try_recv(), Ok(Told::Gap)));
 }
 
+#[cfg(feature = "test-hooks")]
 #[test]
 fn a_wait_for_a_generation_ends_when_the_set_holds_it() {
     crate::clock::on_virtual(async {
@@ -93,6 +94,7 @@ fn a_wait_for_a_generation_ends_when_the_set_holds_it() {
     });
 }
 
+#[cfg(feature = "test-hooks")]
 #[test]
 fn with_a_state_known_to_be_down_each_session_is_free_and_a_wait_ends() {
     crate::clock::on_virtual(async {

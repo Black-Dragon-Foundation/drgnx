@@ -96,7 +96,7 @@ impl Turns {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-hooks"))]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;

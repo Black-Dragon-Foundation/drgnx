@@ -5,20 +5,31 @@
 //! The bus says when a state has changed.
 
 use super::*;
+#[cfg(feature = "test-hooks")]
 use crate::front::index::for_an_agent;
+#[cfg(feature = "test-hooks")]
 use crate::projects::{Asker, ClosedWhy, State};
 use crate::service_child::serve;
 use crate::services::{Launch, Process};
+#[cfg(feature = "test-hooks")]
 use muninn::host::ProjectMove;
 use runstav::service::Hello;
-use saman::supervise::{How, INTENSITY, Policy, Restart};
+#[cfg(feature = "test-hooks")]
+use saman::supervise::INTENSITY;
+use saman::supervise::{How, Policy, Restart};
+#[cfg(feature = "test-hooks")]
 use serde_json::json;
+#[cfg(feature = "test-hooks")]
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use tokio::net::UnixStream;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+#[cfg(feature = "test-hooks")]
+use tokio::sync::mpsc::UnboundedSender;
+#[cfg(feature = "test-hooks")]
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
+#[cfg(feature = "test-hooks")]
 /// The most real time that a test waits for what the tasks do by themselves: a red, never a hang.
 const WITHIN: Duration = Duration::from_secs(10);
 
@@ -94,12 +105,14 @@ pub(super) fn spec_of(
     }
 }
 
+#[cfg(feature = "test-hooks")]
 /// A search that notes which folders it is told to open. It opens none of them: the test says what became of each.
 struct Notes {
     opens: UnboundedSender<PathBuf>,
     links: UnboundedSender<Arc<Link>>,
 }
 
+#[cfg(feature = "test-hooks")]
 impl Handler for Notes {
     fn call(
         self: Arc<Self>,
@@ -128,12 +141,14 @@ impl Handler for Notes {
     }
 }
 
+#[cfg(feature = "test-hooks")]
 struct Rig {
     front: Arc<Front>,
     opens: UnboundedReceiver<PathBuf>,
     links: UnboundedReceiver<Arc<Link>>,
 }
 
+#[cfg(feature = "test-hooks")]
 impl Rig {
     /// Until DONE says so, looked at again at each change of STORE.
     async fn until(&self, what: &str, store: &str, done: impl Fn(&Front) -> bool) {
@@ -232,10 +247,12 @@ impl Rig {
     }
 }
 
+#[cfg(feature = "test-hooks")]
 fn at(id: &str) -> PathBuf {
     Path::new("/projects").join(id)
 }
 
+#[cfg(feature = "test-hooks")]
 fn test(body: impl AsyncFnOnce(&mut Rig)) {
     crate::clock::on_virtual(async {
         let dir = tempfile::tempdir().unwrap();
@@ -259,6 +276,7 @@ fn test(body: impl AsyncFnOnce(&mut Rig)) {
     });
 }
 
+#[cfg(feature = "test-hooks")]
 /// Catches: a project that somebody asked for before the search ran, and that stays closed until the next question; and one
 /// that nothing opens after the end of the process that had it.
 #[test]
@@ -284,6 +302,7 @@ fn each_process_of_the_search_opens_the_projects_of_the_list() {
     });
 }
 
+#[cfg(feature = "test-hooks")]
 /// Catches: a project that waits for a search that nobody starts any more, with no reason for the user; and one that stays
 /// closed after the user has started the search again.
 #[test]
@@ -308,6 +327,7 @@ fn a_search_that_is_down_closes_its_projects_until_it_is_started_again() {
     });
 }
 
+#[cfg(feature = "test-hooks")]
 /// Catches: an opening that failed before its first step, and that says for ever that it opens.
 #[test]
 fn a_project_that_the_search_cannot_open_is_closed_with_the_reason() {
@@ -321,6 +341,7 @@ fn a_project_that_the_search_cannot_open_is_closed_with_the_reason() {
     });
 }
 
+#[cfg(feature = "test-hooks")]
 /// Catches: one bad project that ends the search of all the others for good; one that is told again and again; and an end
 /// that has its cause removed and still counts for "too often".
 #[test]
@@ -345,6 +366,7 @@ fn a_project_that_ends_the_search_two_times_is_closed_and_the_others_go_on() {
     });
 }
 
+#[cfg(feature = "test-hooks")]
 /// Catches: a fault of the search itself that closes each project for a reason of its own, one after the other; and a
 /// search that is down although it has opened a project between.
 #[test]
@@ -382,6 +404,7 @@ fn a_search_that_each_project_ends_is_down_unless_one_opens_between() {
     }
 }
 
+#[cfg(feature = "test-hooks")]
 /// What an agent is told: its question meets LOST at its first LOSSES tries, then it is answered with the state that the
 /// search has at that moment. With the number of tries.
 async fn agent_asks(
@@ -406,6 +429,7 @@ async fn agent_asks(
     (answer, tries.load(Ordering::SeqCst))
 }
 
+#[cfg(feature = "test-hooks")]
 /// Catches: a question of an agent that a restart of the search ends with an error; one that is asked again before the
 /// search runs; and one that is asked for ever.
 #[test]
@@ -433,6 +457,7 @@ fn a_question_of_an_agent_is_asked_once_more_when_the_search_runs_again() {
     });
 }
 
+#[cfg(feature = "test-hooks")]
 /// Catches: a change that an agent asked for and that is made two times, for its first try had reached the search.
 #[test]
 fn a_change_of_an_agent_that_reached_the_search_is_not_made_again() {
@@ -445,6 +470,7 @@ fn a_change_of_an_agent_that_reached_the_search_is_not_made_again() {
     });
 }
 
+#[cfg(feature = "test-hooks")]
 /// Catches: an agent that waits for a search that nobody starts, in place of the action that starts it.
 #[test]
 fn an_agent_is_told_at_once_that_the_search_is_down() {

@@ -24,10 +24,10 @@ mod keys;
 mod live;
 mod projects;
 mod settings;
-#[cfg(test)]
+#[cfg(all(test, feature = "test-hooks"))]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-hooks"))]
 use compose::{Jobs, compose};
 pub use compose::{NEEDS, composed};
 

@@ -36,7 +36,7 @@ use std::time::Duration;
 use stofn::arm;
 use stofn::exit::Exit;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-hooks"))]
 mod cut_tests;
 #[cfg(test)]
 mod gateway_host_tests;

@@ -531,5 +531,5 @@ impl Hub {
 }
 
 mod disk;
-#[cfg(test)]
+#[cfg(all(test, feature = "test-hooks"))]
 mod tests;
