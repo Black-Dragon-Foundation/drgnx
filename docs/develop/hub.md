@@ -113,7 +113,7 @@ the open. The parts below the hub read the list through the port `stjorn::host::
 | `Opening` | why (asked for, or again and for what), the epoch, whether the index process was told | open, failed, a reason to open again, a delete, a stop |
 | `Open` | the epoch | a reason to open again, a delete, a stop, the end of the index process |
 | `Closing` | why (deleted, the hub stops, or again), the epoch that ends | the end of the close |
-| `Closed` | why (deleted, the hub stopped, the open failed and how, the index process is down) | somebody asks for it, or a change of the settings while it is held and its index did not open |
+| `Closed` | why (deleted, the hub stopped, the open failed and how, it failed and can be tried again, the index process is down) | somebody asks for it, or a change of the settings while it is held and its index did not open |
 
 - **An epoch** is the number of one opening. A report names its epoch, so a late one is refused and changes nothing.
 - **A holder** is an agent's session or an editor, with the checkout it needs. The entry has the holders beside its state,
@@ -123,7 +123,14 @@ the open. The parts below the hub read the list through the port `stjorn::host::
   close it. The end of a connection and the end of a session release what they hold.
 - **A settings file that cannot be read** fails the opening of its project. Nobody asks for that project again, so the
   hub tries each held project that did not open for its index again at each change of the settings. The repaired file is
-  then followed: a waiting merge lands.
+  then followed: a waiting merge lands. One that nobody holds stays closed, as one that can be tried again.
+- **An opening that nobody waits for** (`Asker::Nobody`, `ProjectMove::OpensUnasked`). An agent's hook asks before each tool
+  call whether the index can answer (`Index::can_answer`). On a "no" for a project that has an index and is not open, the
+  search opens it for the questions that follow; without that, an agent that uses grep would never get the search after a
+  start of the hub. The list lets one opening begin, however many agents ask. It refuses a project whose index did not open,
+  with the reason, until the settings change, a question that waits for its answer asks for the project, or the hub starts
+  again. The search itself refuses a repository without an index, an index that the user stopped, and a folder that the
+  deny list refuses. A project that is open stays open until the hub stops or its index is deleted.
 - **A hold of a project whose opening never began** (the user's deny file is broken when the hub starts, and the sessions
   resume) makes its entry first: `Closed`, with the reason that the open failed. The project's id comes from its
   repository, not from its index. When the file is repaired and the project is asked for, the opening follows the held

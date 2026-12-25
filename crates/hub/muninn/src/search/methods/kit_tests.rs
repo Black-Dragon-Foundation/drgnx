@@ -36,6 +36,8 @@ pub(crate) struct FakeHost {
     pub settled: Mutex<Vec<Verdict>>,
     /// Each step of a project that the search told, in order.
     pub moves: Mutex<Vec<ProjectMove>>,
+    /// Sent after each step.
+    pub moved: tokio::sync::watch::Sender<()>,
     /// The newest opening.
     epoch: Mutex<u64>,
     /// Why the hub opens no project (none: it opens each).
@@ -138,18 +140,20 @@ impl Host for FakeHost {
         _id: &str,
         m: ProjectMove,
     ) -> Boxed<'static, Result<Option<u64>, String>> {
-        if matches!(m, ProjectMove::Opens { .. })
-            && let Some(why) = saman::lock(&self.refuses).clone()
-        {
+        let opens = matches!(
+            m,
+            ProjectMove::Opens { .. } | ProjectMove::OpensUnasked { .. }
+        );
+        if opens && let Some(why) = saman::lock(&self.refuses).clone() {
             return Box::pin(async { Err(why) });
         }
-        let opens = u64::from(matches!(m, ProjectMove::Opens { .. }));
         saman::lock(&self.moves).push(m);
         let now = {
             let mut epoch = saman::lock(&self.epoch);
-            *epoch += opens;
+            *epoch += u64::from(opens);
             *epoch
         };
+        self.moved.send_replace(());
         Box::pin(async move { Ok((now > 0).then_some(now)) })
     }
     fn settings_of<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
@@ -295,6 +299,7 @@ pub(crate) async fn host_in(dir: &Path) -> (Arc<FakeHost>, urdr::Store, urdr::Ha
         anchors: Mutex::default(),
         settled: Mutex::default(),
         moves: Mutex::default(),
+        moved: tokio::sync::watch::Sender::new(()),
         epoch: Mutex::default(),
         refuses: Mutex::default(),
         unknown: Mutex::default(),

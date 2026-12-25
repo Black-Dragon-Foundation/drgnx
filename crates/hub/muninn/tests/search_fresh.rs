@@ -2043,6 +2043,11 @@ fn new_settings_take_rows_and_vectors_out_at_the_open() {
 
 // ---- Whether a question can be answered now ----
 
+/// What a question that is about no worktree never asks: whether a sandbox worked in it.
+fn no_worktree() -> bool {
+    panic!("the question opens a worktree")
+}
+
 /// A project says yes only for what its rows hold now, and why not in words: the grammar of the files' language is there,
 /// the base's passes and the checkout's checks are through, the files are in the view, and none of them waits for a pass.
 /// It reads the state alone: each "no" stays a "no" until something else brings the rows up.
@@ -2066,7 +2071,7 @@ fn a_project_says_whether_its_rows_can_answer_a_question() {
                     },
                     names: Vec::new(),
                 };
-                fx.p.can_answer(&q).await.unwrap()
+                fx.p.can_answer(&q, async { no_worktree() }).await.unwrap()
             };
             let ask = async |op, path: &str| of(&fx.root, op, path).await;
             let no = async |op, path: &str, why: &str| {
@@ -2111,18 +2116,6 @@ fn a_project_says_whether_its_rows_can_answer_a_question() {
             assert_eq!(dirty(&fx.p).await, [alpha], "the question ran no pass");
             fx.p.refresh_now().await.unwrap();
 
-            // a worktree has rows of its own, and the first question about it makes them
-            let tree = fx.root.with_file_name("tree");
-            let named = tree.to_str().unwrap();
-            git(b, &fx.root, &["worktree", "add", "-q", "-b", "w", named]);
-            let said = of(&tree, AnswerOp::Outline, alpha).await;
-            assert!(said.is_err_and(|e| e.contains("not complete")));
-            assert!(fx.p.tree_status().await.unwrap().is_empty());
-            fx.p.view_for(&tree, false).await.unwrap();
-            fx.p.settle_trees().await;
-            fx.p.view_for(&tree, false).await.unwrap();
-            assert_eq!(of(&tree, AnswerOp::Outline, alpha).await, Ok(()));
-
             // no grammar: the words answer, the definitions do not
             let none = hrafn::chunk::ParserSet::text_only();
             fx.p.store().parsers().replace(none);
@@ -2138,6 +2131,59 @@ fn a_project_says_whether_its_rows_can_answer_a_question() {
             ] {
                 no(op, path, "no grammar for elisp,").await;
             }
+        })
+    })
+    .unwrap()
+}
+
+/// Who asks whether a question about a worktree can be answered goes to the files on a "no", so this must open the worktree
+/// itself: the first time it says no, and after the opening's end the same question says yes, with no other call between
+/// them. The same after a new start of the hub, whose rows of the worktree are from before. A folder that is no worktree
+/// opens nothing, and a worktree that is open is not opened again.
+#[test]
+fn to_ask_whether_a_worktree_can_answer_opens_it() {
+    use muninn::index::{AnswerOp, CanAnswer};
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            let opened = AtomicUsize::new(0);
+            let ask = async |p: &Project, root: &Path| {
+                let q = CanAnswer {
+                    root: root.to_path_buf(),
+                    op: AnswerOp::Outline,
+                    paths: vec!["core/alpha.el".into()],
+                    names: Vec::new(),
+                };
+                let touched = async {
+                    opened.fetch_add(1, Ordering::SeqCst);
+                    false
+                };
+                p.can_answer(&q, touched).await.unwrap()
+            };
+            let _tx = watched_proved(b, &fx.p);
+            joined(&fx.p).await;
+            let tree = fx.root.with_file_name("tree");
+            let named = tree.to_str().unwrap();
+            git(b, &fx.root, &["worktree", "add", "-q", "-b", "w", named]);
+            let folder = fx.root.join("core");
+            assert_eq!(ask(&fx.p, &folder).await, Ok(()));
+            assert_eq!(opened.load(Ordering::SeqCst), 0, "a folder was opened");
+
+            let says_no_then_yes = async |fx: &Fx, times: usize| {
+                let said = ask(&fx.p, &tree).await;
+                assert!(said.is_err_and(|e| e.contains("not complete")));
+                unheld("the opening", fx.p.settle_trees()).await;
+                for _ in 0..2 {
+                    assert_eq!(ask(&fx.p, &tree).await, Ok(()));
+                }
+                assert_eq!(opened.load(Ordering::SeqCst), times);
+            };
+            says_no_then_yes(&fx, 1).await;
+
+            let fx = reopen(b, fx, Vec::new(), Path::new("/nonexistent"), 0, |_| {}).await;
+            let _tx = watched_proved(b, &fx.p);
+            joined(&fx.p).await;
+            says_no_then_yes(&fx, 2).await;
         })
     })
     .unwrap()

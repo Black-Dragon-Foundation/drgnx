@@ -178,8 +178,16 @@ the one owner of these words). A `read` of a symbol that is not found says the s
 **Can the index answer?** `muninn::index::Index::can_answer` says whether a question would have a complete answer now, with
 the same words when not. It is for a caller that sends an agent here in place of the files, before each tool call, so it
 reads the state alone (`project/standing.rs`): the rows that are held (`hrafn::held`), the passes' state and the record of
-the checkout. It opens no project, lists nothing and waits for no pass. A user's pause is no reason for a "no": it holds the
-vectors, and the rows go on.
+the checkout. It lists nothing and waits for no pass. A user's pause is no reason for a "no": it holds the
+vectors, and the rows go on. One thing it starts, after a "no": a project that has an index and is not open, and a worktree
+that is not open, are opened in the background (a worktree with its first rows, or the check of the rows of an earlier run).
+Who gets a "no" goes to the files, so no question would ever come and open them; the same question then has a "yes" later. A
+repository without an index and an index that the user stopped stay closed ([hub.md](hub.md), "Open projects").
+
+**The main checkout in place of a worktree.** While a worktree has no rows of its own, the main checkout answers. Every
+tool's text then begins with a line `CAUTION: this is the main checkout's text, not your worktree's`, the view line says `in
+place of worktree KEY`, and no line carries a handle: a change through one would go by lines that the answer does not show.
+`read` is not concerned: it reads the worktree's own file.
 
 **The editor's unsaved text and the answer.** A query asks the host for the texts that the editor holds and has not saved
 (`muninn::host::Host::unsaved_texts`; see [hub.md](hub.md), "Texts that are not on disk"). A read that fails, or that does

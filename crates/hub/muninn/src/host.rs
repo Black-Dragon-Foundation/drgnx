@@ -58,6 +58,13 @@ pub enum ProjectMove {
         root: PathBuf,
         by_name: bool,
     },
+    /// It has an index, is not open, and is being opened with nobody who waits for it: a question about it was answered with
+    /// "not now". Its main checkout is ROOT. Refused, with the reason, when it opens or is open, and when it is closed for
+    /// a reason that is still there.
+    OpensUnasked {
+        #[serde(with = "any_path")]
+        root: PathBuf,
+    },
     /// The opening EPOCH ended well.
     Opened { epoch: u64 },
     /// The opening EPOCH failed.

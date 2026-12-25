@@ -11,6 +11,15 @@ fn least_used(rows: &[hrafn::TreeRow], in_use: impl Fn(&str) -> bool) -> Option<
         .min_by_key(|r| (r.last_used, r.id))
 }
 
+/// Who makes the first rows of a worktree that is being opened ([`Inner::open_soon`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum First {
+    /// The opening makes them when there are none. Rows of an earlier run of the hub are the question's to check.
+    Seed,
+    /// The opening makes them, and checks the rows of an earlier run: no question follows that would do it.
+    Rows,
+}
+
 /// The worktree KEY is being opened, until this goes ([`Inner::open_soon`]).
 struct Opening {
     inner: Arc<Inner>,
@@ -73,18 +82,39 @@ impl Inner {
     }
 
     /// The tree of SPEC opened ([`open_tree`](Self::open_tree)) as a job of its own, one at a time for each tree: the store's
-    /// writer can be behind a pass, and the watch walks the tree. For a tree that is open already it notes the use.
-    pub(super) fn open_soon(self: &Arc<Self>, spec: hrafn::TreeSpec, door: hrafn::DoorKind) {
+    /// writer can be behind a pass, and the watch walks the tree. Then its first rows are started, as FIRST says. For a tree
+    /// that is open already it notes the use.
+    pub(super) fn open_soon(
+        self: &Arc<Self>,
+        spec: hrafn::TreeSpec,
+        door: hrafn::DoorKind,
+        first: First,
+    ) {
         let Some(opening) = Opening::begin(self, &spec.key) else {
             return;
         };
         let me = self.clone();
         self.job(clock::spawn("search:open", async move {
             let _opening = opening;
-            let opened = me
-                .open_tree(&spec.key, &spec.root, &spec.gitdir, door)
-                .await;
-            if let Err(e) = opened {
+            let known = me.tracks.known(&spec.key);
+            let opened = async {
+                let t = me
+                    .open_tree(&spec.key, &spec.root, &spec.gitdir, door)
+                    .await?;
+                // after the join: what changes from here on is an event
+                let rows = me.store.trees().await?;
+                match rows.iter().find(|r| r.id == t).map(|r| r.stage) {
+                    Some(hrafn::TreeStage::Seeding(_)) => {
+                        me.start(t, &spec.key, Job::Seed);
+                    }
+                    Some(hrafn::TreeStage::Seeded) if !known && first == First::Rows => {
+                        me.start(t, &spec.key, Job::Check);
+                    }
+                    _ => {}
+                }
+                Ok::<_, ProjectError>(())
+            };
+            if let Err(e) = opened.await {
                 tracing::warn!(
                     "search: worktree {} was not opened: {e}",
                     spec.root.display()
@@ -471,7 +501,7 @@ impl Project {
         let inner = &self.inner;
         let door = hrafn::DoorKind::for_tree(touched);
         // before the look at the store: from here on no drop takes the tree away
-        inner.open_soon(spec.clone(), door);
+        inner.open_soon(spec.clone(), door, First::Seed);
         let mut registered = inner.registered(&spec, door).await?;
         if registered.is_none() || !inner.tracks.known(&key) {
             // its first use, since it was made or since the hub began: a small checkout opens in the query's time
