@@ -791,6 +791,7 @@ impl Queue {
         &self,
         st: &mut Core,
         id: &str,
+        record: Option<&QJob>,
         now: u64,
         hist: &Histories,
     ) -> Vec<String> {
@@ -798,9 +799,9 @@ impl Queue {
         if self.local.ran_on_battery(id) {
             lines.push("ran on battery (battery_ok is set)".to_string());
         }
-        lines.extend(Self::sizing_lines(st, id));
+        lines.extend(record.map_or_else(Vec::new, |q| Self::sizing_lines(st, q)));
         // the job's own record of each attempt's outputs (the attempts' map forgets an attempt at its end)
-        if let Some(j) = st.store.record(id) {
+        if let Some(j) = record {
             let mut lends: Vec<_> = j.lends.iter().collect();
             lends.sort_by_key(|(n, _)| *n);
             lines.extend(lends.into_iter().map(|(n, v)| lend_line(*n, v)));
@@ -813,12 +814,9 @@ impl Queue {
 
     /// The lines of `jobs why` for job ID's sizing (design §10): its key's estimate and where it came from, the need,
     /// the settle rule of a key with no rows, the warm mode and its record, and the `oom` attempts (with the end when the
-    /// machine could not give more). A job the store does not hold has none.
-    pub(super) fn sizing_lines(st: &Core, id: &str) -> Vec<String> {
+    /// machine could not give more).
+    pub(super) fn sizing_lines(st: &Core, q: &QJob) -> Vec<String> {
         use forseti::why;
-        let Some(q) = st.store.record(id) else {
-            return vec![];
-        };
         if q.kind == jb::Kind::Canary {
             return vec![];
         }

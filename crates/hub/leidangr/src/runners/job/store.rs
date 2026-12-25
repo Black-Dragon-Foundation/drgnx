@@ -413,6 +413,16 @@ pub struct Store {
     path: Option<PathBuf>,
 }
 
+/// What a late frame of an attempt asks of its job ([`Store::late_facts`]): the frame may come long after the job ended,
+/// so the owner keeps this much of an ended job.
+pub(in crate::runners) struct LateFacts {
+    pub ended: bool,
+    /// The names of the job's keys: its logs may hold them.
+    pub keys: Vec<String>,
+    /// A later attempt runs only the rows that are left ([`crate::runners::queue::selects_rows`]).
+    pub selects_rows: bool,
+}
+
 /// Where one job's record is read from ([`Store::record_at`]).
 pub(in crate::runners) enum RecordAt {
     /// A job that has not ended, an end that is not committed yet, or no job: the owner has the answer.
@@ -985,6 +995,18 @@ impl Store {
         }
         rows_read(here.len() + in_file.len());
         (here, in_file)
+    }
+
+    /// Job ID's [`LateFacts`]; none for a job the store does not hold.
+    pub(in crate::runners) fn late_facts(&self, id: &str) -> Option<LateFacts> {
+        self.entry(id).map(|e| LateFacts {
+            ended: e.job.phase.ended().is_some(),
+            keys: e.job.place.keys.clone(),
+            selects_rows: crate::runners::queue::selects_rows(
+                &e.job.spec,
+                e.job.place.suite.as_ref(),
+            ),
+        })
     }
 
     /// The readers of the file ([`records_in`]); none for a store with no thread of its own.

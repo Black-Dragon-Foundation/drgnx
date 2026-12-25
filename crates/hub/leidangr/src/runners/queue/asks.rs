@@ -318,8 +318,9 @@ impl Queue {
     /// The wait history lines of job ID, for `jobs why`, and a note when it started on battery.
     pub async fn wait_lines(&self, id: &str, now: u64) -> villa::Result<Vec<String>> {
         let hist = self.histories(Some(id.to_string())).await?;
+        let record = self.job(id).await?;
         let id = id.to_string();
-        self.ask_owner(move |_, q, st| q.wait_lines_in(st, &id, now, &hist))
+        self.ask_owner(move |_, q, st| q.wait_lines_in(st, &id, record.as_ref(), now, &hist))
             .await
     }
 

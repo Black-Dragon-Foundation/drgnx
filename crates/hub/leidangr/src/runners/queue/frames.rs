@@ -2849,14 +2849,12 @@ impl Queue {
                     let runner = a.runner.clone();
                     // a late attempt whose rows the next attempt reruns is stopped, its log and result kept: no row runs to
                     // its end twice. The attempt's own record says it is late: its number alone does not, as the offer after
-                    // a refused one has the same number. The job may have ended by now, so its record is read, not the live
-                    // job; with the record pruned nothing can use the attempt, and it is stopped too
-                    let record = st.store.record(&job);
+                    // a refused one has the same number. The job may have ended by now, so its late facts are read, not the
+                    // live job; with the job pruned nothing can use the attempt, and it is stopped too
+                    let facts = st.store.late_facts(&job);
                     let stop = a.state == super::super::attempts::AttemptState::Requeued
-                        && record
-                            .as_ref()
-                            .is_none_or(|j| selects_rows(&j.spec, j.place.suite.as_ref()));
-                    let Some(record) = record else {
+                        && facts.as_ref().is_none_or(|j| j.selects_rows);
+                    let Some(facts) = facts else {
                         // nobody knows which keys its log holds, so none of it is taken in. With no attach its runner
                         // sends no end of it: the hub forgets it here, and its next list lets the folder there go
                         self.redactors().remove(&(job.clone(), attempt));
@@ -2867,10 +2865,10 @@ impl Queue {
                         }
                         continue;
                     };
-                    let live = record.phase.ended().is_none();
+                    let live = !facts.ended;
                     // a keyed job's log is taken in again only through a redactor of all its keys, from where the
                     // hub's copy ends; with a key not back yet it waits for `runners/keys`
-                    let keys = record.place.keys;
+                    let keys = facts.keys;
                     let copied = self
                         .redactors()
                         .get(&(job.clone(), attempt))
