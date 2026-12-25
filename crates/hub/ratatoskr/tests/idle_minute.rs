@@ -11,9 +11,14 @@
 //! only shrinks as the plans fix their ticks. A wake that is in neither table fails. [`WRITES`] is the same for a file that
 //! changes in the minute: each entry names its owner plan, and one that no longer changes fails.
 //!
-//! The test runs twice: with no runner, and with the hub's own runner up (its bundle copied beside the binary, its health
-//! check passed). The second run has [`DEBT_RUNNER`] and [`WRITES_RUNNER`]: what the runner's own timers wake and write
-//! (the plan's batch 8). The hub's queue wakes on no tick there: the one deadline it waits for is the day's retention.
+//! The jobs are a service, a process of its own with a clock of its own (`DRGNX_TEST_SERVICE_CLOCK`): it lives the same
+//! minute, second by second beside the hub, and has its own tables, [`SERVICE_ALLOWED`] and [`SERVICE_DEBT`]. What it
+//! tells the hub in the minute shows as the hub's frame or write.
+//!
+//! The test runs twice: with no runner, and with this machine's own runner up (its bundle copied beside the binary, its
+//! health check passed). The second run has [`DEBT_RUNNER`] and [`WRITES_RUNNER`]: what the runner's own timers wake and
+//! write (the plan's batch 8). The service's queue wakes on no tick there: the one deadline it waits for is the day's
+//! retention.
 //! A third hub has adopted mirrors, and a config folder. The first two start on a new folder with neither, so the pass over
 //! the mirrors asks the store no write there, and the loop of a hub that each empty write woke again (its commit, the
 //! folder's word, the next pass) cannot start in them. The commits of work.db are counted in every minute, beside the
@@ -40,7 +45,7 @@ use support::{Client, Hub, Root};
 /// The classes of a timer's typed reason.
 const CLASSES: &[&str] = &["deadline", "user-schedule", "peer-may-vanish"];
 
-/// A woken origin that is a timer no event can replace: (origin, class, why).
+/// A woken origin of the hub that is a timer no event can replace: (origin, class, why).
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "lifecycle:bounds",
@@ -53,22 +58,35 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "the kernel sends no notice of an address change here, and a podman machine's control ports have no change event",
     ),
     (
-        "runners:link-write",
-        "peer-may-vanish",
-        "a runner's machine that is switched off or whose cable is pulled sends no notice: the hub's `ping` every 10 s and the missing `pong` are how the link's loss is found",
-    ),
-    (
         "machines:run",
         "deadline",
         "a machine's report expires by time: the sweep that ends expired reports and local slots",
     ),
 ];
 
-/// A woken origin that is a tick an event can replace: (origin, the plan file that owns the fix and what replaces it).
+/// A woken origin of the hub that is a tick an event can replace: (origin, the plan file that owns the fix and what
+/// replaces it).
 const DEBT: &[(&str, &str)] = &[(
     "runner:tick",
     "2026-12-15-runners-repair.md: the step of each running job wakes on the job's event",
 )];
+
+/// [`ALLOWED`] of the jobs service's process.
+const SERVICE_ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "browser:nevers",
+        "peer-may-vanish",
+        "the kernel sends no notice of an address change here, and a podman machine's control ports have no change event",
+    ),
+    (
+        "runners:link-write",
+        "peer-may-vanish",
+        "a runner's machine that is switched off or whose cable is pulled sends no notice: the service's `ping` every 10 s and the missing `pong` are how the link's loss is found",
+    ),
+];
+
+/// [`DEBT`] of the jobs service's process: none.
+const SERVICE_DEBT: &[(&str, &str)] = &[];
 
 /// A file that changes in the idle minute: (its path from the root, the plan file that owns the fix and why). None now.
 const WRITES: &[(&str, &str)] = &[];
@@ -144,8 +162,8 @@ fn changed(before: &BTreeMap<String, u64>, after: &BTreeMap<String, u64>) -> Vec
         .collect()
 }
 
-/// The size of each file under DIR (keyed by its path from DIR), the logs excepted (the hub's log folder and the
-/// in-process runner's `serve.err`): a store written, a file made or a file changed shows as a difference.
+/// The size of each file under DIR (keyed by its path from DIR), the logs excepted (the log folders of the hub and of the
+/// jobs service, and the in-process runner's `serve.err`): a store written, a file made or a file changed shows as a difference.
 fn files(
     b: &saman::Blocking,
     dir: &Path,
@@ -170,7 +188,58 @@ fn files(
     }
 }
 
-/// A woken origin of a hub WITH a local runner that is a tick an event can replace: the runner's own timers (its `ready`
+/// The place of the jobs service's log under the root.
+const SERVICE_LOG: &str = "s/drgnx/hub/service/runners";
+
+/// One of the two processes of the minute: its tables, and what woke in it.
+struct Side {
+    /// Its name for `__test_advance`; none is the hub.
+    service: Option<&'static str>,
+    allowed: &'static [(&'static str, &'static str, &'static str)],
+    debt: Vec<(&'static str, &'static str)>,
+    /// The origins of each second of its start's tail.
+    tail: Vec<Vec<String>>,
+    /// Each origin with the seconds at which it woke: a one-shot after the start shows one, a tick shows them all.
+    woke_at: BTreeMap<String, Vec<u64>>,
+}
+
+impl Side {
+    /// The hub, and the jobs service; with a local RUNNER, what its own timers wake is in the table of the service.
+    fn both(runner: bool) -> [Side; 2] {
+        let of_runner = if runner { DEBT_RUNNER } else { &[] };
+        let side = |service, allowed, debt: Vec<_>| Side {
+            service,
+            allowed,
+            debt,
+            tail: Vec::new(),
+            woke_at: BTreeMap::new(),
+        };
+        [
+            side(
+                Some("runners"),
+                SERVICE_ALLOWED,
+                SERVICE_DEBT.iter().chain(of_runner).copied().collect(),
+            ),
+            side(None, ALLOWED, DEBT.to_vec()),
+        ]
+    }
+
+    fn name(&self) -> &'static str {
+        self.service.unwrap_or("hub")
+    }
+
+    /// A second on this process's clock, as the call ID: the answer, and the frames that came before it.
+    fn second(&self, c: &mut Client, id: u64) -> (serde_json::Value, Vec<serde_json::Value>) {
+        let mut params = json!({"ms": 1_000});
+        if let Some(service) = self.service {
+            params["service"] = json!(service);
+        }
+        c.send(json!({"id": id, "method": "__test_advance", "params": params}));
+        c.answer(id)
+    }
+}
+
+/// A woken origin of a jobs service WITH a local runner that is a tick an event can replace: the runner's own timers (its `ready`
 /// every 2 s, its look at its units, its 10 s `ping`, its telemetry), which are the plan's batch 8. Each entry names the
 /// plan file that owns the fix; an entry that no longer wakes fails the test.
 const DEBT_RUNNER: &[(&str, &str)] = &[];
@@ -222,21 +291,23 @@ fn attempts_closed(b: &saman::Blocking, jobs: &Path) -> bool {
         })
 }
 
-/// Waits until the hub's own runner `local` has passed its check (the hub's log says it) and has closed its attempt, so
-/// that its start-up frames and writes are not in the minute. The look ends after 3000 looks (30 s) and then says what the
-/// log and the hub's stderr held.
-fn wait_local_runner(b: &saman::Blocking, log: &Path, dir: &Path) {
+/// Waits until this machine's own runner `local` has passed its check (the log of the jobs service says it) and has closed
+/// its attempt, so that its start-up frames and writes are not in the minute. The look ends after 3000 looks (30 s) and
+/// then says what that log and the hub's stderr held.
+fn wait_local_runner(b: &saman::Blocking, dir: &Path) {
+    let log = dir.join(SERVICE_LOG);
     let jobs = dir.join("s/drgnx/hub/runner/jobs");
     let mut looks = 0;
     let passed = skuld::wait_until("the local runner's check", 60, || {
         looks += 1;
-        let seen = log_text(b, log).contains("local: the health check passed")
+        let seen = log_text(b, &log).contains("local: the health check passed")
             && attempts_closed(b, &jobs);
         (seen || looks >= 3000).then_some(seen)
     });
     assert!(
         passed,
-        "the hub's own runner `local` did not pass its check and close its attempt before the minute (hub stderr: {})",
+        "the runner `local` did not pass its check and close its attempt before the minute (the service's log: {}; hub stderr: {})",
+        log_text(b, &log),
         eitri::fs::read_to_string(b, dir.join("hub-1.err")).unwrap_or_default()
     );
 }
@@ -255,9 +326,9 @@ fn an_idle_hub_with_adopted_mirrors_commits_nothing() {
     idle_minute(false, None, true);
 }
 
-/// The same minute with the hub's own runner installed and passed: the queue is idle with a runner (F3 of the runners
-/// audit: it ticked every 2 s for good), so `exec:queue-tick` and the queue's clock do not wake, and the hub sends no frame
-/// on its own. What the runner itself wakes is named in [`DEBT_RUNNER`].
+/// The same minute with this machine's own runner installed and passed: the queue is idle with a runner (F3 of the runners
+/// audit: it ticked every 2 s for good), so `exec:queue-tick` and the queue's clock do not wake in the jobs service, and
+/// the hub sends no frame on its own. What the runner itself wakes is named in [`DEBT_RUNNER`].
 #[test]
 fn an_idle_hub_with_a_local_runner_wakes_only_what_the_tables_name() {
     idle_minute(true, None, false);
@@ -268,8 +339,9 @@ const RUNNER_LINE: &str = "idle-minute: a line of the local runner";
 
 /// The same minute, in which a thread that the in-process runner's `serve` started writes a line (`__test_runner_line`,
 /// at second 30), as its own threads do at any time: the line goes to the runner's `serve.err`, as a runner process's
-/// stderr goes to its own pipe, and never to the hub's stderr, which is a file of the hub that changes (the flake of
-/// this test, whose thread was not on the test's sequencer).
+/// stderr goes to its own pipe. It never goes to the log of the jobs service, whose process the runner is in, nor to the
+/// hub's stderr, which that process has too and which is a file of the hub that changes (the flake of this test, whose
+/// thread was not on the test's sequencer).
 #[test]
 fn an_idle_hub_with_a_local_runner_keeps_the_runners_lines_off_its_stderr() {
     idle_minute(true, Some(30), false);
@@ -311,13 +383,11 @@ fn commits(c: &mut Client, id: u64) -> u64 {
 /// LINE_AT, the runner writes [`RUNNER_LINE`] at that second.
 fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
     saman::entry(move |b| {
-        // what the runner's own timers wake is in the table of a hub with a runner
-        let debt: Vec<(&str, &str)> = if runner {
-            DEBT.iter().chain(DEBT_RUNNER).copied().collect()
-        } else {
-            DEBT.to_vec()
-        };
+        // the service first in each second: what it tells the hub is in the hub's same second or a later one
+        let mut sides = Side::both(runner);
         let mut root = Root::new(b);
+        root.extra
+            .push(("DRGNX_TEST_SERVICE_CLOCK".into(), "runners".into()));
         // This machine runs a local runner only where the hub finds a built runner bundle: `DRGNX_RUNNER_BUNDLES`, else
         // `bundle/` beside the hub's own build folder, which a build machine may or may not have. A hub with no runner
         // names a bundle folder that does not exist, whatever the build folder holds; one with a runner names the bundle
@@ -339,7 +409,7 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
         let mut hub = Hub::start_with(b, &root, 1, &["--test-sequencer"]);
         hub.wait_ready(b, &socket);
         if runner {
-            wait_local_runner(b, &root.log_dir(), root.dir.path());
+            wait_local_runner(b, root.dir.path());
         }
         let seq = Arc::new(AtomicU64::new(0));
         let mut c = Client::gated(b, &socket, &seq);
@@ -350,18 +420,21 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
         c.send(json!({"id": 1, "method": "__test_barrier"}));
         let (settled, _) = c.answer(1);
         assert_eq!(settled["result"]["busy"], json!([]), "{settled}");
-        // the start's tail, second by second, until a second wakes only what the tables name; its frames are the start's
-        let mut tail: Vec<Vec<String>> = Vec::new();
-        for id in 10u64.. {
+        // the start's tail, second by second in both processes, until a second wakes only what the tables name in both; its
+        // frames are the start's
+        for second in 1..=TAIL_SECONDS + 1 {
             assert!(
-                tail.len() < TAIL_SECONDS,
-                "the start's wakes did not end in {TAIL_SECONDS} s (each second's origins): {tail:?}"
+                second <= TAIL_SECONDS,
+                "the start's wakes did not end in {TAIL_SECONDS} s (each second's origins): {:?}",
+                sides.each_ref().map(|s| (s.name(), &s.tail))
             );
-            c.send(json!({"id": id, "method": "__test_advance", "params": {"ms": 1_000}}));
-            let (answer, _) = c.answer(id);
-            let woke = origins_of(&answer);
-            let ended = start_tail_ended(&woke, ALLOWED, &debt);
-            tail.push(woke);
+            let mut ended = true;
+            for (n, side) in sides.iter_mut().enumerate() {
+                let (answer, _) = side.second(&mut c, (second * 10 + n) as u64);
+                let woke = origins_of(&answer);
+                ended &= start_tail_ended(&woke, side.allowed, &side.debt);
+                side.tail.push(woke);
+            }
             if ended {
                 break;
             }
@@ -372,13 +445,14 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
         let (log, base) = (root.log_dir(), root.dir.path().to_path_buf());
         // the in-process runner's log: its lines, as a runner process's stderr pipe holds them
         let runner_log = base.join("s/drgnx/hub/runner/serve.err");
-        let logs = [log.as_path(), runner_log.as_path()];
+        let service_log = base.join(SERVICE_LOG);
+        let logs = [log.as_path(), service_log.as_path(), runner_log.as_path()];
         // the commits are counted too: a log that a checkpoint emptied is written again from its start, at the same size
         let commits_before = commits(&mut c, 4);
         let mut before = BTreeMap::new();
         files(b, &base, &logs, &mut before, &base);
-        // the hub's stderr before the minute: a line the minute adds (a warning of the hub, or of the in-process local
-        // runner, whose thread is not on the test's sequencer) is quoted in the failure, so the writer is named
+        // the hub's stderr before the minute: a line the minute adds (a warning of the hub, or of the jobs service and the
+        // local runner in it, which have the same stderr) is quoted in the failure, so the writer is named
         let stderr_at_start = eitri::fs::read_to_string(b, base.join("hub-1.err")).unwrap_or_default();
         assert!(
             !mirrors || !stderr_at_start.contains("is not watched"),
@@ -400,23 +474,24 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
 
         // the minute in steps of a second: after each one the files are read again, so a file that changed is tied to the
         // step (and the origins woken in it) where it changed first
-        let mut origins: Vec<String> = Vec::new();
         let mut first_change: BTreeMap<String, (u64, Vec<String>)> = BTreeMap::new();
         let mut last = before.clone();
         let mut frames_seen = Vec::new();
-        // each origin with the seconds at which it woke: a one-shot after the start shows one, a tick shows them all
-        let mut woke_at: BTreeMap<String, Vec<u64>> = BTreeMap::new();
         for step in 1..=60u64 {
-            let id = 100 + step;
-            c.send(json!({"id": id, "method": "__test_advance", "params": {"ms": 1_000}}));
-            let (answer, frames) = c.answer(id);
-            let r = &answer["result"];
-            let woke = origins_of(&answer);
-            assert_eq!(r["busy"], json!([]), "{answer}");
-            assert_eq!(r["unnamed"], json!(0), "{answer}");
-            frames_seen.extend(frames);
+            let mut woke_now = Vec::new();
+            for (n, side) in sides.iter_mut().enumerate() {
+                let (answer, frames) = side.second(&mut c, 1000 * (n as u64 + 1) + step);
+                let r = &answer["result"];
+                assert_eq!(r["busy"], json!([]), "{}: {answer}", side.name());
+                assert_eq!(r["unnamed"], json!(0), "{}: {answer}", side.name());
+                frames_seen.extend(frames);
+                for o in origins_of(&answer) {
+                    woke_now.push(format!("{}: {o}", side.name()));
+                    side.woke_at.entry(o).or_default().push(step);
+                }
+            }
             if line_at == Some(step) {
-                let id = 1000 + step;
+                let id = 5000 + step;
                 c.send(json!({"id": id, "method": "__test_runner_line", "params": {"text": RUNNER_LINE}}));
                 let (said, frames) = c.answer(id);
                 assert_eq!(said["result"], json!(true), "the runner wrote no line: {said}");
@@ -425,16 +500,15 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
             let mut now = BTreeMap::new();
             files(b, &base, &logs, &mut now, &base);
             for f in changed(&last, &now) {
-                first_change.entry(f).or_insert((step, woke.clone()));
+                first_change.entry(f).or_insert((step, woke_now.clone()));
             }
             last = now;
-            for o in woke {
-                woke_at.entry(o.clone()).or_default().push(step);
-                if !origins.contains(&o) {
-                    origins.push(o);
-                }
-            }
         }
+        // what the service said last and the hub has not taken yet
+        c.send(json!({"id": 6, "method": "__test_barrier"}));
+        let (settled, frames) = c.answer(6);
+        assert_eq!(settled["result"]["busy"], json!([]), "{settled}");
+        frames_seen.extend(frames);
 
         assert!(
             frames_seen.is_empty(),
@@ -443,10 +517,18 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
         // the OS's word of the adoption's own commits comes in real time, which the hub's clock does not wait for: what it
         // wakes may fall in the minute's first seconds. A loop wakes it in the later ones too
         if mirrors {
-            origins.retain(|o| woke_at[o].iter().any(|s| *s > TAIL_SECONDS as u64));
+            for side in &mut sides {
+                side.woke_at
+                    .retain(|_, at| at.iter().any(|s| *s > TAIL_SECONDS as u64));
+            }
         }
-        // both checks are one answer, so a run that fails shows every cause at once
-        let mut problems = table_errors(&origins, ALLOWED, &debt);
+        // the checks are one answer, so a run that fails shows every cause at once
+        let mut problems = Vec::new();
+        for side in &sides {
+            let origins: Vec<String> = side.woke_at.keys().cloned().collect();
+            let errors = table_errors(&origins, side.allowed, &side.debt);
+            problems.extend(errors.iter().map(|e| format!("{}: {e}", side.name())));
+        }
         let committed = commits(&mut c, 5) - commits_before;
         if committed > 0 {
             problems.push(format!(
@@ -496,10 +578,14 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
                     "the runner's line is not in its own log {runner_log:?}, which holds: {held:?}"
                 ));
             }
+            if log_text(b, &service_log).contains(RUNNER_LINE) {
+                problems.push("the runner's line is in the log of the jobs service".into());
+            }
         }
         assert!(
             problems.is_empty(),
-            "{problems:#?} (all woken: {origins:?}; each woke at the seconds: {woke_at:?}; the start's tail, each second's origins: {tail:?})"
+            "{problems:#?} (of each process, each origin with the seconds at which it woke, and each second's origins of the start's tail: {:?})",
+            sides.each_ref().map(|s| (s.name(), &s.woke_at, &s.tail))
         );
         for (p, owner) in &writes {
             assert!(owner.contains(".md"), "{p}: no owner plan file");
