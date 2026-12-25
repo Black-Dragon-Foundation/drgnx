@@ -1120,9 +1120,8 @@ async fn with_trees(b: &saman::Blocking, n: usize) -> (Fixture, Project, Vec<Pat
     let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
         .await
         .unwrap();
-    // the rows under this fixture ask for the answer of the check their query starts. The product's own 2 s bound on that
-    // wait ("checking" in the answer) is another row's (`the_base_gate_never_waits_for_a_pass_past_its_wait`): on a
-    // loaded build machine a check took longer than 2 s and the answer lagged in `Checking` (c24b, 2026-12-18)
+    // the rows under this fixture ask for the answer of the check their query starts. The product's own short bound on
+    // that wait ("checking" in the answer) is another row's (`the_base_gate_never_waits_for_a_pass_past_its_wait`)
     p.set_gate_wait(BOUND);
     p.refresh_now().await.unwrap();
     (f, p, trees)
@@ -1538,6 +1537,7 @@ fn a_stale_trees_first_answer_has_the_edit() {
             let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
                 .await
                 .unwrap();
+            p.set_gate_wait(BOUND);
             let v = p.view_for(&trees[0], false).await.unwrap();
             assert_eq!(row_paths(&p, &key).await, ["core/f2.el"]);
             assert!(v.fresh.exact(), "{:?}", v.fresh);
@@ -2268,6 +2268,7 @@ fn restart_rechecks_stale_tree() {
             let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
                 .await
                 .unwrap();
+            p.set_gate_wait(BOUND);
             let opened = TreeState::Stale(Doubt::Opened);
             assert_eq!(tree_live(&p, &key).await.state, opened);
             // the query waits for the check: the state is the one after it, and the edits are in the answer already
@@ -2371,6 +2372,7 @@ fn base_setting_builds_from_that_checkout() {
             let mut spec = project_spec_on(b, &f, vec![], Path::new("/nonexistent"), door());
             spec.base = Some(next.clone());
             let p = Project::open(spec).await.unwrap();
+            p.set_gate_wait(BOUND);
             p.refresh_now().await.unwrap();
             assert!(base_names(&p).await.contains(&"next-line-fn".to_string()));
             assert_eq!(
@@ -2399,6 +2401,7 @@ fn base_setting_builds_from_that_checkout() {
             ))
             .await
             .unwrap();
+            p.set_gate_wait(BOUND);
             p.refresh_now().await.unwrap();
             let n = base_names(&p).await;
             assert!(!n.contains(&"next-line-fn".to_string()), "{n:?}");

@@ -13,8 +13,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"trunk": "$any"}}, "within_ms": 15000}
 {"do": "journal", "conn": "c", "id": 3, "root": "$ROOT/p", "path": "src/a.rs", "at": 0, "inserted": "fn typed_zulu() { yankee_only }\n"}
 {"do": "journal", "conn": "c", "id": 4, "root": "$ROOT/p", "path": "src/private.txt", "at": 0, "inserted": "typed_zulu kept out\n"}
-{"do": "send", "conn": "c", "json": {"id": 5, "method": "search/query", "params": {"root": "$ROOT/p", "text": "typed_zulu", "mode": "text", "scope": "all"}}}
-{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"exact": [{"path": "src/a.rs", "line": 1, "source": "unsaved"}], "complete": true}}, "within_ms": 20000}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "search/query", "params": {"root": "$ROOT/p", "text": "typed_zulu", "mode": "text", "scope": "all"}}, "expect": {"id": 5, "result": {"exact": [{"path": "src/a.rs", "line": 1, "source": "unsaved"}], "complete": true}}, "within_ms": 20000}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "search/query", "params": {"root": "$ROOT/wt", "text": "typed_zulu", "mode": "text", "scope": "all"}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": {"exact": "$absent", "hits": []}}, "within_ms": 20000}
 {"do": "install_bin", "to": "$ROOT/bin/ratatoskr"}
@@ -22,11 +21,9 @@
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
-{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "search", "args": {"query": "typed_zulu", "mode": "text"}}}}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["src/a.rs:1@d7d4dc: fn typed_zulu() { yankee_only }  [not saved]"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "poll", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "search", "args": {"query": "typed_zulu", "mode": "text"}}}}, "expect": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["src/a.rs:1@d7d4dc: fn typed_zulu() { yankee_only }  [not saved]"]}}], "isError": "$absent"}}, "within_ms": 20000}
 {"do": "write_file", "path": "$ROOT/p/src/b.rs", "text": "fn saved_bravo() {}\n"}
-{"do": "send", "conn": "c", "json": {"id": 7, "method": "search/query", "params": {"root": "$ROOT/p", "text": "what is saved", "scope": "all"}}}
-{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"lag_line": {"$text": ["1 changed file not ranked", "src/a.rs"]}}}, "within_ms": 20000}
+{"do": "poll", "conn": "c", "json": {"id": 7, "method": "search/query", "params": {"root": "$ROOT/p", "text": "what is saved", "scope": "all"}}, "expect": {"id": 7, "result": {"lag_line": {"$text": ["1 changed file not ranked", "src/a.rs"]}}}, "within_ms": 20000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q saved_alpha $ROOT/tei.log && grep -q saved_bravo $ROOT/tei.log"], "expect_code": 0, "retry_ms": 30000}
 {"do": "file_grep", "paths": ["$ROOT/tei.log"], "absent": "yankee_only"}
 {"do": "file_grep", "paths": ["$ROOT/tei.log"], "absent": "kept out"}

@@ -166,7 +166,7 @@ fn session(c: &mut Client, id: u64, cwd: &Path) -> (String, PathBuf) {
 
 /// Waits until the hub's index of the project at PROJ has its first pass (the base answers and nothing lags): a tool asked
 /// before that says "not known" and "the base's pass has not ended", which is the index's state, not the tool's answer.
-fn base_built(c: &mut Client, proj: &Path, text: &str) {
+pub(crate) fn base_built(c: &mut Client, proj: &Path, text: &str) {
     let mut id = 500;
     skuld::wait_until(
         "the project's base is built",
@@ -461,6 +461,9 @@ fn session_gets_the_search_server_and_keeps_it_over_a_restart() {
                 FAILED_AFTER.as_secs(),
                 || eitri::fs::present(b, &search_sock).then_some(()),
             );
+            let mut c = Client::open(b, &root.socket(b));
+            c.hello(b, &root.socket(b));
+            base_built(&mut c, &proj, "drgnx-json-parse");
             let client = mcp!(&search_sock);
             let r = client
                 .call_tool(
@@ -1173,6 +1176,7 @@ fn a_path_query_answers_that_file_first() {
             .collect();
         repo(b, &dir, &refs);
         let (hub, mut c) = ready(b, &root, 1);
+        base_built(&mut c, &dir, "documentation");
         let a = call(
             &mut c,
             1,
@@ -1374,6 +1378,7 @@ fn the_mcp_search_tool_takes_a_mode() {
             settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
             let proj = project(b, &root, "proj");
             let (hub, mut c) = ready(b, &root, 1);
+            base_built(&mut c, &proj, "drgnx-hub-call");
             let (_sid, sock) = session(&mut c, 1, &proj);
             let client = mcp!(&sock.with_file_name("search.sock"));
             let (failed, text) = tool!(
