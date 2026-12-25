@@ -13,11 +13,12 @@ use mimir::BoxFuture;
 use runstav::service::LinkCaller;
 use runstav::wire;
 use serde_json::Value;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 mod compose;
+#[cfg(all(unix, not(target_os = "android")))]
+mod history;
 mod host;
 mod live;
 mod settings;
@@ -38,47 +39,6 @@ pub const GENERATION_WITHIN: Duration = Duration::from_secs(10);
 /// The handler of the jobs service, whose hub is at the other end of HUB.
 pub fn handler(_hub: Arc<Link>) -> Arc<dyn Handler> {
     Arc::new(Service)
-}
-
-/// The hub behind the link, as the jobs' handlers ask it.
-pub struct Port {
-    _hub: Arc<Link>,
-}
-
-impl Port {
-    pub fn new(hub: Arc<Link>) -> Port {
-        Port { _hub: hub }
-    }
-
-    /// The settings of generation GENERATION are in the service's view.
-    pub fn settings_arrived(&self, _generation: u64) {}
-
-    /// `set-send-mode`: who set the mode, once the settings that hold it have arrived.
-    pub async fn set_send_mode(
-        &self,
-        _call: leidangr::port::Handle,
-        _folders: Vec<PathBuf>,
-        _mode: String,
-    ) -> Result<String, wire::Error> {
-        Ok(String::new())
-    }
-
-    /// The writes of an applied patch recorded as one version; an error: the hub did not record them.
-    pub async fn record_history(
-        &self,
-        _tree: &Path,
-        _writes: Vec<(String, Option<Vec<u8>>)>,
-        _session: Option<String>,
-        _runner: &str,
-        _at: f64,
-    ) -> villa::Result<()> {
-        Ok(())
-    }
-
-    /// Whether the thing ITEM of the hub's disk sources is in use. No answer means in use.
-    pub async fn disk_live(&self, _item: &str) -> bool {
-        false
-    }
 }
 
 /// The registry's store over the link: the records are in the hub's `work.db`.

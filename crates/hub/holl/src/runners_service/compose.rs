@@ -11,6 +11,8 @@ use crate::link::Link;
 use crate::service_child::{Handler, Served};
 use crate::services::{Boxed, Needs};
 use hattr::View;
+#[cfg(all(unix, not(target_os = "android")))]
+use leidangr::exec::ReturnedHistory;
 use leidangr::exec::{Events, Hooks, Runner, SessionMachines, Work};
 use leidangr::port::{self, hub, service, service_events};
 use leidangr::runners::queue::SendMode;
@@ -46,7 +48,6 @@ pub const NEEDS: Needs = Needs {
         "retention.job-check-days",
         "retention.outbox-days",
         "retention.req-days",
-        "jobs.sizing",
         "runners.heavy",
         "runners.image",
         "runners.job-keys",
@@ -95,7 +96,7 @@ pub(super) struct Inner {
     /// What the queue reads of that view.
     queue_settings: RwLock<Option<Arc<QueueSettings>>>,
     /// The generation of that view.
-    generation: watch::Sender<u64>,
+    pub(super) generation: watch::Sender<u64>,
     pub(super) runner: Runner,
     /// The job keys that the service holds for its jobs.
     pub(super) keys: Arc<leidangr::runners::keys::Keys>,
@@ -296,6 +297,13 @@ impl Inner {
             let read = now.clone();
             hooks.retention = Some(Arc::new(move || read().retention));
             hooks.sizing = Some(Arc::new(move || now().sizing.clone()));
+            #[cfg(all(unix, not(target_os = "android")))]
+            {
+                let link = inner.link.get().cloned();
+                hooks.history = link.map(|link| {
+                    Arc::new(super::history::History::new(link)) as Arc<dyn ReturnedHistory>
+                });
+            }
             // test-hooks: admission by this many slots, as the hub's composition takes it
             #[cfg(feature = "test-hooks")]
             if let Some(n) = stig::var("DRGNX_TEST_JOB_SLOTS").and_then(|n| n.parse().ok()) {
