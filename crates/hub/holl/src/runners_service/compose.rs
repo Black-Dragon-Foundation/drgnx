@@ -6,6 +6,7 @@
 
 use super::live::{self, Told};
 use super::settings::QueueSettings;
+use crate::front::DumpedQueue;
 use crate::front::index::linked::Line;
 use crate::link::Link;
 use crate::service_child::{Handler, Served};
@@ -270,6 +271,11 @@ impl Inner {
                 .ok_or_else(|| villa::Error::unavailable("the hub does not answer"))?;
             leidangr::runners::registry::local_record_in(&super::Records(link)).await?
         };
+        // `debug stacks` and `status` of this process read its queue from here on
+        let of = Arc::downgrade(self);
+        vaka::stacks::set_queue(Arc::new(move || {
+            Some(Arc::new(DumpedQueue(of.upgrade()?.runner.queue()?)))
+        }));
         let inner = self.clone();
         crate::clock::blocking(move |b| {
             let mut hooks = Hooks {

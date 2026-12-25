@@ -29,6 +29,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 pub mod keys;
+mod stacks;
 
 /// The bound of one call of the hub to the jobs service: a service that lives and does not answer is `unavailable`.
 /// The calls that work on a machine (`runners/add`, `check`, `upgrade`, `probe-host`, `remove`) have none: the link's
@@ -92,6 +93,7 @@ impl Drop for Open {
 /// The handler of the calls that the jobs service makes into FRONT's hub, for the calls of CALLS.
 pub fn handler(front: Arc<Front>, calls: Arc<Calls>) -> Arc<dyn Handler> {
     keys::wire(&front);
+    stacks::wire(&front.socket);
     Arc::new(Hub {
         front,
         calls,

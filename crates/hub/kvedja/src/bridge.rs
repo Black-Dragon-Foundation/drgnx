@@ -237,9 +237,8 @@ pub fn main(b: &saman::Blocking, args: BridgeArgs) -> u8 {
                 .and_then(|c| c.to_str().map(str::to_owned));
             // `hub_status` and `hub_stacks` are the bridge's own, from the hub's control socket: they answer while the
             // hub is stalled or restarting
-            let local: std::sync::Arc<dyn mimir::bridge::Local> = std::sync::Arc::new(
-                crate::control::mcp::HubTools::new(crate::control::client::ctl_of(&socket)),
-            );
+            let local: std::sync::Arc<dyn mimir::bridge::Local> =
+                std::sync::Arc::new(crate::control::mcp::HubTools::new(&socket));
             let conn = Outside {
                 socket,
                 kind,

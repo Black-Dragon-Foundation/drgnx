@@ -2,7 +2,7 @@
 //! in every tool tier (`verk::BRIDGE_TOOLS`) and the hub never serves them: a hub whose runtime is blocked cannot
 //! answer a tool call, and these are what an agent asks when the hub does not answer.
 //!
-//! - `hub_status`: the control socket's `status`, as the tool's text (JSON).
+//! - `hub_status`: the control socket's `status`, as the tool's text (JSON), with that of the hub's jobs service.
 //! - `hub_stacks`: the control socket's `stacks` (one dump a call), then the bridge waits at most [`DUMP_WITHIN`] for the
 //!   file: the answer is the path and, when the file is there, its text. The dump is written whole (renamed into place),
 //!   so a file that exists is complete.
@@ -23,14 +23,20 @@ pub const DUMP_WITHIN: Duration = Duration::from_secs(5);
 /// The most of a dump the answer carries.
 const DUMP_CAP: u64 = 4 << 20;
 
-/// The tools, asking the control socket CTL.
+/// The tools, asking the hub's control socket CTL and that of its jobs service, JOBS.
 pub struct HubTools {
     ctl: PathBuf,
+    jobs: PathBuf,
 }
 
 impl HubTools {
-    pub fn new(ctl: PathBuf) -> HubTools {
-        HubTools { ctl }
+    /// The tools of the hub whose main socket is SOCKET.
+    pub fn new(socket: &Path) -> HubTools {
+        let jobs = runstav::service::Service::Runners.name();
+        HubTools {
+            ctl: super::client::ctl_of(socket),
+            jobs: super::client::ctl_of(&runstav::paths::service_socket(socket, jobs)),
+        }
     }
 }
 
@@ -89,7 +95,10 @@ impl Local for HubTools {
         }
         let ctl = self.ctl.clone();
         match args["op"].as_str() {
-            Some("status") => Some(Box::pin(async move { status(&ctl).await })),
+            Some("status") => {
+                let jobs = self.jobs.clone();
+                Some(Box::pin(async move { status(&ctl, &jobs).await }))
+            }
             Some("stacks") => Some(Box::pin(async move { stacks(&ctl).await })),
             other => {
                 let said = format!(
@@ -103,12 +112,21 @@ impl Local for HubTools {
     }
 }
 
-async fn status(ctl: &Path) -> Value {
+/// The hub's status; when the runners' queue is not in the hub, with that of its jobs service (JOBS) as `jobs_service`,
+/// asked after the hub's and with a bound of its own: a service that does not answer takes nothing from the hub's.
+async fn status(ctl: &Path, jobs: &Path) -> Value {
     match super::client::ask_async(ctl, "status", ASK_WITHIN).await {
-        Ok(v) => text(
-            serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()),
-            false,
-        ),
+        Ok(mut v) => {
+            if v["runners_queue"].is_null() {
+                v["jobs_service"] = super::client::ask_async(jobs, "status", ASK_WITHIN)
+                    .await
+                    .unwrap_or_else(|e| json!({"no_answer": e.message()}));
+            }
+            text(
+                serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()),
+                false,
+            )
+        }
         Err(e) => text(
             format!("the hub's control socket does not answer: {}", e.message()),
             true,
@@ -164,3 +182,6 @@ async fn stacks(ctl: &Path) -> Value {
         false,
     )
 }
+
+#[cfg(test)]
+mod tests;

@@ -595,6 +595,14 @@ that does not answer is named ("no answer within N ms"), and the other parts are
 - the hub's own work ("own work"): the hold of the runtime that the hub itself makes now (cause and age), and how many
   holds each cause made since the start (see below). `hub op=status` shows the same as `own_work`.
 
+**The jobs service in the dump.** The runners queue is in the jobs service's process, so the hub's dump has a part for it
+(`crates/hub/holl/src/runners_port/stacks.rs`). The part asks the service's control socket, `hub-HASH.runners.ctl.sock`,
+for its `status`: the pid, the messages that wait for the queue's owner, the writer of `jobs.db`, and the parts that stand
+still. A thread with no runtime answers it, so the answer comes while the service's runtime is stuck, and it needs no
+link. When the user asked for the dump, the service makes one of itself too, and the part names its file; a stall of the
+hub asks for none. Each of the two questions has a bound of 800 ms, which is inside the 2 s of a part. A service that is
+down or hangs is one line, and the other parts are written.
+
 **The task dump is the hub's own work, and it never makes a stall.** tokio's `Handle::dump` pauses the workers and
 re-polls every task, so it makes the canaries late. Three rules keep the diagnosis of a stall from being a stall:
 - The task part is not started while a thread is inside a poll for more than 100 ms (tokio's dump cannot finish then).
@@ -1350,6 +1358,12 @@ on a stop. A panic of the control thread exits 70.
 **The bridge's own tool.** `ratatoskr mcp-bridge --outside` adds the tool `hub` (ops `status` and `stacks`, the control
 plane's tool rows above) to every `tools/list` answer and answers its calls itself (`mimir::bridge::Local`), also while
 the hub is away.
+
+**The queue in `status`.** `runners_queue` (the messages that wait for the queue's owner) and `jobs_writer` (how far the
+writer of `jobs.db` is behind) are read from the queue's own counters at the question, in the process that is asked. They
+are null in a process that has no queue: null is not 0. When the hub says null, the bridge's `hub op=status` asks the
+control socket of the jobs service second, with a bound of its own (2 s), and adds the answer as `jobs_service`; with no
+answer that is `{"no_answer": REASON}`, and the rest of the status is as it is.
 
 ## Every method is the hub's
 
