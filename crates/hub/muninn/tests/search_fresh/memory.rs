@@ -197,8 +197,9 @@ fn measure(files: usize, arenas: Option<i32>) {
             git(b, &root, &["commit", "-q", "-m", "many files"]);
             step(since.elapsed(), format!("{files} files of {FUNCTIONS} definitions written; start {start:?}"));
             let p = open_at(b, (home.path(), state.path()), (sysfs.path(), 1), never, hrafn::Config::default()).await;
+            let from = stund::real::instant();
             p.refresh_now().await.unwrap();
-            step(since.elapsed(), format!("after the index {:?}", held(b)));
+            step(since.elapsed(), format!("after the index, which took {:?}: {:?}", from.elapsed(), held(b)));
             let id = wide_ident();
             let from = stund::real::instant();
             let written = fill(&p, &p.cache(&id).await.unwrap()).await;
@@ -208,8 +209,9 @@ fn measure(files: usize, arenas: Option<i32>) {
             step(since.elapsed(), format!("first question {first:?} ({hits} hits): {:?}", held(b)));
             let (second, _) = timed_ask(&p, &id).await;
             step(since.elapsed(), format!("second question {second:?}: {:?}", held(b)));
+            let from = stund::real::instant();
             trim();
-            step(since.elapsed(), format!("after a trim {:?}", held(b)));
+            step(since.elapsed(), format!("after a trim, which took {:?}: {:?}", from.elapsed(), held(b)));
             push_out(b);
             let out = held(b);
             let (cold, _) = timed_ask(&p, &id).await;
