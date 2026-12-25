@@ -6302,7 +6302,8 @@ whole part against its sum (a bad sum removes the part); a file is tried `jobs.s
 start; `runners/add` and `runners/set` (`reserve_mib`, `reserve_threads`) write them through the one `ReserveWriter` the
 hub gives the registry (the user's own `jobs.sizing` table, `machine.<NAME>` only; a new profile without a reserve takes
 both keys out). The registry is in the jobs service, whose writer asks the hub (`jobs-port/reserve-write`) and returns
-when the service has the settings of that write. A record an older hub kept with a `reserve_mib` is moved by `Registry::move_reserves` at the first
+when the service has the settings of that write (tests: `runners_service::reserve_tests::` [D] and the conformance row
+`runners/runner-add-writes-the-reserve` [B]). A record an older hub kept with a `reserve_mib` is moved by `Registry::move_reserves` at the first
 `connect_all`: copied into the setting when it has none, then cleared from the record; one that cannot be written stays in
 its record. A runner with a
 stale mark is given the bundle again by `Registry::retry_stale`, which `redial_lost` runs every `STALE_RETRY` (ten
