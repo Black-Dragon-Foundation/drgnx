@@ -1620,7 +1620,7 @@ impl Queue {
     }
 
     /// How many records the views have given to their readers.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(crate) fn records_given(&self) -> usize {
         self.views_now(|v| v.given.load(std::sync::atomic::Ordering::SeqCst))
     }
