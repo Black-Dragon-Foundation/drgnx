@@ -142,7 +142,8 @@ fn add_params(name: &str, root: &str) -> AddParams {
         .unwrap()
 }
 
-/// The folder of the runner's roots, on which its `serve` can make a job's layers.
+/// The folder of the runner's roots, on which its `serve` can make a job's layers. The home folder of a fake runner is on
+/// the container's own overlay: the kernel puts no upper folder there, and the layer of a job's tree has no other way.
 fn base(b: &saman::Blocking) -> String {
     sh(b, "r1", crate::fleet_root::BASE)
 }
