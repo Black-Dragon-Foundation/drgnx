@@ -3,14 +3,21 @@
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\n"}
-{"do": "start", "hub": "h", "env": {"DRGNX_TEST_PLAIN_JOBS": "1", "DRGNX_TEST_DIE_AT": "before-wake-row"}}
+{"do": "start", "hub": "h0", "env": {"DRGNX_TEST_PLAIN_JOBS": "1"}}
+{"do": "connect", "conn": "c0", "hub": "h0"}
+{"do": "send", "conn": "c0", "json": {"id": 1, "method": "exec/start", "params": {"argv": ["sh", "-c", "true"], "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c0", "json": {"id": 1, "result": {"id": "$capture:first"}}}
+{"do": "poll", "conn": "c0", "json": {"id": 2, "method": "exec/get", "params": {"id": "$first"}}, "expect": {"id": 2, "result": {"status": "done"}}, "within_ms": 30000, "every_ms": 100}
+{"do": "kill", "hub": "h0", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h0", "code": 0, "within_ms": 15000}
+{"do": "sqlite", "path": "$STATE/hub/jobs.db", "sql": ["with recursive n(i) as (select 1 union all select i + 1 from n where i < 200) insert into job(id, phase, ended_at, due_at, rev, body) select j.id || '-' || n.i, j.phase, j.ended_at, null, j.rev, json_set(j.body, '$.id', j.id || '-' || n.i, '$.session', null, '$.pending.argv', json_array(printf('%.*c', 100000, 'a'))) from job j, n where j.ended_at is not null"]}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_PLAIN_JOBS": "1", "DRGNX_TEST_DIE_AT": "before-wake-row"}, "same_root_as": "h0"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "worker"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "call:job_start args={\"argv\": [\"sh\", \"-c\", \"echo hi\"]}"}}}
 {"do": "expect_exit", "hub": "h", "code": 9, "within_ms": 30000}
-{"do": "sqlite", "path": "$STATE/hub/jobs.db", "sql": ["with recursive n(i) as (select 1 union all select i + 1 from n where i < 200) insert into job(id, phase, ended_at, due_at, rev, body) select j.id || '-' || n.i, j.phase, j.ended_at, null, j.rev, json_set(j.body, '$.id', j.id || '-' || n.i, '$.session', null, '$.pending.argv', json_array(printf('%.*c', 100000, 'a'))) from job j, n where j.ended_at is not null"]}
-{"do": "start", "hub": "h2", "same_root_as": "h", "env": {"DRGNX_TEST_PLAIN_JOBS": "1"}}
+{"do": "start", "hub": "h2", "same_root_as": "h0", "env": {"DRGNX_TEST_PLAIN_JOBS": "1"}}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "[job", "within_ms": 30000}
 {"do": "connect", "conn": "c2", "hub": "h2"}
 {"do": "poll", "conn": "c2", "json": {"id": 1, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 1, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
