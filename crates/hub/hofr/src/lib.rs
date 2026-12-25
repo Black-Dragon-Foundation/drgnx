@@ -80,8 +80,7 @@ pub use testprogress::{RunningTest, TestProgress};
 /// the `job` frame's estimate carries `mem_usual_mib`, and the `machine` frame's targets carry `disk_freeze`.
 /// 28: the results of builds: the frames `results` (hub → runner: the results that jobs need) and `held` (runner → hub:
 /// the results that it has), `derived.start_from` and `derived.result_key` in the `job` frame's spec, `disk_mib` in
-/// `job-waiting`, and
-/// `build_again_max` in the `machine` frame's sizing. The frames of the output pool (`outputs-free`, `demand`,
+/// `job-waiting`, `counted` in `disk` (its sizes are real bytes), and `build_again_max` in the `machine` frame's sizing. The frames of the output pool (`outputs-free`, `demand`,
 /// `settle`) are gone, and so is `merge` in the sizing.
 pub const PROTO_VERSION: u32 = 28;
 
