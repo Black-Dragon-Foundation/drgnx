@@ -48,13 +48,12 @@ build a second time, because resolver 2 gives the dependencies of a build that h
 of a build without them.
 
 `nextest` and `doctest` name `outputs-share = "compiled"`, as `build` does, and start from its folder. The conformance
-shards name the same share with `outputs-mode = "scratch"`: they own no folder. Each runs over a view of the folder of the
-share whose source is closest to its tree (a layer, or a copy that is removed at the end), and the view is dropped at the
-job's end. A follower must have the features and flags of `build` (`--features`, `--locked`, a profile, a target): else
-the folder holds units built for other features. The pack's tests in `xtask/tests` (`drgnx_scratch.rs`) check it. In a
-scoped check (`nextest=package(x)`) the share of `build` carries the salt of the scope (`scope::share`, the one function
-that salts a share), and a scratch artifact takes the salt of the scope of the stage that keeps its share, so it views the
-scoped folder and not an empty one.
+shards name the same share with `outputs-mode = "scratch"`, the old key of a stage that leaves no result: they start from the
+newest result of the share. A follower must have the features and flags of `build` (`--features`, `--locked`, a profile, a
+target): else the result holds units built for other features. The pack's tests in `xtask/tests` (`drgnx_scratch.rs`) check it.
+In a scoped check (`nextest=package(x)`) the share of `build` carries the salt of the scope (`scope::share`, the one function
+that salts a share), and a scratch artifact takes the salt of the scope of the stage that keeps its share, so it starts from
+the scoped result.
 
 A job over a result gets the times of its sources from the manifest of that result: a source equal to the manifest has the time
 that the build saw (docs/develop/sleipnir.md, "The declared outputs"), so a stage at an unchanged tree compiles no workspace
@@ -68,7 +67,7 @@ exactly one shard, balanced by the time of each row, and the three shards run th
 The pipeline `conformance`
 runs the three, and the gate needs each one. A row filter on the pipeline, `conformance=GLOB`, goes to every shard: a shard that owns no row of it ends 0 with the note `no row matches`, its `regex:` parser counts the rows from the runner's row lines (`PASS group/name`, `FAIL group/name: why`, `SKIP group/name (why)`; a skipped row is not a run), and the check fails with `no row matches GLOB` when the sum over the shards is 0 (a run with no filter that finds no row at all still fails). `conformance-2=GLOB` names one shard (its share of the rows that match).
 
-A shard runs the binaries that `build` built for its tree, in its scratch view of `build`'s folder; nothing builds them a
+A shard runs the binaries that `build` built for its tree, over the result of `build`; nothing builds them a
 second time (the artifact `conformance-bin` did, about 330 s and 11 GB for each tree, and the shards waited for it: the
 held-inputs findings of 2026-12-20). The shard's program, `test/jobs/conformance.sh`, works in three steps:
 

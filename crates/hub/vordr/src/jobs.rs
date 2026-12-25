@@ -275,11 +275,11 @@ pub struct Entry {
     pub preset: Option<String>,
     /// The stage's declared outputs are pooled and reused (`outputs-pool`, true unless it says `false`).
     pub outputs_pool: bool,
-    /// `outputs-share = "WORD"`: stages with the same word build alike, so a free pool folder of one is warm for another
+    /// `outputs-share = "WORD"`: stages with the same word build alike, so the result of one is a start for another
     /// (`build`, `nextest`; `clippy` names its own). Empty: none named, the stage is its own share.
     pub outputs_share: String,
-    /// `outputs-mode = "keep" | "scratch"` (keep unless it says `scratch`): a scratch stage reads the newest pool folder of its
-    /// `outputs-share` as a disposable view and owns no folder. A command artifact may say it too (its build is a view).
+    /// `outputs-mode = "keep" | "scratch"` (keep unless it says `scratch`): the old key, read for one more install with a note.
+    /// A scratch stage starts from the newest result of its `outputs-share` and leaves none; a command artifact may say it too.
     pub outputs_mode: forseti::OutputsMode,
     /// `outputs-from = "STAGE"`: the stage starts from the result that STAGE of the same check built, and from no other. It
     /// needs STAGE too ([`JobPack`] adds that at load).
@@ -950,19 +950,7 @@ fn entry(
             );
         }
     }
-    let outputs_mode = match t.get("outputs-mode") {
-        None => forseti::OutputsMode::Keep,
-        Some(m) => m
-            .as_str()
-            .and_then(forseti::OutputsMode::from_word)
-            .unwrap_or_else(|| {
-                cx.err(
-                    line_of("outputs-mode", t),
-                    "`outputs-mode` is `keep` or `scratch`",
-                );
-                forseti::OutputsMode::Keep
-            }),
-    };
+    let outputs_mode = output::mode(cx, t, &name);
     let e = Entry {
         name,
         kind,

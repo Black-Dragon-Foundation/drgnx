@@ -340,9 +340,9 @@ pub fn list_for(
     vordr::list::list_text(&locks, &decl).map(Some)
 }
 
-/// The build of the artifact E as a view of a pool folder (`outputs-mode = "scratch"`): D, the build job's derived facts,
+/// The build of the artifact E over a result (`outputs-mode = "scratch"`): D, the build job's derived facts,
 /// names the share and the mode, and the output folders that the stage producing the share (the first stage of the share
-/// that keeps its folder) declares in its preset, so the runner lends the build the folder that stage left. An artifact that
+/// that keeps its folder) declares in its preset, so the runner starts the build from the result that stage left. An artifact that
 /// is no scratch, or a share that no stage keeps, gets no folder: the build is cold. BUILD goes back as it came.
 pub fn view_of(
     found: &Found,

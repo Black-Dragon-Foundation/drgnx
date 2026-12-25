@@ -389,7 +389,7 @@ pub struct Derived {
     #[serde(default)]
     pub outputs: Vec<crate::outputs::OutputDecl>,
     /// `(path, git blob id)` of the lock files that `outputs` reuse by ([`crate::Reuse::Lock`]), from the tree the hub
-    /// froze ([`crate::outputs::lock_blobs`]): the runner's admission and its launch key a pool folder by these, so the two
+    /// froze ([`crate::outputs::lock_blobs`]): the runner's admission and its launch key a result by these, so the two
     /// never ask for different folders (the manager's call, 2026-12-21).
     #[serde(default)]
     pub lock_blobs: Vec<(String, String)>,
@@ -397,16 +397,15 @@ pub struct Derived {
     /// parser reads it where the stage wrote it, and a report the stage did not write is its red.
     #[serde(default)]
     pub report: Option<String>,
-    /// The stage opted out of the output pool (`outputs-pool = false`): its outputs are folders of its own attempt.
-    /// By default a stage's declared outputs are pooled ([`crate::outputs`]).
+    /// The stage leaves no result (`outputs-pool = false`): its outputs are folders of its own attempt. By default what a
+    /// stage's declared outputs hold is kept as the result of its build ([`crate::results`]).
     #[serde(default)]
     pub unpooled: bool,
-    /// The stage's `outputs-share`: stages with the same word build alike, so a free folder of one is warm for another
+    /// The stage's `outputs-share`: stages with the same word build alike, so the result of one is a start for another
     /// (`build` and `nextest`; `clippy` writes other files and names another); a stage that names none is its own share. Empty: a job of no stage.
     #[serde(default)]
     pub outputs_share: String,
-    /// The stage's `outputs-mode`: what it keeps of its pooled folder ([`crate::OutputsMode`]). `scratch`: a disposable view
-    /// of the share's newest folder; the stage owns no folder.
+    /// The stage's `outputs-mode`: what it leaves of its outputs ([`crate::OutputsMode`]). `scratch`: no result.
     #[serde(default)]
     pub outputs_mode: crate::OutputsMode,
     /// The whole input key of the job's own outputs ([`crate::stage::StageId::whole_key`]): what a later job must name to

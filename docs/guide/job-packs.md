@@ -344,14 +344,14 @@ the same NAME left, so it compiles only what its own stage adds. A stage that na
 `build`, `nextest` and `doctest` share `compiled`; `clippy` and `check` share `metadata`. `jobs why` names, for each attempt,
 the result that it started from.
 
-`outputs-mode = "scratch"` (default `keep`) on a stage or a command artifact that names an `outputs-share`: the job owns no
-folder. It runs over a view of the newest folder of its share, and the view is dropped at its end, whatever the verdict; the
-folder it viewed stays as it was. Use it for a stage that runs what another stage of the share built (its features and flags
-must be that stage's). `after = ["STAGE"]` on an artifact: the artifact is built after those stages, and each stage that uses
-the artifact needs them too. `after` is for artifacts only; `outputs-mode` and `after` never change an artifact's key. In a scoped check the artifact views the folder of its share
-that the scope of the stage keeping that share uses.
+`outputs-mode` is an old key: this version still reads it and says so in one line, and the next version refuses it. With
+`outputs-mode = "scratch"` a stage starts from the newest result of its share and leaves no result. Write
+`outputs-from = "STAGE"` in its place (below); from an artifact, remove it.
 
-**Start from a build.** `outputs-from = "STAGE"` on a stage: it starts from the output folders that STAGE of the same check
+`after = ["STAGE"]` on an artifact: the artifact is built after those stages, and each stage that uses the artifact needs them
+too. `after` is for artifacts only, and it never changes an artifact's key.
+
+**Start from a build.** `outputs-from = "STAGE"` on a stage: it starts from the result that STAGE of the same check
 built, and from no other. It needs STAGE, so you do not write `needs` for it. Both stages keep `outputs-pool` and use one
 toolchain, and STAGE itself starts from no other stage. The stage runs on the machine that has the result. When the result is
 lost before the stage starts, the build runs again as the stage `STAGE-again` of the check (at most

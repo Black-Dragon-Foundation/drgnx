@@ -1,4 +1,4 @@
-//! The results of the output pool: what each build made, under a name that stands for that one build
+//! The results of builds: what each build made, under a name that stands for that one build
 //! (docs/develop/forseti.md, "Results of builds"). Pure: the runner's register keeps one [`Results`] and changes it by
 //! [`Results::transition`] only; the hub reads the answers and decides with [`crate::needs`]. It names no tool and no stage.
 //!
