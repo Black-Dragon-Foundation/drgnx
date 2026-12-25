@@ -3,7 +3,7 @@
 //! asked once, and ended with its process group.  No session is made: nothing is recorded, nothing is registered with
 //! the gateway.
 
-use super::session::{find_profile, internal, invalid, new_sid, prepare, refuse};
+use super::session::{find_profile, internal, invalid, new_sid, prepare, refuse, session_sandbox};
 use super::transcript::redact;
 use crate::dispatch::Caller;
 use crate::host::Host;
@@ -98,7 +98,9 @@ async fn run(
     cwd: &std::path::Path,
     wait: Duration,
 ) -> Result<ProbeResult, Error> {
-    let prep = prepare(front, profile, Role::Chat, sid, cwd, (None, None, &[]), &[]).await?;
+    let sandbox = session_sandbox().await?;
+    let made_for = (None, None, &[][..], sandbox.as_ref());
+    let prep = prepare(front, profile, Role::Chat, sid, cwd, made_for, &[]).await?;
     let command = profile.command.join(" ");
     // the spec goes in and comes back: a spec with `pass_fds` is never cloned
     let (tap, spec) = {
