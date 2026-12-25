@@ -115,11 +115,24 @@ fn many_ended_jobs_stay_within_their_memory() {
         };
         let stopped = counts(&held);
         let left = held.0.strong_count();
+        // DIAGNOSIS (not to be kept): does the holder end by itself, and how long does that take?
+        let (waited, tasks) = rt.block_on(async {
+            let from = stund::real::instant();
+            let tasks = tokio::runtime::Handle::current().metrics().num_alive_tasks();
+            while held.0.strong_count() > 0 && from.elapsed() < Duration::from_secs(90) {
+                crate::clock::sleep(Duration::from_millis(50)).await;
+            }
+            (from.elapsed(), tasks)
+        });
+        // SAFETY: it only gives the allocator's free pages back.
+        unsafe { libc::malloc_trim(0) };
+        let waited_mib = held_mib(b).saturating_sub(before);
+        let after_wait = counts(&held);
         drop(rt);
         assert_eq!(
             left, 0,
-            "a job is held after the stop and the drop; holders: {stopped}; without the runtime: {}; {trimmed} MiB \
-             over {before} after the stop and a trim",
+            "a job is held after the stop and the drop; holders: {stopped}; after {waited:?} with {tasks} tasks alive: \
+             {after_wait}, {waited_mib} MiB; without the runtime: {}; {trimmed} MiB over {before} after the stop and a trim",
             counts(&held)
         );
         let figures = format!(
