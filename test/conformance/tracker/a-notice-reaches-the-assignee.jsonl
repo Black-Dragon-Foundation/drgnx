@@ -16,11 +16,11 @@
 {"do": "expect", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
 {"do": "send", "conn": "m1", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "create", "title": "the fix"}}}}}
 {"do": "expect", "conn": "m1", "json": {"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"done": {"id": "$capture:t", "ver": "$capture:v"}}, "_meta": {"dev.drgnx/notices": 0}}}}
-{"do": "send", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task", "args": {"op": "mine"}}}}}
+{"do": "send", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_mine", "args": {}}}}}
 {"do": "expect", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"tasks": []}, "_meta": {"dev.drgnx/notices": 0}}}}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "tasks/write", "params": {"op": "reassign", "id": "$t", "ver": "$v", "to": "agent:$sid2", "note": "yours now"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$t"}}}
 {"do": "sql_expect", "sql": "select count(*) from message where recipient = 'agent:$sid2' and sender = 'tracker' and entity = (select n from entity where id = '$t') and state in ('queued', 'delivered')", "rows": [[1]]}
 {"do": "sql_expect", "sql": "select count(*) from message where recipient = 'agent:$sid1'", "rows": [[0]]}
-{"do": "send", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task", "args": {"op": "mine"}}}}}
+{"do": "send", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_mine", "args": {}}}}}
 {"do": "expect", "conn": "m2", "json": {"jsonrpc": "2.0", "id": 3, "result": {"structuredContent": {"tasks": [{"id": "$t"}]}, "_meta": {"dev.drgnx/notices": 1}}}}

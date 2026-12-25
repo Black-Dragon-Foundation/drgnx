@@ -690,6 +690,16 @@ impl Hub for ToolHub {
         })
     }
 
+    fn code_help(&self, op: &str) -> Option<serde_json::Value> {
+        let tool = crate::search_mcp::CODE_OPS
+            .iter()
+            .find(|(o, _)| *o == op)?
+            .1;
+        let tools = crate::search_mcp::code_tools();
+        let found = tools.iter().find(|t| t.name() == tool)?;
+        Some(found.input_schema())
+    }
+
     /// The workbench tools `change` and `tx`: the overlay of the caller's session in the folder it works in.
     fn workbench(
         &self,

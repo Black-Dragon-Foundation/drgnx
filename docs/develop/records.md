@@ -331,7 +331,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
 
 ## Overlap, lanes and flakes
 
-- **Overlap** (`starf::work::overlap`; the tool `work op=graph op=overlap start=A end=B [path=REPO]`). A side is a plan
+- **Overlap** (`starf::work::overlap`; the tool `work op=graph_overlap start=A end=B [path=REPO]`). A side is a plan
   (`plan:…`), a lane (`lane:…`) or a branch (`branch:NAME`, of the repository `path`). Each side touches paths
   **now** (its branch's diff against its base, `git diff --name-only BASE...BRANCH`, a branch side's base being the
   repository's `HEAD`, and a lane's uncommitted files) and in the **future** (the `files` of its plan's tasks not yet
@@ -474,8 +474,8 @@ A merge-gate check that ended and a recording that finished each become one `run
   or task whose ledger names the check's worktree.
 - **Writing twice is writing once.** The id is `run:rec-<hash of source and key>`: a check's id, a recording's
   directory name. A write of the same run with the same fields and links makes no tx; a changed field updates the run.
-- **Finding them.** `work op=task` with `{op: "find", kind: "run"}` lists them (words search their titles);
-  `work op=graph` `neighbors` of a commit shows the runs that ran for it.
+- **Finding them.** `work op=task_find` with `{kind: "run"}` lists them (words search their titles);
+  `work op=graph_neighbors` of a commit shows the runs that ran for it.
 - **Their life.** The nightly timer, after the copy of `work.db`, drops the `stages` of runs that ended more than 90
   days ago (`stages_dropped: true`); the run, its verdict and its links stay. A run that is linked (`ran_for`) to a
   task that is not closed keeps its stages.
@@ -498,7 +498,7 @@ and a `run` that is not a run record is refused (`no such run`).
 
 `stage_gates` on the task keeps each gate met and the run that met it. Only the hub writes a gate (`Refused::NotOwner`
 for an agent). `lifecycle::stage` is the one writer of `data.stage`; `lifecycle::finding` is the one writer of a
-`review_finding`. The loop tools (`work op=next`, `dispatch`, `work op=impl_report`, `work op=finding`, `work op=review_done`,
+`review_finding`. The loop tools (`work op=next`, `dispatch`, `work op=impl_report`, `work op=review_finding`, `work op=review_done`,
 `work op=ruling`) record the loop and move the stage only through them: a dispatch needs a model tier and the right round
 (rounds four and five go to a fresh session, one tier up); a sixth round needs a ruling; two dispatched tasks of one wave
 may not own a path in common (`data.owned`, `data.wave`, set at import); a `Done` report with no green run is refused.

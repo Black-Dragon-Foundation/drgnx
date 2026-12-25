@@ -36,11 +36,39 @@ fn the_schema_lists_every_op_and_the_description_names_each() {
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    assert_eq!(listed, OPS);
+    assert_eq!(listed, with_help(&OPS));
     for op in OPS {
         assert!(t.description().contains(op), "{op}");
     }
     assert!(t.description().len() <= 160, "{}", t.description().len());
+}
+
+#[test]
+fn a_key_that_the_op_does_not_take_is_refused_with_the_keys_it_takes() {
+    let e = Change
+        .check(&json!({"op": "patch", "args": {"changes": []}}))
+        .unwrap_err();
+    assert_eq!(
+        (e.path.as_str(), e.message.as_str()),
+        (
+            "args.changes",
+            "unknown key: op=patch takes patch, worktree"
+        )
+    );
+}
+
+#[test]
+fn every_op_of_the_tools_has_its_arguments() {
+    for row in crate::table::TOOL_TABLE
+        .iter()
+        .filter(|r| r.tool == "change" || r.tool == "tx")
+    {
+        assert!(
+            OpArgs::of(row.tool, row.op).is_some(),
+            "{}",
+            row.served_as()
+        );
+    }
 }
 
 #[test]

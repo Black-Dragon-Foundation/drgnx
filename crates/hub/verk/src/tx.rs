@@ -26,10 +26,10 @@ impl Tool<Ctx> for Tx {
         json!({
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": OPS},
+                "op": {"type": "string", "enum": super::change::with_help(&OPS)},
                 "args": {
                     "type": "object",
-                    "description": "commit: `token` (from check), `message`; worktree"
+                    "description": "op=help lists each op's arguments"
                 }
             },
             "required": ["op"],
@@ -38,7 +38,7 @@ impl Tool<Ctx> for Tx {
     }
 
     fn check(&self, args: &Value) -> Result<(), ArgsError> {
-        super::change::parts_of(args, &OPS).map(drop)
+        super::change::check_of(args, "tx", &OPS)
     }
 
     fn call<'a>(&'a self, ctx: &'a Ctx, args: Value) -> BoxFuture<'a, ToolResult> {

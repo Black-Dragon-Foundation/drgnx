@@ -38,6 +38,8 @@ fn every_served_tool_has_one_row() {
             "code" => Some(crate::code::OPS.len()),
             "change" => Some(crate::change::OPS.len()),
             "tx" => Some(crate::tx::OPS.len()),
+            "task_read" => Some(4),
+            "graph_read" => Some(5),
             _ => None,
         };
         if let Some(ops) = ops {

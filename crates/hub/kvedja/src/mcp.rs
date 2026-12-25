@@ -8,7 +8,7 @@
 //! project's history (§11B). The tools and their guards live here (`kvedja`); the hub's own backend, `HubBackend`, is in
 //! `ratatoskr::search_mcp`.
 //!
-//! - **Arguments:** `query` (a question or a name), `scope` (`code` by default, `tests`, `docs`, `all`), `k` (1 to 50,
+//! - **Arguments:** `query` (a question or a name), `scope` (`code` by default, `tests`, `docs`, `all`), `limit` (1 to 50,
 //!   10 by default).
 //! - **`worktree`** (every question tool): the absolute path of a worktree `git worktree list` names for the pinned
 //!   root. The question then goes to that worktree, whose view the hub answers from. The `code` tool of an outside agent
@@ -188,6 +188,7 @@ struct Args {
     #[serde(default)]
     scope: Option<ToolScope>,
     #[serde(default)]
+    #[serde(rename = "limit")]
     k: Option<u32>,
     #[serde(default)]
     worktree: Option<String>,
@@ -461,7 +462,7 @@ fn decode(args: &Value) -> Result<Args, ArgsError> {
     }
     if a.k.is_some_and(|k| !(1..=50).contains(&k)) {
         return Err(ArgsError {
-            path: "k".into(),
+            path: "limit".into(),
             message: "1 to 50".into(),
         });
     }
@@ -651,7 +652,7 @@ impl Tool<SearchCtx> for Search {
             "properties": {
                 "query": {"type": "string", "description": "a question, or the name of a function, macro or variable"},
                 "scope": {"type": "string", "enum": ["code", "tests", "docs", "all", "history"], "description": "which files; code by default (tests rank below it); history: the commits"},
-                "k": {"type": "integer", "minimum": 1, "maximum": 50, "description": "how many ranked results; 10 by default (exact hits are all listed)"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "how many ranked results; 10 by default (exact hits are all listed)"},
                 "mode": {"type": "string", "enum": ["auto", "text", "regex", "name", "pattern", "meaning"], "description": "auto (default): every exact hit first, then ranked results; text or regex: every match, complete; name: definitions then the name's exact hits; pattern: a structural pattern ($A metavariables) in `lang`; meaning: ranked only"},
                 "case": {"type": "string", "enum": ["smart", "sensitive", "insensitive"], "description": "exact modes: smart by default (any case unless the query has an upper-case letter)"},
                 "word": {"type": "boolean", "description": "exact modes: whole words only"},
@@ -923,6 +924,7 @@ struct SymbolsArgs {
     #[serde(default)]
     scope: Option<w::Scope>,
     #[serde(default)]
+    #[serde(rename = "limit")]
     k: Option<u32>,
     #[serde(default)]
     base: Option<bool>,
@@ -934,7 +936,7 @@ fn decode_symbols(args: &Value) -> Result<SymbolsArgs, ArgsError> {
     let a: SymbolsArgs = decode_as(args)?;
     names_ok(&a.name, &a.names)?;
     if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
-        return Err(arg_err("k", "1 to 100"));
+        return Err(arg_err("limit", "1 to 100"));
     }
     if a.kind.as_ref().is_some_and(|k| k.len() > 12) {
         return Err(arg_err("kind", "at most 12 kinds"));
@@ -973,7 +975,7 @@ impl Tool<SearchCtx> for Symbols {
                 "kind": {"type": "array", "items": {"type": "string"}, "maxItems": 12, "description": "only these kinds, e.g. function, method, struct, class, macro, variable"},
                 "path": {"type": "string", "maxLength": 500, "description": "only this file, folder (everything below it) or glob, relative to the project: `crates/hub`, `src/main.rs`, `**/*.toml`"},
                 "scope": {"type": "string", "enum": ["code", "tests", "docs", "all"], "description": "all by default; tests are listed after code"},
-                "k": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many; 20 by default"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many; 20 by default"},
                 "base": base_schema(),
                 "worktree": worktree_schema()
             },
@@ -1326,6 +1328,7 @@ struct UsagesArgs {
     #[serde(default)]
     scope: Option<w::Scope>,
     #[serde(default)]
+    #[serde(rename = "limit")]
     k: Option<u32>,
     #[serde(default)]
     cursor: Option<String>,
@@ -1343,7 +1346,7 @@ fn decode_usages(args: &Value) -> Result<UsagesArgs, ArgsError> {
     let a: UsagesArgs = decode_as(args)?;
     names_ok(&a.name, &a.names)?;
     if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
-        return Err(arg_err("k", "1 to 100"));
+        return Err(arg_err("limit", "1 to 100"));
     }
     globs_ok("include", &a.include)?;
     globs_ok("exclude", &a.exclude)?;
@@ -1371,7 +1374,7 @@ impl Tool<SearchCtx> for FindUsages {
                 "name": {"type": "string", "minLength": 1, "maxLength": 200},
                 "names": names_schema(),
                 "scope": {"type": "string", "enum": ["code", "tests", "docs", "all"], "description": "all by default; tests ranked after code"},
-                "k": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many places; 20 by default"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many places; 20 by default"},
                 "cursor": {"type": "string", "maxLength": 100, "description": "the `next` an answer ended with: the page after it (one name)"},
                 "include": globs_schema("only usages in files that match one of these globs (`*.rs` at any depth, `src/` everything below)"),
                 "exclude": globs_schema("never usages in files that match one of these globs"),
@@ -1401,7 +1404,7 @@ impl Tool<SearchCtx> for FindUsages {
                 ("name", json!(a.name)),
                 ("names", json!(a.names)),
                 ("scope", json!(a.scope)),
-                // the tool's `k` is the method's `limit`
+                // the method calls it `limit` too
                 ("limit", json!(a.k)),
                 ("cursor", json!(a.cursor)),
                 ("base", json!(a.base)),
@@ -1704,6 +1707,7 @@ struct CommitsArgs {
     #[serde(default)]
     exact: Option<bool>,
     #[serde(default)]
+    #[serde(rename = "limit")]
     k: Option<u32>,
     #[serde(default)]
     worktree: Option<String>,
@@ -1728,7 +1732,7 @@ fn decode_commits(args: &Value) -> Result<CommitsArgs, ArgsError> {
         }
     }
     if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
-        return Err(arg_err("k", "1 to 100"));
+        return Err(arg_err("limit", "1 to 100"));
     }
     if a.git_ref.as_ref().is_some_and(|r| {
         r.is_empty() || r.chars().count() > 200 || r.starts_with('-') || r.contains('\0')
@@ -1766,7 +1770,7 @@ impl Tool<SearchCtx> for Commits {
                 "until": {"type": "integer"},
                 "ref": {"type": "string", "maxLength": 200, "description": "only the commits this branch or tag reaches"},
                 "exact": {"type": "boolean", "description": "with symbol: git's own line history of the definition (git log -L), at most 50 commits"},
-                "k": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many commits; 10 by default"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many commits; 10 by default"},
                 "worktree": worktree_schema()
             },
             "additionalProperties": false

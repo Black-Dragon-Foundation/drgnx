@@ -48,8 +48,9 @@ proposals. It works in its own project only, and it follows the matrix like drgn
 - Marking a task done, approving a record, pushing, merging, starting or steering agents, spending, changing a setting
   and the debugger's probes are an Ask for it at most (a card), whatever the matrix says for its role: an Allow in any
   layer reads as an Ask, and a Never stays a Never. Only the acceptance level and the rows no agent gets stay Never.
-  It claims a task with `work op=claim` (a card, like any change to a task it did not make) unless a task of the same
-  wave that is claimed or dispatched owns a path it owns.
+  It claims a task of the tracker with `work op=task_write` (`op: claim`) with no card, and its `op: complete` puts
+  the task into review: you close it. `work op=claim` is for a job's task (`JOB#N`): it asks, like any change to a
+  task it did not make, and is refused while a task of the same wave that is claimed or dispatched owns a path it owns.
 - Every tier also has one tool that the bridge answers itself, from the hub's control socket: `hub`, with the ops `status` (each
   beat's age and state, the queue, the sessions, the open files) and `stacks` (one dump of the hub's threads, with
   its path). They answer when the hub is stalled or restarting. Both only read.
@@ -98,7 +99,7 @@ matrix's `debug.*` cells decide. The debugger's
 - It reads the flake register with `lane op=flake`: the tests that failed where their branch changed nothing. You own
   and fix them with `ratatoskr flake own|fixed`, or end one with `ratatoskr flake wontfix TEST REASON`. A fix is
   proved only by passing runs whose tree has the fix commit.
-- `work op=graph` with `view=overlap start=A end=B` forecasts where two plans, lanes or branches (`branch:NAME`, with `path` the
+- `work op=graph_overlap start=A end=B` forecasts where two plans, lanes or branches (`branch:NAME`, with `path` the
   repository) will collide: the paths both touch, now or in tasks to come, each `trivial` or a `conflict`.
 - An adopted plan or spec file is a mirror of its records: drgnx's own agents get their file write refused with the
   tools to use (`work op=task_write`, `work op=plan_write`, `work op=records_write`). An outside agent's shell command that changes a mirror
@@ -110,7 +111,7 @@ An agent can ask what the grants you made let it do: its tool `work op=grants` l
 kind's, any outside agent's, its project's) and no one else's; `ratatoskr graph grants show WHO` shows you the same set for
 an agent (`--project P` and `--profile NAME` add the project and profile it works under).
 
-Lists the agent reads (`work op=task` find, ready and mine, `work op=graph`) come back as a one-line header ("3 tasks (rows
+Lists the agent reads (`work op=task_find`, `task_ready`, `task_mine` and the `work op=graph_*` ops) come back as a one-line header ("3 tasks (rows
 in the structured result)") and the rows in the tool's structured result, so each row costs the agent's context once.
 Resource links to the entities are sent only when the agent asks for them with `links: true`.
 
@@ -127,11 +128,17 @@ The role changes what a call may do. It changes which tools the agent sees in on
 `agents.outside-manager` is on, and to no other bridge.
 
 The agent does not see one tool per row. The bridge lists a few tools that take `{op, args}`: `code`, `work`, `memory`
-and `tools` (and the bridge's own `hub`, with the ops `status` and `stacks`). `work op=plan_write` runs the row of that name; an op of
+and `tools` (and the bridge's own `hub`, with the ops `status`, `stacks` and `help`). `work op=plan_write` runs the row of that name; an op of
 a higher tier than the bridge's is refused with its tier. The rare tools (`queue`, `lane`, `debug` and `conflict`) are
 not listed at first: `tools op=load args={tool: "queue"}` lists one, and the server tells the client that the tool list
-changed. `tools op=help args={tool, op}` shows the arguments of an op. The first column below is the body's name; the
-agent names the row as `tool op=OP`.
+changed. `op=help` of each tool (`work`, `memory`, `code`, `change`, `tx`, `hub` and the rare ones) lists its ops,
+whether each reads or writes, and its arguments with their types; `*` marks a required one. `tools op=help args={tool,
+op}` shows one op's full argument schema. The first column below is the body's name; the agent names the row as `tool
+op=OP`.
+
+A tool that only reads says so in the list (`readOnlyHint`). A refusal or a failure is a tool error, with its code, the
+argument's path when it is about one, and the text in `_meta["dev.drgnx/error"]`. A key that an op does not take is
+refused with the keys that it takes.
 
 - `-`: it only reads; every caller that has the tool may call it.
 - `any`: every caller, an unbound one too (a report, a question, a message).
@@ -181,8 +188,15 @@ gets an error that names the op and its tier.
 | `read_decisions` | core | - | the decisions that touch the work |
 | `task_status` | core | - | a task's state |
 | `work_status` | core | - | the plans and their progress |
-| `task_read` | core | - | the tracker's tasks |
-| `graph_read` | core | - | the work graph |
+| `task_read` | core | - | the tracker's tasks: op `task_get` |
+| `task_read` | core | - | the tracker's tasks: op `task_find` |
+| `task_read` | core | - | the tracker's tasks: op `task_ready` |
+| `task_read` | core | - | the tracker's tasks: op `task_mine` |
+| `graph_read` | core | - | the work graph: op `graph_neighbors` |
+| `graph_read` | core | - | the work graph: op `graph_path` |
+| `graph_read` | core | - | the work graph: op `graph_history` |
+| `graph_read` | core | - | the work graph: op `graph_who_touched` |
+| `graph_read` | core | - | the work graph: op `graph_overlap` |
 | `my_grants` | core | - | the caller's own grants |
 | `settings_get` | core | - | the settings in force |
 | `report_edit` | core | any | a claim about the caller's own work; the rate guard limits it |

@@ -84,7 +84,7 @@ A waiting task did not fail. Do not start a new approach to make it move.
 ## When `work op=next` gives no task
 
 Stop. Tell the user that no task is under way. Do not choose a task yourself. If the user asks you to choose, call
-`work op=task` for the ready tasks and propose one.
+`work op=task_ready` for the ready tasks and propose one.
 
 ## When the hub refuses a call
 

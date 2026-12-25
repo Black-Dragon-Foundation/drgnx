@@ -74,6 +74,95 @@ pub struct WorkbenchParams {
     pub message: Option<String>,
 }
 
+/// The arguments of one op of the tools `change` and `tx`: keys of [`WorkbenchParams`], and `worktree`.
+#[derive(Clone, Copy, Debug)]
+pub struct OpArgs {
+    pub tool: &'static str,
+    pub op: &'static str,
+    pub required: &'static [&'static str],
+    pub optional: &'static [&'static str],
+}
+
+const fn takes(
+    tool: &'static str,
+    op: &'static str,
+    required: &'static [&'static str],
+    optional: &'static [&'static str],
+) -> OpArgs {
+    OpArgs {
+        tool,
+        op,
+        required,
+        optional,
+    }
+}
+
+/// What each op takes: the one list for `op=help` and for the refusal of a key that the op does not take.
+pub const OP_ARGS: &[OpArgs] = &[
+    takes("change", "edit", &["changes"], &[]),
+    takes("change", "patch", &["patch"], &[]),
+    takes(
+        "change",
+        "replace",
+        &["handles"],
+        &["old", "new", "word", "pattern", "rewrite", "partial"],
+    ),
+    takes("change", "rename", &["def", "to"], &["include", "skip"]),
+    takes("change", "imports", &[], &["add", "remove", "prune"]),
+    takes(
+        "change",
+        "signature",
+        &["def", "edits"],
+        &["include", "skip"],
+    ),
+    takes("change", "move", &["def", "to"], &["include", "skip"]),
+    takes("tx", "check", &[], &[]),
+    takes("tx", "commit", &["token"], &["message"]),
+    takes("tx", "discard", &[], &[]),
+    takes("tx", "rebase", &[], &[]),
+    takes("tx", "status", &[], &[]),
+];
+
+/// The argument every op takes besides its own.
+const WORKTREE: &str = "worktree";
+
+impl OpArgs {
+    /// The row of the op OP of the tool TOOL.
+    pub fn of(tool: &str, op: &str) -> Option<&'static OpArgs> {
+        OP_ARGS.iter().find(|a| a.tool == tool && a.op == op)
+    }
+
+    /// Every key the op takes, the required ones first.
+    pub fn keys(&self) -> impl Iterator<Item = &'static str> {
+        self.required
+            .iter()
+            .chain(self.optional)
+            .copied()
+            .chain([WORKTREE])
+    }
+
+    /// The schema of the op's arguments, its properties the ones of [`WorkbenchParams`].
+    pub fn schema(&self) -> serde_json::Value {
+        let all = schemars::schema_for!(WorkbenchParams).to_value();
+        let properties: serde_json::Map<String, serde_json::Value> = self
+            .keys()
+            .map(|key| {
+                let property = match all["properties"].get(key) {
+                    Some(p) => p.clone(),
+                    None => serde_json::json!({"type": "string"}),
+                };
+                (key.to_owned(), property)
+            })
+            .collect();
+        serde_json::json!({
+            "type": "object",
+            "properties": properties,
+            "required": self.required,
+            "$defs": all["$defs"],
+        })
+    }
+}
+
 /// One change of `change/edit`: it names exactly one place (`handle`, or `path` with `lines`, `after` or `create`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

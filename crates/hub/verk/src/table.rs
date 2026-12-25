@@ -90,6 +90,10 @@ pub struct ToolRow {
     pub writes: Writes,
     /// One line: why this tier and this rule.
     pub why: &'static str,
+    /// For a body that does several things: the one this op asks for (the body's own `op` argument). Empty for the others.
+    pub verb: &'static str,
+    /// With a verb: the arguments the op takes, the required ones marked with `*`.
+    pub args: &'static [&'static str],
 }
 
 impl ToolRow {
@@ -124,6 +128,23 @@ const fn op(
         tier,
         writes,
         why,
+        verb: "",
+        args: &[],
+    }
+}
+
+/// A core row of `work` for the verb VERB of the body NAME, which takes ARGS; a read.
+const fn read_verb(
+    name: &'static str,
+    op_name: &'static str,
+    verb: &'static str,
+    args: &'static [&'static str],
+    why: &'static str,
+) -> ToolRow {
+    ToolRow {
+        verb,
+        args,
+        ..op(name, "work", op_name, CORE, Writes::None, why)
     }
 }
 
@@ -327,20 +348,69 @@ pub const TOOL_TABLE: &[ToolRow] = &[
         Writes::None,
         "the plans and their progress",
     ),
-    op(
+    read_verb(
         "task_read",
-        "work",
-        "task",
-        CORE,
-        Writes::None,
+        "task_get",
+        "get",
+        &["id*", "include", "detail"],
         "the tracker's tasks",
     ),
-    op(
+    read_verb(
+        "task_read",
+        "task_find",
+        "find",
+        &[
+            "kind", "query", "status", "assignee", "labels", "cursor", "detail",
+        ],
+        "the tracker's tasks",
+    ),
+    read_verb(
+        "task_read",
+        "task_ready",
+        "ready",
+        &["labels", "limit", "cursor", "detail"],
+        "the tracker's tasks",
+    ),
+    read_verb(
+        "task_read",
+        "task_mine",
+        "mine",
+        &["cursor", "detail"],
+        "the tracker's tasks",
+    ),
+    read_verb(
         "graph_read",
-        "work",
-        "graph",
-        CORE,
-        Writes::None,
+        "graph_neighbors",
+        "neighbors",
+        &["id*", "kinds", "direction", "depth", "as_of"],
+        "the work graph",
+    ),
+    read_verb(
+        "graph_read",
+        "graph_path",
+        "path",
+        &["start*", "end*", "kinds", "max_depth", "as_of"],
+        "the work graph",
+    ),
+    read_verb(
+        "graph_read",
+        "graph_history",
+        "history",
+        &["id*", "since"],
+        "the work graph",
+    ),
+    read_verb(
+        "graph_read",
+        "graph_who_touched",
+        "who_touched",
+        &["path*", "since"],
+        "the work graph",
+    ),
+    read_verb(
+        "graph_read",
+        "graph_overlap",
+        "overlap",
+        &["start*", "end*", "path"],
         "the work graph",
     ),
     op(
@@ -627,7 +697,7 @@ pub const TOOL_TABLE: &[ToolRow] = &[
     op(
         "finding_add",
         "memory",
-        "finding",
+        "research_finding",
         PROCESS,
         Writes::BoundNotChat,
         "a record of the project's research",
@@ -659,7 +729,7 @@ pub const TOOL_TABLE: &[ToolRow] = &[
     op(
         "review_finding_add",
         "work",
-        "finding",
+        "review_finding",
         PROCESS,
         Writes::BoundNotChat,
         "the loop as records",

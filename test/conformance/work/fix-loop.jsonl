@@ -12,7 +12,7 @@
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "ruling", "args": {"what": "split the task", "why": " ", "cost_if_wrong": "one more round"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["reason"]}}], "isError": true}}}
-{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "finding", "args": {"task": "task:nope", "severity": "minor", "at": "a.rs:1", "verdict": "confirmed", "evidence": "x", "text": "wrong"}}}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "review_finding", "args": {"task": "task:nope", "severity": "minor", "at": "a.rs:1", "verdict": "confirmed", "evidence": "x", "text": "wrong"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["no such task"]}}], "isError": true}}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "impl_report", "args": {"task": "task:nope", "status": "done"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["no such task"]}}], "isError": true}}}

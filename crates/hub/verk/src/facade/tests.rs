@@ -59,7 +59,12 @@ fn a_loaded_rare_tool_is_listed_with_the_ops_the_surface_has() {
         .iter()
         .map(|o| o.op)
         .collect();
-    assert_eq!(queue.input_schema()["properties"]["op"]["enum"], json!(ops));
+    let mut offered = ops;
+    offered.push("help");
+    assert_eq!(
+        queue.input_schema()["properties"]["op"]["enum"],
+        json!(offered)
+    );
 }
 
 #[test]

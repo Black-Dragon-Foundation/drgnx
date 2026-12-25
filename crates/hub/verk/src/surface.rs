@@ -135,6 +135,9 @@ pub struct OpSpec {
     /// The body that runs it.
     pub body: &'static str,
     pub writes: Writes,
+    /// The row's verb and its arguments ([`super::table::ToolRow::verb`]).
+    pub verb: &'static str,
+    pub args: &'static [&'static str],
 }
 
 /// One tool of the surface.
@@ -241,6 +244,8 @@ impl fmt::Display for Refusal {
 pub struct Resolved {
     pub body: &'static str,
     pub writes: Writes,
+    pub verb: &'static str,
+    pub args: &'static [&'static str],
 }
 
 /// What a caller is served now.
@@ -284,6 +289,8 @@ fn own_tool(name: &str, ops: &[&'static str]) -> ToolSpec {
                 op,
                 body: if name == "hub" { "hub" } else { "tools" },
                 writes: Writes::None,
+                verb: "",
+                args: &[],
             })
             .collect(),
     }
@@ -320,6 +327,8 @@ impl Surface {
                     op: row.op,
                     body: row.name,
                     writes: row.writes,
+                    verb: row.verb,
+                    args: row.args,
                 });
             }
         }
@@ -354,7 +363,8 @@ impl Surface {
         }
         let own_body = |spec: &ToolSpec| spec.ops.iter().all(|o| o.body == name);
         match self.tool(name) {
-            Some(spec) if spec.listed && own_body(spec) => None,
+            // every listed tool answers `op=help` itself
+            Some(spec) if spec.listed && (own_body(spec) || op == HELP) => None,
             Some(spec) if spec.listed => self.resolve(name, op).err(),
             None if table::TOOL_TABLE
                 .iter()
@@ -416,6 +426,8 @@ impl Surface {
             return Ok(Resolved {
                 body: o.body,
                 writes: o.writes,
+                verb: o.verb,
+                args: o.args,
             });
         }
         // an op the table has: the tier it is in, or this caller's state
@@ -451,6 +463,9 @@ impl Surface {
         Err(refuse(Why::NoSuchTool, Some(tools.join(", "))))
     }
 }
+
+/// The op that every tool answers with the arguments of its ops; it has no row in the table.
+pub(crate) const HELP: &str = "help";
 
 /// The answer of the wire method `tools/surface`: the surface of the caller P describes, computed now.
 pub fn answer(p: &SurfaceParams) -> SurfaceAnswer {

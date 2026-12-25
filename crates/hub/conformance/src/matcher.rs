@@ -315,6 +315,10 @@ fn by_surface(here: &str, surface: &Value, actual: &Value) -> Result<(), String>
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
+        // every tool with ops also answers `op=help`, which is no op of the surface
+        if !ops.contains(&"help") {
+            ops.push("help");
+        }
         offered.sort_unstable();
         ops.sort_unstable();
         if offered != ops {
@@ -374,7 +378,7 @@ mod tests {
         matches(&json!("$capture:s"), &surface, &mut caps).unwrap();
         let facade = |name: &str, ops: &[&str]| json!({"name": name, "inputSchema": {"properties": {"op": {"enum": ops}}}});
         let list = json!([
-            facade("work", &["plan", "hello"]),
+            facade("work", &["plan", "hello", "help"]),
             facade("tools", &["help"])
         ]);
         assert!(matches(&json!("$surface:s"), &list, &mut caps).is_ok());
@@ -384,7 +388,10 @@ mod tests {
             facade("tools", &["help"])
         ]);
         assert!(matches(&json!("$surface:s"), &extra, &mut caps).is_err());
-        let fewer_ops = json!([facade("work", &["hello"]), facade("tools", &["help"])]);
+        let fewer_ops = json!([
+            facade("work", &["hello", "help"]),
+            facade("tools", &["help"])
+        ]);
         assert!(matches(&json!("$surface:s"), &fewer_ops, &mut caps).is_err());
         assert!(matches(&json!("$surface:none"), &list, &mut caps).is_err());
     }

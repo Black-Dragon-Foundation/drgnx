@@ -24,10 +24,10 @@
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "complete", "id": "$t", "lease": "$lease", "note": "all green"}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"structuredContent": {"proposed": {"card": "$capture:card"}}}}}
 {"do": "sql_expect", "sql": "select c.kind, c.state, e.status from card c join entity e on e.n = c.entity where c.id = $card", "rows": [["close", "open", "claimed"]]}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task", "args": {"op": "ready"}}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_ready", "args": {}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "result": {"structuredContent": {"tasks": []}}}}
 {"do": "send", "conn": "c", "json": {"id": 7, "method": "cards/settle", "params": {"card": "$card", "choice": "accept"}}}
 {"do": "expect", "conn": "c", "json": {"id": 7, "result": {"settled": true}}}
 {"do": "sql_expect", "sql": "select c.state, c.choice, e.status, e.lease_holder, t.actor, t.class from card c join entity e on e.n = c.entity join tx t on t.id = e.updated_tx where c.id = $card", "rows": [["settled", "accept", "done", null, "user", "user"]]}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task", "args": {"op": "ready"}}}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_ready", "args": {}}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 5, "result": {"structuredContent": {"tasks": [{"id": "$dep"}]}}}}

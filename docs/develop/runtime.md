@@ -2508,7 +2508,7 @@ runs each binary as `cargo fuzz run` does (`-artifact_prefix=crates/hub/hrista/a
 | `text_one_line` | text (and a length limit and the `header` flag from the first two bytes) through `text::one_line`, `coord_line` and `cut`: no `CONTROL` character (`one_line`: no newline, tab or CR either), never over the limit |
 | `put_parsed` | bytes as `graph/put-parsed` params: the registry's decode, then `parsed::dirs` and `put` on an in-memory schema 7 in a tx that is dropped; nothing may panic |
 | `task_write_args` | JSON (`@T` is a seeded task's id) as `work op=task_write`'s arguments over a schema-7 store: check, typed decode and run of every op; a refusal is an answer |
-| `graph_read_args` | the same for `work op=graph` (neighbors, path, history, who_touched) |
+| `graph_read_args` | the same for `work` ops `graph_neighbors`, `graph_path`, `graph_history`, `graph_who_touched` |
 | `trust_fence` | text, author and project (split at NUL) through `trust::fence`: exactly one opening tag at the start and one closing tag at the end, ASCII case ignored |
 | `sqlro_sql` | SQL through `graph/sql`'s runner on a WAL store with a pending WAL: the database file and the WAL stay byte for byte as they were (no write, no checkpoint), and the answer comes within the 50 ms deadline plus 100 ms |
 | `sse_usage` | bytes through `bifrost::usage::Scanner`, whole, byte by byte and in pieces of sizes the first two bytes pick: the same `Usage` every way, no panic |

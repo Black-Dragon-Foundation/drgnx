@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
 use serde_json::{Value, json};
 
-use super::{Ctx, Identity};
+use super::surface::HELP;
+use super::table::Writes;
+use super::{Ctx, Identity, help};
 
 /// The ops of `code`, in the order the schema lists them. `kvedja::mcp::CODE_OPS` names the search tool of each (a test in
 /// `ratatoskr` keeps the two lists equal).
@@ -19,7 +21,7 @@ pub const OPS: [&str; 15] = [
 /// What the tool says about itself (a deferred-tool search matches it, and an agent reads it first): each op with its main
 /// arguments, then the rules of use.
 const DESCRIPTION: &str = "Search this project's code, docs and plans from its index, instead of grep, find or reading whole files. {op, args}:
-- search: query, mode (text, regex, name, pattern), scope, path, k; exact matches first
+- search: query, mode (text, regex, name, pattern), scope, path, limit; exact matches first
 - files: query (a file name's words)
 - symbols: name or names, match, kind, path: where it is defined
 - outline: path: a file's definitions or headings, with lines
@@ -71,7 +73,7 @@ impl Tool<Ctx> for Code {
         json!({
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": OPS},
+                "op": {"type": "string", "enum": super::change::with_help(&OPS)},
                 "args": {"type": "object", "description": "the op's arguments (the list gives the main ones); every op takes `worktree`, an absolute path; `path` names a file, folder or glob"}
             },
             "required": ["op"],
@@ -89,6 +91,17 @@ impl Tool<Ctx> for Code {
                 Ok(p) => p,
                 Err(e) => return ToolResult::Err(e.to_string()),
             };
+            if op == HELP {
+                let mut lines = vec!["code: {op, args}; `*` marks a required argument.".to_owned()];
+                lines.extend(OPS.iter().filter_map(|op| {
+                    let schema = ctx.0.hub().code_help(op)?;
+                    Some(help::line(op, Writes::None, &schema))
+                }));
+                return ToolResult::Ok {
+                    text: lines.join("\n"),
+                    structured: None,
+                };
+            }
             let Some(root) = root_of(&ctx.1) else {
                 return ToolResult::Err(
                     "code is about the folder you work in, and this call has none".to_string(),
@@ -149,13 +162,13 @@ fn parts(call: &Value) -> Result<(&str, Value), ArgsError> {
         return Err(err("arguments", "an object with an `op`".into()));
     };
     if let Some(k) = obj.keys().find(|k| *k != "op" && *k != "args") {
-        return Err(err(k, "unknown key".into()));
+        return Err(err(k, "unknown key: a call is {op, args}".into()));
     }
     let Some(op) = obj.get("op").and_then(Value::as_str) else {
         return Err(err("op", format!("one of {}", OPS.join(", "))));
     };
-    if !OPS.contains(&op) {
-        return Err(err("op", format!("one of {}", OPS.join(", "))));
+    if op != HELP && !OPS.contains(&op) {
+        return Err(err("op", format!("one of {}, {HELP}", OPS.join(", "))));
     }
     match obj.get("args") {
         None | Some(Value::Null) => Ok((op, json!({}))),

@@ -193,6 +193,15 @@ impl CoordTool for MemoryForget {
     }
 }
 
+/// A memory in the list: what names and describes it, with no body. A read of one memory gives the rest.
+fn line_of(m: &mem::Memory) -> Value {
+    let f = &m.fields;
+    json!({
+        "id": m.id, "name": f.name, "type": f.mem_type.as_str(), "scope": f.scope.as_text(),
+        "authority": f.authority.as_str(), "state": m.state.word(), "description": f.description,
+    })
+}
+
 /// `memory_read`'s arguments.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct MemoryReadArgs {
@@ -263,7 +272,7 @@ impl CoordTool for MemoryRead {
                     }
                     let state = a.candidates.unwrap_or(false).then_some("candidate");
                     let list = mem::list(c, (!all_scopes).then_some(&scope), state)?;
-                    let rows: Vec<Value> = list.iter().map(|m| m.to_json()).collect();
+                    let rows: Vec<Value> = list.iter().map(line_of).collect();
                     Ok(json!({"memories": rows}))
                 })
                 .await
@@ -448,7 +457,7 @@ pub struct RecallArgs {
     /// A task's id: its dead ends come first
     task: Option<String>,
     /// How many answers (5 by default)
-    k: Option<u32>,
+    limit: Option<u32>,
     /// `records` (default) or `episodic` (old sessions; no authority)
     tier: Option<String>,
 }
@@ -467,8 +476,7 @@ impl CoordTool for MemoryRecall {
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             who.me()?;
-            let args =
-                json!({"query": a.query, "task": a.task, "k": a.k.unwrap_or(5), "tier": a.tier});
+            let args = json!({"query": a.query, "task": a.task, "k": a.limit.unwrap_or(5), "tier": a.tier});
             coord
                 .hub()
                 .memory_op("recall", args, who.home().map(|h| h.to_path_buf()))

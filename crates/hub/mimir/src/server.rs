@@ -338,6 +338,9 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
             if let Some(out) = t.output_schema() {
                 entry["outputSchema"] = out;
             }
+            if t.read_only() {
+                entry["annotations"] = json!({"readOnlyHint": true});
+            }
             listing.push(entry);
         }
         self.tools = tools;
@@ -552,7 +555,7 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
             return Ok(json!({
                 "content": [{"type": "text", "text": text}],
                 "isError": true,
-                "_meta": {(ERROR_META): {"code": code}},
+                "_meta": {(ERROR_META): {"code": code, "message": text}},
             }));
         }
         let Some(&i) = self.by_name.get(name) else {
@@ -566,7 +569,11 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
             return Ok(json!({
                 "content": [{"type": "text", "text": e.to_string()}],
                 "isError": true,
-                "_meta": {(ERROR_META): {"code": "invalid-arguments", "path": e.path}},
+                "_meta": {(ERROR_META): {
+                    "code": "invalid-arguments",
+                    "path": e.path,
+                    "message": e.message,
+                }},
             }));
         }
         let structured_allowed = tool.output_schema().is_some();
@@ -602,6 +609,7 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
             Ok(ToolResult::Err(text)) => Ok(json!({
                 "content": [{"type": "text", "text": text}],
                 "isError": true,
+                "_meta": {(ERROR_META): {"code": "failed", "message": text}},
             })),
             Err(e) => {
                 tracing::error!(tool = name, error = %e, "an MCP tool failed");
@@ -1052,9 +1060,9 @@ mod tests {
             assert_eq!(end, End::ClientClosed);
             let expect = [
                 ("text", "text: invalid type: integer `3`, expected a string"),
-                ("extra", "extra: unknown key"),
+                ("extra", "extra: unknown key: the keys are text"),
                 ("text", "text: required, missing"),
-                ("agent", "agent: unknown key"),
+                ("agent", "agent: unknown key: it takes no args"),
             ];
             for (answer, (path, text)) in a[1..].iter().zip(expect) {
                 assert_eq!(
@@ -1062,7 +1070,11 @@ mod tests {
                     json!({
                         "content": [{"type": "text", "text": text}],
                         "isError": true,
-                        "_meta": {"dev.drgnx/error": {"code": "invalid-arguments", "path": path}},
+                        "_meta": {"dev.drgnx/error": {
+                            "code": "invalid-arguments",
+                            "path": path,
+                            "message": text.split_once(": ").map(|(_, why)| why),
+                        }},
                     }),
                     "{answer}"
                 );
@@ -1103,7 +1115,11 @@ mod tests {
             );
             assert_eq!(
                 a[2]["result"],
-                json!({"content": [{"type": "text", "text": "it failed"}], "isError": true})
+                json!({
+                    "content": [{"type": "text", "text": "it failed"}],
+                    "isError": true,
+                    "_meta": {(ERROR_META): {"code": "failed", "message": "it failed"}},
+                })
             );
             // no outputSchema, so no structuredContent
             assert_eq!(

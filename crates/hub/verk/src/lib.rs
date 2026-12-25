@@ -23,6 +23,7 @@ pub mod facade;
 pub mod gitfacts;
 pub mod graph;
 pub mod guard;
+mod help;
 pub mod huddle;
 pub mod job;
 pub mod jobs;
@@ -272,6 +273,12 @@ pub trait Hub: Send + Sync {
         _args: serde_json::Value,
     ) -> BoxFuture<'_, mimir::ToolResult> {
         Box::pin(async { mimir::ToolResult::Err("the code index is the hub's: none here".into()) })
+    }
+
+    /// The schema of the arguments of the op OP of `code`, from the search tool that answers it, for `op=help`. The default
+    /// (no hub): none.
+    fn code_help(&self, _op: &str) -> Option<serde_json::Value> {
+        None
     }
 
     /// The digest of what changed since the last look of the outside manager SID (Task 32: the hub cannot start an

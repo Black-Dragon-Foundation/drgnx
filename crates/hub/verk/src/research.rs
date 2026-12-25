@@ -13,10 +13,18 @@ use norn::write::research::{
     self as res, Evidence, FindingFields, Grade, ReadHow, ResearchFields, SourceFields, SourceLine,
 };
 
+/// The refusal of a grade that is not one of the words.
+fn not_a_grade(word: &str) -> String {
+    format!(
+        "{word:?} is not a grade: first-hand, secondhand, vendor, self-reported or our-inference"
+    )
+}
+
 fn how_of(text: Option<&str>) -> Result<ReadHow, String> {
     match text {
         None => Ok(ReadHow::FirstHand),
-        Some(t) => ReadHow::parse(t).ok_or_else(|| format!("read_how is not {t:?}")),
+        Some(t) => ReadHow::parse(t)
+            .ok_or_else(|| format!("{t:?} is not a read_how: first-hand, extracted or snippet")),
     }
 }
 
@@ -201,8 +209,7 @@ impl CoordTool for FindingAdd {
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             who.me()?;
-            let grade =
-                Grade::parse(&a.grade).ok_or_else(|| format!("not a grade: {:?}", a.grade))?;
+            let grade = Grade::parse(&a.grade).ok_or_else(|| not_a_grade(&a.grade))?;
             let read_how = how_of(a.read_how.as_deref())?;
             let id = coord
                 .db()
@@ -247,7 +254,7 @@ pub struct ResearchRecallArgs {
     /// The question
     query: String,
     /// How many findings (5 by default)
-    k: Option<u32>,
+    limit: Option<u32>,
     /// Only this grade
     grade: Option<String>,
     /// Only findings changed at or after this time (seconds since the epoch)
@@ -272,9 +279,9 @@ impl CoordTool for ResearchRecall {
             if let Some(g) = a.grade.as_deref()
                 && Grade::parse(g).is_none()
             {
-                return Err(format!("not a grade: {g:?}"));
+                return Err(not_a_grade(g));
             }
-            let args = json!({"query": a.query, "k": a.k.unwrap_or(5), "grade": a.grade, "since": a.since});
+            let args = json!({"query": a.query, "k": a.limit.unwrap_or(5), "grade": a.grade, "since": a.since});
             coord
                 .hub()
                 .memory_op("research-recall", args, who.home().map(|h| h.to_path_buf()))

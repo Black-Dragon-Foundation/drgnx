@@ -391,7 +391,7 @@ The hub keeps a graph of the runners' resources: runner, slot, job, stage, reser
 image, artifact and disk item, with the edges `runs_in`, `holds` (a reservation, an output folder), `uses` (an image, a
 cache, an artifact), `waits_for`, `stored_on` and `evicts` (an eviction order not yet answered, to each item it would
 remove). Each change of an edge is kept for 14 days, so you can ask about a past time. An agent reads the same graph
-with `work op=graph` (`op: neighbors`, `id: runners:` for all of it, `runners:job:ID` for the part around a node).
+with `work op=graph_neighbors` (`id: runners:` for all of it, `runners:job:ID` for the part around a node).
 
 ```
 ratatoskr runner why J [--at SECONDS]       # J's wait chain to its root: "waits for memory: job:a reserves 8000 MiB until …"
