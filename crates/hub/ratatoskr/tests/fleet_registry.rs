@@ -159,7 +159,7 @@ mod registry {
     use super::*;
 
     /// [C] `add` takes a host through probe and the contract, copies the bundle for its architecture, pulls the image by
-    /// digest, benches it, records it and links it: the queue's row says `ready` once its `hello-ok` came. (Warming the
+    /// digest, benches it, records it and links it: the queue's row says `ready` once its health check passed. (Warming the
     /// caches needs a project's jobs, which come with the hub's sync.)
     #[test]
     #[ignore = "fleet"]
@@ -200,13 +200,18 @@ mod registry {
                     format!("sha256:{digest}")
                 );
                 assert_eq!(h.store.list().await.unwrap().len(), 1);
-                // linked: the queue's row is `ready` once hello-ok has been taken in
+                // linked and proven: the queue's row is `ready` once hello-ok has been taken in and the health check of the
+                // new bundle, which a tick starts, has passed
                 let q = h.queue.clone();
                 let events = &mut h.events;
                 skuld::wait_until_async("the runner ready in the queue", WAIT, || {
                     while let Ok(ev) = events.try_recv() {
+                        if let LinkEvent::Lost { why, .. } = &ev {
+                            panic!("the link was lost: {why}");
+                        }
                         q.on_link(ev, now());
                     }
+                    q.tick(now());
                     std::future::ready(q.runner_on_owner("rone").filter(|r| r.state.is_ready()))
                 })
                 .await;
