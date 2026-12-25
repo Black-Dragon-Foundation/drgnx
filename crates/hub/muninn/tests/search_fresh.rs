@@ -1858,6 +1858,39 @@ fn f4_new_sources_keep_the_project_and_tier2() {
     .unwrap()
 }
 
+/// Pattern D. A project that opens reads its vectors' sign bits before a question comes: the first question by meaning
+/// after a start does not read every vector.
+#[test]
+fn a_project_that_opens_reads_its_vectors_before_the_first_question() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+            let nowhere = Path::new("/nonexistent");
+            let fx = fixture(b, vec![m.clone()], nowhere, 1000).await;
+            fx.p.start_tier2();
+            status_until(&fx.p, "idle after the first fill", |s| {
+                s.tier2 == Tier2::Idle
+            })
+            .await;
+            let fx = reopen(b, fx, vec![m.clone()], nowhere, 1000, |_| {}).await;
+            assert_eq!(hrafn::query::sign_loads(fx.p.store()), 0);
+            fx.p.start_tier2();
+            until("the vectors are read before a question", || {
+                hrafn::query::sign_loads(fx.p.store()) == 1
+            })
+            .await;
+            let a = ask(&fx.p).await;
+            assert!(!a.hits.is_empty());
+            assert_eq!(
+                hrafn::query::sign_loads(fx.p.store()),
+                1,
+                "the question read every vector again"
+            );
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern B. F5: a pass that failed says why, typed, and when it is tried again; at that time tier 2 tries again by
 /// itself (a failure waited for the next change, with a reason in words only).
 #[test]

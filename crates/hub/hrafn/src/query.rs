@@ -566,6 +566,37 @@ pub fn sign_loads(store: &crate::CodeStore) -> u64 {
     crate::memo::lock(&store.memo()).sign_loads
 }
 
+/// Read the sign bits of CACHE's vectors of DIMS dimensions before a question needs them: the first question by meaning
+/// after a start then follows what changed since, and does not read every vector. The read is one of the index's own work
+/// ([`crate::CodeStore::attach_cache`]), so it holds no reader that a question waits for.
+pub async fn read_signs(
+    store: &crate::CodeStore,
+    cache: &crate::cache::VectorCache,
+    dims: usize,
+) -> Result<(), StoreError> {
+    let (memo, model) = (store.memo(), cache.fp_hex().to_string());
+    // before the read begins: what it sees is never older than this
+    let at = store.now(Some(cache));
+    store
+        .attach_cache(cache.path(), move |c| {
+            let tag = centre_of(c)?.as_deref().map_or(0, centre_tag);
+            signs_at(c, &memo, at, (&model, dims, dims.div_ceil(8), tag))?;
+            Ok(())
+        })
+        .await
+}
+
+/// The centre of the attached cache (made once per fingerprint), when it has one.
+fn centre_of(c: &Connection) -> rusqlite::Result<Option<Vec<f32>>> {
+    Ok(
+        c.query_row("select value from vc.meta where key = 'centre'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .and_then(|t| serde_json::from_str(&t).ok()),
+    )
+}
+
 /// The int8 dot product of the query's values QINTS with the stored vector BLOB (sign bits first, BYTES of them),
 /// dequantised by the vector's own scale.
 fn dot8(blob: &[u8], bytes: usize, qints: &[i8], scale: f64) -> f64 {
@@ -593,13 +624,8 @@ fn nearest(
     weights: (f32, f32),
     hidden: &HashSet<String>,
 ) -> rusqlite::Result<Vec<(i64, f64)>> {
-    // the sign bits are around the cache's centre (made once per fingerprint), the query's too
-    let centre: Option<Vec<f32>> = c
-        .query_row("select value from vc.meta where key = 'centre'", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .optional()?
-        .and_then(|t| serde_json::from_str(&t).ok());
+    // the sign bits are around the cache's centre, the query's too
+    let centre = centre_of(c)?;
     let tag = centre.as_deref().map_or(0, centre_tag);
     let (qbits, qints, _) = crate::cache::quantize_around(v, centre.as_deref());
     let bytes = qbits.len();
