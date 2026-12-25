@@ -144,6 +144,7 @@ fn a_paused_dependent_of_a_tree_that_does_not_compile_is_not_run() {
     let found = Event::NeedEnded {
         job: "xb".into(),
         verdict: forseti::Verdict::Red,
+        ran_on: None,
         no_tree: Some(super::phase::By::DoesNotCompile {
             stage: "build".into(),
             job: "xb".into(),
