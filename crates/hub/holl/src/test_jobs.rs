@@ -5,7 +5,9 @@ use leidangr::runners::queue::{Machine, Moved};
 use runstav::methods::exec::{ExecDone, ExecRow};
 use runstav::wire::Error;
 use std::path::Path;
-use stjorn::host::{JobMeta, JobMoved, JobPlace, Jobs, MovedTree, RunningJob, SlotCounts};
+use stjorn::host::{
+    EndedPage, JobMeta, JobMoved, JobPlace, Jobs, MovedTree, RunningJob, SlotCounts,
+};
 use vordr::evidence::Evidence;
 
 /// The jobs port over a runner in the test's own process: for the tests whose subject is what the hub does with a job,
@@ -20,10 +22,7 @@ impl Jobs for crate::agent_core::Core {
     fn live(&self) -> Boxed<'_, Result<Vec<ExecRow>, Error>> {
         Box::pin(self.exec.list(None, true))
     }
-    fn ended<'a>(
-        &'a self,
-        after: Option<&'a str>,
-    ) -> Boxed<'a, Result<(Vec<(String, String)>, bool), Error>> {
+    fn ended<'a>(&'a self, after: Option<&'a str>) -> Boxed<'a, Result<EndedPage, Error>> {
         Box::pin(
             self.exec
                 .ended_sessions(after, leidangr::port::calls::ENDED_PAGE),

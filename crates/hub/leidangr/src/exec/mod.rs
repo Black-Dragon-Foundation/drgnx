@@ -1908,7 +1908,7 @@ impl Runner {
         &self,
         after: Option<&str>,
         limit: usize,
-    ) -> Result<(Vec<(String, String)>, bool), Error> {
+    ) -> Result<crate::runners::job::store::EndedPage, Error> {
         let Some(i) = self.open_inner()? else {
             return Ok((vec![], false));
         };

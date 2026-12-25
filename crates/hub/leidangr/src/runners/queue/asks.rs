@@ -1036,7 +1036,7 @@ impl Queue {
         &self,
         after: Option<String>,
         limit: usize,
-    ) -> villa::Result<(Vec<(String, String)>, bool)> {
+    ) -> villa::Result<jb::store::EndedPage> {
         self.ask_owner(move |_, _, st| st.store.ended_sessions(after.as_deref(), limit))
             .await
     }

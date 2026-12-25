@@ -167,6 +167,9 @@ impl Views {
     }
 }
 
+/// A page of the ended jobs that a session started, as (id, session), by id, and whether more follow.
+pub type EndedPage = (Vec<(String, String)>, bool);
+
 /// The slot the owner publishes [`Views`] in.
 pub type ViewSlot = Arc<Mutex<Views>>;
 
@@ -916,11 +919,7 @@ impl Store {
 
     /// The ended jobs that a session started, as (id, session), by id: those after AFTER, LIMIT of them at most, and
     /// whether more follow.
-    pub fn ended_sessions(
-        &self,
-        after: Option<&str>,
-        limit: usize,
-    ) -> (Vec<(String, String)>, bool) {
+    pub fn ended_sessions(&self, after: Option<&str>, limit: usize) -> EndedPage {
         use std::ops::Bound::{Excluded, Unbounded};
         let from = after.map_or(Unbounded, Excluded);
         let of = |(id, e): (&String, &Entry)| {

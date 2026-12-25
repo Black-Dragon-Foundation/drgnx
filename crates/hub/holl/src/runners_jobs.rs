@@ -12,7 +12,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::path::Path;
 use std::sync::Arc;
-use stjorn::host::{JobMeta, JobMoved, JobPlace, Jobs, MovedTree, RunningJob, Sealed, SlotCounts};
+use stjorn::host::{
+    EndedPage, JobMeta, JobMoved, JobPlace, Jobs, MovedTree, RunningJob, Sealed, SlotCounts,
+};
 use tokio::sync::broadcast::{self, error::RecvError};
 use vordr::evidence::Evidence;
 
@@ -160,10 +162,7 @@ impl Jobs for RunnerJobs {
     fn live(&self) -> Boxed<'_, Result<Vec<ExecRow>, Error>> {
         Box::pin(self.send(calls::LIVE, (), None))
     }
-    fn ended<'a>(
-        &'a self,
-        after: Option<&'a str>,
-    ) -> Boxed<'a, Result<(Vec<(String, String)>, bool), Error>> {
+    fn ended<'a>(&'a self, after: Option<&'a str>) -> Boxed<'a, Result<EndedPage, Error>> {
         let ask = calls::After {
             after: after.map(str::to_owned),
         };
