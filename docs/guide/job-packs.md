@@ -360,6 +360,11 @@ lost before the stage starts, the build runs again as the stage `STAGE-again` of
 expected to compile: when its tool compiles, the runner stops it and it runs one time more as a build. Write
 `may-build = true` beside it when the stage must compile a part itself. Neither key changes the stage's key.
 
+A preset says how the tool stops, in `fresh-only`: a script that runs the stage's command as its arguments, where the
+runner sets `DRGNX_NO_COMPILE=1`. It stops the tool before the first unit that is not fresh is compiled, and the last line
+of the job is `drgnx: not fresh: UNIT: REASON`, with a red exit. The `cargo` preset does it for every command that makes
+cargo compile (`build`, `check`, `clippy`, `test`, `nextest`); what a test builds itself is not stopped.
+
 **Build scope.** `scope-from = "STAGE"` on a stage makes `{scope}` in its `run` the packages that the selector of STAGE
 names (`-p A -p B`), or `--workspace` when it names none or the check is a gate; `scope-features = { PKG = ["PKG/feature"] }`
 fills `{scope-features}` with the features of the packages in the scope. The rule is in docs/develop/ci.md, "Build scope".
