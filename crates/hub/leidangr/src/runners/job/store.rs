@@ -1504,7 +1504,7 @@ impl Store {
         let mut built_on = None;
         for n in &job.spec.needs {
             let ends = |p: &Phase, no_tree: Option<super::phase::By>| {
-                p.ended().map(|e| (e.verdict.clone(), no_tree))
+                p.ended().map(|e| (e.clone(), no_tree))
             };
             let Some(need) = self.ask(
                 &n.0,
@@ -1517,12 +1517,12 @@ impl Store {
                 )));
             };
             match need {
-                Some((verdict, no_tree)) if !transition::passed(&verdict) => {
+                Some((end, no_tree)) if !transition::passed(&end.verdict) => {
                     failed.get_or_insert_with(|| {
-                        transition::failed_need(&n.0, &verdict, no_tree.as_ref(), ctx.now)
+                        transition::failed_need(&n.0, &end.verdict, no_tree.as_ref(), ctx.now)
                     });
                 }
-                Some(e) => built_on = built_on.or(job.result_on(&n.0, e)),
+                Some((end, _)) => built_on = built_on.or(job.result_on(&n.0, &end)),
                 None => left.push(n.0.clone()),
             }
         }

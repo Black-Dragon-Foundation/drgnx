@@ -189,7 +189,7 @@ fn an_ended_job_needs_no_result_after_a_restart_of_the_hub() {
                 });
             }
             let (q, _rx) = test_queue_unrestored(b, dir.path(), None, false);
-            q.restore_owned(Kept::default(), BTreeSet::new())
+            q.restore_owned(Kept::default(), Default::default())
                 .await
                 .unwrap();
             let (mut heard, _answer) = add_heard(&q, "r1");
@@ -207,7 +207,13 @@ fn an_ended_job_needs_no_result_after_a_restart_of_the_hub() {
             frame(&q, "r1", Frame::Held { results }, 201);
             let built = q.hand(move |_, q, st| q.built_in(st, KEY));
             assert_eq!(built.map(|b| b.job).as_deref(), Some("b1"));
-            q.stop_on_owner("x2", "test", 202).unwrap();
+            // a new job over the build goes where the build's record says that the result is
+            q.submit_on_owner(dependent("x3", "b1", None), 202);
+            let x3 = q.job_on_owner("x3").expect("x3 is in the store");
+            assert_eq!(x3.place.start_on.unwrap().on.as_deref(), Some("r1"));
+            for id in ["x2", "x3"] {
+                q.stop_on_owner(id, "test", 203).unwrap();
+            }
             let after = frames_heard(&q, "r1", &mut heard, 2, "results").await;
             assert_eq!(after.last().expect("told at the end")["needed"], json!([]));
         })

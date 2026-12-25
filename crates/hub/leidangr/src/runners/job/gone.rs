@@ -158,6 +158,7 @@ mod tests {
             evictions,
             stalls,
             infra_requeues,
+            disk_full,
             frozen_attempt,
             freeze_reruns,
             lends,
@@ -219,6 +220,11 @@ mod tests {
         *evictions = 1;
         *stalls = 2;
         *infra_requeues = 3;
+        *disk_full = Some(forseti::disk::hold::Full {
+            free_mib: 7,
+            stop_mib: 8,
+            wrote_mib: 9,
+        });
         *frozen_attempt = Some(4);
         *freeze_reruns = 5;
         *lends = vec![(
