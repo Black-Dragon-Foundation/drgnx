@@ -241,6 +241,19 @@ fn try_in_mount(b: &saman::Blocking, s: &results::Start, run: &str) -> Result<St
     }
 }
 
+/// What the first writer of the named pipe AT writes: the open waits for it. (`eitri` reads regular files only.)
+fn line_of(at: &Path) -> String {
+    let pipe = rustix::fs::open(
+        at,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .unwrap();
+    let mut buf = [0; 4096];
+    let n = rustix::io::read(&pipe, &mut buf).unwrap();
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
 /// [`try_in_mount`] of a job that must not fail.
 fn in_mount(b: &saman::Blocking, s: &results::Start, run: &str) -> String {
     try_in_mount(b, s, run).unwrap()
@@ -325,7 +338,7 @@ fn results_of_builds(kind: &str) {
         })
         .unwrap();
         // the job has its mount open before the parts change: it opens the first pipe from inside of it
-        assert_eq!(eitri::fs::read_to_string(b, &ready).unwrap(), "in\n");
+        assert_eq!(line_of(&ready), "in\n");
         results::sync(b, root.path()).unwrap();
         assert_eq!(results::flatten(b, root.path(), 2).unwrap().len(), 1, "{kind}");
         let swept = results::sweep(b, &mut Register::open(b, root.path()).unwrap());
