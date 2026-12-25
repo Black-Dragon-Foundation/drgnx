@@ -1762,6 +1762,7 @@ impl Runner<'_> {
             step.obj.get("json").ok_or("expect needs \"json\"")?,
             false,
         );
+        let past = step.obj.get("past").map(|p| self.subst(b, idx, p, false));
         let within = ms(&step.obj, "within_ms", 5000);
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
         let conn = self
@@ -1771,7 +1772,7 @@ impl Runner<'_> {
         if step.verb == "expect" {
             conn.expect(b, &pattern, within, &mut self.caps)
         } else {
-            conn.expect_next(b, &pattern, within, &mut self.caps)
+            conn.expect_next(b, &pattern, past.as_ref(), within, &mut self.caps)
         }
         .map(|_| ())
     }

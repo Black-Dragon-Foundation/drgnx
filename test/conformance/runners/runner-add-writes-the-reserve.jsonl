@@ -1,4 +1,4 @@
-{"scenario": "runners/runner-add-writes-the-reserve", "requires": ["v1", "test-hooks"], "doc": "[B] `runners/add` with a reserve writes the machine's `jobs.sizing` keys, the user's setting, before the new runner's first `serve`: the first frame of its link is the `machine` frame with that reserve, the answer shows it, and the user's settings file holds it."}
+{"scenario": "runners/runner-add-writes-the-reserve", "requires": ["v1", "test-hooks"], "doc": "[B] `runners/add` with a reserve writes the machine's `jobs.sizing` keys, the user's setting, before the new runner's first `serve`: the first frame of its link, but for a `ping` (it can come at any time), is the `machine` frame with that reserve, the answer shows it, and the user's settings file holds it."}
 {"do": "root"}
 {"do": "runner_listen", "runner": "r1"}
 {"do": "write_file", "path": "$ROOT/bundles/x86_64/sleipnir", "text": "sleipnir"}
@@ -15,7 +15,7 @@
 {"do": "send", "conn": "probe", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
 {"do": "send", "conn": "probe", "eof": true, "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 32768, "disk_free_gb": 100}, "missing": [], "features": [], "mem_available_mib": 16384}}
 {"do": "runner_accept", "runner": "r1", "conn": "r1", "within_ms": 15000}
-{"do": "expect_next", "conn": "r1", "json": {"t": "machine", "role": "shared", "sizing": {"reserve_mib": 6144}}, "within_ms": 10000}
+{"do": "expect_next", "conn": "r1", "json": {"t": "machine", "role": "shared", "sizing": {"reserve_mib": 6144}}, "past": {"t": "ping"}, "within_ms": 10000}
 {"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
 {"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": [], "ceiling_mib": 26112}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"name": "r1", "role": "shared", "reserve_mib": 6144}}, "within_ms": 15000}

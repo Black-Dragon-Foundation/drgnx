@@ -1321,15 +1321,27 @@ impl Conn {
         }
     }
 
-    /// The very next line must match.
+    /// The very next line must match. PAST: a line of this pattern can come at any time (a link's `ping`), so it is taken
+    /// off the connection and the line after it counts; all of it within WITHIN.
     pub(crate) fn expect_next(
         &mut self,
         b: &saman::Blocking,
         pattern: &Value,
+        past: Option<&Value>,
         within: Duration,
         caps: &mut Captures,
     ) -> Result<Value, String> {
-        match self.pull(b, within) {
+        let deadline = Instant::now() + within;
+        let next = loop {
+            let next = self.pull(b, deadline.saturating_duration_since(Instant::now()));
+            let passed = past.is_some_and(|p| {
+                matches!(&next, Ok(Some(line)) if matcher::matches(p, &as_json(line), &mut caps.clone()).is_ok())
+            });
+            if !passed {
+                break next;
+            }
+        };
+        match next {
             Ok(Some(line)) => {
                 let v = as_json(&line);
                 matcher::matches(pattern, &v, caps)

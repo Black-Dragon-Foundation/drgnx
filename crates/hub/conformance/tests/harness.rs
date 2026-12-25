@@ -421,6 +421,39 @@ fn a_user_connect_on_a_v1_target_does_the_hello() {
     .unwrap();
 }
 
+const PAST_ROW: &str = r#"{"scenario": "NAME", "requires": ["v1"], "doc": "the next line that is no ping (cat echoes each line)"}
+{"do": "root"}
+{"do": "spawn_conn", "conn": "k", "argv": ["cat"], "env": {}, "cwd": "$ROOT"}
+{"do": "send", "conn": "k", "json": {"t": "ping", "at": 1}}
+{"do": "send", "conn": "k", "json": {"t": "ping", "at": 2}}
+{"do": "send", "conn": "k", "json": {"t": "FIRST"}}
+{"do": "send", "conn": "k", "json": {"t": "machine"}}
+{"do": "expect_next", "conn": "k", "json": {"t": "machine"}, "past": {"t": "ping"}}
+"#;
+
+/// [B] `past` passes over the lines that can come at any time, and over no other: a line out of its order is still red.
+#[test]
+fn expect_next_goes_past_the_named_lines_only() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = wrapper(b, dir.path());
+        let row = |name: &str, first: &str| PAST_ROW.replace("NAME", name).replace("FIRST", first);
+        let rows_dir = dir.path().join("rows");
+        let (good, bad) = (row("past/pings", "ping"), row("past/order", "hello"));
+        let each = [
+            ("past/pings.jsonl", good.as_str()),
+            ("past/order.jsonl", bad.as_str()),
+        ];
+        rows(b, &rows_dir, &each);
+        let (out, code) = run(b, &hub, &rows_dir);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("PASS past/pings"), "{out}");
+        let red = r#"FAIL past/order: step 7 (expect_next): the next line {"t":"hello"}"#;
+        assert!(out.contains(red), "{out}");
+    })
+    .unwrap();
+}
+
 const BAD_PARAMS_ROW: &str = r#"{"scenario": "params/bad", "requires": ["v1"], "doc": "bad_params over a registry"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
