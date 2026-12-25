@@ -181,3 +181,70 @@ fn a_building_segment_at_a_kill_is_gone_at_open() {
     })
     .unwrap();
 }
+
+/// How many posting rows the segments of STATE have.
+async fn rows_of(r: &Repo, state: &'static str) -> i64 {
+    r.store
+        .handle()
+        .read(move |c| {
+            Ok(c.query_row(
+                "select count(*) from ngram_post p join ngram_seg s on s.id = p.seg where s.state = ?1",
+                [state],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
+/// Each step of a merge writes a bounded part, however many different grams its inputs have together: a posting row is a
+/// page of its own in the store's log, and a step that writes tens of thousands of them holds back every other writer.
+#[test]
+fn a_merge_step_writes_a_bounded_part() {
+    /// 2 MiB of 4 KiB pages, the row that passes the limit with them.
+    const MOST: i64 = 513;
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(b, &files()).await;
+            let mut seed = 7u64;
+            for i in 0..9 {
+                let mut text = format!("unique{i}\n");
+                for at in 0..4000 {
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    let digit = u32::try_from((seed >> 33) % 36).unwrap();
+                    text.push(char::from_digit(digit, 36).unwrap());
+                    if at % 60 == 59 {
+                        text.push('\n');
+                    }
+                }
+                put_async(&r.root, &format!("m/g{i}.txt"), text.as_bytes()).await;
+                git(b, &r.root, &["add", "-A", "-f"]);
+                git(b, &r.root, &["commit", "-q", "-m", "more"]);
+                r.index(b).await;
+            }
+            let (mut written, mut steps) = (0, 0);
+            loop {
+                let before = (rows_of(&r, "building").await, rows_of(&r, "dropped").await);
+                let did = step(&r.store).await.unwrap();
+                if did == MergeStep::Idle {
+                    break;
+                }
+                if did == MergeStep::Chunk {
+                    let made = rows_of(&r, "building").await - before.0;
+                    let swept = before.1 - rows_of(&r, "dropped").await;
+                    assert!(made <= MOST, "one step wrote {made} rows");
+                    assert!(swept <= MOST, "one step deleted {swept} rows");
+                    written += made;
+                }
+                steps += 1;
+                assert!(steps < 2000, "the merge does not end");
+            }
+            assert!(written > 10_000, "only {written} rows: the merge was small");
+            for i in [0, 4, 8] {
+                let a = both(&r, &q(&format!("unique{i}"))).await;
+                assert_eq!(a.hits.len(), 1, "unique{i}: {a:?}");
+            }
+        });
+    })
+    .unwrap();
+}

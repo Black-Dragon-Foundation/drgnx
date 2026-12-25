@@ -2640,8 +2640,7 @@ fn records_import_waits_for_a_calm_disk() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let clock = stund::Manual::default();
     let _on = clock.on_this_thread();
-    let provider: Arc<dyn stund::Provider> = Arc::new(clock.clone());
-    let disks = urdr::disk::Disks::new(Some(provider), std::time::Duration::ZERO);
+    let disks = urdr::disk::Disks::default();
     saman::block_on_current(async move {
         let d = disks.clone();
         let f = crate::clock::blocking(move |b| fix_on(b, Some(d)))

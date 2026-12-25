@@ -1282,11 +1282,8 @@ pub fn render_why(w: &Why) -> String {
             clock(q)
         ));
     }
-    if w.steps.is_empty() {
-        if w.end.is_none() && w.quiet_since.is_none() {
-            return "no such job, or it has ended\n".into();
-        }
-        return out;
+    if w.steps.is_empty() && w.lines.is_empty() && w.end.is_none() && w.quiet_since.is_none() {
+        return "no such job, or it has ended\n".into();
     }
     for (i, s) in w.steps.iter().enumerate() {
         out.push_str(&" ".repeat(i * 2));
@@ -1294,6 +1291,10 @@ pub fn render_why(w: &Why) -> String {
         if let Some(e) = s.eta_s {
             out.push_str(&format!(" (about {})", eta(e)));
         }
+        out.push('\n');
+    }
+    for l in &w.lines {
+        out.push_str(l);
         out.push('\n');
     }
     out

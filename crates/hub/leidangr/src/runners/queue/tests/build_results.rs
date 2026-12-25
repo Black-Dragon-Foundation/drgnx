@@ -165,6 +165,56 @@ fn a_needed_result_is_told_before_its_build_starts_and_until_its_job_ends() {
     .unwrap();
 }
 
+// [D] the same after a restart of the hub, when the record of a job that ended is only the packed entry of the store: its
+// result stays needed for the job that did not end, the last end takes it out of the set, and the build's record still
+// says that it passed
+#[test]
+fn an_ended_job_needs_no_result_after_a_restart_of_the_hub() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            {
+                let (q, _rx) = test_queue(b, dir.path(), None, true);
+                add(&q, "r1", 600);
+                hello(&q, "r1", true, 100);
+                ready(&q, "r1", 8000, &[], &[], 100);
+                q.submit_on_owner(build("b1"), 100);
+                q.submit_on_owner(dependent("x1", "b1", None), 100);
+                q.submit_on_owner(dependent("x2", "b1", None), 100);
+                built_on(&q, "r1", "b1", 101);
+                q.stop_on_owner("x1", "test", 103).unwrap();
+                q.hand(|b, _, st| {
+                    st.store
+                        .flush(b, forseti::sizing::StoreBounds::default().ask_bound())
+                });
+            }
+            let (q, _rx) = test_queue_unrestored(b, dir.path(), None, false);
+            q.restore_owned(Kept::default(), BTreeSet::new())
+                .await
+                .unwrap();
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 200);
+            let first = frames_heard(&q, "r1", &mut heard, 1, "results").await;
+            assert_eq!(
+                first.last().expect("told on the new link")["needed"],
+                json!([Name::new("b1", "target")]),
+                "x2 did not end"
+            );
+            let results = vec![HeldResult {
+                name: Name::new("b1", "target"),
+                key: KEY.into(),
+            }];
+            frame(&q, "r1", Frame::Held { results }, 201);
+            let built = q.hand(move |_, q, st| q.built_in(st, KEY));
+            assert_eq!(built.map(|b| b.job).as_deref(), Some("b1"));
+            q.stop_on_owner("x2", "test", 202).unwrap();
+            let after = frames_heard(&q, "r1", &mut heard, 2, "results").await;
+            assert_eq!(after.last().expect("told at the end")["needed"], json!([]));
+        })
+    })
+    .unwrap();
+}
+
 // [D] the result is on the runner that built it, so the job goes there and nowhere else, also when that runner is full
 // and another one is free
 #[test]

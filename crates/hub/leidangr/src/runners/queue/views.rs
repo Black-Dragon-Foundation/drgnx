@@ -35,13 +35,19 @@ pub(super) fn lend_line(n: u32, lend: &Lend) -> String {
             .iter()
             .map(|f| {
                 format!(
-                    "{} {} ({}; {}{})",
+                    "{} {} ({}; {}{}{})",
                     f.output,
                     f.folder,
                     if f.warm { "warm" } else { "cold" },
                     match &f.seeded_from {
                         Some(from) => format!("{}, a copy of {from}", pick(f.pick)),
                         None => pick(f.pick).to_string(),
+                    },
+                    match f.distance {
+                        Some(0) => "; built from the same files".to_string(),
+                        Some(1) => "; 1 file differs from what it was built from".to_string(),
+                        Some(n) => format!("; {n} files differ from what it was built from"),
+                        None => String::new(),
                     },
                     match f.pruned_bytes {
                         Some(n) if n > 0 =>
@@ -235,17 +241,23 @@ impl Queue {
         found: Option<jb::check::CheckView>,
     ) -> Option<runstav::methods::runners::CheckState> {
         use runstav::methods::runners::{CheckState, NOT_RUN, StageState, Verdict};
-        let job = |id: &str| {
+        // where a job stands, from what the store keeps of it: no record of an ended job is unpacked
+        let phase_of = |id: &str| {
             jobs.0
                 .get(id)
-                .map(|e| (*e.job).clone())
-                .or_else(|| saman::lock(&jobs.1).get(id).map(|(_, e)| (*e.job).clone()))
+                .map(|e| e.job.phase.clone())
+                .or_else(|| saman::lock(&jobs.1).get(id).map(|(_, g)| g.phase.clone()))
         };
-        let live = |id: &str| job(id).filter(|j| j.phase.ended().is_none());
+        let live = |id: &str| {
+            jobs.0
+                .get(id)
+                .map(|e| e.job.clone())
+                .filter(|j| j.phase.ended().is_none())
+        };
         // a stage that did not run because its tree does not compile: who found that, while the store keeps its job
         let not_run = |id: &str| {
-            let j = job(id)?;
-            let (stage, _) = j.phase.ended()?.not_run()?;
+            let phase = phase_of(id)?;
+            let (stage, _) = phase.ended()?.not_run()?;
             Some(format!(
                 "{NOT_RUN}: the tree does not compile (stage `{stage}`)"
             ))
@@ -276,8 +288,8 @@ impl Queue {
                     state: state_of(
                         &s.job,
                         s.verdict,
-                        job(&s.job)
-                            .and_then(|j| j.phase.ended().map(|e| e.verdict.clone()))
+                        phase_of(&s.job)
+                            .and_then(|p| p.ended().map(|e| e.verdict.clone()))
                             .as_ref(),
                     ),
                     rc: Some(super::check::rc_text(s.verdict, None)),
@@ -811,6 +823,7 @@ impl Queue {
         &self,
         st: &mut Core,
         id: &str,
+        record: Option<&QJob>,
         now: u64,
         hist: &Histories,
     ) -> Vec<String> {
@@ -818,10 +831,10 @@ impl Queue {
         if self.local.ran_on_battery(id) {
             lines.push("ran on battery (battery_ok is set)".to_string());
         }
-        lines.extend(Self::sizing_lines(st, id));
+        lines.extend(record.map_or_else(Vec::new, |q| Self::sizing_lines(st, q)));
         lines.extend(Self::disk_of_results(st, id));
         // the job's own record of each attempt's outputs (the attempts' map forgets an attempt at its end)
-        if let Some(j) = st.store.record(id) {
+        if let Some(j) = record {
             let mut lends: Vec<_> = j.lends.iter().collect();
             lends.sort_by_key(|(n, _)| *n);
             lines.extend(lends.into_iter().map(|(n, v)| lend_line(*n, v)));
@@ -834,12 +847,9 @@ impl Queue {
 
     /// The lines of `jobs why` for job ID's sizing (design §10): its key's estimate and where it came from, the need,
     /// the settle rule of a key with no rows, the warm mode and its record, and the `oom` attempts (with the end when the
-    /// machine could not give more). A job the store does not hold has none.
-    pub(super) fn sizing_lines(st: &Core, id: &str) -> Vec<String> {
+    /// machine could not give more).
+    pub(super) fn sizing_lines(st: &Core, q: &QJob) -> Vec<String> {
         use forseti::why;
-        let Some(q) = st.store.record(id) else {
-            return vec![];
-        };
         if q.kind == jb::Kind::Canary {
             return vec![];
         }
@@ -1458,6 +1468,24 @@ mod lend_tests {
         assert_eq!(
             lend_line(2, &read(pruned)),
             "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source; freed 5 MiB of units it did not use)"
+        );
+        // how far the folder's last build is from the job's tree
+        let far = |n: u32| {
+            let fact = serde_json::json!({"outcome": "lent", "folders": [
+                {"output": "target", "folder": "o2", "warm": true, "pick": "stage", "distance": n},
+            ]});
+            lend_line(2, &read(fact))
+        };
+        let start =
+            "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source; ";
+        assert_eq!(far(0), format!("{start}built from the same files)"));
+        assert_eq!(
+            far(1),
+            format!("{start}1 file differs from what it was built from)")
+        );
+        assert_eq!(
+            far(3),
+            format!("{start}3 files differ from what it was built from)")
         );
         assert_eq!(
             lend_line(

@@ -1915,6 +1915,20 @@ impl Runner {
         }
     }
 
+    /// One page of [`Runner::list`], in its order: `exec/list`.
+    pub async fn list_page(
+        &self,
+        session: Option<&str>,
+        running: bool,
+        page: &runstav::page::Page,
+        scope: &str,
+    ) -> Result<(Vec<ExecRow>, runstav::page::PageInfo), Error> {
+        match self.open_inner()? {
+            Some(i) => i.list_page(session, running, page, scope).await,
+            None => runstav::page::page_vec(vec![], page, scope, |j: &ExecRow| j.id.clone()),
+        }
+    }
+
     /// The ended jobs that a session started ([`crate::runners::job::Store::ended_sessions`]), with no row built.
     pub async fn ended_sessions(
         &self,

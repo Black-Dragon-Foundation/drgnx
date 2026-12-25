@@ -161,7 +161,7 @@ impl Owned {
         if !self.dirty.swap(false, Ordering::AcqRel) {
             return;
         }
-        self.keeper.committed();
+        self.keeper.committed(None);
         // asked of the sync thread, which flushes on a connection of its own: nothing here waits
         self.keeper.ask_if_due();
     }

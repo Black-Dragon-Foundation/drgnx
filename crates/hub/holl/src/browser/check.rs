@@ -156,7 +156,8 @@ async fn attempt(
         .await
         .map_err(|e| format!("the browser lookup failed: {e}"))?;
     *browser = found.as_ref().ok().map(|f| json!(f));
-    let backend = launch::detect().await.ok().map(|s| s.kind());
+    let sandbox = launch::detect().await;
+    let backend = sandbox.as_ref().ok().map(|s| s.kind());
     let secret = crate::clock::blocking(crate::browser::Secret::new)
         .await
         .map_err(|e| format!("no random bytes: {e}"))?
@@ -172,6 +173,7 @@ async fn attempt(
     )
     .map_err(|n| format!("{}; fix: {}", n.why, n.fix))?
     .ok_or("the browser is not available")?;
+    let sandbox = sandbox.map_err(|r| format!("the sandbox refused the launch: {}", r.message))?;
 
     let env = front.shell_env.paths_env();
     let sid = format!("check-{}", &secret.hex()[..8]);
@@ -182,7 +184,7 @@ async fn attempt(
     .await
     .map_err(|e| format!("the check's session directory: {e}"))?
     .map_err(|e| format!("the check's session directory: {e}"))?;
-    let result = session(front, &env, &sid, &dir, shape, secret, pid).await;
+    let result = session(front, &env, &sid, &dir, (&sandbox, shape), secret, pid).await;
     let (scratch_env, scratch_sid) = (env.clone(), sid.clone());
     let scratch =
         crate::clock::blocking(move |b| launch::scratch_dir(b, &scratch_env, &scratch_sid).ok())
@@ -225,7 +227,7 @@ async fn session(
     env: &Env,
     sid: &str,
     dir: &std::path::Path,
-    shape: crate::sandbox::BrowserShape,
+    (sandbox, shape): (&gleipnir::Sandbox, crate::sandbox::BrowserShape),
     secret: crate::browser::Secret,
     pid: &mut Option<i32>,
 ) -> Result<CheckResult, String> {
@@ -250,7 +252,7 @@ async fn session(
     // thread, never in a drop)
     let (stderr_tx, mut stderr_rx) = mpsc::unbounded_channel::<String>();
     let ran = async {
-        let launched = launch::spawn_plain(env, &plan, sid, Some(shape), None)
+        let launched = launch::spawn_plain(sandbox, env, &plan, sid, Some(shape), None)
             .await
             .map_err(|r| format!("the sandbox refused the launch: {}", r.message))?;
         let hub = launched

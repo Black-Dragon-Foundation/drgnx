@@ -506,8 +506,10 @@ pub async fn fresh_of(
     cache: &VectorCache,
     since: i64,
 ) -> Result<Vec<String>, StoreError> {
-    store
-        .attach_cache(cache.path(), move |c| {
+    // a question by meaning asks this first: it does not wait behind the index's own reads
+    Ok(store
+        .handle()
+        .read_with(Some(cache.path().to_path_buf()), move |c| {
             let mut st = c.prepare(concat!(
                 "select f.path, max(f.edit_at) as at from file f
                  where f.edit_at >= ?1
@@ -522,7 +524,7 @@ pub async fn fresh_of(
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
         })
-        .await
+        .await?)
 }
 
 /// Tier 1's pass over LISTED (the file list, or why it could not be read), the one writer of the base's rows: see

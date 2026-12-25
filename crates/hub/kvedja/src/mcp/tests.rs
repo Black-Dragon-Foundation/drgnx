@@ -921,3 +921,164 @@ fn a_notice_for_the_user_is_in_the_text_of_every_tool_that_shows_files() {
         super::render(&q)
     );
 }
+
+/// The main checkout's text in place of a worktree's is said in the first line of every tool's answer, before the text that
+/// an agent could take for its own, and carries no handle: a change through one would go by lines that the answer does not
+/// show. An answer that found nothing begins with why it is not known, as always.
+#[test]
+fn an_answer_in_place_of_a_worktree_begins_with_a_caution_and_has_no_handles() {
+    let of = |state: &str| {
+        let lags = match state {
+            "seeding" => json!([{"why": "seeding", "files": [], "more": 0}]),
+            _ => json!([]),
+        };
+        let view = json!({"worktree": "w-1", "differing_files": 0, "state": state, "lags": lags});
+        let fresh = json!({"files_pending": 0, "view": view});
+        let symbol = json!({"path": "a.rs", "name": "f", "kind": "function", "line_start": 2, "line_end": 4,
+            "sig": "", "class": "code"});
+        let entry = json!({"name": "f", "kind": "function", "line_start": 2, "line_end": 4, "sig": "fn f()", "depth": 0});
+        let usage = json!({"path": "b.rs", "line": 2, "n": 1, "lines": [2], "rank": 1.0});
+        let hit = json!({"path": "a.rs", "line_start": 2, "line_end": 4, "score": 1.0, "preview": "fn f()",
+            "routes": ["symbol"], "reanchored": false});
+        let found = json!({"hits": [hit], "exact": [], "moved": [], "lag_line": "", "view": view, "epoch": 0,
+            "complete": true, "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0,
+            "built_from": ""}});
+        let b = Rec::new(vec![
+            (
+                "search/symbols",
+                json!({"matched": "exact", "symbols": [symbol], "fresh": fresh}),
+            ),
+            (
+                "search/outline",
+                json!({"path": "a.rs", "lang": "rust", "entries": [entry], "fresh": fresh}),
+            ),
+            (
+                "search/usages",
+                json!({"defined": [], "usages": [usage], "fresh": fresh}),
+            ),
+            (
+                "search/map",
+                json!({"text": "a.rs", "files": [], "tokens": 1, "files_total": 1, "fresh": fresh}),
+            ),
+        ]);
+        let ask = |op: &str, args: Value| text(run_code(&b, op, args, true, None));
+        let texts = [
+            super::render(&serde_json::from_value(found).unwrap()),
+            ask("symbols", json!({"name": "f"})),
+            ask("outline", json!({"path": "a.rs"})),
+            ask("find_usages", json!({"name": "f"})),
+            ask("repo_map", json!({})),
+        ];
+        (texts, saman::lock(&b.asked).len())
+    };
+    let (texts, hashes) = of("seeding");
+    for t in texts {
+        let first = t.lines().next().unwrap_or_default();
+        assert!(
+            first.starts_with("CAUTION: this is the main checkout's text"),
+            "{t}"
+        );
+        assert!(first.contains("not your worktree's (w-1)"), "{t}");
+        assert!(!t.contains("H:"), "{t}");
+    }
+    assert_eq!(hashes, 0, "the hashes of lines that are not shown");
+    let (texts, hashes) = of("live");
+    for t in texts {
+        assert!(!t.contains("CAUTION"), "{t}");
+    }
+    assert!(hashes > 0);
+
+    let view = json!({"worktree": "w-1", "differing_files": 0, "state": "seeding",
+        "lags": [{"why": "seeding", "files": [], "more": 0}]});
+    let none =
+        json!({"matched": "exact", "symbols": [], "fresh": {"files_pending": 0, "view": view}});
+    let t = render_symbols(&serde_json::from_value(none).unwrap());
+    assert!(t.starts_with("not known: "), "{t}");
+}
+
+/// An empty structural answer of a hub with no grammar for some language is not a "no": it says that it does not know. With
+/// every grammar there, the answer is the plain "no definitions" and "no usages".
+#[test]
+fn an_empty_answer_without_a_grammar_says_that_it_is_not_known() {
+    let answers = |lags: Value| {
+        let mut view = view();
+        view["lags"] = lags;
+        let fresh = json!({"files_pending": 0, "view": view});
+        let symbols = json!({"matched": "exact", "symbols": [], "fresh": fresh});
+        let named = json!({"matched": "exact", "symbols": [], "fresh": fresh,
+            "by_name": [{"name": "f", "matched": "exact", "symbols": []}]});
+        let outline = json!({"path": "b.rs", "lang": "rust", "entries": [], "fresh": fresh});
+        let usages = json!({"defined": [], "usages": [], "fresh": fresh});
+        [
+            render_symbols(&serde_json::from_value(symbols).unwrap()),
+            render_symbols(&serde_json::from_value(named).unwrap()),
+            render_outline(&serde_json::from_value(outline).unwrap()),
+            render_usages("f", &serde_json::from_value(usages).unwrap()),
+        ]
+    };
+    let why = "not known: this hub has no grammar for go, rust, so it did not look for definitions and uses in their \
+               files; `ratatoskr packs install` builds the grammars\n";
+    let missing = json!([{"why": "no-grammar", "files": ["go", "rust"], "more": 0}]);
+    let [symbols, named, outline, usages] = answers(missing);
+    assert!(symbols.starts_with(why), "{symbols}");
+    assert!(named.starts_with(&format!("f: {why}")), "{named}");
+    assert!(
+        outline.starts_with(&format!("b.rs (rust)\n{why}")),
+        "{outline}"
+    );
+    assert!(
+        usages.starts_with(&format!(
+            "f: no definition in the index; usages by name only\n{why}"
+        )),
+        "{usages}"
+    );
+
+    let [symbols, named, outline, usages] = answers(json!([]));
+    assert!(symbols.starts_with("no definitions\n"), "{symbols}");
+    assert!(named.starts_with("f: not found\n"), "{named}");
+    assert!(
+        outline.starts_with("b.rs (rust)\nno definitions\n"),
+        "{outline}"
+    );
+    assert!(usages.contains("\nno usages\n"), "{usages}");
+}
+
+/// Nothing found in an index that is not complete is not a "no" either: the first line says so, for a structural answer and
+/// for a search. What only the editor's unsaved text lacks does not take the saved files' answer back.
+#[test]
+fn an_empty_answer_from_an_index_that_is_not_complete_says_so() {
+    let answers = |why: &str, files: Value| {
+        let mut view = view();
+        view["lags"] = json!([{"why": why, "files": files, "more": 0}]);
+        let symbols = json!({"matched": "exact", "symbols": [],
+            "fresh": {"files_pending": 0, "view": view}});
+        let found = json!({
+            "hits": [], "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0,
+                "built_from": ""},
+            "lag_line": "", "view": view, "epoch": 0, "complete": true, "exact": [], "moved": [],
+        });
+        [
+            render_symbols(&serde_json::from_value(symbols).unwrap()),
+            super::render(&serde_json::from_value(found).unwrap()),
+        ]
+    };
+    for text in answers("base-pass", json!([])) {
+        assert!(
+            text.starts_with(
+                "not known: the index is not complete: the base's pass has not ended\n"
+            ),
+            "{text}"
+        );
+    }
+    for text in answers("owed", json!(["a.rs"])) {
+        assert!(
+            text.starts_with(
+                "not known: the index is not complete: saved files not parsed yet: a.rs\n"
+            ),
+            "{text}"
+        );
+    }
+    let [symbols, found] = answers("editor-unread", json!([]));
+    assert!(symbols.starts_with("no definitions\n"), "{symbols}");
+    assert!(found.starts_with("no results\n"), "{found}");
+}

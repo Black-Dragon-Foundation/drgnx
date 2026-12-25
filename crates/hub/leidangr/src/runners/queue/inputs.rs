@@ -336,7 +336,7 @@ impl Queue {
     /// The last error line of build JOB of U when it ended red on the inputs that consumer Q gives it (none: it did not). An
     /// artifact's key does not hold every file its build may read, so a red end on another tree says nothing of Q's.
     fn red_for(st: &Core, q: &QJob, u: &ArtifactUse, job: &str) -> Option<String> {
-        let reds = st.store.record(job)?.red_ends();
+        let reds = st.store.red_ends(job);
         if reds.is_empty() {
             return None;
         }
@@ -791,8 +791,7 @@ impl Queue {
 
     /// The last non-empty line of the output the ended job JOB kept for its failure (a fetch's or a step's tail).
     fn last_error_line(st: &Core, job: &str) -> Option<String> {
-        let job = st.store.record(job)?;
-        job.phase.ended()?.last_line().map(str::to_owned)
+        st.store.phase(job)?.ended()?.last_line().map(str::to_owned)
     }
 
     /// Held consumer Q's input U can't be made: it is placed again and refused there, which ends it when no other machine
@@ -1081,9 +1080,11 @@ impl Queue {
 
     /// Job ID ended: a build's copies hear its end, and every copy it wanted lets it go.
     pub(super) fn job_ended_copies(&self, b: &saman::Blocking, st: &mut Core, id: &str, now: u64) {
-        let Some(j) = st.store.record(id) else { return };
-        if j.kind == jb::Kind::Build {
-            let passed = j.phase.ended().is_some_and(|e| jb::passed(&e.verdict));
+        let Some(kind) = st.store.kind(id) else {
+            return;
+        };
+        if kind == jb::Kind::Build {
+            let passed = st.store.verdict(id).is_some_and(|v| jb::passed(&v));
             for (k, _) in astore::by_job(&st.store, id) {
                 let ev = CEvent::BuildEnded {
                     job: id.into(),

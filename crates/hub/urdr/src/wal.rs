@@ -16,12 +16,15 @@ pub(crate) struct Frames {
 
 impl Frames {
     /// A commit left N frames in the log. A log that holds fewer than before was restarted from its start (SQLite does
-    /// it when a writer begins and a checkpoint had copied back every frame): nothing of the new log is copied back.
-    pub(crate) fn committed(&mut self, n: u64) {
-        if n < self.total {
+    /// it when a writer begins and a checkpoint had copied back every frame): nothing of the new log is copied back. The
+    /// frames that this commit wrote.
+    pub(crate) fn committed(&mut self, n: u64) -> u64 {
+        let before = std::mem::replace(&mut self.total, n);
+        if n < before {
             self.backfilled = 0;
+            return n;
         }
-        self.total = n;
+        n - before
     }
 
     /// A checkpoint saw LOG frames in the log and copied DONE of them back. A report of more frames than the commits
@@ -69,10 +72,11 @@ mod tests {
     #[test]
     fn a_log_that_restarts_counts_from_nothing() {
         let mut f = Frames::default();
-        f.committed(500);
+        assert_eq!(f.committed(500), 500);
         f.checkpointed(500, 500);
-        f.committed(3);
+        assert_eq!(f.committed(3), 3, "the frames of this commit alone");
         assert_eq!(f.pending(), 3);
+        assert_eq!(f.committed(10), 7);
     }
 
     /// A report of a log that this log's commits do not reach is of an older one: it changes nothing.

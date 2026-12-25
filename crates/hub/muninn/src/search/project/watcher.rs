@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// How many cookies later one that no query took is forgotten: far more than the queries that wait at the same time.
+const UNTAKEN_COOKIES: u64 = 1024;
+
 /// Test-hooks: an event that a reader has from its watcher, until everybody who waits for it is woken. The reader is a
 /// thread, no task of the clock, and it wakes the waiters one after the other: without this a barrier can end when a test
 /// was woken and the driver was not. One count for every project of the process, as the clock keeps one count for a name.
@@ -32,8 +35,20 @@ impl Drop for OnItsWay {
 }
 
 impl Inner {
-    /// The main checkout asks for its watch again when it lost it. With no watcher, or with its watch on, nothing happens.
-    pub(super) async fn join_main(&self) {
+    /// The main checkout asks for its watch again when it lost it, as a job of its own: the watcher walks the checkout, so a
+    /// query does not wait for it. With no watcher, or with its watch on, nothing happens.
+    pub(super) fn join_main_soon(self: &Arc<Self>) {
+        if self.watcher().is_none() || !self.tracks.may_join(hrafn::MAIN_TREE) {
+            return;
+        }
+        let me = self.clone();
+        self.job(clock::spawn(
+            "search:join",
+            async move { me.join_main().await },
+        ));
+    }
+
+    async fn join_main(&self) {
         let Some(w) = self.watcher() else { return };
         let Some(join) = self.tracks.join(hrafn::MAIN_TREE) else {
             return;
@@ -103,7 +118,11 @@ impl Project {
                     // a cookie is a proof for the gate that asked: kept apart, so that no step that takes the events
                     // meanwhile can lose it. Every event before it is in the record by now
                     WatchEvent::Cookie { tree, id } => {
-                        saman::lock(&inner.cookies).insert((tree, id));
+                        inner.tracks.proof_came(&tree);
+                        let mut cookies = saman::lock(&inner.cookies);
+                        // one whose query stopped waiting is taken by nobody
+                        cookies.retain(|(key, old)| *key != tree || old + UNTAKEN_COOKIES > id);
+                        cookies.insert((tree, id));
                     }
                     ev => {
                         if let WatchEvent::Lost { tree, why } = &ev {

@@ -22,9 +22,12 @@ query. The answer's view line then says what it was made from and whether it is 
 - `worktree standards at 9f863b6: 298 files differ from the base at a96363f; exact`: the rows are of that commit, and
   nothing lags.
 - `lags: ...`: the answer is the last one Hrafn could make, and the line names why and, where it knows them, the files:
-  the worktree is being indexed for the first time (the base answers), its check did not end within 2 seconds (its
-  stored rows answer), git is writing the index (`index.lock`), the base's pass has not ended, or saved files are not
-  parsed yet (the text and regex modes still find them).
+  the worktree is being indexed for the first time (the base answers), its check has not ended (its stored rows answer),
+  git is writing the index (`index.lock`), the base's pass has not ended, or saved files are not parsed yet (the text and
+  regex modes still find them). A question waits 150 ms at most for work that is on its way.
+- `base at a96363f in place of worktree standards; lags: ...`: your worktree has no rows yet, so this is the main
+  checkout's text. The answer begins with a `CAUTION` line, because the text and the line numbers can differ from your
+  worktree's. Ask again in a moment, or read the lines in your worktree before you change them.
 - `lags: these files cannot be read now, what the index has of them can be old: ...`: the files are there, but their
   permissions or the disk refuse the read. Hrafn keeps what it read last of them. The text and regex modes read the files
   themselves, so they do not find anything there. Make the files readable: the next search has them again
@@ -127,10 +130,13 @@ not found. No other `GIT_` variable counts: `GIT_DIR` and its like name one repo
 ## Symbols need the language grammars
 
 `symbols`, `outline` and `code op=usages` read code through tree-sitter grammars. Without them every file reads as text:
-words and vectors still answer, but symbols say "no definitions", and `ratatoskr doctor` prints `pack rust not built`
-for each one missing. Build them once with `ratatoskr packs install` (it needs git, the network and a C compiler, and
-takes a few minutes). It tells a running hub to read them (no restart); a hub that is not running reads them when it
-starts. The index parses its files again by itself; nothing needs an edit.
+words and vectors still answer, but an empty answer of these three says "not known: this hub has no grammar for rust", and
+`ratatoskr doctor` prints `pack rust not built` for each one missing. Build them once with `ratatoskr packs install` (it needs
+git, the network and a C compiler, and takes a few minutes). It tells a running hub to read them (no restart); a hub that is
+not running reads them when it starts. The index parses its files again by itself; nothing needs an edit.
+
+An empty answer says "not known: the index is not complete" in the same way while the first pass over a project runs, or
+while a file that you saved waits for its pass. Ask again a moment later.
 
 ## Markdown headings are definitions
 

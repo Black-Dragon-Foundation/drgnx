@@ -1,6 +1,29 @@
 use super::*;
 use crate::runners::job::publish::Request;
 use crate::runners::queue::Submitted;
+use runstav::page::{Page, PageInfo, after_key, cursor_gone, page_seq};
+use std::collections::{HashMap, HashSet};
+
+/// The ended jobs' records that one read of a list takes: the writer is busy with a page for some milliseconds only.
+const ENDED_PAGE: usize = 200;
+
+/// One job of a list: the facts that order it, and the record and row of a job that the owner handed out; none for an
+/// ended job whose record the file holds.
+struct Entry {
+    submitted: u64,
+    id: String,
+    here: Option<(Option<Facts>, Arc<crate::runners::job::Job>)>,
+}
+
+/// A live job's row in the queue and its live facts.
+type Facts = (Option<queue::Row>, queue::LiveRow);
+
+fn store_unread(e: villa::Error) -> Error {
+    error(
+        ErrorCode::Internal,
+        format!("the job store could not be read: {e}"),
+    )
+}
 
 impl Runner {
     /// The job that REQUEST made before, when it did.
@@ -49,6 +72,12 @@ impl Inner {
     ) -> Option<End> {
         let text = eitri::fs::read_to_string(b, self.dir(&j.id).join(RECORDED)).ok()?;
         Self::end_of(j, &text)
+    }
+
+    /// Whether the folder of job ID holds a record of its end that reads ([`Inner::end_from`]).
+    pub(super) fn end_recorded(&self, b: &saman::Blocking, id: &str) -> bool {
+        eitri::fs::read_to_string(b, self.dir(id).join(RECORDED))
+            .is_ok_and(|text| serde_json::from_str::<Recorded>(&text).is_ok())
     }
 
     /// [`Inner::end_from`] for an async caller.
@@ -229,46 +258,134 @@ impl Inner {
         })
     }
 
-    /// The jobs, newest first, as the job store holds them: RUNNING only those the store has not ended.
+    /// The jobs, newest first, as the job store holds them: SESSION only that session's, RUNNING only those the store has
+    /// not ended.
     pub(super) async fn list(
         &self,
         session: Option<&str>,
         running: bool,
     ) -> Result<Vec<ExecRow>, Error> {
+        let entries = self.entries(session, running).await?;
+        self.rows_for(&entries).await
+    }
+
+    /// One page of [`Inner::list`]: the rows of the page only are built, and only their records are read.
+    pub(super) async fn list_page(
+        &self,
+        session: Option<&str>,
+        running: bool,
+        page: &Page,
+        scope: &str,
+    ) -> Result<(Vec<ExecRow>, PageInfo), Error> {
+        let mut entries = self.entries(session, running).await?;
+        loop {
+            let start = match after_key::<String>(page)? {
+                Some(after) => entries
+                    .iter()
+                    .position(|e| e.id == after)
+                    .map(|i| i + 1)
+                    .ok_or_else(cursor_gone)?,
+                None => 0,
+            };
+            // the page, and one job more, which tells that jobs follow
+            let end = entries.len().min(start + page.limit + 1);
+            let rows = self.rows_for(&entries[start..end]).await?;
+            if rows.len() == end - start {
+                let keys: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
+                return page_seq(&keys, page, scope, |i| {
+                    rows.get(i - start).cloned().ok_or_else(|| {
+                        error(
+                            ErrorCode::Internal,
+                            "the list has no row for one of its jobs",
+                        )
+                    })
+                });
+            }
+            // the file no longer holds a job since the owner's word (retention): it is no job of this list
+            let found: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+            let mut i = 0;
+            entries.retain(|e| {
+                let keep = !(start..end).contains(&i) || found.contains(e.id.as_str());
+                i += 1;
+                keep
+            });
+        }
+    }
+
+    /// The jobs of a list in its order, with no row built.
+    async fn entries(&self, session: Option<&str>, running: bool) -> Result<Vec<Entry>, Error> {
         // the store's phase is the only truth of a job's status: a job it ended is no running row, whether or not its record
         // (the summary) is written ([`Inner::finish_unrecorded`] writes the ones a restart left)
         // one owner message: the jobs as the store holds them (shared, never copied) and each live job's row; every row is
-        // built here, off the owner thread, with no message back per job
+        // built off the owner thread, with no message back per job
         let listed = self
             .queue
             .listed(running, now() as u64)
             .await
-            .map_err(|e| {
-                error(
-                    ErrorCode::Internal,
-                    format!("the job store could not be read: {e}"),
-                )
-            })?;
-        // newest first by when the job entered the store, then by its id (a start's ms and counter), never by the start of
-        // its process: a queued job has none, and a whole-second submit time must not sort it behind the job ahead of it
-        let mut all: Vec<(u64, ExecRow)> = vec![];
+            .map_err(store_unread)?;
         let mut rows_of = listed.rows;
-        for j in listed.jobs {
-            let submitted = j.submitted;
-            let facts = rows_of.remove(&j.id);
-            if let Some(r) = self.row_of(j, facts).await {
-                all.push((submitted, r));
-            }
-        }
-        let mut rows: Vec<(u64, ExecRow)> = all
+        let mut all: Vec<Entry> = listed
+            .jobs
             .into_iter()
-            .filter(|(_, r)| session.is_none_or(|s| r.session.as_deref() == Some(s)))
-            .filter(|(_, r)| {
-                !running || matches!(r.status, ExecStatus::Running | ExecStatus::Queued)
+            .filter(|j| crate::runners::job::gone::listed(j))
+            .filter(|j| session.is_none_or(|s| j.session.as_deref() == Some(s)))
+            .filter(|j| !running || j.phase.ended().is_none())
+            .map(|j| Entry {
+                submitted: j.submitted,
+                id: j.id.clone(),
+                here: Some((rows_of.remove(&j.id), j)),
             })
             .collect();
-        rows.sort_by(|a, b| (b.0, &b.1.id).cmp(&(a.0, &a.1.id)));
-        Ok(rows.into_iter().map(|(_, r)| r).collect())
+        all.extend(
+            listed
+                .ended
+                .into_iter()
+                .filter(|k| k.listed)
+                .filter(|k| session.is_none_or(|s| k.session.as_deref() == Some(s)))
+                .map(|k| Entry {
+                    submitted: k.submitted,
+                    id: k.id,
+                    here: None,
+                }),
+        );
+        // newest first by when the job entered the store, then by its id (a start's ms and counter), never by the start of
+        // its process: a queued job has none, and a whole-second submit time must not sort it behind the job ahead of it
+        all.sort_by(|a, b| (b.submitted, &b.id).cmp(&(a.submitted, &a.id)));
+        Ok(all)
+    }
+
+    /// The rows of ENTRIES, in their order.  The ended jobs' records come from the store's file, a page at a time: the
+    /// store keeps none for a list.  A job that the file no longer holds has no row.
+    async fn rows_for(&self, entries: &[Entry]) -> Result<Vec<ExecRow>, Error> {
+        let ids: Vec<String> = entries
+            .iter()
+            .filter(|e| e.here.is_none())
+            .map(|e| e.id.clone())
+            .collect();
+        let mut records = HashMap::new();
+        for page in ids.chunks(ENDED_PAGE) {
+            let read = self
+                .queue
+                .ended_records(page.to_vec())
+                .await
+                .map_err(store_unread)?;
+            records.extend(read.into_iter().map(|j| (j.id.clone(), j)));
+        }
+        let mut rows = Vec::with_capacity(entries.len());
+        for e in entries {
+            let (facts, job) = match &e.here {
+                Some((facts, job)) => (facts.clone(), job.clone()),
+                None => match records.remove(&e.id) {
+                    // an ended job has no row in the queue and no live facts
+                    Some(j) => (Some((None, Default::default())), Arc::new(j)),
+                    None => continue,
+                },
+            };
+            if let Some(r) = self.row_of(job, facts).await {
+                rows.push(r);
+            }
+        }
+        Ok(rows)
     }
 
     /// A new job id (`x` + the ms + a counter); a check's id is one with `c` for `j`.

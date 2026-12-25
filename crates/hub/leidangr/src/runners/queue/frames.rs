@@ -1925,12 +1925,7 @@ impl Queue {
         // the recording the runner put in its result (recorded keys): its manifests and what each unit read or lost
         // it is made into evidence on the job store's thread, in the transaction that ends the job: the owner thread
         // does no tree-sized work here (the control plane answers in 100 ms)
-        let tree = st
-            .store
-            .record(job)
-            .and_then(|j| j.stage)
-            .map(|s| s.tree)
-            .unwrap_or_default();
+        let tree = st.store.stage_ref(job).map(|s| s.tree).unwrap_or_default();
         let pending = if traced {
             let Some(files) = st.store.unit_files(job) else {
                 return unrecorded(jb::recorded::NotRecorded::NoPlan);
@@ -2728,7 +2723,7 @@ impl Queue {
                     };
                     let fx = st.apply(&job, ev, now);
                     self.carry(b2, st, fx, Some(&job), now, out);
-                    match st.store.record(&job).map(|j| j.phase) {
+                    match st.store.phase(&job) {
                         Some(Phase::Ended(End {
                             how: How::Lost(_), ..
                         })) => out.push(Outcome::Lost { id: job }),
@@ -2760,14 +2755,12 @@ impl Queue {
                     let runner = a.runner.clone();
                     // a late attempt whose rows the next attempt reruns is stopped, its log and result kept: no row runs to
                     // its end twice. The attempt's own record says it is late: its number alone does not, as the offer after
-                    // a refused one has the same number. The job may have ended by now, so its record is read, not the live
-                    // job; with the record pruned nothing can use the attempt, and it is stopped too
-                    let record = st.store.record(&job);
+                    // a refused one has the same number. The job may have ended by now, so its late facts are read, not the
+                    // live job; with the job pruned nothing can use the attempt, and it is stopped too
+                    let facts = st.store.late_facts(&job);
                     let stop = a.state == super::super::attempts::AttemptState::Requeued
-                        && record
-                            .as_ref()
-                            .is_none_or(|j| selects_rows(&j.spec, j.place.suite.as_ref()));
-                    let Some(record) = record else {
+                        && facts.as_ref().is_none_or(|j| j.selects_rows);
+                    let Some(facts) = facts else {
                         // nobody knows which keys its log holds, so none of it is taken in. With no attach its runner
                         // sends no end of it: the hub forgets it here, and its next list lets the folder there go
                         self.redactors().remove(&(job.clone(), attempt));
@@ -2778,10 +2771,10 @@ impl Queue {
                         }
                         continue;
                     };
-                    let live = record.phase.ended().is_none();
+                    let live = !facts.ended;
                     // a keyed job's log is taken in again only through a redactor of all its keys, from where the
                     // hub's copy ends; with a key not back yet it waits for `runners/keys`
-                    let keys = record.place.keys;
+                    let keys = facts.keys;
                     let copied = self
                         .redactors()
                         .get(&(job.clone(), attempt))

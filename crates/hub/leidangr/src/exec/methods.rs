@@ -9,7 +9,7 @@ use runstav::methods::exec::{
     ById, ExecKind, ExecRow, ExecStatus, Jobs, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT, ListParams,
     LogParams, LogSlice, StartParams, Started,
 };
-use runstav::page::{Page, page_vec};
+use runstav::page::Page;
 use runstav::wire::{Error, ErrorCode};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -593,13 +593,14 @@ pub async fn list<H: Host>(f: &H, _: &Caller, p: ListParams) -> Result<Jobs, Err
         LIST_MAX_LIMIT,
         &scope,
     )?;
-    let all = r
-        .list(
+    let (jobs, info) = r
+        .list_page(
             p.session.as_ref().map(|s| s.as_str()),
             p.running == Some(true),
+            &page,
+            &scope,
         )
         .await?;
-    let (jobs, info) = page_vec(all, &page, &scope, |j| j.id.clone())?;
     Ok(Jobs {
         jobs,
         next: info.next,

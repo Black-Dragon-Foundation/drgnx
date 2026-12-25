@@ -41,6 +41,9 @@ use std::sync::{Arc, Mutex};
 pub use crate::published::{Entry, Fold, Snapshot, Stat};
 pub(crate) use ngram::{drop_building, tier};
 
+/// The base's files whose parse is owed. Each question reads them.
+pub const OWED_PATHS_SQL: &str = "select path from file where tree = 0 and owed = 1 order by path";
+
 /// The meta row of the epoch.
 const META_EPOCH: &str = "epoch";
 /// The meta row of the store's instance (a UUID, made by the schema and again by a reset).
@@ -463,11 +466,9 @@ impl CodeStore {
         Ok(self
             .handle()
             .read(|c| {
-                Ok(
-                    c.prepare("select path from file where tree = 0 and owed = 1 order by path")?
-                        .query_map([], |r| r.get(0))?
-                        .collect::<Result<_, _>>()?,
-                )
+                Ok(c.prepare(OWED_PATHS_SQL)?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?)
             })
             .await?)
     }

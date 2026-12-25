@@ -1372,6 +1372,21 @@ fn a_start_with_a_project_and_no_task_is_a_project_chat() {
     );
 }
 
+/// An agent under bwrap sees neither the data dir nor the hub's own folder, so its MCP bridge is the copy of this
+/// program that bwrap binds for the inner helper. The other sandboxes mount nothing: the program has its host path there.
+#[test]
+fn an_agent_under_bwrap_starts_its_bridge_by_the_helpers_path() {
+    use gleipnir::Target;
+    let host = PathBuf::from("/data/bin/ratatoskr");
+    assert_eq!(
+        bridge_program(Some(Target::LinuxBwrap), host.clone()),
+        Path::new(gleipnir::HELPER_INSIDE)
+    );
+    for sandbox in [None, Some(Target::LinuxReduced), Some(Target::Macos)] {
+        assert_eq!(bridge_program(sandbox, host.clone()), host, "{sandbox:?}");
+    }
+}
+
 /// A chat in a project starts under the shipped presets (`chat.project-read` asks) and is refused, naming the row,
 /// when your matrix says never for it; the row does not apply to a plain chat or a worker.
 #[test]

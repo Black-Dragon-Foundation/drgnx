@@ -182,7 +182,7 @@ pub async fn export_keys(
     scope: ExportScope,
 ) -> Result<Vec<(KeyKind, [u8; 32])>, StoreError> {
     Ok(store
-        .handle()
+        .work()
         .read(move |c| {
             let keys = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> urdr::Result<Vec<[u8; 32]>> {
                 let mut st = c.prepare(sql)?;

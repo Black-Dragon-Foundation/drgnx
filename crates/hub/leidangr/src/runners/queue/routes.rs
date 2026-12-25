@@ -97,8 +97,10 @@ impl Core {
     /// ended while a late attempt of it runs on: its record still says whether that attempt's log holds keys. With no
     /// record (pruned) nobody knows, so its log may hold them.
     pub(super) fn refresh_routes(&self, job: &str) {
-        let record = self.store.record(job);
-        let keyed = record.is_none_or(|j| !j.place.keys.is_empty());
+        let keyed = self
+            .store
+            .late_facts(job)
+            .is_none_or(|j| !j.keys.is_empty());
         self.routes.set_job(&self.attempts, job, keyed);
     }
 }

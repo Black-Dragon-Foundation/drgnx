@@ -48,8 +48,9 @@ pub struct SegInfo {
     pub blobs: u32,
 }
 
-/// How many grams of each input one chunk of a merge reads, unless [`CodeStore::set_merge_chunk`] says another.
-pub const CHUNK: usize = 4096;
+/// How many grams of each input one chunk of a merge reads, unless [`CodeStore::set_merge_chunk`] says another. A step can
+/// end earlier, at a number of bytes written (`snapshot/ngram.rs`).
+pub const CHUNK: usize = 512;
 
 /// One step of the merge, in its own transaction.
 pub async fn step(store: &CodeStore) -> Result<MergeStep, StoreError> {
@@ -67,8 +68,8 @@ pub async fn step(store: &CodeStore) -> Result<MergeStep, StoreError> {
         .unwrap_or(MergeStep::Idle))
 }
 
-/// The most steps one [`maintain`] takes.
-const MAX_STEPS: usize = 4096;
+/// The most steps that one run of the merger takes ([`maintain`], and the project's own loop).
+pub const MAX_STEPS: usize = 32_768;
 
 /// What the owner runs after commits (a pass's, a save's), off the commit's own job: the base view's delta folded when it
 /// is due, then the index's merge a step at a time (each its own small transaction, so a query or a save is answered

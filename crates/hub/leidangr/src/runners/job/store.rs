@@ -11,8 +11,9 @@
 use super::super::attempts::Attempt;
 use super::super::fitness::Fitness;
 use super::super::sync::Frozen;
-use super::passes::Listed;
-use super::phase::{End, Held, Job, Kind, Phase};
+use super::gone::Gone;
+use super::passes::{Listed, StageRef};
+use super::phase::{End, Held, Job, Kind, Phase, RedEnd};
 use super::publish::{Cmd, Outcome, Request, STORE};
 use super::transition::{self, Ctx, Effect, Event};
 #[cfg(any(test, feature = "test-support"))]
@@ -115,7 +116,7 @@ pub struct Kept {
 /// The jobs that ended, by id, each with the number of the batch that ended it (0: ended before this start). They never
 /// change but by a new entry of the id or by [`Store::prune`], so they are one map that the owner and the readers share, and
 /// the owner's next write of a live job copies none of it.
-pub type EndedMap = BTreeMap<String, (u64, Entry)>;
+pub type EndedMap = BTreeMap<String, (u64, Arc<Gone>)>;
 
 /// The live map and the shared ended map, as [`Store::both`] hands them to a reader.
 pub type BothMaps = (Arc<BTreeMap<String, Entry>>, Arc<Mutex<EndedMap>>);
@@ -136,19 +137,33 @@ pub struct Views {
 }
 
 impl Views {
-    /// Every job, by id: as the owner decided them, or ACKED as the last acknowledged batch left them. No body is copied
-    /// (the store holds thousands of ended jobs: a copy of them all was about 200 MiB a read).
+    /// Every job, by id: as the owner decided them, or ACKED as the last acknowledged batch left them. An ended job's
+    /// record is unpacked for the reader: one that needs some of them says which ([`Views::jobs_where`]).
     pub fn jobs(&self, acked: bool) -> Vec<Arc<Job>> {
+        self.jobs_where(acked, |_, _| true)
+    }
+
+    /// [`Views::jobs`] of the jobs that KEEP takes, by their id and whether they ended: only those records are unpacked.
+    /// KEEP may read files: no lock is held while it runs.
+    pub fn jobs_where(&self, acked: bool, keep: impl Fn(&str, bool) -> bool) -> Vec<Arc<Job>> {
         let live = if acked { &self.acked } else { &self.mem };
+        let ended: Vec<(String, Arc<Gone>)> = saman::lock(&self.ended)
+            .iter()
+            .filter(|(_, (seq, _))| !acked || *seq <= self.acked_seq)
+            .map(|(id, (_, g))| (id.clone(), g.clone()))
+            .collect();
         let mut out: BTreeMap<&str, Arc<Job>> = live
             .iter()
+            .filter(|(id, e)| keep(id, e.job.phase.ended().is_some()))
             .map(|(id, e)| (id.as_str(), e.job.clone()))
             .collect();
-        let ended = saman::lock(&self.ended);
         // an ended job is the newer word of its id (a snapshot of the live jobs may still hold it)
-        for (id, (seq, e)) in ended.iter() {
-            if !acked || *seq <= self.acked_seq {
-                out.insert(id, e.job.clone());
+        for (id, g) in &ended {
+            out.remove(id.as_str());
+            if keep(id, true)
+                && let Some(j) = g.job()
+            {
+                out.insert(id, Arc::new(j));
             }
         }
         self.gave(out.into_values().collect())
@@ -413,6 +428,48 @@ pub struct Store {
     path: Option<PathBuf>,
 }
 
+/// What a late frame of an attempt asks of its job ([`Store::late_facts`]): the frame may come long after the job ended,
+/// so the owner keeps this much of an ended job.
+pub(in crate::runners) struct LateFacts {
+    pub ended: bool,
+    /// The names of the job's keys: its logs may hold them.
+    pub keys: Vec<String>,
+    /// A later attempt runs only the rows that are left ([`crate::runners::queue::selects_rows`]).
+    pub selects_rows: bool,
+}
+
+/// Where one job's record is read from ([`Store::record_at`]).
+pub(in crate::runners) enum RecordAt {
+    /// A job that has not ended, an end that is not committed yet, or no job: the owner has the answer.
+    Here(Option<Box<Job>>),
+    /// A committed end: a reader of the file has it ([`records_in`]).
+    InFile(urdr::Handle),
+}
+
+/// The records of the ended jobs IDS, from a reader of the file: it waits for no write. A job that the file no longer
+/// holds is left out.
+pub(in crate::runners) async fn records_in(
+    reader: urdr::Handle,
+    ids: Vec<String>,
+) -> villa::Result<Vec<Job>> {
+    reader
+        .read(move |c| {
+            let mut lists = Default::default();
+            Ok(ids
+                .iter()
+                .filter_map(|id| super::check::job_of(c, id, &mut lists))
+                .collect())
+        })
+        .await
+        .map_err(super::writer::of_store)
+}
+
+/// Test: the records of ended jobs that the lists asked for ([`crate::runners::queue::Queue::ended_records`]) in this process (a test is its
+/// own process).
+#[cfg(test)]
+pub(crate) static RECORDS_ASKED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// N rows of the store's memory read: one unit each of the control plane's work meter (prevention D, the scale check),
 /// so an owner turn that reads every job counts the jobs. The SQL reads run on the writer thread, in no owner turn.
 fn rows_read(n: usize) {
@@ -549,13 +606,9 @@ impl Store {
         auto: bool,
     ) -> Store {
         let shared = sink.shared().clone();
-        let (live, ended): (BTreeMap<_, _>, BTreeMap<_, _>) = mem
-            .jobs
-            .into_iter()
-            .partition(|(_, e)| e.job.phase.ended().is_none());
-        let jobs = Arc::new(live);
+        let jobs = Arc::new(mem.jobs);
         let ended = Arc::new(Mutex::new(
-            ended.into_iter().map(|(id, e)| (id, (0, e))).collect(),
+            mem.ended.into_iter().map(|(id, g)| (id, (0, g))).collect(),
         ));
         let views = Views {
             mem: jobs.clone(),
@@ -890,7 +943,7 @@ impl Store {
                 .chain(
                     saman::lock(&self.ended)
                         .iter()
-                        .map(|(id, (_, e))| (id.clone(), e.rev)),
+                        .map(|(id, (_, g))| (id.clone(), g.rev)),
                 )
                 .collect(),
             waiting_on: self
@@ -907,43 +960,159 @@ impl Store {
         }
     }
 
-    /// Job ID's entry, live or ended (a copy of its pointer, never of its body).
+    /// Job ID's entry, live or ended: an ended job's record is unpacked, so a reader of one fact takes [`Store::ask`].
     fn entry(&self, id: &str) -> Option<Entry> {
-        self.jobs
-            .get(id)
-            .cloned()
-            .or_else(|| saman::lock(&self.ended).get(id).map(|(_, e)| e.clone()))
+        self.jobs.get(id).cloned().or_else(|| {
+            let g = self.gone(id)?;
+            Some(Entry {
+                job: Arc::new(g.job()?),
+                rev: g.rev,
+                due: None,
+            })
+        })
+    }
+
+    /// What stays of ended job ID.
+    fn gone(&self, id: &str) -> Option<Arc<Gone>> {
+        saman::lock(&self.ended).get(id).map(|(_, g)| g.clone())
+    }
+
+    /// One fact of job ID, from its record while it has not ended (LIVE), else from what stays of it (ENDED).
+    fn ask<T>(
+        &self,
+        id: &str,
+        live: impl FnOnce(&Entry) -> T,
+        ended: impl FnOnce(&Gone) -> T,
+    ) -> Option<T> {
+        match self.jobs.get(id) {
+            Some(e) => Some(live(e)),
+            None => self.gone(id).map(|g| ended(&g)),
+        }
+    }
+
+    /// Job ID's own count as the store keeps it.
+    fn count(&self, id: &str) -> Option<u64> {
+        self.ask(id, |e| e.rev, |g| g.rev)
     }
 
     // A reader says what it needs of a job: whether the store holds it, a live job, one short fact of any job, or the
-    // whole record. An ended job's record is to leave the memory (job record design): only [`Store::record`] reads it.
+    // whole record. An ended job's record is to leave the memory (job record design): a reader of a job that may have
+    // ended long ago takes a fact, and only a reader of a live job or of an end not committed yet takes the record.
 
     /// Whether the store holds job ID, ended or not.
     pub fn holds(&self, id: &str) -> bool {
-        self.entry(id).is_some()
+        self.ask(id, |_| (), |_| ()).is_some()
     }
 
     /// Job ID while it has not ended.
     pub fn live_job(&self, id: &str) -> Option<Job> {
-        self.entry(id)
+        self.jobs
+            .get(id)
             .filter(|e| e.job.phase.ended().is_none())
             .map(|e| (*e.job).clone())
     }
 
     /// How job ID ended: its verdict. None while it has not ended, and for a job the store does not hold.
     pub fn verdict(&self, id: &str) -> Option<forseti::Verdict> {
-        self.entry(id)
-            .and_then(|e| e.job.phase.ended().map(|end| end.verdict.clone()))
+        let of = |p: &Phase| p.ended().map(|end| end.verdict.clone());
+        self.ask(id, |e| of(&e.job.phase), |g| of(&g.phase))?
     }
 
     /// Job ID's attempt, ended or not.
     pub fn attempt(&self, id: &str) -> Option<u32> {
-        self.entry(id).map(|e| e.job.attempt)
+        self.ask(id, |e| e.job.attempt, |g| g.attempt)
+    }
+
+    /// Where job ID stands, ended or not.
+    pub fn phase(&self, id: &str) -> Option<Phase> {
+        self.ask(id, |e| e.job.phase.clone(), |g| g.phase.clone())
+    }
+
+    /// What kind of job ID is, ended or not.
+    pub(in crate::runners) fn kind(&self, id: &str) -> Option<Kind> {
+        self.ask(id, |e| e.job.kind, |g| g.kind)
+    }
+
+    /// The stage and the tree that job ID runs or ran.
+    pub(in crate::runners) fn stage_ref(&self, id: &str) -> Option<StageRef> {
+        self.ask(id, |e| e.job.stage.clone(), |g| g.stage.clone())?
+    }
+
+    /// The key of job ID's frozen inputs.
+    pub(in crate::runners) fn input_key(&self, id: &str) -> Option<String> {
+        self.ask(id, |e| e.job.input.clone(), |g| g.input.clone())?
+    }
+
+    /// The red ends of build ID ([`Job::red_ends`]); none for a job the store does not hold.
+    pub(in crate::runners) fn red_ends(&self, id: &str) -> Vec<RedEnd> {
+        self.ask(id, |e| e.job.red_ends(), |g| g.reds.clone())
+            .unwrap_or_default()
     }
 
     /// The whole record of job ID, ended or not: for a reader that needs more than the facts above.
     pub fn record(&self, id: &str) -> Option<Job> {
         self.entry(id).map(|e| (*e.job).clone())
+    }
+
+    /// The ended jobs for a list: the records of those whose end is not committed yet (the owner's word, and no wait for
+    /// the writer), and the facts of the others, whose records the file holds.
+    pub(in crate::runners) fn ended_for_list(&self) -> (Vec<Arc<Job>>, Vec<super::EndedFacts>) {
+        let acked = self.acked();
+        let (mut here, mut in_file) = (Vec::new(), Vec::new());
+        for (id, (seq, g)) in saman::lock(&self.ended).iter() {
+            if *seq <= acked {
+                in_file.push(super::EndedFacts {
+                    id: id.clone(),
+                    submitted: g.submitted,
+                    session: g.session.clone(),
+                    listed: g.listed,
+                });
+            } else if let Some(j) = g.job() {
+                here.push(Arc::new(j));
+            }
+        }
+        rows_read(here.len() + in_file.len());
+        (here, in_file)
+    }
+
+    /// Job ID's [`LateFacts`]; none for a job the store does not hold.
+    pub(in crate::runners) fn late_facts(&self, id: &str) -> Option<LateFacts> {
+        self.ask(
+            id,
+            |e| LateFacts {
+                ended: e.job.phase.ended().is_some(),
+                keys: e.job.place.keys.clone(),
+                selects_rows: crate::runners::queue::selects_rows(
+                    &e.job.spec,
+                    e.job.place.suite.as_ref(),
+                ),
+            },
+            |g| LateFacts {
+                ended: true,
+                keys: g.keys.clone(),
+                selects_rows: g.selects_rows,
+            },
+        )
+    }
+
+    /// The readers of the file ([`records_in`]); none for a store with no thread of its own.
+    pub(in crate::runners) fn reader(&self) -> Option<urdr::Handle> {
+        self.sink.reader()
+    }
+
+    /// Job ID's record: from the file when its end is committed, else from the owner.
+    pub(in crate::runners) fn record_at(&mut self, id: &str) -> RecordAt {
+        let acked = self.acked();
+        let in_file = saman::lock(&self.ended)
+            .get(id)
+            .is_some_and(|(seq, _)| *seq <= acked);
+        if !self.jobs.contains_key(id)
+            && in_file
+            && let Some(reader) = self.reader()
+        {
+            return RecordAt::InFile(reader);
+        }
+        RecordAt::Here(self.record(id).map(Box::new))
     }
 
     /// [`Store::record`] under the name the store's own tests use.
@@ -954,7 +1123,7 @@ impl Store {
 
     /// Job ID's own count as outside readers see it: one more for every change to it, under the owner's epoch.
     pub fn rev(&self, id: &str) -> Option<u64> {
-        self.entry(id).map(|e| shown(self.epoch, e.rev))
+        self.count(id).map(|rev| shown(self.epoch, rev))
     }
 
     /// The jobs that have not ended as they are now, to read after the owner has gone on (nothing is copied: the owner
@@ -981,7 +1150,7 @@ impl Store {
         // one more than asked for says whether more follow
         let mut out: Vec<(String, String)> = saman::lock(&self.ended)
             .range::<str, _>((from, Unbounded))
-            .filter_map(|(id, (_, e))| of((id, e)))
+            .filter_map(|(id, (_, g))| Some((id.clone(), g.session.clone()?)))
             .take(limit.saturating_add(1))
             .collect();
         // a job that ended and has not left the live map yet
@@ -1002,18 +1171,20 @@ impl Store {
     /// The ids of every job, ended or not, or of the jobs of SESSION (whose own session is none: those with none), by id.
     /// A canary is no user's job.
     pub fn job_ids(&self, session: Option<&Option<String>>) -> Vec<String> {
-        let of = |j: &Job| j.kind != Kind::Canary && session.is_none_or(|s| j.session == *s);
+        let of = |kind: Kind, of: &Option<String>| {
+            kind != Kind::Canary && session.is_none_or(|s| of == s)
+        };
         let mut out: Vec<String> = self
             .jobs
             .values()
-            .filter(|e| of(&e.job))
+            .filter(|e| of(e.job.kind, &e.job.session))
             .map(|e| e.job.id.clone())
             .collect();
         out.extend(
             saman::lock(&self.ended)
-                .values()
-                .filter(|(_, e)| of(&e.job))
-                .map(|(_, e)| e.job.id.clone()),
+                .iter()
+                .filter(|(_, (_, g))| of(g.kind, &g.session))
+                .map(|(id, _)| id.clone()),
         );
         out.sort();
         out.dedup();
@@ -1024,11 +1195,11 @@ impl Store {
     /// Every job, ended or not, as the store holds it (an `Arc`, no body copied), by id.
     pub fn all_arcs(&self) -> Vec<Arc<Job>> {
         let mut all: Vec<Arc<Job>> = self.jobs.values().map(|e| e.job.clone()).collect();
-        all.extend(
-            saman::lock(&self.ended)
-                .values()
-                .map(|(_, e)| e.job.clone()),
-        );
+        let ended: Vec<Arc<Gone>> = saman::lock(&self.ended)
+            .values()
+            .map(|(_, g)| g.clone())
+            .collect();
+        all.extend(ended.iter().filter_map(|g| g.job()).map(Arc::new));
         rows_read(all.len());
         all.sort_by(|a, b| a.id.cmp(&b.id));
         all
@@ -1069,6 +1240,12 @@ impl Store {
             .filter(|e| e.job.phase.ended().is_none() && e.job.kind != Kind::Canary)
             .map(|e| e.job.clone())
             .collect()
+    }
+
+    /// Every job that has not ended, a canary too, without a copy of any body.
+    pub(in crate::runners) fn unended_arcs(&self) -> Vec<Arc<Job>> {
+        rows_read(self.jobs.len());
+        self.jobs.values().map(|e| e.job.clone()).collect()
     }
 
     /// [`Store::live_all`] without a copy of any body.
@@ -1195,17 +1372,20 @@ impl Store {
     }
 
     /// J is now the job's state in memory (the next rev), and the held jobs index follows.
-    fn keep(&mut self, mut j: Job, due: Due) {
-        let was = self.entry(&j.id);
-        let rev = was.as_ref().map_or(0, |e| e.rev) + 1;
+    fn keep(&mut self, j: Job, due: Due) {
+        // an ended job waits for nothing and has no due time, so its record is not read back here
+        let was = self.jobs.get(&j.id);
+        let rev = self.next_rev(&j.id);
         let due = match due {
             Due::Set(d) => d,
-            Due::Keep => was.as_ref().and_then(|e| e.due),
+            Due::Keep => was.and_then(|e| e.due),
         };
         // a dependent that waits (held for its needs, or paused with needs left) is in the index of each need
-        if let Some(old) = &was
-            && let Phase::Held(h) = &old.job.phase
-        {
+        let held = was.and_then(|e| match &e.job.phase {
+            Phase::Held(h) => Some(h.clone()),
+            _ => None,
+        });
+        if let Some(h) = held {
             for need in h.needs() {
                 if let Some(set) = self.waiting_on.get_mut(need) {
                     set.remove(&j.id);
@@ -1229,19 +1409,11 @@ impl Store {
         let id = j.id.clone();
         let ended = j.phase.ended().is_some();
         if ended {
-            j.drop_work();
-        }
-        let entry = Entry {
-            job: Arc::new(j),
-            rev,
-            due,
-        };
-        if ended {
             // an ended job leaves the map every turn changes (its copy at the next write is the live jobs', not the days of
             // ended ones); it shows as acknowledged from the batch that ends it, and keeps the number it had when it only changes
             let mut slot = saman::lock(&self.ended);
             let seq = slot.get(&id).map_or(self.seq + 1, |(seq, _)| *seq);
-            slot.insert(id.clone(), (seq, entry));
+            slot.insert(id.clone(), (seq, Gone::of(j, rev)));
             drop(slot);
             if self.jobs.contains_key(&id) {
                 Arc::make_mut(&mut self.jobs).remove(&id);
@@ -1249,6 +1421,11 @@ impl Store {
             }
         } else {
             saman::lock(&self.ended).remove(&id);
+            let entry = Entry {
+                job: Arc::new(j),
+                rev,
+                due,
+            };
             Arc::make_mut(&mut self.jobs).insert(id, entry);
             self.dirty = true;
         }
@@ -1256,7 +1433,7 @@ impl Store {
 
     /// The rev job ID will have after its next write.
     fn next_rev(&self, id: &str) -> u64 {
-        self.entry(id).map_or(0, |e| e.rev) + 1
+        self.count(id).unwrap_or(0) + 1
     }
 
     /// JOB enters: held for the needs not ended, ended at once when one failed, else ready. A need the store doesn't
@@ -1326,16 +1503,23 @@ impl Store {
         let mut failed = None;
         let mut built_on = None;
         for n in &job.spec.needs {
-            let Some(need) = self.entry(&n.0).map(|e| e.job) else {
+            let ends = |p: &Phase, no_tree: Option<super::phase::By>| {
+                p.ended().map(|e| (e.verdict.clone(), no_tree))
+            };
+            let Some(need) = self.ask(
+                &n.0,
+                |e| ends(&e.job.phase, e.job.no_tree()),
+                |g| ends(&g.phase, g.no_tree.clone()),
+            ) else {
                 return Err(villa::Error::invalid(format!(
                     "job {} needs job {}, which the hub doesn't know",
                     job.id, n.0
                 )));
             };
-            match need.phase.ended() {
-                Some(e) if !transition::passed(&e.verdict) => {
+            match need {
+                Some((verdict, no_tree)) if !transition::passed(&verdict) => {
                     failed.get_or_insert_with(|| {
-                        transition::failed_need(&n.0, &e.verdict, need.no_tree().as_ref(), ctx.now)
+                        transition::failed_need(&n.0, &verdict, no_tree.as_ref(), ctx.now)
                     });
                 }
                 Some(e) => built_on = built_on.or(job.result_on(&n.0, e)),
@@ -1348,9 +1532,9 @@ impl Store {
         // a job id is content-keyed: the same job submitted again is the same id, and a runner keeps the folder of each
         // attempt it ran, so the number only goes up (an offer of attempt 1 again was refused there)
         // (and a build keeps on which trees it ended red)
-        if let Some(e) = self.entry(&job.id) {
-            job.attempt = e.job.attempt;
-            job.reds = e.job.red_ends();
+        if let Some(attempt) = self.attempt(&job.id) {
+            job.attempt = attempt;
+            job.reds = self.red_ends(&job.id);
         } else {
             job.attempt = 0;
         }
@@ -1531,7 +1715,7 @@ impl Store {
         }
         let at = end.at;
         let fx = vec![(job.id.clone(), Effect::Ended(end.verdict.clone()))];
-        job.attempt = self.entry(&job.id).map_or(0, |e| e.job.attempt);
+        job.attempt = self.attempt(&job.id).unwrap_or(0);
         job.submitted = at;
         job.phase = Phase::Ended(end);
         let put = put_op(&job, None, at, Due::Set(None), self.next_rev(&job.id))?;
@@ -1765,7 +1949,7 @@ impl Store {
             let rev = {
                 let r = revs
                     .entry(j.id.clone())
-                    .or_insert_with(|| self.entry(&j.id).map_or(0, |e| e.rev));
+                    .or_insert_with(|| self.count(&j.id).unwrap_or(0));
                 *r += 1;
                 *r
             };
@@ -1880,7 +2064,7 @@ impl Store {
     pub fn prune(&mut self, cutoff: u64) -> villa::Result<usize> {
         let gone: Vec<String> = saman::lock(&self.ended)
             .iter()
-            .filter(|(_, (_, e))| e.job.phase.ended().is_some_and(|end| end.at < cutoff))
+            .filter(|(_, (_, g))| g.phase.ended().is_some_and(|end| end.at < cutoff))
             .map(|(id, _)| id.clone())
             .collect();
         let acked = self.acked();

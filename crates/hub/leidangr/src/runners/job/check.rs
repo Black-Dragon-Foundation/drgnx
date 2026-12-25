@@ -201,11 +201,21 @@ pub(super) fn ids_in(
 }
 
 /// Job ID as the store's row on C has it; none for a row that is gone or cannot be read.
-fn job_in(c: &urdr::Connection, id: &str) -> Option<Job> {
+pub(super) fn job_in(c: &urdr::Connection, id: &str) -> Option<Job> {
+    job_of(c, id, &mut Default::default())
+}
+
+/// [`job_in`] for a reader of many jobs: each list that their rows name is parsed once (one list is about 180 KiB, and
+/// most jobs of a check name the same one).
+pub(super) fn job_of(
+    c: &urdr::Connection,
+    id: &str,
+    lists: &mut super::blobs::Lists,
+) -> Option<Job> {
     let body: String = c
         .query_row("select body from job where id = ?1", [id], |r| r.get(0))
         .ok()?;
-    super::blobs::decode_job(c, &body, &mut Default::default()).ok()
+    super::blobs::decode_job(c, &body, lists).ok()
 }
 
 /// The jobs to stop because one of ENDED (which ended in transaction TX) says that its tree does not compile: the stages of

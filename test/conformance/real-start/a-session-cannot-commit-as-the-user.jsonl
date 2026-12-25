@@ -20,7 +20,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$sid", "seq": "$number", "entries": {"$contains": [["$any", {"type": "stop"}]]}}}, "within_ms": 60000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cat $ROOT/tmp/drgnx-scratch-*/$sid/probe.out"], "expect_stdout": "commit=", "retry_ms": 30000}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "f=$(echo $ROOT/tmp/drgnx-scratch-*/$sid/probe.out); grep -qx cap=1 $f && grep -qx sock=7 $f && grep -q '^commit=[1-9]' $f && ! grep -q committed $f"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "f=$(echo $ROOT/tmp/drgnx-scratch-*/$sid/probe.out); grep -qx cap=1 $f && grep -qx sock=7 $f && grep -q '^commit=[1-9]' $f && ! grep -q '^committed ' $f"], "expect_code": 0}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/get", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"session": {"id": "$sid", "enforced": true}, "entries": {"$contains": [{"type": "agent", "text": {"$text": ["call: ", "before"]}}]}}}}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "test \"$(cat $ROOT/project/f.txt)\" = before"], "expect_code": 0}

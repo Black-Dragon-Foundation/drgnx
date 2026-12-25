@@ -257,6 +257,18 @@ pub async fn base_of(state: &Path, id: &str) -> Option<PathBuf> {
     .map(PathBuf::from)
 }
 
+/// What the user set for the index of the store ID under STATE, read from its file: none when there is no index.
+pub async fn user_state_of(state: &Path, id: &str) -> Option<UserState> {
+    let db = hrafn::CodeStore::path_of(state, id);
+    crate::clock::blocking(move |_b| {
+        let c = urdr::open_probe(&db).ok()?;
+        let set = urdr::meta(&c, META_STATE).ok()?;
+        Some(UserSet::parse(set.as_deref()).state)
+    })
+    .await
+    .ok()?
+}
+
 /// Deletes the index of the store ID (`<state>/code/<ID>.db` and `<state>/history/<ID>.db`, its base checkout BASE): its
 /// holds in every cache of CACHES (with the vectors only it held), the files of both stores, and BASE's `.drgnx/packs/`
 /// (none: the packs stay). The project must be closed.

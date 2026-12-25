@@ -1369,7 +1369,11 @@ pub const QUIET_MINUTES: u64 = 10;
 
 /// The jobs of a listing and, for each that has not ended, its row and live facts ([`Queue::listed`]).
 pub struct JobList {
+    /// The jobs that have not ended, and those whose end is not committed yet (in a list of all).
     pub jobs: Vec<Arc<jb::Job>>,
+    /// The facts of the other ended ones (none in a listing of the live jobs): the caller reads the records of the jobs it
+    /// shows ([`Queue::ended_records`]).
+    pub ended: Vec<jb::EndedFacts>,
     pub rows: HashMap<String, (Option<Row>, LiveRow)>,
 }
 
@@ -1654,6 +1658,12 @@ impl Queue {
     /// The jobs as the last acknowledged batch left them: what a restart reads and decides from (the file's state).
     pub fn read_jobs_acked(&self) -> Vec<Arc<QJob>> {
         self.views_now(|v| v.jobs(true))
+    }
+
+    /// [`Queue::read_jobs_acked`] of the jobs that KEEP takes ([`jb::store::Views::jobs_where`]): the views are copied out
+    /// (their maps' pointers), so KEEP may read files and no lock is held meanwhile.
+    pub fn read_jobs_acked_where(&self, keep: impl Fn(&str, bool) -> bool) -> Vec<Arc<QJob>> {
+        self.views_now(Clone::clone).jobs_where(true, keep)
     }
 
     /// [`Queue::read_jobs`] of the jobs that have not ended: a session's running jobs.

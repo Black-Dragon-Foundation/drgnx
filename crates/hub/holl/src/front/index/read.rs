@@ -6,7 +6,9 @@ use crate::front::Front;
 use hefill::read::{Failure, Target};
 use hrafn::aside::Body;
 use muninn::workbench::file_text;
-use runstav::methods::search::{NameMatch, ReadAnswer, ReadParams, SymbolHit, SymbolsParams};
+use runstav::methods::search::{
+    NameMatch, ReadAnswer, ReadParams, SymbolHit, SymbolsParams, not_known,
+};
 use runstav::wire::{Error, ErrorCode};
 use std::path::PathBuf;
 
@@ -108,7 +110,13 @@ async fn target_of(f: &Front, p: &ReadParams) -> Result<(Target, Option<u32>), E
         };
         let found = f.search.index().definitions(asked).await?;
         return match found.symbols.as_slice() {
-            [] => Err(invalid("symbol", format!("no definition named {name}"))),
+            [] => Err(invalid(
+                "symbol",
+                match not_known(&found.fresh.view.lags) {
+                    None => format!("no definition named {name}"),
+                    Some(why) => format!("not known whether {name} is defined: {why}"),
+                },
+            )),
             [one] => Ok((target_of_hit(one), None)),
             many => {
                 let files: Vec<&str> = many.iter().map(|s| s.path.as_str()).collect();

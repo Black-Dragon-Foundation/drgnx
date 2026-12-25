@@ -9,6 +9,7 @@ use crate::thread::{Out, WAL_SOFT, asks_again, feed};
 use crate::wal::Frames;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// The owner's upkeep state of one file.
 pub(crate) struct Keeper {
@@ -63,9 +64,14 @@ impl Keeper {
         }
     }
 
-    /// A write committed: the frames it left in the log go to the gauge, and a log past `WAL_SOFT` makes a checkpoint due.
-    pub(crate) fn committed(&mut self) {
-        self.frames.committed(self.log.load(Ordering::Relaxed));
+    /// A write committed: its time (when the owner measures it) with the bytes that it wrote, then the frames that wait in
+    /// the log, go to the gauge, and a log past `WAL_SOFT` makes a checkpoint due.
+    pub(crate) fn committed(&mut self, took: Option<Duration>) {
+        let written = self.frames.committed(self.log.load(Ordering::Relaxed));
+        if let Some(took) = took {
+            let bytes = written * self.page;
+            self.feed(Event::Commit { took, bytes });
+        }
         let wal = self.frames.pending() * self.page;
         self.feed(Event::Wal(wal));
         if wal > WAL_SOFT {

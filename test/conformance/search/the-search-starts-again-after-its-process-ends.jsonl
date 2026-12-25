@@ -5,8 +5,7 @@
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "poll", "conn": "c", "json": {"id": 1, "method": "services/list"}, "expect": {"id": 1, "result": {"services": {"$contains": [{"service": "index", "state": "running", "pid": "$capture:P"}]}}}, "within_ms": 15000}
 {"do": "proc", "pid": "$P", "part": "environ", "drop_ptrace": true, "refused": true}
-{"do": "send", "conn": "c", "json": {"id": 2, "method": "search/query", "params": {"root": "$ROOT/p", "text": "alpha", "mode": "text"}}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"exact": [{"path": "a.rs", "line": 1}], "complete": true}}, "within_ms": 30000}
+{"do": "poll", "conn": "c", "json": {"id": 2, "method": "search/query", "params": {"root": "$ROOT/p", "text": "alpha", "mode": "text"}}, "expect": {"id": 2, "result": {"exact": [{"path": "a.rs", "line": 1}], "complete": true}}, "within_ms": 30000}
 {"do": "kill", "pid": "$P", "signal": "KILL"}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "search/read", "params": {"root": "$ROOT/p", "path": "a.rs"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"text": {"$text": "fn alpha"}}}, "within_ms": 10000}

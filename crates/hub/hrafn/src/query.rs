@@ -16,8 +16,8 @@
 //!   and [`REANCHOR_BUDGET`] in all, in one hop on saman's `FS` class, which gives `now` its token); a chunk that is no longer at its lines is looked for by its first line, else by
 //!   its symbol, and the hit moves with it.
 
-use crate::index::{Lag, lag};
-use crate::memo::{self, Memo, Signs};
+use crate::index::{Lag, lag, rows_lag};
+use crate::memo::{self, Now, Signs};
 use crate::schema::encode_symbol;
 use crate::store::{CodeStore, StoreError, path_key};
 use crate::tree::View;
@@ -537,9 +537,10 @@ fn paths(c: &Connection, token: &str, view: View) -> rusqlite::Result<Vec<i64>> 
 /// key)` made SQLite probe a list once per vector: 37 s for 16,000 chunks.)
 pub const NEAREST_SQL: &str = "select key, vec, last_used from vc.chunk_vec";
 
-/// The cache's chunk vectors written (or held again) since `last_used` ?1, by the `last_used` index: what a query
-/// appends to the sign bits it holds (Task 37).
-pub const NEWER_SQL: &str = "select key, vec, last_used from vc.chunk_vec where last_used > ?1";
+/// The cache's chunk vectors written (or held again) from `last_used` ?1 on, by the `last_used` index: what a query
+/// appends to the sign bits it holds. The vectors of the time ?1 itself are read again, because a later commit can have
+/// the same time.
+pub const NEWER_SQL: &str = "select key, vec, last_used from vc.chunk_vec where last_used >= ?1";
 
 /// The store's own embeddable chunk keys, one pass over the key index.
 pub const REPO_KEYS_SQL: &str = "select distinct key from chunk where embed = 1";
@@ -565,6 +566,37 @@ pub fn sign_loads(store: &crate::CodeStore) -> u64 {
     crate::memo::lock(&store.memo()).sign_loads
 }
 
+/// Read the sign bits of CACHE's vectors of DIMS dimensions before a question needs them: the first question by meaning
+/// after a start then follows what changed since, and does not read every vector. The read is one of the index's own work
+/// ([`crate::CodeStore::attach_cache`]), so it holds no reader that a question waits for.
+pub async fn read_signs(
+    store: &crate::CodeStore,
+    cache: &crate::cache::VectorCache,
+    dims: usize,
+) -> Result<(), StoreError> {
+    let (memo, model) = (store.memo(), cache.fp_hex().to_string());
+    // before the read begins: what it sees is never older than this
+    let at = store.now(Some(cache));
+    store
+        .attach_cache(cache.path(), move |c| {
+            let tag = centre_of(c)?.as_deref().map_or(0, centre_tag);
+            signs_at(c, &memo, at, (&model, dims, dims.div_ceil(8), tag))?;
+            Ok(())
+        })
+        .await
+}
+
+/// The centre of the attached cache (made once per fingerprint), when it has one.
+fn centre_of(c: &Connection) -> rusqlite::Result<Option<Vec<f32>>> {
+    Ok(
+        c.query_row("select value from vc.meta where key = 'centre'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .and_then(|t| serde_json::from_str(&t).ok()),
+    )
+}
+
 /// The int8 dot product of the query's values QINTS with the stored vector BLOB (sign bits first, BYTES of them),
 /// dequantised by the vector's own scale.
 fn dot8(blob: &[u8], bytes: usize, qints: &[i8], scale: f64) -> f64 {
@@ -582,23 +614,18 @@ fn dot8(blob: &[u8], bytes: usize, qints: &[i8], scale: f64) -> f64 {
 /// keys, each key resolved to every place the view sees its text, then each place scored by
 /// `dot8(q, chunk) + PATH_WEIGHT · dot8(q, its path) + DIR_WEIGHT · the best dot8(q, a directory of it)` (the weights
 /// are the query's; a path without a vector adds nothing) and the best RERANKED kept. The sign bits are read whole once
-/// and then follow each change ([`follow`], `memo.rs`); a path's and its directories' terms are read once per query.
+/// and then follow each change ([`signs_at`], `memo.rs`); a path's and its directories' terms are read once per query.
 fn nearest(
     c: &Connection,
-    memo: &mut Memo,
+    (memo, now): (&memo::Shared, Now),
     model: &str,
     v: &[f32],
     view: View,
     weights: (f32, f32),
     hidden: &HashSet<String>,
 ) -> rusqlite::Result<Vec<(i64, f64)>> {
-    // the sign bits are around the cache's centre (made once per fingerprint), the query's too
-    let centre: Option<Vec<f32>> = c
-        .query_row("select value from vc.meta where key = 'centre'", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .optional()?
-        .and_then(|t| serde_json::from_str(&t).ok());
+    // the sign bits are around the cache's centre, the query's too
+    let centre = centre_of(c)?;
     let tag = centre.as_deref().map_or(0, centre_tag);
     let (qbits, qints, _) = crate::cache::quantize_around(v, centre.as_deref());
     let bytes = qbits.len();
@@ -607,20 +634,7 @@ fn nearest(
     let mut places: HashMap<usize, Vec<(i64, String)>> = HashMap::new();
     let candidates: Vec<(usize, [u8; 32])>;
     {
-        let memo = memo.at(c)?;
-        let behind = std::mem::take(&mut memo.behind);
-        match memo.signs.as_mut() {
-            Some(s)
-                if s.model == model && s.dims == v.len() && s.bytes == bytes && s.centre == tag =>
-            {
-                follow(c, s, behind)?;
-            }
-            _ => {
-                memo.signs = Some(signs(c, model, v.len(), bytes, tag)?);
-                memo.sign_loads += 1;
-            }
-        }
-        let signs = memo.signs.as_ref().expect("filled above");
+        let signs = signs_at(c, memo, now, (model, v.len(), bytes, tag))?;
         let mut located = c.prepare(KEY_CHUNKS_SQL)?;
         for (i, key) in signs.keys.iter().enumerate() {
             let d: u32 = signs
@@ -799,6 +813,45 @@ impl Extra {
     }
 }
 
+/// The sign bits of (MODEL, DIMS, BYTES, CENTRE) that hold all that NOW asks for: the kept ones, the kept ones brought up
+/// to this read, or all of them read. The kept ones are taken and put under the lock, and no SQL runs under it.
+fn signs_at(
+    c: &Connection,
+    memo: &memo::Shared,
+    now: Now,
+    (model, dims, bytes, centre): (&str, usize, usize, u64),
+) -> rusqlite::Result<Arc<Signs>> {
+    let kept = memo::lock(memo).signs().filter(|k| {
+        let s = &k.value;
+        s.model == model && s.dims == dims && s.bytes == bytes && s.centre == centre
+    });
+    let Some(kept) = kept else {
+        let read = Arc::new(signs(c, model, dims, bytes, centre)?);
+        let mut memo = memo::lock(memo);
+        memo.sign_loads += 1;
+        memo.put_signs(now, read.clone());
+        return Ok(read);
+    };
+    if let Some(signs) = kept.for_read(now) {
+        return Ok(signs);
+    }
+    let memo::Kept { at, value } = kept;
+    let mut next = Signs::clone(&value);
+    follow(
+        c,
+        &mut next,
+        !at.store.reaches(now.store),
+        !at.reaches_cache(now),
+    )?;
+    let next = Arc::new(next);
+    // a read that began before a part of what is kept can lack a vector that the kept mark has passed: it serves this
+    // question and is not kept
+    if now.reaches(at) {
+        memo::lock(memo).put_signs(now, next.clone());
+    }
+    Ok(next)
+}
+
 /// The attached cache's (MODEL's) vectors of DIMS dimensions whose keys are this store's, in the cache's order: each
 /// key and its sign bits (BYTES of them). A stored vector is its sign bits and then one byte a dimension, so a vector
 /// of other dims has another length and is left out.
@@ -816,7 +869,7 @@ fn signs(
         centre,
         keys: Vec::new(),
         bits: Vec::new(),
-        ours: repo_keys(c)?,
+        ours: Arc::new(repo_keys(c)?),
         have: HashSet::new(),
         mark: 0,
     };
@@ -867,17 +920,16 @@ fn append(s: &mut Signs, mut rows: rusqlite::Rows<'_>) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// S brought up to what moved (BEHIND) without reading every vector again (Task 37): after a store write its keys are
-/// read again (one pass over the key index), those that went are dropped and those that came are looked up in the cache
-/// (one probe each); after the
-/// cache's writer committed, the vectors past S's mark are appended. A vector the cache dropped (unheld, collected)
-/// stays until the next whole read; the re-rank's probe finds none and skips it.
-fn follow(c: &Connection, s: &mut Signs, behind: crate::memo::Behind) -> rusqlite::Result<()> {
-    if behind.store {
+/// S brought up to what moved without reading every vector again: after a write of the STORE its keys are read again (one
+/// pass over the key index), those that went are dropped and those that came are looked up in the cache (one probe
+/// each); after the writer of the CACHE committed, the vectors from S's mark on are appended. A vector the cache dropped
+/// (unheld, collected) stays until the next whole read; the re-rank's probe finds none and skips it.
+fn follow(c: &Connection, s: &mut Signs, store: bool, cache: bool) -> rusqlite::Result<()> {
+    if store {
         let ours = repo_keys(c)?;
-        // a key of ours with no vector yet is not looked up again: its vector, when written, is past the mark
+        // a key of ours with no vector yet is not looked up again: its vector, when written, is not before the mark
         let came: Vec<[u8; 32]> = ours.difference(&s.ours).copied().collect();
-        s.ours = ours;
+        s.ours = Arc::new(ours);
         s.keep_ours();
         let mut probe = c.prepare(VEC_SQL)?;
         for key in came {
@@ -887,7 +939,7 @@ fn follow(c: &Connection, s: &mut Signs, behind: crate::memo::Behind) -> rusqlit
             }
         }
     }
-    if behind.cache {
+    if cache {
         let mut st = c.prepare(NEWER_SQL)?;
         let mark = s.mark;
         append(s, st.query([mark])?)?;
@@ -936,7 +988,7 @@ fn keywords(c: &Connection, m: &str, view: View) -> rusqlite::Result<Vec<i64>> {
 
 fn lists(
     c: &Connection,
-    memo: &mut Memo,
+    memo: (&memo::Shared, Now),
     text: &str,
     qvec: Option<(&str, &[f32])>,
     view: View,
@@ -1158,18 +1210,16 @@ pub async fn search_with(
     let weights = (q.path_weight, q.dir_weight);
     let owned = qvec.map(|(m, v)| (m.fp_hex().to_string(), v.to_vec()));
     let memo = store.memo();
-    let (attached, cache) = (store.attached(), qvec.map(|(c, _)| c.path().to_path_buf()));
+    // before the read begins: what it sees is never older than this
+    let at = store.now(qvec.map(|(c, _)| c));
+    let cache = qvec.map(|(c, _)| c.path().to_path_buf());
     let kept = extra.clone();
     let (mut hits, texts) = store
         .handle()
-        .read(move |c| {
-            // the vectors are the cache's, attached on this connection
-            if let Some(p) = &cache {
-                crate::store::ensure_vc(c, &attached, p)?;
-            }
+        .read_with(cache, move |c| {
             let mut l = lists(
                 c,
-                &mut memo::lock(&memo),
+                (&memo, at),
                 &text,
                 owned.as_ref().map(|(m, v)| (m.as_str(), v.as_slice())),
                 view,
@@ -1340,7 +1390,10 @@ pub async fn search_with(
         }
     }
     let model = qvec.map(|(c, _)| c.fp_hex().to_string());
-    let lag = lag(store, qvec.map(|(c, _)| c), view).await?;
+    let lag = match qvec {
+        Some((c, _)) => lag(store, Some(c), view).await?,
+        None => rows_lag(store, view).await?,
+    };
     // this search was given a query vector or none: why none is the caller's to say (it asked, or it did not), so no
     // notice is made up here
     Ok(Answer {

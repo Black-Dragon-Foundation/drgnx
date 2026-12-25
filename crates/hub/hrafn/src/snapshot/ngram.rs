@@ -188,9 +188,18 @@ fn begin(c: &Connection) -> urdr::Result<MergeStep> {
     Ok(MergeStep::Began)
 }
 
+/// How much one step of a merge writes before it ends, in bytes as the store's log counts them: well under the size at which
+/// the log warns, so a merge does not make the pressure that holds the other writers back.
+const STEP_BYTES: usize = 2 << 20;
+
+/// What one posting row costs in the log besides its ids: a page of its own, because the rows are kept by gram and the rows
+/// of one segment lie far apart.
+const PAGE_BYTES: usize = 4096;
+
 /// The next grams of BUILDING's inputs, copied with the dead ids left out. Each input gives its next CHUNK grams after
 /// CURSOR; the chunk goes up to the smallest of the last grams of the inputs that have more (so every input is read
-/// whole up to there), and the cursor moves to it; with no input having more, the merge is done.
+/// whole up to there), or to the gram that passes [`STEP_BYTES`], and the cursor moves to it; with no input having more
+/// and nothing left over, the merge is done.
 fn copy_chunk(c: &Connection, building: i64, cursor: i64, chunk: usize) -> urdr::Result<MergeStep> {
     let inputs: Vec<i64> = c
         .prepare("select id from ngram_seg where merging = ?1 order by id")?
@@ -221,9 +230,14 @@ fn copy_chunk(c: &Connection, building: i64, cursor: i64, chunk: usize) -> urdr:
     }
     let (mut memo, mut gone) = (HashMap::new(), 0i64);
     let mut put = c.prepare("insert into ngram_post(gram, seg, n, ids) values (?1, ?2, ?3, ?4)")?;
-    let mut reached = cursor;
+    let (mut reached, mut written) = (cursor, 0usize);
     for (gram, rows) in grams {
         if cap.is_some_and(|m| gram > m) {
+            break;
+        }
+        if written >= STEP_BYTES {
+            // the rest of what was read is the next step's
+            cap = Some(reached);
             break;
         }
         reached = gram;
@@ -238,7 +252,9 @@ fn copy_chunk(c: &Connection, building: i64, cursor: i64, chunk: usize) -> urdr:
         ids.sort_unstable();
         ids.dedup();
         if !ids.is_empty() {
-            put.execute(params![gram, building, ids.len() as i64, encode(&ids)])?;
+            let row = encode(&ids);
+            written += PAGE_BYTES + row.len();
+            put.execute(params![gram, building, ids.len() as i64, row])?;
         }
     }
     bump_total(c, -gone)?;
@@ -277,9 +293,10 @@ fn swap(c: &Connection, building: i64) -> urdr::Result<MergeStep> {
     Ok(MergeStep::Swapped)
 }
 
-/// Up to CHUNK of a dropped segment's posting rows deleted; the segment's row goes with the last of them.
+/// Up to CHUNK of a dropped segment's posting rows deleted, and no more than [`STEP_BYTES`] of pages; the segment's row goes
+/// with the last of them.
 fn sweep_dropped(c: &Connection, seg: i64, chunk: usize) -> urdr::Result<()> {
-    let limit = i64::try_from(chunk.max(1)).unwrap_or(i64::MAX);
+    let limit = i64::try_from(chunk.clamp(1, STEP_BYTES / PAGE_BYTES)).unwrap_or(i64::MAX);
     let grams: Vec<i64> = c
         .prepare("select gram from ngram_post where seg = ?1 order by gram limit ?2")?
         .query_map(params![seg, limit], |r| r.get(0))?

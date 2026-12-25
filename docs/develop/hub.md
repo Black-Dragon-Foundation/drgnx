@@ -113,7 +113,7 @@ the open. The parts below the hub read the list through the port `stjorn::host::
 | `Opening` | why (asked for, or again and for what), the epoch, whether the index process was told | open, failed, a reason to open again, a delete, a stop |
 | `Open` | the epoch | a reason to open again, a delete, a stop, the end of the index process |
 | `Closing` | why (deleted, the hub stops, or again), the epoch that ends | the end of the close |
-| `Closed` | why (deleted, the hub stopped, the open failed and how, the index process is down) | somebody asks for it, or a change of the settings while it is held and its index did not open |
+| `Closed` | why (deleted, the hub stopped, the open failed and how, it failed and can be tried again, the index process is down) | somebody asks for it, or a change of the settings while it is held and its index did not open |
 
 - **An epoch** is the number of one opening. A report names its epoch, so a late one is refused and changes nothing.
 - **A holder** is an agent's session or an editor, with the checkout it needs. The entry has the holders beside its state,
@@ -123,7 +123,14 @@ the open. The parts below the hub read the list through the port `stjorn::host::
   close it. The end of a connection and the end of a session release what they hold.
 - **A settings file that cannot be read** fails the opening of its project. Nobody asks for that project again, so the
   hub tries each held project that did not open for its index again at each change of the settings. The repaired file is
-  then followed: a waiting merge lands.
+  then followed: a waiting merge lands. One that nobody holds stays closed, as one that can be tried again.
+- **An opening that nobody waits for** (`Asker::Nobody`, `ProjectMove::OpensUnasked`). An agent's hook asks before each tool
+  call whether the index can answer (`Index::can_answer`). On a "no" for a project that has an index and is not open, the
+  search opens it for the questions that follow; without that, an agent that uses grep would never get the search after a
+  start of the hub. The list lets one opening begin, however many agents ask. It refuses a project whose index did not open,
+  with the reason, until the settings change, a question that waits for its answer asks for the project, or the hub starts
+  again. The search itself refuses a repository without an index, an index that the user stopped, and a folder that the
+  deny list refuses. A project that is open stays open until the hub stops or its index is deleted.
 - **A hold of a project whose opening never began** (the user's deny file is broken when the hub starts, and the sessions
   resume) makes its entry first: `Closed`, with the reason that the open failed. The project's id comes from its
   repository, not from its index. When the file is repaired and the project is asked for, the opening follows the held
@@ -230,6 +237,9 @@ The names of the calls and events, and the type of each line, are once in `leida
   and the job store holds thousands of ended jobs. So no call gives every job. The hub asks for the jobs that wait or run
   (`jobs-port/job-live`), and the sweep that looks for an ended job with no wake asks for ids and sessions in pages
   (`jobs-port/job-ended`), then reads one job by its id.
+- **The record of an ended job comes from `jobs.db`.** A list of all reads the ended jobs' records in pages of 200, and a
+  read of one job reads its record, both on the store's reader threads, so they wait for no write and hold none. An end
+  that is not committed yet comes from the owner's memory.
 - **A hub that refuses the runner records** (its `work.db` is one that it does not take) is no end of the jobs service:
   the service answers, keeps its queue closed and runs no job. Its calls are refused with the reason, `status` shows it
   as `runners`/`down`, and each next call of the hub tries to open the queue again, with no timer.
@@ -280,6 +290,12 @@ never named. The service has an `oom_score_adj` of 500; a job gets the hub's val
 `control::status_and_the_dump_say_how_the_queue_of_the_jobs_service_is` in `ratatoskr/tests`.
 
 ## Processes
+
+**Freed memory.** The hub and its services live long and have many threads, and glibc keeps freed memory in an arena
+for each thread group. `draugr::heap` holds the two answers: a process of `serve` or `service` takes at most two arenas
+from its start, and the search gives the free pages back (`malloc_trim`, about 10 ms) at two events: the index's merge
+after a pass ended, and a project closed. No timer. Measured with 20,001 vectors (2026-12-25): 147 MiB at rest before,
+96 with two arenas, 40 after a trim; the index and a question took the same time. Another system says `unavailable`.
 
 - **The clients** (the editor, the `ratatoskr` CLI, the MCP bridge): everything they need to talk to a hub is the
   wire's types and proofs in `runstav` ([The client](#the-client)). The hub is the Rust binary; no client runs any of it.
@@ -5252,6 +5268,10 @@ and only a run needs it. Two of its words stay, the stage name and the compile w
 
 The store's map of jobs holds the jobs that have not ended; an ended job is in a second map (`Store::ended`, shared with the
 readers that cannot ask the owner, each entry with the number of the batch that ended it) until `prune` drops it (`jobs.ended-days`).
+An entry there is not the record (`job/gone.rs`, `Gone`): it is the facts that the owner asks for (its end, attempt, kind,
+session, stage, keys, red ends), the shared list of its artifacts, and the record packed with zstd. A reader that needs one
+fact takes a `Store` accessor for it; only `Store::record`, the writes to an ended job and the restart reads of
+`exec/finish.rs` unpack. So 7,500 ended jobs hold about 20 MiB (291 with whole records; `exec/tests/memory.rs`).
 The map that every owner turn changes, and that each batch's snapshot shares, so does not grow with the days the store keeps
 ended jobs, and `next_due`, `run_due` and the per-frame looks (`thaw_frozen`, `move_frozen`, `review_held_on`) read the live jobs
 only. `get`, `rev` and `jobs` read both maps.
@@ -7549,7 +7569,8 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   `runners/health-ended` (`name`, `verdict` pass, unknown or fail, `reason`). `ratatoskr update` waits on it for the
   canary's verdict of each upgraded runner, with one deadline (the check's own limit).
 - **The views.** `jobs/status` (the live jobs and each machine: free memory, reservations, pressure, the island's
-  holder, disk classes), `jobs/why` (the wait chain: each step's `needs` that is still in the queue), `jobs/history`
+  holder, disk classes), `jobs/why` (the wait chain: each step's `needs` that is still in the queue; then `lines`, the
+  job's own lines from `Queue::wait_lines`: waits, sizing, lends and phase times, also of an ended job), `jobs/history`
   (the runs of a stage by machine), `jobs/artifacts`, `jobs/pin` (the user's pin on an artifact key, kept through the
   disk guard; an agent may only list), `jobs/retire` (a worktree's pins go). `jobs/check`, `check-state`, `status`,
   `why`, `history`, `artifacts` and `pin` are for the user's and an agent's connections (an agent sees only its own jobs

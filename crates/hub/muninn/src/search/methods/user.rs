@@ -420,6 +420,36 @@ mod tests {
         });
     }
 
+    /// A question about a project whose open takes long (after an update its index is changed and checked) does not wait in
+    /// silence: it gets the reason, and the open goes on. The question after it has its answer.
+    #[test]
+    fn a_question_to_a_project_that_opens_for_long_is_told_so() {
+        with_roots(1, async |hub, host, roots| {
+            let p = opened(hub, host, &roots[0]).await;
+            let slot = hub.projects.slot(p.id());
+            let held = HeldTurn::doing(&slot, Some("the project opens")).await;
+            let q = || {
+                serde_json::from_value::<w::QueryParams>(
+                    serde_json::json!({ "root": roots[0], "text": "alpha", "mode": "text" }),
+                )
+                .unwrap()
+            };
+            let (first, second) = (q(), q());
+            let e = stund::timeout(BOUND, hub.query(&**host, &first))
+                .await
+                .expect("the question does not wait for the open")
+                .expect_err("the project is not open");
+            assert!(
+                e.message.contains("the project opens (") && e.message.contains(" s now)"),
+                "{}",
+                e.message
+            );
+            assert!(e.message.contains("ask again"), "{}", e.message);
+            held.release().await;
+            hub.query(&**host, &second).await.unwrap();
+        });
+    }
+
     /// `ok` to a stop of every root means that each root is stopped, also one whose turn runs at the time of the call: its
     /// project is open, and its state is only out of its slot. (The fault: the row was written behind the open project,
     /// which went on and wrote over the row at its next change.)

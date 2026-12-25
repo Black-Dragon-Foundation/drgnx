@@ -255,6 +255,17 @@ impl Inner {
         }
     }
 
+    /// The sign bits of CACHE's vectors read now, in the background, so that the first question by meaning does not read
+    /// them all. A read that fails is said in the log only: the question reads them itself.
+    fn read_signs(self: &Arc<Self>, cache: &Arc<VectorCache>, dims: usize) {
+        let (me, cache) = (self.clone(), cache.clone());
+        self.job(clock::spawn("search:signs", async move {
+            if let Err(err) = hrafn::query::read_signs(&me.store, &cache, dims).await {
+                tracing::warn!("search: {}: the vectors were not read ahead: {err}", me.id);
+            }
+        }));
+    }
+
     /// One chain per fingerprint the sources state now (a source that does not answer its probe is no failure: it is
     /// asked again at the next change). A swapped server states another fingerprint and gets another chain; the rows
     /// under the old one stay. A fingerprint's chain keeps its backoff from pass to pass.
@@ -303,7 +314,10 @@ impl Inner {
                     s.cache = cache;
                     s
                 }
-                None => Slot::new(SourceChain::new(id.fp, sources), cache),
+                None => {
+                    self.read_signs(&cache, id.record.dims as usize);
+                    Slot::new(SourceChain::new(id.fp, sources), cache)
+                }
             };
             slot.chain.set_gates(battery, overriding);
             slots.push(slot);
