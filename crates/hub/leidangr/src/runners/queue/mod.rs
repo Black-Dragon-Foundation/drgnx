@@ -1272,6 +1272,8 @@ pub struct Queue {
     panicked: Mutex<Option<String>>,
     /// Why the owner thread ended by itself, written by it once, before it drops what waits on it ([`Queue::down`]).
     down: std::sync::OnceLock<String>,
+    /// True once [`Queue::down`] has its reason: a follower that waits for no commit wakes by it.
+    went_down: tokio::sync::watch::Sender<bool>,
     /// How many launches are in flight: the slots made and not yet passed to a process or dropped ([`Queue::launching`]).
     launching: std::sync::atomic::AtomicUsize,
     /// Told when a launch ends, so [`Queue::launches_settled`] looks again.
@@ -1548,6 +1550,7 @@ impl Queue {
             ack_pending,
             panicked: Mutex::default(),
             down: std::sync::OnceLock::new(),
+            went_down: tokio::sync::watch::Sender::new(false),
             launching: Default::default(),
             launch_ended: tokio::sync::Notify::new(),
             forced_end: std::sync::OnceLock::new(),

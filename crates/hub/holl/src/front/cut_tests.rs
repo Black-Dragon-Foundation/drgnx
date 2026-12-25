@@ -105,3 +105,107 @@ fn a_disk_source_joins_with_no_runner() {
         front.end(&saman::Cancel::new()).await;
     });
 }
+
+/// FUTURE's value while the clock of the test goes on, a second a step, with many turns in each for what the
+/// service's link carries; none after an hour of them.
+async fn while_the_clock_goes<F: Future>(future: F) -> Option<F::Output> {
+    let mut future = std::pin::pin!(future);
+    for _ in 0..3600 {
+        for _ in 0..200 {
+            tokio::select! {
+                biased;
+                value = &mut future => return Some(value),
+                () = tokio::task::yield_now() => {}
+            }
+        }
+        crate::clock::advance(Duration::from_secs(1)).await;
+    }
+    None
+}
+
+// an end that was missed and cannot be asked for: the run ends with the reason, it does not wait without an end
+#[test]
+fn a_debug_run_whose_end_was_missed_ends_with_the_reason() {
+    use leidangr::port::{calls, live};
+    crate::clock::on_virtual(async {
+        let dir = tempfile::tempdir().unwrap();
+        let double = Double::new(|method, _| {
+            if method == calls::DONE {
+                Does::Fails(villa::Kind::Unavailable)
+            } else {
+                Does::Answers(json!({"id": "7", "text": ""}), 0)
+            }
+        });
+        let (front, services, tree) = front_with(dir.path(), &double).await;
+        let front = Arc::new(front);
+        front.mcp.bind_search(&front);
+        services.live().set(live::Set {
+            generation: 0,
+            whole: true,
+            sessions: Vec::new(),
+            down: false,
+        });
+        let job = crate::debug::host::SealedSpec {
+            label: "bisect".into(),
+            tree: dir.path().to_owned(),
+            argv: vec!["true".into()],
+            timebox_s: 60,
+            name: "bisect".into(),
+        };
+        let sealed = while_the_clock_goes(crate::debug_hub::sealed_start(&front, job))
+            .await
+            .expect("started")
+            .expect("the service takes it");
+        services.live().gap();
+        let ended = while_the_clock_goes(sealed.end)
+            .await
+            .expect("the run waits without an end");
+        let said = ended.expect_err("no answer says how it ended").to_string();
+        assert!(said.contains("missed"), "{said}");
+        tree.stop(&saman::Cancel::new()).await;
+        front.end(&saman::Cancel::new()).await;
+    });
+}
+
+// with the service's jobs not readable, a change of what is known of them still starts a delivery pass
+#[test]
+fn a_change_of_the_jobs_starts_a_delivery_pass_when_they_cannot_be_read() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let double = Double::new(|_, _| Does::Fails(villa::Kind::Unavailable));
+        let (front, _services, tree) = front_with(dir.path(), &double).await;
+        let front = Arc::new(front);
+        let (changes, seen) = tokio::sync::watch::channel(0);
+        let watched = saman::spawn(
+            "test:wake-watch",
+            crate::agents::wake::watch(front.clone(), seen),
+        );
+        let within = Duration::from_secs(10);
+        let passed =
+            crate::clock::real_timeout(within, front.writer().signals.deliver.notified()).await;
+        assert!(passed.is_ok(), "no delivery pass");
+        drop(changes);
+        saman::delivered(watched.await, "the watch");
+        tree.stop(&saman::Cancel::new()).await;
+        front.end(&saman::Cancel::new()).await;
+    });
+}
+
+// an agent's job tools and its read of the runners go to the service, which has the runner
+#[test]
+fn an_agents_job_tools_reach_the_jobs_service() {
+    use verk::Hub as _;
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let double = Double::new(|_, _| Does::Answers(json!({"said": "by the service"}), 0));
+        let (front, _services, tree) = front_with(dir.path(), &double).await;
+        let front = Arc::new(front);
+        front.tool_hub.bind(&front);
+        let answered = Ok(json!({"said": "by the service"}));
+        let listed = front.tool_hub.exec("s1", "exec/list", json!({})).await;
+        assert_eq!(listed, answered);
+        assert_eq!(front.tool_hub.runners_graph(None).await, answered);
+        tree.stop(&saman::Cancel::new()).await;
+        front.end(&saman::Cancel::new()).await;
+    });
+}

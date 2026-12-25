@@ -1083,3 +1083,16 @@ fn the_jobs_service_is_told_of_a_closed_connection() {
         r.end().await;
     });
 }
+
+// a jobs service that the supervisor gave up holds no session back
+#[test]
+fn a_jobs_service_that_is_down_for_good_is_not_taken_as_jobs() {
+    crate::clock::on_virtual(async {
+        let mut r = rig_of(Service::Runners, "another-build", true, false, false, false);
+        assert!(r.services.live().has_jobs("s1"), "not known yet");
+        let (_probe, _end) = r.start().await;
+        r.until("down", |r| r.state() == ServiceState::Down).await;
+        assert!(!r.services.live().has_jobs("s1"), "down for good");
+        r.end().await;
+    });
+}

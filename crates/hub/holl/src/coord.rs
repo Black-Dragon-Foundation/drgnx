@@ -240,6 +240,24 @@ pub struct ToolHub {
     pub cell: Arc<einherjar::host::HubCell>,
 }
 
+/// METHOD of SERVICE as an agent's session SID asks it: the hub runs none of it.
+async fn of_service(
+    front: &Front,
+    service: runstav::service::Service,
+    method: &str,
+    params: Value,
+    sid: Option<String>,
+) -> Result<Value, String> {
+    let caller = runstav::service::LinkCaller {
+        class: Class::Agent,
+        sid,
+        job: None,
+        conn_id: 0,
+    };
+    let asked = front.services.call(service, method, params, Some(caller));
+    asked.await.map(|a| a.result).map_err(|e| e.message)
+}
+
 impl ToolHub {
     /// The front the job tools reach `exec/*` through, and the sessions their hub.
     pub fn bind(&self, front: &Arc<Front>) {
@@ -370,6 +388,10 @@ impl Hub for ToolHub {
                 return Err(format!("{method} is not open to an outside agent"));
             }
             let m = registry::find(method).ok_or_else(|| format!("no method {method}"))?;
+            // a service's method: the service decodes the params and answers
+            if let Some(service) = m.served_by {
+                return of_service(&front, service, method, params, Some(sid)).await;
+            }
             let (params, _) = (m.decode)(&params).map_err(|e| e.message)?;
             let caller = Caller {
                 class: Class::Agent,
@@ -392,21 +414,14 @@ impl Hub for ToolHub {
                 .get()
                 .and_then(std::sync::Weak::upgrade)
                 .ok_or("the hub is starting")?;
-            let caller = Caller {
-                class: Class::Agent,
-                sid: None,
-                job: None,
-                conn_id: 0,
-            };
             let p = runstav::methods::runners::GraphParams {
                 at: None,
                 around: around.and_then(|a| serde_json::from_value(Value::String(a)).ok()),
                 depth: None,
             };
-            let a = crate::runners::jobs::graph(&*front, &caller, p)
-                .await
-                .map_err(|e| e.message)?;
-            serde_json::to_value(a).map_err(|e| e.to_string())
+            let params = serde_json::to_value(p).map_err(|e| e.to_string())?;
+            let service = runstav::service::Service::Runners;
+            of_service(&front, service, "runners/graph", params, None).await
         })
     }
 
