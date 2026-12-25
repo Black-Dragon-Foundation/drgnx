@@ -36,8 +36,7 @@ fn drgnx_project_file_lints_clean() {
 /// [D] pure (the manager, 2026-12-15: the proof run ipf3 built about 200 crates twice): the `build` stage is one cargo step
 /// over every target, at the `{jobs}` the runner sizes from the stage's runs. A first step of libraries and binaries gave the
 /// dependencies other features than the step of every target (resolver 2: dev-dependencies), so the second step built them
-/// again (9 minutes of 13); the all-targets step builds the binaries as well, and `nextest` and the conformance shards start
-/// from its folder.
+/// again (9 minutes of 13); the all-targets step builds the binaries as well, and the test stages start from its result.
 #[test]
 fn drgnx_build_is_one_cargo_step_over_every_target() {
     let p = pack();
@@ -49,7 +48,6 @@ fn drgnx_build_is_one_cargo_step_over_every_target() {
     );
     assert!(!run.contains("--lib") && !run.contains("--bins"), "{run}");
     assert_eq!(p.entry("build").unwrap().outputs_share, "compiled");
-    assert_eq!(p.entry("nextest").unwrap().outputs_share, "compiled");
 }
 
 /// [D] pure: a stage's listing that is a pipe (`cargo metadata` into `jq`) ends with the code of the program that failed: a
@@ -623,7 +621,7 @@ const SHARDS: [&str; 3] = ["conformance-1", "conformance-2", "conformance-3"];
 /// share (`CONFORMANCE_SHARD`, `K/3`) their command takes to `domr --shard K/3 --timings test/conformance/timings.json`, so
 /// no shard can drift from another, and each row is in exactly one shard (a run of the whole suite gives no selection, and
 /// a shard with no `--shard` ran every row: the gate of 2026-12-19 ran 798 rows three times). The pipeline `conformance`
-/// runs all three, the gate needs each, and each shard starts from build's folder (`outputs-share`), as nextest does.
+/// runs all three, the gate needs each, and each shard starts from build's result (`outputs-from`), as nextest does.
 #[test]
 fn the_conformance_rows_run_in_three_shards_that_are_one_entry() {
     let p = pack();
@@ -687,16 +685,12 @@ const CONFORMANCE_SH: &str = include_str!("../../test/jobs/conformance.sh");
 /// [D] pure (held-inputs findings 2026-12-20: the artifact `conformance-bin` compiled the workspace a second time, about
 /// 330 s and 11 GB for each tree, and the shards waited for it up to 996 s in a gate; proof run ipf6: shards that ran
 /// `cargo build` from another pooled folder compiled the hub three times at once): the shards run the binaries that the
-/// `build` stage built, in a scratch view of its folder (`outputs-share` of `build`, `outputs-mode = "scratch"`, after
-/// `build`). The pool views the folder of the share whose source is closest to the shard's tree, which is `build`'s folder
-/// of this tree (0 files differ). The shard's program runs `build`'s own cargo command first: in that view it compiles no
-/// unit, and in any other view cargo compiles what differs, so a shard never runs a binary of another tree. The program
-/// counts the units that were not fresh and prints the count, so the log says whether the view was this tree's build. No
+/// `build` stage of their check built, over its result (`outputs-from = "build"`). The shard's program runs `build`'s own
+/// cargo command first, which compiles no unit there; it counts the units that were not fresh and prints the count. No
 /// artifact builds the binaries any more.
 #[test]
-fn the_conformance_shards_run_the_build_stages_binaries_in_a_view_of_its_folder() {
+fn the_conformance_shards_run_the_build_stages_binaries_over_its_result() {
     let p = pack();
-    let build = p.entry("build").unwrap();
     assert!(
         p.entry("conformance-bin").is_none(),
         "the artifact conformance-bin is a second compile of the workspace"
@@ -713,16 +707,7 @@ fn the_conformance_shards_run_the_build_stages_binaries_in_a_view_of_its_folder(
             "{shard} uses conformance-bin: {:?}",
             e.uses
         );
-        assert_eq!(e.needs, ["build"], "{shard}");
-        assert_eq!(
-            e.outputs_share, build.outputs_share,
-            "{shard} does not view the build stage's folders"
-        );
-        assert_eq!(
-            e.outputs_mode,
-            forseti::OutputsMode::Scratch,
-            "{shard} keeps a folder of its own: its writes would go back to the pool"
-        );
+        assert_eq!(e.outputs_from.as_deref(), Some("build"), "{shard}");
     }
     let code: String = CONFORMANCE_SH
         .lines()
@@ -730,7 +715,7 @@ fn the_conformance_shards_run_the_build_stages_binaries_in_a_view_of_its_folder(
         .collect::<Vec<_>>()
         .join("\n");
     for want in [
-        // build's own command: in the view of this tree's build it compiles nothing
+        // build's own command: over this tree's build it compiles nothing
         "cargo build --workspace --all-targets",
         // the units that were not fresh are counted and said
         ".fresh == false",

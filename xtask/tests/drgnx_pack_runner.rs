@@ -368,9 +368,8 @@ fn every_attempt_of_the_pack_starts_in_the_runner() {
         let mut seen = 0;
         // every fault, so one run shows them all
         let mut faults: Vec<String> = vec![];
-        // the share that each conformance shard of a role views, and the share the build stage of that role keeps
-        let mut bins: BTreeMap<String, Vec<String>> = Default::default();
-        let mut shares: BTreeMap<String, Vec<String>> = Default::default();
+        // the conformance shards of each role
+        let mut shards: BTreeMap<String, usize> = Default::default();
         // the plugin tests of brokkr and stjorn build WASM fixtures: the stages have no network, so the image has the
         // target, and the offline crates (`deps-cargo`) hold the dependencies of every workspace of its own below the tree
         if !include_str!("../../test/container/mise.toml").contains("wasm32-wasip2") {
@@ -407,13 +406,7 @@ fn every_attempt_of_the_pack_starts_in_the_runner() {
                         pl.stage
                     ));
                 }
-                if pl.stage == "build" {
-                    shares
-                        .entry(format!("{role:?}"))
-                        .or_default()
-                        .push(d.outputs_share.clone());
-                }
-                // a conformance shard runs the binaries of the build stage in a scratch view of its folder (held-inputs
+                // a conformance shard runs the binaries of the build stage over its result (held-inputs
                 // findings 2026-12-20: the artifact `conformance-bin` compiled the workspace a second time); its cargo
                 // command is build's, so it compiles nothing there (proof run ipf6: shards that compiled the hub ran out of
                 // memory)
@@ -424,10 +417,9 @@ fn every_attempt_of_the_pack_starts_in_the_runner() {
                             pl.stage
                         ));
                     }
-                    if d.outputs_mode != forseti::OutputsMode::Scratch {
+                    if pl.job.outputs_from.as_deref() != Some("build") {
                         faults.push(format!(
-                            "stage {} ({role:?}) keeps a folder: a shard views the build stage's folder (outputs-mode \
-                             scratch)",
+                            "stage {} ({role:?}) does not start from the build stage's result (outputs-from)",
                             pl.stage
                         ));
                     }
@@ -437,9 +429,7 @@ fn every_attempt_of_the_pack_starts_in_the_runner() {
                             pl.stage
                         ));
                     }
-                    bins.entry(format!("{role:?}"))
-                        .or_default()
-                        .push(d.outputs_share.clone());
+                    *shards.entry(format!("{role:?}")).or_default() += 1;
                 }
                 if d.report.is_some() && pl.job.kind != "test" {
                     faults.push(format!(
@@ -482,18 +472,8 @@ fn every_attempt_of_the_pack_starts_in_the_runner() {
                 }
             }
         }
-        // the three shards of a role view the share of that role's build stage
-        for (role, got) in &bins {
-            let want = shares.get(role).and_then(|s| s.first());
-            if got.len() != 3 || got.iter().any(|s| Some(s) != want || s.is_empty()) {
-                faults.push(format!(
-                    "the conformance shards of {role} view the shares {got:?}, the build stage keeps {want:?}: three \
-                     shards view the build stage's folder"
-                ));
-            }
-        }
-        if bins.is_empty() {
-            faults.push("no conformance shard was planned".into());
+        if shards.len() != 2 || shards.values().any(|n| *n != 3) {
+            faults.push(format!("each role plans three conformance shards: {shards:?}"));
         }
         assert!(seen > 0, "the planner made no job");
         faults.sort();

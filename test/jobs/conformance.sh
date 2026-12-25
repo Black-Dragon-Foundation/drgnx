@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# The conformance shards' program (docs/develop/ci.md, "The dev profile"). A shard runs in a scratch view of the folder of
-# `build`'s share whose source is closest to its tree; after `build` passed, that is `build`'s folder of this tree.
-# Three steps:
-#   1. `build`'s own cargo command (the flags before `--`, in `build`'s environment): in the view of this tree's build every
-#      unit is fresh and nothing compiles; in any other view cargo compiles what differs, so the shard never runs a binary of
-#      another tree. The count of the units that were not fresh goes to the log: 0 is the proof that the view was this
-#      tree's build.
+# The conformance shards' program (docs/develop/ci.md, "The dev profile"). A shard starts from the result that `build` of its
+# check made (`outputs-from`). Three steps:
+#   1. `build`'s own cargo command (the flags before `--`, in `build`'s environment): every unit is fresh and nothing compiles.
+#      The count of the units that were not fresh goes to the log: a count above 0 is a fault.
 #   2. the plugin fixtures that the `hooks/*` rows install: brokkr's `host` test writes them to target/plugin-fixtures.
 #   3. `domr` and the hub from the target folder of step 1, on this shard's rows. With no selection, at least one row must
 #      have run (`PASS` or `FAIL`), else the shard is red.

@@ -47,13 +47,12 @@ libraries and binaries are among the targets). A first step of libraries and bin
 build a second time, because resolver 2 gives the dependencies of a build that has dev-dependencies other features than those
 of a build without them.
 
-`nextest` and `doctest` name `outputs-share = "compiled"`, as `build` does, and start from its folder. The conformance
-shards name the same share with `outputs-mode = "scratch"`, the old key of a stage that leaves no result: they start from the
-newest result of the share. A follower must have the features and flags of `build` (`--features`, `--locked`, a profile, a
-target): else the result holds units built for other features. The pack's tests in `xtask/tests` (`drgnx_scratch.rs`) check it.
+`nextest`, `doctest` and the three conformance shards say `outputs-from = "build"`: each starts from the result that `build` of
+the same check made, compiles nothing and leaves no result. A follower must have the features and flags of `build`
+(`--features`, `--locked`, a profile, a target): else the result holds units built for other features, and the runner stops the
+stage. The pack's tests in `xtask/tests` (`drgnx_followers.rs`) check it.
 In a scoped check (`nextest=package(x)`) the share of `build` carries the salt of the scope (`scope::share`, the one function
-that salts a share), and a scratch artifact takes the salt of the scope of the stage that keeps its share, so it starts from
-the scoped result.
+that salts a share), and the followers start from that scoped result.
 
 A job over a result gets the times of its sources from the manifest of that result: a source equal to the manifest has the time
 that the build saw (docs/develop/sleipnir.md, "The declared outputs"), so a stage at an unchanged tree compiles no workspace
@@ -72,18 +71,15 @@ second time (the artifact `conformance-bin` did, about 330 s and 11 GB for each 
 held-inputs findings of 2026-12-20). The shard's program, `test/jobs/conformance.sh`, works in three steps:
 
 1. It runs `build`'s own cargo command (`cargo build --workspace --all-targets` with the flags its `run` gives before `--`,
-   in `build`'s environment and with the same compiler cache). The view is of the folder of the share whose source is
-   closest to the tree, which after `build` passed is `build`'s folder of this tree: every unit is fresh and cargo compiles
-   nothing. In any other view cargo compiles what differs, so a shard never runs a binary of another tree. The program
-   counts the units that were not fresh and prints `conformance: N of M units were not fresh`: 0 is the proof that the view
-   was this tree's build (proof run ipf6: shards that compiled the hub ran out of memory, so a count above 0 is a fault to
-   report).
+   in `build`'s environment and with the same compiler cache). The shard starts from the result that `build` of its check
+   made, so every unit is fresh and cargo compiles nothing. The program counts the units that were not fresh and prints
+   `conformance: N of M units were not fresh`: a count above 0 is a fault to report.
 2. It builds the plugin fixtures that the `hooks/*` rows install: brokkr's `host` test writes them to
    `target/plugin-fixtures` of the tree.
 3. It runs `domr` and the hub from the target folder of step 1. A shard of a whole run (no selection) that ran no row ends
    red with `ran no row`; a skipped row is not a run.
 
-The pack tests `the_conformance_shards_run_the_build_stages_binaries_in_a_view_of_its_folder` and
+The pack tests `the_conformance_shards_run_the_build_stages_binaries_over_its_result` and
 `the_conformance_shards_run_what_build_compiles` keep this so.
 
 The nested workspaces under `crates/` (`hrista`, the plugin fixtures and template, the fuzz crates) keep the profile of their

@@ -1,7 +1,7 @@
 //! test-pattern: pure (D): pack texts are values the test gives. The pack keys `outputs-mode` and `after` (the old key of
 //! a stage that leaves no result, and the artifact's order; docs/guide/job-packs.md) parse, are refused when they are wrong, expand into the
 //! stages that use the artifact, and are scheduling-only. The last test is the pack's own rule for a scratch follower, on a
-//! small pack. (drgnx's own pack is checked against it in `xtask/tests/drgnx_scratch.rs`.)
+//! small pack.
 
 use forseti::Canon;
 use vordr::jobs::{FILE, JobPack, lint, load};
