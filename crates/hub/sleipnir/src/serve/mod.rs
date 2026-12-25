@@ -2140,8 +2140,6 @@ impl<W: Write + 'static> Serve<W> {
 const BASE: &str = "base";
 /// A returned patch larger than this stays on the runner, for a `fetch` (the hub's limit too).
 pub const PATCH_MAX: u64 = 16 << 20;
-/// Returned outputs larger than this stay on the runner, for a `fetch`.
-pub const OUTPUTS_MAX: u64 = 256 << 20;
 
 /// One read into BUF, retried on an interrupt.
 fn read_some(f: &mut fs::File, buf: &mut [u8]) -> io::Result<usize> {

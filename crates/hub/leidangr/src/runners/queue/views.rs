@@ -190,6 +190,22 @@ impl Queue {
         eitri::fs::present(b, &dir).then(|| dir.display().to_string())
     }
 
+    /// What job JOB of stage STAGE returned that was over its limit and so did not come to the hub, a line each: a stage
+    /// that passed says in its result that its files are not here.
+    fn stayed_on_runner(&self, b: &saman::Blocking, stage: &str, job: &str) -> Vec<String> {
+        let dir = self.exec_root.join(job);
+        ["patch", "outputs"]
+            .into_iter()
+            .filter_map(|what| {
+                let size = eitri::fs::read_to_string(b, super::returned_file(&dir, what, ".kept")).ok()?;
+                Some(format!(
+                    "{stage}: its {what} ({} bytes) did not come back: over the limit, it stayed on the runner",
+                    size.trim()
+                ))
+            })
+            .collect()
+    }
+
     /// The job in flight with IDENTITY under ROLE: a job with that identity joins it. Its own priority goes up to RAISE
     /// when that is higher (through the one writer of `own`, [`Queue::set_own_in`]).
     pub(super) fn find_live_in(
@@ -273,7 +289,11 @@ impl Queue {
         };
         // the check is the store's: its end once every stage ended, else how each stage stands
         let (rec, state, ends, warnings, phase_rows) = found?;
-        let warned = |job: &str| warnings.get(job).cloned().unwrap_or_default();
+        let warned = |stage: &str, job: &str| {
+            let mut lines = warnings.get(job).cloned().unwrap_or_default();
+            lines.extend(self.stayed_on_runner(b, stage, job));
+            lines
+        };
         let timed = |job: &str| phase_rows.get(job).cloned().unwrap_or_default();
         let from_ended = |e: &runstav::methods::runners::CheckEnded| CheckState {
             check: e.check.clone(),
@@ -296,7 +316,7 @@ impl Queue {
                     log: s.log.clone().or_else(|| self.job_log(b, &s.job)),
                     outputs: self.job_outputs(b, &s.job),
                     needs_user: vec![],
-                    warnings: warned(&s.job),
+                    warnings: warned(&s.stage, &s.job),
                     phases: timed(&s.job),
                 })
                 .collect(),
@@ -322,7 +342,7 @@ impl Queue {
                         log: row.log,
                         outputs: self.job_outputs(b, &s.job),
                         needs_user: vec![],
-                        warnings: warned(&s.job),
+                        warnings: warned(&s.stage, &s.job),
                         phases: timed(&s.job),
                     };
                 }

@@ -23,12 +23,12 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use hofr::OUTPUTS_MAX;
+
 /// The hub's copy of a job's live log; beyond it the copy is cut in the middle and the whole stays on the runner.
 pub const LOG_MAX: u64 = 64 << 20;
 /// A job's test reports.
 pub const REPORTS_MAX: u64 = 16 << 20;
-/// A job's declared outputs; larger ones stay in the runner's artifact store.
-pub const OUTPUTS_MAX: u64 = 256 << 20;
 /// A job's `changes.patch`.
 pub const PATCH_MAX: u64 = 16 << 20;
 

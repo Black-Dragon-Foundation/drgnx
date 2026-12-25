@@ -2734,8 +2734,8 @@ fn a_job_folder_is_sized_again_when_its_scratch_goes() {
     .unwrap();
 }
 
-/// [D] What no job's event takes is taken at `serve`'s start: a build folder from before the output pool goes then (an
-/// old runner bundle goes by the same pass).
+/// [D] What no job's event takes is taken at `serve`'s start: an old runner bundle and a build folder from before the
+/// output pool.
 #[test]
 fn a_start_takes_what_no_event_of_a_job_does() {
     saman::entry(|b| {
@@ -2744,7 +2744,21 @@ fn a_start_takes_what_no_event_of_a_job_does() {
         let legacy = d.path().join("root/slots-target/from-before");
         eitri::fs::create_dir_all(b, &legacy).unwrap();
         eitri::replace_file(b, &legacy.join("f"), b"bytes").unwrap();
+        // the running bundle and two older ones: the newest older one stays
+        s.bundle = "v3".into();
+        let bundle = |name: &str| d.path().join("root/bin").join(name);
+        for (name, mtime) in [("v1", Some(1)), ("v2", Some(2)), ("v3", None)] {
+            eitri::fs::create_dir_all(b, bundle(name)).unwrap();
+            eitri::replace_file(b, &bundle(name).join("sleipnir"), b"bytes").unwrap();
+            let Some(secs) = mtime else { continue };
+            let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            let dir = eitri::fs::open(b, bundle(name)).unwrap();
+            dir.set_times(std::fs::FileTimes::new().set_modified(when))
+                .unwrap();
+        }
         hello(b, &mut s);
+        assert!(!eitri::fs::present(b, bundle("v1")), "the old bundle goes");
+        assert!(eitri::fs::present(b, bundle("v2")), "the one before stays");
         assert!(!eitri::fs::present(b, &legacy), "the start's pass");
         assert!(!reports(out.take()).is_empty());
     })

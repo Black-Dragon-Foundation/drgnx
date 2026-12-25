@@ -956,6 +956,33 @@ fn ended_check(q: &Queue, check: &str, job: &str) {
     q.release_on_owner(job);
 }
 
+// a stage whose files did not come back says so in its result lines, and the install package comes back
+#[test]
+fn a_stage_whose_outputs_stayed_on_the_runner_says_so() {
+    saman::entry(|b| {
+        assert!(
+            hofr::OUTPUTS_MAX >= std::hint::black_box(300 << 20),
+            "the install package fits"
+        );
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _out) = owned(b, &rt, dir.path(), false);
+        let job = dir.path().join("x1");
+        eitri::fs::create_dir_all(b, &job).unwrap();
+        let marker = super::super::returned_file(&job, "outputs", ".kept");
+        eitri::fs::write(b, marker, "600000000\n").unwrap();
+        ended_check(&q, "c1", "x1");
+        let state = rt.block_on(q.check_state("c1")).unwrap().expect("c1");
+        let said = &state.stages[0].warnings;
+        assert!(
+            said.iter()
+                .any(|l| l.starts_with("test: its outputs (600000000 bytes)")),
+            "{said:?}"
+        );
+    })
+    .unwrap();
+}
+
 /// The checks the owner gave the job layer so far, added to ALL.
 fn ends_given(out: &mut Option<mpsc::UnboundedReceiver<Out>>, all: &mut Vec<String>) {
     let Some(rx) = out.as_mut() else { return };
