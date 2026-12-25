@@ -333,6 +333,8 @@ impl OnR1 {
 #[test]
 #[ignore = "fleet"]
 fn a_check_ends_green_over_three_ends_of_the_jobs_service() {
+    // what the stage's command prints at its start; its source holds no such text
+    const SAID: &str = "row-command-42";
     // each step says when it is done: a run that the test hub's own limit ends names no wait of its own
     let step = |done: &str| annall::err_line(&format!("row step done: {done}"));
     saman::entry(|b| {
@@ -343,7 +345,7 @@ fn a_check_ends_green_over_three_ends_of_the_jobs_service() {
         step("the runner is added");
         let pack = format!(
             "jobs = 1\nproject = \"kills\"\ndefault-pipeline = \"all\"\n\n[toolchains.base]\nimage = \"{}\"\n\n\
-             [[stage]]\nname = \"ok\"\ntoolchain = \"base\"\nrun = [\"sleep\", \"90\"]\ninputs = [\"README\"]\n\n\
+             [[stage]]\nname = \"ok\"\ntoolchain = \"base\"\nrun = [\"sh\", \"-c\", \"echo row-command-$((6*7)); sleep 90\"]\ninputs = [\"README\"]\n\n\
              [pipelines]\nall = [\"ok\"]\n",
             on.image
         );
@@ -361,10 +363,17 @@ fn a_check_ends_green_over_three_ends_of_the_jobs_service() {
             let all = listed["result"]["jobs"].as_array()?;
             all.iter()
                 .find(|j| j["tag"] == "kills" && j["status"] == "running")
-                .map(|j| j["attempt"].to_string())
+                .map(|j| (j["id"].clone(), j["attempt"].to_string()))
         };
-        let attempt = skuld::wait_until("the check's job runs", 300, || runs(b));
+        // "running" is every phase past the queue: the first end comes only once the command has said its line, so each
+        // end finds a command that runs. An end before that is a launch's, which has rows of its own
+        let (id, attempt) = skuld::wait_until("the check's job runs", 300, || runs(b));
         step(&format!("the check's job runs, attempt {attempt}"));
+        skuld::wait_until("the check's command says its line", 120, || {
+            let said = ask(b, &socket, "exec/log", json!({"id": id, "tail": 4096}))?;
+            said.to_string().contains(SAID).then_some(())
+        });
+        step("the check's command runs");
         let mut pid = crate::fleet_hub::jobs_service(b, &socket, 0);
         for end in 1..=3 {
             // the service is the one to go when memory runs out: it has the service's value, or the hub's when that is higher
@@ -380,12 +389,14 @@ fn a_check_ends_green_over_three_ends_of_the_jobs_service() {
             // SAFETY: a signal to the process that the hub names as its jobs service; no memory is touched
             assert_eq!(unsafe { libc::kill(gone, libc::SIGKILL) }, 0);
             pid = crate::fleet_hub::jobs_service(b, &socket, pid);
-            let attempt = skuld::wait_until("the job runs on", 120, || runs(b));
+            let (_, attempt) = skuld::wait_until("the job runs on", 120, || runs(b));
             step(&format!("the job runs on after end {end}, attempt {attempt}"));
         }
-        let (_out, results) = on.check(b, &wt, "kills", &[]);
+        let (out, results) = on.check(b, &wt, "kills", &[]);
         assert_eq!(results, ["ok rc=0"]);
         step("the check is green");
+        let log = eitri::fs::read_to_string(b, out.join("ok.log")).unwrap_or_default();
+        assert_eq!(log.matches(SAID).count(), 1, "the command's starts: {log:?}");
         let (_root, store, ran) = on.end(b);
         assert_eq!(ran.len(), 1, "one job ran on rone: {:?}", store.jobs());
         let job = store.jobs().into_iter().find(|j| j.id == ran[0]).unwrap();

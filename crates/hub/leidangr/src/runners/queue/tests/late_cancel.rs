@@ -645,3 +645,38 @@ fn a_refusal_after_the_late_attempts_last_row_ends_the_job_from_the_rows() {
     })
     .unwrap();
 }
+
+// [D] the command never runs two times: a runner starts an attempt only at the hub's `start`. An offer that a hello did
+// not list went back to the queue; its admission that comes later gets no `start`, and the next attempt's gets one
+#[test]
+fn a_late_admission_gets_no_start() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (_first_link, _first_answer) = up_heard(&q, "r1", &[], 100);
+            q.submit_on_owner(rows_job(), 100);
+            assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+            let first = current(&q, "x1");
+            lost(&q, "r1", 110);
+            let (mut heard, _answer) = up_heard(&q, "r1", &[], 120);
+            assert_eq!(placed(&q, 121).as_deref(), Some("r1"));
+            let second = current(&q, "x1");
+            assert_eq!(
+                second.attempt,
+                first.attempt + 1,
+                "the offer was not listed"
+            );
+            admitted(&q, "r1", &first, 64, 122);
+            admitted(&q, "r1", &second, 64, 123);
+            q.settle(b);
+            let starts: Vec<u64> = super::disk_pins::frames_heard(&q, "r1", &mut heard, 1, "start")
+                .await
+                .iter()
+                .map(|f| f["r"]["attempt"].as_u64().expect("the attempt of a start"))
+                .collect();
+            assert_eq!(starts, [u64::from(second.attempt)]);
+        })
+    })
+    .unwrap();
+}
