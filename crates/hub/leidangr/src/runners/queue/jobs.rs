@@ -65,7 +65,7 @@ impl Queue {
                 if told == Some(id) {
                     return;
                 }
-                let Some(j) = st.store.get(id) else { return };
+                let Some(j) = st.store.record(id) else { return };
                 let result = j
                     .phase
                     .ended()
@@ -164,8 +164,10 @@ impl Queue {
     /// The start of job ID's current attempt was carried out (launched here, offered to a runner): acknowledged in the
     /// store's outbox, so a restart finds no start it must call lost.
     pub(super) fn started_ack(st: &mut Core, id: &str, site: &jb::Site) {
-        let Some(j) = st.store.get(id) else { return };
-        if let Err(e) = st.store.settle_start(id, j.attempt, site) {
+        let Some(attempt) = st.store.attempt(id) else {
+            return;
+        };
+        if let Err(e) = st.store.settle_start(id, attempt, site) {
             tracing::warn!(
                 "runners: job {id}: its start is not acknowledged: {}",
                 e.message()
@@ -394,7 +396,7 @@ impl Queue {
                 self.record_run(st, &j.spec, LOCAL, &result, now);
             }
         }
-        st.store.get(id)?.phase.ended().cloned()
+        st.store.record(id)?.phase.ended().cloned()
     }
 
     /// Tests of the job layer: job ID ended on RUNNER with VERDICT at NOW, as the store has it when a runner's `finished`
@@ -587,7 +589,7 @@ impl Queue {
         ev: jb::Event,
         now: u64,
     ) -> villa::Result<Phase> {
-        if st.store.get(id).is_none() {
+        if !st.store.holds(id) {
             return Err(villa::Error::not_found(format!("no job {id} in the queue")));
         }
         let ctx = st.ctx_for(now, id);
@@ -597,7 +599,7 @@ impl Queue {
         st.outbox.extend(out);
         st.ask_place();
         st.store
-            .get(id)
+            .record(id)
             .map(|j| j.phase)
             .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))
     }
@@ -661,7 +663,7 @@ impl Queue {
 
     /// Job ID as the job store holds it, ended or not.
     pub(super) fn job_in(&self, st: &mut Core, id: &str) -> Option<QJob> {
-        st.store.get(id)
+        st.store.record(id)
     }
 
     /// The jobs of a listing and each live one's row and facts ([`Queue::listed`]): the store's own bodies, none copied.

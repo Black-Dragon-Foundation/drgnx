@@ -336,7 +336,7 @@ impl Queue {
     /// The last error line of build JOB of U when it ended red on the inputs that consumer Q gives it (none: it did not). An
     /// artifact's key does not hold every file its build may read, so a red end on another tree says nothing of Q's.
     fn red_for(st: &Core, q: &QJob, u: &ArtifactUse, job: &str) -> Option<String> {
-        let reds = st.store.get(job)?.red_ends();
+        let reds = st.store.record(job)?.red_ends();
         if reds.is_empty() {
             return None;
         }
@@ -355,11 +355,7 @@ impl Queue {
 
     /// Whether build JOB is at a red end now, on any tree.
     fn ended_red(st: &Core, job: &str) -> bool {
-        let job = st.store.get(job);
-        job.is_some_and(|j| {
-            let end = j.phase.ended();
-            end.is_some_and(|e| e.verdict == forseti::Verdict::Red)
-        })
+        st.store.verdict(job) == Some(forseti::Verdict::Red)
     }
 
     /// INPUTS of job Q costed on M at AT: each input's cost, or the first reason one can't be made; then all of
@@ -795,7 +791,7 @@ impl Queue {
 
     /// The last non-empty line of the output the ended job JOB kept for its failure (a fetch's or a step's tail).
     fn last_error_line(st: &Core, job: &str) -> Option<String> {
-        let job = st.store.get(job)?;
+        let job = st.store.record(job)?;
         job.phase.ended()?.last_line().map(str::to_owned)
     }
 
@@ -892,9 +888,8 @@ impl Queue {
         let job = s.id.clone();
         // the build goes on and the copy does not say so (its row was lost): the copy waits on that build. One that stops
         // is not taken: its end is no failure of the input
-        let goes_on = st.store.get(&job).is_some_and(|j| {
-            j.phase.ended().is_none() && !matches!(j.phase, Phase::Stopping { .. })
-        });
+        let goes_on =
+            (st.store.live_job(&job)).is_some_and(|j| !matches!(j.phase, Phase::Stopping { .. }));
         // a build that did not enter the store is no build: the copy stays wanted and the next pass tries again (C18)
         if goes_on || self.enter_in(b, st, s, now) {
             self.copy_apply(b, st, k, CEvent::BuildStarted { job }, now);
@@ -1089,7 +1084,7 @@ impl Queue {
 
     /// Job ID ended: a build's copies hear its end, and every copy it wanted lets it go.
     pub(super) fn job_ended_copies(&self, b: &saman::Blocking, st: &mut Core, id: &str, now: u64) {
-        let Some(j) = st.store.get(id) else { return };
+        let Some(j) = st.store.record(id) else { return };
         if j.kind == jb::Kind::Build {
             let passed = j.phase.ended().is_some_and(|e| jb::passed(&e.verdict));
             for (k, _) in astore::by_job(&st.store, id) {
@@ -1441,10 +1436,10 @@ impl Queue {
                 }
                 RestartStep::Keep => continue,
             };
-            match st.store.get(&job) {
-                Some(j) if j.phase.ended().is_none() => {}
-                Some(j) => {
-                    let passed = j.phase.ended().is_some_and(|e| jb::passed(&e.verdict));
+            match st.store.verdict(&job) {
+                None if st.store.holds(&job) => {}
+                Some(verdict) => {
+                    let passed = jb::passed(&verdict);
                     self.copy_apply(b, st, &k, CEvent::BuildEnded { job, passed }, now);
                 }
                 None if !st.relays.contains_key(&job) => {

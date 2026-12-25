@@ -805,7 +805,7 @@ impl Queue {
         }
         lines.extend(Self::sizing_lines(st, id));
         // the job's own record of each attempt's outputs (the attempts' map forgets an attempt at its end)
-        if let Some(j) = st.store.get(id) {
+        if let Some(j) = st.store.record(id) {
             let mut lends: Vec<_> = j.lends.iter().collect();
             lends.sort_by_key(|(n, _)| *n);
             lines.extend(lends.into_iter().map(|(n, v)| lend_line(*n, v)));
@@ -821,7 +821,7 @@ impl Queue {
     /// machine could not give more). A job the store does not hold has none.
     pub(super) fn sizing_lines(st: &Core, id: &str) -> Vec<String> {
         use forseti::why;
-        let Some(q) = st.store.get(id) else {
+        let Some(q) = st.store.record(id) else {
             return vec![];
         };
         if q.kind == jb::Kind::Canary {

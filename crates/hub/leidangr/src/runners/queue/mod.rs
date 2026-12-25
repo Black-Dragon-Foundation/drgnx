@@ -2762,7 +2762,7 @@ impl Queue {
         if spec.needs.is_empty() {
             return Ok(());
         }
-        if let Some(n) = spec.needs.iter().find(|n| st.store.get(&n.0).is_none()) {
+        if let Some(n) = spec.needs.iter().find(|n| !st.store.holds(&n.0)) {
             return Err(villa::Error::invalid(format!(
                 "it needs job {n}, which the queue doesn't know"
             )));

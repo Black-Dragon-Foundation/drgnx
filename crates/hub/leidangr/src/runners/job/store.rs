@@ -896,9 +896,41 @@ impl Store {
             .or_else(|| saman::lock(&self.ended).get(id).map(|(_, e)| e.clone()))
     }
 
-    /// Job ID, ended or not.
-    pub fn get(&self, id: &str) -> Option<Job> {
+    // A reader says what it needs of a job: whether the store holds it, a live job, one short fact of any job, or the
+    // whole record. An ended job's record is to leave the memory (job record design): only [`Store::record`] reads it.
+
+    /// Whether the store holds job ID, ended or not.
+    pub fn holds(&self, id: &str) -> bool {
+        self.entry(id).is_some()
+    }
+
+    /// Job ID while it has not ended.
+    pub fn live_job(&self, id: &str) -> Option<Job> {
+        self.entry(id)
+            .filter(|e| e.job.phase.ended().is_none())
+            .map(|e| (*e.job).clone())
+    }
+
+    /// How job ID ended: its verdict. None while it has not ended, and for a job the store does not hold.
+    pub fn verdict(&self, id: &str) -> Option<forseti::Verdict> {
+        self.entry(id)
+            .and_then(|e| e.job.phase.ended().map(|end| end.verdict.clone()))
+    }
+
+    /// Job ID's attempt, ended or not.
+    pub fn attempt(&self, id: &str) -> Option<u32> {
+        self.entry(id).map(|e| e.job.attempt)
+    }
+
+    /// The whole record of job ID, ended or not: for a reader that needs more than the facts above.
+    pub fn record(&self, id: &str) -> Option<Job> {
         self.entry(id).map(|e| (*e.job).clone())
+    }
+
+    /// [`Store::record`] under the name the store's own tests use.
+    #[cfg(test)]
+    pub fn get(&self, id: &str) -> Option<Job> {
+        self.record(id)
     }
 
     /// Job ID's own count as outside readers see it: one more for every change to it, under the owner's epoch.
@@ -1136,7 +1168,7 @@ impl Store {
             .into_iter()
             .flatten()
             .filter_map(|w| {
-                staged.get(w).cloned().or_else(|| self.get(w)).filter(
+                staged.get(w).cloned().or_else(|| self.live_job(w)).filter(
                     |j| matches!(&j.phase, Phase::Held(h) if h.needs().iter().any(|n| n == id)),
                 )
             })
@@ -1428,7 +1460,7 @@ impl Store {
             &id,
             Event::Placed {
                 site: super::phase::Site::Local,
-                attempt: self.get(&id).map_or(0, |j| j.attempt) + 1,
+                attempt: self.attempt(&id).unwrap_or(0) + 1,
                 room: None,
             },
             ctx,
@@ -1454,7 +1486,7 @@ impl Store {
             &id,
             Event::Placed {
                 site: super::phase::Site::Runner(runner.into()),
-                attempt: self.get(&id).map_or(0, |j| j.attempt) + 1,
+                attempt: self.attempt(&id).unwrap_or(0) + 1,
                 room: None,
             },
             ctx,
@@ -1501,7 +1533,7 @@ impl Store {
     /// Job ID's data besides its phase, changed by F (a bump, a move, why it was placed): refused when F changes its
     /// id, phase or attempt, which only [`Store::apply`] writes.
     pub fn edit(&mut self, id: &str, f: impl FnOnce(&mut Job)) -> villa::Result<Job> {
-        let mut j = self.get(id).ok_or_else(|| self.missing(id))?;
+        let mut j = self.record(id).ok_or_else(|| self.missing(id))?;
         let (was_id, was_phase, was_attempt) = (j.id.clone(), j.phase.clone(), j.attempt);
         f(&mut j);
         if j.id != was_id || j.phase != was_phase || j.attempt != was_attempt {
@@ -1586,7 +1618,7 @@ impl Store {
                 ))
             });
         }
-        let job = self.get(id).ok_or_else(|| self.missing(id))?;
+        let job = self.record(id).ok_or_else(|| self.missing(id))?;
         if let Some(seen) = expect
             && self.rev(id) != Some(seen)
         {

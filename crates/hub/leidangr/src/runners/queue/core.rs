@@ -435,7 +435,7 @@ impl Core {
 
     /// [`Core::frozen`] of job ID, live or not.
     pub(super) fn frozen_of(&self, id: &str) -> Option<Arc<Frozen>> {
-        self.frozen(&self.store.get(id)?)
+        self.frozen(&self.store.record(id)?)
     }
 
     /// F entered the store with its job (write-through: the one place its row is written, `Store::enter`).
@@ -461,7 +461,7 @@ impl Core {
 
     /// Job ID, while it is live (not ended).
     pub(super) fn job(&self, id: &str) -> Option<QJob> {
-        self.store.get(id).filter(|j| j.phase.ended().is_none())
+        self.store.live_job(id)
     }
 
     /// Runner NAME's state now: its link facts and its fitness in jobs.db, read at this call ([`fitness::runner_state`];
