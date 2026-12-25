@@ -497,3 +497,28 @@ fn a_read_of_the_hub_has_a_bound() {
         assert_eq!(got.map_err(|e| e.kind()), Err(villa::Kind::Timeout));
     })
 }
+
+// each `disk.*` key reaches the service, the user's and a project's, so no default stands in for one
+#[test]
+fn the_service_declares_each_disk_setting() {
+    assert!(NEEDS.settings.contains(&"disk.*"));
+}
+
+// a job's proxy knows the addresses of this machine
+#[test]
+fn the_composed_service_watches_the_addresses_of_this_machine() {
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let (front, inner, service, answered, _hub) = started(hub_dir.path(), nothing).await;
+        answered.expect("the settings are taken");
+        let mut moved = inner.nevers.host_addrs.subscribe();
+        let within = std::time::Duration::from_secs(10);
+        let seen = moved.wait_for(|changes| *changes > 0);
+        crate::clock::real_timeout(within, seen)
+            .await
+            .expect("the addresses are read")
+            .expect("the watch");
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}
