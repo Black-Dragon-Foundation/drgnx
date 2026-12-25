@@ -57,6 +57,9 @@ pub struct PlanPins {
     /// Items that nothing can use again (a part of a build of a toolchain that was superseded): every step takes them before
     /// any other item, whatever their value. A pin still holds them.
     pub dead: BTreeSet<String>,
+    /// The parts of the newest result of each stage: what the stage's next build starts from. No protection, an order: in each
+    /// step they go after every other output, job folder, build dir and slot (a cold build costs far more than an old folder).
+    pub latest: BTreeSet<String>,
     /// The role of each part of a build (by id): the runner reads it from the partition of its result. It orders
     /// step 2 (the role that is most over its budget gives first, [`super::roles`]) and names the role of a [`Holder`].
     pub roles: BTreeMap<String, Role>,
@@ -319,6 +322,8 @@ struct Cand<'a> {
     queued: bool,
     /// Nothing can use it again ([`PlanPins::dead`]): taken before any other item.
     dead: bool,
+    /// Of the newest result of its stage ([`PlanPins::latest`]): the last of its class.
+    latest: bool,
     /// Used within its `min-age`.
     young: bool,
     /// Held by `keep-newest`.
@@ -351,6 +356,7 @@ impl<'a> Cand<'a> {
             user: names(&pins.user, &e.item.id),
             queued: names(&pins.queued, &e.item.id),
             dead: names(&pins.dead, &e.item.id),
+            latest: names(&pins.latest, &e.item.id),
             young: age < k.min_age_s,
             newest: newest.contains(e.item.id.as_str()),
             age,
@@ -467,8 +473,9 @@ fn merge<'c, 'a>(list: Vec<&'c Cand<'a>>) -> Vec<&'c Cand<'a>> {
             out.push(c);
         }
     }
-    // what is cheap to make again goes first, the value inside a class (the sort is stable)
-    out.sort_by_key(|c| (c.never(), rebuild_class(c)));
+    // what is cheap to make again goes first, the newest results last in their class, the value inside that (the sort is
+    // stable)
+    out.sort_by_key(|c| (c.never(), rebuild_class(c), c.latest));
     out
 }
 
@@ -586,12 +593,13 @@ impl<'p> Run<'p> {
             .is_some_and(|b| self.owner_use.get(&key).copied().unwrap_or(0) > *b)
     }
 
-    /// The items of the projects that are over their child budget, in the order of their kinds' styles.
+    /// The items of the projects that are over their child budget, in the order of their kinds' styles. The newest results
+    /// are not among them: a share is no reason to take one before an old folder of another class.
     fn over_children<'c, 'a>(&self, cands: &'c [Cand<'a>]) -> Vec<&'c Cand<'a>> {
         ordered(
             cands
                 .iter()
-                .filter(|c| c.steady() && self.open(c) && self.over_child(c))
+                .filter(|c| c.steady() && !c.latest && self.open(c) && self.over_child(c))
                 .collect(),
         )
     }
@@ -661,6 +669,7 @@ impl<'p> Run<'p> {
                 .cmp(&b.never())
                 .then_with(|| a.queued.cmp(&b.queued))
                 .then_with(|| rebuild_class(a).cmp(&rebuild_class(b)))
+                .then_with(|| a.latest.cmp(&b.latest))
                 .then_with(|| by_value(a, b))
         });
         for c in list {
@@ -671,8 +680,9 @@ impl<'p> Run<'p> {
         }
     }
 
-    /// Step 2: over the owner's quota: the free items go, `never` last: not active, not pinned, not queued, not used within the `min-age`; the ones that are cheap to make again first, and in a class the
-    /// role that is most over its budget first ([`super::roles`]). What holds an item stays, and a quota that the free
+    /// Step 2: over the owner's quota: the free items go, `never` last: not active, not pinned, not queued, not used within the
+    /// `min-age`; the ones that are cheap to make again first, the newest result of each stage last among them, and then the role
+    /// that is most over its budget first ([`super::roles`]). What holds an item stays, and a quota that the free
     /// items cannot meet is told ([`Shortfall`]): the working set is bigger than the quota. Then only the dead items go
     /// for it: a live item removed for a quota that stays unmet is lost for nothing.
     ///
@@ -719,6 +729,7 @@ impl<'p> Run<'p> {
                 .cmp(&b.never())
                 .then_with(|| b.dead.cmp(&a.dead))
                 .then_with(|| rebuild_class(a).cmp(&rebuild_class(b)))
+                .then_with(|| a.latest.cmp(&b.latest))
                 .then_with(|| over_budget(b).cmp(&over_budget(a)))
                 .then_with(|| by_value(a, b))
         });
@@ -832,7 +843,7 @@ impl<'p> Run<'p> {
         for class in self.over_share() {
             let list: Vec<&Cand> = cands
                 .iter()
-                .filter(|c| c.steady() && self.open(c) && class_of(c.kind()) == class)
+                .filter(|c| c.steady() && !c.latest && self.open(c) && class_of(c.kind()) == class)
                 .collect();
             for c in ordered(list) {
                 if self.free >= target
@@ -980,7 +991,7 @@ impl<'p> Run<'p> {
         for class in self.over_share() {
             let list: Vec<&Cand> = cands
                 .iter()
-                .filter(|c| may(self, c) && class_of(c.kind()) == class)
+                .filter(|c| may(self, c) && !c.latest && class_of(c.kind()) == class)
                 .collect();
             for c in ordered(list) {
                 if self.ours <= total || self.full() {

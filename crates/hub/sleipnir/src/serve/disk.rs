@@ -1120,6 +1120,7 @@ impl Ctx {
         // the parts of a superseded toolchain go before any other item, and a job keeps the caches of its role
         let parts = crate::sync::results::worth(reg.results(), &pins);
         pins.dead.extend(parts.dead);
+        pins.latest.extend(parts.latest);
         pins.roles.extend(parts.roles);
         pins.cache_roles.extend(items.iter().filter_map(|i| {
             crate::sync::cache::role_of_id(&i.id).map(|role| (i.id.clone(), role))

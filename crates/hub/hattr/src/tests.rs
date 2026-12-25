@@ -131,6 +131,46 @@ fn an_unknown_sizing_key_is_refused_at_set_time_by_name() {
     assert_eq!(v.jobs_sizing, good);
 }
 
+// [D] an old key (the table of the merges, the pool's folder count) stops nothing for one more install: the other keys of its
+// table and of its file hold, and one problem for each names it with its line; at set time it is taken too
+#[test]
+fn an_old_key_is_named_and_the_rest_holds() {
+    saman::entry(|b| {
+        for (toml, key) in [
+            (
+                "jobs.sizing = { merge = { max = 2 }, owed-share = 1.3 }",
+                "`jobs.sizing.merge`",
+            ),
+            (
+                "jobs.sizing = { owed-share = 1.3, machine = { x = { merge = { max = 2 } } } }",
+                "`jobs.sizing.machine.x.merge`",
+            ),
+        ] {
+            let text =
+                format!("{toml}\ndisk.kinds.output.max-folders = 3\njobs.wait-limit = 600\n");
+            let dir = config(b, &text);
+            let l = Settings::load(b, dir.path(), &Kv::default());
+            assert_eq!(l.values.jobs_sizing["owed-share"], json!(1.3), "{toml}");
+            assert_eq!(l.values.jobs_wait_limit, 600);
+            assert_eq!(l.problems.len(), 2, "{:?}", l.problems);
+            assert!(l.problems[0].text.contains(key), "{:?}", l.problems);
+            assert_eq!(l.problems[0].setting, Some("jobs.sizing"));
+            assert_eq!(l.problems[0].line, Some(1));
+            let folders = &l.problems[1];
+            assert!(
+                folders.text.contains("`disk.kinds.output.max-folders`"),
+                "{folders:?}"
+            );
+            assert_eq!(folders.line, Some(2));
+        }
+    })
+    .unwrap();
+    let mut v = defaults().values.clone();
+    let old = json!({"merge": {"max": 2}, "owed-share": 1.3});
+    overrides::from_json("jobs.sizing", &old, &mut v).unwrap();
+    assert_eq!(v.jobs_sizing, old);
+}
+
 #[test]
 fn defaults_parse() {
     saman::entry(|b| {

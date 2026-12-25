@@ -310,14 +310,18 @@ pub fn role_of(name: &str) -> Option<Role> {
     keys().iter().find(|k| k.name == name).map(|k| k.role)
 }
 
+/// The key of the old output pool's folder count. It does nothing; it is read for one more install, so that a file that has it
+/// gets a line that names it.
+pub const OLD_MAX_FOLDERS: &str = "disk.kinds.output.max-folders";
+
 /// Defines every `disk.*` key on STACK, each a value of any shape checked by its own decoder. Unset is `null`: the
 /// built-in values live in `forseti::disk::policy::resolve`, which scales them to the disk.
 pub fn define(stack: &skipan::Settings) {
-    for key in keys() {
-        let shape = key.shape;
+    let own = keys().iter().map(|k| (k.name.as_str(), k.shape));
+    for (name, shape) in own.chain([(OLD_MAX_FOLDERS, Shape::Count)]) {
         stack
             .define_with(
-                &key.name,
+                name,
                 Kind::Value,
                 Value::Null,
                 Options {

@@ -78,12 +78,6 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
                 "the machine's controller replaced this key (the allocator design, step 9): remove it".into(),
             ));
         }
-        if k == "merge" {
-            return Err(at(
-                "the results of builds replaced the output pool, and nothing merges now: remove it"
-                    .into(),
-            ));
-        }
         match k.as_str() {
             "warm-hits" => s.warm_hits = whole(v).map_err(at)? as usize,
             "oom-rerun" => {
@@ -200,7 +194,11 @@ pub fn with_project(
     project: &Value,
 ) -> villa::Result<(SizingSettings, Vec<&'static str>)> {
     let asked = from_value(base, project).map_err(villa::Error::invalid)?;
-    Ok(base.only_safer(&asked))
+    let (settings, mut refused) = base.only_safer(&asked);
+    // the caller's line names an old key too, which does nothing now
+    let old = forseti::sizing::OLD_SIZING_KEYS;
+    refused.extend(old.iter().filter(|k| project.get(**k).is_some()));
+    Ok((settings, refused))
 }
 
 /// A project's own `jobs.sizing` table as a job keeps it: the table's text. The record does not read into it; this
@@ -239,8 +237,8 @@ mod tests {
     use forseti::control::Targets;
     use serde_json::json;
 
-    // [D] pure (the allocator design, spec step 9): a key of the old sizing rules, which the controller replaced, and
-    // the table of the output pool's merges are refused with their name, in the whole table and in a machine's own
+    // [D] pure (the allocator design, spec step 9): a key of the old sizing rules, which the controller replaced, is
+    // refused with its name, in the whole table and in a machine's own
     #[test]
     fn a_dead_key_is_refused_with_its_name() {
         for key in [
@@ -258,7 +256,6 @@ mod tests {
             "danger-settle",
             "probes",
             "heavy-share",
-            "merge",
         ] {
             let whole = for_machine(&json!({ key: 1 }), "laptop");
             assert!(
@@ -352,7 +349,7 @@ mod tests {
     #[test]
     fn an_unknown_key_keeps_the_rest_of_the_table() {
         let v = json!({
-            "owed-shar": 1, "owed-share": 1.3,
+            "owed-shar": 1, "owed-share": 1.3, "merge": {"max": 2},
             "machine": {"x": {"evict-mx": 9, "evict-max": 1}},
         });
         let s = for_machine(&v, "x").unwrap();

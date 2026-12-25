@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use forseti::Role;
 use forseti::disk::plan::PlanPins;
-use forseti::results::{Record, Results};
+use forseti::results::{Record, Results, State};
 
 use super::item_id;
 use crate::sync::outputs::TOOLCHAIN_PIN;
@@ -16,6 +16,9 @@ pub struct Worth {
     /// The parts of superseded toolchains only: no job starts from one again, so the plan takes them before any other item
     /// (`PlanPins::dead`).
     pub dead: BTreeSet<String>,
+    /// The parts of the newest result of each stage (a partition and a share), without the dead ones: the plan takes them last
+    /// (`PlanPins::latest`). A worktree does not count: the next build starts from this result, whichever tree made it.
+    pub latest: BTreeSet<String>,
     /// The role of each part (`PlanPins::roles`).
     pub roles: BTreeMap<String, Role>,
 }
@@ -93,6 +96,20 @@ pub fn worth(results: &Results, pins: &PlanPins) -> Worth {
         }
     }
     out.dead.retain(|id| !kept.contains(id));
+    let mut last: BTreeMap<(&str, &str), &Record> = BTreeMap::new();
+    for (r, _) in &known {
+        if matches!(r.state, State::Ready { .. }) {
+            let of = last
+                .entry((&r.place.partition, &r.place.share))
+                .or_insert(r);
+            if r.seq > of.seq {
+                *of = r;
+            }
+        }
+    }
+    let parts = last.values().flat_map(|r| r.state.parts());
+    out.latest = parts.map(|p| item_id(&p.0)).collect();
+    out.latest.retain(|id| !out.dead.contains(id));
     out
 }
 
@@ -145,9 +162,28 @@ mod tests {
         let mut pins = PlanPins::default();
         let idle = worth(&all, &pins);
         assert_eq!(idle.dead, ids(&["old"]));
+        assert_eq!(
+            idle.latest,
+            ids(&["gate", "new", "host"]),
+            "a dead one is no start"
+        );
         assert_eq!(idle.roles[&item_id("gate")], Role::Gate);
         assert_eq!(idle.roles[&item_id("new")], Role::Author);
         pins.queued.insert(format!("{TOOLCHAIN_PIN}sha256:aa"));
         assert_eq!(worth(&all, &pins).dead, ids(&[]));
+    }
+
+    // [D] The newest ended build of each stage, by its place and share, and no older one: the next build starts from it.
+    #[test]
+    fn the_newest_result_of_each_stage_is_the_latest() {
+        let line = "p/private/author/sha256%3Aaa/target";
+        let all = results(&[
+            ("one", line),
+            ("gate", "p/private/gate/sha256%3Aaa/target"),
+            ("two", line),
+        ]);
+        let got = worth(&all, &PlanPins::default());
+        assert_eq!(got.latest, ["gate", "two"].map(item_id).into());
+        assert!(got.dead.is_empty());
     }
 }

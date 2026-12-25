@@ -288,7 +288,9 @@ a timer or a count of runs.
   (`leidangr::runners::sizing_table::resolve`). The keys of the old admission (`cap-margin`, `reserve-margin`,
   `warm-reserve`, `hold-margin`, `hold-floor`, `probe-start`, `unit-mib`, `light-cap`, `oom-bump`, `free-share`,
   `settle`, `danger-settle`) are refused by name (`sizing_table::DEAD_KEYS`; the allocator design, step 9): the
-  machine's controller replaced them, and `merge` is refused in the same way (nothing merges: a build starts from a result), and `SizingSettings` has no field of them (the design's §5.7). The fixed figure
+  machine's controller replaced them, and `SizingSettings` has no field of them (the design's §5.7). The table `merge` is
+  an old key too (`OLD_SIZING_KEYS`), but it is passed over for one more install and the rest of the table holds: the
+  settings layer gives one problem that names it (`hattr::load::old_keys`). The fixed figure
   that remains is a constant: `estimate::OOM_BUMP`. The keys of the second estimator's prune (`cold-runs`,
   `heavy-units`, `keep-warm`, `keep-for`) went with it (2026-12-21): the settings layer refuses them as unknown keys.
 - **A frozen job keeps its freeze when a `serve` starts**: the attempt's `control` record says the freeze stands, and

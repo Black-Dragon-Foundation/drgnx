@@ -1993,16 +1993,17 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   of its own, so before this every artifact was valued by the prior, and a 0.7 GB input that cost minutes looked as
   cheap per byte as anything else.
 - **A budget that cannot be met takes no live item, and says so.** Step 2 of the plan (`forseti::disk::plan::plan_noted`)
-  removes what is free (not active, not pinned, not queued, not the newest pool folder of a stage, not within `min-age`),
-  the items that are cheap to make again first. In one class the role that is most over its budget goes first: the quota
+  removes what is free (not active, not pinned, not queued, not within `min-age`),
+  the items that are cheap to make again first. In one class the newest result of each stage goes last (see below), and the
+  role that is most over its budget goes first: the quota
   is split between the roles (`forseti::disk::roles::role_budgets`) in the ratio of what their newest folders hold, so no
-  setting exists. A newest folder never goes for a quota. When the free items cannot cover the bytes over the quota, the
+  setting exists. When the free items cannot cover the bytes over the quota, the
   step takes only the dead items (`PlanPins::dead`) and none of the live ones: they would be lost for nothing, and what
-  the next check needs is among them (the desktop's passes took the gate's inputs again and again for a `total` that the
-  newest folders kept unmet). Steps 4 (a kind's `max`) and 5 (`total`) follow the same rule; steps 1 and 3 (free space)
+  the next check needs is among them (the desktop's passes took the gate's inputs again and again for a `total` that
+  stayed unmet). Steps 4 (a kind's `max`) and 5 (`total`) follow the same rule; steps 1 and 3 (free space)
   do not. Each unmet budget is a `Shortfall` (`Budget`: quota, max of a kind, total), naming the biggest pool folder that
   stays (`PoolFolder`) and the biggest item that stays (with its role) and what holds it (`HeldBy`: a running job, a queued job,
-  the newest pool folder of its stage (`PlanPins::newest`, which yields as a queued job's pin does), the user's pin, the
+  the user's pin, the
   item's `min-age`, or the blob store); the words are `HeldBy::words`, the same on the log, in `runner disk` and in a
   job's wait text. The runner keeps the first of a pass (`DiskState::short`), tells the log
   once per holder, and carries it in the `disk` report (`quota_short`; `runner disk`, the machine block of `jobs
@@ -2018,6 +2019,12 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   item goes for them. An entry whose maker is alive (its maker's lock or the item's claim is held: the entry comes
   before the folder, R1) is never dropped. `reconcile` uses the same rule. The free-space timer runs only while a job or an offer waits for
   disk, so an idle runner depends on these two events.
+- **The newest result of each stage goes last, and is not protected.** The next build of a stage starts from the newest result
+  of its partition and share, so a removal of it costs a cold build. `results::worth` names its parts (`PlanPins::latest`), and
+  each step of the plan takes them after every other output, job folder, build dir and slot, whatever their value; a class
+  over its share does not give them before that. They go before the caches and the images. The worktree that made
+  a result does not count. Tests: `the_newest_result_of_each_stage_goes_last_of_the_outputs`,
+  `the_newest_result_of_each_stage_is_the_latest`.
 - **Results follow the toolchain.** The hub's pins carry `toolchain:sha256:<hex>` for each running or queued job (an image
   artifact's key, or a pulled image's platform digest: the toolchain in a result's partition). A toolchain is live when a pin
   names it, or when the newest build of its project, trust, role and output used it, so an idle runner keeps what it built

@@ -264,7 +264,6 @@ comes from these keys:
 | `cache-margin-mib` | 1024 | the memory over a job's need kept for the file cache (a frozen job goes on only with this much more free) |
 | `head-wait-windows` | 3 | the windows (2 s each) the head of the queue waits before one runner drains for it |
 | `owed-share` | 1.0 | the share of the young jobs' growth still to come that a runner keeps back from new jobs |
-| `merge` | see below | the merges of a runner's build-output folders: how many run at once and when (a machine's own; a project may not change it) |
 | `history` | see below | how many past runs each estimate reads (a project may not change it) |
 | `link` | `{ ping-s = 10, lost-s = 45 }` | the hub's link to a runner: a ping every `ping-s` seconds each way, and a link with no frame for `lost-s` seconds (at least twice `ping-s`) is lost; a change applies at the next link (a machine's own) |
 | `store` | `{ depth-max = 256, age-max-s = 30, ask-bound-s = 30 }` | the job store's writer: new starts wait while more than `depth-max` batches or a batch older than `age-max-s` seconds are not written, and go on at half of both; an ask that waits on the writer ends after `ask-bound-s` seconds (a machine's own) |
@@ -285,21 +284,6 @@ paused job goes on under `under` percent, or after `look` windows in which the p
 | `cpu-cold-kept` | 20 | the cold passes of a key and machine that the history keeps for the CPU limit |
 | `cpu-limit-floor-s` | 120 | the least a learned CPU limit is, in CPU seconds |
 
-`[jobs.sizing.merge]` (or `[jobs.sizing.machine.NAME.merge]`) sets how a runner merges the layers of its build-output
-folders. A folder that a waiting job needs merges first (the highest priority, then the job with the most jobs after it)
-and at once, whatever the disk's IO pressure: only `max` bounds such merges. The other merges run in parallel while the
-pressure stays under `io-target`, and a merge no job waits for runs only while the disk is quiet:
-
-| Key | Default | What it sets |
-|---|---|---|
-| `io-target` | 30 | the IO full pressure, percent, under which one more merge may run at once (a merge that a job waits for does not wait for it) |
-| `quiet` | `{ enter = 10, leave = 20 }` | a merge no job waits for starts under `enter` percent and stops at `leave` |
-| `rise-pct` | 50 | a merge whose file calls are this much slower than that folder's usual makes one merge less run at once |
-| `step` | 1 | how many more merges may run at once after a merge that ended well |
-| `max` | 4 | the most merges at once |
-| `stack-max` | 8 | the most layers a new job stacks on instead of waiting for a merge (the file system may allow fewer) |
-| `drain-at` | half the stack bound, at least 2 | the stack depth at which a folder's merge runs as soon as no job holds it (new jobs still stack on it up to the stack bound) |
-
 `jobs why J` shows the sizing of a job's key, from the same figure that its grant holds: `estimate for a cold run: memory
 p95 17000 MiB, wall p95 600 s, parallelism 6` (or `unknown`), the `need` (`need: 17000 MiB (the memory p95 of its key)`;
 on a machine that can pause a job, `need: about 12000 MiB (three of four runs of its key stay under it), up to 17000 MiB`;
@@ -318,6 +302,11 @@ The keys `cap-margin`, `reserve-margin`, `warm-reserve`, `hold-margin`, `hold-fl
 `light-cap`, `oom-bump`, `free-share`, `settle`, `danger-settle`, `probes` and `heavy-share` are gone: each machine's
 controller replaced them. A table that still has one is refused with the key's name (`jobs.sizing.cap-margin: the
 machine's controller replaced this key …: remove it`).
+
+The table `merge` does nothing now: a build starts from the result of an earlier build, and nothing merges. A table that still
+has it keeps its other keys, and the hub shows one line that names the old key (`jobs.sizing.merge is an old key that does
+nothing now …: remove it`). The next version does not know the key. The same is true for
+`disk.kinds.output.max-folders`.
 
 A key that is no sizing setting (a typo like `owed-shar`, in the table or in a `[jobs.sizing.machine.NAME]` table) is
 refused when you set the table, and the error names it (`machine.desktop.evict-mx: not a sizing setting`). A table set

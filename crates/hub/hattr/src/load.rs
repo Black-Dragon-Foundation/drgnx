@@ -335,6 +335,7 @@ pub(crate) fn assemble(stack: &skipan::Settings, read: &LastRead) -> Loaded {
     let (providers, skipped) = providers::table(&d.presets, &values.ai_providers);
     let mut problems: Vec<Problem> = read.problems.iter().map(|t| problem(t)).collect();
     problems.extend(skipped_problems(skipped));
+    problems.extend(old_keys(&snap, &values));
     let mut kept = Kv::default();
     for s in RUNTIME.iter().filter(|s| s.on_error == OnError::LastGood) {
         if snap
@@ -351,6 +352,41 @@ pub(crate) fn assemble(stack: &skipan::Settings, read: &LastRead) -> Loaded {
         providers,
         problems,
         kv: kept,
+    }
+}
+
+/// One problem for each key that an earlier version had and that does nothing now, where SNAP's files or VALUES have it.
+fn old_keys(snap: &SettingsSnapshot, values: &RuntimeValues) -> Vec<Problem> {
+    let mut out = vec![];
+    if let Some(key) = overrides::old_sizing_key(&values.jobs_sizing) {
+        out.push(old_key(snap, "jobs.sizing", &format!("jobs.sizing.{key}")));
+    }
+    let folders = crate::disk::OLD_MAX_FOLDERS;
+    if snap
+        .provenance(folders)
+        .is_ok_and(|p| p.level != Level::BuiltIn)
+    {
+        out.push(old_key(snap, folders, folders));
+    }
+    out
+}
+
+/// The problem of the old key KEY, which the value of SETTING holds.
+fn old_key(snap: &SettingsSnapshot, setting: &str, key: &str) -> Problem {
+    let source = snap.provenance(setting).ok().map(|p| p.source);
+    let (at, line) = match source {
+        Some(skipan::Source::File { path, line }) => {
+            (format!("{}:{line}: ", path.display()), Some(line))
+        }
+        _ => (String::new(), None),
+    };
+    Problem {
+        setting: RUNTIME.iter().map(|s| s.name).find(|n| *n == setting),
+        line,
+        text: format!(
+            "{at}`{key}` is an old key that does nothing now (the runners keep the results of builds): remove it; the next \
+             version does not know it"
+        ),
     }
 }
 

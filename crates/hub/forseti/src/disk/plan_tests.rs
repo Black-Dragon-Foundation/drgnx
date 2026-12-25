@@ -310,6 +310,61 @@ fn the_free_items_of_the_role_over_its_budget_go_first() {
     assert_eq!(ids(&got), [g_old], "{got:?}");
 }
 
+/// [D] pure: the newest result of each stage is the last output to go, in the quota's step, at the stop floor, below `F_low`
+/// and over `total`: after the ended job folders, the idle slots and the older results, whatever their value, their age and
+/// the share of their class. It is an order and no protection: when the others are not enough, it goes too, before the caches.
+#[test]
+fn the_newest_result_of_each_stage_goes_last_of_the_outputs() {
+    // the newest result has the lowest value of all (big, old, cheap), and its class is far over its share
+    let items = [
+        e("part:new", ItemKind::Output, 40_000, OLD - DAY_S, 1.0),
+        e("part:old", ItemKind::Output, 5_000, OLD, 900.0),
+        e("part:gone-tree", ItemKind::Output, 5_000, OLD, 900.0),
+        e("jobs/x.1", ItemKind::JobFolder, 5_000, OLD, 900.0),
+        e("slot:s", ItemKind::Slot, 5_000, OLD, 900.0),
+        e("cache:cargo-home", ItemKind::Cache, 1_000, OLD, 1.0),
+    ];
+    let mut pn = pins(&[], &[], &[]);
+    pn.latest.insert("part:new".into());
+    let policy = |f: &dyn Fn(&mut DiskPolicy)| {
+        let mut p = pol();
+        (p.reserve, p.quota, p.total) = (0, None, 1_000 * GB);
+        f(&mut p);
+        p
+    };
+    // what the others free alone (20 GB), and 1 GB more than that
+    for (more, last) in [(0, false), (GB, true)] {
+        let need = 20 * GB + more;
+        let cases = [
+            ("quota", 90, policy(&|p| p.quota = Some(61 * GB - need))),
+            ("total", 90, policy(&|p| p.total = 61 * GB - need)),
+            ("stop floor", 0, policy(&|p| p.stop_floor = need)),
+            (
+                "clean-below",
+                0,
+                policy(&|p| (p.stop_floor, p.clean_below, p.clean_to) = (0, need, need)),
+            ),
+        ];
+        for (step, free, p) in cases {
+            let got = run(&pass(free, true), &items, &pn, &p);
+            let got = ids(&got);
+            let mut first: Vec<&str> = got.iter().take(4).copied().collect();
+            first.sort_unstable();
+            assert_eq!(
+                first,
+                ["jobs/x.1", "part:gone-tree", "part:old", "slot:s"],
+                "{step}: {got:?}"
+            );
+            assert_eq!(
+                got.get(4).copied(),
+                last.then_some("part:new"),
+                "{step}: {got:?}"
+            );
+            assert_eq!(got.len(), if last { 5 } else { 4 }, "{step}: {got:?}");
+        }
+    }
+}
+
 /// [D] pure (cache design P1) A quota is split in the ratio of the roles' demands, never below a role's demand while the
 /// demands fit it; a role with no demand has none.
 #[test]

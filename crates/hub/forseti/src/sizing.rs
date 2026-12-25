@@ -38,6 +38,10 @@ pub const SIZING_KEYS: [&str; 26] = [
     "store",
 ];
 
+/// The keys of `jobs.sizing` that an earlier version had and that do nothing now. A table with one is read for one more
+/// install, with a line that names the key, so an update never drops the rest of the table.
+pub const OLD_SIZING_KEYS: [&str; 1] = ["merge"];
+
 /// The runner link's timers (`jobs.sizing.link`, R14 of the control-loops inventory; a machine may set its own): the hub pings
 /// the runner every `ping-s` seconds, and each side calls the link lost after `lost-s` seconds without a frame. The hub
 /// reads them when a link starts; the runner gets them in the `machine` frame. A runner that has no `machine` frame yet
