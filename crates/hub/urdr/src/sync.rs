@@ -339,11 +339,11 @@ impl Syncer {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, checkpoint, flush};
+    use super::{Kind, checkpoint, cut, flush};
     use crate::Connection;
 
-    /// The flush on SQLite's own handle, with commits going on at another connection: it answers, and the file is whole. It
-    /// drops no lock: the other connection goes on, and the file opens again with all rows.
+    /// The flush on SQLite's own handle, with commits going on at another connection: it answers, the other
+    /// connection goes on, and the file opens again whole, with all rows.
     #[test]
     fn the_file_is_flushed_while_another_connection_writes() {
         const ROWS: i64 = 300;
@@ -394,6 +394,38 @@ mod tests {
     /// A database with no file has no handle to flush: an error, never a call through a null pointer and never a success.
     #[test]
     fn a_database_without_a_file_is_an_error() {
-        assert!(flush(&Connection::open_in_memory().unwrap()).is_err());
+        let conn = Connection::open_in_memory().unwrap();
+        assert!(flush(&conn).is_err());
+        assert!(cut(&conn).is_err(), "a cut flushes, and its error ends it");
+    }
+
+    /// Catches: a cut whose copies had left something held the writes only when nothing was left. With commits that follow
+    /// each other that moment does not come. Here an old read keeps the copies from their end, and the cut must have waited
+    /// for it: only the last step answers "busy".
+    #[test]
+    fn a_cut_takes_the_last_step_also_when_the_copies_left_something() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("cut.db");
+            eitri::create_new(b, &path, 0o600).unwrap();
+            let writer = crate::open::open_maintenance(&path).unwrap();
+            writer
+                .execute_batch("pragma journal_mode=wal; create table t(x blob)")
+                .unwrap();
+            let reader = crate::open_readonly(&path).unwrap();
+            let old = reader.unchecked_transaction().unwrap();
+            old.query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))
+                .unwrap();
+            writer
+                .execute("insert into t values (randomblob(9000))", [])
+                .unwrap();
+            let conn = crate::open::open_maintenance(&path).unwrap();
+            let left = checkpoint(&conn, Kind::Passive).unwrap();
+            assert!(left.done < left.log && !left.busy, "{left:?}");
+            assert!(cut(&conn).unwrap().busy);
+            drop(old);
+            assert_eq!(cut(&conn).unwrap().log, 0);
+        })
+        .unwrap();
     }
 }

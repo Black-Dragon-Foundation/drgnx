@@ -425,20 +425,26 @@ fn the_log_is_cut_when_the_question_that_held_it_ends_with_no_new_write() {
         saman::entry(|b| {
             let (dir, else_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let disks = Disks::default();
-            let (store, h) = open_on(b, dir.path(), 4 * MIB, None, &disks);
-            let (other, o) = open_on(b, else_dir.path(), 4 * MIB, None, &disks);
+            // under the size that asks for a checkpoint of its own: only cuts are counted
+            let (store, h) = open_on(b, dir.path(), MIB, None, &disks);
+            let (other, o) = open_on(b, else_dir.path(), MIB, None, &disks);
             saman::block_on_current(async {
-                write(&h, 1).await;
+                write(&h, 0).await;
                 let (question, release) = if of_another_store {
                     let file = Some(dir.path().join("log.db"));
                     asks(&o, "select count(*) from other.t", file).await
                 } else {
                     asks(&h, "select count(*) from t", None).await
                 };
-                // the last write asks for a cut and for a checkpoint: both have run, and the question held the log
-                write(&h, 5).await;
-                until("the cut was tried", || async { h.checkpoints() >= 2 }).await;
-                assert!(log_size(dir.path()).await >= 4 * MIB);
+                write(&h, 1).await;
+                until("the cut was tried", || async { h.checkpoints() >= 1 }).await;
+                // longer than all tries take that wait for no read (50 ms each)
+                for _ in 0..60 {
+                    write(&h, 0).await;
+                    stund::real::sleep(Duration::from_millis(5)).await;
+                }
+                assert_eq!(h.checkpoints(), 1, "the next try waits for the question");
+                assert!(log_size(dir.path()).await >= MIB);
                 drop(release);
                 question.await.unwrap();
                 until("the log is cut when the question has ended", || async {
@@ -551,8 +557,14 @@ fn a_cut_that_failed_is_not_asked_again_by_each_commit() {
             for _ in 0..10 {
                 write(&h, 0).await;
             }
-            // it has its turn only when no cut runs
-            write(&h.background(), 0).await;
+            // it has its turn only when no cut runs, and nothing but the report of the cut wakes the store for it
+            let work = h.background();
+            let waits = saman::spawn("urdr-test", async move { write(&work, 0).await });
+            until("the background work goes on", || async {
+                waits.is_finished()
+            })
+            .await;
+            waits.await.unwrap();
             assert_eq!(h.checkpoints(), tries, "small commits ask for no cut");
             let named = "the log was not cut two times";
             let said = || String::from_utf8_lossy(&saman::lock(&log)).contains(named);
