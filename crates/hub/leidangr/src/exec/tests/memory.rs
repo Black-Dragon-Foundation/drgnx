@@ -6,9 +6,11 @@ use serde_json::json;
 
 /// The ended jobs of the generated store: what `jobs.ended-days` keeps of a busy week.
 const JOBS: usize = 7500;
-/// How much more the process may hold at rest, and at its peak, than before it opened the store.
-const REST_MIB: u64 = 400;
-const PEAK_MIB: u64 = 600;
+/// How much more the process may hold at rest, and at its peak, than before it opened the store. The store keeps each
+/// job once (about 450 MiB for these, measured 2026-12-25: 452 at rest, 545 at the peak); one more copy of them breaks
+/// the bound. With the copies of before it was 1,670 at rest and 1,834 at the peak.
+const REST_MIB: u64 = 550;
+const PEAK_MIB: u64 = 700;
 
 /// A field of this process's `/proc/self/status`, in MiB.
 fn status_mib(b: &saman::Blocking, field: &str) -> u64 {
