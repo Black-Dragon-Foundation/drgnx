@@ -6,7 +6,8 @@ use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const BUSY: Duration = Duration::from_secs(5);
+/// How long a connection waits for a lock of another one.
+pub(crate) const BUSY: Duration = Duration::from_secs(5);
 
 /// How long [`open_store_within`] sleeps between two looks at a file another connection holds.
 const BUSY_POLL: Duration = Duration::from_millis(50);
@@ -264,6 +265,9 @@ pub fn open_store_within(
     };
     match opened {
         (Some(conn), _) => {
+            // the open waits by itself (above); from now on a write that meets the sync thread's cut of the log waits for it
+            // (a moment: `sync::CUT_HOLD` and the copy of a small rest) and does not fail as "locked"
+            conn.busy_timeout(BUSY)?;
             keys_on(&conn)?;
             Ok(conn)
         }

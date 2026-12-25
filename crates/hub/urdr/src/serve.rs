@@ -153,8 +153,8 @@ pub(crate) use crate::thread::Lane;
 /// A message to the store thread.
 pub(crate) enum Job {
     Run(Lane, Req),
-    /// A checkpoint ran: the frames in the log, and the frames it copied back (the sync thread's report).
-    Checkpointed(u64, u64),
+    /// A checkpoint ended (the sync thread's report). It also wakes the thread: background work can wait for it.
+    Checkpointed(crate::sync::Ran),
     /// A `TRUNCATE` checkpoint, asked of the sync thread; it answers whether the log was cut to nothing.
     Truncate(oneshot::Sender<Result<bool>>),
     Stop,
@@ -176,7 +176,8 @@ pub(crate) struct Waiting {
 impl Waiting {
     pub(crate) fn take(&mut self, job: Job) {
         match job {
-            Job::Checkpointed(log, done) => self.checkpointed = Some((log, done)),
+            Job::Checkpointed(Some(frames)) => self.checkpointed = Some(frames),
+            Job::Checkpointed(None) => {}
             Job::Run(Lane::Interactive, req) => self.interactive.push_back(req),
             Job::Run(Lane::Background, req) => self.background.push_back(req),
             Job::Truncate(reply) => self.truncates.push(reply),
@@ -309,6 +310,8 @@ pub(crate) struct Serve {
     pub(crate) acks: watch::Sender<Seq>,
     /// What the thread runs now (the handles' [`crate::Handle::running`]).
     pub(crate) running: crate::thread::Running,
+    /// The record of the reads that run on the stores of the same disks: a request counts as one.
+    pub(crate) reads: crate::running::Reads,
     /// The version of the file (the handles' [`crate::Handle::version`]): this thread is its one writer.
     pub(crate) version: Arc<AtomicU64>,
     /// The file's lease: dropped after the connection closes.
@@ -335,6 +338,7 @@ pub(crate) struct Parts {
     pub(crate) track: Track,
     pub(crate) acks: watch::Sender<Seq>,
     pub(crate) running: crate::thread::Running,
+    pub(crate) reads: crate::running::Reads,
     pub(crate) version: Arc<AtomicU64>,
     pub(crate) lease: Option<Lease>,
 }
@@ -354,6 +358,7 @@ impl Serve {
             track: p.track,
             acks: p.acks,
             running: p.running,
+            reads: p.reads,
             version: p.version,
             lease: p.lease,
             floor: 0,
@@ -397,6 +402,8 @@ impl Serve {
                 Some(req) => Some((Lane::Interactive, req)),
                 // asked of the sync thread, which flushes on a connection of its own: nothing here waits
                 None if keeper.ask_if_due() => continue,
+                // the log is at its limit: the report of its cut wakes the thread. At a stop all that waits is written
+                None if keeper.is_cutting() && !waiting.stopping => None,
                 None => {
                     let depth = waiting.background.len();
                     let req = waiting.background.pop_front();
@@ -419,6 +426,8 @@ impl Serve {
                 }
                 continue;
             };
+            // a request of the owner holds the file too, a read as well as a write
+            let _runs = self.reads.begin();
             match req.kind {
                 Kind::Read => self.read(req, &mut keeper, beat),
                 Kind::After(seq) if seq > self.floor => match self.refusal() {

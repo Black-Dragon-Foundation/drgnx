@@ -28,11 +28,19 @@ impl Frames {
     }
 
     /// A checkpoint saw LOG frames in the log and copied DONE of them back. A report of more frames than the commits
-    /// told of is of another log (this one was restarted since): it says nothing of this log.
+    /// told of is of another log (this one was restarted since): it says nothing of this log. A report of no frame is of a
+    /// log that was cut to nothing.
     pub(crate) fn checkpointed(&mut self, log: u64, done: u64) {
-        if log <= self.total {
+        if log == 0 {
+            *self = Frames::default();
+        } else if log <= self.total {
             self.backfilled = done.min(log);
         }
+    }
+
+    /// The frames in the log, copied back or not: the size of its file.
+    pub(crate) fn total(&self) -> u64 {
+        self.total
     }
 
     /// The frames that no checkpoint has copied back.
@@ -77,6 +85,19 @@ mod tests {
         assert_eq!(f.committed(3), 3, "the frames of this commit alone");
         assert_eq!(f.pending(), 3);
         assert_eq!(f.committed(10), 7);
+    }
+
+    /// A log that was cut to nothing holds no frame, and none of it waits: before, all its frames counted as pending again
+    /// until the next commit.
+    #[test]
+    fn a_log_that_was_cut_holds_nothing() {
+        let mut f = Frames::default();
+        f.committed(500);
+        f.checkpointed(500, 500);
+        f.checkpointed(0, 0);
+        assert_eq!((f.total(), f.pending()), (0, 0));
+        assert_eq!(f.committed(3), 3);
+        assert_eq!(f.pending(), 3);
     }
 
     /// A report of a log that this log's commits do not reach is of an older one: it changes nothing.

@@ -4,10 +4,18 @@
 //! The thread here owns a connection of its own and runs it, so no request, read or commit of the store's owner thread
 //! waits for the flush. It reports each checkpoint (the frames the log held, the frames it copied back) to the store's
 //! thread, whose pressure measure is that report ([`crate::pressure::Event::Checkpointed`]).
+//!
+//! A `PASSIVE` checkpoint copies what there is, and SQLite begins the log again only when a write finds all of it copied
+//! and no question on an older state. In a long run of writes that moment does not come, and the log grew without an end. So a
+//! log at its limit is **cut** ([`Syncer::cut`]), and the store takes no background work until the cut has ended.
+//!
+//! The last step of a cut holds the store's writes, so it waits only a moment ([`CUT_HOLD`]). When a question holds the log
+//! for longer, the cut is tried again as soon as the reads that ran have ended ([`crate::running`]).
 
 use crate::{Connection, Error, Result};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 /// What a test holds the sync thread with: it runs before each checkpoint.
 pub(crate) type Before = Arc<dyn Fn() + Send + Sync>;
@@ -54,6 +62,86 @@ enum Msg {
     Passive,
     /// A `TRUNCATE` checkpoint, whose answer (whether the log was cut to nothing) goes to the sender.
     Truncate(tokio::sync::oneshot::Sender<Result<bool>>),
+    /// The log is at its limit: everything copied back, then the log cut to nothing. When that fails, the reads that run are
+    /// waited for and it is tried again, WAITS times at most.
+    Cut { waits: u8 },
+}
+
+/// How many times a cut that a read held waits for the end of the reads that run. The first wait is for the reads of an older
+/// state, which keep the newest frames from being copied back. The second is for those that began meanwhile. A cut that
+/// fails after both is held by a reader outside this process, whose end is no event, or by long questions that overlap: the
+/// background work goes on, and a commit asks again when the log has grown by a quarter of its limit.
+pub(crate) const CUT_WAITS: u8 = 2;
+
+/// How many `PASSIVE` checkpoints a cut runs at most, until one leaves nothing to copy: each copies what was committed while
+/// the one before ran.
+const CUT_COPIES: usize = 3;
+
+/// What the store is told of a checkpoint: the frames that the log held, and how many of them it copied back; none when it
+/// did not run (its thread is told all the same: work can wait for its end).
+pub(crate) type Ran = Option<(u64, u64)>;
+
+/// How long the last step of a cut waits for the reads that hold the log, with the store's writes held: long enough for the
+/// questions that overlap in usual work, and with the flush well under the 250 ms that a control call may take. SQLite
+/// gives no event for the end of its locks; a read that runs longer is waited for by its own event ([`crate::running`]).
+const CUT_HOLD: Duration = Duration::from_millis(50);
+
+/// The database file of CONN on the disk, with the store's writes going on. A `PASSIVE` checkpoint flushes it only when no
+/// commit came during its copy; without this, a store with steady writes leaves the whole flush (300 ms for 64 MiB on a
+/// usual SSD) to the last step of a cut, which holds the writes.
+///
+/// It uses SQLite's own handle of the file. A second open of the file is no way: its close drops the locks that this
+/// process holds on it.
+pub(crate) fn flush(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::ffi;
+    let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
+    // SAFETY: `conn` is open for the whole call, and only this thread uses it (a `Connection` is not `Sync`), so no other
+    // statement runs on it. SQLite writes the handle of the main database's file into `file`; the handle belongs to the
+    // connection and lives as long as it. A null handle, or one without methods (a file that is not open), is an error and
+    // is not called. `xSync` gets its own handle and a flag of its documented set.
+    let rc = unsafe {
+        let asked = ffi::sqlite3_file_control(
+            conn.handle(),
+            c"main".as_ptr(),
+            ffi::SQLITE_FCNTL_FILE_POINTER,
+            std::ptr::from_mut(&mut file).cast(),
+        );
+        let sync = file
+            .as_ref()
+            .and_then(|f| f.pMethods.as_ref())
+            .and_then(|m| m.xSync);
+        match sync {
+            _ if asked != ffi::SQLITE_OK => asked,
+            Some(sync) => sync(file, ffi::SQLITE_SYNC_NORMAL),
+            None => ffi::SQLITE_MISUSE,
+        }
+    };
+    if rc == ffi::SQLITE_OK {
+        Ok(())
+    } else {
+        Err(rusqlite::Error::SqliteFailure(ffi::Error::new(rc), None))
+    }
+}
+
+/// The log cut to nothing on CONN, if no read holds it for long (the report says whether it is). `PASSIVE` checkpoints do the
+/// long part first, and the database file is flushed, with the store's writes going on. Then `TRUNCATE` holds the writes, so
+/// no commit comes: it copies and flushes the small rest, and waits at most [`CUT_HOLD`] for the reads that began before all
+/// was copied. A read that begins after that uses the database file alone and holds nothing, so questions that overlap
+/// without an end do not stop a cut.
+fn cut(conn: &Connection) -> rusqlite::Result<Report> {
+    let mut copied = checkpoint(conn, Kind::Passive)?;
+    for _ in 1..CUT_COPIES {
+        if copied.done == copied.log {
+            break;
+        }
+        copied = checkpoint(conn, Kind::Passive)?;
+    }
+    // last, so that what the copies wrote is on the disk before the writes are held; an error ends the cut
+    flush(conn)?;
+    conn.busy_timeout(CUT_HOLD)?;
+    let ran = checkpoint(conn, Kind::Truncate);
+    conn.busy_timeout(crate::open::BUSY)?;
+    ran
 }
 
 /// A checkpoint asked of the sync thread on TX, unless one is asked and not run yet (PENDING): never waited for.
@@ -63,12 +151,24 @@ fn ask(pending: &AtomicBool, tx: &std::sync::mpsc::Sender<Msg>) {
     }
 }
 
+/// A cut of the log asked of the sync thread on TX, unless one is asked and has not ended (CUTTING): never waited for. The
+/// answer is whether this ask was the one.
+fn ask_cut(cutting: &AtomicBool, tx: &std::sync::mpsc::Sender<Msg>) -> bool {
+    let taken = !cutting.swap(true, Ordering::AcqRel);
+    if taken {
+        saman::delivered(tx.send(Msg::Cut { waits: CUT_WAITS }), "urdr cut ask");
+    }
+    taken
+}
+
 /// The store's sync thread: it owns a connection of its own and runs the WAL's checkpoint, the one flush of a store in
 /// WAL mode with `synchronous=NORMAL`.
 pub(crate) struct Syncer {
-    tx: std::sync::mpsc::Sender<Msg>,
+    tx: Arc<std::sync::mpsc::Sender<Msg>>,
     /// A checkpoint is asked and not run yet: a second ask changes nothing.
     pending: Arc<AtomicBool>,
+    /// A cut of the log is asked and has not ended.
+    cutting: Arc<AtomicBool>,
     thread: std::thread::JoinHandle<()>,
     /// The fault drill's way to ask this thread for a checkpoint now (test-hooks; the drill's hold keeps it weakly, and
     /// [`Syncer::end`] drops it before the join, so it never keeps the thread's channel open).
@@ -78,45 +178,99 @@ pub(crate) struct Syncer {
 
 impl Syncer {
     /// The thread on PATH; COUNTED is how many checkpoints it has run; BEFORE runs ahead of each one. REPORT is told, after
-    /// each checkpoint and before it is counted, how many frames the log held and how many the checkpoint copied back.
+    /// each checkpoint and before it is counted, how many frames the log held and how many the checkpoint copied back. A log
+    /// that is at LIMIT bytes already (a program before this one left it) is cut at once. READS records the reads that can
+    /// hold the log.
     pub(crate) fn start(
         path: &std::path::Path,
+        limit: u64,
+        reads: crate::running::Reads,
         counted: Arc<AtomicU64>,
         before: Option<Before>,
-        report: Box<dyn Fn(u64, u64) + Send>,
+        report: Box<dyn Fn(Ran) + Send>,
     ) -> Result<Syncer> {
         let conn = crate::open::open_maintenance(path)?;
         let (tx, rx) = std::sync::mpsc::channel::<Msg>();
+        let tx = Arc::new(tx);
         let pending = Arc::new(AtomicBool::new(false));
         let asked = pending.clone();
+        let cutting = Arc::new(AtomicBool::new(false));
+        let cuts = cutting.clone();
+        // weak: the thread ends when its owner drops the sender, also while a cut waits
+        let again = Arc::downgrade(&tx);
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
         let thread = saman::spawn_thread("urdr-sync", move |b| {
             crate::thread::mark_own_thread();
+            if eitri::fs::metadata(b, &wal).is_ok_and(|m| m.len() >= limit)
+                && let Some(tx) = again.upgrade()
+            {
+                ask_cut(&cuts, &tx);
+            }
+            // the asked cuts, one after the other, that did not cut the log
+            let mut failed = 0_u32;
             while let Ok(msg) = saman::recv(b, &rx) {
                 if let Some(before) = &before {
                     before();
                 }
                 // PASSIVE: a reader that holds the WAL never makes it wait; what it could not copy stays for the next one.
                 // TRUNCATE (asked): everything back, the log cut to nothing. The log's frames are -1 outside WAL mode.
-                let (kind, reply) = match msg {
-                    Msg::Passive => (Kind::Passive, None),
-                    Msg::Truncate(reply) => (Kind::Truncate, Some(reply)),
-                };
-                let ran = checkpoint(&conn, kind);
-                match &ran {
-                    Ok(Report { log, done, .. }) => {
-                        if let (Ok(log), Ok(done)) = (u64::try_from(*log), u64::try_from(*done)) {
-                            report(log, done);
+                let passive = matches!(msg, Msg::Passive);
+                let (ran, reply) = match msg {
+                    Msg::Passive => (checkpoint(&conn, Kind::Passive), None),
+                    Msg::Truncate(reply) => (checkpoint(&conn, Kind::Truncate), Some(reply)),
+                    Msg::Cut { waits } => {
+                        let ran = cut(&conn);
+                        match (&ran, waits.checked_sub(1)) {
+                            // a cut log has no frame
+                            (Ok(r), Some(waits)) if r.log != 0 => {
+                                let again = again.clone();
+                                reads.after_these(Box::new(move || {
+                                    if let Some(tx) = again.upgrade() {
+                                        saman::delivered(
+                                            tx.send(Msg::Cut { waits }),
+                                            "urdr cut again",
+                                        );
+                                    }
+                                }));
+                            }
+                            (end, _) => {
+                                failed = match end {
+                                    Ok(r) if r.log == 0 => 0,
+                                    _ => failed.saturating_add(1),
+                                };
+                                if failed == 2 {
+                                    tracing::warn!(
+                                        file = %wal.display(),
+                                        bytes = eitri::fs::metadata(b, &wal).map_or(0, |m| m.len()),
+                                        error = ran.as_ref().err().map(tracing::field::display),
+                                        "urdr: the log was not cut two times: another program reads the store, a question \
+                                         runs for long, or the disk gave an error; the log grows until that ends"
+                                    );
+                                }
+                                // before the report: the store that it wakes finds the cut ended
+                                cuts.store(false, Ordering::Release);
+                            }
                         }
+                        (ran, None)
                     }
-                    Err(e) => tracing::debug!(error = %e, "urdr: a checkpoint did not run"),
-                }
+                };
+                report(match &ran {
+                    Ok(Report { log, done, .. }) => {
+                        u64::try_from(*log).ok().zip(u64::try_from(*done).ok())
+                    }
+                    Err(e) => {
+                        tracing::debug!(error = %e, "urdr: a checkpoint did not run");
+                        None
+                    }
+                });
                 // counted before the answer: an asker that has its answer sees its checkpoint in the count
                 counted.fetch_add(1, Ordering::Relaxed);
                 if let Some(reply) = reply {
                     let answer = ran.map(|r| !r.busy).map_err(Error::from);
                     saman::delivered(reply.send(answer), "urdr truncate reply");
                 }
-                if kind == Kind::Passive {
+                if passive {
                     asked.store(false, Ordering::Release);
                 }
             }
@@ -131,10 +285,21 @@ impl Syncer {
         Ok(Syncer {
             tx,
             pending,
+            cutting,
             thread,
             #[cfg(feature = "test-hooks")]
             asker,
         })
+    }
+
+    /// The log is at its limit: a cut is asked, unless one is asked already (false). Never waited for here.
+    pub(crate) fn cut(&self) -> bool {
+        ask_cut(&self.cutting, &self.tx)
+    }
+
+    /// Whether a cut is asked and has not ended.
+    pub(crate) fn is_cutting(&self) -> bool {
+        self.cutting.load(Ordering::Acquire)
     }
 
     /// A checkpoint is due: asked of the sync thread, never waited for.
@@ -169,5 +334,98 @@ impl Syncer {
         if saman::join(b, thread).is_err() {
             tracing::warn!("a urdr sync thread panicked");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Kind, checkpoint, cut, flush};
+    use crate::Connection;
+
+    /// The flush on SQLite's own handle, with commits going on at another connection: it answers, the other
+    /// connection goes on, and the file opens again whole, with all rows.
+    #[test]
+    fn the_file_is_flushed_while_another_connection_writes() {
+        const ROWS: i64 = 300;
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("flush.db");
+            eitri::create_new(b, &path, 0o600).unwrap();
+            let writer = crate::open::open_maintenance(&path).unwrap();
+            writer
+                .execute_batch("pragma journal_mode=wal; create table t(x blob)")
+                .unwrap();
+            let conn = crate::open::open_maintenance(&path).unwrap();
+            let (began, begun) = std::sync::mpsc::channel::<()>();
+            let work = saman::spawn_thread("urdr-test-writes", move |_b| {
+                for i in 0..ROWS {
+                    writer
+                        .execute("insert into t values (randomblob(9000))", [])
+                        .unwrap();
+                    if i == 0 {
+                        saman::delivered(began.send(()), "the first row");
+                    }
+                }
+            })
+            .unwrap();
+            saman::recv(b, &begun).unwrap();
+            let mut flushes = 0;
+            while flushes < 3 || !work.is_finished() {
+                checkpoint(&conn, Kind::Passive).unwrap();
+                flush(&conn).unwrap();
+                flushes += 1;
+            }
+            saman::join(b, work).unwrap();
+            assert_eq!(checkpoint(&conn, Kind::Truncate).unwrap().log, 0);
+            drop(conn);
+            let again = crate::open::open_maintenance(&path).unwrap();
+            let whole: String = again
+                .query_row("pragma quick_check", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(whole, "ok");
+            let rows: i64 = again
+                .query_row("select count(*) from t", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(rows, ROWS);
+        })
+        .unwrap();
+    }
+
+    /// A database with no file has no handle to flush: an error, never a call through a null pointer and never a success.
+    #[test]
+    fn a_database_without_a_file_is_an_error() {
+        let conn = Connection::open_in_memory().unwrap();
+        assert!(flush(&conn).is_err());
+        assert!(cut(&conn).is_err(), "a cut flushes, and its error ends it");
+    }
+
+    /// Catches: a cut whose copies had left something held the writes only when nothing was left. With commits that follow
+    /// each other that moment does not come. Here an old read keeps the copies from their end, and the cut must have waited
+    /// for it: only the last step answers "busy".
+    #[test]
+    fn a_cut_takes_the_last_step_also_when_the_copies_left_something() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("cut.db");
+            eitri::create_new(b, &path, 0o600).unwrap();
+            let writer = crate::open::open_maintenance(&path).unwrap();
+            writer
+                .execute_batch("pragma journal_mode=wal; create table t(x blob)")
+                .unwrap();
+            let reader = crate::open_readonly(&path).unwrap();
+            let old = reader.unchecked_transaction().unwrap();
+            old.query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))
+                .unwrap();
+            writer
+                .execute("insert into t values (randomblob(9000))", [])
+                .unwrap();
+            let conn = crate::open::open_maintenance(&path).unwrap();
+            let left = checkpoint(&conn, Kind::Passive).unwrap();
+            assert!(left.done < left.log && !left.busy, "{left:?}");
+            assert!(cut(&conn).unwrap().busy);
+            drop(old);
+            assert_eq!(cut(&conn).unwrap().log, 0);
+        })
+        .unwrap();
     }
 }

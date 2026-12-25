@@ -180,7 +180,8 @@ pub struct Limits {
     /// The WAL size under which a state that the WAL raised ends: well under `wal_warn`, so the writes that go on then do
     /// not raise it again at once.
     pub wal_clear: u64,
-    /// The WAL size from which it is `Saturated`.
+    /// The WAL size from which it is `Saturated`, and the size of the whole log, copied back or not, from which it is cut
+    /// ([`crate::sync`]).
     pub wal_hard: u64,
     /// The background requests waiting from which the store is `Saturated`.
     pub depth_full: usize,
@@ -281,6 +282,11 @@ impl Gauge {
             calm: 0,
             easing: None,
         }
+    }
+
+    /// The limits that it judges by.
+    pub(crate) fn limits(&self) -> &Limits {
+        &self.limits
     }
 
     /// What the gauge says now.

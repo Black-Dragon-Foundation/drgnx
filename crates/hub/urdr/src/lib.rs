@@ -12,6 +12,8 @@ pub mod disk;
 pub mod graph;
 mod keeper;
 mod lease;
+#[cfg(test)]
+mod log_tests;
 mod migrate;
 mod open;
 pub mod outbox;
@@ -20,6 +22,7 @@ pub mod pressure;
 pub mod readers;
 mod reopen;
 pub mod req;
+mod running;
 pub mod schema;
 mod serve;
 pub mod sql;

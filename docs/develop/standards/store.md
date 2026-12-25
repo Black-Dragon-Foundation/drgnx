@@ -111,6 +111,35 @@ pressure measure (`urdr::pressure`, `Event::Checkpointed`). work.db's graph writ
 onto `urdr::Store` in batch 6 (steps 6c and 6d), and only the checkpoint SQL (`urdr::sync::checkpoint`) is shared until
 then.
 
+**The log has a limit** (64 MiB, `Limits::wal_hard`). SQLite begins a log again only when a write finds all of it copied back
+and no question on an older state; in a long run of writes that moment does not come, and a first pass over 175,000 files
+left a log of 34 GB. So a commit that leaves the log at the limit asks for a cut:
+- `PASSIVE` checkpoints copy most of the log back, and the writes go on.
+- Then the database file is flushed (`flush` in `urdr/src/sync.rs`, on SQLite's own handle of the file), and the writes still
+  go on. SQLite flushes it in a `PASSIVE` only when no commit came meanwhile, so with steady writes the flush of the whole
+  log (about 300 ms for 64 MiB on a usual SSD) would come in the next step, with the writes held.
+- Then one `TRUNCATE` holds the writes of the store: no commit comes, it copies and flushes the small rest, and waits 50 ms at most
+  (`CUT_HOLD`) for the reads that began before all was copied. A read that begins after that uses the database file alone.
+  So no question waits, and questions that overlap without an end do not stop a cut.
+- When a read holds the log for longer, the cut is tried again as soon as the reads that ran have ended
+  (`urdr/src/running.rs`: every read of a hub runs on a thread of urdr, so its end is an event, also when it only attached
+  the file; the record belongs to the `Disks` that the hub's stores share).
+- The store takes no background request until the cut has ended; an interactive one goes on. So the log grows over its limit
+  by one background commit, and by what interactive writes add. When one question runs for long and interactive writes go
+  on, the log grows until that question ends; the hub's log says it with the size, each time that it has doubled.
+- A reader in another process gives no event. Its cut fails, the background work goes on, and the next cut is asked when the
+  log has grown by a quarter of its limit (16 MiB). So the log has no upper bound while that reader stays open: it grows by
+  all that is written meanwhile. The hub's log names the condition, with the size, after the second cut that failed. When
+  the reader has ended, the log is cut when it has grown by 16 MiB since the last try. No part of drgnx is such a reader
+  while the hub runs: `ratatoskr update` stops the hub before it copies the stores. It takes another program that opens
+  the file.
+- Who waits: only the store's own writer thread (for `streams.db`, the thread of its mailbox) waits for the lock, never a
+  runtime worker. The caller of an interactive write gets its answer when the cut lets the write go on. A disk that is
+  very busy can make that longer than 250 ms, because two small flushes stay under the lock.
+- A log that is at the limit when the store opens is cut then.
+
+The owner of the background lane needs no wait of its own for this.
+
 What a commit waits for is the schema's `commit` (`Commit::Fast`: `synchronous=NORMAL`; `Commit::Durable`: `FULL`, for a
 store whose commit has an outward effect: jobs.db, search.db, streams.db). No call site sets `synchronous`. A derived file
 that a build before the NOCOW flag made is made again once, with its rows, so it has the flag (source and live stores

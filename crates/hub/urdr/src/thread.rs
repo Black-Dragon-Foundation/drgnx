@@ -126,26 +126,33 @@ pub(crate) struct Readers {
     threads: Vec<std::thread::JoinHandle<()>>,
     /// How many threads the lane has once its file is open.
     n: usize,
+    /// Where each read is recorded while it runs.
+    reads: crate::running::Reads,
 }
 
 impl Readers {
-    /// N threads on read-only connections of PATH (opened here, so a failure is the caller's).
-    pub(crate) fn start(path: &std::path::Path, n: usize) -> Result<Readers> {
-        let (tx, rx) = std::sync::mpsc::channel::<ReadMsg>();
-        let rx = Arc::new(Mutex::new(rx));
-        let threads = Readers::threads(path, n, &rx)?;
-        Ok(Readers { tx, rx, threads, n })
+    /// N threads on read-only connections of PATH (opened here, so a failure is the caller's); each read is recorded in
+    /// READS while it runs.
+    pub(crate) fn start(
+        path: &std::path::Path,
+        n: usize,
+        reads: crate::running::Reads,
+    ) -> Result<Readers> {
+        let mut lane = Readers::deferred(n, reads);
+        lane.threads = lane.threads_on(path)?;
+        Ok(lane)
     }
 
     /// The lane of a store whose file is not there yet (`NotReady(Missing)`): no thread until the open
     /// ([`Readers::restart`]), so a read asked meanwhile waits for the file.
-    pub(crate) fn deferred(n: usize) -> Readers {
+    pub(crate) fn deferred(n: usize, reads: crate::running::Reads) -> Readers {
         let (tx, rx) = std::sync::mpsc::channel::<ReadMsg>();
         Readers {
             tx,
             rx: Arc::new(Mutex::new(rx)),
             threads: Vec::new(),
             n,
+            reads,
         }
     }
 
@@ -153,7 +160,7 @@ impl Readers {
     /// channel stays, so a read asked meanwhile waits for the new threads.
     pub(crate) fn restart(&mut self, b: &saman::Blocking, path: &std::path::Path) -> Result<()> {
         self.stop(b);
-        self.threads = Readers::threads(path, self.n, &self.rx)?;
+        self.threads = self.threads_on(path)?;
         Ok(())
     }
 
@@ -170,18 +177,14 @@ impl Readers {
         }
     }
 
-    /// N reader threads on RX, each on a read-only connection of PATH.
-    fn threads(
-        path: &std::path::Path,
-        n: usize,
-        rx: &Arc<Mutex<std::sync::mpsc::Receiver<ReadMsg>>>,
-    ) -> Result<Vec<std::thread::JoinHandle<()>>> {
+    /// The lane's reader threads, each on a read-only connection of PATH.
+    fn threads_on(&self, path: &std::path::Path) -> Result<Vec<std::thread::JoinHandle<()>>> {
         let mut threads = Vec::new();
-        for _ in 0..n {
+        for _ in 0..self.n {
             // `mode=ro`: the owner thread is the store's one writer, and a `read` that writes fails with the error that
             // names it (it belongs on `write`, or on `on_owner` when it needs the owner connection)
             let mut conn = crate::open::open_readonly(path)?;
-            let rx = rx.clone();
+            let (rx, reads) = (self.rx.clone(), self.reads.clone());
             let path = path.to_path_buf();
             let thread = saman::spawn_thread("urdr-read", move |b| {
                 mark_own_thread();
@@ -190,6 +193,8 @@ impl Readers {
                     let msg = saman::recv(b, &saman::lock(&rx));
                     match msg {
                         Ok(ReadMsg::Run(job)) => {
+                            // to the end of the arm: until the connection has no state of the file any more
+                            let _runs = reads.begin();
                             job(b, &mut conn);
                             // a read that left its connection inside a transaction holds a snapshot that would block
                             // the checkpoints: the connection is closed and a fresh one takes its place
@@ -679,8 +684,8 @@ impl Store {
         // a writable store's WAL is flushed by a thread of its own
         let n = readers.unwrap_or_else(|| spec.mode.readers());
         let readers = Some(match missing {
-            Some(_) => Readers::deferred(n),
-            None => Readers::start(&spec.path, n)?,
+            Some(_) => Readers::deferred(n, disks.reads().clone()),
+            None => Readers::start(&spec.path, n, disks.reads().clone())?,
         });
         let reads = readers.as_ref().map(|r| r.tx.clone());
         // the fault drill's hold of these disks' sync threads (test-hooks)
@@ -689,17 +694,20 @@ impl Store {
         let counted = Arc::new(AtomicU64::new(0));
         // the sync thread's start, again after a re-open: its reports go to the store's queue
         let make_syncer: Option<crate::serve::MakeSyncer> = writable.then(|| {
-            let (counted, weak) = (counted.clone(), tx.downgrade());
+            let (counted, weak, limit) = (counted.clone(), tx.downgrade(), limits.wal_hard);
+            let running = disks.reads().clone();
             Box::new(move |path: &std::path::Path| {
                 let weak = weak.clone();
                 Syncer::start(
                     path,
+                    limit,
+                    running.clone(),
                     counted.clone(),
                     before.clone(),
-                    Box::new(move |log, done| {
+                    Box::new(move |ran| {
                         // weak: the report does not keep the thread's queue open
                         if let Some(tx) = weak.upgrade()
-                            && tx.try_send(Job::Checkpointed(log, done)).is_err()
+                            && tx.try_send(Job::Checkpointed(ran)).is_err()
                         {
                             // the report is lost: the pending count stays high until the next checkpoint's report
                             tracing::debug!(
@@ -774,6 +782,7 @@ impl Store {
             track: track.clone(),
             acks: acks_tx,
             running: running.clone(),
+            reads: disks.reads().clone(),
             version: version.clone(),
             lease,
         });
