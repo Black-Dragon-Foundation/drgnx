@@ -106,23 +106,6 @@ fn a_disk_source_joins_with_no_runner() {
     });
 }
 
-/// FUTURE's value while the clock of the test goes on, a second a step, with many turns in each for what the
-/// service's link carries; none after an hour of them.
-async fn while_the_clock_goes<F: Future>(future: F) -> Option<F::Output> {
-    let mut future = std::pin::pin!(future);
-    for _ in 0..3600 {
-        for _ in 0..200 {
-            tokio::select! {
-                biased;
-                value = &mut future => return Some(value),
-                () = tokio::task::yield_now() => {}
-            }
-        }
-        crate::clock::advance(Duration::from_secs(1)).await;
-    }
-    None
-}
-
 // an end that was missed and cannot be asked for: the run ends with the reason, it does not wait without an end
 #[test]
 fn a_debug_run_whose_end_was_missed_ends_with_the_reason() {
@@ -152,12 +135,28 @@ fn a_debug_run_whose_end_was_missed_ends_with_the_reason() {
             timebox_s: 60,
             name: "bisect".into(),
         };
-        let sealed = while_the_clock_goes(crate::debug_hub::sealed_start(&front, job))
+        let within = Duration::from_secs(10);
+        let started = crate::debug_hub::sealed_start(&front, job);
+        let sealed = crate::clock::real_timeout(within, started)
             .await
             .expect("started")
             .expect("the service takes it");
         services.live().gap();
-        let ended = while_the_clock_goes(sealed.end)
+        let mut end = sealed.end;
+        // the run asks for the job's end at the gap; only then does the clock go past the bound of its wait
+        let asked = async {
+            while !double.methods().iter().any(|m| m == calls::DONE) {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            ended = &mut end => panic!("ended before its bound: {ended:?}"),
+            asked = crate::clock::real_timeout(within, asked) => asked.expect("asked"),
+        }
+        let past = Duration::from_secs(61) + crate::runners_port::CALL_WITHIN;
+        crate::clock::advance(past).await;
+        let ended = crate::clock::real_timeout(within, end)
             .await
             .expect("the run waits without an end");
         let said = ended.expect_err("no answer says how it ended").to_string();
@@ -205,6 +204,47 @@ fn an_agents_job_tools_reach_the_jobs_service() {
         let listed = front.tool_hub.exec("s1", "exec/list", json!({})).await;
         assert_eq!(listed, answered);
         assert_eq!(front.tool_hub.runners_graph(None).await, answered);
+        tree.stop(&saman::Cancel::new()).await;
+        front.end(&saman::Cancel::new()).await;
+    });
+}
+
+// each row that a service serves, asked through an agent's tool, goes over that service's link: a row that moves to a
+// service takes the tools with it
+#[test]
+fn a_tool_asks_each_row_of_a_service_over_its_link() {
+    use runstav::service::Service;
+    use verk::Hub as _;
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let double = Double::new(|_, _| Does::Answers(json!(null), 0));
+        let (front, _services, tree) = front_with(dir.path(), &double).await;
+        let front = Arc::new(front);
+        front.tool_hub.bind(&front);
+        let mut jobs_rows = Vec::new();
+        let mut wrong = Vec::new();
+        for row in runstav::registry::registry() {
+            let Some(service) = row.served_by else {
+                continue;
+            };
+            let said = front.tool_hub.exec("s1", row.name, json!({})).await;
+            if service == Service::Runners {
+                jobs_rows.push(row.name.to_string());
+                if said != Ok(json!(null)) {
+                    wrong.push(format!("{}: {said:?}", row.name));
+                }
+            } else if !matches!(&said, Err(why) if !why.contains("is not a job method")) {
+                // this front keeps no other service: its row is refused as that service's
+                wrong.push(format!("{}: {said:?}", row.name));
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+        assert!(jobs_rows.len() > 30, "{jobs_rows:?}");
+        assert_eq!(
+            double.methods(),
+            jobs_rows,
+            "each went to the service, in order"
+        );
         tree.stop(&saman::Cancel::new()).await;
         front.end(&saman::Cancel::new()).await;
     });

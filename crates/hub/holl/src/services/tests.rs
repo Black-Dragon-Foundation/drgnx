@@ -354,17 +354,11 @@ fn test(build: &'static str, hello: bool, hold_first: bool, body: impl AsyncFnOn
     });
 }
 
-/// F's value, when it comes with no timer: what is published or queued already.
+/// F's value, when it comes with no timer of the test's clock, which stands. The wait is for F itself, bounded as a
+/// hang is: the links' work runs on other threads, so no count of this thread's turns waits for it.
 async fn soon<F: Future>(what: &str, f: F) -> F::Output {
-    let mut f = std::pin::pin!(f);
-    for _ in 0..1000 {
-        tokio::select! {
-            biased;
-            v = &mut f => return v,
-            () = tokio::task::yield_now() => {}
-        }
-    }
-    panic!("never: {what}")
+    let waited = crate::clock::real_timeout(WITHIN, f).await;
+    waited.unwrap_or_else(|_| panic!("never: {what}"))
 }
 
 fn data(e: &wire::Error) -> (Value, Value) {
@@ -484,13 +478,14 @@ fn a_service_that_said_hello_is_not_ended_as_silent() {
         })
         .await;
         crate::clock::advance(Duration::from_secs(31)).await;
-        for _ in 0..1000 {
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(r.state(), ServiceState::Starting);
         probe.let_first.notify_one();
         r.until("running", |r| r.state() == ServiceState::Running)
             .await;
+        // this process runs: one that was ended as silent would have been followed by another
+        assert!(
+            r.started.try_recv().is_err(),
+            "ended as silent after its hello"
+        );
     });
 }
 
@@ -809,8 +804,15 @@ fn the_gap_of_a_new_link_is_told_when_the_service_takes_calls() {
         })
         .await;
         assert!(ends.try_recv().is_err(), "a gap before the service runs");
-        probe.let_first.notify_one();
-        let gap = soon("a gap", ends.recv()).await;
+        // the order that a loaded machine gives: the service's answer comes after any count of the test's own turns,
+        // for the link's work runs on the other threads
+        let release = async {
+            for _ in 0..2000 {
+                tokio::task::yield_now().await;
+            }
+            probe.let_first.notify_one();
+        };
+        let (gap, ()) = tokio::join!(soon("a gap", ends.recv()), release);
         assert!(matches!(gap, Ok(Told::Gap)));
         r.services
             .call(Service::Runners, "probe/echo", Value::Null, None)
