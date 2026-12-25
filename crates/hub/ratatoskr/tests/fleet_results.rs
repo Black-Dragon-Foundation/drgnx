@@ -115,13 +115,8 @@ fn passes(b: &saman::Blocking, p: &Project, job: &str) {
 
 /// The tests JOB ran over the result of BUILD and compiled nothing.
 fn tested_the_build(b: &saman::Blocking, p: &Project, job: &str, build: &str) {
-    let why = why(b, p, job);
-    assert!(
-        why.contains(&format!(
-            "target starts from {build}/target, built from the same files"
-        )),
-        "{why}"
-    );
+    let (from, differ, _) = p.start_of(b, job);
+    assert_eq!((from.as_deref(), differ), (Some(build), Some(0)), "{job}");
     let log = log(b, p, job);
     assert!(log.contains(TESTED), "{log}");
     for word in ["Compiling", "Dirty", "drgnx: not fresh"] {
@@ -164,8 +159,9 @@ fn two_checks_whose_builds_end_together_each_test_their_own() {
 fn a_runner_whose_processes_all_die_keeps_the_results() {
     saman::entry(|b| {
         let p = slow(b, 5, 8);
-        let kill = "for i in $(pgrep -u $(id -u)); do case $(cat /proc/$i/comm 2>/dev/null) in \
-                    systemd | '(sd-pam)' | sshd* | bash | sh | pgrep | dbus*) ;; *) kill -KILL $i 2>/dev/null ;; esac; done; true";
+        let kill = "for i in $(pgrep -u $(id -u)); do [ $i != $$ ] || continue; \
+                    case $(cat /proc/$i/comm 2>/dev/null) in systemd | '(sd-pam)' | sshd* | dbus*) ;; \
+                    *) kill -KILL $i 2>/dev/null ;; esac; done; true";
         let (build, tests) = start(b, &p, &p.wt, "cut");
         says(b, &p, &build, BUILT);
         on_r1(b, kill);

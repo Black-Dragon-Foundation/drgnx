@@ -14,6 +14,7 @@
 
 use crate::fleet_real_path::{OnR1, cli, git, hub_log, on_a_runner_in, on_r1};
 use crate::support::Root;
+use sleipnir::sync::outputs::LEND_FILE;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -72,6 +73,14 @@ pub(crate) fn project(b: &saman::Blocking, name: &str) -> Project {
     let mut root = Root::new(b);
     root.hung_after = HUNG_AFTER;
     let on = on_a_runner_in(b, root);
+    // the pressure files of `r1` are the host's: a quiet machine with room, whatever else runs there
+    on_r1(
+        b,
+        &format!(
+            r#"printf %s '{{"disk_free_gb": 500, "disk_total_gb": 1000}}' > {}/test-machine.json"#,
+            on.runner_root
+        ),
+    );
     let stable = raun::fixture::stable(b, name, &fixture(b, name))
         .unwrap_or_else(|e| panic!("{name}: its stable repository: {e}"));
     let wt = on.root.dir.path().join(format!("fixture-{name}"));
@@ -101,6 +110,26 @@ pub(crate) fn project(b: &saman::Blocking, name: &str) -> Project {
 impl Project {
     pub(crate) fn cli(&self, b: &saman::Blocking, args: &[&str]) -> (i32, String) {
         cli(b, &self.on.root, &self.on.bin, &self.wt, args)
+    }
+
+    /// What the output folder of JOB's last attempt started from, by the attempt's own record on `r1`: the build, how many
+    /// files differ, and the count of its parts.
+    pub(crate) fn start_of(
+        &self,
+        b: &saman::Blocking,
+        job: &str,
+    ) -> (Option<String>, Option<u64>, u64) {
+        let at = format!("{}/jobs/{job}.*/{LEND_FILE}", self.on.runner_root);
+        let text = on_r1(b, &format!("cat $(ls -d {at} | sort -V | tail -1)"));
+        let lend: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let start = &lend["outputs"][0];
+        (
+            start["from"]["job"].as_str().map(String::from),
+            start["distance"].as_u64(),
+            start["parts"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{job} has no start: {text}")),
+        )
     }
 
     /// `jobs check WT` with no words (the default pipeline) to its end: its exit status, the lines of the results in
@@ -255,19 +284,14 @@ fn fleet_fixture_a_test_stage_starts_from_its_build_and_compiles_nothing() {
     saman::entry(|b| {
         let p = project(b, "rust");
         let mut builds = vec![];
-        for (tag, parts) in [("from1", "1 part"), ("from2", "2 parts")] {
+        for (tag, parts) in [("from1", 1), ("from2", 2)] {
             let jobs = p.started(b, tag);
             let (rc, results, all) = p.check(b, &format!("{tag}-end"));
             assert_eq!(rc, 0, "{results:?}\n{all}");
             let job = |stage: &str| &jobs.iter().find(|(s, _)| s == stage).unwrap().1;
             let build = job("build").clone();
-            let (_, why) = p.cli(b, &["jobs", "why", job("test")]);
-            assert!(
-                why.contains(&format!(
-                    "target starts from {build}/target, built from the same files ({parts})"
-                )),
-                "{tag}: {why}\n{all}"
-            );
+            let start = p.start_of(b, job("test"));
+            assert_eq!(start, (Some(build.clone()), Some(0), parts), "{tag}: {all}");
             let (_, log) = p.cli(b, &["jobs", "log", job("test")]);
             assert!(log.contains("test run"), "{tag}: the tests ran: {log}");
             for word in ["Compiling", "Dirty", "drgnx: not fresh"] {
@@ -277,14 +301,8 @@ fn fleet_fixture_a_test_stage_starts_from_its_build_and_compiles_nothing() {
             edit(b, &p.wt, "crates/a/src/lib.rs", "\n", "\n// changed\n");
         }
         // the second build is warm from the first
-        let (_, why) = p.cli(b, &["jobs", "why", &builds[1]]);
-        assert!(
-            why.contains(&format!(
-                "target starts from {}/target, 1 file differs (1 part)",
-                builds[0]
-            )),
-            "{why}"
-        );
+        let first = Some(builds[0].clone());
+        assert_eq!(p.start_of(b, &builds[1]), (first, Some(1), 1));
         p.on.end(b);
     })
     .unwrap();
