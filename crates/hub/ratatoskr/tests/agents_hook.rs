@@ -1088,7 +1088,7 @@ fn an_edit_of_a_mirror_is_refused_with_the_tool_to_use() {
         .as_str()
         .unwrap();
     assert!(
-        why.contains("work op=task_write")
+        why.contains("work op=task_update")
             && why.contains("work op=records_write")
             && why.contains("work op=plan_write"),
         "{why}"

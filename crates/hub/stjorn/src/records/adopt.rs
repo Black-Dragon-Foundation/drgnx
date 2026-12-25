@@ -248,7 +248,7 @@ pub async fn mirror_refusal(db: &CoordDb, path: &Path) -> villa::Result<Option<S
         )));
     }
     Ok(Some(format!(
-        "{} is a mirror of its records, written from them only: change a task with task_write (or plan_write), \
+        "{} is a mirror of its records, written from them only: change a task with `work op=task_update` (or plan_write), \
          a spec or decision with records_write, and the file follows",
         path.display()
     )))

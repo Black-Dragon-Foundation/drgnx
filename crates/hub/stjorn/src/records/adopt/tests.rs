@@ -299,7 +299,7 @@ fn an_agent_write_to_a_mirror_is_refused_with_the_tools() {
         let why = mirror_refusal(&f.db, &p).await.unwrap();
         let why = why.expect("a mirror is refused");
         assert!(
-            why.contains("task_write") && why.contains("records_write") && why.contains("mirror"),
+            why.contains("task_update") && why.contains("records_write") && why.contains("mirror"),
             "{why}"
         );
         let other = put(&f, "docs/plans/drgnx/free.md", SMALL).await;

@@ -10,7 +10,7 @@
 {"do": "connect", "conn": "n", "hub": "h", "socket": "path:$sockb", "as": "raw"}
 {"do": "send", "conn": "n", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "n", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
-{"do": "send", "conn": "n", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "create", "title": "the api"}}}}}
+{"do": "send", "conn": "n", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_create", "args": {"title": "the api"}}}}}
 {"do": "expect", "conn": "n", "json": {"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"done": {"id": "$capture:b1", "ver": 1}}}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "mcp/session", "params": {"agent": "t1", "cwd": "$ROOT/work/alpha", "owner": "$HARNESS_PID"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"sid": "$capture:sid", "socket": "$capture:sock"}}}

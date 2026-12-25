@@ -166,7 +166,7 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 | a heredoc written into one | `deny-heredoc` | Edit or Write |
 | a loop that sleeps, an `until` loop, a `while` loop that reads no stream, `read -t` as a timer, an interpreter's wait loop, `timeout … tail`, `tail --pid=$(pgrep …)`, a check started detached, `gh run watch` outside Monitor, a `sleep` chain | `deny-wait` | the check as the one `run_in_background` command, and Monitor for progress |
 | a build, a test or a compiler run on a machine that does not build (`agents.local-builds = "deny"`) | `deny-build` | the project's check command (`agents.check-command`) |
-| an Edit or Write of a mirror of the hub's records | `deny-mirror` | `work op=task_write`, `work op=records_write` or `work op=plan_write` |
+| an Edit or Write of a mirror of the hub's records | `deny-mirror` | `work op=task_update`, `work op=records_write` or `work op=plan_write` |
 | an Edit or Write of a file that Hrafn holds | `deny-edit-file` | `change op=edit` with the file's path, which changes many places and files in one call; then `tx op=check` and `tx op=commit` |
 | an Edit or Write of a file that is in the agent's overlay ([the workbench](workbench.md)) | `deny-overlay` | `tx op=commit` or `tx op=discard` first; this outranks every other verdict |
 

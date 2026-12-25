@@ -1520,7 +1520,7 @@ async fn brief(coord: &Coord, who: &Identity, tasks: bool) -> Result<(String, Va
                 }
                 out["tasks"] = json!(mine);
                 out["ready"] = json!(ready);
-                lines.push("task_read mine / ready, task_write claim; note_add to tell the next agent".into());
+                lines.push("work op=task_mine / task_ready, then op=task_claim; op=note to tell the next agent".into());
             }
             let notices = notices_unread(c, &caller.actor)?;
             let version = meta::version(c)?;

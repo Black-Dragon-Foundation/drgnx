@@ -52,7 +52,7 @@ proposals. It works in its own project only, and it follows the matrix like drgn
 - Marking a task done, approving a record, pushing, merging, starting or steering agents, spending, changing a setting
   and the debugger's probes are an Ask for it at most (a card), whatever the matrix says for its role: an Allow in any
   layer reads as an Ask, and a Never stays a Never. Only the acceptance level and the rows no agent gets stay Never.
-  It claims a task of the tracker with `work op=task_write` (`op: claim`) with no card, and its `op: complete` puts
+  It claims a task of the tracker with `work op=task_claim` with no card, and `work op=task_complete` puts
   the task into review: you close it. `work op=claim` is for a job's task (`JOB#N`): it asks, like any change to a
   task it did not make, and is refused while a task of the same wave that is claimed or dispatched owns a path it owns.
 - Every tier also has one tool that the bridge answers itself, from the hub's control socket: `hub`, with the ops `status` (each
@@ -94,7 +94,7 @@ matrix's `debug.*` cells decide. The debugger's
   whose branch is gone, whose target is not one of `work.integration-branches`, or that waits a day after its gate
   is refused, with the reason shown. These branches are the ones of the merge's own project, so a team's settings file in
   that repository counts; when it cannot be read, the merge is not added and the answer says why. drgnx marks a merge landed itself when its head is in one of
-  `work.integration-branches`, and a task waiting for it (`work op=task_write args={op: "link", kind: "blocks", wait: "landed"}`) becomes ready;
+  `work.integration-branches`, and a task waiting for it (`work op=task_link args={src, kind: "blocks", dst, wait: "landed"}`) becomes ready;
   the manager and the waiting task's assignee are told. No agent is started by it.
 - It keeps its lane of a plan with `lane op=write` (its branch, worktree and base; its current task, next step, last run
   and waits) and reads the lanes with `lane op=read`: `lane op=read plan=PLAN` lists them, `lane op=read lane=LANE` answers
@@ -106,7 +106,7 @@ matrix's `debug.*` cells decide. The debugger's
 - `work op=graph_overlap start=A end=B` forecasts where two plans, lanes or branches (`branch:NAME`, with `path` the
   repository) will collide: the paths both touch, now or in tasks to come, each `trivial` or a `conflict`.
 - An adopted plan or spec file is a mirror of its records: drgnx's own agents get their file write refused with the
-  tools to use (`work op=task_write`, `work op=plan_write`, `work op=records_write`). An outside agent's shell command that changes a mirror
+  tools to use (`work op=task_update`, `work op=plan_write`, `work op=records_write`). An outside agent's shell command that changes a mirror
   is held with its bytes (its harness hook claims the file before the command and releases it after), so the file is
   never rendered over until you answer.
 - Every change it makes is its own entry in the history, so `ratatoskr graph revert --tx N` undoes it.
@@ -211,7 +211,18 @@ gets an error that names the op and its tier.
 | `note_add` | core | any | a note is the caller's own words |
 | `access_request` | core | any | asks the user for a grant: a card, never a change |
 | `settings_change` | core | bound | always a card; the deny-list is refused outright |
-| `task_write` | core | bound, not chat | a task change is graph.change |
+| `task_write` | core | bound, not chat | a task change is graph.change: op `task_create` |
+| `task_write` | core | bound, not chat | a task change is graph.change: op `task_update` |
+| `task_write` | core | bound, not chat | a task change is graph.change: op `task_claim` |
+| `task_write` | core | bound, not chat | a task change is graph.change: op `task_heartbeat` |
+| `task_write` | core | bound, not chat | a task change is graph.change: op `task_release` |
+| `task_write` | core | bound, not chat | a task change is graph.change: op `task_handoff` |
+| `task_write` | core | bound, not chat | a task change is graph.change: op `task_reassign` |
+| `task_write` | core | bound, not chat | a task change is graph.change: op `task_split` |
+| `task_write` | core | bound, not chat | a task change is graph.change: op `task_complete` |
+| `task_write` | core | bound, not chat | a task change is graph.change: op `task_link` |
+| `task_write` | core | bound, not chat | a task change is graph.change: op `task_unlink` |
+| `task_write` | core | bound, not chat | a task change is graph.change: op `task_label` |
 | `claim_task` | core | bound, not chat | graph.change, and the claim overlap check |
 | `update_task` | core | bound, not chat | graph.change |
 | `complete_task` | core | bound, not chat | task.done is an ask at most: a card |

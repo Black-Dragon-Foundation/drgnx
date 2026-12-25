@@ -263,7 +263,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   - The deny-list judges each by its file ([the store](store.md), "Paths are resolved, never trusted as text"), and they
     are no record files.
   - git sees them as untracked, unless the project ignores them.
-- **Who edits a mirror.** The user, by hand; agents never (they use `work op=task_write`, `plans/write`, `records/write`).
+- **Who edits a mirror.** The user, by hand; agents never (they use `work op=task_update`, `plans/write`, `records/write`).
   The mirrors' one task (`holl::records::watch`) hears the OS (`eitri::watch` on the mirrors' folders, not recursive,
   no poll; an overflow is a rescan of every mirror; when a folder's watch begins, its mirrors are looked at once,
   because the OS tells only of changes after that, and an edit saved in place while the pass after an adoption read it
@@ -383,7 +383,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
 
 ## Wait points and the merge queue
 
-- **A wait point** is a `blocks` link, in or across plans (adopted tasks link like tracker tasks): `work op=task_write op=link
+- **A wait point** is a `blocks` link, in or across plans (adopted tasks link like tracker tasks): `work op=task_link
   kind=blocks src=B2 dst=A3 wait=in-review` stores `data {wait: "status", status: "in-review"}`, `wait=landed` stores
   `{wait: "landed"}`. The ready query (`norn::tracker::ready_sql`) clears a status wait when the blocker reaches that
   status or closes, and a landed wait only when a `merge` that carries the blocker is `landed`; a plain `blocks` waits

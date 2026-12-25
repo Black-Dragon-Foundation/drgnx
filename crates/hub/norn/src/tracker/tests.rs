@@ -2174,7 +2174,7 @@ fn a_status_change_that_closes_a_blocker_sends_now_ready() {
 }
 
 /// Two adopted plans' tasks, B2 (plan b) and A3 (plan a): the user's wait point "A3 waits for B2 in review"
-/// (`task_write op=link kind=blocks wait=in-review`) keeps A3 from ready until B2 is in review, not until it is done;
+/// (`work op=task_link kind=blocks wait=in-review`) keeps A3 from ready until B2 is in review, not until it is done;
 /// the link carries the wait.
 #[test]
 fn a_cross_plan_wait_on_in_review_clears_when_the_blocker_is_in_review() {

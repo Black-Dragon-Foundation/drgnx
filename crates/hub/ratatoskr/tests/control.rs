@@ -519,14 +519,14 @@ fn an_outside_agent_claims_the_task_it_made_without_a_card() {
             let said = answer["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned();
             (answer["result"]["isError"] == true, said)
         };
-        let (failed, said) = work(b, "task_write", json!({"op": "create", "title": "mine", "body": "b", "acceptance": "a"}));
+        let (failed, said) = work(b, "task_create", json!({"title": "mine", "body": "b", "acceptance": "a"}));
         assert!(!failed, "{said}");
         let task = said.split_whitespace().find(|w| w.starts_with("task:")).unwrap().to_owned();
         let (failed, said) = work(b, "claim", json!({"task": task, "seen_version": 0}));
-        assert!(failed && said.contains("task_write"), "{said}");
-        let (failed, said) = work(b, "task_write", json!({"op": "claim", "id": task}));
+        assert!(failed && said.contains("task_claim"), "{said}");
+        let (failed, said) = work(b, "task_claim", json!({"id": task}));
         assert!(!failed && !said.contains("card"), "{said}");
-        let (failed, said) = work(b, "task_write", json!({"op": "complete", "id": task, "lease": 1}));
+        let (failed, said) = work(b, "task_complete", json!({"id": task, "lease": 1}));
         assert!(!failed, "{said}");
         let (failed, said) = work(b, "task_get", json!({"id": task}));
         assert!(!failed && said.contains("in-review"), "{said}");

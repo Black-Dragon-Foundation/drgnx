@@ -169,7 +169,7 @@ pub enum TaskOp {
         kind: LinkName,
         dst: String,
     },
-    /// A wait point: SRC `blocks` DST until WAIT (in or across plans; `task_write op=link kind=blocks wait=…`).
+    /// A wait point: SRC `blocks` DST until WAIT (in or across plans; `work op=task_link kind=blocks wait=…`).
     Wait {
         src: String,
         dst: String,

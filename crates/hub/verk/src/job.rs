@@ -501,7 +501,7 @@ fn job_task(task: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "{task} is not a job's task (JOB#N), which this op is for: for a task of the tracker call `work` op=task_write with op claim, update or complete"
+        "{task} is not a job's task (JOB#N), which this op is for: for a task of the tracker call `work` op=task_claim, task_update or task_complete"
     ))
 }
 

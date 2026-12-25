@@ -215,7 +215,7 @@ fn status_event(tx: &Tx<'_>, e: &Ent, s: &str) -> Result<Option<task::Event>, Wr
         other => {
             return Err(refused(format!(
                 "{other} is not set by an update: it says what the task waits on. Link its blocker \
-                 (task_write op=link kind=blocks), ask the user (ask_user), or write `**Status:** blocked — <a task, \
+                 (`work op=task_link` with kind=blocks), ask the user (ask_user), or write `**Status:** blocked — <a task, \
                  a merge or the user>` in its plan"
             )));
         }

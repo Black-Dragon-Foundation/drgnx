@@ -1450,7 +1450,7 @@ fn mirror_message(v: &Verdict) -> String {
         .map(|p| p.display().to_string())
         .unwrap_or_default();
     format!(
-        "{path} is a mirror of the hub's records: use `work op=task_write` (status, fields), `work op=records_write` \
+        "{path} is a mirror of the hub's records: use `work op=task_update` (status, fields), `work op=records_write` \
          (spec sections) or `work op=plan_write` (tasks) instead. Only the user edits a mirror by hand (the hub applies the user's edit); an \
          agent's change goes through the tools, which render the file again."
     )

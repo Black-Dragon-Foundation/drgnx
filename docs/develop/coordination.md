@@ -245,7 +245,7 @@ itself after a write. Reads stay on the read-only path.
 ## The tracker (`crates/hub/norn/src/tracker`)
 
 Tasks agents share, besides a job's tasks. `tracker::op(tx, caller, TaskOp)` runs one op in the caller's tx (the
-`work op=task_write` tool and `tasks/write` call it through `tracker::op_or_roll_back`) and adds one `event` of kind `task`
+`work` ops `task_create` to `task_label` and `tasks/write` call it through `tracker::op_or_roll_back`) and adds one `event` of kind `task`
 (`summary` "OP ID: TITLE", the title after the op; `data {op, id, ver[, parts]}`). The answer is `Done {id, title, ver,
 lease, parts}`, `Conflict {id, ver, changed_since, next}`, `LeaseLost {by, how, tx, note, next}` or `Proposed
 {card}`; a refusal is `WriteError::Refused` with what to do instead, and rolls the request back. A conflict or a lost
@@ -649,8 +649,8 @@ same guard: `verk::tools_for(ToolSets { tracker })` lists 22 tools, or the 16 ab
   (Claude Code hands `structuredContent` to the model, checked 2026-11-23). These tools declare an `outputSchema`, which
   `mimir` needs to send `structuredContent` at all. `work op=task_get` and the write answers keep their one task in the
   text, and untrusted text there, the caller's own included, is fenced.
-- `work op=task_write` and `work op=note` take an optional `req`; a repeat returns the first answer. A caller without a project
-  (a folder that is no git repository) writes nothing: `work op=task_write create` and `work op=note` are refused ("you have no
+- The `work` task ops that write and `work op=note` take an optional `req`; a repeat returns the first answer. A caller without a project
+  (a folder that is no git repository) writes nothing: `work op=task_create` and `work op=note` are refused ("you have no
   project"). `work op=access` makes (or
   finds) one open `access` card per session and target and answers `{requested: card}` for a known project and an
   unknown one alike. `work op=grants` (no arguments; `tools/graph.rs`) answers the caller's own active grants,
