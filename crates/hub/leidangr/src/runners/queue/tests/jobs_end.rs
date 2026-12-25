@@ -434,6 +434,35 @@ fn a_runners_returned_data_is_put_back_before_its_job_ends() {
     .unwrap();
 }
 
+// [D] pure: a queue that nobody gave a hook tells what the runner returned with the job's end
+#[test]
+fn returned_data_with_no_hook_is_told_with_the_end() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let mut s = job("w1", Priority::P3, 64);
+            s.spec.outputs = vec!["out/".into()];
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            let r = current(&q, "w1");
+            admitted(&q, "r1", &r, 256, 101);
+            started(&q, "r1", &r, 101);
+            let result = json!({"verdict": "Pass"});
+            let out = frame(&q, "r1", Frame::Finished { r, result }, 102);
+            assert!(
+                out.iter()
+                    .any(|o| matches!(o, Outcome::Done { id, back: Some(_), .. } if id == "w1")),
+                "{out:?}"
+            );
+        })
+    })
+    .unwrap();
+}
+
 /// A worktree with `a.txt` and `b.txt` (`old`), and a job `w1` that writes both, with the job layer's own way to put back.
 fn patching(q: &Arc<Queue>, b: &saman::Blocking, dir: &std::path::Path) -> PathBuf {
     let tree = dir.join("tree");

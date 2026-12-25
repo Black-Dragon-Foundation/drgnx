@@ -459,6 +459,17 @@ impl Services {
         self.live.clone()
     }
 
+    /// Ends SERVICE's link and leaves its row as it is.
+    #[cfg(test)]
+    pub(crate) fn end_link(&self, service: Service) {
+        if let Some(link) = saman::lock(&self.rows)
+            .get(&service)
+            .and_then(|r| r.link.as_ref())
+        {
+            link.close();
+        }
+    }
+
     /// Whether a call of SERVICE made now has a link to go out on.
     pub(crate) fn takes_calls(&self, service: Service) -> bool {
         self.route(service).1.is_some()
@@ -471,10 +482,11 @@ impl Services {
             return (ServiceState::Down, None);
         };
         row.push_feeds();
-        match (wire_state(&row.state), &row.link) {
+        let link = row.link.as_ref().filter(|l| !l.has_ended());
+        match (wire_state(&row.state), link) {
             // its link has ended and its task has not said so yet
             (ServiceState::Running, None) => (ServiceState::Backoff, None),
-            (state, link) => (state, link.clone()),
+            (state, link) => (state, link.cloned()),
         }
     }
 

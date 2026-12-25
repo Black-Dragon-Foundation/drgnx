@@ -295,6 +295,22 @@ fn a_start_whose_link_ends_is_asked_again_when_the_service_is_back() {
     });
 }
 
+// a link that has ended takes no call, also before the service's own task has read its end: a start that lost its answer
+// would else go out again on the same link
+#[test]
+fn a_link_that_has_ended_takes_no_call() {
+    crate::clock::on_virtual(async {
+        let double = Double::new(link_ends_then_started);
+        let (services, tree) = with(&double).await;
+        assert!(services.takes_calls(Service::Runners));
+        // no turn of the runtime between the two: the state still says that the service runs
+        services.end_link(Service::Runners);
+        assert_eq!(services.list().services[0].state, ServiceState::Running);
+        assert!(!services.takes_calls(Service::Runners));
+        tree.stop(&saman::Cancel::new()).await;
+    });
+}
+
 fn set_of(generation: u64, sid: &str, id: &str) -> Value {
     json!(live::Set {
         generation,

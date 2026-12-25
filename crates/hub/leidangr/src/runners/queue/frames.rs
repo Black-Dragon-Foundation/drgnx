@@ -2253,7 +2253,10 @@ impl Queue {
             }
         }
         let returner = saman::lock(&self.returner).clone();
-        if let (Some(back), Some(put_back), Some(job)) = (ran.back.take(), returner, st.job(id)) {
+        // with no hook, what came back stays in the told end
+        if let (Some(put_back), Some(job)) = (returner, st.job(id))
+            && let Some(back) = ran.back.take()
+        {
             let id = id.to_string();
             Self::file_effect(
                 st,
