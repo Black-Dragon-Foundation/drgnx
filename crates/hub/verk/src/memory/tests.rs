@@ -254,6 +254,21 @@ fn a_forgotten_memory_keeps_its_history_and_a_reason() {
 }
 
 #[test]
+fn a_read_of_a_memory_that_is_not_there_says_so() {
+    saman::block_on_current(async {
+        let (_d, ctx) = world().await;
+        let e = call(&ctx, "memory_read", json!({"name": "nowhere"}))
+            .await
+            .unwrap_err();
+        assert!(e.contains("no memory named `nowhere` in scope org"), "{e}");
+        let e = call(&ctx, "memory_read", json!({"id": "m404"}))
+            .await
+            .unwrap_err();
+        assert!(e.contains("no memory with id `m404`"), "{e}");
+    })
+}
+
+#[test]
 fn research_and_recall_tools_are_in_the_outside_list_and_recall_needs_the_hub() {
     let names: Vec<String> = crate::records::outside_tools()
         .iter()

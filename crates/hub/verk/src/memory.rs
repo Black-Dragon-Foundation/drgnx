@@ -246,7 +246,20 @@ impl CoordTool for MemoryRead {
                         _ => None,
                     };
                     if let Some(m) = one {
-                        return Ok(json!({"memory": m.map(|m| m.to_json())}));
+                        let m = m.ok_or_else(|| {
+                            let what = match (&a.id, &a.name) {
+                                (Some(id), _) => format!("with id `{id}`"),
+                                (None, n) => format!(
+                                    "named `{}` in scope {}",
+                                    n.as_deref().unwrap_or_default(),
+                                    a.scope.as_deref().unwrap_or("org")
+                                ),
+                            };
+                            norn::store::CoordError::Refused(format!(
+                                "no memory {what}: `memory` op `read` with no id or name lists them"
+                            ))
+                        })?;
+                        return Ok(json!({"memory": m.to_json()}));
                     }
                     let state = a.candidates.unwrap_or(false).then_some("candidate");
                     let list = mem::list(c, (!all_scopes).then_some(&scope), state)?;
