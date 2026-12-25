@@ -35,6 +35,7 @@ fn a_rebuild_of_the_queue_keeps_a_running_job_running() {
             let row = stund::real::timeout(Duration::from_secs(30), r.get(&id))
                 .await
                 .expect("the queue answers after its rebuild")
+                .unwrap()
                 .expect("the job");
             assert_eq!(row.status, ExecStatus::Running, "{row:?}");
             assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);

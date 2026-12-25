@@ -14,7 +14,7 @@ use vordr::evidence::Evidence;
 /// not the way to the service ([`crate::runners_jobs`] holds that).
 impl Jobs for crate::agent_core::Core {
     fn get<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecRow>>> {
-        Box::pin(async move { Ok(self.exec.get(id).await) })
+        Box::pin(self.exec.get(id))
     }
     fn done<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecDone>>> {
         Box::pin(async move { self.exec.done(id).await })

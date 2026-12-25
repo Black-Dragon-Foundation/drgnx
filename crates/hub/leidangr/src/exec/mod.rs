@@ -1596,8 +1596,11 @@ impl Runner {
         })
     }
 
-    pub async fn get(&self, id: &str) -> Option<ExecRow> {
-        self.inner.get()?.row(id).await
+    pub async fn get(&self, id: &str) -> villa::Result<Option<ExecRow>> {
+        match self.inner.get() {
+            Some(i) => i.row(id).await,
+            None => Ok(None),
+        }
     }
 
     /// Returns once the queue is back after a restart (at once on a hub that found no queued job to put back): a
@@ -1610,10 +1613,12 @@ impl Runner {
     }
 
     /// Raises live job ID to priority 1; its row, or none when no queue holds it live (an ended job is not bumped).
-    pub async fn bump(&self, id: &str) -> Option<ExecRow> {
-        let i = self.inner.get()?;
-        if !i.queue.bump(id).await.ok()? {
-            return None;
+    pub async fn bump(&self, id: &str) -> villa::Result<Option<ExecRow>> {
+        let Some(i) = self.inner.get() else {
+            return Ok(None);
+        };
+        if !i.queue.bump(id).await? {
+            return Ok(None);
         }
         i.pump();
         i.row(id).await
@@ -1677,7 +1682,7 @@ impl Runner {
         let i = self.opened()?.clone();
         let row = i
             .row(id)
-            .await
+            .await?
             .ok_or_else(|| villa::Error::invalid(format!("no job {id}")))?;
         if row.status != ExecStatus::Running {
             return Err(villa::Error::invalid(format!("job {id} no longer runs")));
@@ -2593,7 +2598,7 @@ fn stopped_row(id: &str) -> ExecRow {
 /// Job ID's row, when CALLER may see it: an agent only its own session's jobs (the user's hold the editor's argv, folders
 /// and logs, and ids are easy to guess); the user and services every job.
 pub async fn visible(r: &Runner, c: &stofn::caller::Caller, id: &str) -> Result<ExecRow, Error> {
-    let row = r.get(id).await.ok_or_else(|| no_job(id))?;
+    let row = (r.get(id).await.map_err(owner_error)?).ok_or_else(|| no_job(id))?;
     if matches!(c.class, runstav::registry::Class::Agent)
         && (c.sid.is_none() || row.session != c.sid)
     {

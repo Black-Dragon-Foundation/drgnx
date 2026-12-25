@@ -643,7 +643,11 @@ impl Inner {
                 // still waiting in the queue: it never starts
                 Some(Phase::Ended(_)) => {
                     self.finish(id).await;
-                    return self.row(id).await.ok_or_else(|| no_job(id));
+                    return self
+                        .row(id)
+                        .await
+                        .map_err(owner_error)?
+                        .ok_or_else(|| no_job(id));
                 }
                 // on a runner: cancelled there; its end comes back through the link (or at once when it can't be
                 // told)
@@ -662,7 +666,11 @@ impl Inner {
                         .await,
                         "crate::clock::timeout",
                     );
-                    return self.row(id).await.ok_or_else(|| no_job(id));
+                    return self
+                        .row(id)
+                        .await
+                        .map_err(owner_error)?
+                        .ok_or_else(|| no_job(id));
                 }
                 // here: the store's stop is a kill effect, which the queue gives the job layer ([`Inner::kill_unit`])
                 _ => {}
@@ -697,11 +705,18 @@ impl Inner {
                         ));
                     }
                 }
-                return self.row(id).await.ok_or_else(|| no_job(id));
+                return self
+                    .row(id)
+                    .await
+                    .map_err(owner_error)?
+                    .ok_or_else(|| no_job(id));
             }
             annall::done(ended.await, "mod");
         }
-        self.row(id).await.ok_or_else(|| no_job(id))
+        self.row(id)
+            .await
+            .map_err(owner_error)?
+            .ok_or_else(|| no_job(id))
     }
 
     /// The jobs the store ended whose end no folder records: the queue's state was built again, and an end its old state

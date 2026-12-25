@@ -96,7 +96,7 @@ async fn answer_of(r: &Runner, method: &str, data: Value) -> Result<Value, Error
                 degraded,
             })
         }
-        calls::GET => answer(r.get(&id(data)?).await),
+        calls::GET => answer(r.get(&id(data)?).await.map_err(wire_of)?),
         calls::DONE => answer(r.done(&id(data)?).await.map_err(wire_of)?),
         calls::LIVE => answer(r.list(None, true).await?),
         calls::ENDED => {

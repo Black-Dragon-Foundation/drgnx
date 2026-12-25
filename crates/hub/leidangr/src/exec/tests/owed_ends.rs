@@ -114,7 +114,7 @@ fn a_failed_read_is_not_an_unknown_job() {
             let d = tempfile::tempdir().unwrap();
             let r = open(b, d.path());
             let id = run_to_done(&r, d.path(), "true").await;
-            for method in [calls::EVIDENCE, calls::DONE, calls::META] {
+            for method in [calls::EVIDENCE, calls::DONE, calls::GET, calls::META] {
                 FAILED_READS.store(ALL, Ordering::SeqCst);
                 let ask = json!({"id": id, "task": "task:J#1"});
                 let answer = crate::port_serve::serve(&r, method, ask).await;

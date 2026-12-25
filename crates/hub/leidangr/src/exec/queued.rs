@@ -166,9 +166,11 @@ impl Inner {
 
     /// Job ID's row: what it is, where it is, its priority and why it waits, all from the job store, and its end once the
     /// job layer recorded it ([`Inner::end`]). Until then it runs, or is queued while the store holds it unplaced.
-    pub(super) async fn row(&self, id: &str) -> Option<ExecRow> {
-        self.row_of(Arc::new(self.queue.job(id).await.ok()??), None)
-            .await
+    pub(super) async fn row(&self, id: &str) -> villa::Result<Option<ExecRow>> {
+        match self.queue.job(id).await? {
+            Some(job) => Ok(self.row_of(Arc::new(job), None).await),
+            None => Ok(None),
+        }
     }
 
     /// The row of job J as the store holds it ([`Inner::row`]).

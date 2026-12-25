@@ -88,7 +88,7 @@ fn ghost_rows_do_not_survive_a_hub_restart() {
                 running.iter().all(|row| row.id != id),
                 "the ended job is no running row: {running:?}"
             );
-            let row = r.get(&id).await.expect("the job");
+            let row = r.get(&id).await.unwrap().expect("the job");
             assert!(
                 !matches!(row.status, ExecStatus::Running | ExecStatus::Queued),
                 "{row:?}"
@@ -287,7 +287,7 @@ fn ended_jobs_never_list_as_running_after_a_restart() {
                 "the job layer recorded the end"
             );
             assert_eq!(inner.finish_unrecorded().await, 0, "a second call");
-            let row = r.get(&id).await.expect("the job");
+            let row = r.get(&id).await.unwrap().expect("the job");
             assert_eq!(row.status, ExecStatus::Done, "{row:?}");
             assert!(row.summary.is_some(), "the record gave its summary");
         })

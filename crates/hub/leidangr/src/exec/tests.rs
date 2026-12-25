@@ -182,7 +182,7 @@ async fn ended(r: &Runner, id: &str) -> ExecRow {
     let mut events = r.subscribe();
     let got = stund::real::timeout(Duration::from_secs(30), async {
         loop {
-            let row = r.get(id).await.expect("the job");
+            let row = r.get(id).await.unwrap().expect("the job");
             if !matches!(row.status, ExecStatus::Running | ExecStatus::Queued)
                 && (row.summary.is_some() || matches!(r.meta(id).await, Ok(None)))
             {
@@ -452,7 +452,10 @@ fn exec_survives_a_hub_restart() {
         second.block_on(async {
             let r = open(b, d.path());
             r.restored().await;
-            assert_eq!(r.get(&id).await.unwrap().status, ExecStatus::Running);
+            assert_eq!(
+                r.get(&id).await.unwrap().unwrap().status,
+                ExecStatus::Running
+            );
             // the job store still holds it running here, its process adopted
             let i = r.inner.get().unwrap();
             let m = i.meta(&id).await.unwrap().unwrap();
@@ -757,7 +760,7 @@ fn a_user_job_without_a_time_box_is_recorded_without_one_and_stop_ends_it() {
             );
             s.user.no_timebox = true;
             let id = r.start(s).await.unwrap();
-            let row = r.get(&id).await.unwrap();
+            let row = r.get(&id).await.unwrap().unwrap();
             assert_eq!(row.timebox_s, None);
             assert_eq!(
                 r.inner
@@ -1523,8 +1526,14 @@ fn a_job_on_a_full_machine_is_queued_and_starts_when_a_slot_frees() {
             .expect("the start blocked")
             .unwrap();
             assert!(r.is_queued(&second).await && !r.is_queued(&first).await);
-            assert_eq!(r.get(&second).await.unwrap().status, ExecStatus::Queued);
-            assert_eq!(r.get(&first).await.unwrap().status, ExecStatus::Running);
+            assert_eq!(
+                r.get(&second).await.unwrap().unwrap().status,
+                ExecStatus::Queued
+            );
+            assert_eq!(
+                r.get(&first).await.unwrap().unwrap().status,
+                ExecStatus::Running
+            );
             assert_eq!(
                 r.list(None, true).await.unwrap().len(),
                 2,
@@ -2348,10 +2357,14 @@ fn a_read_after_a_restart_waits_for_the_queue_to_be_put_back() {
         first.shutdown_background();
         saman::block_on_current(async move {
             let r = plain(b, d.path(), 0);
-            let row = r.get(&id).await.expect("its folder and its store row");
+            let row = r
+                .get(&id)
+                .await
+                .unwrap()
+                .expect("its folder and its store row");
             assert_eq!((row.status, row.priority), (ExecStatus::Queued, Some(3)));
             r.restored().await;
-            let row = r.get(&id).await.unwrap();
+            let row = r.get(&id).await.unwrap().unwrap();
             assert_eq!(row.status, ExecStatus::Queued);
             assert!(row.waiting.is_some(), "{row:?}");
             assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);
@@ -2724,7 +2737,7 @@ fn a_keyed_jobs_output_reaches_its_log_only_redacted() {
         }
         assert!(log.ends_with("end\n"), "{log}");
         // the job's result is the store's (the folder holds outputs only): the row's summary and rows
-        let row = r.get(&id).await.unwrap();
+        let row = r.get(&id).await.unwrap().unwrap();
         let result = serde_json::to_string(&(&row.summary, r.rows(&id).await.unwrap()))
             .expect("the result serialises");
         assert!(
