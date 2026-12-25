@@ -28,7 +28,7 @@ pub(crate) fn set(c: &urdr::Connection, j: &Job) -> villa::Result<()> {
         &j.spec.name,
         j.spec.project.as_str(),
         verdict,
-        j.place.pack.as_ref().map(|p| p.stage.as_str()),
+        j.stage_name(),
         j.stage.as_ref().map(|s| s.digest.as_str()),
     ))
     .map_err(db)?;

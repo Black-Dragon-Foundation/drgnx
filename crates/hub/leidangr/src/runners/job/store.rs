@@ -265,9 +265,12 @@ pub(super) enum Due {
 /// [`super::render::kind`]).
 fn put_op(j: &Job, was: Option<&Phase>, at: u64, due: Due, rev: u64) -> villa::Result<RowOp> {
     use super::render::{kind, phase};
-    let (body, lists) = super::blobs::encode_job(j)?;
+    let mut job = j.clone();
+    if job.phase.ended().is_some() {
+        job.drop_work();
+    }
+    let (body, lists) = super::blobs::encode_job(&job)?;
     let id = j.id.clone();
-    let job = j.clone();
     let word = j.phase.word().to_string();
     let ended = j.phase.ended().map(|e| e.at as i64);
     let step = |p: &Phase| (p.word(), kind(&phase(p)));
@@ -1178,7 +1181,7 @@ impl Store {
     }
 
     /// J is now the job's state in memory (the next rev), and the held jobs index follows.
-    fn keep(&mut self, j: Job, due: Due) {
+    fn keep(&mut self, mut j: Job, due: Due) {
         let was = self.entry(&j.id);
         let rev = was.as_ref().map_or(0, |e| e.rev) + 1;
         let due = match due {
@@ -1211,6 +1214,9 @@ impl Store {
         }
         let id = j.id.clone();
         let ended = j.phase.ended().is_some();
+        if ended {
+            j.drop_work();
+        }
         let entry = Entry {
             job: Arc::new(j),
             rev,

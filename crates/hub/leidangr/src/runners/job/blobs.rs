@@ -370,6 +370,39 @@ mod tests {
         .unwrap();
     }
 
+    // [D] (job record design) an ended job holds no pack, in the memory and in its row: its stage name and compile word
+    // stay, also after a restart
+    #[test]
+    fn a_job_at_its_end_drops_its_pack_and_keeps_its_two_words() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            let mut j = with_list("xa", 40);
+            if let Some(p) = j.place.pack.as_mut() {
+                p.stage = "clippy".into();
+                p.compiles = "w".into();
+            }
+            s.enter(j, None, &ctx(100)).unwrap();
+            let at = placed(super::super::phase::Site::Runner("r1".into()), 1, 101);
+            s.apply("xa", at, &ctx(101)).unwrap();
+            s.apply("xa", super::super::transition::Event::Accepted, &ctx(102))
+                .unwrap();
+            let ev = super::super::transition::Event::verdict(forseti::Verdict::Pass);
+            s.apply("xa", ev, &ctx(103)).unwrap();
+            let check = |j: Job| {
+                assert!(j.phase.ended().is_some());
+                assert_eq!(j.place.pack, None);
+                assert_eq!((j.stage_name(), j.compiles()), (Some("clippy"), "w"));
+            };
+            check(s.record("xa").unwrap());
+            s.seal();
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
+            drop(s);
+            check(reload(b, dir.path()).record("xa").unwrap());
+        })
+        .unwrap();
+    }
+
     // [D] tmpfs file: the step to 5 writes every row in the new form and drops none: a running job and a queued one have
     // the same state after it, and a list is held once
     #[test]
@@ -491,7 +524,7 @@ mod tests {
                 "one list for every job"
             );
             assert!(
-                all.iter().all(|j| j
+                all.iter().filter(|j| j.phase.ended().is_none()).all(|j| j
                     .place
                     .pack
                     .as_ref()

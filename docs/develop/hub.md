@@ -5241,6 +5241,10 @@ once; and `job_tests.rows`, `job_check.rec` and `job_check.ended` hold that dige
 test that did not pass. A reader gets the rows in name order. The sweep counts the names of all these places. Schema
 step 17 adds the columns and writes every existing row in these forms; a body or a row that does not parse stays.
 
+An ended job holds no pack, in memory and in its row (`Job::drop_work`): it is the biggest part of a stage's record,
+and only a run needs it. Two of its words stay, the stage name and the compile word (`Job::stage_name`,
+`Job::compiles`). Step 17 drops it from the ended rows too.
+
 The store's map of jobs holds the jobs that have not ended; an ended job is in a second map (`Store::ended`, shared with the
 readers that cannot ask the owner, each entry with the number of the batch that ended it) until `prune` drops it (`jobs.ended-days`).
 The map that every owner turn changes, and that each batch's snapshot shares, so does not grow with the days the store keeps

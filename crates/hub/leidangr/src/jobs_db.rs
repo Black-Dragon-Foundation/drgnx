@@ -134,9 +134,12 @@ fn step_17(_b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result<()>
     };
     let mut lists = Default::default();
     for (id, body) in cells("select id, body from job")? {
-        let Ok(job) = blobs::decode_job(tx, &body, &mut lists) else {
+        let Ok(mut job) = blobs::decode_job(tx, &body, &mut lists) else {
             continue;
         };
+        if job.phase.ended().is_some() {
+            job.drop_work();
+        }
         let (body, values) = blobs::encode_job(&job).map_err(refused)?;
         for (digest, text) in values {
             tx.execute(blobs::KEEP, (digest, text))?;

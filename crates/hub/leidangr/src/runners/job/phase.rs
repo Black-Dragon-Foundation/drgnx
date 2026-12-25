@@ -669,8 +669,19 @@ pub struct Job {
     /// The red ends of a [`Kind::Build`] before its last start, one for each tree, oldest first ([`Job::red_ends`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reds: Vec<RedEnd>,
+    /// The two words of its pack that an ended job is still asked for ([`Job::drop_work`]); none while it goes on, and
+    /// for a job that had no pack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<PackWords>,
     pub attempt: u32,
     pub phase: Phase,
+}
+
+/// The stage name and the compile word of a job's pack ([`crate::runners::check::PackJob::stage`] and `compiles`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackWords {
+    pub stage: String,
+    pub compiles: String,
 }
 
 /// A build that ended red: the tree it ran on, and why.
@@ -790,6 +801,30 @@ impl Phase {
 }
 
 impl Job {
+    /// What only a run needs goes at the job's end, from the memory and from the row: its pack (the biggest part of a
+    /// stage's record). Its words stay.
+    pub fn drop_work(&mut self) {
+        if let Some(p) = self.place.pack.take() {
+            self.words = Some(PackWords {
+                stage: p.stage,
+                compiles: p.compiles,
+            });
+        }
+    }
+
+    /// The name of the stage it runs; none for a job with no pack.
+    pub fn stage_name(&self) -> Option<&str> {
+        let pack = self.place.pack.as_ref().map(|p| p.stage.as_str());
+        pack.or(self.words.as_ref().map(|w| w.stage.as_str()))
+    }
+
+    /// What says that two stages compile the same ([`crate::runners::check::PackJob::compiles`]); empty: nothing.
+    pub fn compiles(&self) -> &str {
+        let pack = self.place.pack.as_ref().map(|p| p.compiles.as_str());
+        pack.or(self.words.as_ref().map(|w| w.compiles.as_str()))
+            .unwrap_or_default()
+    }
+
     /// Who said that the job's tree does not compile, when the job ended for that: this job, or the one it was stopped for.
     /// A job that needs this one cannot run then, and nothing but the code is the cause.
     pub fn no_tree(&self) -> Option<By> {
@@ -800,9 +835,9 @@ impl Job {
                 job: job.into(),
             });
         }
-        let stage = &self.place.pack.as_ref()?.stage;
+        let stage = self.stage_name()?;
         matches!(end.failure, Some(Failure::DoesNotCompile { .. })).then(|| By::DoesNotCompile {
-            stage: stage.clone(),
+            stage: stage.to_string(),
             job: self.id.clone(),
         })
     }

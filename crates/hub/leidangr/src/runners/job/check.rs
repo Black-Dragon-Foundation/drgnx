@@ -217,9 +217,6 @@ fn early_stops(
     ended: &[String],
     open: &[(Held, Option<CheckEnded>)],
 ) -> Vec<(String, super::phase::By)> {
-    fn compiles(j: &Job) -> &str {
-        j.place.pack.as_ref().map_or("", |p| &p.compiles)
-    }
     let mut out: Vec<(String, super::phase::By)> = vec![];
     for id in ended {
         let of: Vec<&Held> = open
@@ -233,7 +230,7 @@ fn early_stops(
         let Some(red) = job_in(tx, id).filter(|j| {
             let failure = j.phase.ended().and_then(|e| e.failure.as_ref());
             matches!(failure, Some(super::phase::Failure::DoesNotCompile { .. }))
-                && !compiles(j).is_empty()
+                && !j.compiles().is_empty()
         }) else {
             continue;
         };
@@ -252,7 +249,7 @@ fn early_stops(
                     continue;
                 }
                 if job_in(tx, &s.job)
-                    .is_some_and(|j| j.phase.ended().is_none() && compiles(&j) == compiles(&red))
+                    .is_some_and(|j| j.phase.ended().is_none() && j.compiles() == red.compiles())
                 {
                     out.push((
                         s.job.clone(),
