@@ -360,7 +360,9 @@ A tool's errors are `isError` results.
 ### How an agent reaches the tools
 
 Every agent session the hub starts gets the coordination tools in ACP's `mcpServers` as Ratatoskr's bridge:
-`<data>/bin/ratatoskr mcp-bridge --socket PATH`, with an empty environment. PATH is the `mcp.sock` of a session the
+`<data>/bin/ratatoskr mcp-bridge --socket PATH`, with an empty environment. An agent under bwrap does not see the data
+folder, so its command is `/run/gleipnir/helper`: the hub's own program, which bwrap always binds read-only
+(`agents::session::bridge_program`). PATH is the `mcp.sock` of a session the
 hub minted for it (`mcp/session`, called by the hub's own session start just before `session/new` or `session/load`):
 the socket is the identity, and it names the session's **id** (`s-…` — a name like "claude · drgnx" repeats across hubs
 and editors), its job and task. A session's end closes the socket (`mcp/session-close`). When the

@@ -101,9 +101,9 @@ this returns.
   socketpair: the host's end to `Sandbox::prepare`, the hub's end in `Launch.browser`; the caller reads the status
   with `inner::read_status_for(…, browser)`. `context` opens `<data>/browsers` inside the closed data dir, where
   `drgnx browser install` puts its downloads.
-- Agent sessions (`agents/launch.rs`, `sandbox::session_spec`; Task 10): `launch::spawn(plan, req)` for a worker or
-  manager, `launch::spawn_plain(plan, sid)` for a chat with no project and `launch::spawn_chat(plan, sid, project)`
-  for a chat in a project (`launch::kind(role, cwd, scratch)` picks: the cwd is the scratch dir → plain; else a chat →
+- Agent sessions (`agents/launch.rs`, `sandbox::session_spec`; Task 10): `launch::spawn(sb, plan, req)` for a worker or
+  manager, `launch::spawn_plain(sb, plan, sid)` for a chat with no project and `launch::spawn_chat(sb, plan, sid,
+  project)` (`sb`: the sandbox `launch::detect` found, asked once for a launch) for a chat in a project (`launch::kind(role, cwd, scratch)` picks: the cwd is the scratch dir → plain; else a chat →
   project chat; else the worktree launch, which refuses a chat) return a `Launch { spec, status, layers }`:
   the `draugr::Spec` of the lock's argv inside Gleipnir, and the status pipe the caller reads with
   `gleipnir::read_status` after spawning (an unread status means the start is unknown: kill the session). No path
@@ -1065,6 +1065,9 @@ published policy file of its own and holds no LaunchServices or Keychain service
   one by one, never listed. Linux gives ENOENT for both.
 - **Tools' own Unix sockets** (a language server's socket in `TMPDIR`) cannot be connected to, and nothing can listen
   on a port. Only `sockets`, the resolver's socket and outbound IP are allowed.
+- **A session's drgnx tools.** From the code, never run: the MCP bridge of a sandboxed session cannot start. The profile
+  allows every `process-exec`, but it does not let the agent read the bridge's program, which is in drgnx's data folder
+  below `/Users`, and `mcp.sock` is not one of the spec's `sockets`.
 - **No nesting.** A `sandbox-exec` inside the sandbox is believed to fail.
 
 ## The relay (Task 11)

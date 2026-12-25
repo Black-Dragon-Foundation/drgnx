@@ -991,10 +991,12 @@ pub(crate) async fn session_sandbox() -> Result<Option<gleipnir::Sandbox>, Error
 }
 
 /// The path at which an agent in SANDBOX (none: unsandboxed) starts this program, whose path on the host is OUTSIDE.
+/// bwrap shows neither the data dir nor the hub's own folder, but it always binds this program, read-only, as the inner
+/// helper. The other sandboxes mount nothing.
 pub(super) fn bridge_program(sandbox: Option<gleipnir::Target>, outside: PathBuf) -> PathBuf {
     match sandbox {
-        Some(gleipnir::Target::LinuxBwrap) => PathBuf::new(),
-        _ => outside,
+        Some(gleipnir::Target::LinuxBwrap) => gleipnir::HELPER_INSIDE.into(),
+        Some(gleipnir::Target::LinuxReduced | gleipnir::Target::Macos) | None => outside,
     }
 }
 
