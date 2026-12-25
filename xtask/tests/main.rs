@@ -5,9 +5,9 @@
 
 mod build_profile;
 mod conformance_script;
+mod drgnx_followers;
 mod drgnx_pack;
 mod drgnx_pack_runner;
-mod drgnx_scratch;
 mod hub_cap_walker;
 mod hub_line_limit;
 mod schema_rule;

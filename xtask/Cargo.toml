@@ -28,7 +28,7 @@ wit-parser.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-# drgnx's own job pack, tested through the runner's public API (`tests/drgnx_pack*.rs`, `tests/drgnx_scratch.rs`): the runner crates hold no project's rules
+# drgnx's own job pack, tested through the runner's public API (`tests/drgnx_pack*.rs`, `tests/drgnx_followers.rs`): the runner crates hold no project's rules
 vordr = { path = "../crates/hub/vordr", version = "0.1.0" }
 forseti = { path = "../crates/hub/forseti", version = "0.1.0" }
 leidangr = { path = "../crates/hub/leidangr", version = "0.1.0" }
