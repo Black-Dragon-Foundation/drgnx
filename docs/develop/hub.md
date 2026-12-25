@@ -5880,6 +5880,22 @@ or a project that is not the true one. The checks of the hub hold a mistake in t
 setting of the user names out of it. A value that is replaced between two starts of the service is not masked in the rest
 of the log of an attempt that got the old one.
 
+**A client's connection that closes.** The clients are connected to the hub, and the jobs service holds what they follow: a
+job's log, the test progress and a runner's samples. So the hub tells the service of each close
+(`port::hub_events::CONN_CLOSED`, from `Services::conn_ended`), and `Queue::conn_closed` ends all three. A call to follow
+can still be open when its connection closes. The service counts the open calls of each connection
+(`runners_service::conns`) and ends what the connection follows once more at the end of the last one.
+
+**The end of a check, told until it is answered.** The hub writes the run record of a check that ended, and the jobs
+service has the end. The outbox of the job store (`check-ended`) is the one list of the ends that nobody has taken yet:
+- The runner wakes a task of the service at the end of a check (`Hooks::confirm_ends`). The task sends every end in the
+  outbox to the hub, oldest first (`port::hub::CHECK_ENDED`).
+- The hub answers when the run is in the graph (`stjorn::records::runs::take_end`); then the row leaves the outbox
+  (`Queue::told`). A refusal that will be the same the next time takes it out too, with a warning.
+- With no answer the row stays. It is told again after the next check's end and at the next start of the service.
+- So the hub can get one end two times. The run has the check's id, and the second time writes nothing. The event
+  `runners/check-ended` goes to the editors at each time: a reader takes the check's id, and does not count events.
+
 **Redaction.** `QRoute::write_log` (the link's `Route` hook for `log` frames) runs a keyed attempt's chunks through its
 `Redactor` before they reach the hub's copy: every value sent masked in its raw, base64 (both alphabets, padded or not)
 and percent forms, at its own length, so the copy keeps the runner's offsets; the end of a chunk that could begin a

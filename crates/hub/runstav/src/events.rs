@@ -255,7 +255,7 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
         event!(
             "runners/check-ended",
             crate::methods::runners::CheckEnded,
-            "a check ended, once every stage's row is final: its verdict (the worst stage), the stages with their verdicts, machines and logs, and the artifact keys they used"
+            "a check ended, once every stage's row is final: its verdict (the worst stage), the stages with their verdicts, machines and logs, and the artifact keys they used; it can come more than once for one check"
         ),
         event!(
             "runners/health-ended",

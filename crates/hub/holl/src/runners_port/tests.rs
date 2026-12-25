@@ -431,3 +431,52 @@ fn a_call_that_the_jobs_service_does_not_answer_ends_at_its_bound() {
         tree.stop(&saman::Cancel::new()).await;
     })
 }
+
+// the service tells an end until the hub answers for it, so one can come twice: one run, and the editors hear each
+#[test]
+fn an_end_of_a_check_is_recorded_when_it_is_answered_and_only_once() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let front = Arc::new(crate::runner::graph_plan_tests::front(dir.path()).await);
+        let out = Arc::new(crate::conn::Outbox::new(1));
+        front.editors.subscribe(1, out.clone());
+        let hub = crate::runners_port::handler(front.clone(), Default::default());
+        let end = json!({
+            "check": "chk-1", "project": "p", "tree": "t", "commit": "c0ffee", "tag": "uw-gate",
+            "role": "gate", "verdict": "pass", "stages": [], "artifacts": [],
+        });
+        for told in 1..=2 {
+            let ask = hub
+                .clone()
+                .call(leidangr::port::hub::CHECK_ENDED.into(), end.clone(), None);
+            if let Err(e) = ask.await {
+                panic!("not taken: {}", e.message);
+            }
+            let runs: i64 = front
+                .writer
+                .db
+                .read(|c| {
+                    let sql = "select count(*) from entity where kind = 'run'";
+                    Ok(c.query_row(sql, [], |r| r.get(0))?)
+                })
+                .await
+                .unwrap();
+            assert_eq!(runs, 1, "told {told} times");
+            let heard = async {
+                loop {
+                    let line = out.next().await.expect("the connection is open");
+                    out.written(line.len());
+                    if line.contains("runners/check-ended") {
+                        return line;
+                    }
+                }
+            };
+            let within = std::time::Duration::from_secs(10);
+            let line = crate::clock::real_timeout(within, heard)
+                .await
+                .expect("the editors hear it");
+            assert!(line.contains("chk-1"), "{line}");
+        }
+        front.end_now().await;
+    })
+}

@@ -18,6 +18,8 @@ use tokio::sync::oneshot;
 pub type Sink = Box<dyn FnMut(Value) -> bool + Send>;
 
 struct Watch {
+    /// The viewer's connection.
+    conn: u64,
     runner: String,
     sink: Sink,
 }
@@ -31,12 +33,13 @@ pub struct Relay {
 }
 
 impl Relay {
-    /// A new watch of RUNNER's stream into SINK; its id.
-    pub fn watch(&mut self, runner: &str, sink: Sink) -> u64 {
+    /// A new watch of RUNNER's stream by connection CONN, into SINK; its id.
+    pub fn watch(&mut self, conn: u64, runner: &str, sink: Sink) -> u64 {
         self.next += 1;
         self.watches.insert(
             self.next,
             Watch {
+                conn,
                 runner: runner.to_string(),
                 sink,
             },
@@ -52,6 +55,14 @@ impl Relay {
     /// The viewer under ID is done; the runner it watched, to tell it.
     pub fn unwatch(&mut self, id: u64) -> Option<String> {
         self.watches.remove(&id).map(|w| w.runner)
+    }
+
+    /// The watches of connection CONN, which has closed: removed, each with the runner to tell.
+    pub fn closed(&mut self, conn: u64) -> Vec<(u64, String)> {
+        self.watches
+            .extract_if(.., |_, w| w.conn == conn)
+            .map(|(id, w)| (id, w.runner))
+            .collect()
     }
 
     /// A range asked of RUNNER: the id to send and the receiver of its answer.
@@ -230,8 +241,8 @@ mod tests {
         let mut r = Relay::default();
         let (s1, h1) = sink(true);
         let (s2, h2) = sink(true);
-        let w1 = r.watch("r1", s1);
-        let w2 = r.watch("r1", s2);
+        let w1 = r.watch(1, "r1", s1);
+        let w2 = r.watch(2, "r1", s2);
         assert!(r.heard("r1", frame(w1, 7)).is_empty());
         assert_eq!(saman::lock(&h2).len(), 0, "the other watch heard nothing");
         let got = saman::lock(&h1);
@@ -258,9 +269,31 @@ mod tests {
     fn a_watch_hears_only_its_own_runner() {
         let mut r = Relay::default();
         let (s, h) = sink(true);
-        let w = r.watch("r1", s);
+        let w = r.watch(1, "r1", s);
         r.heard("r2", frame(w, 1));
         assert!(saman::lock(&h).is_empty());
+    }
+
+    /// [D] pure: a connection that closed watches nothing any more, each of its runners is named to be told, and another
+    /// connection's watch stays.
+    #[test]
+    fn a_closed_connection_ends_its_own_watches_only() {
+        let mut r = Relay::default();
+        let (s1, h1) = sink(true);
+        let (s2, _) = sink(true);
+        let (s3, h3) = sink(true);
+        let w1 = r.watch(1, "r1", s1);
+        let w2 = r.watch(1, "r2", s2);
+        let w3 = r.watch(2, "r1", s3);
+        assert_eq!(
+            r.closed(1),
+            [(w1, "r1".to_string()), (w2, "r2".to_string())]
+        );
+        r.heard("r1", frame(w1, 1));
+        r.heard("r1", frame(w3, 1));
+        assert!(saman::lock(&h1).is_empty(), "the closed one heard more");
+        assert_eq!(saman::lock(&h3).len(), 1, "the other one hears on");
+        assert!(r.closed(1).is_empty());
     }
 
     /// [D] pure: a viewer that is gone is unwatched, and its runner is named to be told.
@@ -268,7 +301,7 @@ mod tests {
     fn a_viewer_that_is_gone_is_unwatched() {
         let mut r = Relay::default();
         let (s, h) = sink(false);
-        let w = r.watch("r1", s);
+        let w = r.watch(1, "r1", s);
         assert_eq!(r.heard("r1", frame(w, 1)), [(w, "r1".to_string())]);
         assert!(r.heard("r1", frame(w, 2)).is_empty());
         assert_eq!(saman::lock(&h).len(), 1, "nothing after it went");
@@ -322,8 +355,8 @@ mod tests {
         let mut r = Relay::default();
         let (s1, _) = sink(true);
         let (s2, h2) = sink(true);
-        let w1 = r.watch("r1", s1);
-        let w2 = r.watch("r2", s2);
+        let w1 = r.watch(1, "r1", s1);
+        let w2 = r.watch(1, "r2", s2);
         let (_, mut rx1) = r.range("r1");
         let (id2, mut rx2) = r.range("r2");
         let ended = r.lost("r1");

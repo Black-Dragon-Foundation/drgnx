@@ -14,7 +14,7 @@ use crate::services::{Boxed, Needs};
 use hattr::View;
 use leidangr::exec::methods::{SealedRun, start_as};
 use leidangr::exec::{Events, Hooks, Runner, SessionMachines, Work};
-use leidangr::port::{self, calls, hub, service, service_events};
+use leidangr::port::{self, calls, hub, hub_events, service, service_events};
 use leidangr::runners::leases::Leases;
 use leidangr::runners::queue::SendMode;
 use norn::write::exec::{ExecEnd, ExecNew};
@@ -87,6 +87,7 @@ pub(super) fn compose(dir: &Path) -> Arc<Inner> {
         #[cfg(all(unix, not(target_os = "android")))]
         registry: OnceLock::new(),
         told: Told::default(),
+        conns: super::conns::Conns::default(),
     })
 }
 
@@ -110,6 +111,8 @@ pub(super) struct Inner {
     pub(super) registry: OnceLock<Arc<leidangr::runners::registry::Registry>>,
     /// What the hub was told of the live jobs.
     pub(super) told: Told,
+    /// The clients' connections that have calls open here.
+    pub(super) conns: super::conns::Conns,
 }
 
 /// The settings by name, as the view holds them now.
@@ -277,8 +280,10 @@ impl Inner {
             Some(Arc::new(DumpedQueue(of.upgrade()?.runner.queue()?)))
         }));
         let inner = self.clone();
+        let confirm_ends = super::check_ends::confirm(self);
         crate::clock::blocking(move |b| {
             let mut hooks = Hooks {
+                confirm_ends: Some(confirm_ends),
                 work: Some(inner.clone() as Arc<dyn Work>),
                 events: Some(inner.clone() as Arc<dyn Events>),
                 sessions: Some(inner.clone() as Arc<dyn SessionMachines>),
@@ -513,7 +518,10 @@ impl Handler for Jobs {
         caller: Option<LinkCaller>,
     ) -> Boxed<'static, Result<Served, wire::Error>> {
         let inner = self.0.clone();
+        // taken here, in the order of the lines, so a close that comes next finds it
+        let open = caller.as_ref().map(|c| inner.call_of(c.conn_id));
         Box::pin(async move {
+            let _open = open;
             // the hub's own start of a sealed job has its caller, and is no row of a client
             if method == calls::START_SEALED
                 && let Some(caller) = caller.clone()
@@ -584,6 +592,9 @@ impl Handler for Jobs {
         let taken = match event {
             SETTINGS => self.0.settings(&data),
             port::KEY_NAMES => self.0.key_names(&data),
+            hub_events::CONN_CLOSED => serde_json::from_value(data)
+                .map(|closed: port::ConnClosed| self.0.conn_closed(closed.conn))
+                .map_err(|e| villa::Error::invalid(e.to_string())),
             _ => return,
         };
         if let Err(e) = taken {

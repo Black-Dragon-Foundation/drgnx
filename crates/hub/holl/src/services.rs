@@ -473,11 +473,18 @@ impl Services {
         }
     }
 
-    /// The client's connection CONN has ended: no service's link waits for its calls any more.
+    /// The client's connection CONN has ended: no service's link waits for its calls any more, and the jobs service ends
+    /// what it followed.
     pub fn conn_ended(&self, conn: u64) {
-        for row in saman::lock(&self.rows).values() {
-            if let Some(link) = &row.link {
-                link.forget(conn);
+        for (service, row) in saman::lock(&self.rows).iter() {
+            let Some(link) = &row.link else {
+                continue;
+            };
+            link.forget(conn);
+            if *service == Service::Runners {
+                let closed = serde_json::json!(port::ConnClosed { conn });
+                // a link that has ended took what the connection followed with it
+                link.event(port::hub_events::CONN_CLOSED, closed);
             }
         }
     }

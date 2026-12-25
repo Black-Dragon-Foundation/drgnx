@@ -55,6 +55,10 @@ pub mod hub {
     pub const RUNNER_REMOVE: &str = "jobs-port/runner-remove";
     /// A key was sent or used: its row in the graph's audit ([`runstav::methods::runners::AuditRow`]).
     pub const KEY_AUDIT_WRITE: &str = "jobs-port/key-audit-write";
+    /// A check ended ([`runstav::methods::runners::CheckEnded`]). The answer says that the hub has recorded it; until
+    /// then the service keeps the end in its outbox, and asks again when it starts. The hub takes the same end a second
+    /// time with no second record.
+    pub const CHECK_ENDED: &str = "jobs-port/check-ended";
 }
 
 /// The calls of the hub into the service, beside the client rows that it forwards.
@@ -75,6 +79,14 @@ pub mod service_events {
 pub mod hub_events {
     /// A card of job [`super::CardChanged::job`] has a new answer.
     pub const CARD_CHANGED: &str = "jobs-port/card-changed";
+    /// A client's connection has closed ([`super::ConnClosed`]): what it followed ends.
+    pub const CONN_CLOSED: &str = "jobs-port/conn-closed";
+}
+
+/// The connection that closed ([`hub_events::CONN_CLOSED`]). The hub gives an id once in its life.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ConnClosed {
+    pub conn: u64,
 }
 
 /// Whether a job runs in the folder `top` ([`service::BUSY_IN`]).

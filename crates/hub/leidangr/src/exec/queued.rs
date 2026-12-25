@@ -728,8 +728,12 @@ impl Inner {
         }
         if !ends.is_empty() {
             self.queue.fire_check_ends(&ends);
-            self.queue
-                .told(ends.iter().map(|e| e.check.clone()).collect());
+            match &self.hooks.confirm_ends {
+                Some(ended) => ended(),
+                None => self
+                    .queue
+                    .told(ends.iter().map(|e| e.check.clone()).collect()),
+            }
         }
         for id in fx.starts {
             let start = pending.remove(&id);

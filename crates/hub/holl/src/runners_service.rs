@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod check_ends;
 mod compose;
+mod conns;
 mod host;
 mod keys;
 mod live;

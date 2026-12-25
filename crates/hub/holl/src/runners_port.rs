@@ -15,7 +15,7 @@ use leidangr::host::Host;
 use leidangr::port::{self, hub, hub_events, service, service_events};
 #[cfg(all(unix, not(target_os = "android")))]
 use leidangr::runners::registry::{Store, UrdrStore};
-use runstav::methods::runners::{AuditKind, AuditRow};
+use runstav::methods::runners::{AuditKind, AuditRow, CheckEnded};
 use runstav::service::{LinkCaller, Service};
 use runstav::wire::{self, ErrorCode};
 use serde::Serialize;
@@ -357,6 +357,16 @@ impl Hub {
             hub::CARD_CLOSE => {
                 let p: port::CardJob = params(data)?;
                 saman::lock(&self.cards).remove(&p.job);
+                Ok(Value::Null)
+            }
+            hub::CHECK_ENDED => {
+                let end: CheckEnded = params(data)?;
+                // the answer says that it is recorded, so the record comes first
+                let db = &front.writer.db;
+                stjorn::records::runs::take_end(db, &end)
+                    .await
+                    .map_err(failed)?;
+                front.editors.broadcast("runners/check-ended", answer(end)?);
                 Ok(Value::Null)
             }
             hub::SECRET_LEASE => {
