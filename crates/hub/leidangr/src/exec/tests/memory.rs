@@ -3,7 +3,7 @@
 
 use super::*;
 use serde_json::json;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 /// The ended jobs of the generated store: what `jobs.ended-days` keeps of a busy week.
 const JOBS: usize = 7500;
