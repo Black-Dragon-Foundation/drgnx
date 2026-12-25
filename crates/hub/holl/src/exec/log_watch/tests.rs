@@ -111,8 +111,8 @@ fn a_plain_local_jobs_chunk_arrives_before_the_job_ends() {
     })
 }
 
-/// [D] The hub holds no subscriber for a closed connection: when `Front::gone` runs for it, the feed drops its
-/// subscription (the sink is dropped, so the channel the test reads closes).
+/// [D] The runner holds no subscriber for a closed connection: when the hub's word of it reaches the runner, the feed
+/// drops its subscription (the sink is dropped, so the channel the test reads closes).
 #[test]
 fn a_subscription_ends_when_its_connection_closes() {
     saman::block_on_current(async move {
@@ -140,7 +140,7 @@ fn a_subscription_ends_when_its_connection_closes() {
         // another connection's subscription stays
         let (other, mut other_rx) = channel();
         f.core.exec.follow_log(8, &id, 0, other).await.unwrap();
-        f.gone(7);
+        f.core.exec.conn_closed(7);
         // connection 7's sink is dropped: its channel ends (after what it was sent before)
         while next(&mut rx).await.is_some() {}
         // connection 8 still follows: the job's end reaches it

@@ -288,11 +288,6 @@ const RAW_BLOCKING: &[&str] = &["spawn_blocking("];
 /// waits for its result and what the task that awaits it does next.
 const RAW_BLOCKINGS: &[(&str, usize, &str)] = &[
     (
-        "server.rs",
-        1,
-        "the stores' stop at the hub's end, bounded by real time",
-    ),
-    (
         "starf/work/trace/shell.rs",
         1,
         "a trace socket's offer, answered on its own thread: no task awaits it",

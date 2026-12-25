@@ -1,4 +1,4 @@
-{"scenario": "runners/keys-never-in-the-log-or-any-reply", "requires": ["v1", "test-hooks"], "doc": "[B] runners/keys-held answers names only, before and after runners/keys; runners/audit has no row while no key went anywhere; a job naming a key off the project's runners.job-keys list is refused (invalid-params); one naming a listed key runs on this machine, gets it through drgnx-key from its own key socket, and prints it raw, base64'd and on stderr: its exec-done, its exec/get and its log hold only the mask; runners/audit has its key_sent on runner local; no canary value in a reply, an event, the hub's log or any file under the root."}
+{"scenario": "runners/keys-never-in-the-log-or-any-reply", "requires": ["v1", "test-hooks"], "doc": "[B] runners/keys-held answers names only, before and after runners/keys; runners/audit has no row while no key went anywhere; a job naming a key off the project's runners.job-keys list is refused (invalid-params); one naming a listed key runs on this machine, gets it through drgnx-key from its own key socket, and prints it raw, base64'd and on stderr: its exec-done, its exec/get and its log hold only the mask; runners/audit has the lease that the hub gave the jobs service and the key_sent on runner local; no canary value in a reply, an event, the hub's log or any file under the root."}
 {"do": "root"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
@@ -23,6 +23,6 @@
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "exec/get", "params": {"id": "$keyed"}}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "result": {"id": "$keyed", "status": "done", "summary": {"exit": 0, "lines": {"$contains": ["tok=*******************."]}}}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 9, "method": "runners/audit", "params": {}}}
-{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"rows": [{"kind": "sent", "job": "$keyed", "key": "CANARY_TOKEN", "runner": "local"}]}}, "within_ms": 10000}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"rows": [{"kind": "sent", "job": "$keyed", "key": "CANARY_TOKEN", "runner": "local"}, {"kind": "lease", "job": "$keyed", "key": "CANARY_TOKEN", "purpose": "job", "refused": "$absent"}]}}, "within_ms": 10000}
 {"do": "count_events", "conn": "w", "for_ms": 300, "lacks": "canary-job-key", "after": "job-done"}
 {"do": "file_grep", "paths": ["$ROOT/**"], "absent": "canary-job-key"}

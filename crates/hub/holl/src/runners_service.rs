@@ -38,6 +38,10 @@ pub const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 /// The bound of a wait for a generation that an answer carries.
 pub const GENERATION_WITHIN: Duration = Duration::from_secs(10);
 
+/// The hub's `__test_runner_line` as its call into this service: the text, answered by whether a runner wrote it.
+#[cfg(feature = "test-hooks")]
+pub(crate) const TEST_RUNNER_LINE: &str = "test/runner-line";
+
 /// The registry's store over the link: the records are in the hub's `work.db`.
 #[cfg(all(unix, not(target_os = "android")))]
 pub struct Records(pub Arc<Link>);

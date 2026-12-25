@@ -48,8 +48,9 @@ snapshot, whatever you edit meanwhile.
   it has the phase times of the check, one row for each line, as `phase WHO NAME
   start=EPOCH secs=S.S` (`start` is the time of day in seconds since the epoch, `secs` the length). `phase check check`
   is the whole check, `phase STAGE stage` one stage, and `phase STAGE NAME` each phase of that stage's job: the hub's
-  (`queued`, `held-inputs`, `held`, `starting`, `running`, `stopping`) and its runner's (`checkout`, `outputs-borrow`,
-  `launch`, `setup`, `command`, `results-write`, then `outputs-release`). A job's result goes to the hub before the
+  (`queued`, `held-inputs`, `held`, `starting`, `running`, `stopping`) and its runner's (`checkout`, `outputs-borrow`
+  with its part `outputs-probe`, the look at what the disk can share, `launch`, `setup`, `command`, `results-write`, then
+  `outputs-release`). A job's result goes to the hub before the
   merge of its output folder's layer: the runner merges it after the result. A job that runs what that stage built (a
   follower) does not wait for that merge: it reads the build's layer over the folder. It waits ("the folder of its output
   waits for a merge") only while the merge runs, or while another job waits for the merge. A job whose
@@ -145,7 +146,9 @@ whose process is gone ends as infra (`the jobs service restarted: the server …
 
 A job that ended always says how. `jobs why J` names the reason and prints the last lines of the job's log, for a job
 that failed on a step (`ended red: step 2 of 3 failed, exit 7`), a fetch artifact's download that did not reach its
-hosts (`ended red: fetch failed (step 1 of 1, exit 6; hosts github.com:443)`), a time out, a stop, a lost runner, an
+hosts (`ended red: fetch failed (step 1 of 1, exit 6; hosts github.com:443)`), a tree that does not compile (`ended red:
+the tree does not compile`), a stage that stopped because another stage of its check found that (`ended stopped: not run:
+the tree does not compile`), a time out, a stop, a lost runner, an
 infra end and the rest. The download of a fetch or an image artifact is a job of its own, kind `input`, in the list and
 for `jobs why` like any job. The list never shows a job as running once the hub has ended it, even in the moment before
 its summary is written, and a hub that starts again writes the summary of every job the last hub left ended without

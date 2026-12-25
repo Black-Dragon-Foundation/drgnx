@@ -14,6 +14,7 @@ fn set(generation: u64, whole: bool, sessions: &[(&str, &[&str])]) -> Set {
     Set {
         generation,
         whole,
+        down: false,
         sessions: sessions
             .iter()
             .map(|(sid, jobs)| SessionJobs {
@@ -89,5 +90,35 @@ fn a_wait_for_a_generation_ends_when_the_set_holds_it() {
         live.set(set(2, false, &[("a", &["1"])]));
         wait.await;
         assert_eq!(ids(&live, "a"), ["1"]);
+    });
+}
+
+#[test]
+fn with_a_state_known_to_be_down_each_session_is_free_and_a_wait_ends() {
+    crate::clock::on_virtual(async {
+        let live = LiveJobs::new();
+        let within = std::time::Duration::from_secs(1);
+        live.linked();
+        live.set(set(1, true, &[("a", &["1"])]));
+        live.lost();
+        assert!(live.has_jobs("a"), "away for a short time: as last known");
+        // the hub's supervisor gave the service up
+        live.service_down(true);
+        assert!(!live.has_jobs("a") && !live.has_jobs("b"), "down for good");
+        let waited = crate::clock::timeout(within, live.reached(0)).await;
+        assert!(waited.is_ok(), "a wait for a service that is down");
+        // the user starts it again
+        live.service_down(false);
+        assert!(live.has_jobs("b"));
+        // the service says that its runner is down
+        live.linked();
+        let mut down = set(1, false, &[]);
+        down.down = true;
+        live.set(down);
+        assert!(!live.has_jobs("a") && !live.has_jobs("b"), "no runner");
+        let waited = crate::clock::timeout(within, live.reached(0)).await;
+        assert!(waited.is_ok(), "a wait for a runner that is down");
+        live.linked();
+        assert!(live.has_jobs("b"), "a new process has said nothing yet");
     });
 }

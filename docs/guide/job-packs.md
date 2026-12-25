@@ -356,6 +356,17 @@ that the scope of the stage keeping that share uses.
 names (`-p A -p B`), or `--workspace` when it names none or the check is a gate; `scope-features = { PKG = ["PKG/feature"] }`
 fills `{scope-features}` with the features of the packages in the scope. The rule is in docs/develop/ci.md, "Build scope".
 
+**Stop at a compile error.** `compiles = "WORD"` on a stage says that it compiles the same code as each other stage with the
+same WORD. When one of them ends red because the tree does not compile, the others of the same check stop, or do not start:
+their result is the same. `jobs why` says `not run: the tree does not compile` with the stage and the job that found it. A
+stopped stage is not red and makes no pass record. Nothing stops for a lint, for a test that fails, or in a gate, which shows
+everything in one run; a job that another check waits for goes on. Give code for another platform another WORD.
+
+A preset says how a job shows this, in `[results]`: `compile-errors` is a list of plain words, and the last line of a red
+job must hold one. The `cargo` preset writes that line in `used-report`, so for a stage with `prune = true`; a stage without
+it never stops another, but another can stop it. Clippy ends in the same way for a lint and for a compile error, so for
+clippy the line needs an error with a code (`error[E0432]`); a syntax error has no code and stops nothing.
+
 **Removing what a pass did not use.** A stage that builds everything it ever builds in its folder sets `prune = true`
 (it needs a built-in `preset` that says how its tool reports the units it used, and a `run`). The stage then runs its own
 command through the preset's `used-report`, so no project pack carries the script. When the job passes, the runner

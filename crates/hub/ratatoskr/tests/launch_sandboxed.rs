@@ -227,7 +227,7 @@ const BODY: &str =
 /// logging to the fixture's `llm.log`: the child, its port and the log.
 fn mock_llm(b: &saman::Blocking, fx: &Fx) -> (draugr::StdChild, u16, PathBuf) {
     use std::io::BufRead;
-    let mock = Path::new(RATATOSKR).with_file_name("ratatoskr-mock");
+    let mock = skuld::workspace_bin("ratatoskr-mock", None, None);
     assert!(
         eitri::fs::is_file(b, &mock),
         "{} is not built: cargo build -p domr",

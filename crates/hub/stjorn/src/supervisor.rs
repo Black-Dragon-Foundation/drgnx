@@ -331,7 +331,7 @@ async fn facts_of(f: &dyn Host, o: &Obs, t: &Thresholds) -> Facts {
         facts.lines = changed_lines(&o.cwd).await;
     }
     if let Some(task) = o.task.clone() {
-        let done = crate::orch::gates::ended_ids(f).await;
+        let (done, _) = crate::orch::gates::ended_ids(f).await;
         facts.gate_wait = f.orch().waiting(&task, |id| done.contains(id));
         let (sid, task_id) = (o.sid.clone(), task.clone());
         let read = f

@@ -37,6 +37,8 @@ use stofn::arm;
 use stofn::exit::Exit;
 
 #[cfg(test)]
+mod cut_tests;
+#[cfg(test)]
 mod gateway_host_tests;
 mod hosts;
 pub(crate) use hosts::DumpedQueue;
@@ -128,6 +130,11 @@ pub struct Front {
     pub tree: saman::tree::Tree,
     /// The services the hub runs as processes ([`crate::services`]).
     pub services: Arc<crate::services::Services>,
+    /// The jobs port: every job is the jobs service's.
+    pub(crate) runner_jobs: crate::runners_jobs::RunnerJobs,
+    /// A test's choice of the runner in its own process (`test_jobs`).
+    #[cfg(test)]
+    pub(crate) in_process_jobs: AtomicBool,
     /// Whether [`Front::end`] ran: a front dropped before it is a leak ([`Drop for Front`](Front)).
     ended: AtomicBool,
     refusals: Mutex<Refusals>,
@@ -145,6 +152,9 @@ pub struct Front {
     /// The hub's stall ring (`stalls/list`): written only by the stall watchdog ([`Front::with_stalls`]).
     stalls: Arc<crate::stalls::Stalls>,
 }
+
+/// The bound of the question `status` puts to the jobs service.
+const JOBS_STATUS_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A front dropped without [`Front::end`] is a leak: its owners were never asked to end. The drop never blocks: it logs an
 /// error and asks the hub to stop, and in tests (`cfg(test)`) it panics, unless the thread is already panicking.
@@ -309,6 +319,9 @@ impl Front {
             browser_nevers: crate::browser::nevers::Nevers::default(),
             tools,
             tool_hub,
+            runner_jobs: crate::runners_jobs::RunnerJobs::new(services.clone()),
+            #[cfg(test)]
+            in_process_jobs: AtomicBool::new(false),
             services,
             tree,
             ended: AtomicBool::new(false),
@@ -499,8 +512,6 @@ impl Front {
         self.core.terms.gone(conn);
         self.extensions.gone(conn);
         self.notebooks.gone(conn);
-        // the job logs, the test progress and the samples it followed (no queue yet: none was followed)
-        self.core.exec.conn_closed(conn);
     }
 
     /// EVENT with DATA to every subscribed connection: queued for each before any is written (a queue never waits),
@@ -545,12 +556,40 @@ impl Front {
         status.degraded.splice(0..0, search.degraded);
         // the jobs that have not ended (a gate, a build): read from the job store at this call. `ratatoskr update` waits
         // for `busy` to be empty, so a restart never cuts a run short.
-        if let Ok(q) = crate::exec::queue(self)
-            && let Ok(jobs) = q.unended_jobs().await
-        {
-            status.busy.extend(jobs);
+        // the hub makes `jobs.db` before the service starts: it knows that it was not there
+        status.degraded.extend(self.core.exec.store_missing());
+        match self.jobs_status().await {
+            Ok(jobs) => {
+                status.busy.extend(jobs.busy);
+                status.degraded.extend(jobs.degraded);
+            }
+            // no answer is not an idle runner: an update waits, and the row says why
+            Err(why) => {
+                status.busy.push(format!("jobs not known: {why}"));
+                status.degraded.push(runstav::methods::hub::Degraded {
+                    part: "runners".into(),
+                    kind: "down".into(),
+                    why: format!("{why}; the disk cleanup waits too"),
+                });
+            }
         }
         status
+    }
+
+    /// What the jobs service says of its jobs, asked at this call; an error names why it is not known.
+    async fn jobs_status(&self) -> Result<leidangr::port::calls::Status, String> {
+        let asked = self.services.call(
+            runstav::service::Service::Runners,
+            leidangr::port::calls::STATUS,
+            serde_json::Value::Null,
+            None,
+        );
+        // timer: deadline — a service that lives and does not answer sends no event
+        let answer = match crate::clock::timeout(JOBS_STATUS_WITHIN, asked).await {
+            Ok(answered) => answered.map_err(|e| e.message)?,
+            Err(lost) => return Err(format!("no answer: {lost}")),
+        };
+        serde_json::from_value(answer.result).map_err(|e| e.to_string())
     }
 
     /// The hub's `status`, WAL_BYTES being the WAL's size (none: no writer). It asks nobody, so it has nothing of the
@@ -586,29 +625,10 @@ impl Front {
             pressure: self.pressure_status(),
             disk_pressure: self.disk_pressure_status(),
             held_readers: self.held_readers_status(),
-            degraded: self.degraded_status(),
+            degraded: Vec::new(),
             deny_list: self.search.deny_status(),
             embedder: None,
         }
-    }
-
-    /// `status.degraded`: each part that is reduced and still answers, read from the part's own state (the runners that
-    /// are down, this machine's job admission by count; the search says its own). A part that works has no row.
-    fn degraded_status(&self) -> Vec<runstav::methods::hub::Degraded> {
-        let down = self.core.exec.down();
-        let mut rows: Vec<_> = down
-            .map(|why| runstav::methods::hub::Degraded {
-                part: "runners".into(),
-                kind: "down".into(),
-                why: why.into(),
-            })
-            .into_iter()
-            .collect();
-        rows.extend(self.core.exec.store_missing());
-        if let Ok(q) = crate::exec::queue(self) {
-            rows.extend(q.local_degraded());
-        }
-        rows
     }
 
     /// `status.pressure`: the newest `store-pressure/*` fact of each store, as the bus holds it. The store threads publish
@@ -683,34 +703,14 @@ impl Front {
         .collect()
     }
 
-    /// The provider table in effect (the settings files and the global overrides) is the gateway's, and the runners hear
-    /// their `jobs.sizing` keys as they stand now (each `serve` keeps a copy of its own keys: the settings' change is its
-    /// event, so the hub and the runner never size with two values).
+    /// The provider table in effect (the settings files and the global overrides) is the gateway's.
     pub fn apply_settings(&self) {
         if let Err(e) = self.gate.apply(&self.settings.current().loaded.providers) {
             tracing::warn!("the settings' provider table does not apply: {}", e.message);
         }
         self.gate.apply_clearing(self.settings.clear_rule());
-        if let Ok(q) = crate::exec::queue(self) {
-            q.sizing_changed();
-        }
-        self.apply_send_modes();
         // the embed role, its servers and `search.builtin` are settings
         self.search.entities().moved();
-    }
-
-    /// Each waiting job goes by its project's send mode (`runners.send`) as it is now. A project whose own values the
-    /// settings have not read answers none: what they say then is the global value, never the project's.
-    pub(crate) fn apply_send_modes(&self) {
-        if let Ok(q) = crate::exec::queue(self) {
-            let settings = self.settings.clone();
-            q.send_modes_changed(move |project| {
-                let (v, seen) = settings.effective("runners.send", Some(project))?;
-                v.as_str()
-                    .filter(|_| seen)
-                    .and_then(crate::runners::queue::SendMode::parse)
-            });
-        }
     }
 
     /// `config/settings`: the editor's values of PROJECT (none: global) kept as last good and put to work.
@@ -1307,6 +1307,67 @@ impl Front {
                 arm!(laekr::git_actions::delete_branch(p).await.map(|b| json!(b)))
             }
             // the agent core's (`agents/*`, `job/*`, `exec/*`, …)
+            // the jobs service's rows: the dispatcher forwards them before it asks the front
+            Params::ExecStart(_)
+            | Params::ExecBump(_)
+            | Params::ExecGet(_)
+            | Params::ExecList(_)
+            | Params::ExecStop(_)
+            | Params::ExecLog(_)
+            | Params::ExecLogSubscribe(_)
+            | Params::ExecLogUnsubscribe(_)
+            | Params::JobsProjectAdd(_)
+            | Params::JobsProjectList(_)
+            | Params::JobsProjectRemove(_)
+            | Params::JobsAllow(_)
+            | Params::JobsMove(_)
+            | Params::JobsForce(_)
+            | Params::JobsPause(_)
+            | Params::JobsResume(_)
+            | Params::JobsPriority(_)
+            | Params::JobsProjectSend(_)
+            | Params::RunnersList(_)
+            | Params::RunnersProbeHost(_)
+            | Params::RunnersAdd(_)
+            | Params::RunnersCheck(_)
+            | Params::RunnersBench(_)
+            | Params::RunnersUpgrade(_)
+            | Params::RunnersSet(_)
+            | Params::RunnersDisk(_)
+            | Params::RunnersDiskWhy(_)
+            | Params::RunnersNet(_)
+            | Params::RunnersReclaim(_)
+            | Params::RunnersPin(_)
+            | Params::RunnersTelemetrySubscribe(_)
+            | Params::RunnersTelemetryRange(_)
+            | Params::RunnersFeature(_)
+            | Params::RunnersUnbench(_)
+            | Params::RunnersPause(_)
+            | Params::RunnersResume(_)
+            | Params::RunnersRemove(_)
+            | Params::JobsCheck(_)
+            | Params::JobsCheckState(_)
+            | Params::JobsChecks(_)
+            | Params::JobsStatus(_)
+            | Params::JobsReads(_)
+            | Params::JobsWhy(_)
+            | Params::JobsTests(_)
+            | Params::JobsTestsSubscribe(_)
+            | Params::JobsTestsUnsubscribe(_)
+            | Params::JobsHistory(_)
+            | Params::JobsPeaks(_)
+            | Params::JobsPin(_)
+            | Params::JobsArtifacts(_)
+            | Params::JobsRetire(_)
+            | Params::JobsGreen(_)
+            | Params::JobsOutput(_)
+            | Params::JobsRecordsPrune(_)
+            | Params::JobsRecordsForget(_)
+            | Params::RunnersGraph(_)
+            | Params::RunnersWhy(_)
+            | Params::RunnersUses(_)
+            | Params::RunnersSwitch(_)
+            | Params::RunnersAudit(_) => unserved(method),
             p @ (Params::AgentsList(_)
             | Params::AgentsStart(_)
             | Params::AgentsGet(_)
@@ -1343,14 +1404,6 @@ impl Front {
             | Params::AgentsProbe(_)
             | Params::AgentsHookSession(_)
             | Params::MessagesRetract(_)
-            | Params::ExecStart(_)
-            | Params::ExecGet(_)
-            | Params::ExecList(_)
-            | Params::ExecStop(_)
-            | Params::ExecLog(_)
-            | Params::ExecLogSubscribe(_)
-            | Params::ExecLogUnsubscribe(_)
-            | Params::ExecBump(_)
             | Params::JobPropose(_)
             | Params::JobStartTask(_)
             | Params::JobApprove(_)
@@ -1425,13 +1478,6 @@ impl Front {
             | Params::CommentsList(_)
             | Params::CommentsResolve(_)
             | Params::MachinesList(_)
-            | Params::RunnersList(_)
-            | Params::RunnersProbeHost(_)
-            | Params::RunnersAdd(_)
-            | Params::RunnersCheck(_)
-            | Params::RunnersBench(_)
-            | Params::RunnersUpgrade(_)
-            | Params::RunnersSet(_)
             | Params::HistoryRevertPreview(_)
             | Params::HistoryRevertApply(_)
             | Params::HistoryFork(_)
@@ -1450,56 +1496,11 @@ impl Front {
             | Params::HistoryOpHunks(_)
             | Params::HistoryProvenance(_)
             | Params::HistoryRevertHunk(_)
-            | Params::RunnersUnbench(_)
-            | Params::RunnersPause(_)
-            | Params::RunnersResume(_)
-            | Params::RunnersFeature(_)
-            | Params::JobsAllow(_)
-            | Params::JobsMove(_)
-            | Params::JobsForce(_)
-            | Params::JobsPause(_)
-            | Params::JobsResume(_)
-            | Params::JobsPriority(_)
-            | Params::JobsProjectSend(_)
-            | Params::JobsProjectAdd(_)
-            | Params::JobsProjectList(_)
-            | Params::JobsProjectRemove(_)
-            | Params::RunnersRemove(_)
             | Params::PluginsList(_)
             | Params::PluginsApprove(_)
             | Params::PluginsDisable(_)
             | Params::RunnersKeys(_)
             | Params::RunnersKeysHeld(_)
-            | Params::RunnersAudit(_)
-            | Params::RunnersDisk(_)
-            | Params::RunnersDiskWhy(_)
-            | Params::RunnersNet(_)
-            | Params::RunnersReclaim(_)
-            | Params::RunnersPin(_)
-            | Params::JobsCheck(_)
-            | Params::JobsCheckState(_)
-            | Params::JobsChecks(_)
-            | Params::JobsStatus(_)
-            | Params::JobsWhy(_)
-            | Params::JobsReads(_)
-            | Params::JobsTests(_)
-            | Params::JobsTestsSubscribe(_)
-            | Params::JobsTestsUnsubscribe(_)
-            | Params::JobsHistory(_)
-            | Params::JobsPeaks(_)
-            | Params::JobsPin(_)
-            | Params::JobsArtifacts(_)
-            | Params::JobsRetire(_)
-            | Params::JobsGreen(_)
-            | Params::JobsOutput(_)
-            | Params::JobsRecordsPrune(_)
-            | Params::JobsRecordsForget(_)
-            | Params::RunnersGraph(_)
-            | Params::RunnersWhy(_)
-            | Params::RunnersUses(_)
-            | Params::RunnersSwitch(_)
-            | Params::RunnersTelemetrySubscribe(_)
-            | Params::RunnersTelemetryRange(_)
             | Params::WorkConclusions(_)
             | Params::ReviewEffects(_)
             | Params::AgentsPresenceSubscribe(_)

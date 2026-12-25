@@ -167,6 +167,8 @@ pub mod runners_jobs;
 pub mod runners_port;
 pub mod runners_service;
 pub mod runs_disk;
+#[cfg(test)]
+mod test_jobs;
 pub use dromi as sandbox;
 pub use dromi::sandbox_settings;
 pub use kvedja::store_cli;

@@ -20,6 +20,8 @@ struct Last {
     generation: u64,
     /// None before the whole set of the link went out.
     sessions: Option<Sessions>,
+    /// The hub was told that the runner is down.
+    down: bool,
 }
 
 impl Told {
@@ -27,6 +29,24 @@ impl Told {
     /// that the hub has then. A queue that is not open says nothing: an empty set would mean no job runs.
     pub(super) fn sync(&self, link: &Link, runner: &Runner) -> u64 {
         let mut last = saman::lock(&self.0);
+        // a runner that is down stays down: the hub is told once, and holds no session back for it
+        if runner.down().is_some() {
+            if !last.down {
+                let set = Set {
+                    generation: last.generation + 1,
+                    whole: false,
+                    sessions: Vec::new(),
+                    down: true,
+                };
+                if link.event(SET, json!(set)) {
+                    last.generation += 1;
+                    last.down = true;
+                } else {
+                    tracing::warn!("the hub was not told that the runner is down");
+                }
+            }
+            return last.generation;
+        }
         if !runner.is_open() {
             return last.generation;
         }
@@ -40,6 +60,7 @@ impl Told {
                 generation: last.generation + 1,
                 whole,
                 sessions,
+                down: false,
             };
             // a set that did not go is told whole at the next sync; its generation is not given out
             if link.event(SET, json!(set)) {

@@ -49,11 +49,17 @@ pub const NEEDS: Needs = Needs {
         CERT_VARS[0],
         CERT_VARS[1],
         #[cfg(feature = "test-hooks")]
+        urdr::pressure::NEVER_MOVED_VAR,
+        #[cfg(feature = "test-hooks")]
+        "TEST_OUTPUT_KEYS",
+        #[cfg(feature = "test-hooks")]
         "DRGNX_TEST_HUB_BOOT_ID",
         #[cfg(feature = "test-hooks")]
         "DRGNX_TEST_JOB_SLOTS",
         #[cfg(feature = "test-hooks")]
         "DRGNX_TEST_RUNNER_LINK",
+        #[cfg(feature = "test-hooks")]
+        crate::service_child::test_clock::VAR,
         #[cfg(feature = "test-hooks")]
         "DRGNX_TEST_PLAIN_JOBS",
         #[cfg(feature = "test-hooks")]
@@ -488,6 +494,16 @@ impl Inner {
             queue.set_disk_policy(self.disk_policy());
         }
         self.add_hub_sources();
+        // a queue that goes down commits nothing more: the hub is told at that event
+        if let Some(queue) = self.runner.queue() {
+            let mut down = queue.down_watch();
+            let inner = self.clone();
+            crate::clock::spawn_in(&self.tree, "runners:down", async move {
+                if down.wait_for(|down| *down).await.is_ok() {
+                    inner.generation();
+                }
+            });
+        }
         // what a networked job's proxy treats as this machine: the hub binds no TCP listener, so these watches are
         // the whole of it
         let inner = self.clone();
@@ -754,6 +770,11 @@ impl Handler for Jobs {
                 });
             }
             let result = match method.as_str() {
+                #[cfg(feature = "test-hooks")]
+                super::TEST_RUNNER_LINE => {
+                    let text = params.as_str().unwrap_or_default();
+                    Value::Bool(inner.runner.line_from_local_runner(text).await)
+                }
                 SETTINGS => {
                     inner.settings(&params).map_err(internal)?;
                     if inner.can_open() {

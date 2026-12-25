@@ -14,7 +14,10 @@ use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta, link};
 
 async fn front_in(dir: &Path) -> Front {
-    crate::runner::graph_plan_tests::front(dir).await
+    let f = crate::runner::graph_plan_tests::front(dir).await;
+    f.in_process_jobs
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    f
 }
 
 fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {

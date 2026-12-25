@@ -3,7 +3,7 @@
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q -b main && printf 'fn alpha() {}\\n' > a.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m one"], "expect_code": 0}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
-{"do": "poll", "conn": "c", "json": {"id": 1, "method": "services/list"}, "expect": {"id": 1, "result": {"services": [{"service": "index", "state": "running", "pid": "$capture:P"}]}}, "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "services/list"}, "expect": {"id": 1, "result": {"services": {"$contains": [{"service": "index", "state": "running", "pid": "$capture:P"}]}}}, "within_ms": 15000}
 {"do": "proc", "pid": "$P", "part": "environ", "drop_ptrace": true, "refused": true}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "search/query", "params": {"root": "$ROOT/p", "text": "alpha", "mode": "text"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"exact": [{"path": "a.rs", "line": 1}], "complete": true}}, "within_ms": 30000}

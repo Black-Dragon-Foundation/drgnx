@@ -193,6 +193,81 @@ reads the two traits and refuses any other call.
 - **`search/read` is the hub's** (`holl/src/front/index/read.rs`): it judges a read by the seen ledger in `runtime.db`. It
   asks the search only where a symbol is defined.
 
+## The hub and its jobs
+
+The jobs are a process of their own, the service `runners` ([Services](#services)); a person reads "the jobs service". It
+has the queue, `jobs.db`, the job folders, the links to the runners, the local runner and the disk engine. The hub keeps
+the sessions, `work.db`, `runtime.db`, the edit histories, the job keys and each decision about what an agent may do. A
+crash or a kill of one of the two does not end the other's work.
+
+| Direction | What | In the code |
+|---|---|---|
+| a client asks the jobs | the rows of `exec/*`, `jobs/*` and `runners/*`; the hub's own are `runners/keys` and `runners/keys-held` | `served_by` in the registry; the handlers are `leidangr::rows` |
+| the hub asks the jobs | what its other parts need of a job (start a sealed one, stop, read, "is a job busy in this folder") | `stjorn::host::Jobs`, by `holl::runners_jobs` |
+| the jobs ask the hub | what the hub decides or stores | `leidangr::host::Host`, by `holl::runners_service`; the hub's side is `holl::runners_port` |
+
+The names of the calls and events, and the type of each line, are once in `leidangr/src/port.rs`, for both sides.
+
+- **The lines that come first** are the settings that the service declares, the environment that a job starts with, and
+  the names of the job keys. The service opens its queue when it has what the queue reads, so no job starts on a default
+  that the user has changed.
+- **A gate is asked, never told.** The hub forwards a row as it came and does not read its params. The handler in the
+  service asks the hub to judge (`Host::judge` and its like) and names the call by its handle. The hub finds the caller in
+  its own record of the calls that are open on this link (`runners_port::Calls`); it takes no caller from the service. A
+  handle that is unknown or has ended is refused. No answer means no: the action does not occur, and the caller gets the
+  reason.
+- **No answer is never "no job".** The hub's call has a bound of 60 s (`runners_port::CALL_WITHIN`); the calls that work on
+  a machine (`runners/add`, `check`, `upgrade`, `probe-host`, `remove`) have none. A call that was lost is `unavailable`,
+  and `data.sent` says whether it can have run. A reader that decides takes the careful side: a merge gate waits as if a
+  job were busy (`runners_port::busy_in`), and a session counts as one that waits on a job (`LiveJobs::has_jobs`).
+  This is so while the service starts, or starts again. When the service is down for good, or says that its runner is down
+  (its job store does not open), no end of a job will come: then a session counts as free, and the messages that wait for
+  it are delivered. Only the delivery of messages reads it so. An update still takes jobs that are not known as busy.
+- **A start that was lost.** The hub's own start of a sealed job has a request id. When the link ends before the answer,
+  the hub asks once more on the next link with the same id, and the job store gives the first outcome
+  (`RunnerJobs::start_sealed`). A client's start has no such id, so it is not sent again: the client says that the outcome
+  is not known.
+- **What the hub follows** is the set of the live jobs of the sessions (`holl::live_jobs`), and the ends. The service is
+  the one writer. A new link brings the whole set first. While there is no link the last set stays and says that it is
+  old. An answer of the service carries the generation of the set that it saw, and the hub gives the answer on when it
+  has that generation, so an answer never speaks of a job that the hub does not know.
+- **What must not be lost** stays in the outbox of `jobs.db` until the hub has answered for it: the end of a job's
+  record in the work graph, and [the end of a check](#runners-keys). The hub takes the same end two times with one effect.
+- **The hub's files** are the hub's to remove. The disk engine in the service plans over them by four questions
+  (`runners_port::disk`). A question with no answer is "not known": nothing of the hub's is removed, and the disk row says
+  so.
+- **The store of the runners' records** is `work.db`, so the service reads and writes a record by calls
+  (`runners_service::Records`). A runner's applied changes go into the edit history of the project in the same way,
+  before the files are written.
+
+**When the jobs service ends**, by a crash, a kill or `ratatoskr services restart runners`, the hub starts it again
+([Services](#services)), and its start is the same as after a restart of the hub:
+
+| Job | While the service is away | At its next start |
+|---|---|---|
+| on a runner, the local one too | it goes on in its unit | the link comes up, the runner's `hello-ok` lists the attempt, and it goes on |
+| in the queue | it waits | it waits again, from `jobs.db`; `jobs why` says that the jobs service restarted |
+| here, plain or sealed; a server; a container with no network and no key | it goes on; its wrapper writes the log and the exit | adopted, with its time box and its progress guard |
+| a session's | the same; its network is the proxy in the hub | adopted |
+| here, a container with a network | it goes on until it needs its relay | ended `infra`, with the reason |
+| here, with keys | nobody reads its output, and the values went with the service | ended `infra`, with the reason |
+
+An end of that kind tells the user that the work can be half done, and nothing starts it again by itself. A job whose
+start was not recorded never ran: its wrapper waits for a word that comes after the record is on the disk. A normal stop
+of the hub asks the service first (`link/prepare-stop`), which ends the networked jobs, with their reason, before the link
+ends.
+
+**The supervisor never ends a job.** It ends the process groups that the service named as its children, and a job is
+never named. The service has an `oom_score_adj` of 500; a job gets the hub's value back.
+
+**Where to look.** `services/list` has the state and the reason. The service has a control socket of its own
+(`hub-HASH.runners.ctl.sock`), its log and its dumps are in `hub/service/runners`, and the hub's `status` and dump ask it
+([Debug](#debug-the-hubs-own-state-ratatoskr-debug-stacks)).
+
+**Rows.** `jobs/the-jobs-service-starts-again-and-its-jobs-go-on` and
+`jobs/a-jobs-service-that-stays-down-is-said-and-the-hub-goes-on` (conformance);
+`control::status_and_the_dump_say_how_the_queue_of_the_jobs_service_is` in `ratatoskr/tests`.
+
 ## Processes
 
 - **The clients** (the editor, the `ratatoskr` CLI, the MCP bridge): everything they need to talk to a hub is the
@@ -463,17 +538,18 @@ restarts, with one WARN in the log and one `notice` event
 
 | Child | Policy | Started | Ends on purpose |
 |---|---|---|---|
-| the local runner (`sleipnir serve`, beat `local-runner`) | permanent | at the hub's start, again after each end (1 s, 2 s, 4 s) | never |
+| the local runner (`sleipnir serve`, beat `local-runner`), a child of the jobs service | permanent | at that service's start, again after each end (1 s, 2 s, 4 s) | never |
 | the embedding engine (`llama-server`, beat `search-engine`) | transient | by the next request | the idle stop (`keep-warm = on-demand`), `close`, a failed self-check |
 | the embed worker (beat `embed-worker`) | transient | by the next request | its idle exit, `close`, a change of its mode |
 | a pack's parse worker (beat `hrafn-parse`) | transient | by the next file | `stop` |
 
 - **The local runner is a process.** `runners::here` starts the installed `sleipnir serve` with the flags of
   `Config::to_args` (`--root`, `--prefix local`, `--hub-id`, `--name local`, `--light`) in a process group of its own, with an environment of the allow-list only. Its stdin and
-  stdout are the control channel of the runner's session; the hub holds no runner thread, no `serve-link` or
-  `serve-telemetry` thread, and no GPU-probe library. After an end the supervisor starts it on a new session of the
-  runner `local` (`Queue::set_session`); attempts run on in their units and come back through its `hello-ok`. A hub that
-  ends closes the child's stdin, and `serve` ends with the link. The hub has this one path: `Hooks.doubles.platform` and the
+  stdout are the control channel of the runner's session; the jobs service, whose child it is, holds no runner thread, no
+  `serve-link` or `serve-telemetry` thread, and no GPU-probe library. After an end the supervisor starts it on a new
+  session of the runner `local` (`Queue::set_session`); attempts run on in their units and come back through its
+  `hello-ok`. When the service ends, the child's stdin closes, and `serve` ends with the link. There is this one path:
+  `Hooks.doubles.platform` and the
   thread of `serve` on a double of the OS (`runners::here::double`) exist in test builds only (`test`, the `test-support`
   feature).
 - **The engine, the embed worker and the parse worker start on demand.** Their owners tell their `Supervised` with
@@ -486,11 +562,9 @@ restarts, with one WARN in the log and one `notice` event
 ### Services
 
 A service is a part of the hub that runs as a process of its own: `ratatoskr service NAME DIR SOCKET`, started by the
-hub (`holl::services`). The search is one (`index`). In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the place
-of that service.
-`service runners` composes the jobs' runner and its queue over the link (`holl::runners_service`): the method handlers
-are `leidangr::rows`, and the service answers `leidangr::host::Host` by calls into the hub. Its job store publishes on a
-bus of its own, and the service tells the hub each of its stores over the link. The hub does not send it rows yet.
+hub (`holl::services`). There are two: the search (`index`, [The hub and its search](#the-hub-and-its-search)) and the jobs
+(`runners`, [The hub and its jobs](#the-hub-and-its-jobs)). In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the
+place of that service.
 
 - **The link.** The hub and the service have the two ends of a socket pair; the service's end is its descriptor 3. It
   carries one JSON value per line (`runstav::service`), with the line limit of the wire and at most 256 calls in flight
@@ -807,6 +881,11 @@ until a client sends **`__test_advance {"ms": N}`**, answered with `{"now_ms", "
 the real clock refuses it (`not-allowed`, "the hub runs on the real clock"). tokio's own clock is never paused: the
 runtime stays multi-thread, and a paused tokio clock jumps ahead whenever the runtime is idle.
 
+A service has its own process, so it has its own clock: the real one, unless **`DRGNX_TEST_SERVICE_CLOCK=NAME`** in the
+hub's environment names it. Then **`__test_advance {"service": NAME, "ms": N}`** moves the clock of that process and not
+the hub's, and has the same answer. The service first ends what it does, because it has no barrier of its own. Only a
+service that declares the variable gets it (`runners` does).
+
 An advance moves the clock to each due deadline in order. Sleepers due at one instant wake in the order they began to
 wait, one at a time. When none is left due, the clock moves to the target in the same hold of its lock as that look, so a
 wait that a task outside the advance makes at that time is never lost: it either was in the queue and fired, or it sees
@@ -831,8 +910,10 @@ every task spawned since has run once, so a timer it started is in the queue. It
   list only shrinks. The minute starts after the start's tail: the test advances second by second from the first
   `__test_barrier` until a second wakes only what the tables name (the start's one-shots, a quiet period after its own
   writes, are over; a tail longer than 10 s fails), then takes the barrier again. From there every wake counts, the first
-  second's too. The minute also sends no frame and writes no file (the log excepted). A process the hub spawns in that
-  minute is not seen by the test: the scanner's `no-poll` and `blocking-without-token` rules cover that side.
+  second's too. The jobs service lives the same minute on its own clock, second by second beside the hub, and has its own
+  two tables (`SERVICE_ALLOWED`, `SERVICE_DEBT`). The minute also sends no frame and writes no file (the logs excepted).
+  A process the hub spawns in that minute is not seen by the test: the scanner's `no-poll` and
+  `blocking-without-token` rules cover that side.
 - `busy`: the origins of tasks still running after 5 s of real time: still polled, or woken again and again. The
   advance names them and goes on, never hangs. The 5 s are the hub's own time: the lateness that the stall watchdog
   judged to be the machine's (`late, held by the machine`: a disk that reads a page of the hub's code for seconds,
@@ -7438,7 +7519,8 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   - **Hub phases are a view of `job_event`** (the one record of each phase change): `leidangr::runners::job::phase_rows`
     makes one row for each run of steps in the same phase. Nothing is kept a second time.
   - **Runner phases** are measured with `stund::Lap` (the installed clock; a test moves it with `Manual`). `serve` notes
-    `checkout`, `outputs-borrow` and `launch` in the attempt's `phases.json` (`sleipnir::jobs::phases`); job-exec adds
+    `checkout`, `outputs-borrow` (with `outputs-probe`, the part of it that tries a real clone and a real mount on the
+    pool's file system) and `launch` in the attempt's `phases.json` (`sleipnir::jobs::phases`); job-exec adds
     `setup`, `command` and `results-write` and puts all of them in `result.json` as `phases`. The hub keeps them in the
     job's `End` (`End::phases`, as `cache` is kept) and shows them in `jobs why` and in the `phases` lines of
     `StageState` (`jobs/check-state`).

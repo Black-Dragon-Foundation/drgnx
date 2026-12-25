@@ -7,6 +7,7 @@ mod cross_path;
 mod disk_hold;
 mod disk_pins;
 mod disk_policy;
+mod early_stop;
 mod events;
 mod events_props;
 mod features;

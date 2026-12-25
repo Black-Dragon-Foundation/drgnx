@@ -4,6 +4,20 @@
 over SSH. It is a library, shared by the hub and the runners, and the `sleipnir` binary (its modes: `serve`, `job-exec`, `job-helper`, `bench`, `git-receive`, `credential-helper`), with `drgnx-key` beside it.
 The scheduling decisions are [`forseti`](forseti.md)'s; sleipnir reads the machine for them and carries them out.
 
+**"The hub" in this page** is the hub's jobs service (`ratatoskr service runners`): the process that has the queue and the
+other end of each runner's link ([hub.md](hub.md#the-hub-and-its-jobs)). The local runner's `serve` is its child. The hub
+itself never talks to a runner. When the jobs service ends, by a crash, a kill or a restart, a runner sees only that its
+link ended:
+- `serve` ends with its input, and the attempts go on in their units, with their time boxes and their progress guards.
+- What an attempt writes stays in its folder. The next link gets it from the offset that the job store has.
+- The next `hello` is answered with the list of the attempts that the runner has, those that ended meanwhile too, and the
+  job store decides each: it goes on, its result is taken, or it is let go.
+- A runner that cannot be reached at that time keeps its attempts for their grace
+  ([the attempts](hub.md#runners-attempts)).
+
+A keyed attempt on a runner goes on too. The new process of the service has no values, so it leases them from the hub again,
+and it takes the attempt's log in only when it can mask them.
+
 ## Features
 
 | Feature | What | Dependencies |
@@ -1589,7 +1603,11 @@ attempt ends.
        real stacks of growing depth (2, 4, … 64) on the pool's file system, in the same process as its overlay probe,
        with the options built by the same function as the real stack's (`stack::stack_option`,
        `share::stack_probe_options`), until the mount refuses (the kernel's limit on a mount's options
-       among them), and the facts carry `ShareFacts::stack_max` (0: no stacking). **A probe that failed is not a file
+       among them), and the facts carry `ShareFacts::stack_max` (0: no stacking). The probe's writable overlay has the
+       option of a job's layer (`ownmount::options`), so the probe says what a job's layer gets, and it is `volatile`:
+       without that word its unmount writes every waiting page of the file system, and each borrow waits for the writes of
+       the other jobs (desktop, 2026-12-24: borrows of up to 144 s while a build wrote). A borrow probes once for all its
+       outputs, and the time is its phase row `outputs-probe`. **A probe that failed is not a file
        system that stacks nothing** (desktop, 2026-12-22: 42 settle lines of one day said "at the stack bound 0" where
        stacks mounted): the kernel's refusal of the mount is an answer (the script's exit 32), but a folder that could
        not be made, a process that made no progress, a namespace that did not start or a depth that was not printed is a

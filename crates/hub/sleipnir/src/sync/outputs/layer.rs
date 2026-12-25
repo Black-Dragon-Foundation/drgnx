@@ -1054,7 +1054,7 @@ impl Pool {
 
 impl Pool {
     /// What the pool's file system does (a real clone and a real overlay mount, [`crate::sync::share::probe`]): asked
-    /// once per choice, before the partition's lock, so no borrow of the partition waits for the probe (audit, `select`).
+    /// once per borrow, before the partition's lock, so no borrow of the partition waits for the probe (audit, `select`).
     pub(super) fn share_facts(&self, b: &saman::Blocking) -> crate::sync::share::Probed {
         // a test notes whether the partition's lock is free when the probe runs
         #[cfg(test)]

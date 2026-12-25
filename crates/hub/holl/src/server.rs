@@ -25,8 +25,8 @@
 use crate::cli::{AgentSocket, ServeArgs, Supervisor};
 use crate::conn;
 use crate::coord;
+use crate::front::Front;
 use crate::front::index::linked;
-use crate::front::{DumpedQueue, Front};
 use crate::gateway;
 use crate::hello::Socket;
 use crate::idle;
@@ -128,6 +128,15 @@ fn keep_services(
     #[cfg(feature = "test-hooks")]
     if let Some(service) = probed {
         front.services.keep(&front.tree, spec(service, PROBE));
+    }
+    if probed != Some(Service::Runners) {
+        let mut runners = spec(Service::Runners, crate::runners_service::NEEDS);
+        runners.hub = crate::runners_port::handler(front.clone(), Default::default());
+        // the queue of the service opens only with the names of the keys: they follow the settings
+        runners.feeds.push(crate::runners_port::keys::feed(front));
+        // and with the environment of its jobs
+        runners.feeds.push(crate::runners_port::shell::feed(front));
+        front.services.keep(&front.tree, runners);
     }
     if probed != Some(Service::Index)
         && let Some(graph) = front.tools.graph()
@@ -638,14 +647,6 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         });
     }
     front.tool_hub.bind(&front);
-    // `debug stacks` reads the runners queue from here on (once the runner is open; a dump before says so)
-    {
-        let weak = Arc::downgrade(&front);
-        vaka::stacks::set_queue(Arc::new(move || {
-            let queue = weak.upgrade()?.core.exec.queue()?;
-            Some(Arc::new(DumpedQueue(queue)))
-        }));
-    }
     // `debug stacks` names the reads that hold their snapshot too long, from the front's facts
     {
         let weak = Arc::downgrade(&front);
@@ -721,29 +722,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     front.mcp.restore().await;
     front.core.agents.open_store(runtime.clone());
     // the owners that end after every task below (the tree ends the last started first): the search's open projects,
-    // then the runners' queue, with the local runner (a child process) under it, then the process rows below
+    // then the process rows below
     {
-        let weak = Arc::downgrade(&front);
-        tree.add(
-            Spec::new("runners-queue", Kind::Store).state(|| {
-                "the runners' tasks, links and local runner end; then the owner thread ends jobs.db's writer, then its file thread".to_string()
-            }),
-            move || {
-                Box::pin(async move {
-                    let Some(f) = weak.upgrade() else {
-                        return End::Finished;
-                    };
-                    // the runners' tasks, their links and the local runner's process end first; then the queue's threads
-                    f.core.exec.stop_tasks().await;
-                    match saman::spawn_blocking("tree:queue", move |b| f.core.exec.shutdown_queue(b))
-                        .await
-                    {
-                        Ok(_) => End::Stopped,
-                        Err(e) => End::of_error(&e),
-                    }
-                })
-            },
-        );
         let weak = Arc::downgrade(&front);
         tree.add(
             Spec::new("search-projects", Kind::Store).state(|| {
@@ -770,11 +750,10 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the job store's commits tell the cells of the sessions whose jobs they moved
     long.spawn(
         "wake:watch",
-        crate::agents::wake::watch(front.clone(), front.core.exec.live().follow()),
+        crate::agents::wake::watch(front.clone(), front.services.live().changes()),
     );
-    // a task's session's job is that task's evidence once it ends; until the watcher has taken an end, the job is
-    // still busy in its tree for the gates (exec's `settling`)
-    front.core.exec.settling();
+    // a task's session's job is that task's evidence once it ends; the service keeps it busy until the watcher has
+    // taken the end
     long.spawn(
         "orch:evidence",
         crate::orch::evidence::run(front.clone(), front.job_ends()),
@@ -891,33 +870,27 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // (in the background: a slow agent never delays serving)
     // The jobs a hub before this one left running are watched again first (a session resumed then knows it waits),
     // and a job end that reached no session is delivered once they are back.
-    // the runner opens on a blocking thread (its stores, its folders); the records' backups and the recordings join the
-    // disk register; the streams: the editors' journals taken into the store, the edit tools, the worktrees, and their
-    // bytes in the register
+    // the records' backups and the recordings join the disk sources; the streams: the editors' journals taken into the
+    // store, the edit tools, the worktrees, and their bytes among the sources
     {
         let (f, data, t) = (front.clone(), paths::data_dir(&env), tree.clone());
-        // this machine's runner record first: a machine the user paused starts no job when the queue opens
-        let local = crate::exec::local_record(&f).await;
         annall::done(
             crate::clock::blocking(move |b| {
-                crate::exec::ensure_open(b, &f, local);
                 crate::records::disk::add_sources(&f, &data);
                 crate::hub_disk::start(&f);
                 laekr::streams::start(b, &f, &t);
             })
             .await,
-            "the jobs, the disk sources and the streams opened",
+            "the disk sources and the streams opened",
         );
     }
     // before the sessions are back and before the hub serves: whoever opens a project finds it followed
     front.start_followers();
-    phases.done("the jobs, the disk sources and the streams opened");
+    phases.done("the disk sources and the streams opened");
     phases.starting("the plugins");
     // the terminals a hub before this one left running are connected to again (in the background)
     crate::term::start(&front);
     crate::work::machines::seed(&front).await;
-    // the runners recorded before this start are linked (in the background: an unreachable one delays nothing)
-    crate::runners::methods::start(&front);
     // the plugins installed in <data>/plugins: read now, their approval cards raised (nothing runs yet)
     front.core.plugins.open(
         paths::data_dir(&env).join("plugins"),
@@ -934,6 +907,13 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         crate::clock::spawn_in(&tree, "server:recover", async move {
             // who was in which file, from the recorded sessions' steps, before they run again
             f.core.presence.rebuild_from_store(&f).await;
+            // a session that is resumed should know that it waits on a job: the service's first whole set, within a bound
+            let live = f.services.live();
+            if let Err(e) =
+                crate::clock::timeout(crate::runners_port::CALL_WITHIN, live.reached(0)).await
+            {
+                tracing::warn!("the jobs service has not said which jobs run: {e}");
+            }
             f.core.agents.resume_all(&f).await;
             f.core.runs.set_recovering(false);
             crate::agents::wake::recover(&f).await;
@@ -1147,9 +1127,6 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the debug sessions stop (children first) and their adapters are reaped
     front.debug.shutdown().await;
     stage("the debug sessions ended");
-    // networked jobs can't run on without the hub's relay: they end now, as the next start would end them
-    front.core.exec.end_networked().await;
-    stage("the networked jobs ended");
     // `--test-sequencer`: what it still holds is written before the connections close
     #[cfg(feature = "test-hooks")]
     if let Some(seq) = crate::sequencer::current() {
@@ -2139,6 +2116,7 @@ mod tests {
     /// was given, are in the dump's file.
     #[test]
     fn the_dump_reads_the_queue_through_its_port() {
+        use crate::front::DumpedQueue;
         use leidangr::runners::link::LinkEvent;
         use leidangr::runners::local::{Admission, LocalRunner};
         use leidangr::runners::queue::{Queue, QueueCfg};

@@ -148,7 +148,7 @@ fn on(id: &str, machine: &str, by: &str) -> calls::On {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 impl Jobs for RunnerJobs {
     fn get<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecRow>>> {
@@ -289,6 +289,9 @@ impl Jobs for RunnerJobs {
                 started: j.started,
             })
             .collect()
+    }
+    fn has_jobs(&self, session: &str) -> bool {
+        self.services.live().has_jobs(session)
     }
     fn places(&self, session: &str) -> Vec<JobPlace> {
         let jobs = self.services.live().jobs(session);

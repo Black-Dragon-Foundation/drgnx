@@ -11,22 +11,20 @@ use einherjar::port::held;
 use hattr::host::{Base, Boxed, Reader};
 use leidangr::exec::feed::Delivery;
 use leidangr::host::{Facts, HandlerSetting, Verdict};
-use leidangr::runners::queue::{Machine, Moved};
 use muninn::host::texts;
 use runstav::methods::agents::{ById, DoParams, MoveParams, Snapshot, Started, Transcript};
-use runstav::methods::exec::{ExecDone, ExecRow};
+use runstav::methods::exec::ExecDone;
 use runstav::methods::search::ChainEntry;
 use runstav::wire::Error;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 use stjorn::host::{
-    AgentSession, Agents, BaseCommit, EndsGap, HeldBy, History, Host, JobEnds, JobMeta, JobMoved,
-    JobPlace, Jobs, MovedTree, Projects, Recorded, RunningJob, SlotCounts, Timeline,
+    AgentSession, Agents, BaseCommit, EndsGap, HeldBy, History, Host, JobEnds, Jobs, Projects,
+    Recorded, Timeline,
 };
 use stofn::caller::Caller;
 use stofn::origin::{HoldSource, Origin};
-use vordr::evidence::Evidence;
 
 impl Base for Front {
     fn settings(&self) -> &Arc<hattr::Settings> {
@@ -121,18 +119,15 @@ impl Host for Front {
         self.mcp.outside_refresh();
     }
     fn add_disk_source(&self, s: Arc<dyn forseti::disk::DiskSource>) -> Result<(), Error> {
-        saman::lock(&self.disk_sources).push(s.clone());
-        crate::exec::queue(self).map(|q| q.add_disk_source(s))
-    }
-    fn on_check_ended(&self, cb: stjorn::host::CheckEndedCb) -> Result<(), Error> {
-        crate::exec::queue(self).map(|q| q.on_check_ended(cb))
+        saman::lock(&self.disk_sources).push(s);
+        Ok(())
     }
     fn start_sealed<'a>(
         &'a self,
         s: &'a stjorn::host::Sealed,
         p: runstav::methods::exec::StartParams,
     ) -> Boxed<'a, Result<runstav::methods::exec::Started, Error>> {
-        Box::pin(crate::exec::start_sealed(self, s, p))
+        Box::pin(self.runner_jobs.start_sealed(s, p))
     }
 
     fn agents(&self) -> &dyn Agents {
@@ -145,7 +140,14 @@ impl Host for Front {
         self
     }
     fn jobs(&self) -> &dyn Jobs {
-        &self.core
+        #[cfg(test)]
+        if self
+            .in_process_jobs
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return &self.core;
+        }
+        &self.runner_jobs
     }
     fn projects(&self) -> &dyn Projects {
         self
@@ -188,7 +190,7 @@ impl Front {
     /// The ends of the hub's jobs from now on ([`JobEnds`], over the runner's events): the evidence watcher's and the
     /// wakes' subscription, taken before the jobs of an earlier hub are watched again.
     pub fn job_ends(&self) -> Box<dyn JobEnds> {
-        Box::new(RunnerEnds(self.core.exec.subscribe()))
+        Box::new(ServiceEnds(self.services.live().ends()))
     }
 }
 
@@ -494,165 +496,19 @@ impl History for Front {
     }
 }
 
-/// The jobs port over the hub's runner (`leidangr`): each answer read from the job store at the call.
-impl Jobs for crate::agent_core::Core {
-    fn get<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecRow>>> {
-        Box::pin(async move { Ok(self.exec.get(id).await) })
-    }
-    fn done<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecDone>>> {
-        Box::pin(async move { Ok(self.exec.done(id).await) })
-    }
-    fn list<'a>(
-        &'a self,
-        session: Option<&'a str>,
-        running: bool,
-    ) -> Boxed<'a, Result<Vec<ExecRow>, Error>> {
-        Box::pin(self.exec.list(session, running))
-    }
-    fn stop<'a>(&'a self, id: &'a str) -> Boxed<'a, Result<ExecRow, Error>> {
-        Box::pin(self.exec.stop(id))
-    }
-    fn process_gone<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<bool>> {
-        Box::pin(async move { Ok(self.exec.process_gone(id).await) })
-    }
-    fn busy_in<'a>(&'a self, top: &'a Path) -> Boxed<'a, villa::Result<bool>> {
-        Box::pin(async move { Ok(self.exec.busy_in(top).await) })
-    }
-    fn busy_in_tree<'a>(&'a self, top: &'a Path) -> Boxed<'a, villa::Result<bool>> {
-        Box::pin(async move { Ok(self.exec.busy_in_tree(top).await) })
-    }
-    fn settled(&self, id: &str) {
-        self.exec.settled(id);
-    }
-    fn settled_all(&self) {
-        self.exec.settled_all();
-    }
-    fn slot_counts(&self) -> Boxed<'_, villa::Result<Option<SlotCounts>>> {
-        Box::pin(async move {
-            let counts = self.exec.slot_counts().await;
-            Ok(counts.map(|(total, free)| SlotCounts { total, free }))
-        })
-    }
-    fn log_head<'a>(&'a self, id: &'a str) -> Boxed<'a, String> {
-        Box::pin(async move {
-            self.exec
-                .log_bytes_async(id, 0, 4096)
-                .await
-                .text
-                .lines()
-                .take(3)
-                .collect::<Vec<_>>()
-                .join(" / ")
-        })
-    }
-    fn moved<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<MovedTree>>> {
-        Box::pin(async move {
-            let moved = self.exec.moved(id).await;
-            Ok(moved.map(|(files, facts)| MovedTree { files, facts }))
-        })
-    }
-    fn evidence_of<'a>(
-        &'a self,
-        id: &'a str,
-        task: &'a str,
-    ) -> Boxed<'a, villa::Result<Option<Evidence>>> {
-        Box::pin(async move { Ok(leidangr::exec::ends::of_job(&self.exec, id, task).await) })
-    }
-    fn no_evidence<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<String>> {
-        Box::pin(async move {
-            Ok(leidangr::exec::ends::no_evidence(&self.exec, id)
-                .await
-                .to_string())
-        })
-    }
-    fn meta<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<JobMeta>>> {
-        Box::pin(async move {
-            Ok(self.exec.meta(id).await.map(|m| JobMeta {
-                cwd: m.cwd,
-                argv: m.argv,
-                kind: m.kind,
-                image: m.image,
-            }))
-        })
-    }
-    fn prefer<'a>(&'a self, session: &'a str, machine: &'a str) -> Boxed<'a, villa::Result<()>> {
-        Box::pin(self.exec.prefer(session, Machine::parse(Some(machine))))
-    }
-    fn move_job<'a>(
-        &'a self,
-        id: &'a str,
-        machine: &'a str,
-        by: &'a str,
-    ) -> Boxed<'a, villa::Result<JobMoved>> {
-        Box::pin(async move {
-            Ok(
-                match self
-                    .exec
-                    .move_job(id, Machine::parse(Some(machine)), by)
-                    .await?
-                {
-                    Moved::Requeued => JobMoved::Requeued,
-                    Moved::Same => JobMoved::Same,
-                    Moved::Running(on) => JobMoved::Running(on),
-                },
-            )
-        })
-    }
-    fn restart_on<'a>(
-        &'a self,
-        id: &'a str,
-        machine: &'a str,
-        by: &'a str,
-    ) -> Boxed<'a, villa::Result<String>> {
-        Box::pin(self.exec.restart_on(id, Machine::parse(Some(machine)), by))
-    }
-    fn running(&self, session: &str) -> Vec<RunningJob> {
-        self.exec
-            .live()
-            .jobs(session)
-            .into_iter()
-            .map(|(id, label, started)| RunningJob { id, label, started })
-            .collect()
-    }
-    fn places(&self, session: &str) -> Vec<JobPlace> {
-        let places = self.exec.live().places(session);
-        places
-            .into_iter()
-            .map(|(id, at)| JobPlace { id, at })
-            .collect()
-    }
-    fn wake_text(&self, d: &ExecDone) -> String {
-        leidangr::exec::ends::wake_text(d)
-    }
-    fn moved_line(&self, files: &[String]) -> String {
-        leidangr::exec::moved_line(files)
-    }
-    fn env_stamp(&self) -> Boxed<'_, String> {
-        Box::pin(leidangr::exec::env_stamp_ready())
-    }
-    fn platform(&self) -> String {
-        leidangr::exec::local_platform()
-    }
-}
+/// The service's job ends as the plan runner and the wakes read them ([`JobEnds`]): a gap (a new link of the service)
+/// reads as a lag, so the reader catches up from the job store.
+struct ServiceEnds(tokio::sync::broadcast::Receiver<crate::live_jobs::Told>);
 
-/// The runner's job events as the ends the plan runner and the wakes read ([`JobEnds`]): a `Done` is an end, the other
-/// events are skipped, a lag or the runner's end says so.
-struct RunnerEnds(tokio::sync::broadcast::Receiver<leidangr::exec::JobEvent>);
-
-impl JobEnds for RunnerEnds {
+impl JobEnds for ServiceEnds {
     fn next(&mut self) -> Boxed<'_, Result<ExecDone, EndsGap>> {
         Box::pin(async move {
-            loop {
-                match self.0.recv().await {
-                    Ok(leidangr::exec::JobEvent::Done(d)) => return Ok(d),
-                    Ok(_) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                        return Err(EndsGap::Lagged(n));
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                        return Err(EndsGap::Closed);
-                    }
-                }
+            use tokio::sync::broadcast::error::RecvError;
+            match self.0.recv().await {
+                Ok(crate::live_jobs::Told::Done(d)) => Ok(d),
+                Ok(crate::live_jobs::Told::Gap) => Err(EndsGap::Lagged(0)),
+                Err(RecvError::Lagged(n)) => Err(EndsGap::Lagged(n)),
+                Err(RecvError::Closed) => Err(EndsGap::Closed),
             }
         })
     }
@@ -1037,7 +893,7 @@ impl skyggna::host::Host for Front {
     }
     fn job_stop<'a>(&'a self, id: &'a str) -> Boxed<'a, ()> {
         Box::pin(async move {
-            annall::done(self.core.exec.stop(id).await, "debug_hub");
+            annall::done(self.jobs().stop(id).await, "debug_hub");
         })
     }
     fn history(&self) -> Arc<dyn skyggna::host::History> {
@@ -1238,7 +1094,6 @@ impl leidangr::host::Host for Front {
                 .with_path("project")));
             }
             // the project's jobs that wait already go by the new mode
-            self.apply_send_modes();
             Ok(Ok(by))
         })
     }
@@ -1288,7 +1143,7 @@ impl leidangr::host::Host for Front {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use leidangr::exec::JobEvent;
+    use crate::live_jobs::Told;
     use runstav::methods::exec::{ExecStatus, ExecSummary};
 
     fn done(id: &str) -> ExecDone {
@@ -1306,23 +1161,20 @@ mod tests {
         }
     }
 
-    /// The ends port gives each `Done` in order and skips the queue's events; a lag is told with its count, and the
-    /// runner's end closes it.
+    /// The ends port gives each end in order; a gap of the service's link and a lag are told as a lag, and the end of
+    /// the service's follower closes it.
     #[test]
-    fn the_ends_are_the_done_events_and_a_lag_or_the_end_is_said() {
+    fn the_ends_are_the_ends_of_the_service_and_a_gap_or_a_lag_is_said() {
         saman::block_on_current(async move {
             let (tx, rx) = tokio::sync::broadcast::channel(2);
-            let mut ends = RunnerEnds(rx);
-            let queued = JobEvent::Queued {
-                session: None,
-                id: "a".into(),
-            };
-            tx.send(queued).unwrap();
-            tx.send(JobEvent::Done(done("a"))).unwrap();
+            let mut ends = ServiceEnds(rx);
+            tx.send(Told::Gap).unwrap();
+            tx.send(Told::Done(done("a"))).unwrap();
+            assert_eq!(ends.next().await.map(|d| d.id), Err(EndsGap::Lagged(0)));
             assert_eq!(ends.next().await.map(|d| d.id), Ok("a".to_string()));
-            // three events into a channel of two: the oldest is dropped
+            // three ends into a channel of two: the oldest is dropped
             for id in ["b", "c", "d"] {
-                tx.send(JobEvent::Done(done(id))).unwrap();
+                tx.send(Told::Done(done(id))).unwrap();
             }
             assert_eq!(ends.next().await.map(|d| d.id), Err(EndsGap::Lagged(1)));
             assert_eq!(ends.next().await.map(|d| d.id), Ok("c".to_string()));

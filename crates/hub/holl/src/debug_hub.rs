@@ -5,12 +5,13 @@ use crate::debug::host::{SealedJob, SealedSpec};
 use crate::debug::wire::LISTEN_WITHIN;
 use crate::debug::{BoxFut, Opened, Terminals};
 use crate::front::Front;
+use crate::live_jobs::Told;
 use crate::matrix_gate::ActionCtx;
-use leidangr::exec::JobEvent;
 use norn::matrix::Who;
 use runstav::methods::matrix::Action;
 use serde_json::{Value, json};
 use std::ffi::OsString;
+use stjorn::host::Host as _;
 
 /// Who session SID is to the permissions matrix, with the context of its call: a session the hub runs, or a bound
 /// outside agent (`ext:…`: its binding is read now, the caps apply).  No such session is an error.
@@ -53,7 +54,9 @@ pub(crate) async fn gate(
 
 /// JOB started as a sealed job; its end is heard from before the start.
 pub(crate) async fn sealed_start(f: &Front, job: SealedSpec) -> villa::Result<SealedJob> {
-    let mut events = f.core.exec.subscribe();
+    let mut events = f.services.live().ends();
+    // the bound of a wait for an end that may have been missed: the job's time box, and the time of one question
+    let bound = std::time::Duration::from_secs(job.timebox_s) + crate::runners_port::CALL_WITHIN;
     let params = serde_json::from_value(json!({
         "argv": job.argv,
         "cwd": job.tree.to_string_lossy(),
@@ -61,31 +64,53 @@ pub(crate) async fn sealed_start(f: &Front, job: SealedSpec) -> villa::Result<Se
         "name": job.name,
     }))
     .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let sealed = crate::exec::Sealed {
+    let sealed = stjorn::host::Sealed {
         label: job.label,
         tree: job.tree,
     };
-    let id = crate::exec::start_sealed(f, &sealed, params)
+    let id = f
+        .start_sealed(&sealed, params)
         .await
         .map_err(|e| villa::Error::invalid(e.message))?
         .id;
     // the wait keeps no hub alive: a lag asks the job's row through the sessions' handle on the front
     let (front, ended) = (f.mcp.front_handle(), id.clone());
     let end = Box::pin(async move {
+        // set once ends may be missing: the job is then asked at each event, and at this time at the latest
+        let mut ask_by = None;
         loop {
-            match events.recv().await {
-                Ok(JobEvent::Done(d)) if d.id == ended => return Ok(d.exit),
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    let row = match front.as_ref().and_then(std::sync::Weak::upgrade) {
-                        Some(f) => f.core.exec.get(&ended).await,
-                        None => None,
-                    };
-                    if row.is_none_or(|r| r.ended.is_some()) {
-                        return Err(villa::Error::invalid("its end was missed"));
-                    }
+            let by = ask_by.unwrap_or_else(crate::clock::now);
+            let heard = tokio::select! {
+                heard = events.recv() => Some(heard),
+                // timer: deadline — a job whose end was missed may send no other event
+                () = crate::clock::sleep_until(by), if ask_by.is_some() => None,
+            };
+            let due = heard.is_none();
+            match heard {
+                Some(Ok(Told::Done(d))) if d.id == ended => return Ok(d.exit),
+                // ends may be missing: the job's own record says whether this one is among them
+                Some(Ok(Told::Gap) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                    ask_by.get_or_insert_with(|| crate::clock::now() + bound);
                 }
-                Err(_) => return Err(villa::Error::invalid("the hub is stopping")),
+                Some(Err(_)) => return Err(villa::Error::invalid("the hub is stopping")),
+                Some(Ok(Told::Done(_))) | None => {}
+            }
+            if ask_by.is_none() {
+                continue;
+            }
+            let Some(f) = front.as_ref().and_then(std::sync::Weak::upgrade) else {
+                return Err(villa::Error::invalid("its end was missed"));
+            };
+            match f.jobs().done(&ended).await {
+                Ok(Some(d)) => return Ok(d.exit),
+                // not ended: it runs or waits, and its end is heard or asked for later
+                Ok(None) if due => ask_by = Some(crate::clock::now() + bound),
+                Err(why) if due => {
+                    return Err(villa::Error::invalid(format!(
+                        "its end was missed, and the jobs service does not say how it ended: {why}"
+                    )));
+                }
+                Ok(None) | Err(_) => {}
             }
         }
     });

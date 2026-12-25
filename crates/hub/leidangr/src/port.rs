@@ -480,6 +480,9 @@ pub mod live {
         /// The set of all sessions, which replaces what the hub holds; else only the sessions named.
         pub whole: bool,
         pub sessions: Vec<SessionJobs>,
+        /// The service's runner is down: no set of its jobs will come, and `sessions` says nothing.
+        #[serde(default)]
+        pub down: bool,
     }
 
     #[derive(Debug, Serialize, Deserialize)]

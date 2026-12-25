@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::net::UnixStream;
 
 /// What the double does with one call.
-enum Does {
+pub(crate) enum Does {
     Answers(Value, u64),
     Hangs,
     EndsTheLink,
@@ -19,7 +19,7 @@ enum Does {
 }
 
 /// A jobs service that answers as its test says, and keeps what it was asked.
-struct Double {
+pub(crate) struct Double {
     does: fn(&str, usize) -> Does,
     seen: Mutex<Vec<(String, Value)>>,
     count: AtomicUsize,
@@ -27,13 +27,21 @@ struct Double {
 }
 
 impl Double {
-    fn new(does: fn(&str, usize) -> Does) -> Arc<Double> {
+    pub(crate) fn new(does: fn(&str, usize) -> Does) -> Arc<Double> {
         Arc::new(Double {
             does,
             seen: Mutex::default(),
             count: AtomicUsize::new(0),
             link: Mutex::default(),
         })
+    }
+
+    /// The methods that were asked, in their order.
+    pub(crate) fn methods(&self) -> Vec<String> {
+        saman::lock(&self.seen)
+            .iter()
+            .map(|(m, _)| m.clone())
+            .collect()
     }
 
     fn tells(&self, event: &str, data: Value) {
@@ -116,7 +124,7 @@ impl crate::services::Launch for InTask {
 const WITHIN: Duration = Duration::from_secs(10);
 
 /// A hub's services with DOUBLE as the running jobs service.
-async fn with(double: &Arc<Double>) -> (Arc<Services>, saman::tree::Tree) {
+pub(crate) async fn with(double: &Arc<Double>) -> (Arc<Services>, saman::tree::Tree) {
     let bus = straumr::Bus::new(straumr::Limits::default());
     let services = Services::new(&bus, "run-1".into(), "test-build".into());
     let tree = saman::tree::Tree::strict("test-jobs", saman::tree::Mode::InOrder);
@@ -290,6 +298,7 @@ fn set_of(generation: u64, sid: &str, id: &str) -> Value {
     json!(live::Set {
         generation,
         whole: true,
+        down: false,
         sessions: vec![live::SessionJobs {
             session: sid.into(),
             jobs: vec![live::LiveJob {
@@ -306,7 +315,10 @@ fn set_of(generation: u64, sid: &str, id: &str) -> Value {
 #[test]
 fn an_answer_waits_for_the_live_set_that_it_saw() {
     crate::clock::on_virtual(async {
-        let double = Double::new(|_, _| Does::Answers(Value::Null, 2));
+        // only the job's end is at the set of generation 2
+        let double = Double::new(|method, _| {
+            Does::Answers(Value::Null, if method == calls::DONE { 2 } else { 0 })
+        });
         let (services, tree) = with(&double).await;
         let jobs = RunnerJobs::new(services.clone());
         let mut asked = std::pin::pin!(jobs.done("1"));
@@ -314,9 +326,8 @@ fn an_answer_waits_for_the_live_set_that_it_saw() {
             while saman::lock(&double.seen).is_empty() {
                 tokio::task::yield_now().await;
             }
-            for _ in 0..1000 {
-                tokio::task::yield_now().await;
-            }
+            // a later call's answer comes over the same link: the first one's has had its way to the hub
+            drop(jobs.get("2").await);
         };
         tokio::select! {
             a = &mut asked => panic!("answered before the set: {a:?}"),

@@ -1,43 +1,19 @@
-//! The hub's own disk, at its start (runner disk spec §5.4 and §12): the policy of every machine as the settings give it,
-//! and the hub's producers of items (the model files and the recorded debug runs; the shadow repositories and the vector
+//! The hub's own disk, at its start (runner disk spec §5.4 and §12): the hub's producers of items (the model files and the recorded debug runs; the shadow repositories and the vector
 //! caches as reports only; the job folders, the records and the
-//! recordings, and the streams join where they open). The runner plans, the hub keeps the policy and the view
-//! (`leidangr::runners::disk`).
+//! recordings, and the streams join where they open). The jobs service plans over them and keeps the policy and the view
+//! (`leidangr::runners::disk`); the hub alone removes its files (`runners_port::disk`).
 
 use std::sync::Arc;
 
 use forseti::disk::DiskSource;
-use forseti::disk::policy::OwnerCaps;
-use hattr::host::Base as _;
-use leidangr::runners::disk_policy::policy_for;
 
 use crate::front::Front;
 use crate::models_disk::ModelsSource;
 use crate::reported_disk::{ShadowReposSource, VectorCachesSource};
 
-/// The settings are the policy's one source: each pass and each runner report reads the stack as it is now.
+/// The hub's producers join its disk sources; the jobs service plans over them and holds the policy.
 pub fn start(front: &Arc<Front>) {
-    let Ok(queue) = crate::exec::queue(&**front) else {
-        return;
-    };
-    let settings = front.settings().clone();
-    queue.set_disk_policy(Arc::new(move |machine, total, profile| {
-        let snap = settings.stack().snapshot();
-        let projects: Vec<String> = snap.project_ids().into_iter().collect();
-        policy_for(
-            &snap,
-            machine,
-            total,
-            profile,
-            OwnerCaps::default(),
-            &projects,
-        )
-        .0
-    }));
-    for source in sources(front) {
-        saman::lock(&front.disk_sources).push(source.clone());
-        queue.add_disk_source(source);
-    }
+    saman::lock(&front.disk_sources).extend(sources(front));
 }
 
 /// The hub's own producers of items: the model files, the recorded debug runs, and the shadow repositories and the

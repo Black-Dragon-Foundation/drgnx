@@ -72,7 +72,7 @@ pub async fn deliver(front: &dyn Host, done: &ExecDone) {
 
 /// After the sessions' cells are back: every wake still on file is delivered (a session that holds its prompt already
 /// does not take it twice).
-pub async fn recover(front: &dyn Host) {
+pub async fn recover(front: &dyn Host) -> bool {
     let Some(rows) = write(front, |c| {
         let mut q = c.prepare("select job from wake order by at")?;
         let rows = q
@@ -82,8 +82,9 @@ pub async fn recover(front: &dyn Host) {
     })
     .await
     else {
-        return;
+        return false;
     };
+    let mut complete = true;
     let known: std::collections::HashSet<String> = rows.iter().cloned().collect();
     let drop_row = |job: String| {
         write(front, move |c| {
@@ -100,6 +101,7 @@ pub async fn recover(front: &dyn Host) {
             // no answer: the row stays for the next sweep
             Err(e) => {
                 tracing::warn!("wake: job {job} cannot be read: {}", e.message());
+                complete = false;
                 continue;
             }
         };
@@ -119,12 +121,12 @@ pub async fn recover(front: &dyn Host) {
     let listed = match front.jobs().list(None, false).await {
         Ok(rows) => rows,
         Err(e) => {
-            // the jobs cannot be read: the sweep is not done, and the log says so (the next start sweeps again)
+            // the jobs cannot be read: the sweep is not done, and the log says so (the next end or gap sweeps again)
             tracing::warn!(
                 "wake: the ended jobs with no row on file are not swept: {}",
                 e.message
             );
-            return;
+            return false;
         }
     };
     for r in listed {
@@ -141,8 +143,14 @@ pub async fn recover(front: &dyn Host) {
             }
             Err(_) => true,
         };
-        let Ok(Some(done)) = front.jobs().done(&r.id).await else {
-            continue;
+        let done = match front.jobs().done(&r.id).await {
+            Ok(Some(done)) => done,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!("wake: job {} cannot be read: {}", r.id, e.message());
+                complete = false;
+                continue;
+            }
         };
         if held {
             continue;
@@ -150,6 +158,7 @@ pub async fn recover(front: &dyn Host) {
         record(front, &done).await;
         deliver(front, &done).await;
     }
+    complete
 }
 
 /// Does the transcript on disk of session SID hold JOB's wake?  (A session with no process since the hub started has
@@ -172,21 +181,30 @@ async fn transcript_holds(front: &dyn Host, sid: &str, job: &str) -> bool {
     })
 }
 
-/// Until the hub ends: every change of the job store on the bus (CHANGES, followed from the start: a resync first, then
-/// each commit) looks at which sessions' running jobs it moved and tells those cells, so a session waiting on a job (or
-/// no longer) shows it from the store's change, not from a turn's end.  A session's jobs are read from the store
-/// (`Live`); what this keeps between two changes is only what it last told, to tell a cell once.
-pub async fn watch(front: Arc<dyn Host>, mut changes: straumr::Subscription) {
+/// Until the hub ends: every change of the live jobs that the service says (CHANGES), and each loss of its link, looks at
+/// which sessions' running jobs moved and tells those cells, so a session waiting on a job (or no longer) shows it from
+/// that change, not from a turn's end.  What this keeps between two changes is only what it last told, to tell a cell
+/// once.
+pub async fn watch(front: Arc<dyn Host>, mut changes: tokio::sync::watch::Receiver<u64>) {
     let mut told: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    // the last read failed: what each session shows is not known to be right
+    let mut unread = true;
     loop {
-        // a change or a resync alike: the jobs are read from the store, which is the truth
-        changes.next().await;
+        // a change of what is known of the jobs may free a session: the messages that wait for it get a pass
+        front.writer().signals.deliver.notify_one();
+        // the jobs are read from the job store's owner, which is the truth; the first read is at once
         let mut now: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         let running = match front.jobs().list(None, true).await {
             Ok(rows) => rows,
             Err(e) => {
                 // an unreadable store is no "no jobs": what was told stays told until a read succeeds
                 tracing::warn!("wake: the running jobs cannot be read: {}", e.message);
+                // a session may have stopped or started to wait all the same
+                tell_all(front.as_ref());
+                unread = true;
+                if changes.changed().await.is_err() {
+                    return;
+                }
                 continue;
             }
         };
@@ -206,15 +224,35 @@ pub async fn watch(front: Arc<dyn Host>, mut changes: straumr::Subscription) {
             }
         }
         told = now;
+        if std::mem::take(&mut unread) {
+            tell_all(front.as_ref());
+        }
+        if changes.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Each live session's cell shows its session anew.
+fn tell_all(front: &dyn Host) {
+    for session in front.agent_hub().live_sessions() {
+        if let Ok(cell) = front.agent_hub().find_cell(&session.id) {
+            cell.changed();
+        }
     }
 }
 
 /// Until the hub ends: a job's end is a prompt to its starter.  ENDS was subscribed before
 /// the jobs of a hub before this one were watched again, so none of their ends is missed.
 pub async fn run(front: Arc<dyn Host>, mut ends: Box<dyn JobEnds>) {
+    // a sweep that the service did not answer in whole: swept again at the next end or gap
+    let mut missed = false;
     loop {
         match ends.next().await {
             Ok(done) => {
+                if missed {
+                    missed = !recover(front.as_ref()).await;
+                }
                 front.manager().job_ended(&done);
                 tracing::info!(job = done.id, session = ?done.session, "wake: a job ended");
                 if done.session.is_some() {
@@ -230,7 +268,7 @@ pub async fn run(front: Arc<dyn Host>, mut ends: Box<dyn JobEnds>) {
             // §8.7): every job end with no wake row is filed and delivered, as after a restart
             Err(EndsGap::Lagged(n)) => {
                 tracing::warn!("{n} job events missed: catching up from the job store");
-                recover(front.as_ref()).await;
+                missed = !recover(front.as_ref()).await;
             }
             Err(EndsGap::Closed) => return,
         }

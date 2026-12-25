@@ -78,7 +78,38 @@ pub(super) fn failure_of(
     })
 }
 
-/// An array of strings, as they are; anything else is empty.
+/// FAILURE of a job that ended VERDICT, as its stage's `compile-errors` WORDS tell it: a red step whose last line holds one is
+/// a tree that does not compile ([`forseti::classify::last_line_says`]).
+pub(super) fn or_no_compile(
+    failure: Option<jb::Failure>,
+    verdict: &Verdict,
+    words: &[String],
+) -> Option<jb::Failure> {
+    match failure? {
+        jb::Failure::Step {
+            step,
+            steps,
+            exit,
+            signal,
+            tail,
+        } => Some(
+            match forseti::classify::last_line_says(&tail, words)
+                .filter(|_| matches!(verdict, Verdict::Red))
+            {
+                Some(line) => jb::Failure::DoesNotCompile { line, exit, tail },
+                None => jb::Failure::Step {
+                    step,
+                    steps,
+                    exit,
+                    signal,
+                    tail,
+                },
+            },
+        ),
+        other => Some(other),
+    }
+}
+
 /// VERDICT of a fetch job of SPEC whose runner's result is RESULT, judged by its preset's network lines
 /// (`derived.net_errors`) over its failed step's tail ([`forseti::classify::fetch_network`]).
 pub(super) fn fetch_verdict(spec: &JobSpec, verdict: Verdict, result: &Value) -> Verdict {
@@ -86,6 +117,7 @@ pub(super) fn fetch_verdict(spec: &JobSpec, verdict: Verdict, result: &Value) ->
     forseti::classify::fetch_network(verdict, &tail, &spec.derived.net_errors)
 }
 
+/// An array of strings, as they are; anything else is empty.
 fn lines(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
         .map(|a| {
@@ -132,6 +164,33 @@ mod tests {
         );
         assert_eq!(failure_of(&spec(), &Verdict::Red, &json!({}), 0), None);
         assert_eq!(failure_of(&spec(), &Verdict::Pass, &step, 0), None);
+    }
+
+    // [D] pure: the last line of a red job's output, by its preset's words, says that the tree does not compile; the same
+    // words before the end, a stage whose preset has none, a crash and a pass do not
+    #[test]
+    fn the_last_line_says_that_the_tree_does_not_compile() {
+        let words = vec!["does not compile".to_string()];
+        let told = |verdict: Verdict, tail: &[&str], words: &[String]| {
+            let r =
+                json!({"step": {"index": 1, "of": 1, "exit": 101, "signal": null, "tail": tail}});
+            or_no_compile(failure_of(&spec(), &verdict, &r, 0), &verdict, words)
+        };
+        let red = ["error[E0432]: x", "x: this tree does not compile"];
+        assert_eq!(
+            told(Verdict::Red, &red, &words),
+            Some(jb::Failure::DoesNotCompile {
+                line: red[1].into(),
+                exit: Some(101),
+                tail: vec![red[0].into(), red[1].into()],
+            })
+        );
+        let step = |f: Option<jb::Failure>| matches!(f, Some(jb::Failure::Step { .. }));
+        let printed = ["it does not compile", "1 test failed"];
+        assert!(step(told(Verdict::Red, &printed, &words)));
+        assert!(step(told(Verdict::Red, &red, &[])));
+        assert!(step(told(Verdict::Crash, &red, &words)));
+        assert_eq!(told(Verdict::Pass, &red, &words), None);
     }
 
     // [D] pure (`jobs why` of 2026-12-09 said "ran past its 3600 s time box" for a job a 30 s box ended): a time out

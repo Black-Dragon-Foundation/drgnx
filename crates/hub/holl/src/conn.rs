@@ -195,7 +195,7 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
             #[cfg(feature = "test-hooks")]
             if flood::serve(&out, &l).await
                 || owner_gone::serve(&front, &out, &l).await
-                || advance::serve(&out, &l).await
+                || advance::serve(&front, &out, &l).await
                 || runner_line::serve(&front, &out, &l).await
                 || probe::serve(&front, &out, &l, session.conn).await
                 || matrix_ask::serve(&front, &out, &l).await
@@ -274,7 +274,7 @@ async fn sequenced(
                     if out.line_read()
                         && !(flood::serve(out, &l).await
                             || owner_gone::serve(front, out, &l).await
-                            || advance::serve(out, &l).await
+                            || advance::serve(front, out, &l).await
                             || runner_line::serve(front, out, &l).await
                             || probe::serve(front, out, &l, session.conn).await
                             || matrix_ask::serve(front, out, &l).await
@@ -611,33 +611,51 @@ mod owner_gone {
     }
 }
 
-/// `__test_advance {ms}` (test-hooks): the virtual clock moved by MS ([`clock::advance`]); answered with
+/// `__test_advance {ms, service?}` (test-hooks): the virtual clock moved by MS ([`clock::advance`]); answered with
 /// `{now_ms, woken, origins, busy, unnamed}`, or refused when the hub runs on the real clock (no `serve --test-clock`).
+/// With SERVICE, the clock of that service's process ([`crate::service_child::test_clock`]) and not the hub's.
 #[cfg(feature = "test-hooks")]
 mod advance {
     use super::Outbox;
     use crate::clock;
+    use crate::front::Front;
     use runstav::wire::{Error, ErrorAnswer, ErrorCode, Request};
     use serde_json::json;
     use std::time::Duration;
 
+    /// The answer ERROR to the request ID.
+    fn refuse(out: &Outbox, id: Option<runstav::wire::Id>, error: Error) {
+        if let Some(id) = id {
+            let a = serde_json::to_string(&ErrorAnswer { id, error }).expect("an error serializes");
+            out.push(format!("{a}\n").into());
+        }
+    }
+
     /// Serve LINE when it is a `__test_advance` request (true), else leave it to the dispatcher.
-    pub(super) async fn serve(out: &Outbox, line: &str) -> bool {
+    pub(super) async fn serve(front: &Front, out: &Outbox, line: &str) -> bool {
         let Ok(req) = serde_json::from_str::<Request>(line) else {
             return false;
         };
         if req.method != "__test_advance" {
             return false;
         }
-        if !clock::is_virtual() {
-            if let Some(id) = req.id {
-                let a = serde_json::to_string(&ErrorAnswer {
-                    id,
-                    error: Error::new(ErrorCode::NotAllowed, "the hub runs on the real clock"),
-                })
-                .expect("an error serializes");
-                out.push(format!("{a}\n").into());
+        if let Ok(service) = serde_json::from_value(req.params["service"].clone()) {
+            let ms = json!({"ms": req.params["ms"]});
+            // waited for in this step, so the next line of the test comes after it
+            let moved = front
+                .services
+                .call(service, crate::service_child::test_clock::ADVANCE, ms, None)
+                .await;
+            match (moved, req.id) {
+                (Ok(moved), Some(id)) => super::hook_answer(out, &req.method, id, moved.result),
+                (Ok(_), None) => {}
+                (Err(e), id) => refuse(out, id, e),
             }
+            return true;
+        }
+        if !clock::is_virtual() {
+            let real = Error::new(ErrorCode::NotAllowed, "the hub runs on the real clock");
+            refuse(out, req.id, real);
             return true;
         }
         let ms = req.params["ms"].as_u64().unwrap_or(0);
@@ -654,9 +672,9 @@ mod advance {
     }
 }
 
-/// `__test_runner_line {text}` (test-hooks): TEXT written as a line by a thread that the in-process local runner's
-/// `serve` started, answered once it is written: true, or false where no `serve` runs on a double of the OS. The
-/// idle-minute test reads where such a line goes.
+/// `__test_runner_line {text}` (test-hooks): TEXT written as a line by a thread that the `serve` of the local runner
+/// started in the jobs service's process, answered once it is written: true, or false where no `serve` runs on a double
+/// of the OS or the service does not answer. The idle-minute test reads where such a line goes.
 #[cfg(feature = "test-hooks")]
 mod runner_line {
     use super::Outbox;
@@ -672,9 +690,17 @@ mod runner_line {
         if req.method != "__test_runner_line" {
             return false;
         }
-        let text = req.params["text"].as_str().unwrap_or_default();
-        let said = front.core.exec.line_from_local_runner(text).await;
+        let said = front
+            .services
+            .call(
+                runstav::service::Service::Runners,
+                crate::runners_service::TEST_RUNNER_LINE,
+                req.params["text"].clone(),
+                None,
+            )
+            .await;
         if let Some(id) = req.id {
+            let said = said.is_ok_and(|a| a.result == json!(true));
             super::hook_answer(out, &req.method, id, json!(said));
         }
         true
