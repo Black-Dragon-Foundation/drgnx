@@ -205,13 +205,14 @@ mod tests {
             let settings = root.join(".drgnx/settings.toml");
             crate::clock::blocking(move |b| {
                 eitri::fs::create_dir_all(b, settings.parent().unwrap()).unwrap();
-                eitri::fs::write(b, &settings, "search.off = [\n").unwrap();
+                eitri::fs::write(b, &settings, "search.off = \"no such value\"\n").unwrap();
             })
             .await
             .unwrap();
+            host.settings.refresh().await;
             closed(hub, host, root).await;
             let failed = ProjectMove::OpenFailed {
-                epoch: 1 + 1,
+                epoch: 2,
                 why: OpenFail::Index,
             };
             told(host, |m| *m == failed).await;

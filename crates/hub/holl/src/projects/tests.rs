@@ -564,7 +564,9 @@ fn a_project_that_nobody_waits_for_is_opened_once_until_the_cause_of_its_failure
     };
     assert_eq!(look(&mut p), Ok(vec!["a".into()]));
     assert_eq!(look(&mut p), Err(Refused::Works), "it is being opened");
-    open(&mut p, "a");
+    send(&mut p);
+    let begun = epoch(&p, "a");
+    p.transition(opened("a", begun)).unwrap();
     assert_eq!(look(&mut p), Err(Refused::Works), "it is open");
 
     p.transition(reopen("a", Again::BaseMoved)).unwrap();
