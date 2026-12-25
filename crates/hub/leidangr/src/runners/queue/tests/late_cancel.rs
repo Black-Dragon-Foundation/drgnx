@@ -660,6 +660,8 @@ fn a_late_admission_gets_no_start() {
             let first = current(&q, "x1");
             lost(&q, "r1", 110);
             let (mut heard, _answer) = up_heard(&q, "r1", &[], 120);
+            // the job selects rows: it goes back to the queue only after the file thread has read the lost attempt's log
+            q.settle(b);
             let again = placed(&q, 121);
             assert_eq!(again.as_deref(), Some("r1"), "{:?}", q.row_on_owner("x1"));
             let second = current(&q, "x1");
