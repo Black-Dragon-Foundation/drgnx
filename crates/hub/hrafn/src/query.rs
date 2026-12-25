@@ -16,7 +16,7 @@
 //!   and [`REANCHOR_BUDGET`] in all, in one hop on saman's `FS` class, which gives `now` its token); a chunk that is no longer at its lines is looked for by its first line, else by
 //!   its symbol, and the hit moves with it.
 
-use crate::index::{Lag, lag};
+use crate::index::{Lag, lag, rows_lag};
 use crate::memo::{self, Now, Signs};
 use crate::schema::encode_symbol;
 use crate::store::{CodeStore, StoreError, path_key};
@@ -1364,7 +1364,10 @@ pub async fn search_with(
         }
     }
     let model = qvec.map(|(c, _)| c.fp_hex().to_string());
-    let lag = lag(store, qvec.map(|(c, _)| c), view).await?;
+    let lag = match qvec {
+        Some((c, _)) => lag(store, Some(c), view).await?,
+        None => rows_lag(store, view).await?,
+    };
     // this search was given a query vector or none: why none is the caller's to say (it asked, or it did not), so no
     // notice is made up here
     Ok(Answer {

@@ -338,19 +338,43 @@ impl Inner {
     /// Whether the watcher proves it has sent every event of the tree KEY up to now (Watchman's cookie: a file made in the
     /// tree's gitdir, whose own event comes back after every earlier one). False: no watcher, no proof to give, or the
     /// cookie did not come back within PATIENCE; the caller checks the tree itself. A cookie that did not come back is said
-    /// in the log one time, and no query asks for the next one before it comes ([`track::Tracks::proves`]).
-    pub(super) async fn proof(&self, key: &str, patience: Patience) -> bool {
+    /// in the log one time, and no query asks for the next one before it comes ([`track::Tracks::proves`]). The file's own
+    /// making and its removal wait for the disk, so each is a job that a query does not wait for past its time.
+    pub(super) async fn proof(self: &Arc<Self>, key: &str, patience: Patience) -> bool {
         let Some(w) = self.watcher() else {
             return false;
         };
         if !self.tracks.proves(key) {
             return false;
         }
-        let watcher = w.clone();
-        let k = key.to_string();
-        let id = match clock::blocking(move |b| w.cookie(b, &k)).await {
-            Ok(Some(id)) => id,
-            _ => return false,
+        let (made, mut id) = tokio::sync::oneshot::channel();
+        let (me, watcher, k) = (self.clone(), w.clone(), key.to_string());
+        self.job(clock::spawn("search:proof", async move {
+            let of = (watcher.clone(), k.clone());
+            let file = clock::blocking(move |b| of.0.cookie(b, &of.1)).await;
+            if let Err(file) = made.send(file) {
+                // the disk answers again: the next query asks for a proof
+                me.tracks.proof_came(&k);
+                if let Ok(Some(id)) = file {
+                    me.forget(watcher, k, id);
+                }
+            }
+        }));
+        let id = match before(patience.until, &mut id).await {
+            Ok(Ok(Ok(Some(id)))) => id,
+            Ok(_) => return false,
+            Err(stund::Elapsed) => {
+                // first the record, then the end of the wait: the job that finds nobody waiting takes the word back
+                self.proof_is_late(key);
+                id.close();
+                if let Ok(file) = id.try_recv() {
+                    self.tracks.proof_came(key);
+                    if let Ok(Some(id)) = file {
+                        self.forget(w, key.to_string(), id);
+                    }
+                }
+                return false;
+            }
         };
         let want = (key.to_string(), id);
         let mut arrived = self.arrived.subscribe();
@@ -371,18 +395,29 @@ impl Inner {
         if saman::lock(&self.cookies).remove(&want) {
             return true;
         }
+        self.proof_is_late(key);
+        self.forget(w, want.0, want.1);
+        false
+    }
+
+    /// No query asks for a proof of the tree KEY before the late one comes; said in the log one time.
+    fn proof_is_late(&self, key: &str) {
         if self.tracks.proof_late(key) {
             tracing::warn!(
                 "search: the watcher did not tell in time of the file that a query made in the git folder of {key}: each \
                  query checks that checkout itself until it does"
             );
         }
-        let (key, id) = want;
-        annall::done(
-            clock::blocking(move |b| hrafn::Watch::forget_cookie(&*watcher, b, &key, id)).await,
-            "clock::blocking",
-        );
-        false
+    }
+
+    /// The file of the proof ID of the tree KEY goes: nobody waits for its event.
+    fn forget(&self, w: Arc<hrafn::ProjectWatch>, key: String, id: u64) {
+        self.job(clock::spawn("search:proof", async move {
+            annall::done(
+                clock::blocking(move |b| hrafn::Watch::forget_cookie(&*w, b, &key, id)).await,
+                "clock::blocking",
+            );
+        }));
     }
 
     /// Waits until the tree T has no job in flight, or until UNTIL: then a job may still run, and the record says what the

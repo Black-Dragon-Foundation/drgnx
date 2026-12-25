@@ -1225,7 +1225,7 @@ impl Hub {
         ) {
             let mut ex = self.exact_group(touched, &p, &of, q, mode, &narrow).await?;
             self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
-            let lag = p.lag_in(None, of.view).await.map_err(project_error)?;
+            let lag = p.rows_lag(of.view).await.map_err(project_error)?;
             let a = hrafn::Answer {
                 hits: Vec::new(),
                 lag,
@@ -1655,7 +1655,7 @@ impl Hub {
         live: &hrafn::live::Live,
         lang: Option<&str>,
     ) -> Result<w::Fresh, Error> {
-        let lag = p.lag_in(None, of.view).await.map_err(project_error)?;
+        let lag = p.rows_lag(of.view).await.map_err(project_error)?;
         let mut view_fresh = of.fresh.clone();
         view_fresh.lags.retain(|l| l.why != hrafn::LagWhy::Owed);
         // a hub whose grammars are not built has no definitions from those languages: the answer says so, never `exact`

@@ -418,6 +418,19 @@ fn view_lag_counts_the_views_content() {
         assert_eq!(l.differing_files, Some(2));
         // q.rs's chunks are not in T's total
         assert!(l.chunks_total < base_total + l.chunks_behind, "{l:?}");
+        // an answer that asked for no vectors says the same of the rows, and does not go over the chunks for it
+        let rows = hrafn::rows_lag(&s, View::Tree(t)).await.unwrap();
+        assert_eq!(
+            (rows.differing_files, rows.dirty_files, &rows.built_from),
+            (Some(2), l.dirty_files, &l.built_from)
+        );
+        let base = hrafn::rows_lag(&s, View::Base).await.unwrap();
+        assert_eq!(base.differing_files, None);
+        let word = q("tree_only_fn");
+        let a = search(&s, &word, View::Base, None, &hrafn::now_with(|_, _| None))
+            .await
+            .unwrap();
+        assert_eq!((a.model, a.lag.chunks_total), (None, 0));
     })
 }
 

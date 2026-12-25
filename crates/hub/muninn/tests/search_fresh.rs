@@ -178,6 +178,8 @@ struct Cookies {
     asked: std::sync::atomic::AtomicU64,
     /// While set, a cookie's event does not come.
     lost: std::sync::atomic::AtomicBool,
+    /// The next cookie's file is made only when this has a word, or its sender is gone (a slow disk).
+    slow: Mutex<Option<Receiver<()>>>,
     /// The ones that the project gave up.
     forgotten: Mutex<Vec<u64>>,
 }
@@ -194,9 +196,13 @@ impl hrafn::Watch for Feed {
         Ok(())
     }
     fn remove_tree(&self, _key: &str) {}
-    fn cookie(&self, _b: &saman::Blocking, key: &str) -> Option<u64> {
+    fn cookie(&self, b: &saman::Blocking, key: &str) -> Option<u64> {
         let tx = self.proof.as_ref()?;
         let id = self.cookies.asked.fetch_add(1, Ordering::SeqCst);
+        let slow = saman::lock(&self.cookies.slow).take();
+        if let Some(slow) = slow {
+            annall::done(saman::recv(b, &slow), "a slow disk");
+        }
         if !self.cookies.lost.load(Ordering::SeqCst) {
             tx.send(WatchEvent::Cookie {
                 tree: key.into(),
@@ -2274,7 +2280,8 @@ async fn asked(p: &Project, root: &Path, kind: Kind) -> hrafn::Freshness {
             ask(p).await;
         }
         Kind::Lag => {
-            let lag = p.lag_in(Some(&ident()), v.view).await.unwrap();
+            let cache = p.cache(&ident()).await.unwrap();
+            let lag = hrafn::lag(p.store(), Some(&cache), v.view).await.unwrap();
             assert_eq!(lag.chunks_behind, lag.chunks_total, "no vector is made");
         }
     }
@@ -2614,6 +2621,39 @@ fn a_proof_that_does_not_come_is_waited_for_once() {
             heard(&fx.p, &tx, late).await;
             answered(&fx).await;
             assert_eq!(asked(), lost + 2, "the watcher proves again");
+        })
+    })
+    .unwrap()
+}
+
+/// A disk that is slow to make the file of a proof costs one question its short wait: the next ones list the checkout. When
+/// the file is there after all it is taken away, and the questions ask for proofs again.
+#[test]
+fn a_question_does_not_wait_for_a_disk_that_makes_the_file_of_a_proof_slowly() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = Arc::new(fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await);
+            fx.p.set_gate_wait(GATE_WAIT);
+            let cookies = Arc::new(Cookies::default());
+            let _tx = watched_with(b, &fx.p, true, &cookies);
+            joined(&fx.p).await;
+            answered(&fx).await;
+            let asked = || cookies.asked.load(Ordering::SeqCst);
+            let slow = asked();
+            let (made, disk) = channel();
+            *saman::lock(&cookies.slow) = Some(disk);
+            limited(query(&fx)).await;
+            answered(&fx).await;
+            assert_eq!(asked(), slow + 1, "a second question waited for the disk");
+            assert!(saman::lock(&cookies.forgotten).is_empty());
+
+            drop(made);
+            until("the file is taken away", || {
+                *saman::lock(&cookies.forgotten) == [slow]
+            })
+            .await;
+            answered(&fx).await;
+            assert_eq!(asked(), slow + 2, "the questions ask for proofs again");
         })
     })
     .unwrap()

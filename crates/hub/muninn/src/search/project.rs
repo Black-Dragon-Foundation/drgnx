@@ -1501,20 +1501,16 @@ impl Project {
 
     /// The lag of the base against MODEL's vectors (none: no model, nothing behind on vectors).
     pub async fn lag(&self, model: Option<&Identity>) -> Result<Lag, ProjectError> {
-        self.lag_in(model, hrafn::View::Base).await
-    }
-
-    /// The lag of VIEW.
-    pub async fn lag_in(
-        &self,
-        model: Option<&Identity>,
-        view: hrafn::View,
-    ) -> Result<Lag, ProjectError> {
         let cache = match model {
             Some(id) => Some(self.cache(id).await?),
             None => None,
         };
-        Ok(hrafn::lag(&self.inner.store, cache.as_deref(), view).await?)
+        Ok(hrafn::lag(&self.inner.store, cache.as_deref(), hrafn::View::Base).await?)
+    }
+
+    /// The lag of VIEW's rows, for an answer that asked for no vectors.
+    pub async fn rows_lag(&self, view: hrafn::View) -> Result<Lag, ProjectError> {
+        Ok(hrafn::rows_lag(&self.inner.store, view).await?)
     }
 
     /// ID's vector cache (the state's, shared by every project).

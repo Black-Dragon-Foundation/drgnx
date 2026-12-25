@@ -1392,7 +1392,11 @@ small reads and one `stat`).
 - **A worktree opens in the background.** The first question about it starts the opening (its row, its watch, its seed). When
   that does not end in the question's time, the base answers with the lag `seeding` and the name of the worktree.
 - **A proof that does not come** costs one question. Its cookie file is removed, the log says it once with the cause, and the
-  tree is listed for each question until the cookie's event comes after all or the tree joins the watcher again.
+  tree is listed for each question until the cookie's event comes after all or the tree joins the watcher again. The making
+  and the removal of the file are jobs: a disk that makes it only after the question's time costs one question too, and once
+  the file is there it is removed and the next question asks for a proof again.
+- **An answer that asked for no vectors counts no chunks** (`hrafn::rows_lag`; `lag.chunks_total` is 0): the count goes over
+  the whole store after each write, which was seconds of a question on a cold disk.
 - The watcher says the truth about itself. A directory gone before its watch was added (`ENOENT`) is skipped, not a
   loss. A real loss (`ENOSPC`, another error) sends `WatchEvent::Lost{tree, why}`: the watcher drops the tree from its
   router, and the record has the loss before the event is in the queue, so a full queue (one `Overflow`) cannot drop it.
