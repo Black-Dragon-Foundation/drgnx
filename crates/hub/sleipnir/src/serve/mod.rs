@@ -523,6 +523,8 @@ enum Event {
     /// The kernel gave the lock of the runner folder to a start that waited for it ([`starting`]). The loop never has one:
     /// it begins with the lock held.
     RootLock(Result<eitri::claim::Claim, eitri::claim::ClaimError>),
+    /// The telemetry's thread opened a new day's file.
+    TelemetryDay,
 }
 
 impl Event {
@@ -533,6 +535,7 @@ impl Event {
             Event::Frame(_) => 0,
             Event::End | Event::Broken(_) => 1,
             Event::Done(..) => 4,
+            Event::TelemetryDay => 1,
             Event::Telemetry(_) => 5,
             Event::Cleaned => 6,
             Event::Freeing { .. } => 7,
@@ -1283,6 +1286,10 @@ impl<W: Write + 'static> Serve<W> {
         // what a crashed runner or a lost hub left (units, scopes, cgroups): the running attempts are taken on, so none is
         // taken for a leak; the hello is the event, no timer
         self.cleanup(b);
+        // what no job's event takes goes now: an upgrade starts `serve` again, so its old bundle goes here
+        if self.upkeep_pass() == Next::Stop {
+            return Next::Stop;
+        }
         // a new link hears the whole disk
         self.disk_report()
     }

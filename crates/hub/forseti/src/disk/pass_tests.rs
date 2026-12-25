@@ -17,6 +17,7 @@ fn why() -> impl Strategy<Value = Why> {
         (0u64..100, 0u64..100).prop_map(|(free, clean)| Why::Clean { free, clean }),
         (0u64..100, 0u64..100).prop_map(|(counted, quota)| Why::Quota { counted, quota }),
         any::<u64>().prop_map(|number| Why::Order { number }),
+        Just(Why::Upkeep),
     ]
 }
 

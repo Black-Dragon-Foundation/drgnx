@@ -27,6 +27,8 @@ pub enum Why {
     Budget { class: ItemKind },
     /// The hub ordered removals (its order number).
     Order { number: u64 },
+    /// What no job's event takes: at `serve`'s start, and at a new telemetry day.
+    Upkeep,
 }
 
 /// The pass.

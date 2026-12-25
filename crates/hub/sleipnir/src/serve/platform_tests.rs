@@ -2733,3 +2733,108 @@ fn a_job_folder_is_sized_again_when_its_scratch_goes() {
     })
     .unwrap();
 }
+
+/// [D] What no job's event takes is taken at `serve`'s start: a build folder from before the output pool goes then (an
+/// old runner bundle goes by the same pass).
+#[test]
+fn a_start_takes_what_no_event_of_a_job_does() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        let legacy = d.path().join("root/slots-target/from-before");
+        eitri::fs::create_dir_all(b, &legacy).unwrap();
+        eitri::replace_file(b, &legacy.join("f"), b"bytes").unwrap();
+        hello(b, &mut s);
+        assert!(!eitri::fs::present(b, &legacy), "the start's pass");
+        assert!(!reports(out.take()).is_empty());
+    })
+    .unwrap();
+}
+
+/// [D] A new telemetry day takes the days past `max-age`, also while a job runs.
+#[test]
+fn a_new_telemetry_day_takes_the_old_days() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        offer(b, &mut s);
+        assert!(!s.live.is_empty(), "a job runs: {:?}", out.take());
+        let old = d.path().join("root/telemetry/2020-01-01.bin");
+        eitri::fs::create_dir_all(b, old.parent().unwrap()).unwrap();
+        eitri::replace_file(b, &old, b"records").unwrap();
+        assert!(s.telemetry_day() == Next::Go);
+        assert!(!eitri::fs::present(b, &old), "the old day is gone");
+    })
+    .unwrap();
+}
+
+/// [D] A disk event that reads while an upkeep pass starts is not lost: that pass does not enforce the quota.
+#[test]
+fn a_disk_event_that_meets_an_upkeep_pass_runs_again_after_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        put_of(b, d.path(), "artifacts/a", ItemKind::Artifact, 0, 4 << 30);
+        put_of(b, d.path(), "artifacts/b", ItemKind::Artifact, 1, 4 << 30);
+        let (mut s, out, calls, _) = serve(b, d.path());
+        {
+            let mut calls = saman::lock(&calls);
+            (calls.quota_gb, calls.disk_used) = (Some(5), Some(7 << 30));
+        }
+        hello(b, &mut s);
+        out.take();
+        s.calls.defer();
+        let pending = |s: &Serve<Out>, label: &str| {
+            s.calls
+                .pending()
+                .into_iter()
+                .find_map(|(id, l, _)| (l == label).then_some(id))
+        };
+        assert!(s.disk_event() == Next::Go);
+        assert!(s.telemetry_day() == Next::Go);
+        let run = |s: &mut Serve<Out>, label: &str| {
+            let id = pending(s, label).expect("the call");
+            let (_, work) = s.calls.take_deferred(id, true).unwrap();
+            let done = work(b);
+            assert!(s.call_done(b, id, Ok(done)) == Next::Go);
+        };
+        run(&mut s, "disk-event");
+        run(&mut s, "guard");
+        assert!(
+            pending(&s, "disk-event").is_some(),
+            "the quota's event runs"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] A disk event that the guard's class refuses is not lost: the end of the guard's next call serves it.
+#[test]
+fn a_refused_disk_event_is_served_by_the_guards_next_turn() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        s.calls.defer();
+        let pending = |s: &Serve<Out>, label: &str| {
+            s.calls
+                .pending()
+                .into_iter()
+                .find_map(|(id, l, _)| (l == label).then_some(id))
+        };
+        assert!(s.disk_event() == Next::Go);
+        let refused = pending(&s, "disk-event").expect("the event's call");
+        drop(s.calls.take_deferred(refused, false).unwrap());
+        let full = villa::Error::refused("the class is full");
+        assert!(s.call_done(b, refused, Err(full)) == Next::Go);
+        assert_eq!(pending(&s, "disk-event"), None, "no spin while it is full");
+        assert!(s.guard_timer() == Next::Go);
+        let timer = pending(&s, "guard-timer").expect("the check's call");
+        let (_, work) = s.calls.take_deferred(timer, true).unwrap();
+        let done = work(b);
+        assert!(s.call_done(b, timer, Ok(done)) == Next::Go);
+        assert!(pending(&s, "disk-event").is_some(), "the owed event runs");
+    })
+    .unwrap();
+}

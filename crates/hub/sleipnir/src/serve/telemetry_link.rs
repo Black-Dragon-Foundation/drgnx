@@ -28,8 +28,10 @@ impl<W: Write + 'static> Serve<W> {
         };
         let rates = rates_in(b, &self.cfg.root);
         let engine = Engine::new(roots, rates, &self.cfg.root.join("telemetry"), gpu);
+        let days = events.clone();
         let emit = move |f: Frame| drop(events.send(Event::Telemetry(f)));
-        match telemetry::spawn(engine, emit) {
+        let new_day = move || drop(days.send(Event::TelemetryDay));
+        match telemetry::spawn(engine, emit, new_day) {
             Ok(tx) => {
                 self.telemetry = Some(tx);
                 self.telemetry_rates = rates;

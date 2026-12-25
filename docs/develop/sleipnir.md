@@ -2051,6 +2051,14 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   (`pass::may_go`: not in use, not kept, and idle, past its `keep` or `max-age`, or of a kind with a `max`): a share of
   which nothing may go would start a pass at each job's end. The report of a job's end goes once: at the end of the pass
   when one starts, else at the end of the reads.
+- **What no job's event takes** goes by a pass of its own (`Serve::upkeep_pass`): at `serve`'s start (an upgrade starts
+  it again, so its old bundle goes then, and the build folders from before the output pool), and when the telemetry
+  thread opens a new day's file (the days past `max-age` go, also while jobs run). This pass takes nothing else: at a
+  start the hub's pins are not heard yet, so the quota and the floor wait for a job's event, and an event that comes
+  while it runs stays owed. Tests: `a_start_takes_what_no_event_of_a_job_does`,
+  `a_new_telemetry_day_takes_the_old_days`, `a_disk_event_that_meets_an_upkeep_pass_runs_again_after_it`.
+- **A disk event that the guard's class refuses stays owed** (`event_owed`): the end of the guard's next call serves it
+  (test: `a_refused_disk_event_is_served_by_the_guards_next_turn`).
 - **Every pass ends with a `disk` report** (`Serve::guard_idle`), also one that planned nothing.
 - **On an order.** `evict` from the hub (only the user's `runner reclaim`) is planned again on the runner: each item
   goes through `apply`, which re-checks it (in use, not in the register, unknown) and answers in `evicted` with the

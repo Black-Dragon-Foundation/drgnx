@@ -152,10 +152,10 @@ impl<W: io::Write + 'static> Serve<W> {
 
     /// The end DONE of a removal that had the scratch OWED.
     pub(super) fn gone(&mut self, owed: Scratch, done: villa::Result<Gone>) -> Next {
-        let mut emptied = 0;
+        let (mut emptied, mut ran) = (0, false);
         match done {
             Ok(gone) => {
-                emptied = gone.emptied;
+                (emptied, ran) = (gone.emptied, true);
                 if gone.folders > 0 {
                     annall::eline!(
                         "sleipnir serve: outputs-gone: {} finished folders removed",
@@ -181,7 +181,12 @@ impl<W: io::Write + 'static> Serve<W> {
             }
         }
         // the folders that lost scratch are sized now and the hub hears it: a disk event
-        if emptied > 0 && self.disk_event() == Next::Stop {
+        let event = match (emptied, ran) {
+            (0, true) => self.owed_event(),
+            (0, false) => Next::Go,
+            _ => self.disk_event(),
+        };
+        if event == Next::Stop {
             return Next::Stop;
         }
         if self.gone_again {
