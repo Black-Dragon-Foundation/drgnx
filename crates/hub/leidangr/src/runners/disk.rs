@@ -905,7 +905,6 @@ impl DiskRegister {
 /// The line of a machine whose disk ROOM is under its stop floor, for `runner list` and `jobs`: the numbers, the largest
 /// items of VIEW (its last report) and whether one of its items may go. None: the disk is over its floor.
 pub fn low_line(room: forseti::attempt::DiskRoom, view: Option<&DiskView>) -> Option<String> {
-    use forseti::disk::state::KeptWhy;
     if room.free_mib >= room.stop_mib {
         return None;
     }
@@ -926,16 +925,8 @@ pub fn low_line(room: forseti::attempt::DiskRoom, view: Option<&DiskView>) -> Op
     if !largest.is_empty() {
         line.push_str(&format!("; the largest there: {}", largest.join(", ")));
     }
-    let may_go = |s: &ItemState| {
-        matches!(
-            s,
-            ItemState::Doomed { .. }
-                | ItemState::Trashed { .. }
-                | ItemState::Kept {
-                    why: KeptWhy::InBudget
-                }
-        )
-    };
+    // the runner's floor pass takes what no job uses, of any age
+    let may_go = |s: &ItemState| matches!(s, ItemState::Idle | ItemState::Evictable);
     if view.is_some() && !items.iter().any(|(_, s)| may_go(s)) {
         line.push_str("; nothing there may go now");
     }
@@ -1025,7 +1016,7 @@ mod tests {
         reg.report("r1", &report(15, items), NOW);
         let mut view = reg.view(Some("r1"), NOW).remove(0);
         for (_, s) in &mut view.items {
-            *s = ItemState::Held { by: "a job".into() };
+            *s = ItemState::Active;
         }
         let line = low_line(room(15), Some(&view)).unwrap();
         assert!(
