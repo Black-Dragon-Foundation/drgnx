@@ -878,6 +878,11 @@ until a client sends **`__test_advance {"ms": N}`**, answered with `{"now_ms", "
 the real clock refuses it (`not-allowed`, "the hub runs on the real clock"). tokio's own clock is never paused: the
 runtime stays multi-thread, and a paused tokio clock jumps ahead whenever the runtime is idle.
 
+A service has its own process, so it has its own clock: the real one, unless **`DRGNX_TEST_SERVICE_CLOCK=NAME`** in the
+hub's environment names it. Then **`__test_advance {"service": NAME, "ms": N}`** moves the clock of that process and not
+the hub's, and has the same answer. The service first ends what it does, because it has no barrier of its own. Only a
+service that declares the variable gets it (`runners` does).
+
 An advance moves the clock to each due deadline in order. Sleepers due at one instant wake in the order they began to
 wait, one at a time. When none is left due, the clock moves to the target in the same hold of its lock as that look, so a
 wait that a task outside the advance makes at that time is never lost: it either was in the queue and fired, or it sees
@@ -902,8 +907,10 @@ every task spawned since has run once, so a timer it started is in the queue. It
   list only shrinks. The minute starts after the start's tail: the test advances second by second from the first
   `__test_barrier` until a second wakes only what the tables name (the start's one-shots, a quiet period after its own
   writes, are over; a tail longer than 10 s fails), then takes the barrier again. From there every wake counts, the first
-  second's too. The minute also sends no frame and writes no file (the log excepted). A process the hub spawns in that
-  minute is not seen by the test: the scanner's `no-poll` and `blocking-without-token` rules cover that side.
+  second's too. The jobs service lives the same minute on its own clock, second by second beside the hub, and has its own
+  two tables (`SERVICE_ALLOWED`, `SERVICE_DEBT`). The minute also sends no frame and writes no file (the logs excepted).
+  A process the hub spawns in that minute is not seen by the test: the scanner's `no-poll` and
+  `blocking-without-token` rules cover that side.
 - `busy`: the origins of tasks still running after 5 s of real time: still polled, or woken again and again. The
   advance names them and goes on, never hangs. The 5 s are the hub's own time: the lateness that the stall watchdog
   judged to be the machine's (`late, held by the machine`: a disk that reads a page of the hub's code for seconds,

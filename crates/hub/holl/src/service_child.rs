@@ -209,6 +209,22 @@ pub async fn serve(
                 handler.secrets(secrets(request.params));
                 link.answer(request.id, Ok(done(request.id)));
             }
+            #[cfg(feature = "test-hooks")]
+            Incoming::Request(request) if request.method == test_clock::ADVANCE => {
+                let link = link.clone();
+                // no task of the clock: an advance waits for those
+                let task = saman::spawn("service:advance", async move {
+                    let reply = test_clock::advance(&request.params).await;
+                    link.answer(
+                        request.id,
+                        reply.map(|result| LinkAnswer {
+                            result,
+                            ..done(request.id)
+                        }),
+                    );
+                });
+                running.insert(request.id, task);
+            }
             Incoming::Request(request) => {
                 let link = link.clone();
                 running.retain(|_, task| !task.is_finished());
@@ -298,7 +314,18 @@ pub fn run(name: &str, dir: &Path, socket: &Path) -> villa::Result<()> {
     // after the line above, which writes a file of `/proc` that a hardened process may not write, and before the hello:
     // the hub sends secrets only to a service that said it. One that cannot be hardened gets none: it does not start
     crate::server::harden()?;
-    let runtime = saman::Executor::tuned(WORKERS, |_| {})?;
+    // before any task starts, as the hub's (`serve --test-clock`)
+    #[cfg(feature = "test-hooks")]
+    if stig::var(test_clock::VAR).as_deref() == Some(name) {
+        crate::clock::install_virtual();
+    }
+    let runtime = saman::Executor::tuned(WORKERS, |_builder| {
+        // the virtual clock's look at the workers: a parked worker holds no deferred wake
+        #[cfg(feature = "test-hooks")]
+        _builder
+            .on_thread_park(crate::clock::worker_parks)
+            .on_thread_unpark(crate::clock::worker_unparks);
+    })?;
     let (dir, socket) = (dir.to_path_buf(), socket.to_path_buf());
     runtime.block_on(async move {
         let at = dir.clone();
@@ -309,8 +336,15 @@ pub fn run(name: &str, dir: &Path, socket: &Path) -> villa::Result<()> {
         .await
         .map_err(|e| villa::Error::io(e.to_string()))?
         .map_err(|e| villa::Error::io(format!("the log of the service: {e}")))?;
-        let threshold =
-            crate::stall::threshold(stig::var("DRGNX_RATATOSKR_STALL_MS").as_deref(), false);
+        // off on the virtual clock, as the hub's
+        #[cfg(feature = "test-hooks")]
+        let on_test_clock = crate::clock::is_virtual();
+        #[cfg(not(feature = "test-hooks"))]
+        let on_test_clock = false;
+        let threshold = crate::stall::threshold(
+            stig::var("DRGNX_RATATOSKR_STALL_MS").as_deref(),
+            on_test_clock,
+        );
         let watchdog = threshold.map(|t| crate::stall::start(t, WORKERS, None));
         // the dump of this process, which its control socket is asked for; a service without it still serves
         let dumps = saman::Handle::current()
@@ -382,6 +416,43 @@ fn follows(service: Service) -> Vec<String> {
         Service::Runners => &[],
     };
     names.iter().map(ToString::to_string).collect()
+}
+
+/// The virtual clock of a service's own process: a test moves it through the hub (`__test_advance {service, ms}`), beside
+/// the hub's.
+#[cfg(feature = "test-hooks")]
+pub(crate) mod test_clock {
+    use crate::clock;
+    use runstav::wire;
+    use serde_json::{Value, json};
+    use std::time::Duration;
+
+    /// The variable that names the service whose process runs on a virtual clock.
+    pub(crate) const VAR: &str = "DRGNX_TEST_SERVICE_CLOCK";
+
+    /// The hub's call that moves the clock by its `ms`. It is answered as `__test_advance` is.
+    pub(crate) const ADVANCE: &str = "test/advance";
+
+    pub(super) async fn advance(params: &Value) -> Result<Value, wire::Error> {
+        if !clock::is_virtual() {
+            return Err(wire::Error::new(
+                wire::ErrorCode::NotAllowed,
+                format!("the service runs on the real clock: {VAR} does not name it"),
+            ));
+        }
+        // what the service does since its hub's last line is done first: this process has no barrier of its own
+        let mut busy = clock::settle_barrier(&[]).await.busy;
+        let ms = params["ms"].as_u64().unwrap_or(0);
+        let a = clock::advance(Duration::from_millis(ms)).await;
+        busy.extend(a.busy);
+        Ok(json!({
+            "now_ms": a.now_ms,
+            "woken": a.woken,
+            "origins": a.origins,
+            "busy": busy,
+            "unnamed": a.unnamed,
+        }))
+    }
 }
 
 /// The service of the tests (`DRGNX_TEST_PROBE`): `probe/echo` answers its params and its process id; `probe/hold`

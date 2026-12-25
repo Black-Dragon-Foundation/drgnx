@@ -433,7 +433,8 @@ projects; an agent's connection is refused.
 Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `build-net`, `ptrace`, `nested-containers`; `ptrace`,
 `nested-containers` and the others are only for a `mine` runner) and allow-lists (`ratatoskr jobs allow PROJECT image|tool|host|net|build-net VALUE`: what a project's jobs may pull
 or run; an image digest not on the list makes its job wait and say the command that allows it) name a project by its
-id. Budgets, caches and fairness do too. This machine is the runner `local`, a program of its own (`sleipnir serve`) that the hub keeps: if it stops, the hub starts it again, and after 4 stops inside 60 seconds it stays down until the hub restarts, with a notice (see [When the hub stops answering](hub-stops-answering.md)). 
+id. Budgets, caches and fairness do too. This machine is the runner `local`, a program of its own (`sleipnir serve`) that the hub's jobs service keeps: if it stops, the service starts it again, and
+after 4 stops inside 60 seconds it stays down, with a notice, until you run `ratatoskr services restart runners` or the hub restarts (see [When the hub stops answering](hub-stops-answering.md)). 
 
 **A job on this machine when the hub or its jobs service stops.** A job that was started here goes on, and the next start
 takes it over with its time box and its stall limit. If the job ended before that, it keeps its own result; only a job
