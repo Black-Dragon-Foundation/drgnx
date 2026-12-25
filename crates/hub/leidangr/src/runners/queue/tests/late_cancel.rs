@@ -56,13 +56,10 @@ pub(super) fn up_heard(
     link
 }
 
-/// RUNNER refuses R at NOW, as its output folder waits for a merge; the hub has read the attempt's log after it.
+/// RUNNER refuses R at NOW, as its threads are busy; the hub has read the attempt's log after it.
 fn refused(b: &saman::Blocking, q: &Queue, runner: &str, r: &JobRef, now: u64) -> Vec<Outcome> {
     let mut outs = q.take_out().expect("the queue's output");
-    let reason = forseti::WaitReason::MergeWaiting {
-        output: "target".into(),
-        folders: vec!["output:p/private/author/t/target/o1".into()],
-    };
+    let reason = forseti::WaitReason::Threads;
     let mut out = frame(
         q,
         runner,
@@ -111,7 +108,7 @@ async fn cancelled(
 }
 
 // [D] (the two test runs of 2026-12-23, ended by a signal 9 at the first hello after the laptop slept): a job is refused
-// for a merge, offered again with the same attempt number, and runs; its link is lost and comes back in its grace. The
+// for busy threads, offered again with the same attempt number, and runs; its link is lost and comes back in its grace. The
 // attempt runs on: no `cancel`, and the job ends with its own result
 #[test]
 fn a_refused_offer_marks_no_stop_for_the_attempt_that_takes_its_number() {
@@ -124,14 +121,9 @@ fn a_refused_offer_marks_no_stop_for_the_attempt_that_takes_its_number() {
             assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
             let first = current(&q, "x1");
             refused(b, &q, "r1", &first, 101);
-            frame(
-                &q,
-                "r1",
-                Frame::OutputsFree {
-                    folders: vec!["output:p/private/author/t/target/o1".into()],
-                },
-                102,
-            );
+            // a core comes free there: the runner held and fills again
+            read_room(&q, "r1", 8000, true, 102);
+            read_room(&q, "r1", 8000, false, 102);
             pull_now(&q, "r1", 103);
             let r = runs_on(&q, "r1", 103);
             assert_eq!(r.attempt, first.attempt, "a refused offer was no start");
@@ -660,7 +652,10 @@ fn a_late_admission_gets_no_start() {
             let first = current(&q, "x1");
             lost(&q, "r1", 110);
             let (mut heard, _answer) = up_heard(&q, "r1", &[], 120);
-            assert_eq!(placed(&q, 121).as_deref(), Some("r1"));
+            // the job selects rows: it goes back to the queue only after the file thread has read the lost attempt's log
+            q.settle(b);
+            let again = placed(&q, 121);
+            assert_eq!(again.as_deref(), Some("r1"), "{:?}", q.row_on_owner("x1"));
             let second = current(&q, "x1");
             assert_eq!(
                 second.attempt,
@@ -676,6 +671,79 @@ fn a_late_admission_gets_no_start() {
                 .map(|f| f["r"]["attempt"].as_u64().expect("the attempt of a start"))
                 .collect();
             assert_eq!(starts, [u64::from(second.attempt)]);
+        })
+    })
+    .unwrap();
+}
+
+// [D] a restart does not leave a job on a dead attempt: the hub ends between the hello that does not list the attempt and
+// the file thread's read of its log, so the store holds the attempt `requeued` and the job on its runner. After the
+// restart the job goes back to the queue and is placed again
+#[test]
+fn a_restart_before_the_requeue_of_a_rows_job_places_it_again() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let after = tempfile::tempdir().unwrap();
+            {
+                let (q, _rx) = test_queue(b, dir.path(), None, true);
+                let (_first_link, _first_answer) = up_heard(&q, "r1", &[], 100);
+                q.submit_on_owner(rows_job(), 100);
+                assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+                lost(&q, "r1", 110);
+                // the file thread waits, so the log of the lost attempt is not read before the store is copied
+                let (go, wait) = std::sync::mpsc::channel::<()>();
+                q.files.run(Box::new(move |b| {
+                    saman::recv_timeout(b, &wait, std::time::Duration::from_secs(20))
+                        .expect("the test's word to the file thread");
+                }));
+                let (_heard, _answer) = add_heard(&q, "r1");
+                let hello = Frame::HelloOk {
+                    version: PROTO_VERSION,
+                    bundle: String::new(),
+                    hub_id: "h".into(),
+                    runner_id: String::new(),
+                    boot_id: String::new(),
+                    linger: true,
+                    attempts: vec![],
+                    missing: vec![],
+                    ceiling_mib: 0,
+                };
+                let link = link_of(&q, "r1");
+                q.sync_clock(120);
+                q.mail.tell(Msg::Link(Box::new(LinkEvent::Frame {
+                    runner: "r1".into(),
+                    link,
+                    frame: hello,
+                })));
+                q.hand(|b, _, st| {
+                    st.store
+                        .flush(b, forseti::sizing::StoreBounds::default().ask_bound())
+                });
+                for file in ["jobs.db", "jobs.db-wal"] {
+                    eitri::fs::copy(b, dir.path().join(file), after.path().join(file)).unwrap();
+                }
+                go.send(()).unwrap();
+            }
+            let (q, _rx) = test_queue_unrestored(b, after.path(), None, false);
+            // the job that holds this machine's one slot lives on, so the job under test goes to the runner again
+            let alive = std::iter::once("xbusy".to_string()).collect();
+            q.restore_owned(Kept::default(), alive)
+                .await
+                .expect("the restore");
+            let (_link, _answer) = up_heard(&q, "r1", &[], 200);
+            q.settle(b);
+            let row = {
+                q.tick(201);
+                q.settle(b);
+                q.tick(202);
+                q.row_on_owner("x1").expect("the job is in the store")
+            };
+            assert_eq!(
+                (row.machine.as_deref(), row.attempt),
+                (Some("r1"), Some(2)),
+                "{row:?}"
+            );
         })
     })
     .unwrap();

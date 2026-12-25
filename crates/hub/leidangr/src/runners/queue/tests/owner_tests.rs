@@ -685,8 +685,7 @@ fn ask_on_the_owner_thread_is_an_error() {
 
 // (the tick has no view of its own any more: every look reads the store's memory, which the owner alone changes)
 
-// a job's frozen inputs are read once, and kept by their key until no live job uses it; a job id submitted again with
-// other inputs reads them again, never the old ones. Green with B2.
+// a job's frozen inputs go with its end; a job id submitted again with other inputs has those, never the old ones.
 #[test]
 fn a_resubmitted_id_with_new_inputs_reads_them_again() {
     saman::entry(|b| {
@@ -708,16 +707,44 @@ fn a_resubmitted_id_with_new_inputs_reads_them_again() {
             q.stop_on_owner("x1", "t", 101).expect("x1 stops");
             q.tick(102);
             assert!(
-                !q.core(|st| st.inputs.contains_key("K1")),
-                "no live job uses K1: its entry goes"
+                q.core(|st| st.frozen_of("x1").is_none()),
+                "the ended job's inputs go"
             );
             q.submit_on_owner(with("K2"), 103);
             assert_eq!(key_of(&q), Some("K2".to_string()), "the new inputs");
             q.tick(104);
-            let (has_k2, has_k1) =
-                q.core(|st| (st.inputs.contains_key("K2"), st.inputs.contains_key("K1")));
-            assert!(has_k2, "a job uses K2: it stays");
-            assert!(!has_k1, "K1 stays gone");
+            assert_eq!(key_of(&q), Some("K2".to_string()), "they stay");
+        })
+    })
+    .unwrap();
+}
+
+// two jobs with one input key, of two worktrees, before and after a push: each has its own worktree and its own count of
+// commits that the origin lacks
+#[test]
+fn two_jobs_with_one_input_key_keep_their_own_inputs() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            for (id, tree, ahead) in [("x1", "/src/one", 1), ("x2", "/src/two", 0)] {
+                let mut inputs = frozen("K", 0);
+                inputs.worktree = tree.into();
+                inputs.visibility = sync::Visibility::Public;
+                inputs.not_on_origin = ahead;
+                let mut s = job(id, Priority::P3, 64);
+                s.inputs = Some(inputs);
+                q.submit_on_owner(s, 100);
+            }
+            q.tick(101);
+            let of = |id: &'static str| {
+                q.core(move |st| {
+                    st.frozen_of(id)
+                        .map(|f| (f.worktree.clone(), f.not_on_origin))
+                })
+            };
+            assert_eq!(of("x1"), Some(("/src/one".into(), 1)));
+            assert_eq!(of("x2"), Some(("/src/two".into(), 0)));
         })
     })
     .unwrap();

@@ -49,7 +49,8 @@ use crate::port::live::LiveJob;
 use crate::runners::local::{Admission, LocalRunner};
 use crate::runners::projects::Projects;
 use crate::runners::queue::{
-    self, Machine, Origin, Outcome, Placement, Queue, QueueCfg, Submit, priority_of,
+    self, BuildJob, Machine, Origin, Outcome, Placement, Queue, QueueCfg, StartOn, Submit,
+    priority_of,
 };
 use crate::runners::sync;
 use crate::sandbox::SessionShape;
@@ -1517,6 +1518,12 @@ impl Runner {
         self.taking()?.clone().start(spec).await
     }
 
+    /// The build that a stage of a check submits as SPEC, as the jobs that start from its result keep it: what the hub
+    /// submits when that result is lost.
+    pub async fn build_job(&self, spec: ExecSpec) -> Result<Arc<BuildJob>, Refusal> {
+        self.taking()?.build_job(spec).await.map(Arc::new)
+    }
+
     /// The open runner, when it still takes new jobs.
     fn taking(&self) -> Result<&Arc<Inner>, Refusal> {
         if self.stopping.get().is_some() {
@@ -1905,6 +1912,20 @@ impl Runner {
         match self.open_inner()? {
             Some(i) => i.list(session, running).await,
             None => Ok(vec![]),
+        }
+    }
+
+    /// One page of [`Runner::list`], in its order: `exec/list`.
+    pub async fn list_page(
+        &self,
+        session: Option<&str>,
+        running: bool,
+        page: &runstav::page::Page,
+        scope: &str,
+    ) -> Result<(Vec<ExecRow>, runstav::page::PageInfo), Error> {
+        match self.open_inner()? {
+            Some(i) => i.list_page(session, running, page, scope).await,
+            None => runstav::page::page_vec(vec![], page, scope, |j: &ExecRow| j.id.clone()),
         }
     }
 

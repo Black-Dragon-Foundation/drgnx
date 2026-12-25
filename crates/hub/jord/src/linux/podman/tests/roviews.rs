@@ -9,6 +9,7 @@ fn everything(nested: bool) -> (Vec<String>, Vec<OwnMount>) {
         m.overlay = Some(Overlay {
             upper: "/r/jobs/j.1/tree.upper".into(),
             work: "/r/jobs/j.1/tree.work".into(),
+            below: vec![],
         });
         m.git_ro = Some(crate::gitro::GitRo {
             dir: "/r/jobs/j.1/git".into(),

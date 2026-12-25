@@ -386,6 +386,7 @@ fn moves(root: &Path, epoch: u64) -> Vec<ProjectMove> {
     let mut all = vec![
         opens(false),
         opens(true),
+        ProjectMove::OpensUnasked { root: root.into() },
         ProjectMove::Opened { epoch },
         ProjectMove::Deletes,
         ProjectMove::Closed { epoch },

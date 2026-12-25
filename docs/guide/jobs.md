@@ -123,9 +123,7 @@ snapshot, whatever you edit meanwhile.
 first, then the shortest expected job (`3rd of 7 (priority gate, then shortest first); the head is x1h, it needs 8000
 MiB`; fairness between projects moves a job a little at placement). The expected time of a job is the one on the
 machine it waits for (the machine whose refusal holds it), and the head's need is what that machine said it lacks; the
-list and the scheduler use one order. `ratatoskr jobs why J` of a job that waits for a merge of an output folder says
-what the runner's settle scheduler decided for that folder, and why (`the merge of F on R: wait (4 merge(s) run,
-the most at once (max))`). Under a machine it shows its notes: the btrfs
+list and the scheduler use one order. Under a machine it shows its notes: the btrfs
 allocation with an alarm line when under 4 GiB is unallocated (`runner disk` shows the balance
 command). A job that waits for disk space says "the disk is below its
 floor"; while a disk pass runs, it adds the step of the pass and how much it frees (`step 2, freeing 12.5 GB`).
@@ -134,8 +132,8 @@ When no machine can take a job because of a missing device, `jobs why` names eac
 `desktop: no /dev/kvm; local: no /dev/kvm, gpu`.
 
 A stuck job's stop leaves a report, `<hub state>/reports/<time>-<job>.txt`, and sends one notice that names the job, the
-rule and the report. Under this machine the view also shows the output pool (each output folder with its size and how
-long it has been idle: `output pool/…: 2048 MiB, idle 3d`). A job that runs in the hub's own process tree (a
+rule and the report. Under this machine the view also shows the parts of build results (each with its size and how
+long it has been idle: `output part:JOB.1.target: 2048 MiB, idle 3d`). A job that runs in the hub's own process tree (a
 session's, a sealed or keyed one, a server) starts only when this machine's runner `local` has room for it by its
 controller's last state, the same room that runner gives its own jobs; while it waits, `jobs why J` names what the
 controller says (its state, or the memory the job needs and the memory free for jobs). The laptop's own rules hold
@@ -145,6 +143,12 @@ Your servers (a job you start with no time box, as the editor's language servers
 take none of its job slots. They are jobs like any other: they show in the jobs list as running, waiting on you ("the
 user stops it"), and `stop` ends them. After a restart of the hub or of its jobs service, a server whose process still runs is watched again; one
 whose process is gone ends as infra (`the jobs service restarted: the server … was gone`), so you know to start it again.
+
+`jobs why J` shows the wait chain, then the job's own lines: what it waited for and how long, its sizing, what its
+output folders started from and its phase times. An ended job keeps those lines. A line such as `attempt 1 outputs:
+target o1 (warm; the folder of its stage closest to its source; 3 files differ from what it was built from)` names the
+folder the job built in and how far that folder's last build was from the job's tree; `cold` means that the folder was
+new or empty.
 
 A job that ended always says how. `jobs why J` names the reason and prints the last lines of the job's log, for a job
 that failed on a step (`ended red: step 2 of 3 failed, exit 7`), a fetch artifact's download that did not reach its
@@ -260,7 +264,6 @@ comes from these keys:
 | `cache-margin-mib` | 1024 | the memory over a job's need kept for the file cache (a frozen job goes on only with this much more free) |
 | `head-wait-windows` | 3 | the windows (2 s each) the head of the queue waits before one runner drains for it |
 | `owed-share` | 1.0 | the share of the young jobs' growth still to come that a runner keeps back from new jobs |
-| `merge` | see below | the merges of a runner's build-output folders: how many run at once and when (a machine's own; a project may not change it) |
 | `history` | see below | how many past runs each estimate reads (a project may not change it) |
 | `link` | `{ ping-s = 10, lost-s = 45 }` | the hub's link to a runner: a ping every `ping-s` seconds each way, and a link with no frame for `lost-s` seconds (at least twice `ping-s`) is lost; a change applies at the next link (a machine's own) |
 | `store` | `{ depth-max = 256, age-max-s = 30, ask-bound-s = 30 }` | the job store's writer: new starts wait while more than `depth-max` batches or a batch older than `age-max-s` seconds are not written, and go on at half of both; an ask that waits on the writer ends after `ask-bound-s` seconds (a machine's own) |
@@ -281,21 +284,6 @@ paused job goes on under `under` percent, or after `look` windows in which the p
 | `cpu-cold-kept` | 20 | the cold passes of a key and machine that the history keeps for the CPU limit |
 | `cpu-limit-floor-s` | 120 | the least a learned CPU limit is, in CPU seconds |
 
-`[jobs.sizing.merge]` (or `[jobs.sizing.machine.NAME.merge]`) sets how a runner merges the layers of its build-output
-folders. A folder that a waiting job needs merges first (the highest priority, then the job with the most jobs after it)
-and at once, whatever the disk's IO pressure: only `max` bounds such merges. The other merges run in parallel while the
-pressure stays under `io-target`, and a merge no job waits for runs only while the disk is quiet:
-
-| Key | Default | What it sets |
-|---|---|---|
-| `io-target` | 30 | the IO full pressure, percent, under which one more merge may run at once (a merge that a job waits for does not wait for it) |
-| `quiet` | `{ enter = 10, leave = 20 }` | a merge no job waits for starts under `enter` percent and stops at `leave` |
-| `rise-pct` | 50 | a merge whose file calls are this much slower than that folder's usual makes one merge less run at once |
-| `step` | 1 | how many more merges may run at once after a merge that ended well |
-| `max` | 4 | the most merges at once |
-| `stack-max` | 8 | the most layers a new job stacks on instead of waiting for a merge (the file system may allow fewer) |
-| `drain-at` | half the stack bound, at least 2 | the stack depth at which a folder's merge runs as soon as no job holds it (new jobs still stack on it up to the stack bound) |
-
 `jobs why J` shows the sizing of a job's key, from the same figure that its grant holds: `estimate for a cold run: memory
 p95 17000 MiB, wall p95 600 s, parallelism 6` (or `unknown`), the `need` (`need: 17000 MiB (the memory p95 of its key)`;
 on a machine that can pause a job, `need: about 12000 MiB (three of four runs of its key stay under it), up to 17000 MiB`;
@@ -314,6 +302,11 @@ The keys `cap-margin`, `reserve-margin`, `warm-reserve`, `hold-margin`, `hold-fl
 `light-cap`, `oom-bump`, `free-share`, `settle`, `danger-settle`, `probes` and `heavy-share` are gone: each machine's
 controller replaced them. A table that still has one is refused with the key's name (`jobs.sizing.cap-margin: the
 machine's controller replaced this key …: remove it`).
+
+The table `merge` does nothing now: a build starts from the result of an earlier build, and nothing merges. A table that still
+has it keeps its other keys, and the hub shows one line that names the old key (`jobs.sizing.merge is an old key that does
+nothing now …: remove it`). The next version does not know the key. The same is true for
+`disk.kinds.output.max-folders`.
 
 A key that is no sizing setting (a typo like `owed-shar`, in the table or in a `[jobs.sizing.machine.NAME]` table) is
 refused when you set the table, and the error names it (`machine.desktop.evict-mx: not a sizing setting`). A table set
@@ -341,6 +334,7 @@ may only lower a count (fewer retries are safer); a higher one is ignored and th
 | `evict-max` | 2 | the sheds of one job by its runners' controllers (`shed`) and its ends by a crowd's OOM (`contention-oom`); after them no runner sheds it again, and its `oom` ends it at once |
 | `infra-setup-max` | 2 | how many times a job whose attempt could not start (`infra: setup`, for example a slow podman), or an artifact build that was killed on its runner (`infra: killed`), goes back to the queue before the next such end fails it; no strike for the runner until then |
 | `stall-max` | 1 | how many times an artifact's build runs again after the progress guard stopped it as a stall |
+| `build-again-max` | 2 | how many times a build runs again when its result is lost before the stages that need it could start; one more loss ends those stages `infra` with each reason |
 | `strikes-to-bench` | 2 | the runner's strikes, in a row or within one hour, that bench it |
 | `unknown-checks` | 3 | the health checks in a row that cannot tell, before the runner is held with that reason (never a strike) |
 | `bundle-tries` | 3 | the tries in a row a file of the runner bundle gets, each from where the last stopped |

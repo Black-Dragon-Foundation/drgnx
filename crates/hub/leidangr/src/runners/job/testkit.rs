@@ -54,10 +54,12 @@ pub fn job(id: &str, needs: &[&str]) -> Job {
         evictions: 0,
         stalls: 0,
         infra_requeues: 0,
+        disk_full: None,
         frozen_attempt: None,
         freeze_reruns: 0,
         lends: vec![],
         reds: vec![],
+        words: None,
         attempt: 0,
         phase: Phase::Ready {
             why: Why::New(None),

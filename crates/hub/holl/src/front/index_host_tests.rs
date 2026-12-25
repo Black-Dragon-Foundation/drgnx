@@ -116,6 +116,9 @@ fn only_the_users_ask_for_its_index_opens_a_project_that_ended_the_search() {
             assert!(begun.is_ok(), "{begun:?}");
             assert_eq!(front.opens.index_ended(), handled);
         }
+        let looks = ProjectMove::OpensUnasked { root: root.clone() };
+        let refused = Host::project_moved(&*front, &id, looks).await;
+        assert!(refused.is_err_and(|why| why.contains("`ratatoskr search index ROOT`")));
         // the refusal names the way back
         let why = opens(false).await.unwrap_err();
         assert!(why.contains("`ratatoskr search index ROOT`"), "{why}");

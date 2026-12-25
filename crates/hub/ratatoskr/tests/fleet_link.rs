@@ -1,7 +1,8 @@
 //! The transport's fleet rows (`#[ignore = "fleet"]`): the hub's `OpensshTransport` reaches a fake runner over real
 //! SSH (test/runners/). They run only in a fleet's harness container, never on a developer's machine: each row
-//! writes the harness's own `~/.ssh/config` (ssh reads `~` from the password database, not `$HOME`), and refuses to
-//! start anywhere else.
+//! writes its user's settings into the harness's `$HOME/.ssh/config`, and refuses to start anywhere else. That is the file
+//! the hub's generated config includes: ssh expands the `~` of an `Include` by `$HOME`, and only its own default files and
+//! keys by the password database. Each row with a setting first shows that ssh reads it there ([`Harness::user_sees`]).
 //!
 //! ```text
 //! cargo test -p ratatoskr --features fleet --test fleet_link --no-run
@@ -19,9 +20,7 @@ use holl::proc::{Command, Io};
 use holl::runners::ssh_config as generated;
 use holl::runners::transport::{LinkError, Login, OpensshTransport, Transport, effective};
 use holl::runners::{Remote, RunnerCfg};
-use std::ffi::{CStr, OsStr};
 use std::io::{BufRead, Read};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -36,19 +35,11 @@ const AGENT_CHILD: &str = "DRGNX_TEST_LINK_AGENT_CHILD";
 /// Set only in the child of a row that needs a fake `ssh` first on `PATH` (the fake's folder).
 const FAKE_SSH_CHILD: &str = "DRGNX_TEST_LINK_FAKE_SSH_CHILD";
 
-/// The harness's own home, from the password database: what ssh expands `~` to.
-fn passwd_home() -> PathBuf {
-    // SAFETY: the rows run one at a time; the entry is copied out before anything else reads the database
-    unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        assert!(!pw.is_null(), "no password entry");
-        PathBuf::from(OsStr::from_bytes(CStr::from_ptr((*pw).pw_dir).to_bytes()))
-    }
-}
-
 /// One row's setup: the user's ssh config (EXTRA first, then the fleet's hosts) and a runtime dir of its own.
 struct Harness {
     user_config: PathBuf,
+    /// The fleet's own text of the user's config, put back at the row's end.
+    fleet_config: String,
     tmp: tempfile::TempDir,
 }
 
@@ -60,17 +51,37 @@ impl Harness {
                 && home.to_string_lossy().contains("/fleet/"),
             "the fleet rows run only in a fleet's harness container (fleet.sh test)"
         );
-        let pw = passwd_home();
-        assert_eq!(pw, Path::new("/root"), "the harness runs as its own root");
-        let base = eitri::fs::read_to_string(b, home.join(".ssh/config")).unwrap();
-        let ssh = pw.join(".ssh");
-        eitri::fs::create_dir_all(b, &ssh).unwrap();
-        let user_config = ssh.join("config");
-        eitri::fs::write(b, &user_config, format!("{extra}\n{base}")).unwrap();
+        let user_config = home.join(".ssh/config");
+        let fleet_config = eitri::fs::read_to_string(b, &user_config).unwrap();
+        eitri::fs::write(b, &user_config, format!("{extra}\n{fleet_config}")).unwrap();
         Harness {
             user_config,
+            fleet_config,
             tmp: tempfile::tempdir().unwrap(),
         }
+    }
+
+    /// ssh reads the row's setting for r1 through the line by which the hub's config includes the user's: `ssh -G` with
+    /// that line alone prints one line that has all of WORDS. Without it, what the hub overrides would prove nothing.
+    async fn user_sees(&self, words: &[&str]) {
+        let only = self.tmp.path().join("only-the-users-config");
+        eitri::fs::write_async(&only, format!("{}\n", generated::USER_CONFIG))
+            .await
+            .unwrap();
+        let out = Command::new("ssh")
+            .arg("-G")
+            .arg("-F")
+            .arg(&only)
+            .arg("r1")
+            .stdin(Stdio::null())
+            .output_async()
+            .await
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            said.lines().any(|l| words.iter().all(|w| l.contains(w))),
+            "ssh does not read the user's setting {words:?}: {out:?}"
+        );
     }
 
     fn runtime(&self) -> &Path {
@@ -98,12 +109,9 @@ impl Harness {
 }
 
 impl Harness {
-    /// The user's ssh config removed: every row ends with it (a drop does it only while a row panics).
+    /// The fleet's ssh config put back: every row ends with it (a drop does it only while a row panics).
     fn end(self, b: &saman::Blocking) {
-        annall::done(
-            eitri::fs::remove_file(b, &self.user_config),
-            "std::fs::remove_file",
-        );
+        eitri::fs::write(b, &self.user_config, &self.fleet_config).unwrap();
     }
 }
 
@@ -111,8 +119,8 @@ impl Drop for Harness {
     fn drop(&mut self) {
         saman::unwinding(|b| {
             annall::done(
-                eitri::fs::remove_file(b, &self.user_config),
-                "std::fs::remove_file",
+                eitri::fs::write(b, &self.user_config, &self.fleet_config),
+                "the fleet's ssh config put back",
             );
         });
     }
@@ -205,6 +213,7 @@ mod ssh_config {
                 );
 
                 // the hub's master, with the same agent in its environment, forwards nothing
+                h.user_sees(&["forwardagent yes"]).await;
                 let t = OpensshTransport::for_fleet_row(h.runtime());
                 let r = runner(
                     &["sh", "-c", "echo sock=${SSH_AUTH_SOCK:-}"],
@@ -250,6 +259,10 @@ mod ssh_config {
             assert!(eitri::fs::present_async(&ran).await, "the control runs the user's local command");
             eitri::fs::remove_file_async(&ran).await.unwrap();
 
+            h.user_sees(&["remotecommand", "echo hijacked"]).await;
+            h.user_sees(&["requesttty force"]).await;
+            h.user_sees(&["permitlocalcommand yes"]).await;
+            h.user_sees(&["localcommand", "touch", ran.to_str().unwrap()]).await;
             let t = OpensshTransport::for_fleet_row(h.runtime());
             let r = runner(
                 &[
@@ -306,6 +319,7 @@ mod ssh_config {
                 drop(child.stdin.take());
                 child.wait().unwrap();
 
+                h.user_sees(&["localforward", &port.to_string()]).await;
                 let t = OpensshTransport::for_fleet_row(h.runtime());
                 let mut ch = t
                     .open(&runner(&READY_CAT, &["cat"], &["cat"]))
@@ -588,7 +602,7 @@ exec sleep 600
 
 /// A runner reached through a jump host (networking design 1.2, "a runner behind a bastion"): the user's own
 /// `ProxyJump` in the user's config. Run with two runners, `fleet.sh up --runners 2`: `r2` is the jump host, `r1` the
-/// runner. Written 2026-12-14 with no desktop that can run a fleet and no run yet: the first run is the manager's.
+/// runner.
 mod jump {
     use super::*;
     use holl::runners::hostkey::UserFile;
@@ -618,20 +632,38 @@ mod jump {
             .collect()
     }
 
-    // [C] a real ssh through a jump host: the link opens over it, the effective config names it, a host the user's
-    // known_hosts knows has nothing to confirm, and one it does not know presents r1's own keys (the probe goes
-    // through the same ssh, so the jump applies), never the jump host's
+    /// A command that prints the address its connection came from.
+    const FROM: &str = "echo ${SSH_CONNECTION%% *}";
+
+    // [C] a real ssh through a jump host: the link comes from it, the effective config names it, a host the user's
+    // known_hosts knows has nothing to confirm, and one it does not know presents r1's own keys, never the jump host's.
+    // The probe goes through the jump too: with one that nothing answers at, it gets no key
     #[test]
     #[ignore = "fleet"]
     fn a_runner_behind_a_jump_host_is_reached_and_its_own_host_key_is_probed_through_it() {
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let h = Harness::new(b, "Host r1\n  ProxyJump r2\n");
+                h.user_sees(&["proxyjump r2"]).await;
+                let direct = Command::new("ssh")
+                    .arg("-F")
+                    .arg(&h.user_config)
+                    .args(["-o", "ProxyJump=none", "-o", "BatchMode=yes", "r1", FROM])
+                    .stdin(Stdio::null())
+                    .output_async()
+                    .await
+                    .unwrap();
+                let harness = String::from_utf8_lossy(&direct.stdout).trim().to_string();
+                assert!(!harness.is_empty(), "{direct:?}");
                 let t = OpensshTransport::for_fleet_row(h.runtime());
-                let r = runner(&READY_CAT, &["cat"], &["cat"]);
+                let r = runner(&["sh", "-c", FROM], &["cat"], &["cat"]);
                 let mut ch = t.open(&r).await.unwrap();
                 let mut rx = BufReader::new(&mut ch.control.rx);
-                assert_eq!(line(&mut rx).await, "ready");
+                let from = line(&mut rx).await;
+                assert!(
+                    !from.is_empty() && from != harness,
+                    "the link came from {from:?}, and the harness is {harness:?}: no jump"
+                );
                 let eff = effective(&generated::path(h.runtime(), "r1"), "r1")
                     .await
                     .unwrap();
@@ -671,6 +703,19 @@ mod jump {
                     );
                 }
                 t.stop("r1").await;
+                h.end(b);
+
+                // nothing listens on port 1 of the harness: a probe that went past the jump would still get r1's keys
+                let h = Harness::new(
+                    b,
+                    &format!(
+                        "Host r1\n  ProxyJump 127.0.0.1:1\n  UserKnownHostsFile {}\n",
+                        empty.path().display()
+                    ),
+                );
+                let t = OpensshTransport::for_fleet_row(h.runtime());
+                let past = t.host_keys(&r).await;
+                assert!(past.is_err(), "the probe went past the jump: {past:?}");
                 h.end(b);
             })
         })

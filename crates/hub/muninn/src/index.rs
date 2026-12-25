@@ -100,7 +100,8 @@ pub trait Index: Send + Sync {
     /// `search/symbols`, for such a caller.
     fn definitions(&self, p: w::SymbolsParams) -> Boxed<'_, Result<w::SymbolsAnswer, Error>>;
     /// Whether the question Q would have a complete answer now; else why not, in words. From the state that there is: no
-    /// project is opened, no pass is started and none is waited for.
+    /// project is opened, no pass is started and none is waited for. After a "no", a project that has an index and is not
+    /// open, or a worktree that is not, is opened in the background, so the same question has a "yes" later.
     fn can_answer(&self, q: CanAnswer) -> Boxed<'_, Result<(), String>>;
     /// Its part of the hub's `status`.
     fn state(&self) -> Boxed<'_, IndexState>;

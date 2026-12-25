@@ -275,7 +275,6 @@ mod tests {
             reading: Reading {
                 pressure: p,
                 seen_at: Some(seen),
-                settle_at: None,
             },
             held_by: Some("vectors/x.db".into()),
         }

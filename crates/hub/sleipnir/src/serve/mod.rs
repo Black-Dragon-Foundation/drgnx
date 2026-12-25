@@ -34,6 +34,7 @@ mod control_link;
 mod copies;
 pub mod disk;
 mod disk_line;
+mod ended;
 mod frame_loop;
 mod give_back;
 #[cfg(any(test, feature = "fake-platform"))]
@@ -45,7 +46,6 @@ mod listing;
 // they wait on the words of the OS's watch (`watch::heard`): inotify
 #[cfg(all(test, target_os = "linux"))]
 mod loop_tests;
-mod merges;
 mod net_link;
 pub mod outbox;
 mod parallel;
@@ -57,6 +57,8 @@ mod pool;
 pub mod presence;
 mod pump;
 mod push;
+mod real;
+mod results;
 mod starting;
 mod sync_in;
 pub mod telemetry;
@@ -75,7 +77,6 @@ mod work;
 use crate::linux::jobexec;
 use crate::sync::bundle::Receiver;
 use crate::sync::capture::Entry;
-use crate::sync::outputs::again::Lent as PoolLent;
 use crate::sync::slot;
 use attempts::Meta;
 use forseti::{Limits, MachineRole, Verdict};
@@ -344,7 +345,7 @@ struct Live {
     slot_held: Option<slot::Held>,
     /// The output folders the pool lent it, from the start until its result. A `serve` that starts again takes them up
     /// from the attempt's folder ([`crate::sync::outputs::again`]).
-    pool: Option<PoolLent>,
+    pool: Option<results::Starts>,
     /// What the hub is told of its tests and its CPU life (taken out while a pump reads its log).
     tests: testfeed::Attempt,
     /// What the pump reads of this attempt's memory when the folder says nothing: the offset sent, the offset the hub
@@ -379,7 +380,7 @@ impl Drop for CleanEnd {
 
 /// How long an attempt whose units were listed waits for the hub's plan before it runs as it is, seconds.
 const UNITS_WAIT_S: u64 = 60;
-/// How long after a look of the pool folders that met a file error the next one starts ([`Serve::settled`]).
+/// How long after a look at what ended met a file error the next one starts ([`Serve::look_later`]).
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
 /// An attempt ready to launch: everything `start` made of it. One that keeps pass records per unit waits parked with
@@ -401,7 +402,7 @@ struct Prepared {
     /// The job's guard, MiB ([`Ctx::guard_mib`]).
     guard_mib: u64,
     pooled: Vec<crate::sync::outputs::Pooled>,
-    lent: Option<PoolLent>,
+    lent: Option<results::Starts>,
     slot_held: Option<slot::Held>,
     /// The view table of its run (phase B of an output-keyed stage); none until the hub's plan made one.
     view: Option<platform::ViewMount>,
@@ -573,8 +574,6 @@ pub struct Serve<W: Write + 'static> {
     /// Attempts between the listing and the run: waiting for the hub's plan, building, hashing ([`phase::Phase`], whose
     /// `transition` is the one writer of its state).
     parked: BTreeMap<(String, u32), phase::Phase<Box<Prepared>>>,
-    /// The jobs given back to the hub because they wait for an output folder, and the folders they named ([`give_back`]).
-    folder_waits: give_back::FolderWaits,
     /// The hub's attaches that got no answer (a blocking class was full, or the read failed), by attempt: asked again at
     /// each tick until one is answered. Never kept past this `serve`: the hub attaches again at its next hello.
     owed_attach: BTreeMap<(String, u32), (JobRef, u64)>,
@@ -612,20 +611,19 @@ pub struct Serve<W: Write + 'static> {
     /// Whether a look at the machine is due now (an admission, a refusal or an end asks for it: the look finds the change
     /// and the `state` frame goes).
     ready_due: bool,
-    /// A settle of the pool folders (the merges and the walks they owe) is due: a job ended while one ran, so the one in
-    /// flight may not hold that job's folder. The end of the one in flight starts it (an event, no timer).
-    settle_due: bool,
-    /// The owed settle's class refused it (full): it waits for a call's end, an event, and is never lost.
-    settle_refused: bool,
-    /// When the next look of the pool folders is due because an act of the last one met a file error, or because
+    /// A look at what ended is due ([`ended`]): `serve` started, an attempt left the live map, or a lock came free.
+    look_due: bool,
+    /// The class refused what the look asked for (full): it waits for a call's end, an event, and is never lost.
+    look_refused: bool,
+    /// When the next look at what ended is due because an act of the last one met a file error, or because
     /// a waiter's thread could not start; none while no such error is open. One for the runner, not one for each folder
     /// ([`Serve::look_later`]).
     look_again: Option<stund::Deadline>,
-    /// The private output folders whose removal the guard's class refused (full), by attempt folder: owed, never lost.
-    /// Its one writer is the removal's end ([`Serve::private_dropped`]); a settle's end gives them to the class again.
-    private_owed: BTreeMap<PathBuf, Vec<String>>,
-    /// The settle scheduler's executor: its budget and the merge calls in flight (their one owner).
-    merges: merges::Merges,
+    /// The scratch of closed attempts still to remove: the names in each attempt's folder ([`attempts::scratch`]). A
+    /// removal takes all of it ([`Serve::remove_gone`]), and puts back what a full class or a file error kept.
+    scratch_owed: ended::Scratch,
+    /// What the hub said and heard of the results of builds.
+    results: results::Link,
     /// An offer was refused for the work disk's health (read-only, btrfs with no space to allocate) and no offer was admitted
     /// since: every disk event reports the disk, so the hub hears when the disk is fine again (an event, never a timer).
     health_owed: bool,
@@ -679,8 +677,6 @@ pub struct Serve<W: Write + 'static> {
     item_waits: BTreeSet<String>,
     /// The lock files of output folders that have a waiter ([`Serve::wait_output`]): one each at most.
     output_waits: BTreeSet<PathBuf>,
-    /// How many attempts this `serve` told the hub `finished` ([`Serve::give_back`] reads whether one ended since a choice).
-    ends: u64,
     /// A removal of the finished folders was asked while one ran: its end starts the next ([`Serve::remove_gone`]).
     gone_again: bool,
     /// The lock of the runner folder for this hub, held for this `serve`'s life ([`starting`]).
@@ -816,7 +812,6 @@ impl<W: Write + 'static> Serve<W> {
             live: BTreeMap::new(),
             units_ask: BTreeMap::new(),
             parked: BTreeMap::new(),
-            folder_waits: give_back::FolderWaits::default(),
             owed_attach: BTreeMap::new(),
             hello: false,
             sizing,
@@ -835,11 +830,11 @@ impl<W: Write + 'static> Serve<W> {
             watch_off: None,
             link,
             ready_due: false,
-            settle_due: false,
-            settle_refused: false,
+            look_due: false,
+            look_refused: false,
             look_again: None,
-            private_owed: BTreeMap::new(),
-            merges: merges::Merges::new(),
+            scratch_owed: BTreeMap::new(),
+            results: results::Link::default(),
             health_owed: false,
             dirty: BTreeSet::new(),
             unit_dirty: BTreeSet::new(),
@@ -864,7 +859,6 @@ impl<W: Write + 'static> Serve<W> {
             presence: Default::default(),
             item_waits: BTreeSet::new(),
             output_waits: BTreeSet::new(),
-            ends: 0,
             gone_again: false,
         };
         if let Some(i) = &s.cfg.island {
@@ -890,6 +884,8 @@ impl<W: Write + 'static> Serve<W> {
             limits: self.limits,
             sizing: self.sizing.clone(),
             bundle: self.bundle.clone(),
+            disk_wanted_mib: self.disk.wanted_mib,
+            settling: self.disk.settling.clone(),
         }
     }
 
@@ -904,6 +900,14 @@ impl<W: Write + 'static> Serve<W> {
         let ctx = self.ctx();
         let found = ctx.ours(b, &self.held());
         let lent = ctx.lent_again(b, &found);
+        // an attempt whose record closed just before the last `serve` ended has its scratch still
+        self.scratch_owed.extend(
+            found
+                .iter()
+                .filter(|f| f.collected() && f.state != AttemptState::Running)
+                .map(|f| (f.dir.clone(), attempts::scratch(&f.meta))),
+        );
+        self.look_due = true;
         self.take_running(found, lent);
     }
 
@@ -912,7 +916,7 @@ impl<W: Write + 'static> Serve<W> {
     fn take_running(
         &mut self,
         found: Vec<attempts::Found>,
-        mut lent: BTreeMap<calls::AttemptKey, PoolLent>,
+        mut lent: BTreeMap<calls::AttemptKey, results::Starts>,
     ) {
         for f in found {
             // a build that ended while no `serve` ran is taken up too: its end (the artifact's commit) is still owed
@@ -1068,8 +1072,14 @@ impl<W: Write + 'static> Serve<W> {
             }
             // the hub has no job for the pull: the pull stands; the frame only tells the head
             Frame::NoJob { head } => self.head_told_step(head),
-            Frame::JobWaiting { yes, head } => self.job_waiting(yes, head),
-            Frame::Demand { folders } => self.demand_told(b2, folders),
+            Frame::JobWaiting {
+                yes,
+                head,
+                disk_mib,
+            } => match self.disk_wanted(disk_mib) {
+                Next::Go => self.job_waiting(yes, head),
+                stop => stop,
+            },
             Frame::SyncHave {
                 r,
                 repo,
@@ -1165,6 +1175,7 @@ impl<W: Write + 'static> Serve<W> {
             Frame::Done { r } => self.done(&r),
             Frame::Key(k) => self.key(k),
             Frame::Pins { pins } => self.pins(pins),
+            Frame::Results { needed } => self.results_needed(needed),
             Frame::Evict { order, ids, why } => self.evict(order, ids, why),
             Frame::DiskPolicy { hash, policy } => self.disk_policy_frame(&hash, &policy),
             Frame::Reclaim { order, dry_run } => self.reclaim(order, dry_run),
@@ -1188,7 +1199,6 @@ impl<W: Write + 'static> Serve<W> {
         self.hello = true;
         // the jobs refused for an earlier link are no more (a restart has none: they are in memory)
         self.link.forget_waits();
-        self.folder_waits.clear();
         self.telemetry_start(b);
         self.net_start();
         let (ctx, held) = (self.ctx(), self.held());
@@ -1257,12 +1267,13 @@ impl<W: Write + 'static> Serve<W> {
         if self.inventory() == Next::Stop {
             return Next::Stop;
         }
-        // a new link hears the settle scheduler's whole view: the hub's copy is this frame's, never an older link's
-        if self.merges_view_sent() == Next::Stop {
+        // a new link hears every result that a job may start from here
+        self.results.told = None;
+        if self.results_held() == Next::Stop {
             return Next::Stop;
         }
-        // a walk a stopped runner left owed (a folder settling) runs now
-        if self.settle_folders(b) == Next::Stop {
+        // what ended while no link was up goes on record or away now
+        if self.look_at_ended() == Next::Stop {
             return Next::Stop;
         }
         // the pool its running jobs hold tokens of is this `serve`'s again
@@ -1373,8 +1384,6 @@ impl<W: Write + 'static> Serve<W> {
         if self.looked(&m, s.read, s.pressure, s.slots, s.disk) == Next::Stop {
             return Next::Stop;
         }
-        // the settle scheduler's quiet band follows the same look's IO pressure
-        self.merges_pressure_looked();
         // the pool after the controller: its token total of this look sizes the fifos (5.3.4); memory is the controller's
         // start rule alone, never a second gate on tokens (5.3.3, 5.7)
         self.pool_tick(&m);
@@ -1604,7 +1613,7 @@ impl<W: Write + 'static> Serve<W> {
             "drop unnamed kept",
             None,
             move |b| {
-                let mut closed = 0u32;
+                let mut closed = BTreeMap::new();
                 for f in ctx.ours(b, &held) {
                     let key = (f.meta.r.job.clone(), f.meta.r.attempt);
                     if live.contains(&key)
@@ -1623,7 +1632,9 @@ impl<W: Write + 'static> Serve<W> {
                         continue;
                     }
                     match attempts::write_record(b, &f.dir, &record) {
-                        Ok(()) => closed += 1,
+                        Ok(()) => {
+                            closed.insert(f.dir, attempts::scratch(&f.meta));
+                        }
                         Err(e) => annall::eline!("sleipnir serve: {key:?}'s record: {e}"),
                     }
                 }
@@ -1631,8 +1642,12 @@ impl<W: Write + 'static> Serve<W> {
             },
             |s, b, done| {
                 match done {
-                    Ok(0) => {}
-                    Ok(_) => s.cleanup(b),
+                    Ok(closed) if closed.is_empty() => {}
+                    Ok(closed) => {
+                        s.cleanup(b);
+                        s.scratch_owed.extend(closed);
+                        return s.remove_gone();
+                    }
                     Err(e) => annall::eline!("sleipnir serve: the kept results: {e}"),
                 }
                 Next::Go
@@ -1706,7 +1721,6 @@ impl<W: Write + 'static> Serve<W> {
         let Some(l) = self.find(r) else {
             // no attempt here: the hub withdraws a job this runner refused (it was stopped, ended or placed elsewhere), so
             // its wait row goes with the hub's word, and the room that says so is read at once; the wait's timer ends
-            self.folder_waits.withdrawn(&r.job);
             if self.link.released(&r.job) {
                 self.ready_due = true;
             }
@@ -1758,17 +1772,16 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// Attempt KEY is no longer live here (its end was sent, it was collected, or its end was given up): the one way out of
-    /// the live map. A settle is owed with it: whatever pool layer its lease held (a cancel, a launch that failed, an end
-    /// given up, an attempt taken back at a restart with no lease) is let go with the lease's lock, and the settle closes
-    /// it and merges or drops what waits on it ([`crate::sync::outputs::Pool::end_layers`]).
+    /// the live map. A look is owed with it: the parts that it held (a cancel, a launch that failed, an end given up) are let
+    /// go with their locks, and the look removes those that no result has ([`Serve::look_at_ended`]).
     pub(super) fn forget(&mut self, key: &calls::AttemptKey) {
         self.live.remove(key);
-        self.settle_due = true;
+        self.look_due = true;
     }
 
     /// The hub collected attempt R: its record is closed in its folder (on the control class, the same
     /// [`forseti::attempt::Attempt::step`] as [`Serve::attempt_step`]: a kept attempt is no longer live), then it goes
-    /// from here, the cleanup runs, and the private folders of its declared outputs go ([`Serve::drop_private_outputs`]).
+    /// from here, the cleanup runs, and its scratch goes ([`Serve::remove_gone`]).
     /// A record that is closed already (a reaped attempt) takes no second close.
     fn done(&mut self, r: &JobRef) -> Next {
         use forseti::attempt::Event;
@@ -1785,30 +1798,25 @@ impl<W: Write + 'static> Serve<W> {
                 let r = r.clone();
                 move |b: &saman::Blocking| match attempts::read_meta(b, &dir) {
                     Ok(mut meta) if meta.hub_id == hub_id && meta.r == r => {
-                        let outputs: Vec<String> = meta
-                            .spec
-                            .derived
-                            .outputs
-                            .iter()
-                            .map(|d| d.name.clone())
-                            .collect();
+                        let scratch = attempts::scratch(&meta);
                         if meta.record.over() {
-                            return Some(Ok(outputs));
+                            return Some(Ok(scratch));
                         }
                         let closed = meta.record.step(Event::Collect).map_err(|e| e.to_string());
                         let written = closed.and_then(|()| {
                             attempts::write_record(b, &dir, &meta.record).map_err(|e| e.to_string())
                         });
-                        Some(written.map(|()| outputs))
+                        Some(written.map(|()| scratch))
                     }
                     _ => None,
                 }
             },
             move |s, b, done| match done {
-                Ok(Some(Ok(outputs))) => {
+                Ok(Some(Ok(scratch))) => {
                     s.forget(&key);
                     s.cleanup(b);
-                    s.drop_private_outputs(at, outputs)
+                    s.scratch_owed.insert(at, scratch);
+                    s.remove_gone()
                 }
                 Ok(Some(Err(why))) => {
                     annall::eline!("sleipnir serve: done for {r:?}: {why}");
@@ -1826,75 +1834,6 @@ impl<W: Write + 'static> Serve<W> {
                 }
             },
         )
-    }
-
-    /// The private folders (`outputs/NAME` of the attempt's folder DIR) of the declared OUTPUTS of a collected attempt
-    /// removed, on the guard's class (the disk's one remover): the hub has its result, and no later job reads a private
-    /// folder (a pooled one is the pool's). Its log, its result and its records stay for their `keep` (desktop,
-    /// 2026-12-21: the private `target` folders of collected jobs held 75 GiB for a day).
-    fn drop_private_outputs(&mut self, dir: PathBuf, outputs: Vec<String>) -> Next {
-        if outputs.is_empty() {
-            return Next::Go;
-        }
-        let (owed_dir, owed) = (dir.clone(), outputs.clone());
-        self.call(
-            &calls::GUARD,
-            "private outputs",
-            None,
-            move |b| {
-                for name in outputs {
-                    // a declared name is one plain folder name; any other is no folder of ours
-                    let mut parts = Path::new(&name).components();
-                    if !matches!(
-                        (parts.next(), parts.next()),
-                        (Some(std::path::Component::Normal(_)), None)
-                    ) {
-                        continue;
-                    }
-                    let rel = Path::new(platform::OUTPUTS_DIR).join(&name);
-                    match crate::sync::guard::remove_beneath(b, &dir, &rel) {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => annall::eline!(
-                            "sleipnir serve: {}: its private `{name}` folder: {e}",
-                            dir.display()
-                        ),
-                    }
-                }
-            },
-            move |s, _, done| s.private_dropped(owed_dir, owed, done),
-        )
-    }
-
-    /// The end DONE of the removal of DIR's private OUTPUTS. A removal the guard's class refused (it is full) is owed:
-    /// it goes into the owed set (its one writer is this end and the settle's end, [`Serve::private_owed_go`]), and the
-    /// next settle's end gives it to the class again. Nothing is lost and no timer waits.
-    fn private_dropped(
-        &mut self,
-        dir: PathBuf,
-        outputs: Vec<String>,
-        done: villa::Result<()>,
-    ) -> Next {
-        if let Err(e) = done {
-            annall::eline!(
-                "sleipnir serve: the private output folders of {} are owed to the next settle: {e}",
-                dir.display()
-            );
-            self.private_owed.insert(dir, outputs);
-        }
-        Next::Go
-    }
-
-    /// The owed removals of private output folders given to the guard's class again (a settle ended): each leaves the
-    /// owed set as its call goes, and comes back to it only if the class refuses it again.
-    fn private_owed_go(&mut self) -> Next {
-        let owed = std::mem::take(&mut self.private_owed);
-        for (dir, outputs) in owed {
-            if self.drop_private_outputs(dir, outputs) == Next::Stop {
-                return Next::Stop;
-            }
-        }
-        Next::Go
     }
 
     /// A key for a started attempt of ours goes to its job helper, now or once the helper listens; it is never
@@ -2170,24 +2109,7 @@ impl<W: Write + 'static> Serve<W> {
         if self.pump(b, check_units) == Next::Stop {
             return Next::Stop;
         }
-        // the deadline of a look that met a file error ([`Serve::settled`]) passed: one look is owed, and it may start the
-        // merges that met one
-        if self.look_again.is_some_and(|d| d.passed(Instant::now())) {
-            self.look_again = None;
-            self.merges.try_again();
-            self.settle_due = true;
-            self.settle_refused = false;
-        }
-        // a folder waited too long for the sync that covers its files: one look is owed, and it starts that sync
-        if self.sync_look().is_some_and(|d| d.passed(Instant::now())) {
-            self.settle_due = true;
-        }
-        // an owed settle of the pool folders (a job ended while one ran): the one in flight ended, so it starts now
-        if self.settle_due
-            && !self.settle_refused
-            && !self.running("settle")
-            && self.settle_folders(b) == Next::Stop
-        {
+        if self.look_tick() == Next::Stop {
             return Next::Stop;
         }
         // timer: no kernel event says that the measured use of a started attempt changed (`memory.current` does not

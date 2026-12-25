@@ -48,7 +48,7 @@ use super::meaning::{MEMORY_LIMIT, Meaning};
 use super::project::{Project, ProjectError, ProjectSpec, Tier2, ViewOf, Wait, project_id};
 use super::saved::Saved;
 use super::worker::WorkerEmbedder;
-use super::{DocEmbedder, Search, download, power, prefer, reads, saved, scope};
+use super::{DocEmbedder, Search, download, parts, power, prefer, reads, saved, scope};
 use crate::clock;
 use crate::embed::ProviderEmbedder;
 use crate::host::{Host, ProjectMove, Reopen};
@@ -151,6 +151,9 @@ pub struct Hub {
     following_overlays: OnceLock<()>,
     /// The hub's stop tree: the search's owners of turns start in it ([`Hub::configure`]).
     owners: saman::tree::Tree,
+    /// How long a query of each project that opens waits for its checks ([`Project::set_gate_wait`]), when a test says it.
+    #[cfg(test)]
+    gate_wait: OnceLock<std::time::Duration>,
 }
 
 /// What [`Hub::project`] worked out before the project's turn, which its open needs.
@@ -221,6 +224,20 @@ fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
 
 fn internal(message: impl ToString) -> Error {
     error(ErrorCode::Internal, message.to_string(), None)
+}
+
+/// How long a question waits for its project to open. An open has no bound (after an update the file of the index is brought
+/// to the new form and checked whole, which reads all of it), and no event can end the wait of a caller that needs an answer.
+/// Usual openings took 40 to 340 ms, the slowest on a loaded disk: with less than that, a question would be asked twice.
+const OPEN_WAIT: Duration = Duration::from_secs(1);
+
+/// The answer to a question about ROOT whose project did not open within [`OPEN_WAIT`]; WORK is what its turn does.
+fn still_opens(root: &Path, work: &str) -> Error {
+    internal(format!(
+        "search: the index of {} is not ready: {work}. After an update the index is changed to the new form and checked, \
+         which takes longer for a large project. It goes on in the background: ask again, and read the files meanwhile",
+        root.display(),
+    ))
 }
 
 fn pack_error(e: super::packs::PackError) -> Error {
@@ -470,6 +487,8 @@ impl Hub {
             held: Arc::new(super::held::HeldTexts::new(super::held::KEPT_LIMIT)),
             following_overlays: OnceLock::new(),
             owners: tree.clone(),
+            #[cfg(test)]
+            gate_wait: OnceLock::new(),
         })
     }
 
@@ -890,17 +909,18 @@ impl Hub {
 
     /// The project of ROOT, opened if it is not (and opened again when its settings say something else).
     pub async fn project(&self, host: &dyn Host, root: &Path) -> Result<Arc<Project>, Error> {
-        Ok(self.project_asked(host, root, false).await?.0)
+        Ok(self.project_asked(host, root, false, None).await?.0)
     }
 
     /// [`Hub::project`], with what the hub said on the way that a question goes on with. All that needs only ROOT is asked at
     /// the same time: over a link that is one way there and back. BY_NAME: the user asks for the project's index, which also
-    /// opens a project that ended the search.
+    /// opens a project that ended the search. WAIT is how long the caller waits for the project's turn (none: to its end).
     async fn project_asked(
         &self,
         host: &dyn Host,
         root: &Path,
         by_name: bool,
+        wait: Option<Duration>,
     ) -> Result<(Arc<Project>, Asked), Error> {
         let dirs = self.dirs()?;
         // `search.cache-cap` as it is now, for the caches' next sweep (a change applies at once); held to the end,
@@ -909,10 +929,10 @@ impl Hub {
         caches.set_cap(reads::CACHE_CAP.get(&*host.reads()).map_err(internal)?);
         // the gateway has one question for all of it: its servers, and its `vectors` providers with their stamp
         let (found, names, had, touched) = tokio::join!(
-            project_id(host, root),
-            host.settings_of(root),
-            Self::providers(host),
-            host.is_touched(root),
+            parts::part("folder", project_id(host, root)),
+            parts::part("settings", host.settings_of(root)),
+            parts::part("providers", Self::providers(host)),
+            parts::part("sandbox-record", host.is_touched(root)),
         );
         let (real, id) = found.map_err(|e| {
             error(
@@ -992,13 +1012,18 @@ impl Hub {
         );
         let held = slot.clone();
         let before = slot.peek(|o| o.epoch);
-        let project = slot
-            .turn(move |mut open| async move {
-                let opened = me.open_project(&bound, given, &held, &mut open).await;
-                (open, opened)
-            })
-            .await
-            .map_err(|e| internal(format!("search: the project's turn: {e}")))??;
+        let turn = slot.turn(move |mut open| async move {
+            let opened = me.open_project(&bound, given, &held, &mut open).await;
+            (open, opened)
+        });
+        let project = match wait {
+            // the turn goes on without its caller
+            Some(wait) => clock::timeout(wait, turn)
+                .await
+                .map_err(|_| still_opens(root, &slot.work()))?,
+            None => turn.await,
+        }
+        .map_err(|e| internal(format!("search: the project's turn: {e}")))??;
         // an opening takes long enough for a sandboxed job to begin its work in ROOT meanwhile
         let waited = before.is_none() || before != slot.peek(|o| o.epoch);
         let touched = if waited {
@@ -1096,6 +1121,10 @@ impl Hub {
                 return Err(project_error(e));
             }
         };
+        #[cfg(test)]
+        if let Some(wait) = self.gate_wait.get() {
+            project.set_gate_wait(*wait);
+        }
         // the index's snapshots are changes on the hub's bus from now on
         if let Err(e) = project.publish_to(host.bus().clone()).await {
             tracing::warn!(
@@ -1202,7 +1231,9 @@ impl Hub {
         host: &dyn Host,
         q: &w::QueryParams,
     ) -> Result<w::QueryAnswer, Error> {
-        self.told(|| self.query_once(host, q)).await
+        let kind = format!("query {:?}", q.mode.unwrap_or_default());
+        let asked = self.told(|| self.query_once(host, q));
+        parts::question(&kind, asked).await
     }
 
     async fn query_once(
@@ -1223,9 +1254,12 @@ impl Hub {
             mode,
             w::QueryMode::Text | w::QueryMode::Regex | w::QueryMode::Pattern
         ) {
-            let mut ex = self.exact_group(touched, &p, &of, q, mode, &narrow).await?;
+            let exact = self.exact_group(touched, &p, &of, q, mode, &narrow);
+            let mut ex = parts::part("exact", exact).await?;
             self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
-            let lag = p.lag_in(None, of.view).await.map_err(project_error)?;
+            let lag = parts::part("lag", p.rows_lag(of.view))
+                .await
+                .map_err(project_error)?;
             let a = hrafn::Answer {
                 hits: Vec::new(),
                 lag,
@@ -1255,7 +1289,8 @@ impl Hub {
         if mode == w::QueryMode::Meaning {
             out.epoch = p.store().epoch().await.map_err(internal)?;
         } else {
-            let mut ex = self.exact_group(touched, &p, &of, q, mode, &narrow).await?;
+            let exact = self.exact_group(touched, &p, &of, q, mode, &narrow);
+            let mut ex = parts::part("exact", exact).await?;
             self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
             put_exact(&mut out, ex, &of, &asides);
         }
@@ -1390,10 +1425,13 @@ impl Hub {
             engine_access.as_ref().and_then(|(_, a)| a.pool().cloned());
         if let Some(e) = engine_pool.clone() {
             let id = e.identity();
-            let lag = p.lag(Some(&id)).await.map_err(project_error)?;
+            let lag = parts::part("lag", p.lag(Some(&id)))
+                .await
+                .map_err(project_error)?;
             ids.insert(id.fp, id.clone());
             let up = if covers(&lag) || builtin_id.is_none() {
-                match e.embed_query(text, Some(scope.instruction())).await {
+                let asked = e.embed_query(text, Some(scope.instruction()));
+                match parts::part("engine", asked).await {
                     Ok(v) => {
                         qvecs.insert(id.fp, v);
                         true
@@ -1427,7 +1465,7 @@ impl Hub {
         for s in servers {
             // a server states its model now (a probe of the last few seconds counts): another model under the same
             // URL is another fingerprint, with its own vectors
-            let id = match self.probed_why(&s).await {
+            let id = match parts::part("server-model", self.probed_why(&s)).await {
                 Ok(id) => id,
                 Err(why) => {
                     notices.push(hrafn::VectorsWhy::EmbedDown {
@@ -1437,11 +1475,14 @@ impl Hub {
                     continue;
                 }
             };
-            let lag = p.lag(Some(&id)).await.map_err(project_error)?;
+            let lag = parts::part("lag", p.lag(Some(&id)))
+                .await
+                .map_err(project_error)?;
             ids.insert(id.fp, id.clone());
             // only a server that could win is asked: one that covers enough, or the only way to vectors
             let up = if covers(&lag) || builtin_id.is_none() {
-                match s.embed_query(text, Some(scope.instruction())).await {
+                let asked = s.embed_query(text, Some(scope.instruction()));
+                match parts::part("server", asked).await {
                     Ok(v) => {
                         qvecs.insert(id.fp, v);
                         true
@@ -1526,7 +1567,9 @@ impl Hub {
                 .map_err(internal)?
                 .map_or(super::project::FRESH_MS, Duration::from_millis);
             if !within.is_zero() {
-                let fresh = p.embed_dirty(cache, within).await.map_err(project_error)?;
+                let fresh = parts::part("newer-vectors", p.embed_dirty(cache, within))
+                    .await
+                    .map_err(project_error)?;
                 newer = fresh.left;
                 // a time limit is the budget, and the lag line counts what it left; a source that is down is a notice
                 if let Some(super::project::FreshWhy::SourceDown(why)) = fresh.why {
@@ -1561,19 +1604,19 @@ impl Hub {
             )
             .await?;
         let (pr, at) = (p.clone(), of.root.clone());
-        let mut a = hrafn::rerank::search_reranked_with(
+        let now = hrafn::now_with(move |b, rel| pr.read_now_in(b, &at, rel));
+        let lists = hrafn::rerank::search_reranked_with(
             p.store(),
             &q,
             of.view,
             qvec.as_ref().map(|(c, v)| (c.as_ref(), v.as_slice())),
-            &hrafn::now_with(move |b, rel| pr.read_now_in(b, &at, rel)),
+            &now,
             Arc::new(plan.extra),
             reranker
                 .as_deref()
                 .map(|r| r as &dyn hrafn::rerank::Reranker),
-        )
-        .await
-        .map_err(internal)?;
+        );
+        let mut a = parts::part("lists", lists).await.map_err(internal)?;
         // an answer with no vectors says why, always: the reason the engine's wait or the built-in model gave, else the
         // reason of a part that was asked and did not answer (its notice), else the built-in model's own state
         if a.model.is_none() {
@@ -1632,13 +1675,16 @@ impl Hub {
         root: &Path,
         base: bool,
     ) -> Result<(Arc<Project>, ViewOf, Asked), Error> {
-        let (p, asked) = self.project_asked(host, root, false).await?;
+        let asked = self.project_asked(host, root, false, Some(OPEN_WAIT));
+        let (p, asked) = parts::part("project", asked).await?;
         // the gate of the base and of the tree runs inside: the view is exact, or says what lags
         let of = if base {
-            p.base_view().await.map_err(project_error)?
+            parts::part("view", p.base_view())
+                .await
+                .map_err(project_error)?
         } else {
             // plain git never runs where a sandboxed agent worked: such a tree gets the gix door
-            p.view_for(root, asked.touched)
+            parts::part("view", p.view_for(root, asked.touched))
                 .await
                 .map_err(project_error)?
         };
@@ -1655,7 +1701,7 @@ impl Hub {
         live: &hrafn::live::Live,
         lang: Option<&str>,
     ) -> Result<w::Fresh, Error> {
-        let lag = p.lag_in(None, of.view).await.map_err(project_error)?;
+        let lag = p.rows_lag(of.view).await.map_err(project_error)?;
         let mut view_fresh = of.fresh.clone();
         view_fresh.lags.retain(|l| l.why != hrafn::LagWhy::Owed);
         // a hub whose grammars are not built has no definitions from those languages: the answer says so, never `exact`
@@ -2226,7 +2272,7 @@ impl Hub {
 
     async fn index(&self, host: &dyn Host, i: w::IndexParams) -> Result<w::Started, Error> {
         let root = Path::new(i.root.as_str());
-        let (p, _) = self.project_asked(host, root, true).await?;
+        let (p, _) = self.project_asked(host, root, true, None).await?;
         if i.now == Some(true) {
             p.index_now().await.map_err(project_error)?;
         }
@@ -2702,6 +2748,7 @@ pub(crate) async fn answer(
     p: Params,
 ) -> Result<Result<Value, Error>, Box<Params>> {
     use stofn::arm;
+    let kind = p.variant();
     /// A question: its answer is of one deny-list, and an answer that shows files (`ask!`) says when the user bypasses a
     /// problem of the list.
     macro_rules! ask {
@@ -2709,14 +2756,13 @@ pub(crate) async fn answer(
             ask!(told, $a => $ask)
         };
         ($door:ident, $a:ident => $ask:expr) => {
-            arm!(
-                hub.$door(|| {
+            arm!({
+                let asked = hub.$door(|| {
                     let $a = $a.clone();
                     $ask
-                })
-                .await
-                .map(|x| json!(x))
-            )
+                });
+                parts::question(kind, asked).await.map(|x| json!(x))
+            })
         };
     }
     Ok(match p {

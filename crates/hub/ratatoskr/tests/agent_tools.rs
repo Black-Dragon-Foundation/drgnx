@@ -397,6 +397,8 @@ fn a_replace_renames_five_places_in_four_calls_and_leaves_the_decoy() {
             json!({"kind": "test", "root": proj, "role": "worker"}),
         );
         assert!(bound["error"].is_null(), "{bound}");
+        // a search before the first pass has ended says that it cannot know; the calls that are counted come after it
+        crate::search_query::base_built(&mut c, &proj, OLD);
         let mut bridge = Bridge::start_in(b, &root, &proj);
         bridge.handshake(b);
         let mut agent = Agent {

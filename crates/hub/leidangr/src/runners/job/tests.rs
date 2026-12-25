@@ -1070,17 +1070,76 @@ fn an_attempt_that_could_not_start_runs_again_up_to_the_bound_then_fails_typed()
             "{:?}",
             phase(&s, "xa")
         );
-        // another infra end is not sent back: only `setup` is this rule's
+        // another infra end is not sent back, nor a job that wrote more than its own `disk_gib`
         s.submit(job("xd", &[]), &ctx(at)).unwrap();
         running_on(&mut s, "xd", "r1", at + 1);
         s.apply(
             "xd",
-            Event::verdict(Verdict::Infra(forseti::classify::infra::DISK.into())),
+            Event::verdict(Verdict::Infra("disk: over the job's disk_gib".into())),
             &ctx(at + 2),
         )
         .unwrap();
         assert!(matches!(phase(&s, "xd"), Phase::Ended(_)));
         assert_eq!(s.get("xd").unwrap().infra_requeues, 0);
+    })
+    .unwrap();
+}
+
+// [D] pure: a job that its runner stopped because the disk was full of what other jobs need goes back to the queue, and the
+// jobs that need it keep waiting; one that fills the disk each time ends after the count
+#[test]
+fn a_job_stopped_for_a_full_disk_waits_for_space() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xa", &[]), &ctx(100)).unwrap();
+        s.submit(job("xc", &["xa"]), &ctx(100)).unwrap();
+        let full = || Event::verdict(Verdict::Infra(forseti::classify::infra::DISK.into()));
+        let read = |wrote_gib: u64| {
+            Event::DiskFull(forseti::disk::hold::Full {
+                free_mib: 15 * 1024,
+                stop_mib: 20 * 1024,
+                wrote_mib: wrote_gib * 1024,
+            })
+        };
+        running_on(&mut s, "xa", "r1", 101);
+        let mut at = 110;
+        for sent in 1..=ctx(0).infra_setup_max {
+            // a run that was stopped sooner does not lower the need
+            s.apply("xa", read(8 - u64::from(sent)), &ctx(at)).unwrap();
+            assert_eq!(s.get("xa").unwrap().disk_need_mib(), 7 * 1024);
+            s.apply("xa", full(), &ctx(at)).unwrap();
+            assert!(
+                matches!(
+                    phase(&s, "xa"),
+                    Phase::Ready {
+                        why: Why::New(Some(super::phase::Requeue::DiskFull)),
+                        ..
+                    }
+                ),
+                "send {sent}: {:?}",
+                phase(&s, "xa")
+            );
+            assert!(matches!(phase(&s, "xc"), Phase::Held(_)));
+            assert_eq!(s.get("xa").unwrap().infra_requeues, sent);
+            let again = super::testkit::placed(Site::Runner("r1".into()), sent + 1, at);
+            s.apply("xa", again, &ctx(at + 1)).unwrap();
+            s.apply("xa", Event::Accepted, &ctx(at + 2)).unwrap();
+            at += 10;
+        }
+        s.apply("xa", full(), &ctx(at)).unwrap();
+        let Phase::Ended(end) = phase(&s, "xa") else {
+            panic!("{:?}", phase(&s, "xa"));
+        };
+        let said = format!("{:?}", end.failure);
+        for word in [
+            "ran again 2 times",
+            "15.0 GB was free",
+            "floor is 20.0 GB",
+            "written 7.0 GB",
+        ] {
+            assert!(said.contains(word), "{word}: {said}");
+        }
     })
     .unwrap();
 }

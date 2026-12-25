@@ -40,6 +40,13 @@ fn main() -> ExitCode {
             return ExitCode::from(Exit::Usage as u8);
         }
     };
+    // a long-lived process keeps few arenas, set before its first thread ([`draugr::heap`])
+    if matches!(command, Command::Serve(_) | Command::Service { .. })
+        && let Err(e) = draugr::heap::limit_arenas()
+        && e.kind() != villa::Kind::Unavailable
+    {
+        annall::err_line(&format!("ratatoskr: {}", e.message()));
+    }
     // no runtime owns this thread yet: the commands get its token
     match saman::entry(|b| run(b, command)) {
         Ok(c) => c,

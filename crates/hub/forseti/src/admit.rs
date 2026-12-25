@@ -1,7 +1,7 @@
 //! Admission's machine checks: the rules of a start that no memory or pressure figure decides. The runner's controller
 //! (`crate::control`) decides memory, CPU and pressure (the allocator design, 5.3); this decides the rest.
 
-use crate::disk::hold::disk_hold;
+use crate::disk::hold::{self, disk_hold, floor_of};
 use crate::model::{Job, Lane, Limits, MachineState, WaitReason};
 
 /// The timing lane (design §5.6): an island run needs the machine's island, free; a whole-machine run needs the
@@ -65,11 +65,12 @@ fn disk(job: &Job, m: &MachineState, limits: &Limits) -> Result<(), WaitReason> 
     // the stop floor stays free after the job's need and the need of the jobs admitted before it that have not written
     // yet; the floor is the runner's policy (`limits.disk_stop_gb`), a pass that runs holds nothing
     let mib = |gib: u64| gib.saturating_mul(1024);
+    let stop = floor_of(mib(limits.disk_stop_gb), hold::low(&job.spec));
     match disk_hold(
         mib(m.disk_free_gb),
         mib(u64::from(job.spec.disk_gib)),
         mib(m.disk_unused_gib),
-        mib(limits.disk_stop_gb),
+        stop,
     ) {
         Some(why) => Err(why),
         None => Ok(()),
@@ -176,7 +177,8 @@ mod tests {
         assert_eq!(at(100, 30, 0, 11), need(30, 11, 0));
         assert_eq!(at(4000, 30, 0, 10), Ok(()));
         assert_eq!(at(100, 30, 1, 10), need(30, 10, 1));
-        // under the floor itself: the floor is the reason, not the need
+        assert_eq!(at(100, 19, 0, 1), need(19, 1, 0));
+        // under the floor with no need named: the floor alone is the reason
         assert_eq!(
             at(100, 19, 0, 0),
             Err(WaitReason::DiskFloorStop {
@@ -184,6 +186,33 @@ mod tests {
                 stop_mib: 20 * 1024
             })
         );
+    }
+
+    // [D] pure: a disk full of results that jobs need: no build starts, and the jobs over the results do, or nothing ever
+    // frees the disk
+    #[test]
+    fn a_job_over_a_result_starts_under_the_floor_that_holds_a_build() {
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
+        let mut m = machine(MachineRole::Dedicated);
+        m.disk_total_gb = 224;
+        let build = job("b", Priority::P3, 0);
+        let mut tests = job("t", Priority::P3, 0);
+        tests.spec.derived.start_from = Some(crate::StartFrom {
+            job: "b1".into(),
+            key: "k".into(),
+            may_build: false,
+            fresh_only: None,
+        });
+        // a runner with a new bundle takes no job before its canary passed
+        let mut canary = job("c", Priority::P1, 0);
+        canary.spec.kind = crate::Kind::Canary;
+        m.disk_free_gb = 15;
+        assert!(machine_checks(&build, &m, &lim).is_err());
+        assert_eq!(machine_checks(&tests, &m, &lim), Ok(()));
+        assert_eq!(machine_checks(&canary, &m, &lim), Ok(()));
+        m.disk_free_gb = 9;
+        assert!(machine_checks(&tests, &m, &lim).is_err());
+        assert!(machine_checks(&canary, &m, &lim).is_err());
     }
 
     #[test]

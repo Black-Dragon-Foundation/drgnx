@@ -44,7 +44,8 @@ proptest! {
         prop_assert_eq!(PassState::default(), PassState::Idle);
     }
 
-    // admission reads the free space only: a job that fits above the floor is never held, and a hold names its numbers
+    // admission reads the free space only: a job that fits above the floor is never held, and a hold names its numbers; one
+    // that knows its need names it under the floor too, because the floor alone does not let it start
     #[test]
     fn a_job_that_fits_above_the_floor_is_never_held(
         free in 0u64..1_000_000,
@@ -57,10 +58,9 @@ proptest! {
         prop_assert_eq!(hold.is_none(), fits);
         match hold {
             Some(WaitReason::DiskFloorStop { free_mib, stop_mib }) => {
-                prop_assert!(free_mib < stop_mib);
+                prop_assert!(free_mib < stop_mib && need == 0);
             }
             Some(WaitReason::DiskNeed { free_mib, need_mib, reserved_mib, stop_mib }) => {
-                prop_assert!(free_mib >= stop_mib);
                 prop_assert_eq!((free_mib, need_mib, reserved_mib, stop_mib), (free, need, reserved, stop));
             }
             Some(other) => prop_assert!(false, "{other:?}"),

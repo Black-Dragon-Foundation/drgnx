@@ -111,7 +111,7 @@ pub async fn rediff(cx: &Cx<'_>) -> Result<Seed, StoreError> {
     let t = cx.tree;
     let seeded = cx
         .store
-        .handle()
+        .work()
         .read(move |c| {
             Ok(c.query_row(
                 "select head is not null and state != 'seeding' from tree where id = ?1",
@@ -173,7 +173,7 @@ async fn diff_once(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Option<Seed>,
     let t = cx.tree.0;
     let (base, rows, built_from) = cx
         .store
-        .handle()
+        .work()
         .read(move |c| {
             let rows: HashMap<String, Option<String>> = c
                 .prepare("select path, blob from file where tree = ?1")?
@@ -502,7 +502,7 @@ async fn write(
         .collect();
     let stored: HashSet<String> = cx
         .store
-        .handle()
+        .work()
         .read(move |c| {
             let mut s = HashSet::new();
             for (p, k) in keys {

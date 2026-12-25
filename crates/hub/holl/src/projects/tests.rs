@@ -531,7 +531,14 @@ fn a_change_of_the_settings_tries_again_a_held_project_that_did_not_open() {
     p.transition(unopened("c", FailKind::Denied)).unwrap();
     p.transition(hold("a", &editor)).unwrap();
     p.transition(hold("c", &editor)).unwrap();
-    assert_eq!(p.transition(Event::SettingsMoved), Ok(vec!["a".into()]));
+    assert_eq!(
+        p.transition(Event::SettingsMoved),
+        Ok(vec!["a".into(), "b".into()])
+    );
+    let may = State::Closed {
+        why: ClosedWhy::MayOpen,
+    };
+    assert_eq!(state(&p, "b"), Some(may), "nobody holds it");
     assert!(matches!(
         p.get("a").map(|e| e.state),
         Some(State::Opening {
@@ -540,6 +547,51 @@ fn a_change_of_the_settings_tries_again_a_held_project_that_did_not_open() {
             ..
         })
     ));
+}
+
+/// A question that was answered with "not now" opens the project for the ones after it: one opening, however many ask. One
+/// that failed is not tried at each question, and its reason is the refusal; it is tried again after a change of the
+/// settings, and at once when the question itself has looked at the cause (the folder, the list of blocked files).
+#[test]
+fn a_project_that_nobody_waits_for_is_opened_once_until_the_cause_of_its_failure_can_be_gone() {
+    let mut p = OpenProjects::default();
+    let look = |p: &mut OpenProjects| p.transition(asked_by("a", Asker::Nobody));
+    let fail = |p: &mut OpenProjects, kind| {
+        send(p);
+        let epoch = epoch(p, "a");
+        let id = "a".into();
+        p.transition(Event::OpenFailed { id, epoch, kind }).unwrap();
+    };
+    assert_eq!(look(&mut p), Ok(vec!["a".into()]));
+    assert_eq!(look(&mut p), Err(Refused::Works), "it is being opened");
+    send(&mut p);
+    let begun = epoch(&p, "a");
+    p.transition(opened("a", begun)).unwrap();
+    assert_eq!(look(&mut p), Err(Refused::Works), "it is open");
+
+    p.transition(reopen("a", Again::BaseMoved)).unwrap();
+    assert_eq!(look(&mut p), Err(Refused::Works), "it opens again");
+    let ends = epoch(&p, "a");
+    p.transition(closed("a", ends)).unwrap();
+    fail(&mut p, FailKind::Index);
+    let why = ClosedWhy::OpenFailed(FailKind::Index);
+    for _ in 0..2 {
+        assert_eq!(look(&mut p), Err(Refused::Closed(why)));
+    }
+    p.transition(Event::SettingsMoved).unwrap();
+    assert_eq!(look(&mut p), Ok(vec!["a".into()]));
+    for kind in [FailKind::Gone, FailKind::Denied] {
+        fail(&mut p, kind);
+        assert_eq!(look(&mut p), Ok(vec!["a".into()]), "{kind:?}");
+    }
+
+    p.transition(Event::Delete { id: "a".into() }).unwrap();
+    let ends = epoch(&p, "a");
+    p.transition(closed("a", ends)).unwrap();
+    let deleted = Refused::Closed(ClosedWhy::Deleted);
+    assert_eq!(look(&mut p), Err(deleted));
+    // a question that waits for its answer opens it, as before
+    assert_eq!(p.transition(asked("a")), Ok(vec!["a".into()]));
 }
 
 const IDS: [&str; 3] = ["a", "b", "c"];
@@ -583,7 +635,8 @@ fn random(rng: &mut Rng, p: &OpenProjects) -> Event {
         };
     }
     match rng.below(51) {
-        0..=5 => asked(&id),
+        0..=4 => asked(&id),
+        5 => asked_by(&id, Asker::Nobody),
         6 => asked_by(&id, Asker::User),
         7..=14 => sent(&id, epoch),
         15..=22 => opened(&id, epoch),

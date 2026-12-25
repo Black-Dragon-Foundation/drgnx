@@ -469,6 +469,7 @@ impl<W: Write + 'static> Serve<W> {
                 // the refusal changes what the controller holds for: the next look says it
                 self.ready_due = true;
                 if disk_wait {
+                    self.disk.check_soon();
                     return self.disk_event();
                 }
                 Next::Go

@@ -7,7 +7,10 @@ pub mod adopt;
 pub mod blobs;
 pub mod check;
 pub mod checks_list;
+pub(crate) mod columns;
 pub mod due;
+pub mod gone;
+pub use gone::EndedFacts;
 pub mod load;
 pub mod passes;
 pub mod phase;
@@ -20,6 +23,7 @@ pub mod retention;
 pub mod rows;
 pub mod store;
 pub mod tables;
+pub(crate) mod testrows;
 pub mod transition;
 pub mod writer;
 

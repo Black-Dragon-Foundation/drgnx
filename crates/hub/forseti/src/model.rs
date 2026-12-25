@@ -295,6 +295,23 @@ pub struct ArtifactUse {
     pub build: Option<Box<JobSpec>>,
 }
 
+/// The build whose results a job starts from (`outputs-from` of its stage): it reads the result `JOB/OUTPUT` of each output
+/// that it declares, and no other result can take that place (docs/develop/forseti.md, "Results of builds").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartFrom {
+    pub job: String,
+    /// The whole input key that the build ran on ([`Derived::result_key`]).
+    pub key: String,
+    /// The stage may compile (`may-build`), or it compiled in its last attempt and runs one time as a build. False: its
+    /// runner stops it at the first unit that is not fresh.
+    #[serde(default)]
+    pub may_build: bool,
+    /// The script of the stage's preset that stops its tool there (`fresh-only`): the runner gives it the command as its
+    /// arguments. None: the preset has no such script, or the stage may compile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_only: Option<String>,
+}
+
 /// A job's derived fields ([`JobSpec::derived`]): the hub fills them at submit, from the frozen tree and the pack.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Derived {
@@ -372,7 +389,7 @@ pub struct Derived {
     #[serde(default)]
     pub outputs: Vec<crate::outputs::OutputDecl>,
     /// `(path, git blob id)` of the lock files that `outputs` reuse by ([`crate::Reuse::Lock`]), from the tree the hub
-    /// froze ([`crate::outputs::lock_blobs`]): the runner's admission and its launch key a pool folder by these, so the two
+    /// froze ([`crate::outputs::lock_blobs`]): the runner's admission and its launch key a result by these, so the two
     /// never ask for different folders (the manager's call, 2026-12-21).
     #[serde(default)]
     pub lock_blobs: Vec<(String, String)>,
@@ -380,18 +397,24 @@ pub struct Derived {
     /// parser reads it where the stage wrote it, and a report the stage did not write is its red.
     #[serde(default)]
     pub report: Option<String>,
-    /// The stage opted out of the output pool (`outputs-pool = false`): its outputs are folders of its own attempt.
-    /// By default a stage's declared outputs are pooled ([`crate::outputs`]).
+    /// The stage leaves no result (`outputs-pool = false`): its outputs are folders of its own attempt. By default what a
+    /// stage's declared outputs hold is kept as the result of its build ([`crate::results`]).
     #[serde(default)]
     pub unpooled: bool,
-    /// The stage's `outputs-share`: stages with the same word build alike, so a free folder of one is warm for another
-    /// (`build` and `nextest`; `clippy` writes other files and names another). Empty: the stages that name none.
+    /// The stage's `outputs-share`: stages with the same word build alike, so the result of one is a start for another
+    /// (`build` and `nextest`; `clippy` writes other files and names another); a stage that names none is its own share. Empty: a job of no stage.
     #[serde(default)]
     pub outputs_share: String,
-    /// The stage's `outputs-mode`: what it keeps of its pooled folder ([`crate::OutputsMode`]). `scratch`: a disposable view
-    /// of the share's newest folder; the stage owns no folder.
+    /// The stage's `outputs-mode`: what it leaves of its outputs ([`crate::OutputsMode`]). `scratch`: no result.
     #[serde(default)]
     pub outputs_mode: crate::OutputsMode,
+    /// The whole input key of the job's own outputs ([`crate::stage::StageId::whole_key`]): what a later job must name to
+    /// start from them. Empty: no other job starts from them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub result_key: String,
+    /// The build that the job starts from; none: it starts from the closest result, or empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_from: Option<StartFrom>,
     /// An artifact job: what it builds. The runner builds it itself and commits the result ([`ArtifactBuild`]).
     #[serde(default)]
     pub build: Option<crate::artifact::ArtifactBuild>,
@@ -737,20 +760,29 @@ pub enum WaitReason {
     /// What the job needs is on no allow-list of its project: each entry that is missing, with the words that name it and
     /// the command that allows it (`ratatoskr jobs allow PROJECT CLASS VALUE`). Never empty.
     NotAllowed(Vec<AllowNeed>),
-    /// Every folder of the stage's output pool is held by a running job (`sleipnir::sync::outputs`); OUTPUT is the
-    /// output's name.
+    /// Every folder of the old output pool for the output OUTPUT was held by a running job. No runner gives this reason now
+    /// (a job starts from a closed result): only old records have it.
     OutputBusy {
         output: String,
     },
-    /// A folder of the stage's output pool has a good layer closed and waits for its merge, and no other folder may be
-    /// taken or made: OUTPUT is the output's name. FOLDERS: the pool folders (their register ids) whose merge lets the
-    /// job start, the demand the hub sends back to the runner's settle scheduler (`demand` frame).
+    /// A folder of the old output pool for the output OUTPUT waited for its merge. No runner gives this reason now: only old
+    /// records have it, and what else they say of it is not read.
     MergeWaiting {
         output: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        folders: Vec<String>,
     },
-    /// The runner could not read its output pool's record for the output OUTPUT (an I/O fault): it cannot tell whether a
+    /// The result NAME that the job starts from is gone on its runner, for WHY: its build runs again.
+    ResultGone {
+        name: crate::results::Name,
+        why: crate::results::Gone,
+    },
+    /// The result NAME that the job starts from was built from other files than the job's: a fault of the hub, never a
+    /// reason to build again.
+    ResultOfOtherTree {
+        name: crate::results::Name,
+    },
+    /// The result that the job starts from is on this other machine.
+    ResultOn(String),
+    /// The runner could not read the old output pool's record for the output OUTPUT (an I/O fault): it cannot tell whether a
     /// folder is free, so it says so and takes nothing, never "free". Ends at the runner's next state or a job's end there.
     /// No runner gives this reason now (such a job gets a private folder): only old records have it.
     OutputsUnreadable {

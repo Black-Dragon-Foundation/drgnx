@@ -337,10 +337,9 @@ fn the_present_copy_needs_only_its_digest() {
 
 #[test]
 fn the_evicting_copy_needs_only_its_reason() {
-    // `?why#7`: the variant `folder` of the reason holds a tuple, which the probe does not read inside an internal tag
     assert_eq!(
         copy_state("evicting"),
-        ["?why#7", "digest", "since", "state", "wanted", "why"]
+        ["digest", "since", "state", "wanted", "why"]
     );
 }
 

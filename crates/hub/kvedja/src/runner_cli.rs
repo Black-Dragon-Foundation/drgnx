@@ -970,7 +970,10 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
                 out.push('\n');
             }
         }
-        if let Some(why) = r["no_room"].as_str() {
+        for why in ["no_room", "low_disk"]
+            .iter()
+            .filter_map(|k| r[*k].as_str())
+        {
             for l in wrap(why, 2) {
                 out.push_str(&l);
                 out.push('\n');
@@ -1078,6 +1081,13 @@ pub fn format_disk(v: &Value) -> String {
             gb(n("total")),
             gb(n("ours"))
         ));
+        let counted = m["counted"].as_u64();
+        if let Some(c) = counted {
+            line(format!(
+                "  counted before compression {} · ~ is an estimate",
+                gb(c)
+            ));
+        }
         let mut extra = Vec::new();
         if let Some(q) = m["quota"].as_u64() {
             extra.push(format!("quota {}", gb(q)));
@@ -1110,10 +1120,13 @@ pub fn format_disk(v: &Value) -> String {
                 line(l);
             }
         }
-        // on btrfs a size is an upper bound: shared extents are counted twice
+        // a disk that compresses says its bytes as a whole, so each size is an estimate; else a size on btrfs is an upper
+        // bound: shared extents are counted twice
         let btrfs = fs.iter().any(|f| f["btrfs"].is_object());
         let size = |b: u64| {
-            if btrfs {
+            if counted.is_some() {
+                format!("~ {}", gb(b))
+            } else if btrfs {
                 format!("≤ {}", gb(b))
             } else {
                 gb(b)
@@ -1134,14 +1147,11 @@ pub fn format_disk(v: &Value) -> String {
         }
         for i in m["items"].as_array().cloned().unwrap_or_default() {
             let raw = i["id"].as_str().unwrap_or("");
-            // an output pool folder (`output:<partition>/<output>/oK`) shows as `pool <output>/oK`
-            let id: String = match raw.strip_prefix("output:") {
-                Some(p) => {
-                    let mut tail = p.rsplit('/');
-                    let (k, o) = (tail.next().unwrap_or(""), tail.next().unwrap_or(""));
-                    format!("pool {o}/{k}")
-                }
-                None => raw.chars().take(28).collect(),
+            // the part of a build result (`part:<job>.<attempt>.<output>`) stands whole: it is what `runner pin` takes
+            let id: String = if raw.starts_with("part:") {
+                raw.into()
+            } else {
+                raw.chars().take(28).collect()
             };
             line(format!(
                 "    {id:<28} {:>9} {}",
@@ -2306,13 +2316,27 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         for l in text.lines() {
             assert!(l.chars().count() <= WIDTH, "{l:?} is over {WIDTH} columns");
         }
-        // an output pool folder is named by its output and number, not cut at 28 columns
+        // a disk that compresses: the real bytes first, the count beside them, and each size marked as an estimate
+        let real = format_disk(&json!({"machines": [{
+            "name": "desk", "free": 1u64, "total": 2u64, "ours": 46_000_000_000u64, "counted": 170_000_000_000u64,
+            "classes": [{"kind": "output", "items": 1, "bytes": 5_000_000_000u64, "evictable_bytes": 0}],
+            "items": []
+        }]}));
+        assert!(
+            real.contains("ours 46.0 GB\n  counted before compression 170.0 GB"),
+            "{real}"
+        );
+        assert!(real.contains("~ 5.0 GB"), "{real}");
+        // the part of a build result is named whole, not cut at 28 columns
         let pool = format_disk(&json!({"machines": [{
             "name": "desk", "free": 1u64, "total": 2u64, "ours": 1u64, "classes": [],
-            "items": [{"id": "output:p/private/author/tc1/target/o3", "kind": "cache", "owner": "p",
+            "items": [{"id": "part:x0a1b2c3d4e5f.12.node_modules", "kind": "cache", "owner": "p",
                        "bytes": 9_000_000_000u64, "last_used": 1, "state": "idle"}]
         }]}));
-        assert!(pool.contains("    pool target/o3 "), "{pool}");
+        assert!(
+            pool.contains("    part:x0a1b2c3d4e5f.12.node_modules "),
+            "{pool}"
+        );
         assert!(format_disk(&json!({"machines": []})).starts_with("no disk reports"));
         assert_eq!(
             p(&["disk"]),
@@ -2356,6 +2380,18 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "● mac            mine      shared 2048M · all");
         assert_eq!(lines[2], "  mac has no room for jobs: 5376 MiB available");
+    }
+
+    /// [D] pure: a runner whose disk is under its stop floor says so in the list, though it is ready
+    #[test]
+    fn the_list_names_a_low_disk() {
+        let mut r = runner("box", "ready");
+        r["low_disk"] = json!("low disk: 15.0 GB free");
+        let text = format_list(&json!({"runners": [r]}));
+        assert!(
+            text.lines().any(|l| l == "  low disk: 15.0 GB free"),
+            "{text}"
+        );
     }
 
     /// Pattern D: the machine line says whether a person works there, from the runner's last `ready`.

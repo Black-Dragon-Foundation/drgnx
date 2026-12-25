@@ -18,20 +18,18 @@
 //! - [`plan`]: the plan of one pass in six steps, and the version rule;
 //! - [`state`]: the item's lifecycle state, its one transition and its restart table.
 
-pub mod folder;
 pub mod freed;
 pub mod hold;
 pub mod pace;
 pub mod pass;
 pub mod plan;
 pub mod policy;
+pub mod real;
 pub mod roles;
 pub mod source;
 pub mod state;
 pub mod value;
 
-#[cfg(test)]
-mod folder_tests;
 #[cfg(test)]
 mod freed_tests;
 #[cfg(test)]
@@ -285,29 +283,6 @@ pub struct Pins {
     pub costs: BTreeMap<String, u64>,
 }
 
-/// Which rule of the guard's order for the output pool's folders chose one: the folder holds nothing, no stage borrowed
-/// it, or it is a stage's folder (the newest of each stage is kept to the stop floor, then goes too).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum FolderRule {
-    Empty,
-    NoStage,
-    NotNewest,
-}
-
-impl FolderRule {
-    /// The rule in words.
-    pub fn text(self) -> &'static str {
-        match self {
-            FolderRule::Empty => "it holds nothing",
-            FolderRule::NoStage => "no stage borrowed it",
-            FolderRule::NotNewest => {
-                "it is a stage's folder (an older one first, the newest at the stop floor)"
-            }
-        }
-    }
-}
-
 /// Why an item is evicted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -320,8 +295,6 @@ pub enum Why {
     CacheBudget,
     /// The hub ordered it, for this reason.
     Ordered(String),
-    /// A pool folder went for WHY, and RULE of the folder order chose it.
-    Folder { rule: FolderRule, why: Box<Why> },
 }
 
 impl Why {
@@ -332,7 +305,6 @@ impl Why {
             Why::Quota => "quota".into(),
             Why::CacheBudget => "cache budget".into(),
             Why::Ordered(why) => format!("ordered: {why}"),
-            Why::Folder { rule, why } => format!("{}; {}", why.text(), rule.text()),
         }
     }
 }
@@ -408,13 +380,18 @@ pub fn owners_quota(machine_gb: Option<u64>, hub_gb: Option<u64>) -> Option<u64>
 }
 
 /// A runner's disk report (`Frame::Disk`; the laptop's local runner builds it in-process): free and total bytes of its
-/// folder's filesystem, the bytes drgnx keeps there, the owner's quota (bytes), btrfs's unallocated bytes where the
-/// filesystem is btrfs, the use per kind, and every item it keeps (the whole set: the hub replaces what it had).
+/// folder's filesystem, the real bytes drgnx keeps there ([`real`]; the items and the use per kind have real sizes too),
+/// the owner's quota (bytes), btrfs's unallocated bytes where the filesystem is btrfs, the use per kind, and every item it
+/// keeps (the whole set: the hub replaces what it had).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DiskReport {
     pub free: u64,
     pub total: u64,
     pub ours: u64,
+    /// The count of the same items before compression, where the disk holds less ([`real::Rates::estimate`]): the size of one
+    /// item or kind is then an estimate. None: the count is the size.
+    #[serde(default)]
+    pub counted: Option<u64>,
     #[serde(default)]
     pub quota: Option<u64>,
     #[serde(default)]

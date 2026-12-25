@@ -534,6 +534,136 @@ pub async fn output<H: Host>(
     })
 }
 
+/// What every stage of a check is submitted with.
+struct Submits<'a, H: Host> {
+    f: &'a H,
+    call: &'a H::Call,
+    c: &'a Caller,
+    check: &'a str,
+    found: &'a jobpack::Found,
+    top: &'a Path,
+    tag: Option<&'a str>,
+    /// Whether the queue has a runner.
+    runners: bool,
+}
+
+impl<H: Host> Submits<'_, H> {
+    /// The job of stage PL at PRIORITY, after the jobs NEEDS, as it is submitted. START: the build whose result it starts
+    /// from, and where that is.
+    async fn spec(
+        &self,
+        pl: &graph::Planned,
+        priority: CheckPriority,
+        needs: Vec<String>,
+        start: Option<(forseti::StartFrom, StartOn)>,
+    ) -> Result<ExecSpec, Error> {
+        let mut job = pl.job.clone();
+        job.check = self.check.to_string();
+        let start_on = start.map(|(from, on)| {
+            job.derived.start_from = Some(from);
+            on
+        });
+        let dir = job
+            .dir
+            .as_deref()
+            .map_or_else(|| self.top.to_path_buf(), |d| self.top.join(d));
+        let ask = Ask {
+            argv: pl.argv.clone(),
+            cwd: Some(dir.clone()),
+            heavy: job.heavy,
+            name: Some(pl.stage.clone()),
+            timebox_s: job.timeout_s.filter(|t| (1..=86400).contains(t)),
+            kind: pl.image.is_some().then_some(ExecKind::Container),
+            image: pl.image.clone(),
+            lane: job
+                .timing
+                .then_some(runstav::methods::exec::JobLane::Timing),
+            needs: needs.clone(),
+            features: job.features.clone(),
+            ..Ask::default()
+        };
+        // a stage whose toolchain (or image) is an image artifact runs in that image here too, never on the host
+        let artifact = pl
+            .image
+            .is_none()
+            .then(|| {
+                let u = pl.job.artifacts.iter().find(|a| {
+                    a.kind == "image" && matches!(a.use_.as_str(), "image" | "toolchain")
+                })?;
+                Some(
+                    u.build
+                        .as_ref()
+                        .and_then(|b| b.derived.build.clone())
+                        .unwrap_or_else(|| forseti::ArtifactBuild {
+                            kind: "image".into(),
+                            key: u.key.clone(),
+                            name: u.name.clone(),
+                            steps: vec![],
+                            keep: None,
+                            image: None,
+                        }),
+                )
+            })
+            .flatten();
+        let kind = if pl.image.is_some() || artifact.is_some() {
+            CheckKind::Container
+        } else {
+            CheckKind::Other
+        };
+        let user = user_job(&self.c.sid, kind, &ask)?;
+        if self.c.sid.is_some() {
+            let action = if kind == CheckKind::Container {
+                norn::matrix::Action::JobContainer
+            } else {
+                norn::matrix::Action::CodeEdit
+            };
+            gate_session_job(self.f, self.call, &dir, &pl.argv, action).await?;
+        }
+        job_keys(self.f, self.call, self.c, &ask, &dir).await?;
+        // the stage's `machine` pins it; the project file named it, not the user
+        let mut place =
+            placement(self.f, self.call, self.c, &ask, job.pinned(), self.runners).await?;
+        place.by_user = false;
+        // the stage's priority (a check's job takes it, from whoever started it: the request was authorized), and the
+        // worktree and the tag that `jobs --once` shows with it
+        check_priority::stamp(&mut place, priority, self.top, self.tag);
+        place.suite = job.suite.clone();
+        place.pack_overlay = jobpack::overlay_entry(self.found, &pl.stage);
+        place.needs = needs;
+        place.start_on = start_on;
+        place.pack = Some(job.clone());
+        place.images = pl.images.clone();
+        place.writes.extend(job.writes.iter().cloned());
+        // the plan's architecture is a constraint: placement takes a machine of it and no other
+        place.arch = Some(job.stage_id.arch.clone()).filter(|a| !a.is_empty());
+        let caps = self.f.container_caps().await.map_err(unanswered)?;
+        let container = match (&pl.image, artifact) {
+            (Some(image), _) => Some(ContainerJob {
+                image: image.clone(),
+                caps: caps.clone(),
+                net: None,
+            }),
+            (None, Some(b)) => Some(ContainerJob {
+                image: b.name.clone(),
+                caps: caps.clone(),
+                net: None,
+            }),
+            (None, None) => None,
+        };
+        Ok(ExecSpec {
+            starter: self.c.sid.clone().map_or(Starter::User, Starter::Session),
+            cwd: dir,
+            worktree: Some(self.top.to_path_buf()),
+            argv: pl.argv.clone(),
+            timebox: requested_timebox(&ask),
+            kind,
+            container,
+            user,
+            place,
+        })
+    }
+}
+
 pub async fn start<H: Host>(
     f: &H,
     call: &H::Call,
@@ -827,17 +957,20 @@ pub async fn start<H: Host>(
             .map(|pi| (pi.name.clone(), pi.stages.clone()))
             .collect::<Vec<_>>(),
     );
+    let submits = Submits {
+        f,
+        call,
+        c,
+        check: &check,
+        found: &found,
+        top: &top,
+        tag: p.tag.as_ref().map(|t| t.as_str()),
+        runners,
+    };
+    // the job store's passes answer a job (every unit of it passed at its key; the stage's identity holds the role, so a
+    // gate's passes answer a gate's check only)
+    let mut passes: BTreeMap<&str, (String, u64)> = BTreeMap::new();
     for pl in &planned {
-        let priority = check_priority::resolve(
-            named.get(&pl.stage).copied(),
-            p.priority,
-            pl.job.priority.as_deref(),
-            role,
-        );
-        artifacts.extend(pl.job.artifacts.iter().map(|a| a.key.0.clone()));
-        let ident = &pl.job.identity;
-        // the job store's passes answer a job (every unit of it passed at its key; the stage's identity holds the role,
-        // so a gate's passes answer a gate's check only); a job in flight is joined
         let hit = q
             .reusable(
                 &pl.job.stage_id,
@@ -848,6 +981,56 @@ pub async fn start<H: Host>(
             )
             .await
             .map_err(villa_err)?;
+        if let Some(hit) = hit {
+            passes.insert(&pl.stage, hit);
+        }
+    }
+    // the stages whose result a stage that will run starts from: a pass of such a stage is no answer, since the stage after
+    // it needs the files
+    let named_builds: std::collections::BTreeSet<&str> = planned
+        .iter()
+        .filter(|pl| !passes.contains_key(pl.stage.as_str()))
+        .filter_map(|pl| pl.job.outputs_from.as_deref())
+        .collect();
+    // the build of each of them: its job, the runner that has its result (none: it did not end) and how to run it again
+    let mut builds: BTreeMap<&str, (String, Option<String>, Arc<BuildJob>)> = BTreeMap::new();
+    for pl in &planned {
+        let priority = check_priority::resolve(
+            named.get(&pl.stage).copied(),
+            p.priority,
+            pl.job.priority.as_deref(),
+            role,
+        );
+        artifacts.extend(pl.job.artifacts.iter().map(|a| a.key.0.clone()));
+        let ident = &pl.job.identity;
+        let named = named_builds.contains(pl.stage.as_str());
+        let needs: Vec<String> = pl
+            .needs
+            .iter()
+            .filter_map(|n| jobs.get(n).cloned())
+            .collect();
+        let build = match named {
+            true => {
+                let spec = submits.spec(pl, priority, needs.clone(), None).await?;
+                let build = r.build_job(spec).await;
+                Some(build.map_err(|e| invalid(format!("{}: {}", pl.stage, e.message)))?)
+            }
+            false => None,
+        };
+        // a build whose files are needed is answered by one of its whole tree only, which a runner says that it has. A
+        // stage with no identity (a fresh one, a timing run) is answered by none
+        let hit = match &build {
+            Some(_) if ident.is_empty() => None,
+            Some(b) => {
+                let built = q.built(&pl.job.derived.result_key).await;
+                built.map_err(villa_err)?.map(|had| {
+                    let known = (had.job.clone(), Some(had.on), b.clone());
+                    builds.insert(&pl.stage, known);
+                    (had.job, had.at)
+                })
+            }
+            None => passes.get(pl.stage.as_str()).cloned(),
+        };
         if let Some((from, at)) = hit {
             let id = from.clone();
             ends.insert(
@@ -887,6 +1070,9 @@ pub async fn start<H: Host>(
             .map_err(villa_err)?
         {
             jobs.insert(pl.stage.clone(), live.id.clone());
+            if let Some(b) = build {
+                builds.insert(&pl.stage, (live.id.clone(), None, b));
+            }
             stages.push(StageStarted {
                 stage: pl.stage.clone(),
                 job: live.id.clone(),
@@ -901,119 +1087,33 @@ pub async fn start<H: Host>(
             });
             continue;
         }
-        let mut job = pl.job.clone();
-        job.check.clone_from(&check);
-        let dir = job
-            .dir
-            .as_deref()
-            .map_or_else(|| top.clone(), |d| top.join(d));
-        let needs: Vec<String> = pl
-            .needs
-            .iter()
-            .filter_map(|n| jobs.get(n).cloned())
-            .collect();
-        let ask = Ask {
-            argv: pl.argv.clone(),
-            cwd: Some(dir.clone()),
-            heavy: job.heavy,
-            name: Some(pl.stage.clone()),
-            timebox_s: job.timeout_s.filter(|t| (1..=86400).contains(t)),
-            kind: pl.image.is_some().then_some(ExecKind::Container),
-            image: pl.image.clone(),
-            lane: job
-                .timing
-                .then_some(runstav::methods::exec::JobLane::Timing),
-            needs: needs.clone(),
-            features: job.features.clone(),
-            ..Ask::default()
-        };
-        // a stage whose toolchain (or image) is an image artifact runs in that image here too, never on the host
-        let artifact = pl
-            .image
-            .is_none()
-            .then(|| {
-                let u = pl.job.artifacts.iter().find(|a| {
-                    a.kind == "image" && matches!(a.use_.as_str(), "image" | "toolchain")
-                })?;
-                Some(
-                    u.build
-                        .as_ref()
-                        .and_then(|b| b.derived.build.clone())
-                        .unwrap_or_else(|| forseti::ArtifactBuild {
-                            kind: "image".into(),
-                            key: u.key.clone(),
-                            name: u.name.clone(),
-                            steps: vec![],
-                            keep: None,
-                            image: None,
-                        }),
-                )
-            })
-            .flatten();
-        let kind = if pl.image.is_some() || artifact.is_some() {
-            CheckKind::Container
-        } else {
-            CheckKind::Other
-        };
-        let user = user_job(&c.sid, kind, &ask)?;
-        if c.sid.is_some() {
-            let action = if kind == CheckKind::Container {
-                norn::matrix::Action::JobContainer
-            } else {
-                norn::matrix::Action::CodeEdit
-            };
-            gate_session_job(f, call, &dir, &pl.argv, action).await?;
-        }
-        job_keys(f, call, c, &ask, &dir).await?;
-        // the stage's `machine` pins it; the project file named it, not the user
-        let mut place = placement(f, call, c, &ask, job.pinned(), runners).await?;
-        place.by_user = false;
-        // the stage's priority (a check's job takes it, from whoever started it: the request was authorized), and the
-        // worktree and the tag that `jobs --once` shows with it
-        check_priority::stamp(
-            &mut place,
-            priority,
-            &top,
-            p.tag.as_ref().map(|t| t.as_str()),
-        );
-        place.suite = job.suite.clone();
-        place.pack_overlay = jobpack::overlay_entry(&found, &pl.stage);
-        place.needs = needs;
-        place.pack = Some(job.clone());
-        place.images = pl.images.clone();
-        place.writes.extend(job.writes.iter().cloned());
-        // the plan's architecture is a constraint: placement takes a machine of it and no other
-        place.arch = Some(job.stage_id.arch.clone()).filter(|a| !a.is_empty());
-        let caps = f.container_caps().await.map_err(unanswered)?;
-        let container = match (&pl.image, artifact) {
-            (Some(image), _) => Some(ContainerJob {
-                image: image.clone(),
-                caps: caps.clone(),
-                net: None,
-            }),
-            (None, Some(b)) => Some(ContainerJob {
-                image: b.name.clone(),
-                caps: caps.clone(),
-                net: None,
-            }),
-            (None, None) => None,
-        };
-        let spec = ExecSpec {
-            starter: c.sid.clone().map_or(Starter::User, Starter::Session),
-            cwd: dir,
-            worktree: Some(top.clone()),
-            argv: pl.argv.clone(),
-            timebox: requested_timebox(&ask),
-            kind,
-            container,
-            user,
-            place,
-        };
+        let from = pl.job.outputs_from.as_deref();
+        let start = from.and_then(|from| {
+            let (job, on, build) = builds.get(from)?;
+            let of = planned.iter().find(|x| x.stage == from)?;
+            Some((
+                forseti::StartFrom {
+                    job: job.clone(),
+                    key: of.job.derived.result_key.clone(),
+                    may_build: pl.job.may_build,
+                    fresh_only: pl.job.fresh_only.clone(),
+                },
+                StartOn {
+                    on: on.clone(),
+                    lost: vec![],
+                    build: build.clone(),
+                },
+            ))
+        });
+        let spec = submits.spec(pl, priority, needs, start).await?;
         let id = r
             .submit_pack(spec)
             .await
             .map_err(|e| invalid(format!("{}: {}", pl.stage, e.message)))?;
         jobs.insert(pl.stage.clone(), id.clone());
+        if let Some(b) = build {
+            builds.insert(&pl.stage, (id.clone(), None, b));
+        }
         stages.push(StageStarted {
             stage: pl.stage.clone(),
             job: id.clone(),

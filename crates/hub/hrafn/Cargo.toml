@@ -29,7 +29,7 @@ annall.workspace = true  # the worker process prints its failure through it
 stig.workspace = true  # the names of the environment a child sees
 tracing.workspace = true
 inventory.workspace = true  # the code index's and the vector cache's `Schema` in urdr's registry
-tokio = { workspace = true, features = ["io-util"] }  # the searchers' output, read line by line
+tokio = { workspace = true, features = ["io-util", "sync"] }  # the searchers' output, read line by line; the place of the index's own reads
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true

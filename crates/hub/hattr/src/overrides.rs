@@ -50,17 +50,30 @@ fn refused(path: impl Into<String>, message: impl Into<String>) -> Refused {
 /// The path of the first key of the `jobs.sizing` table V, or of a `machine.NAME` table in it, that is no sizing setting
 /// ([`forseti::sizing::SIZING_KEYS`]), like `machine.desktop.evict-mx`; none: every key is one.
 fn unknown_sizing_key(v: &Value) -> Option<String> {
-    let known = |k: &String| forseti::sizing::SIZING_KEYS.contains(&k.as_str());
+    use forseti::sizing::{OLD_SIZING_KEYS, SIZING_KEYS};
+    sizing_key(v, &|k| {
+        !SIZING_KEYS.contains(&k) && !OLD_SIZING_KEYS.contains(&k)
+    })
+}
+
+/// The path of the first key of the `jobs.sizing` table V that an earlier version had and that does nothing now
+/// ([`forseti::sizing::OLD_SIZING_KEYS`]).
+pub(crate) fn old_sizing_key(v: &Value) -> Option<String> {
+    sizing_key(v, &|k| forseti::sizing::OLD_SIZING_KEYS.contains(&k))
+}
+
+/// The path of the first key of the `jobs.sizing` table V, or of a `machine.NAME` table in it, that IS says yes to.
+fn sizing_key(v: &Value, is: &dyn Fn(&str) -> bool) -> Option<String> {
     for (k, own) in v.as_object()? {
         if k != "machine" {
-            if !known(k) {
+            if is(k) {
                 return Some(k.clone());
             }
             continue;
         }
         for (name, keys) in own.as_object().into_iter().flatten() {
             let mut own_keys = keys.as_object().into_iter().flatten().map(|(k, _)| k);
-            if let Some(bad) = own_keys.find(|k| !known(k)) {
+            if let Some(bad) = own_keys.find(|k| is(k)) {
                 return Some(format!("machine.{name}.{bad}"));
             }
         }

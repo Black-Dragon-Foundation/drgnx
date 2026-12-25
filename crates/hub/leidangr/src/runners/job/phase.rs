@@ -98,6 +98,9 @@ pub enum Requeue {
     /// that stands still): an artifact build runs once more, as a peer that stalls once may not the second time
     /// ([`super::transition::stall_retry`]).
     Stalled,
+    /// Its tool compiled, and it starts from its build's result: its runner stopped it. It runs one time more, as a build
+    /// with a build's reservation ([`super::transition::as_build`]).
+    AsBuild,
     /// The machine the job ran on started again (its freezer and its unit are gone) while the attempt was frozen: it runs
     /// again as a new attempt, no strike ([`super::transition`]).
     Rebooted,
@@ -112,6 +115,9 @@ pub enum Requeue {
     /// WHO`, `oomd/killed`): it goes back to the queue on the count of [`Requeue::Setup`]
     /// ([`super::transition::infra_retry`]).
     Killed(String),
+    /// Its runner stopped it because the disk was under its stop floor (`infra: disk`): that says nothing of the job. It
+    /// waits for space, on the count of [`Requeue::Setup`] ([`super::transition::infra_retry`]).
+    DiskFull,
 }
 
 /// Why a job is held before it may be placed.
@@ -265,6 +271,8 @@ pub enum How {
     Denied(WaitReason),
     /// Its runner went, and it could not run again.
     Lost(String),
+    /// The build that it starts from was lost too often (`jobs.sizing.build-again-max`): WHY names each loss.
+    BuildLost { why: String },
     /// The hub restarted and the job could not go on: a runner's health canary, or a server here that never started.
     HubRestarted,
     /// The hub restarted while it ran here, and the kernel no longer had its process ([`Lost`]).
@@ -355,6 +363,14 @@ pub struct End {
 }
 
 impl End {
+    /// The runner it ran on; none: it did not run on one.
+    pub fn runner(&self) -> Option<&str> {
+        match &self.how {
+            How::Ran(Site::Runner(name)) => Some(name),
+            _ => None,
+        }
+    }
+
     /// The stage and the job that said that the tree does not compile, when this job did not run, or was stopped, for that
     /// ([`By::DoesNotCompile`]): it is no red and no pass, and its machine did not fail.
     pub fn not_run(&self) -> Option<(&str, &str)> {
@@ -655,6 +671,10 @@ pub struct Job {
     /// `jobs.sizing.infra-setup-max` times, and the next such end fails it typed.
     #[serde(default)]
     pub infra_requeues: u32,
+    /// What its runner read when it last stopped the job for a full disk ([`super::Event::DiskFull`]), with the most that
+    /// one of its runs had written: the need of the next run ([`Job::disk_need_mib`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_full: Option<forseti::disk::hold::Full>,
     /// The attempt the runner's controller last froze (its `froze`); a fail of that attempt runs once more
     /// ([`super::transition::freeze_rerun`]).
     #[serde(default)]
@@ -669,8 +689,19 @@ pub struct Job {
     /// The red ends of a [`Kind::Build`] before its last start, one for each tree, oldest first ([`Job::red_ends`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reds: Vec<RedEnd>,
+    /// The two words of its pack that an ended job is still asked for ([`Job::drop_work`]); none while it goes on, and
+    /// for a job that had no pack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<PackWords>,
     pub attempt: u32,
     pub phase: Phase,
+}
+
+/// The stage name and the compile word of a job's pack ([`crate::runners::check::PackJob::stage`] and `compiles`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackWords {
+    pub stage: String,
+    pub compiles: String,
 }
 
 /// A build that ended red: the tree it ran on, and why.
@@ -790,6 +821,65 @@ impl Phase {
 }
 
 impl Job {
+    /// The disk that must be free over the stop floor for its next run, MiB: what its pack declares, and at least what a run
+    /// had written when its runner stopped it for a full disk.
+    pub fn disk_need_mib(&self) -> u64 {
+        let wrote = self.disk_full.map_or(0, |f| f.wrote_mib);
+        wrote.max(u64::from(self.spec.disk_gib) * 1024)
+    }
+
+    /// What only a run needs goes at the job's end, from the memory and from the row: its pack (the biggest part of a
+    /// stage's record). Its words stay.
+    pub fn drop_work(&mut self) {
+        self.place.start_on = None;
+        if let Some(p) = self.place.pack.take() {
+            self.words = Some(PackWords {
+                stage: p.stage,
+                compiles: p.compiles,
+            });
+        }
+    }
+
+    /// Whether the job starts from the result of job BUILD.
+    pub fn starts_from(&self, build: &str) -> bool {
+        let from = self.spec.derived.start_from.as_ref();
+        from.is_some_and(|f| f.job == build)
+    }
+
+    /// The runner that has the result the job starts from, when NEED is its build and ended as END on one.
+    pub fn result_on(&self, need: &str, end: &End) -> Option<String> {
+        let runner = end.runner().filter(|_| self.starts_from(need))?;
+        Some(runner.to_string())
+    }
+
+    /// The result of job LOST, which the job starts from, is lost for WHY: it starts from that of job AGAIN.
+    pub(super) fn build_again(&mut self, lost: &str, again: &str, why: forseti::results::Gone) {
+        if let Some(f) = &mut self.spec.derived.start_from {
+            f.job = again.to_string();
+        }
+        self.spec.needs.retain(|n| n.0 != lost && n.0 != again);
+        self.spec.needs.push(forseti::JobId(again.to_string()));
+        self.place.needs.retain(|n| n != lost && n != again);
+        self.place.needs.push(again.to_string());
+        if let Some(s) = &mut self.place.start_on {
+            s.on = None;
+            s.lost.push(why);
+        }
+    }
+
+    /// The name of the stage it runs; none for a job with no pack.
+    pub fn stage_name(&self) -> Option<&str> {
+        let pack = self.place.pack.as_ref().map(|p| p.stage.as_str());
+        pack.or(self.words.as_ref().map(|w| w.stage.as_str()))
+    }
+
+    /// What says that two stages compile the same ([`crate::runners::check::PackJob::compiles`]); empty: nothing.
+    pub fn compiles(&self) -> &str {
+        let pack = self.place.pack.as_ref().map(|p| p.compiles.as_str());
+        pack.or(self.words.as_ref().map(|w| w.compiles.as_str()))
+            .unwrap_or_default()
+    }
+
     /// Who said that the job's tree does not compile, when the job ended for that: this job, or the one it was stopped for.
     /// A job that needs this one cannot run then, and nothing but the code is the cause.
     pub fn no_tree(&self) -> Option<By> {
@@ -800,9 +890,9 @@ impl Job {
                 job: job.into(),
             });
         }
-        let stage = &self.place.pack.as_ref()?.stage;
+        let stage = self.stage_name()?;
         matches!(end.failure, Some(Failure::DoesNotCompile { .. })).then(|| By::DoesNotCompile {
-            stage: stage.clone(),
+            stage: stage.to_string(),
             job: self.id.clone(),
         })
     }

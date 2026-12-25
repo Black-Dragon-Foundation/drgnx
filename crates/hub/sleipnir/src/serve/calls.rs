@@ -64,20 +64,11 @@ pub(super) static SYNC: Class = Class::new("serve-sync", 2, 32);
 /// The log reads of every attempt: one pass at a time.
 pub(super) static PUMP: Class = Class::new("serve-pump", 1, 1);
 /// The disk guard: the free-space check's reconcile and sizing, a pass's plan and its removals (one pass at a time), and
-/// the removal of the output pool's finished layers (`gone`, after a settle).
+/// the removal of what ended (`gone`).
 pub(super) static GUARD: Class = Class::new("serve-guard", 1, 2);
-/// The settle of the output pool (its merges and walks, after a job's result): a class of its own, so a settle never
-/// waits behind the guard's long removals (desktop, 2026-12-21: a settle queued behind a 168 s trash pass while the jobs
-/// of its share waited). One settle is in flight at a time (`settle_due` owes the next), so the class is never full.
-pub(super) static SETTLE: Class = Class::new("serve-settle", 1, 1);
-/// The pool folders' merges, one call a folder: the settle scheduler's budget (`jobs.sizing.merge.max`) says how many
-/// start; a budget over the threads waits in the queue.
-// fixed: invariant — the budget's default top is 4, and a merge is disk work that more threads do not speed past the
-// disk's own queue; the queue holds one merge for each pool folder a runner keeps at once
-pub(super) static MERGE: Class = Class::new("serve-merge", 4, 64);
-/// The sync that covers the pool folders' files against a power loss: a class of its own, because it can take minutes on a
-/// busy disk (76 s on the desktop, 2026-12-22) and a merge that a job waits for must not wait behind it. One sync is in
-/// flight at a time, so the class is never full.
+/// The syncs that cover the files of ended builds against a power loss, and the flat folders of results of too many parts:
+/// a class of its own, because a sync can take minutes on a busy disk (76 s on the desktop, 2026-12-22). One is in flight
+/// at a time, so the class is never full.
 pub(super) static DURABLE: Class = Class::new("serve-durable", 1, 1);
 /// The artifact copies: an export's staging and its chunks' reads, an import's chunks' writes and its end.
 pub(super) static COPY: Class = Class::new("serve-copy", 2, 32);
@@ -347,8 +338,8 @@ impl<W: Write + 'static> Serve<W> {
         let Some(f) = self.calls.flight.remove(&id) else {
             return Next::Go;
         };
-        // a class thread is free again: a settle its class refused may go
-        self.settle_refused = false;
+        // a class thread is free again: a look its class refused may go
+        self.look_refused = false;
         let lap = stund::Lap::start();
         let next = (f.then)(self, b, done);
         // the watchdog's line says only "a call's end": this one names the call whose end held the loop past its budget

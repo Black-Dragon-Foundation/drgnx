@@ -513,26 +513,18 @@ impl Queue {
     }
 
     /// What runner NAME holds that its refusals named may have changed (an attempt finished there, or it fills again): the
-    /// jobs it refused for its busy threads, slot family, island, output folders or admission are given to it again. A job
-    /// that waits for a named folder is not: the folder is no freer for either event, and each offer of the job costs a
-    /// checkout ([`Queue::outputs_may_end`]).
+    /// jobs it refused for its busy threads, slot family, island or admission are given to it again.
     fn busy_may_end(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
-            Self::keep_named(&mut r.busy_held);
+            r.busy_held.clear();
         }
-    }
-
-    /// Of HELD only the jobs that wait for a named folder stay.
-    fn keep_named(held: &mut BTreeMap<String, WaitReason>) {
-        held.retain(
-            |_, why| matches!(why, WaitReason::MergeWaiting { folders, .. } if !folders.is_empty()),
-        );
     }
 
     /// Runner NAME said a state that lets more in (more free memory or disk, the stop over), with FREE_MIB free for jobs
     /// and its DISK: only the refusals that depend on the room may end, and each only when the new state covers it: no
     /// room for the memory when FREE_MIB covers its need, the disk need when the disk covers it with its reserve above
-    /// the stop floor, the stop floor when the disk is back at it. A rise that stays below a held job's need keeps it
+    /// the stop floor, the stop floor when the disk is back at it (the floor that the refusal names: a job over a result has
+    /// half of the disk's). A rise that stays below a held job's need keeps it
     /// held (the NoRoom loop, 2026-12-20: every jitter of free memory gave back jobs that need far more, each refused
     /// again about once a second). Every other refusal ends with its own event (a finish there, a core more free, a new
     /// link, and a disk report for the disk's state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
@@ -550,12 +542,16 @@ impl Queue {
                 WaitReason::DiskNeed {
                     need_mib,
                     reserved_mib,
+                    stop_mib,
                     ..
                 } => disk.is_none_or(|d| {
-                    forseti::disk::hold::disk_hold(d.free_mib, *need_mib, *reserved_mib, d.stop_mib)
+                    let stop = d.stop_mib.min(*stop_mib);
+                    forseti::disk::hold::disk_hold(d.free_mib, *need_mib, *reserved_mib, stop)
                         .is_some()
                 }),
-                WaitReason::DiskFloorStop { .. } => disk.is_none_or(|d| d.free_mib < d.stop_mib),
+                WaitReason::DiskFloorStop { stop_mib, .. } => {
+                    disk.is_none_or(|d| d.free_mib < d.stop_mib.min(*stop_mib))
+                }
                 _ => true,
             });
         }
@@ -577,72 +573,6 @@ impl Queue {
         }
     }
 
-    /// Runner NAME says that its pool folders FREE can be used (`outputs-free`): the jobs whose
-    /// [`WaitReason::MergeWaiting`] names one of them are given to it again, and no other job. A FREE with no folder says
-    /// that the event of an [`WaitReason::OutputBusy`] (an attempt's end) came before its refusal: it ends each of them.
-    fn outputs_may_end(st: &mut Core, name: &str, free: &[String]) {
-        if let Some(r) = st.runners.get_mut(name) {
-            r.busy_held.retain(|_, why| match why {
-                WaitReason::MergeWaiting { folders, .. } => {
-                    !folders.is_empty() && !folders.iter().any(|f| free.contains(f))
-                }
-                WaitReason::OutputBusy { .. } => !free.is_empty(),
-                _ => true,
-            });
-        }
-    }
-
-    /// The demand for runner NAME's pool folders (the settle scheduler's facts, docs/develop/sleipnir.md "The settle
-    /// scheduler"): per folder that its `MergeWaiting` holds name, the highest effective priority of the queued jobs that
-    /// wait for it, the most dependents of one of them and how many wait. Read from `busy_held`, the holds' one store.
-    pub(super) fn demand_of(st: &Core, name: &str) -> Vec<forseti::settle::Demand> {
-        let Some(r) = st.runners.get(name) else {
-            return vec![];
-        };
-        let waits: Vec<(&String, &Vec<String>)> = r
-            .busy_held
-            .iter()
-            .filter_map(|(job, why)| match why {
-                WaitReason::MergeWaiting { folders, .. } if !folders.is_empty() => {
-                    Some((job, folders))
-                }
-                _ => None,
-            })
-            .collect();
-        if waits.is_empty() {
-            return vec![];
-        }
-        // the priorities the jobs have now, as the placement lifts them (a job that others wait for takes theirs)
-        let all: Vec<Job> = st
-            .store
-            .live_arcs()
-            .iter()
-            .map(|j| Self::forseti_job(j))
-            .collect();
-        let eff = Self::effective_in(st, &all);
-        let mut by: BTreeMap<String, forseti::settle::Demand> = BTreeMap::new();
-        for (job, folders) in waits {
-            let Some(q) = st.job(job) else { continue };
-            let priority = eff.get(&JobId(job.clone())).copied().unwrap_or(q.own);
-            for f in folders {
-                let d = by
-                    .entry(f.clone())
-                    .or_insert_with(|| forseti::settle::Demand {
-                        folder: f.clone(),
-                        priority,
-                        dependents: 0,
-                        waiting: 0,
-                    });
-                if (priority as u8) < (d.priority as u8) {
-                    d.priority = priority;
-                }
-                d.dependents = d.dependents.max(q.spec.derived.dependents);
-                d.waiting += 1;
-            }
-        }
-        by.into_values().collect()
-    }
-
     /// Runner NAME answered another job (it admitted one, or refused one): the jobs it refused because its admission had
     /// no place for the job ([`WaitReason::Busy`]) are given to it again; the other busy refusals stay.
     fn busy_answered(st: &mut Core, name: &str) {
@@ -658,10 +588,10 @@ impl Queue {
             r.pull = None;
             r.waiting_told = None;
             r.head_told = None;
-            r.demand_told = None;
             r.prio_told.clear();
-            // the settle view was that link's: `jobs why` never says a decision of a dead link
-            r.settle.clear();
+            // what it has is known again from its next `held`
+            r.held.clear();
+            r.needed_told = None;
         }
     }
 
@@ -866,6 +796,7 @@ impl Queue {
                 // the machine's own state have a hold of their own, below
                 if let Some(held) = &reason
                     && !state_refusal(held)
+                    && !results::of_the_start(held)
                     && current
                     && !is_canary(&job)
                     && let Some(state) = st.state_of(runner)
@@ -907,6 +838,9 @@ impl Queue {
                 }
                 self.apply(b, st, effects, now, out);
                 Self::put_attempts(st, &job);
+                if current && let Some(why) = &reason {
+                    self.start_refused(b, st, &job, why, now, out);
+                }
                 if is_canary(&job) {
                     // a check's canary refused (the runner busy): offered again
                     st.attempts.forget(&job);
@@ -971,7 +905,7 @@ impl Queue {
                         r.pull = None;
                     } else if opens {
                         // a runner that fills again may take what it refused for threads or other busy reasons
-                        Self::keep_named(&mut r.busy_held);
+                        r.busy_held.clear();
                     }
                     // one ceiling (audit D8): the floor test's and the room test's read the same value. A state with no
                     // figure (0) says nothing of the ceiling: the hello's or the last `ceiling` frame's word stays, and
@@ -1096,9 +1030,7 @@ impl Queue {
                         .map(|m| m.what.clone())
                         .collect();
                     c.facts.limits = limits;
-                    // the probe's facts carry the free space only: the floor is its 20 GB part; an answer without
-                    // facts has no reading of it (never 0 GB)
-                    c.facts.disk_free_gb = facts.map(|f| f.disk_free_gb);
+                    c.facts.facts = facts.is_some();
                 }
                 return;
             }
@@ -1355,15 +1287,10 @@ impl Queue {
                 }
                 return;
             }
-            // folders of its output pool came free there: the jobs that wait for one of them may start now
-            Frame::OutputsFree { folders } => {
-                Self::outputs_may_end(st, runner, &folders);
-                return;
-            }
-            // the runner's settle view, whole: `jobs why` reads it
-            Frame::Settle { folders } => {
+            // the results that jobs may start from there, whole
+            Frame::Held { results } => {
                 if let Some(r) = st.runners.get_mut(runner) {
-                    r.settle = folders;
+                    r.held = results;
                 }
                 return;
             }
@@ -1440,118 +1367,6 @@ impl Queue {
         }
         for j in jobs {
             Self::put_attempts(st, &j);
-        }
-    }
-
-    /// What RUNNER's disk must keep: active, what its open attempts use (their folders, slots and build dirs); pinned,
-    /// the slots the queued jobs will check out (§4.8), and the user's pins ([`super::disk::DiskRegister::pins_for`]).
-    pub(super) fn disk_pins(st: &mut Core, runner: &str) -> forseti::disk::Pins {
-        let mut running = BTreeSet::new();
-        let mut needed = BTreeSet::new();
-        for j in st.store.live_arcs() {
-            let id = &j.id;
-            let sid = j
-                .input
-                .is_some()
-                .then(|| sleipnir::sync::slot::SlotFamily::of(&j.spec).id());
-            // the artifacts a job names are kept while it is queued (pinned) or running (active), in the role's partition
-            let arts: Vec<String> = j
-                .spec
-                .artifacts
-                .iter()
-                .flat_map(|u| {
-                    forseti::artifact::item_ids(
-                        j.spec.project.as_str(),
-                        &u.kind,
-                        j.spec.role,
-                        &u.key,
-                    )
-                })
-                .collect();
-            // the toolchain its pool folders are keyed by (an image artifact's key or a pulled image's platform digest):
-            // the runner keeps the warm folders of a toolchain a live job names, and takes those of any other first
-            let toolchain = j
-                .spec
-                .derived
-                .toolchain
-                .as_ref()
-                .map(|t| format!("{}{t}", sleipnir::sync::outputs::TOOLCHAIN_PIN));
-            match st.attempts.current(id) {
-                Some((n, a)) if a.runner == runner && a.state.open() => {
-                    running.extend(arts);
-                    running.extend(toolchain);
-                    // the caches it mounts are kept while it runs, whatever their budget says
-                    running.extend(sleipnir::sync::cache::mounted_item_ids(
-                        &j.spec,
-                        &format!("{id}.{n}"),
-                    ));
-                    running.insert(format!("jobs/{id}.{n}"));
-                    if let Some(sid) = sid {
-                        running.insert(format!("slot:{sid}"));
-                        running.insert(format!("build:{sid}"));
-                    }
-                }
-                _ if j.phase.queued() => {
-                    needed.extend(arts);
-                    needed.extend(toolchain);
-                    needed.extend(sid.map(|s| format!("slot:{s}")))
-                }
-                _ => {}
-            }
-        }
-        // the measured cost of each artifact copy there, from the artifact table (its one holder): the runner's plan values
-        // the copy by it in place of a prior
-        let costs = astore::on(&st.store, runner)
-            .into_iter()
-            .filter_map(|(k, _)| {
-                let row = astore::row(&st.store, &k.project, &k.key, k.variant)?;
-                (row.cost_s > 0.0).then(|| {
-                    let id = forseti::artifact::item_id(
-                        k.variant,
-                        &k.project,
-                        &forseti::ArtifactKey(k.key.clone()),
-                    );
-                    (id, row.cost_s.round() as u64)
-                })
-            })
-            .collect();
-        st.disk.pins_for(runner, &needed, &running, costs)
-    }
-
-    /// RUNNER hears its pins, once it said hello on its current link (before, it can't read them).
-    pub(super) fn send_pins(st: &mut Core, runner: &str) {
-        if st
-            .runners
-            .get(runner)
-            .is_none_or(|r| r.hello_link != r.session.id())
-        {
-            return;
-        }
-        let pins = Self::disk_pins(st, runner);
-        if let Some(r) = st.runners.get(runner) {
-            r.session.send(Frame::Pins { pins });
-        }
-    }
-
-    /// RUNNER hears the policy it is owed after its report REP: the hub's for its disk, when the runner keeps another.
-    fn send_policy(st: &mut Core, runner: &str, rep: &forseti::disk::DiskReport) {
-        let Some(policy) = st.disk.policy_owed(runner, rep) else {
-            return;
-        };
-        if let Some(r) = st.runners.get(runner) {
-            r.session.send(Frame::DiskPolicy {
-                hash: policy.hash.clone(),
-                policy: Box::new(policy),
-            });
-        }
-    }
-
-    /// Every runner hears its pins: a job entered the queue or ended, so what each must keep changed (placement spec
-    /// §7.2).
-    pub(super) fn send_pins_all(st: &mut Core) {
-        let runners: Vec<String> = st.runners.keys().cloned().collect();
-        for runner in runners {
-            Self::send_pins(st, &runner);
         }
     }
 
@@ -2020,12 +1835,7 @@ impl Queue {
         // the recording the runner put in its result (recorded keys): its manifests and what each unit read or lost
         // it is made into evidence on the job store's thread, in the transaction that ends the job: the owner thread
         // does no tree-sized work here (the control plane answers in 100 ms)
-        let tree = st
-            .store
-            .record(job)
-            .and_then(|j| j.stage)
-            .map(|s| s.tree)
-            .unwrap_or_default();
+        let tree = st.store.stage_ref(job).map(|s| s.tree).unwrap_or_default();
         let pending = if traced {
             let Some(files) = st.store.unit_files(job) else {
                 return unrecorded(jb::recorded::NotRecorded::NoPlan);
@@ -2443,7 +2253,10 @@ impl Queue {
             }
         }
         let returner = saman::lock(&self.returner).clone();
-        if let (Some(back), Some(put_back), Some(job)) = (ran.back.take(), returner, st.job(id)) {
+        // with no hook, what came back stays in the told end
+        if let (Some(put_back), Some(job)) = (returner, st.job(id))
+            && let Some(back) = ran.back.take()
+        {
             let id = id.to_string();
             Self::file_effect(
                 st,
@@ -2729,7 +2542,13 @@ impl Queue {
                             ),
                         }
                     }
-                    steps.step("failure and lend");
+                    // what the disk was when its runner stopped it is the job's, before the verdict sends it back or ends it
+                    if let Some(full) = result.get("disk_full")
+                        && let Ok(full) = serde_json::from_value(full.clone())
+                    {
+                        drop(st.apply(&job, jb::Event::DiskFull(full), now));
+                    }
+                    steps.step("failure, lend and disk");
                     let back = self.back_of(st, &job, attempt, runner.as_deref());
                     steps.step("back of");
                     let oom = self.oom_run(st, &job, &verdict, &result, runner.as_deref());
@@ -2817,7 +2636,7 @@ impl Queue {
                     };
                     let fx = st.apply(&job, ev, now);
                     self.carry(b2, st, fx, Some(&job), now, out);
-                    match st.store.record(&job).map(|j| j.phase) {
+                    match st.store.phase(&job) {
                         Some(Phase::Ended(End {
                             how: How::Lost(_), ..
                         })) => out.push(Outcome::Lost { id: job }),
@@ -2849,14 +2668,12 @@ impl Queue {
                     let runner = a.runner.clone();
                     // a late attempt whose rows the next attempt reruns is stopped, its log and result kept: no row runs to
                     // its end twice. The attempt's own record says it is late: its number alone does not, as the offer after
-                    // a refused one has the same number. The job may have ended by now, so its record is read, not the live
-                    // job; with the record pruned nothing can use the attempt, and it is stopped too
-                    let record = st.store.record(&job);
+                    // a refused one has the same number. The job may have ended by now, so its late facts are read, not the
+                    // live job; with the job pruned nothing can use the attempt, and it is stopped too
+                    let facts = st.store.late_facts(&job);
                     let stop = a.state == super::super::attempts::AttemptState::Requeued
-                        && record
-                            .as_ref()
-                            .is_none_or(|j| selects_rows(&j.spec, j.place.suite.as_ref()));
-                    let Some(record) = record else {
+                        && facts.as_ref().is_none_or(|j| j.selects_rows);
+                    let Some(facts) = facts else {
                         // nobody knows which keys its log holds, so none of it is taken in. With no attach its runner
                         // sends no end of it: the hub forgets it here, and its next list lets the folder there go
                         self.redactors().remove(&(job.clone(), attempt));
@@ -2867,10 +2684,10 @@ impl Queue {
                         }
                         continue;
                     };
-                    let live = record.phase.ended().is_none();
+                    let live = !facts.ended;
                     // a keyed job's log is taken in again only through a redactor of all its keys, from where the
                     // hub's copy ends; with a key not back yet it waits for `runners/keys`
-                    let keys = record.place.keys;
+                    let keys = facts.keys;
                     let copied = self
                         .redactors()
                         .get(&(job.clone(), attempt))

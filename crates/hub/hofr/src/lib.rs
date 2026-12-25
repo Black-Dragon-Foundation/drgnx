@@ -78,7 +78,11 @@ pub use testprogress::{RunningTest, TestProgress};
 /// 27: the frame `priority` (hub → runner: a running attempt counts with another priority), the `state` frame says which
 /// priorities may start beside a paused job (`above`) and how much of a job a pause can move to swap (`pause_swap_mib`),
 /// the `job` frame's estimate carries `mem_usual_mib`, and the `machine` frame's targets carry `disk_freeze`.
-pub const PROTO_VERSION: u32 = 27;
+/// 28: the results of builds: the frames `results` (hub → runner: the results that jobs need) and `held` (runner → hub:
+/// the results that it has), `derived.start_from` and `derived.result_key` in the `job` frame's spec, `disk_mib` in
+/// `job-waiting`, `counted` in `disk` (its sizes are real bytes), and `build_again_max` in the `machine` frame's sizing. The frames of the output pool (`outputs-free`, `demand`,
+/// `settle`) are gone, and so is `merge` in the sizing.
+pub const PROTO_VERSION: u32 = 28;
 
 #[cfg(test)]
 mod shape;
@@ -162,6 +166,7 @@ mod tests {
             free: 90 << 30,
             total: 1 << 40,
             ours: 30 << 30,
+            counted: Some(111 << 30),
             quota: Some(200_000_000_000),
             btrfs_unallocated: Some(7 << 30),
             fs: vec![forseti::disk::FsReading {
@@ -244,7 +249,7 @@ mod tests {
                 over: 9 << 30,
                 holder: "output:pool/p/private/author/sha256%3Aaa/target/o1".into(),
                 holder_bytes: 109 << 30,
-                held_by: forseti::disk::plan::HeldBy::NewestOfStage,
+                held_by: forseti::disk::plan::HeldBy::QueuedJob,
                 family: None,
                 pool: Some(forseti::disk::plan::PoolFolder {
                     id: "output:pool/p/private/author/sha256%3Aaa/target/o1".into(),
@@ -440,21 +445,22 @@ mod tests {
                 })),
             },
             Frame::NoJob { head: None },
-            Frame::Settle {
-                folders: vec![forseti::settle::Why {
-                    folder: "output:p/private/author/t/target/o1".into(),
-                    action: "merge".into(),
-                    reason: "demand".into(),
-                    words: "1 job(s) wait for it".into(),
+            Frame::Results {
+                needed: vec![forseti::results::Name::new("j1", "target")],
+            },
+            Frame::Held {
+                results: vec![forseti::results::HeldResult {
+                    name: forseti::results::Name::new("j1", "target"),
+                    key: "k1".into(),
                 }],
             },
-            Frame::Demand {
-                folders: vec![forseti::settle::Demand {
-                    folder: "output:p/private/author/t/target/o1".into(),
-                    priority: Priority::P2,
-                    dependents: 3,
-                    waiting: 2,
-                }],
+            Frame::Refuse {
+                r: r(),
+                why: "the result it starts from is gone".into(),
+                reason: Some(WaitReason::ResultGone {
+                    name: forseti::results::Name::new("j1", "target"),
+                    why: forseti::results::Gone::PowerLoss,
+                }),
             },
             Frame::JobWaiting {
                 yes: true,
@@ -462,6 +468,7 @@ mod tests {
                     prio: Priority::P1,
                     need_mib: 15_000,
                 }),
+                disk_mib: Some(52_000),
             },
             Frame::Admit { r: r(), grant },
             Frame::Refuse {
@@ -880,9 +887,6 @@ mod tests {
                 }),
             },
             Frame::Ceiling { mib: 26_112 },
-            Frame::OutputsFree {
-                folders: vec!["output:p/private/author/t/target/o1".into()],
-            },
             Frame::Ping { at: 7, ms: 7_001 },
             Frame::Pong {
                 at: 8,

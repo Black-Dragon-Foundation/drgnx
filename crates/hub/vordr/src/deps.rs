@@ -229,6 +229,8 @@ fn artifact(w: &Wanted) -> Entry {
         outputs_pool: true,
         outputs_share: String::new(),
         outputs_mode: forseti::OutputsMode::Keep,
+        outputs_from: None,
+        may_build: false,
         after: vec![],
         tmp_disk: false,
         inputs: vec![],

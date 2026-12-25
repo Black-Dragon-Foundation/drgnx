@@ -24,7 +24,7 @@ only those workflows used stay under `.github/ci/` until the local replacements 
 ## The dev profile
 
 Every stage that builds the workspace in the dev profile (clippy, build, check, nextest, doctest, xtask, and the conformance shards) builds
-one variant of each crate, so a warm folder of the runners' output pool serves them all: the same `CARGO_PROFILE_DEV_DEBUG`
+one variant of each crate, so one build result on the runner serves them all: the same `CARGO_PROFILE_DEV_DEBUG`
 (`line-tables-only`), the same incremental setting and the same cargo features. The workspace `Cargo.toml` sets
 `[profile.dev] debug = "line-tables-only"` for the workspace's own crates, so a cargo run outside the runners builds
 the same variant, and `[profile.dev.package."*"] debug = false`: the dependencies (`"*"` covers the crates that are not workspace members) carry no
@@ -48,19 +48,17 @@ build a second time, because resolver 2 gives the dependencies of a build that h
 of a build without them.
 
 `nextest` and `doctest` name `outputs-share = "compiled"`, as `build` does, and start from its folder. The conformance
-shards name the same share with `outputs-mode = "scratch"`: they own no folder. Each runs over a view of the folder of the
-share whose source is closest to its tree (a layer, or a copy that is removed at the end), and the view is dropped at the
-job's end. A follower must have the features and flags of `build` (`--features`, `--locked`, a profile, a target): else
-the folder holds units built for other features. The pack's tests in `xtask/tests` (`drgnx_scratch.rs`) check it. In a
-scoped check (`nextest=package(x)`) the share of `build` carries the salt of the scope (`scope::share`, the one function
-that salts a share), and a scratch artifact takes the salt of the scope of the stage that keeps its share, so it views the
-scoped folder and not an empty one.
+shards name the same share with `outputs-mode = "scratch"`, the old key of a stage that leaves no result: they start from the
+newest result of the share. A follower must have the features and flags of `build` (`--features`, `--locked`, a profile, a
+target): else the result holds units built for other features. The pack's tests in `xtask/tests` (`drgnx_scratch.rs`) check it.
+In a scoped check (`nextest=package(x)`) the share of `build` carries the salt of the scope (`scope::share`, the one function
+that salts a share), and a scratch artifact takes the salt of the scope of the stage that keeps its share, so it starts from
+the scoped result.
 
-A view carries the seed's manifest and the mtimes of its sources, and a borrow gives each source equal to the manifest those
-mtimes back (docs/develop/sleipnir.md, "Stale mtimes"): a view at an unchanged tree compiles no workspace crate, whichever
-checkout holds the files. `clippy` writes metadata only and is of another share. A stage that keeps its folder takes its own
-folder only when no folder of the share is closer to its tree, else it copies that one; a copy is a shared read, so any
-number of stages copy the folder of `build` at the same time (docs/develop/sleipnir.md, "The output pool").
+A job over a result gets the times of its sources from the manifest of that result: a source equal to the manifest has the time
+that the build saw (docs/develop/sleipnir.md, "The declared outputs"), so a stage at an unchanged tree compiles no workspace
+crate, whichever checkout holds the files. `clippy` writes metadata only and is of another share. Any
+number of stages start from the result of `build` at the same time (docs/develop/sleipnir.md, "The results of builds").
 
 The conformance rows run in three shards, `conformance-1` to `conformance-3`: each shard runs
 `domr --shard K/3 --timings test/conformance/timings.json` (K is the shard's `CONFORMANCE_SHARD`), so each row is in
@@ -69,7 +67,7 @@ exactly one shard, balanced by the time of each row, and the three shards run th
 The pipeline `conformance`
 runs the three, and the gate needs each one. A row filter on the pipeline, `conformance=GLOB`, goes to every shard: a shard that owns no row of it ends 0 with the note `no row matches`, its `regex:` parser counts the rows from the runner's row lines (`PASS group/name`, `FAIL group/name: why`, `SKIP group/name (why)`; a skipped row is not a run), and the check fails with `no row matches GLOB` when the sum over the shards is 0 (a run with no filter that finds no row at all still fails). `conformance-2=GLOB` names one shard (its share of the rows that match).
 
-A shard runs the binaries that `build` built for its tree, in its scratch view of `build`'s folder; nothing builds them a
+A shard runs the binaries that `build` built for its tree, over the result of `build`; nothing builds them a
 second time (the artifact `conformance-bin` did, about 330 s and 11 GB for each tree, and the shards waited for it: the
 held-inputs findings of 2026-12-20). The shard's program, `test/jobs/conformance.sh`, works in three steps:
 
@@ -115,8 +113,8 @@ With no scope such a stage compiles the workspace, and the reply of `jobs check`
 build less". A gate (`--role gate`, `jobs green`) and a check with no filter always compile the workspace.
 
 A scoped stage has the stage identity of its packages (the scope is in the entry hash), so a pass or a join of the
-workspace stage never answers it, and the reverse. Its pool folder is its own (`outputs-share` gets a suffix from the set),
-because it unifies features its own way: each package set costs one more folder in the pool, and the normal eviction
+workspace stage never answers it, and the reverse. Its results are its own (`outputs-share` gets a suffix from the set),
+because it unifies features its own way: each package set costs one more result, and the normal eviction
 removes the old ones. Where a stage has `scope-features`, only a package with an entry there gets its features; a
 dependency that is not in the filter builds with the features that the selected packages ask of it.
 

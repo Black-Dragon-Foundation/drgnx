@@ -664,15 +664,13 @@ impl Inner {
     /// acts outside on what it reads): no ask, so it never waits for the owner, which holds every ask until its restore
     /// has run.
     pub(super) fn unrecorded_ends(&self, b: &saman::Blocking) -> Vec<String> {
+        // only the ended jobs with a folder and no record of their end are read whole
         self.queue
-            .read_jobs_acked()
-            .into_iter()
-            .filter(|j| {
-                j.phase.ended().is_some()
-                    && eitri::fs::is_dir(b, self.dir(&j.id))
-                    && Self::meta_from(j).is_some()
-                    && self.end_from(b, j).is_none()
+            .read_jobs_acked_where(|id, ended| {
+                ended && eitri::fs::is_dir(b, self.dir(id)) && !self.end_recorded(b, id)
             })
+            .into_iter()
+            .filter(|j| Self::meta_from(j).is_some() && self.end_from(b, j).is_none())
             .map(|j| j.id.clone())
             .collect()
     }
@@ -719,9 +717,10 @@ impl Inner {
         // the jobs that ended with the last hub, or while none ran: this start only records their end
         let mut ending: HashSet<String> = HashSet::new();
         // before the queue's restore the owner answers no ask: the store is read as acknowledged (it acts on what it reads)
+        // an ended job whose end is recorded has nothing left to do here, so its record is not read
         let jobs: std::collections::HashMap<String, Arc<crate::runners::job::Job>> = self
             .queue
-            .read_jobs_acked()
+            .read_jobs_acked_where(|id, ended| !(ended && self.end_recorded(b2, id)))
             .into_iter()
             .map(|j| (j.id.clone(), j))
             .collect();
@@ -934,7 +933,8 @@ impl Inner {
             annall::done(
                 crate::clock::blocking(move |b| {
                     let live = || {
-                        let jobs = queue.read_jobs_acked().into_iter();
+                        // a job that ended runs nothing here
+                        let jobs = queue.read_jobs_acked_where(|_, ended| !ended).into_iter();
                         jobs.filter(|j| j.phase.here() && !ending.contains(&j.id))
                             .map(|j| (j.id.clone(), j.attempt))
                             .collect()

@@ -8,7 +8,7 @@ use crate::projects::{
 use hattr::host::Boxed;
 use muninn::host::{OpenFail, ProjectMove, Reopen};
 use runstav::wire::ErrorCode;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use stjorn::host::{HeldBy, OpenProject, Projects};
 use straumr::{Delta, Volatile};
@@ -71,16 +71,10 @@ impl Opens {
         let named = id.to_owned();
         match m {
             ProjectMove::Opens { root, by_name } => {
-                self.apply(Event::Asked {
-                    id: named.clone(),
-                    root,
-                    by: if by_name { Asker::User } else { Asker::Need },
-                })?;
-                // the search opens it now
-                if let Some(epoch) = self.unsent(id) {
-                    self.apply(Event::Sent { id: named, epoch })?;
-                }
+                let by = if by_name { Asker::User } else { Asker::Need };
+                self.opens(named, root, by)?;
             }
+            ProjectMove::OpensUnasked { root } => self.opens(named, root, Asker::Nobody)?,
             ProjectMove::Opened { epoch } => self.apply(Event::Opened { id: named, epoch })?,
             ProjectMove::OpenFailed { epoch, why } => self.failed(named, epoch, why)?,
             ProjectMove::NotOpened { why } => {
@@ -107,6 +101,19 @@ impl Opens {
             | State::Closing { epoch, .. } => Some(epoch),
             State::Closed { .. } => None,
         }))
+    }
+
+    /// The search opens ID now, for BY.
+    fn opens(&self, id: String, root: PathBuf, by: Asker) -> Result<(), Refused> {
+        self.apply(Event::Asked {
+            id: id.clone(),
+            root,
+            by,
+        })?;
+        match self.unsent(&id) {
+            Some(epoch) => self.apply(Event::Sent { id, epoch }),
+            None => Ok(()),
+        }
     }
 
     fn failed(&self, id: String, epoch: u64, why: OpenFail) -> Result<(), Refused> {

@@ -50,6 +50,7 @@ fn an_urgent_head_on_a_full_machine_freezes_starts_and_thaws() {
             Frame::JobWaiting {
                 yes: true,
                 head: urgent_head(),
+                disk_mib: None,
             },
         );
         let mut told = out.take();
@@ -109,6 +110,7 @@ fn an_urgent_head_on_a_full_machine_freezes_starts_and_thaws() {
             Frame::JobWaiting {
                 yes: false,
                 head: None,
+                disk_mib: None,
             },
         );
         window(b, (&mut s, &out), &clock, &calls, |_| {});

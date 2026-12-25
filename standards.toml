@@ -1034,6 +1034,11 @@ file = "crates/hub/sleipnir/src/serve/act.rs"
 only_from = { set_control = "acted", set = "set_control" }
 
 [[state_type]]
+type = "Results"
+file = "crates/hub/forseti/src/results.rs"
+writers = ["transition"]
+
+[[state_type]]
 type = "OpenProjects"
 file = "crates/hub/holl/src/projects.rs"
 writers = ["transition"]
@@ -1050,16 +1055,6 @@ executor = "crates/hub/sleipnir/src/serve/act.rs::acted"
 settings = "jobs.sizing"
 view = "jobs why"
 tests = ["crates/hub/forseti/tests/control_props.rs", "crates/hub/forseti/src/sim.rs"]
-
-[[control_loop]]
-name = "settle"
-step = "crates/hub/forseti/src/settle.rs::step"
-state = "forseti::settle::State"
-owner = "crates/hub/sleipnir/src/serve/merges.rs"
-executor = "crates/hub/sleipnir/src/serve/merges.rs::merges_looked"
-settings = "jobs.sizing.merge"
-view = "jobs why"
-tests = ["crates/hub/forseti/src/settle/tests.rs", "crates/hub/forseti/src/sim.rs"]
 
 [[control_loop]]
 name = "pace"

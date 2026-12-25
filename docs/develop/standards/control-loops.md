@@ -110,7 +110,7 @@ never sleeps.
 ## Doing it right
 
 ```rust
-impl styri::Loop for Settle {
+impl styri::Loop for Merge {
     type State = State; type Facts = Facts; type Event = Event; type Action = Action; type Reason = Reason;
     type Targets = Targets; type Settings = Settings;
     fn step(s: &State, f: &Facts, e: &Event, t: &Targets, k: &Settings) -> (State, Vec<Decision<Action, Reason>>) { … }
@@ -118,16 +118,13 @@ impl styri::Loop for Settle {
 
 // The owner, on each event:
 let facts = self.look(b);                       // one read of every signal
-let (next, decisions) = Settle::step(&self.sched, &facts, &event, &targets, &settings);
+let (next, decisions) = Merge::step(&self.sched, &facts, &event, &targets, &settings);
 self.sched = next;                              // the one writer commits
 for d in decisions {
     self.trace.push(&d);                        // the reason, for `jobs why`
     self.acted(d);                              // act, check, then record; a failure comes back as an event
 }
 ```
-
-The first loop in this shape is the output pool's settle scheduler (`forseti::settle`, [sleipnir](../sleipnir.md), "The
-settle scheduler").
 
 **Enforced by:** the types (`Decision::new` takes a reason, `Band::new` takes two levels, `Backoff` has no wait of 0),
 the conformance test, and the scanner (`cargo xtask standards`, `xtask/src/standards/loops.rs`) on each

@@ -262,6 +262,8 @@ impl Fx {
         })
         .await
         .unwrap();
+        // these tests judge a complete answer: a query waits for the passes and checks that it starts
+        p.set_gate_wait(BOUND);
         self.p = Some(Arc::new(p));
     }
 
@@ -416,9 +418,8 @@ fn a_save_while_a_worktree_joins_the_watch_is_not_lost() {
             clock::blocking(move |b| saman::recv(b, &came).unwrap())
                 .await
                 .unwrap();
-            // the second one seeds the tree meanwhile
+            // the second one seeds the tree meanwhile, and waits for that
             fx.ask(&fx.tree).await;
-            fx.p().settle_trees().await;
             write(b, &fx.tree, "core/f1.el", "meanwhile");
             let_go.send(()).unwrap();
             let v = real_bound("the first query answers", joins).await.unwrap();

@@ -7,7 +7,8 @@
 //! in it is derived from the checkout (the vectors live in the machine-wide cache, `cache::VectorCache`, keyed by
 //! content).
 
-/// The schema's version. Bump it with every change to [`SCHEMA`]: a store of another version is rebuilt.
+/// The schema's version. Bump it with every change to [`SCHEMA`], with a step in [`SCHEMA_CHAIN`] or a new base there: a store
+/// that no step reaches is rebuilt.
 /// 10: Hrafn h6 (the snapshot owner and the one admission): `file.parsed`, `tree.why`, the `instance` meta row.
 /// 11: Hrafn h7 (the sparse n-gram index): `ngram_seg`, `ngram_blob`, `ngram_post`; its weight table is
 /// [`crate::ngram::WEIGHTS_VERSION`], so a new table moves this version too.
@@ -23,7 +24,13 @@
 /// again at every query beside `tree.head`.
 /// 16: `tree.state` is `seeding` or `seeded` alone: what the watcher missed is not a fact of the store (a restart begins
 /// with a doubt of every tree). `unreadable`: the files that are there and cannot be read (`unread.rs`).
-pub const SCHEMA_VERSION: u32 = 16;
+/// 17: `file_owed`: a question reads the files that wait for their parse from an index of them alone.
+pub const SCHEMA_VERSION: u32 = 17;
+
+/// The oldest version that a step brings up to date; an older store is made again.
+const BASE: u32 = 16;
+
+const STEP_17: &str = "create index file_owed on file(tree, path) where owed = 1;";
 
 /// The folder of the projects' stores under the hub's state: `<state>/code/<id>.db`.
 pub const CODE_DIR: &str = "code";
@@ -170,6 +177,7 @@ create table file(
 ) without rowid;
 create index file_blob on file(blob);
 create index file_parse on file(parse);
+create index file_owed on file(tree, path) where owed = 1;
 
 create table chunk(
   id integer primary key,
@@ -308,15 +316,19 @@ fn create() -> String {
     SCHEMA.to_string()
 }
 
-/// The code index's schema chain: derived (rebuilt from the tree, no backup), base [`SCHEMA_VERSION`], the number in
-/// `meta.schema`. The next change adds a step here, or moves the base up.
+/// The code index's schema chain: derived (rebuilt from the tree, no backup), base `BASE`, the number in `meta.schema`. The
+/// next change adds a step here, or moves the base up.
 pub static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
     file: "code.db",
     place: urdr::schema::Place::Pattern(urdr::schema::Root::State, "code/*.db"),
     class: urdr::schema::Class::Derived,
-    base: SCHEMA_VERSION,
+    base: BASE,
     create,
-    steps: &[],
+    steps: &[urdr::schema::Step {
+        to: 17,
+        up: urdr::schema::Up::Sql(STEP_17),
+        foreign_keys_off: false,
+    }],
     refill: urdr::schema::Refill::OwnerPass,
     commit: None,
 };

@@ -3,9 +3,13 @@
 //! (`gate`) does that when the question itself comes. So a "no" can be a "yes" a moment later, and a "yes" is of the rows
 //! that a question finds.
 //!
+//! One thing it starts, after the answer: a worktree that is not open is opened. Who asks here goes to the files on a "no",
+//! so no question about that worktree would ever come and open it.
+//!
 //! The words of a "no" are those of an answer that lags (`runstav::methods::search::not_known`): one owner says what the
 //! index cannot know. A pause of the user is no reason: it holds the vectors, and the rows go on.
 
+use super::overlays::First;
 use super::*;
 use crate::index::{AnswerOp, CanAnswer};
 use crate::search::methods::wire_lags;
@@ -21,9 +25,30 @@ const HEADED: [hrafn::Lang; 3] = [
 ];
 
 impl Project {
-    /// Whether the question Q about this project has a complete answer now; else why not, in words.
-    pub async fn can_answer(&self, q: &CanAnswer) -> Result<Result<(), String>, ProjectError> {
-        let (view, mut lags) = self.standing(&q.root).await?;
+    /// Whether the question Q about this project has a complete answer now; else why not, in words. A worktree that is not
+    /// open is opened in the background, and TOUCHED is asked only then: whether an agent's sandbox worked in it
+    /// ([`Project::view_for`]).
+    pub async fn can_answer(
+        &self,
+        q: &CanAnswer,
+        touched: impl Future<Output = bool>,
+    ) -> Result<Result<(), String>, ProjectError> {
+        let (view, lags, closed) = self.standing(&q.root).await?;
+        let said = self.rows_answer(q, view, lags).await;
+        if let Some(tree) = closed {
+            let door = hrafn::DoorKind::for_tree(touched.await);
+            self.inner.open_soon(tree, door, First::Rows);
+        }
+        said
+    }
+
+    /// Whether the rows of VIEW, of which LAGS is behind as a whole, have all that Q asks.
+    async fn rows_answer(
+        &self,
+        q: &CanAnswer,
+        view: hrafn::View,
+        mut lags: Vec<Lagging>,
+    ) -> Result<Result<(), String>, ProjectError> {
         let found = held(&self.inner.store, view, q.paths.clone()).await?;
         if let Some(path) = found.missing.first() {
             return Ok(Err(format!("the index has no file at {path}")));
@@ -58,8 +83,12 @@ impl Project {
         Ok(w::not_known(&wire_lags(&lags)).map_or(Ok(()), Err))
     }
 
-    /// The view that answers for ROOT, and what of it is behind as a whole.
-    async fn standing(&self, root: &Path) -> Result<(hrafn::View, Vec<Lagging>), ProjectError> {
+    /// The view that answers for ROOT, what of it is behind as a whole, and the worktree of ROOT when nothing brings its rows
+    /// up: it is not open since the hub began, or it has no rows and no job that makes them.
+    async fn standing(
+        &self,
+        root: &Path,
+    ) -> Result<(hrafn::View, Vec<Lagging>, Option<hrafn::TreeSpec>), ProjectError> {
         let inner = &self.inner;
         let mut lags = Vec::new();
         if hrafn::state::index_state(&inner.store).await? != hrafn::state::IndexState::Idle
@@ -69,19 +98,26 @@ impl Project {
             lags.push(Lagging::of(LagWhy::BasePass));
         }
         let (given, main) = (root.to_path_buf(), inner.base.clone());
-        let found = clock::blocking(move |b| tree_of(b, &given, &main))
-            .await
-            .map_err(io::Error::other)??;
-        let Some((root, git)) = found else {
-            return Ok((hrafn::View::Base, lags));
+        let found = clock::blocking(move |b| {
+            tree_of(b, &given, &main)?
+                .map(|(root, git)| crate::search::key::checkout(b, &root, &git))
+                .transpose()
+        });
+        let Some(tree) = found.await.map_err(io::Error::other)?? else {
+            return Ok((hrafn::View::Base, lags, None));
         };
-        let key = crate::search::key::worktree_key(&root, &git);
+        let key = tree.key.clone();
         let row = inner
             .store
             .trees()
             .await?
             .into_iter()
             .find(|t| t.key == key);
+        let idle = |t: hrafn::TreeId| inner.live(t, |l| l.jobs == 0);
+        let closed = !inner.tracks.known(&key)
+            || row
+                .as_ref()
+                .is_none_or(|t| t.stage != hrafn::TreeStage::Seeded && idle(t.id));
         let view = match row {
             Some(t) if t.stage == hrafn::TreeStage::Seeded => {
                 if !inner.tracks.settled(&key) {
@@ -94,7 +130,7 @@ impl Project {
                 hrafn::View::Base
             }
         };
-        Ok((view, lags))
+        Ok((view, lags, closed.then_some(tree)))
     }
 
     /// The files of VIEW in PATHS (none: all) that are there and cannot be read.

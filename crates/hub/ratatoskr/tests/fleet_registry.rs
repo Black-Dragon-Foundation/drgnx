@@ -20,7 +20,7 @@ use holl::runners::registry::{Cfg, MemStore, RegError, Registry, Store};
 use holl::runners::transport::OpensshTransport;
 use runstav::methods::runners::AddParams;
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -77,22 +77,14 @@ struct Hub {
 
 /// A registry over the real transport, a queue and records in memory; its bundle folder holds the shared `sleipnir`
 /// (a `test-hooks` build) for this machine's architecture. HUB_BOOT is the boot id the hub says is its machine's.
-fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
-    let share =
-        stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
+async fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
+    let share = crate::fleet_root::share(b);
     let dir = tempfile::tempdir().unwrap();
     let bundles: PathBuf = dir.path().join("bundles").join(std::env::consts::ARCH);
     eitri::fs::create_dir_all(b, &bundles).unwrap();
-    eitri::fs::copy(
-        b,
-        Path::new(&share).join("sleipnir"),
-        bundles.join("sleipnir"),
-    )
-    .expect("fleet.sh test puts sleipnir in the share");
-    // the other files of the bundle's list (the hub copies none of a bundle that lacks one; these runs use none of them)
-    let px = format!("drgnx-px-{}-linux-musl", std::env::consts::ARCH);
-    for name in ["drgnx-key", "drgnx-njosn", "drgnx-view", px.as_str()] {
-        eitri::replace_file(b, &bundles.join(name), b"unused").unwrap();
+    // the real programs: the health check of a new runner runs a job with them
+    for name in crate::fleet_root::programs() {
+        eitri::fs::copy(b, share.join(&name), bundles.join(&name)).unwrap();
     }
     let (queue, events) = Queue::for_test(
         b,
@@ -104,6 +96,12 @@ fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
             disks: urdr::disk::Disks::default(),
         },
     );
+    // as the hub's start does: a queue that has not run its restore holds every ask, and `add` then ends as "the job store
+    // is too slow"
+    queue
+        .restore_owned(Default::default(), Default::default())
+        .await
+        .unwrap();
     let run = dir.path().join("run");
     eitri::fs::create_dir_all(b, &run).unwrap();
     let store = Arc::new(MemStore::default());
@@ -144,6 +142,12 @@ fn add_params(name: &str, root: &str) -> AddParams {
         .unwrap()
 }
 
+/// The folder of the runner's roots, on which its `serve` can make a job's layers. The home folder of a fake runner is on
+/// the container's own overlay: the kernel puts no upper folder there, and the layer of a job's tree has no other way.
+fn base(b: &saman::Blocking) -> String {
+    sh(b, "r1", crate::fleet_root::BASE)
+}
+
 /// The runner's home folder.
 fn home(b: &saman::Blocking) -> String {
     sh(b, "r1", "echo $HOME")
@@ -153,7 +157,7 @@ mod registry {
     use super::*;
 
     /// [C] `add` takes a host through probe and the contract, copies the bundle for its architecture, pulls the image by
-    /// digest, benches it, records it and links it: the queue's row says `ready` once its `hello-ok` came. (Warming the
+    /// digest, benches it, records it and links it: the queue's row says `ready` once its health check passed. (Warming the
     /// caches needs a project's jobs, which come with the hub's sync.)
     #[test]
     #[ignore = "fleet"]
@@ -161,8 +165,8 @@ mod registry {
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let img = image(b, "r1");
-                let root = format!("{}/reg-add", home(b));
-                let mut h = hub(b, "not-this-machine", vec![img.clone()]);
+                let root = format!("{}/reg-add", base(b));
+                let mut h = hub(b, "not-this-machine", vec![img.clone()]).await;
                 let added = h.reg.add(add_params("rone", &root)).await.expect("add");
                 assert_eq!(added.name, "rone");
                 assert_eq!(added.arch, std::env::consts::ARCH);
@@ -194,14 +198,32 @@ mod registry {
                     format!("sha256:{digest}")
                 );
                 assert_eq!(h.store.list().await.unwrap().len(), 1);
-                // linked: the queue's row is `ready` once hello-ok has been taken in
+                // linked and proven: the queue's row is `ready` once hello-ok has been taken in and the health check of the
+                // new bundle, which a tick starts, has passed
                 let q = h.queue.clone();
                 let events = &mut h.events;
+                let mut told = String::new();
                 skuld::wait_until_async("the runner ready in the queue", WAIT, || {
                     while let Ok(ev) = events.try_recv() {
+                        if let LinkEvent::Lost { why, .. } = &ev {
+                            panic!("the link was lost: {why}");
+                        }
                         q.on_link(ev, now());
                     }
-                    std::future::ready(q.runner_on_owner("rone").filter(|r| r.state.is_ready()))
+                    q.tick(now());
+                    let r = q.runner_on_owner("rone").expect("rone's row");
+                    // the open step, in the log each time it changes; a health check that ended red ends the wait
+                    let text = r.state.text();
+                    if text != told {
+                        annall::eline!("rone: {text}");
+                        told.clone_from(&text);
+                    }
+                    assert!(
+                        !text.contains("health check failed"),
+                        "{text}\n{}",
+                        sh(b, "r1", &format!("cat {root}/jobs/*/result.json || true"))
+                    );
+                    std::future::ready(r.state.is_ready().then_some(r))
                 })
                 .await;
                 h.reg.remove("rone").await.expect("remove");
@@ -232,7 +254,7 @@ mod registry {
                 ),
             );
             let root = format!("{}/reg-refuse", home(b));
-            let h = hub(b, "not-this-machine", vec![]);
+            let h = hub(b, "not-this-machine", vec![]).await;
             let refused = h.reg.add(add_params("rone", &root)).await;
             sh(b, "r1",&format!("rm -f {conf}"));
             let Err(RegError::Refused(text)) = refused else {
@@ -255,7 +277,7 @@ mod registry {
             saman::block_on_current(async move {
                 let boot = sh(b, "r1", "cat /proc/sys/kernel/random/boot_id");
                 let root = format!("{}/reg-own", home(b));
-                let h = hub(b, &boot, vec![]);
+                let h = hub(b, &boot, vec![]).await;
                 let refused = h.reg.add(add_params("rone", &root)).await;
                 let Err(RegError::Refused(text)) = refused else {
                     panic!("expected a refusal, got {refused:?}");
@@ -279,15 +301,15 @@ mod registry {
         saman::entry(|b| saman::block_on_current(async move {
             let img = image(b, "r1");
             let root = format!("{}/reg-remove", home(b));
-            let h = hub(b, "not-this-machine", vec![]);
+            let h = hub(b, "not-this-machine", vec![]).await;
             h.reg.add(add_params("rone", &root)).await.expect("add");
             // something of ours (our prefix, our label, our unit) is running, and something that isn't
             sh(
                 b,
                 "r1",
                 &format!(
-                    "podman run -d --pull=never --name drgnx-leftover --label drgnx.runner=hub {img} sleep 600 >/dev/null 2>&1 </dev/null; \
-                 podman run -d --pull=never --name keep-other {img} sleep 600 >/dev/null 2>&1 </dev/null; \
+                    "podman run -d --network=none --pull=never --name drgnx-leftover --label drgnx.runner=hub {img} sleep 600 >/dev/null 2>&1 </dev/null; \
+                 podman run -d --network=none --pull=never --name keep-other {img} sleep 600 >/dev/null 2>&1 </dev/null; \
                  systemd-run --user --quiet --unit drgnx-leftover-unit sleep 600 >/dev/null 2>&1 </dev/null"
                 ),
             );

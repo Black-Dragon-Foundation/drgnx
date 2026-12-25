@@ -206,11 +206,9 @@ mod copies;
 #[cfg(target_os = "linux")]
 mod disk_owners;
 mod disk_pass;
-mod give_back;
 mod gone_entries;
 mod hand;
 mod idle;
-mod lease_again;
 mod net_watch;
 mod no_inputs;
 mod one_writer;
@@ -227,8 +225,8 @@ mod ready;
 mod record;
 mod refused_starts;
 mod reread;
+mod results;
 mod returned;
-mod stop_sync;
 mod trigger;
 mod wire;
 
@@ -764,10 +762,21 @@ fn spec_with_target() -> forseti::JobSpec {
 
 /// Offers SPEC's attempt to S and starts it; the frames the start gives.
 fn offer_and_start(b: &saman::Blocking, s: &mut Serve<Out>, out: &Out, spec: &forseti::JobSpec) {
+    offer_and_start_as(b, s, out, spec, &jr());
+}
+
+/// [`offer_and_start`] for the attempt R.
+fn offer_and_start_as(
+    b: &saman::Blocking,
+    s: &mut Serve<Out>,
+    out: &Out,
+    spec: &forseti::JobSpec,
+    r: &JobRef,
+) {
     s.handle(
         b,
         Frame::Job {
-            r: jr(),
+            r: r.clone(),
             spec: Box::new(spec.clone()),
             priority: forseti::Priority::P3,
             expected: None,
@@ -784,7 +793,7 @@ fn offer_and_start(b: &saman::Blocking, s: &mut Serve<Out>, out: &Out, spec: &fo
     s.handle(
         b,
         Frame::Start {
-            r: jr(),
+            r: r.clone(),
             image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
@@ -822,39 +831,6 @@ fn ended_lend(
         .clone()
 }
 
-/// [D] (the proof run of 2026-12-13: nothing said which folder a cold build got) An attempt's outputs are lent, the
-/// runner keeps what it did in the attempt's folder (`lend.json`), and its result returns it as `lend`: each folder, warm or
-/// cold, and the rule that chose it.
-#[test]
-fn an_attempt_records_the_folders_it_was_lent_and_returns_them_in_its_result() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, out, _calls, up) = serve(b, d.path());
-        hello(b, &mut s);
-        out.take();
-        offer_and_start(b, &mut s, &out, &spec_with_target());
-        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
-        let kept = eitri::read_string(
-            b,
-            std::path::Path::new(&dir.join(crate::sync::outputs::LEND_FILE)),
-            eitri::SMALL_FILE,
-        )
-        .unwrap();
-        let fact: crate::sync::outputs::Lend = serde_json::from_str(&kept).unwrap();
-        let crate::sync::outputs::Lend::Lent { folders, .. } = fact else {
-            panic!("a pooled stage is lent a folder: {kept}");
-        };
-        assert_eq!(folders.len(), 1);
-        assert_eq!(folders[0].folder, "o1");
-        assert!(!folders[0].warm, "the first folder is new");
-        assert_eq!(folders[0].pick, crate::sync::outputs::Pick::New);
-        let lend = ended_lend(b, &mut s, &out, &up, &dir);
-        assert_eq!(lend["outcome"], "lent", "{lend}");
-        assert_eq!(lend["folders"][0]["folder"], "o1");
-    })
-    .unwrap();
-}
-
 /// [D] (desktop, 2026-12-24: a borrow of 144 s, and no row said which part of it) The probe of the file system inside a
 /// borrow has a phase row of its own, before the row of the whole borrow.
 #[test]
@@ -876,24 +852,15 @@ fn the_probe_inside_a_borrow_has_its_own_phase_row() {
     .unwrap();
 }
 
-/// The partition of SPEC's output under ROOT, broken: its lock file is a directory, so no choice can be made in it.
-fn break_partition(b: &saman::Blocking, root: &Path, src: &Path, spec: &forseti::JobSpec) {
-    use crate::sync::outputs::{Pool, key_of};
-    let decl = spec.derived.outputs[0].clone();
-    let mut pool = Pool::open(b, root, 1).unwrap();
-    let k = key_of(spec, &decl, &[]);
-    let l = pool.borrow(b, &k, &decl, src, "w", &[]).unwrap();
-    let part = l.path.parent().unwrap().parent().unwrap().to_path_buf();
-    drop(l);
-    let lock = part.join("lock");
-    eitri::fs::remove_file(b, &lock).unwrap();
-    eitri::fs::create_dir_all(b, &lock).unwrap();
+/// The folder of the parts under ROOT, broken: it is a file, so no start can be made.
+fn break_parts(b: &saman::Blocking, root: &Path) {
+    eitri::fs::write(b, root.join("parts"), b"").unwrap();
 }
 
-/// [D] An attempt whose pool fails on a file at its start builds in folders of its own, and its result says so with the
+/// [D] A build that gets no start for a file error builds in folders of its own, and its result says so with the
 /// typed reason, not only the runner's log.
 #[test]
-fn a_pool_that_fails_at_the_start_is_a_private_outputs_fact_in_the_result() {
+fn a_build_with_no_start_has_a_private_outputs_fact_in_its_result() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, _calls, up) = serve(b, d.path());
@@ -901,7 +868,7 @@ fn a_pool_that_fails_at_the_start_is_a_private_outputs_fact_in_the_result() {
         let spec = spec_with_target();
         hello(b, &mut s);
         out.take();
-        break_partition(b, &root, d.path(), &spec);
+        break_parts(b, &root);
         offer_and_start(b, &mut s, &out, &spec);
         let dir = attempts::dir(&root, "j1", 1);
         let lend = ended_lend(b, &mut s, &out, &up, &dir);
@@ -925,8 +892,8 @@ fn a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records() 
         let spec = spec_with_target();
         hello(b, &mut s);
         out.take();
-        // the pool fails on a file: this attempt builds in a folder of its own
-        break_partition(b, &root, d.path(), &spec);
+        // no start can be made: this attempt builds in a folder of its own
+        break_parts(b, &root);
         offer_and_start(b, &mut s, &out, &spec);
         let dir = attempts::dir(&root, "j1", 1);
         let own = dir.join("outputs").join("target");
@@ -938,93 +905,21 @@ fn a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records() 
             eitri::fs::present(b, &own),
             "kept until the hub collects it"
         );
-        s.settle_due = false;
+        s.look_due = false;
         s.handle(b, Frame::Done { r: jr() });
         assert!(
             !eitri::fs::present(b, &own),
             "the private output folder goes at the collect"
         );
         assert!(
-            s.settle_due,
-            "an attempt that leaves the live map owes the settle: a layer its lease held ends there"
+            s.look_due,
+            "an attempt that leaves the live map owes a look: the parts that it held go there"
         );
         assert!(eitri::fs::present(b, dir.join(RESULT)), "the result stays");
         assert!(
             eitri::fs::present(b, dir.join(attempts::LOG)),
             "the log stays"
         );
-    })
-    .unwrap();
-}
-
-/// [D] (the proof run of 2026-12-13: the guard took the warm gate folder under the quota) The guard's plan names the rule
-/// that chose each pool folder (`Why::Folder`), and the newest folder of each stage is a queued pin of the plan.
-#[test]
-fn a_planned_pool_folder_names_its_rule_and_each_stages_newest_is_pinned() {
-    saman::entry(|b| {
-        use crate::sync::outputs::{Pool, key_of};
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().join("root");
-        let spec = spec_with_target();
-        let decl = spec.derived.outputs[0].clone();
-        let k = key_of(&spec, &decl, &[]);
-        let mut pool = Pool::open(b, &root, 4).unwrap();
-        let tree: Vec<(String, String)> = vec![];
-        let mut lend = |stage: &str| {
-            let l = pool
-                .borrow_all(
-                    b,
-                    &[(k.clone(), decl.clone())],
-                    d.path(),
-                    ("w", stage, ""),
-                    &tree,
-                )
-                .unwrap()
-                .remove(0);
-            eitri::replace_file(b, std::path::Path::new(&l.path.join("f")), b"built").unwrap();
-            l
-        };
-        let (old, new) = (lend("build"), lend("build"));
-        let (old_id, new_id) = (old.id.clone(), new.id.clone());
-        pool.release(b, old, "w", &tree).unwrap();
-        pool.release(b, new, "w", &tree).unwrap();
-        use forseti::disk::plan::{Evict, Why as PlanWhy};
-        let mut plan = vec![
-            Evict {
-                id: old_id.clone(),
-                step: 2,
-                why: PlanWhy::Quota,
-                score: None,
-                rule: "disk.quota".into(),
-            },
-            Evict {
-                id: "image:abc".into(),
-                step: 2,
-                why: PlanWhy::Quota,
-                score: None,
-                rule: "disk.quota".into(),
-            },
-        ];
-        super::disk::name_folder_rules(b, &root, &mut plan);
-        assert_eq!(
-            plan[0].why,
-            PlanWhy::Folder(
-                forseti::disk::FolderRule::NotNewest,
-                Box::new(PlanWhy::Quota)
-            )
-        );
-        assert_eq!(plan[1].why, PlanWhy::Quota, "no pool folder: as it was");
-        let reg = crate::sync::register::Register::open(b, &root).unwrap();
-        let items = reg.items();
-        // a job of no toolchain (a host stage) has none to be dead
-        let kept = crate::sync::outputs::best_per_stage(
-            &root,
-            &reg,
-            items.iter().map(|i| i.id.as_str()),
-            &BTreeSet::new(),
-        );
-        assert_eq!(kept, BTreeSet::from([new_id]), "only the stage's newest");
-        assert!(!kept.contains(&old_id));
     })
     .unwrap();
 }
@@ -1749,6 +1644,11 @@ fn serve_start_resumes_what_was_paused() {
 
 /// Item REL of KIND, last used at LAST_USED (epoch seconds), made under the runner folder of D and registered.
 fn put(b: &saman::Blocking, d: &Path, rel: &str, kind: ItemKind, last_used: u64) {
+    put_of(b, d, rel, kind, last_used, GB);
+}
+
+/// [`put`], of BYTES.
+fn put_of(b: &saman::Blocking, d: &Path, rel: &str, kind: ItemKind, last_used: u64, bytes: u64) {
     let root = d.join("root");
     eitri::fs::create_dir_all(b, root.join(rel)).unwrap();
     eitri::replace_file(b, std::path::Path::new(&root.join(rel).join("f")), b"bytes").unwrap();
@@ -1757,7 +1657,7 @@ fn put(b: &saman::Blocking, d: &Path, rel: &str, kind: ItemKind, last_used: u64)
         kind,
         owner: "p".into(),
         machine: String::new(),
-        bytes: GB,
+        bytes,
         last_used,
         created: last_used,
         name: None,
@@ -2413,106 +2313,24 @@ fn an_order_from_the_hub_is_rechecked_and_answered() {
     .unwrap();
 }
 
-/// [D] pure (runner disk spec §7): the disk policy sets the output pool, not `runner.conf`: `max-folders` folders a
-/// partition (6 by default) and `share-copy-cap` a plain copy.
+/// [D] pure (runner disk spec §7): the setting `disk.share-copy-cap` moves the most bytes that a build copies where files are
+/// neither cloned nor overlaid; the built-in is 2 GiB.
 #[test]
-fn the_runner_conf_sets_the_output_pool() {
-    use super::platform::pool_limits;
+fn a_setting_moves_the_copy_cap() {
     use forseti::disk::policy::{RawPolicy, Size, resolve};
     const GB: u64 = 1_000_000_000;
-    let raw = RawPolicy {
-        max_folders: Some(3),
+    let cap = |raw: &RawPolicy| {
+        let role = forseti::MachineRole::Dedicated;
+        resolve(1000 * GB, role, raw, Default::default())
+            .0
+            .share_copy_cap
+    };
+    assert_eq!(cap(&RawPolicy::default()), 2 << 30);
+    let set = RawPolicy {
+        share_copy_cap: Some(Size::Bytes(GB)),
         ..RawPolicy::default()
     };
-    let set = resolve(
-        1000 * GB,
-        forseti::MachineRole::Dedicated,
-        &raw,
-        Default::default(),
-    )
-    .0;
-    assert_eq!(pool_limits(&set), (3, 2 << 30));
-    let builtin = resolve(
-        1000 * GB,
-        forseti::MachineRole::Dedicated,
-        &RawPolicy::default(),
-        Default::default(),
-    )
-    .0;
-    assert_eq!(pool_limits(&builtin), (6, builtin.share_copy_cap));
-    assert_eq!(
-        builtin.share_copy_cap,
-        2 << 30,
-        "the built-in copy cap is 2 GiB"
-    );
-    // the setting `disk.share-copy-cap` moves it
-    let set = resolve(
-        1000 * GB,
-        forseti::MachineRole::Dedicated,
-        &RawPolicy {
-            share_copy_cap: Some(Size::Bytes(GB)),
-            ..RawPolicy::default()
-        },
-        Default::default(),
-    )
-    .0;
-    assert_eq!(set.share_copy_cap, GB);
-}
-
-/// [D] A job whose stage declares an output waits, naming it (`OutputBusy`), while every folder of the output's pool
-/// is held: its start gives it back, and nothing of it stays here. Once one is free again its next offer starts.
-#[test]
-fn a_job_waits_with_output_busy_while_every_pool_folder_is_held() {
-    saman::entry(|b| {
-        use crate::sync::outputs::{Pool, key_of};
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, out, calls, _) = serve(b, d.path());
-        let root = d.path().join("root");
-        // one folder a partition: the policy's `max-folders`
-        let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
-        let mut one = reg.policy_or_builtin(1000 * GB, forseti::MachineRole::Dedicated);
-        one.max_folders = 1;
-        reg.set_policy(b, &one).unwrap();
-        drop(reg);
-        let mut spec = super::tests_spec();
-        spec.derived.outputs = vec![forseti::OutputDecl {
-            name: "target".into(),
-            path: "target".into(),
-            point: forseti::Point::Env("OUT_DIR".into()),
-            mtime: true,
-            reuse: forseti::Reuse::Always,
-            trim: forseti::TrimDecl::default(),
-        }];
-        let decl = spec.derived.outputs[0].clone();
-        let mut pool = Pool::open(b, &root, 1).unwrap();
-        // (a job of the same stage: a stage holds at most `max-folders` folders, and takes no other stage's)
-        let held = pool
-            .borrow_all(
-                b,
-                &[(key_of(&spec, &decl, &[]), decl.clone())],
-                d.path(),
-                ("other", &spec.name, ""),
-                &[],
-            )
-            .unwrap();
-        hello(b, &mut s);
-        out.take();
-        offer_and_start(b, &mut s, &out, &spec);
-        let frames = out.take();
-        assert!(
-            matches!(
-                frames.first(),
-                Some(Frame::Refuse { reason: Some(forseti::WaitReason::OutputBusy { output }), .. })
-                    if output == "target"
-            ),
-            "{frames:?}"
-        );
-        assert!(s.live.is_empty() && saman::lock(&calls).launched.is_empty());
-        drop(held);
-        offer_and_start(b, &mut s, &out, &spec);
-        assert_eq!(saman::lock(&calls).launched.len(), 1);
-    })
-    .unwrap();
+    assert_eq!(cap(&set), GB);
 }
 
 /// [D] A guard pass registers what slots left under `slots-target/` as idle build dirs and removes them: build output

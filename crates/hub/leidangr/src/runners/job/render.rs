@@ -64,10 +64,16 @@ fn requeue(r: &Requeue) -> std::borrow::Cow<'static, str> {
         Requeue::AfterFreeze => {
             "its attempt failed after its runner froze it; it runs once more (no fail counted)"
         }
+        Requeue::AsBuild => {
+            "its tool compiled in place of using its build's result: it runs one time more, as a build"
+        }
         Requeue::Stalled => {
             "its attempt stalled (no progress for its stall limit); it runs once more"
         }
         Requeue::Setup => "its attempt could not start on its runner (infra: setup); it runs again",
+        Requeue::DiskFull => {
+            "its runner stopped it because the disk was full (infra: disk); it runs again when there is space"
+        }
         Requeue::NotStarted => "the jobs service restarted before its start here, which never ran",
         Requeue::HubRestarted => "the jobs service restarted; it is still queued",
         Requeue::Rebooted => "its machine started again while it was frozen: it runs again",
@@ -158,6 +164,7 @@ pub fn phase(p: &Phase) -> String {
                 super::super::queue::wait_text(r)
             ),
             How::Lost(r) => format!("infra: runner {r} lost"),
+            How::BuildLost { why } => format!("infra: {why}"),
             How::HubRestarted => "infra: the jobs service restarted".into(),
             How::ProcessLost(super::phase::Lost::ProcessGone) => {
                 "infra: the jobs service restarted, and the job's process was gone. Its work can be half done: look at what it wrote, then start it again".into()

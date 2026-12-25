@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub const META: &str = "attempt.json";
+pub use crate::linux::jobexec::META;
 pub const LOG: &str = "log";
 
 /// Whether the hub's list NAMED names R: the whole reference, the nonce included, never the job's id and attempt alone.
@@ -137,6 +137,32 @@ pub fn write_record(
     let mut meta = read_meta(b, dir)?;
     meta.record = record.clone();
     write_meta(b, dir, &meta)
+}
+
+/// What an attempt (META) wrote for itself only, as paths in its folder: its `/tmp`, its layers and mount folders, its copies
+/// of the tree and the private folders of its declared outputs. Nothing reads them once its record is closed. The log, the
+/// result, the records and what it gives back (`returned.*`) are not scratch.
+pub fn scratch(meta: &Meta) -> Vec<PathBuf> {
+    use std::path::Component;
+    let own = [
+        "tmp",
+        "cow",
+        "ro",
+        "tree",
+        "tree.upper",
+        "tree.work",
+        super::BASE,
+    ];
+    let outputs = meta.spec.derived.outputs.iter().filter_map(|d| {
+        // a declared name is one plain folder name; any other is no folder of ours
+        let mut parts = Path::new(&d.name).components();
+        matches!(
+            (parts.next(), parts.next()),
+            (Some(Component::Normal(_)), None)
+        )
+        .then(|| Path::new(super::platform::OUTPUTS_DIR).join(&d.name))
+    });
+    own.iter().map(PathBuf::from).chain(outputs).collect()
 }
 
 /// One attempt folder as `serve` finds it.

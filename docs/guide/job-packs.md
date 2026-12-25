@@ -333,24 +333,36 @@ A project adds its own under `.drgnx/presets/NAME.toml` (same schema); one of th
 
 ### Reused output folders
 
-The output folders a preset declares are **pooled** on a runner: a job borrows a folder an earlier job built in, so
-the tool rebuilds only what changed (a gate never borrows an author's folder, and a folder tied to lock files is
-reused only for the same lock files). When every folder is in use the job waits, and `jobs why` says which output.
+What a build leaves in the output folders that its preset declares is kept on the runner as the **result** of that build. A
+result never changes. The next build of the same stage starts from the newest result of its share, so the tool rebuilds only
+what changed (a gate never reads what an author built, and an output tied to lock files is read only for the same lock
+files). Any number of jobs start from one result at once, and no job waits for another one's folder.
 A stage that must always build from scratch sets `outputs-pool = false`. A job with keys always gets fresh folders.
 
-A stage takes its own last folder first, then a folder no stage has claimed. Stages whose builds are alike can name one
-`outputs-share = "NAME"`: a free folder that a stage of the same NAME built in comes before a new, cold folder, and when it is
-closer to the job's tree than the stage's own last folder (the stage that just built this tree) the job starts a new folder
-as a copy of it, so it compiles only what its own stage adds. A new folder copies a folder of its own share only, never the
-folder of another share. Any number of jobs may copy one folder at once. drgnx's `build`,
-`nextest` and `doctest` share `compiled`; `clippy` and `check` share `metadata`. `jobs why` names, for each attempt, the folder its runner lent and the rule that chose it.
+Stages whose builds are alike can name one `outputs-share = "NAME"`: a build starts from the newest result that a stage of
+the same NAME left, so it compiles only what its own stage adds. A stage that names no share is its own share. drgnx's
+`build`, `nextest` and `doctest` share `compiled`; `clippy` and `check` share `metadata`. `jobs why` names, for each attempt,
+the result that it started from.
 
-`outputs-mode = "scratch"` (default `keep`) on a stage or a command artifact that names an `outputs-share`: the job owns no
-folder. It runs over a view of the newest folder of its share, and the view is dropped at its end, whatever the verdict; the
-folder it viewed stays as it was. Use it for a stage that runs what another stage of the share built (its features and flags
-must be that stage's). `after = ["STAGE"]` on an artifact: the artifact is built after those stages, and each stage that uses
-the artifact needs them too. `after` is for artifacts only; `outputs-mode` and `after` never change an artifact's key. In a scoped check the artifact views the folder of its share
-that the scope of the stage keeping that share uses.
+`outputs-mode` is an old key: this version still reads it and says so in one line, and the next version refuses it. With
+`outputs-mode = "scratch"` a stage starts from the newest result of its share and leaves no result. Write
+`outputs-from = "STAGE"` in its place (below); from an artifact, remove it.
+
+`after = ["STAGE"]` on an artifact: the artifact is built after those stages, and each stage that uses the artifact needs them
+too. `after` is for artifacts only, and it never changes an artifact's key.
+
+**Start from a build.** `outputs-from = "STAGE"` on a stage: it starts from the result that STAGE of the same check
+built, and from no other. It needs STAGE, so you do not write `needs` for it. Both stages keep `outputs-pool` and use one
+toolchain, and STAGE itself starts from no other stage. The stage runs on the machine that has the result. When the result is
+lost before the stage starts, the build runs again as the stage `STAGE-again` of the check (at most
+`jobs.sizing.build-again-max` times, then the stage ends as `infra` with each reason). A stage with `outputs-from` is not
+expected to compile: when its tool compiles, the runner stops it and it runs one time more as a build. Write
+`may-build = true` beside it when the stage must compile a part itself. Neither key changes the stage's key.
+
+A preset says how the tool stops, in `fresh-only`: a script that runs the stage's command as its arguments, where the
+runner sets `DRGNX_NO_COMPILE=1`. It stops the tool before the first unit that is not fresh is compiled, and the last line
+of the job is `drgnx: not fresh: UNIT: REASON`, with a red exit. The `cargo` preset does it for every command that makes
+cargo compile (`build`, `check`, `clippy`, `test`, `nextest`); what a test builds itself is not stopped.
 
 **Build scope.** `scope-from = "STAGE"` on a stage makes `{scope}` in its `run` the packages that the selector of STAGE
 names (`-p A -p B`), or `--workspace` when it names none or the check is a gate; `scope-features = { PKG = ["PKG/feature"] }`

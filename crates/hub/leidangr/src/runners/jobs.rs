@@ -168,6 +168,10 @@ pub async fn why<H: Host>(f: &H, _: &Caller, p: ById) -> Result<Why, Error> {
             .await
             .map_err(owner_error)?
             .quiet_since,
+        lines: q
+            .wait_lines(p.id.as_str(), now)
+            .await
+            .map_err(owner_error)?,
     })
 }
 

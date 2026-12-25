@@ -47,15 +47,29 @@ impl Opening {
         root: &Path,
         by_name: bool,
     ) -> Result<Opening, Error> {
-        let refused = |why: &str| internal(format!("search: {}: {why}", root.display()));
         let opens = ProjectMove::Opens {
             root: root.to_path_buf(),
             by_name,
         };
-        let told = host.project_moved(id, opens).await;
-        let epoch = told
-            .map_err(|why| refused(&why))?
-            .ok_or_else(|| refused("the hub does not open it"))?;
+        let told = Opening::told(host, id, opens).await;
+        told.map_err(|why| internal(format!("search: {}: {why}", root.display())))
+    }
+
+    /// The same with nobody who waits for the project; the hub's reason when it is not to be opened now.
+    pub(super) async fn unasked(
+        host: Arc<dyn Host>,
+        id: &str,
+        root: &Path,
+    ) -> Result<Opening, String> {
+        let root = root.to_path_buf();
+        Opening::told(host, id, ProjectMove::OpensUnasked { root }).await
+    }
+
+    async fn told(host: Arc<dyn Host>, id: &str, opens: ProjectMove) -> Result<Opening, String> {
+        let epoch = host
+            .project_moved(id, opens)
+            .await?
+            .ok_or("the hub does not open it")?;
         Ok(Opening {
             host,
             id: id.to_owned(),
@@ -70,6 +84,15 @@ impl Opening {
         let epoch = self.epoch;
         say(&*self.host, &self.id, ProjectMove::Opened { epoch }).await;
         epoch
+    }
+
+    /// Its project's own open tells how it ended: OPEN is what that gave. An error that came before that open began is told
+    /// here, and the hub takes a second report for nothing.
+    pub(super) fn left_to<T>(mut self, open: &Result<T, Error>) {
+        self.fails = open.as_ref().err().map(|e| match e.code {
+            ErrorCode::NotAllowed => OpenFail::Denied,
+            _ => OpenFail::Index,
+        });
     }
 
     /// It ended with E.

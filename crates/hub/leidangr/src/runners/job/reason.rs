@@ -122,6 +122,10 @@ pub fn end_reason(e: &End) -> EndReason {
         },
         How::WaitedPast { limit_s, .. } => EndReason::WaitedPast { limit_s: *limit_s },
         How::Denied(_) => EndReason::Denied,
+        How::BuildLost { why } => EndReason::Infra {
+            class: "build lost".into(),
+            detail: why.clone(),
+        },
         How::Lost(runner) => EndReason::RunnerLost {
             runner: runner.clone(),
         },

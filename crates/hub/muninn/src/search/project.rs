@@ -119,11 +119,14 @@ pub const FRESH_MS: Duration = Duration::from_millis(150);
 pub const DIFF_LIMIT: usize = 2000;
 /// Worktree overlays a project holds rows for (resident trees); the least recently used one goes first.
 pub const RESIDENT_CAP: usize = 16;
-/// How long a query waits for the checks its gate started (a seed, a re-diff, the watcher's proof): past it the answer
-/// says what lags. A check is bounded by what changed, so this ends a hung one, never a long one.
-pub const GATE_WAIT: Duration = Duration::from_secs(2);
-/// How long the gate waits for a watcher's cookie to come back before it checks the tree itself.
-pub const COOKIE_WAIT: Duration = Duration::from_millis(500);
+/// How long one query waits in all for its rows to be brought up to the checkout (the watcher's proof, a small pass, a
+/// worktree's check): each wait ends with its event, and past this time the answer is of the rows that there are and says
+/// what lags. It is long enough for the row of a file that was saved now, and it is never spent on longer work: while a job
+/// of tier 1 runs that is older than this, the query does not wait for tier 1 at all.
+pub const GATE_WAIT: Duration = Duration::from_millis(150);
+/// The same wait of a request that wants the pass itself and not a quick answer ([`Project::fresh_for_query`]: an import of
+/// vectors, which needs the keys of the files as they are).
+pub const PASS_WAIT: Duration = Duration::from_secs(2);
 /// A tree unused this long loses its rows (it seeds again on its next use).
 pub const TREE_IDLE: Duration = Duration::from_secs(14 * 24 * 3600);
 /// How often removed and idle trees are swept.
@@ -441,9 +444,9 @@ struct Inner {
     store: Arc<CodeStore>,
     /// The state's vector caches, shared with every project of the state.
     caches: Arc<Caches>,
-    /// The fingerprints (hex) whose cache was told the store's live key set, each with the store's generation then
-    /// (keyed by version: a write since, a worktree's rows too, makes it a miss and the set is told again).
-    held: Mutex<HashMap<String, (u64, i64)>>,
+    /// The fingerprints (hex) whose cache was told the store's live key set, each with the store's version then
+    /// (a write since, a worktree's rows too, makes it a miss and the set is told again).
+    held: Mutex<HashMap<String, urdr::Version>>,
     /// The hub's deny-list, read at each check.
     deny: SharedDeny,
     config: Config,
@@ -593,6 +596,12 @@ struct Inner {
     /// Test-hooks: the last thing that a stop or the close of the project had to wait for ([`Project::end_waits`]).
     #[cfg(feature = "test-hooks")]
     end_waits: watch::Sender<Option<EndWait>>,
+    /// Tier 2's loop, when it runs.
+    tier2_task: Mutex<Option<crate::clock::Spawned<()>>>,
+    /// When the job began that has tier 1's turn now; none between two jobs. [`Inner::in_turn`] alone writes it.
+    turn_began: Arc<Mutex<Option<stund::Instant>>>,
+    /// The worktrees (by key) that are being opened: one opening for each ([`Inner::open_soon`]).
+    opening: Mutex<HashSet<String>>,
 }
 
 /// What a stop or the close of a project waits for.
@@ -696,14 +705,13 @@ impl Drop for Inner {
 /// One project's index. Dropping it stops tier 2; its workers exit when their stdin closes.
 pub struct Project {
     inner: Arc<Inner>,
-    tier2: Mutex<Option<crate::clock::Spawned<()>>>,
 }
 
 impl Drop for Project {
     fn drop(&mut self) {
         // every task of the project holds the project (`follow` waits on a view whose sender the project's own caches
         // keep): a task left running keeps the caches, and their writer locks, for good
-        let held = saman::lock(&self.tier2).take();
+        let held = saman::lock(&self.inner.tier2_task).take();
         let jobs: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.jobs));
         let owned: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.owned));
         for h in held.iter().chain(jobs.iter()).chain(owned.iter()) {
@@ -885,8 +893,10 @@ impl Project {
                 tree_hold: Mutex::new(None),
                 #[cfg(feature = "test-hooks")]
                 end_waits: watch::channel(None).0,
+                tier2_task: Mutex::new(None),
+                turn_began: Arc::default(),
+                opening: Mutex::new(HashSet::new()),
             }),
-            tier2: Mutex::new(None),
         };
         p.inner.restate();
         // edits may have happened while the hub was down: no event tells of them, and the commit may not have moved. So a pass
@@ -985,16 +995,7 @@ impl Project {
 
     /// TURN in tier 1's queue; none when it found nothing to write.
     async fn turn(&self, turn: Turn) -> Result<Option<Refresh>, ProjectError> {
-        let held = self.inner.user() == UserState::Stopped;
-        let ran = self.inner.refresh_locked(turn).await?;
-        // a stop holds until the next change
-        if let Some(r) = &ran
-            && self.inner.end_stop(held, r.files_changed).await?
-        {
-            self.start_tier2();
-            self.inner.wake.notify_one();
-        }
-        Ok(ran)
+        self.inner.turn(turn).await
     }
 
     /// Changes when the watcher told of something: tier 1's driver waits on it, then runs [`run_due`](Self::run_due).
@@ -1302,14 +1303,17 @@ impl Project {
     /// nothing of a source after that.
     pub async fn stop(&self) -> Result<(), ProjectError> {
         self.inner.set_user(UserState::Stopped).await?;
-        let running = saman::lock(&self.tier2).take();
+        let running = saman::lock(&self.inner.tier2_task).take();
         self.inner.end_tasks(running.into_iter().collect()).await;
         Ok(())
     }
 
     /// Every task of the project, taken from its owner: tier 2, the worktrees' jobs, and the project's own tasks.
     fn take_tasks(&self) -> Vec<crate::clock::Spawned<()>> {
-        let mut tasks: Vec<_> = saman::lock(&self.tier2).take().into_iter().collect();
+        let mut tasks: Vec<_> = saman::lock(&self.inner.tier2_task)
+            .take()
+            .into_iter()
+            .collect();
         tasks.append(&mut saman::lock(&self.inner.jobs));
         tasks.append(&mut saman::lock(&self.inner.owned));
         tasks
@@ -1371,6 +1375,8 @@ impl Project {
             crate::clock::blocking(move |_b| closer.close()).await,
             "project",
         );
+        // what the project held is freed now: it goes back to the system
+        tier1::give_back_free_pages().await;
     }
 
     /// The root's state as the user sees it: the user's pause or stop first, then what tier 2's one state says.
@@ -1484,6 +1490,12 @@ impl Project {
         self.inner.end_waits.subscribe()
     }
 
+    /// Test-hooks: how many cookies came back that no gate has taken yet.
+    #[cfg(feature = "test-hooks")]
+    pub fn proofs_untaken(&self) -> usize {
+        saman::lock(&self.inner.cookies).len()
+    }
+
     /// Test-hooks: how many hold what the project is made of: this handle, and each task or job that has not ended.
     #[cfg(feature = "test-hooks")]
     pub fn holders(&self) -> usize {
@@ -1492,37 +1504,21 @@ impl Project {
 
     /// Starts tier 2 (once; again when it ended), unless the user stopped it.
     pub fn start_tier2(&self) {
-        if self.inner.user() == UserState::Stopped {
-            return;
-        }
-        let mut t = saman::lock(&self.tier2);
-        if t.as_ref().is_some_and(|h| !h.is_finished()) {
-            return;
-        }
-        let inner = self.inner.clone();
-        let caller = format!("tier2 {}", inner.id);
-        *t = Some(clock::spawn(
-            "search:tier2",
-            super::engine::as_caller(caller, async move { inner.tier2().await }),
-        ));
+        self.inner.start_tier2();
     }
 
     /// The lag of the base against MODEL's vectors (none: no model, nothing behind on vectors).
     pub async fn lag(&self, model: Option<&Identity>) -> Result<Lag, ProjectError> {
-        self.lag_in(model, hrafn::View::Base).await
-    }
-
-    /// The lag of VIEW.
-    pub async fn lag_in(
-        &self,
-        model: Option<&Identity>,
-        view: hrafn::View,
-    ) -> Result<Lag, ProjectError> {
         let cache = match model {
             Some(id) => Some(self.cache(id).await?),
             None => None,
         };
-        Ok(hrafn::lag(&self.inner.store, cache.as_deref(), view).await?)
+        Ok(hrafn::lag(&self.inner.store, cache.as_deref(), hrafn::View::Base).await?)
+    }
+
+    /// The lag of VIEW's rows, for an answer that asked for no vectors.
+    pub async fn rows_lag(&self, view: hrafn::View) -> Result<Lag, ProjectError> {
+        Ok(hrafn::rows_lag(&self.inner.store, view).await?)
     }
 
     /// ID's vector cache (the state's, shared by every project).
@@ -1754,10 +1750,10 @@ impl Inner {
         Ok(out)
     }
 
-    /// The store's live key set reported to CACHE, recorded at the store's generation read before it (a write while it
-    /// runs is told at the next look).
+    /// The store's live key set reported to CACHE, recorded at the store's version read before it (a write while it runs is
+    /// told at the next look).
     async fn hold(&self, cache: &VectorCache) -> Result<(), ProjectError> {
-        let at = self.store.generation().await?;
+        let at = self.store.version();
         let now_ms = (clock::wall_secs() * 1000.0) as i64;
         hrafn::hold(&self.store, cache, &self.base, now_ms).await?;
         {
@@ -1809,7 +1805,7 @@ impl Inner {
     /// ID's cache, holding the store's live key set (told again when the store was written since it was last told).
     async fn cache_held(&self, id: &Identity) -> Result<Arc<VectorCache>, ProjectError> {
         let cache = self.caches.get(id).await?;
-        let now = self.store.generation().await?;
+        let now = self.store.version();
         let held = {
             let h = saman::lock(&self.held);
             h.get(cache.fp_hex()) == Some(&now)

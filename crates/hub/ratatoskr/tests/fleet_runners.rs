@@ -452,7 +452,7 @@ mod health {
 
     /// [C] Two failed health checks (a program of its bundle is gone) bench a runner, and the next heavy job runs on this
     /// machine, never there. Once the program is back, a health check that passes (the probe and the contract, the canary
-    /// `true` in its image under the caps, disk above the guard, its clock within 2 s) returns it to rotation with no
+    /// `true` in its image under the caps, its clock within 2 s) returns it to rotation with no
     /// strikes.
     #[test]
     #[ignore = "fleet"]

@@ -426,6 +426,9 @@ pub struct Runner {
     /// ways out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_room: Option<String>,
+    /// Its disk is under its stop floor, so new builds wait: the numbers, what is largest there and whether any of it may go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_disk: Option<String>,
     /// Why the runner still runs an older bundle than the hub's (the copy at its last link failed, and why); absent:
     /// it runs the hub's own. `runners/upgrade` tries again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1351,6 +1354,10 @@ pub struct Why {
     /// (seconds since the epoch); none: it is not quiet, or it does not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_since: Option<u64>,
+    /// The job's own lines, shown after the chain: its waits, its sizing, what its output folders started from and its
+    /// phase times. A job the hub does not hold has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
 }
 
 /// How far a test run is (`jobs/tests`, and the `jobs/tests` event): what the job's runner read from the tool's output.

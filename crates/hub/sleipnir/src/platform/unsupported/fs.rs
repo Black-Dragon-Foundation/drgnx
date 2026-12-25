@@ -22,3 +22,9 @@ pub fn overlay_probe(_b: &saman::Blocking, _tmp: &Path) -> villa::Result<Option<
 /// The kernel's work folder of an overlay: there is no overlay here ([`crate::platform::HAS_OVERLAY`] is false), so there
 /// is no such folder to open.
 pub fn open_work(_b: &saman::Blocking, _w: &Path) {}
+
+/// There is no overlay here, so no record of a removed file.
+#[cfg(test)]
+pub fn make_whiteout(_at: &Path) -> bool {
+    false
+}

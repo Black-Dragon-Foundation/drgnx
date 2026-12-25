@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 /// The ended jobs of the generated store: what `jobs.ended-days` keeps of a busy week.
 const JOBS: usize = 7500;
-/// How much more the process may hold at rest, and at its peak, than before it opened the store. The store keeps each
-/// job once (about 450 MiB for these, measured 2026-12-25: 452 at rest, 545 at the peak); one more copy of them breaks
-/// the bound. With the copies of before it was 1,670 at rest and 1,834 at the peak.
-const REST_MIB: u64 = 550;
-const PEAK_MIB: u64 = 700;
+/// How much more the process may hold at rest, and at its peak, than before it opened the store. An ended job is kept as
+/// its facts and its packed record: about 20 MiB at rest and 116 MiB at the peak for these (measured 2026-12-25; with
+/// each record whole it was 291 and 383).
+const REST_MIB: u64 = 40;
+const PEAK_MIB: u64 = 200;
 /// How much more the process may hold after the store is closed and the allocator has given its free pages back.
 const CLOSED_MIB: u64 = 100;
 
@@ -77,12 +77,16 @@ fn many_ended_jobs_stay_within_their_memory() {
             id
         });
         let at = exec.clone();
-        on_thread(b, move |b| fill(b, &at, &id));
+        let filled = id.clone();
+        on_thread(b, move |b| fill(b, &at, &filled));
         let before = held_mib(b);
-        let (rest, open_trimmed, peak, held) = rt.block_on(async {
+        let (rest, open_trimmed, peak, held, times) = rt.block_on(async {
+            // the restart: the store of them all is opened and its queue restored, to the first answer
+            let t = crate::clock::real_now();
             let r = open(b, d.path());
             // the reads of a start and of a running service: the restore, the live set the hub follows, the lists
             assert!(r.list(None, true).await.unwrap().is_empty());
+            let restart = t.elapsed();
             r.live().all();
             assert!(r.list(None, true).await.unwrap().is_empty());
             let rest = held_mib(b).saturating_sub(before);
@@ -92,7 +96,32 @@ fn many_ended_jobs_stay_within_their_memory() {
             unsafe { libc::malloc_trim(0) };
             let open_trimmed = held_mib(b).saturating_sub(before);
             // one ended job, its queue and its runner: after the stop and the drop nothing may hold any of them
+            // how long `jobs`, `jobs why` of an ended job and the list of all take
             let inner = r.inner.get().unwrap();
+            let one = format!("{id}-{JOBS}");
+            let t = crate::clock::real_now();
+            r.list(None, true).await.unwrap();
+            let jobs = t.elapsed();
+            let t = crate::clock::real_now();
+            inner.queue.why(&one).await.unwrap();
+            inner.queue.wait_lines(&one, 0).await.unwrap();
+            assert!(inner.end(&one).await.is_some());
+            let why = t.elapsed();
+            let t = crate::clock::real_now();
+            assert!(!r.list(None, false).await.unwrap().is_empty());
+            let all = t.elapsed();
+            // what `exec/list` reads: the first page
+            let first = runstav::page::Page {
+                limit: 50,
+                after: None,
+            };
+            let t = crate::clock::real_now();
+            let (rows, _) = r.list_page(None, false, &first, "t").await.unwrap();
+            assert_eq!(rows.len(), 50);
+            let page = t.elapsed();
+            let times = format!(
+                "restart {restart:?}, jobs {jobs:?}, jobs why {why:?}, list of all {all:?}, its first page {page:?}"
+            );
             let held = (
                 Arc::downgrade(inner.queue.read_jobs().last().unwrap()),
                 Arc::downgrade(&inner.queue),
@@ -100,7 +129,7 @@ fn many_ended_jobs_stay_within_their_memory() {
             );
             r.stop_tasks().await;
             blocking(b, move |b| r.shutdown_queue(b));
-            (rest, open_trimmed, peak, held)
+            (rest, open_trimmed, peak, held, times)
         });
         // SAFETY: it only gives the allocator's free pages back.
         unsafe { libc::malloc_trim(0) };
@@ -112,7 +141,7 @@ fn many_ended_jobs_stay_within_their_memory() {
         );
         let figures = format!(
             "MiB over {before} before the open: {rest} at rest, {open_trimmed} after a trim with the store open, {peak} at \
-             the peak, {trimmed} after the stop and a trim"
+             the peak, {trimmed} after the stop and a trim; {times}"
         );
         assert!(
             rest <= REST_MIB && peak <= PEAK_MIB && trimmed <= CLOSED_MIB,

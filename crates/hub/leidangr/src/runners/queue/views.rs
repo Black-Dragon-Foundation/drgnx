@@ -1,6 +1,6 @@
 use super::*;
 use crate::runners::artifact::store::USER_PIN;
-use sleipnir::sync::outputs::{Lend, Pick};
+use sleipnir::sync::outputs::{Lend, Pick, StartFact};
 
 /// The phase histories of jobs, by job ID, as the writer read them ([`jb::Store::histories_later`]).
 pub(super) type Histories = BTreeMap<String, Vec<crate::runners::job::store::JobEvent>>;
@@ -35,13 +35,19 @@ pub(super) fn lend_line(n: u32, lend: &Lend) -> String {
             .iter()
             .map(|f| {
                 format!(
-                    "{} {} ({}; {}{})",
+                    "{} {} ({}; {}{}{})",
                     f.output,
                     f.folder,
                     if f.warm { "warm" } else { "cold" },
                     match &f.seeded_from {
                         Some(from) => format!("{}, a copy of {from}", pick(f.pick)),
                         None => pick(f.pick).to_string(),
+                    },
+                    match f.distance {
+                        Some(0) => "; built from the same files".to_string(),
+                        Some(1) => "; 1 file differs from what it was built from".to_string(),
+                        Some(n) => format!("; {n} files differ from what it was built from"),
+                        None => String::new(),
                     },
                     match f.pruned_bytes {
                         Some(n) if n > 0 =>
@@ -59,6 +65,26 @@ pub(super) fn lend_line(n: u32, lend: &Lend) -> String {
             "built in folders of its own (it started cold): {}",
             word(serde_json::to_value(reason))
         ),
+        Lend::Started { outputs } => {
+            let line = |s: &StartFact| {
+                let Some(from) = &s.from else {
+                    return format!("{} started empty", s.output);
+                };
+                let differ = match s.distance {
+                    Some(0) => "built from the same files".to_string(),
+                    Some(1) => "1 file differs".to_string(),
+                    Some(n) => format!("{n} files differ"),
+                    None => "how many files differ is not known".to_string(),
+                };
+                let parts = match s.parts {
+                    0 => "a copy".to_string(),
+                    1 => "1 part".to_string(),
+                    n => format!("{n} parts"),
+                };
+                format!("{} starts from {from}, {differ} ({parts})", s.output)
+            };
+            outputs.iter().map(line).collect::<Vec<_>>().join(", ")
+        }
     };
     format!("attempt {n} outputs: {text}")
 }
@@ -215,17 +241,23 @@ impl Queue {
         found: Option<jb::check::CheckView>,
     ) -> Option<runstav::methods::runners::CheckState> {
         use runstav::methods::runners::{CheckState, NOT_RUN, StageState, Verdict};
-        let job = |id: &str| {
+        // where a job stands, from what the store keeps of it: no record of an ended job is unpacked
+        let phase_of = |id: &str| {
             jobs.0
                 .get(id)
-                .map(|e| (*e.job).clone())
-                .or_else(|| saman::lock(&jobs.1).get(id).map(|(_, e)| (*e.job).clone()))
+                .map(|e| e.job.phase.clone())
+                .or_else(|| saman::lock(&jobs.1).get(id).map(|(_, g)| g.phase.clone()))
         };
-        let live = |id: &str| job(id).filter(|j| j.phase.ended().is_none());
+        let live = |id: &str| {
+            jobs.0
+                .get(id)
+                .map(|e| e.job.clone())
+                .filter(|j| j.phase.ended().is_none())
+        };
         // a stage that did not run because its tree does not compile: who found that, while the store keeps its job
         let not_run = |id: &str| {
-            let j = job(id)?;
-            let (stage, _) = j.phase.ended()?.not_run()?;
+            let phase = phase_of(id)?;
+            let (stage, _) = phase.ended()?.not_run()?;
             Some(format!(
                 "{NOT_RUN}: the tree does not compile (stage `{stage}`)"
             ))
@@ -256,8 +288,8 @@ impl Queue {
                     state: state_of(
                         &s.job,
                         s.verdict,
-                        job(&s.job)
-                            .and_then(|j| j.phase.ended().map(|e| e.verdict.clone()))
+                        phase_of(&s.job)
+                            .and_then(|p| p.ended().map(|e| e.verdict.clone()))
                             .as_ref(),
                     ),
                     rc: Some(super::check::rc_text(s.verdict, None)),
@@ -791,6 +823,7 @@ impl Queue {
         &self,
         st: &mut Core,
         id: &str,
+        record: Option<&QJob>,
         now: u64,
         hist: &Histories,
     ) -> Vec<String> {
@@ -798,9 +831,10 @@ impl Queue {
         if self.local.ran_on_battery(id) {
             lines.push("ran on battery (battery_ok is set)".to_string());
         }
-        lines.extend(Self::sizing_lines(st, id));
+        lines.extend(record.map_or_else(Vec::new, |q| Self::sizing_lines(st, q)));
+        lines.extend(Self::disk_of_results(st, id));
         // the job's own record of each attempt's outputs (the attempts' map forgets an attempt at its end)
-        if let Some(j) = st.store.record(id) {
+        if let Some(j) = record {
             let mut lends: Vec<_> = j.lends.iter().collect();
             lends.sort_by_key(|(n, _)| *n);
             lines.extend(lends.into_iter().map(|(n, v)| lend_line(*n, v)));
@@ -813,12 +847,9 @@ impl Queue {
 
     /// The lines of `jobs why` for job ID's sizing (design §10): its key's estimate and where it came from, the need,
     /// the settle rule of a key with no rows, the warm mode and its record, and the `oom` attempts (with the end when the
-    /// machine could not give more). A job the store does not hold has none.
-    pub(super) fn sizing_lines(st: &Core, id: &str) -> Vec<String> {
+    /// machine could not give more).
+    pub(super) fn sizing_lines(st: &Core, q: &QJob) -> Vec<String> {
         use forseti::why;
-        let Some(q) = st.store.record(id) else {
-            return vec![];
-        };
         if q.kind == jb::Kind::Canary {
             return vec![];
         }
@@ -906,32 +937,6 @@ impl Queue {
                 Some(l) => format!("{text} ({})", l.joined_line()),
                 None => text,
             };
-            // a merge it waits for there: that runner's settle scheduler says what it decided for the folder and why (its
-            // last `settle` frame; none after the link's loss)
-            let merges: Vec<String> = st
-                .runners
-                .iter()
-                .filter_map(|(name, r)| match r.busy_held.get(j) {
-                    Some(WaitReason::MergeWaiting { folders, .. }) => Some((name, r, folders)),
-                    _ => None,
-                })
-                .flat_map(|(name, r, folders)| {
-                    r.settle
-                        .iter()
-                        .filter(|w| folders.contains(&w.folder))
-                        .map(move |w| {
-                            format!(
-                                "the merge of {} on {name}: {} ({})",
-                                w.folder, w.action, w.words
-                            )
-                        })
-                })
-                .collect();
-            let text = if merges.is_empty() {
-                text
-            } else {
-                format!("{text}; {}", merges.join("; "))
-            };
             // the waits it had before and has now (its phase history)
             let waits = Self::wait_history(hist, j, crate::clock::wall_secs() as u64);
             let text = if waits.is_empty() {
@@ -995,15 +1000,15 @@ impl Queue {
                     v
                 })
                 .collect();
-            // the output pool: each output folder with its size and idle time
+            // the parts of build results, each with its size and idle time
             for d in disks.iter().filter(|d| d.machine == name) {
                 notes.extend(super::disk::pool_lines(d, now));
                 // a budget that nothing may be removed for: the pass took no live item, what holds the rest, and the
-                // biggest pool folder (what the user may remove)
+                // biggest part of a result (what the user may remove)
                 if let Some(q) = &d.quota_short {
                     let pool = q.pool.as_ref().map_or(String::new(), |f| {
                         format!(
-                            "; the biggest pool folder is {} ({:.1} GB)",
+                            "; the biggest part of a build result is {} ({:.1} GB)",
                             f.id,
                             f.bytes as f64 / 1e9
                         )
@@ -1023,6 +1028,8 @@ impl Queue {
         // one line per machine from its last `state` frame: free for jobs is the frame's figure, never one of the hub's
         // own (the allocator design, 5.6, F9)
         let line_of = |name: &str, r: Option<&Remote>| -> MachineLine {
+            let mut notes: Vec<String> = Self::low_disk(st, name, now).into_iter().collect();
+            notes.extend(notes_of(name));
             let on: Vec<(&String, &OnMachine)> = st.on_runner_figures(name);
             let rd = r.and_then(|r| r.ready.as_ref());
             MachineLine {
@@ -1036,7 +1043,7 @@ impl Queue {
                 psi: None,
                 island: None,
                 disk: disk_of(name),
-                notes: notes_of(name),
+                notes,
                 jobs_off: false,
             }
         };
@@ -1436,6 +1443,24 @@ mod lend_tests {
             lend_line(2, &read(pruned)),
             "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source; freed 5 MiB of units it did not use)"
         );
+        // how far the folder's last build is from the job's tree
+        let far = |n: u32| {
+            let fact = serde_json::json!({"outcome": "lent", "folders": [
+                {"output": "target", "folder": "o2", "warm": true, "pick": "stage", "distance": n},
+            ]});
+            lend_line(2, &read(fact))
+        };
+        let start =
+            "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source; ";
+        assert_eq!(far(0), format!("{start}built from the same files)"));
+        assert_eq!(
+            far(1),
+            format!("{start}1 file differs from what it was built from)")
+        );
+        assert_eq!(
+            far(3),
+            format!("{start}3 files differ from what it was built from)")
+        );
         assert_eq!(
             lend_line(
                 1,
@@ -1449,6 +1474,16 @@ mod lend_tests {
                 &read(serde_json::json!({"outcome": "not-pooled", "reason": "network"}))
             ),
             "attempt 3 outputs: not pooled: network"
+        );
+        let started = serde_json::json!({"outcome": "started", "outputs": [
+            {"output": "target", "from": {"job": "b1", "output": "target"}, "distance": 0, "parts": 2},
+            {"output": "deps", "from": {"job": "b0", "output": "deps"}, "distance": 1, "parts": 0},
+            {"output": "doc", "parts": 0},
+        ]});
+        assert_eq!(
+            lend_line(1, &read(started)),
+            "attempt 1 outputs: target starts from b1/target, built from the same files (2 parts), \
+             deps starts from b0/deps, 1 file differs (a copy), doc started empty"
         );
     }
 }

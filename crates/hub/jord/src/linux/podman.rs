@@ -225,7 +225,7 @@ pub fn own_mounts(req: &ContainerReq) -> Vec<crate::linux::ownmount::OwnMount> {
     for o in &m.outputs {
         if let Some(l) = &o.layer {
             out.push(OwnMount {
-                lowers: vec![o.host.clone()],
+                lowers: std::iter::once(&o.host).chain(&l.below).cloned().collect(),
                 upper: Some(l.upper.clone()),
                 work: l.work.clone(),
                 file: None,
@@ -1056,8 +1056,13 @@ pub fn built(
                 a.push("-v".into());
                 a.push(
                     match &o.layer {
-                        // the folder (or a view's stack) is the lower of the runner's own mount of the layer
-                        Some(l) => own_volume(&o.host, &l.upper, &l.work, &o.inside)?,
+                        // the folder and those below it are the lowers of the runner's own mount of the layer
+                        Some(l) => {
+                            for p in &l.below {
+                                mount_source(p)?;
+                            }
+                            own_volume(&o.host, &l.upper, &l.work, &o.inside)?
+                        }
                         None => format!("{}:{}:rw,Z", mount_source(&o.host)?, o.inside),
                     }
                     .into(),

@@ -22,9 +22,12 @@ query. The answer's view line then says what it was made from and whether it is 
 - `worktree standards at 9f863b6: 298 files differ from the base at a96363f; exact`: the rows are of that commit, and
   nothing lags.
 - `lags: ...`: the answer is the last one Hrafn could make, and the line names why and, where it knows them, the files:
-  the worktree is being indexed for the first time (the base answers), its check did not end within 2 seconds (its
-  stored rows answer), git is writing the index (`index.lock`), the base's pass has not ended, or saved files are not
-  parsed yet (the text and regex modes still find them).
+  the worktree is being indexed for the first time (the base answers), its check has not ended (its stored rows answer),
+  git is writing the index (`index.lock`), the base's pass has not ended, or saved files are not parsed yet (the text and
+  regex modes still find them). A question waits 150 ms at most for work that is on its way.
+- `base at a96363f in place of worktree standards; lags: ...`: your worktree has no rows yet, so this is the main
+  checkout's text. The answer begins with a `CAUTION` line, because the text and the line numbers can differ from your
+  worktree's. Ask again in a moment, or read the lines in your worktree before you change them.
 - `lags: these files cannot be read now, what the index has of them can be old: ...`: the files are there, but their
   permissions or the disk refuse the read. Hrafn keeps what it read last of them. The text and regex modes read the files
   themselves, so they do not find anything there. Make the files readable: the next search has them again

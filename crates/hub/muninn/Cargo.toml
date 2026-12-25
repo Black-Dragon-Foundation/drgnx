@@ -77,6 +77,7 @@ stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }  # `
 saman ={ workspace = true, features = ["test-util"] }
 skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests
 tempfile.workspace = true
+annall = { workspace = true, features = ["test-support"] }  # `daily::capture`: the log line of a slow question
 norn = { path = "../norn", version = "0.1.0", features = ["test-hooks"] }  # `schema::make_file`: a test puts a work.db in place
 
 [lints]

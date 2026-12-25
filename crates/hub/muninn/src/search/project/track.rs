@@ -1,6 +1,6 @@
 //! The record of each tree (the main checkout and each open worktree): whether its watch runs, how old the last listing is
 //! that covers it, and which events are written. It is the one part of the project that says that a tree is **current**
-//! ([`Tracks::current`]); each part that needs to know asks it.
+//! ([`Tracks::lacks`] nothing); each part that needs to know asks it.
 //!
 //! - **One count.** Each event, each doubt and each listing takes the next number of one count, so any two of them compare,
 //!   also of two trees. No clock decides an order.
@@ -13,6 +13,11 @@
 //!   smaller number.
 //! - **A query** takes what it needs as a value ([`Need`]): the last doubt and the last event at the time of its proof. What
 //!   comes later is the next query's, so queries do not take each other's answer away.
+//! - **The files that lack** ([`Tracks::lacks`]) are named as long as only files changed since the rows were current: a query
+//!   that does not wait for the step answers and says which files are not up to date.
+//! - **A late proof** (`late`): the watcher did not tell of a query's cookie in time. The queries that come next do not wait
+//!   for another one; each lists the tree, as with no watcher. The cookie's event, when it comes after all, or a new join
+//!   ends that.
 //!
 //! The record is memory only. After a restart each tree has a doubt (`Opened`), so nothing is current before a listing.
 //! [`Track::apply`] is the one writer of a record; only [`Tracks`] calls it, in one short lock that no wait is under.
@@ -162,11 +167,12 @@ pub(super) struct Ticket {
 }
 
 /// What changes a record. AT is the event's number in the count.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Event {
-    /// The watcher told of a change.
+    /// The watcher told of a change: of FILE, or of something else than one file.
     Told {
         at: u64,
+        file: Option<String>,
     },
     /// A step has written what it took at AT.
     Took {
@@ -204,6 +210,10 @@ enum Event {
         why: Doubt,
         at: u64,
     },
+    /// The event of a query's proof did not come in time.
+    ProofLate,
+    /// The event of a proof came.
+    ProofCame,
 }
 
 /// The record of one tree.
@@ -217,7 +227,18 @@ struct Track {
     taken: u64,
     /// The steps whose job has not ended well, each with the step that was written before it.
     owed: BTreeMap<u64, u64>,
+    /// The event of a proof did not come: no query asks for another one until that event comes or the tree joins the watch
+    /// again. Each query checks the tree itself meanwhile.
+    late: bool,
+    /// The files whose event is not in the rows yet, each with its last event: what an answer names. At most
+    /// [`NAMED_FILES`]; one more is an event without a name.
+    files: BTreeMap<String, u64>,
+    /// The last event that names no file.
+    unnamed: u64,
 }
+
+/// How many files of events that are not in the rows a record names.
+const NAMED_FILES: usize = 64;
 
 impl Track {
     /// A tree that opens now, at AT.
@@ -235,7 +256,15 @@ impl Track {
             seen: 0,
             taken: 0,
             owed: BTreeMap::new(),
+            late: false,
+            files: BTreeMap::new(),
+            unnamed: 0,
         }
+    }
+
+    /// The last number up to which each event is in the rows, by a listing or by the steps.
+    fn covered(&self) -> u64 {
+        self.listed().max(self.written())
     }
 
     fn listed(&self) -> u64 {
@@ -254,7 +283,17 @@ impl Track {
     /// The one writer of a record.
     fn apply(&mut self, ev: Event) {
         match ev {
-            Event::Told { at } => self.seen = at,
+            Event::Told { at, file } => {
+                self.seen = at;
+                match file {
+                    Some(file)
+                        if self.files.len() < NAMED_FILES || self.files.contains_key(&file) =>
+                    {
+                        self.files.insert(file, at);
+                    }
+                    _ => self.unnamed = at,
+                }
+            }
             Event::Took { at } => self.taken = self.taken.max(at),
             Event::Owes { at } => {
                 self.owed.insert(at, self.taken);
@@ -283,6 +322,7 @@ impl Track {
             Event::Joined { at } => {
                 if matches!(self.watch, Watch::Joining { .. }) {
                     self.watch = Watch::On;
+                    self.late = false;
                     self.doubt(Doubt::Joined, at);
                 }
             }
@@ -302,7 +342,11 @@ impl Track {
                 self.doubt(Doubt::Lost, at);
             }
             Event::Doubt { why, at } => self.doubt(why, at),
+            Event::ProofLate => self.late = true,
+            Event::ProofCame => self.late = false,
         }
+        let covered = self.covered();
+        self.files.retain(|_, at| *at > covered);
     }
 
     /// The join ended with no watch. AGAIN: the next use asks once more.
@@ -344,6 +388,27 @@ impl Track {
         let listed = self.listed();
         listed >= need.since && (listed >= need.seen || self.written() >= need.seen)
     }
+
+    /// What the rows lack of NEED.
+    fn lacks(&self, need: Need) -> Lacks {
+        if self.current(need) {
+            return Lacks::Nothing;
+        }
+        if self.listed() < need.since || self.unnamed > self.covered() || self.files.is_empty() {
+            return Lacks::Unknown;
+        }
+        Lacks::Files(self.files.keys().cloned().collect())
+    }
+}
+
+/// What the rows of a tree lack of a query's need ([`Tracks::lacks`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Lacks {
+    Nothing,
+    /// Only the last changes of these files.
+    Files(Vec<String>),
+    /// Not known: only a listing says it.
+    Unknown,
 }
 
 /// What a step takes from the queue.
@@ -431,7 +496,8 @@ impl Tracks {
         match &ev {
             WatchEvent::File { tree, rel } => {
                 let at = s.next();
-                s.apply(tree, Event::Told { at });
+                let file = Some(rel.clone());
+                s.apply(tree, Event::Told { at, file });
                 if hrafn::save::moves_every_answer(rel) {
                     s.rules.insert(tree.clone());
                     if tree == MAIN_TREE && rel == hrafn::files::REPO_FILE {
@@ -446,7 +512,7 @@ impl Tracks {
             }
             WatchEvent::FolderGone { tree, .. } | WatchEvent::Git { tree } => {
                 let at = s.next();
-                s.apply(tree, Event::Told { at });
+                s.apply(tree, Event::Told { at, file: None });
             }
             WatchEvent::Rules { tree } => {
                 s.rules.insert(tree.clone());
@@ -548,12 +614,12 @@ impl Tracks {
         t.need()
     }
 
-    /// Whether the rows of the tree KEY have all that NEED names. Nothing else says that a tree is current.
-    pub fn current(&self, key: &str, need: Need) -> bool {
+    /// What the rows of the tree KEY lack of NEED. Nothing: the tree is current, and no other part says so.
+    pub fn lacks(&self, key: &str, need: Need) -> Lacks {
         saman::lock(&self.0)
             .tracks
             .get(key)
-            .is_some_and(|t| t.current(need))
+            .map_or(Lacks::Unknown, |t| t.lacks(need))
     }
 
     /// Whether the rows of the tree KEY have all that came in so far, and the watcher serves it. No proof is asked for, so
@@ -562,7 +628,28 @@ impl Tracks {
         saman::lock(&self.0)
             .tracks
             .get(key)
-            .is_some_and(|t| t.watch == Watch::On && t.current(t.need()))
+            .is_some_and(|t| t.watch == Watch::On && !t.late && t.current(t.need()))
+    }
+
+    /// Whether a query can ask the watcher for a proof of the tree KEY: the watch runs, and no proof of it is late.
+    pub fn proves(&self, key: &str) -> bool {
+        saman::lock(&self.0)
+            .tracks
+            .get(key)
+            .is_some_and(|t| t.watch == Watch::On && !t.late)
+    }
+
+    /// The event of a proof of the tree KEY did not come in time. Whether that is new: the caller says it one time.
+    pub fn proof_late(&self, key: &str) -> bool {
+        let mut s = saman::lock(&self.0);
+        let new = s.tracks.get(key).is_some_and(|t| !t.late);
+        s.apply(key, Event::ProofLate);
+        new
+    }
+
+    /// The event of a proof of the tree KEY came: its queries ask for proofs again.
+    pub fn proof_came(&self, key: &str) {
+        saman::lock(&self.0).apply(key, Event::ProofCame);
     }
 
     /// Whether the watcher serves the tree KEY.
@@ -571,6 +658,19 @@ impl Tracks {
             .tracks
             .get(key)
             .is_some_and(|t| t.watch == Watch::On)
+    }
+
+    /// Whether the tree KEY has a record: it was opened since the project began.
+    pub fn known(&self, key: &str) -> bool {
+        saman::lock(&self.0).tracks.contains_key(key)
+    }
+
+    /// Whether the tree KEY has no watch and may ask for one ([`join`](Self::join)).
+    pub fn may_join(&self, key: &str) -> bool {
+        saman::lock(&self.0)
+            .tracks
+            .get(key)
+            .is_some_and(|t| matches!(t.watch, Watch::Off { again: true, .. }))
     }
 
     /// The tree KEY asks for its watch, when it has none and may ask. The caller asks the watcher and says how it ended; a
@@ -659,6 +759,13 @@ mod tests {
 
     const TREE: &str = "w";
 
+    impl Tracks {
+        /// Whether the rows of the tree KEY have all that NEED names.
+        fn current(&self, key: &str, need: Need) -> bool {
+            self.lacks(key, need) == Lacks::Nothing
+        }
+    }
+
     fn save(tree: &str, n: usize) -> WatchEvent {
         WatchEvent::File {
             tree: tree.into(),
@@ -712,6 +819,58 @@ mod tests {
         let at = t.ticket();
         t.listed(MAIN_TREE, at);
         assert!(t.current(MAIN_TREE, need), "listed");
+    }
+
+    /// The files that the rows lack are known as long as only files changed: an event that names no file, a doubt, or more
+    /// files than a record names is not known before a listing.
+    #[test]
+    fn the_files_that_lack_are_named_while_only_files_changed() {
+        let files = |names: &[&str]| Lacks::Files(names.iter().map(|n| (*n).into()).collect());
+        let t = covered();
+        let lacks = |t: &Tracks| t.lacks(MAIN_TREE, t.need(MAIN_TREE, true));
+        assert_eq!(lacks(&t), Lacks::Nothing);
+        t.push(save(MAIN_TREE, 1));
+        t.push(save(MAIN_TREE, 2));
+        assert_eq!(lacks(&t), files(&["f1", "f2"]));
+        t.took(t.take().at);
+        assert_eq!(lacks(&t), Lacks::Nothing, "written");
+        t.push(save(MAIN_TREE, 3));
+        assert_eq!(lacks(&t), files(&["f3"]), "the written ones are gone");
+        assert_eq!(
+            t.lacks(MAIN_TREE, t.need(MAIN_TREE, false)),
+            Lacks::Unknown,
+            "with no proof only a listing says it"
+        );
+
+        let list = |t: &Tracks| t.listed(MAIN_TREE, t.ticket());
+        list(&t);
+        t.push(WatchEvent::Git {
+            tree: MAIN_TREE.into(),
+        });
+        t.push(save(MAIN_TREE, 4));
+        assert_eq!(lacks(&t), Lacks::Unknown, "git's change names no file");
+        list(&t);
+        assert_eq!(lacks(&t), Lacks::Nothing);
+        for n in 0..=NAMED_FILES {
+            t.push(save(MAIN_TREE, n));
+        }
+        assert_eq!(lacks(&t), Lacks::Unknown, "more than the record names");
+    }
+
+    /// A proof that did not come is said one time, and the tree asks for none until its event comes or it joins again.
+    #[test]
+    fn a_late_proof_is_said_once_and_ends_with_its_event() {
+        let t = covered();
+        assert!(t.proves(TREE) && t.settled(TREE));
+        assert!(t.proof_late(TREE), "it is new");
+        assert!(!t.proof_late(TREE), "it is said already");
+        assert!(!t.proves(TREE) && !t.settled(TREE));
+        assert!(t.proves(MAIN_TREE), "only of its own tree");
+        t.proof_came(TREE);
+        assert!(t.proves(TREE) && t.settled(TREE));
+        assert!(t.proof_late(TREE));
+        t.evicted(TREE);
+        assert!(!t.proves(TREE), "no watch, no proof");
     }
 
     /// A worktree's step is written only when its job ended well; a job that fails leaves a doubt that a listing ends.

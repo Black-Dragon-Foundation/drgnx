@@ -53,7 +53,7 @@ fn merge(base: &mut Value, over: &Value) {
 
 /// A loop's table TABLE put over BASE, key by key: the controller's targets (`[jobs.sizing.control]`: `dedicated`, `away`
 /// and `present`, each with its stages `hold`, `slow`, `shed` and `freeze` of signal names and percents, its `disk-freeze`
-/// and its `runner-weight`) and the settle scheduler's (`[jobs.sizing.merge]`).
+/// and its `runner-weight`).
 fn table_from<T: serde::Serialize + serde::de::DeserializeOwned>(
     base: &T,
     table: &Value,
@@ -92,6 +92,7 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "evict-max" => s.evict_max = count(v).map_err(at)?,
             "infra-setup-max" => s.infra_setup_max = count(v).map_err(at)?,
             "stall-max" => s.stall_max = count(v).map_err(at)?,
+            "build-again-max" => s.build_again_max = count(v).map_err(at)?,
             "strikes-to-bench" => s.strikes_to_bench = count(v).map_err(at)?.max(1),
             "unknown-checks" => s.unknown_checks = count(v).map_err(at)?.max(1),
             "bundle-tries" => s.bundle_tries = count(v).map_err(at)?.max(1),
@@ -103,7 +104,6 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "max-job-mib" => s.max_job_mib = Some(whole(v).map_err(at)?.max(1)),
             "runaway-margin-mib" => s.runaway_margin_mib = whole(v).map_err(at)?,
             "control" => s.control = table_from(&s.control, v).map_err(at)?,
-            "merge" => s.merge = table_from(&s.merge, v).map_err(at)?,
             "history" => s.history = table_from(&s.history, v).map_err(at)?.sane(),
             "link" => s.link = table_from(&s.link, v).map_err(at)?.sane(),
             "store" => s.store = table_from(&s.store, v).map_err(at)?.sane(),
@@ -194,7 +194,11 @@ pub fn with_project(
     project: &Value,
 ) -> villa::Result<(SizingSettings, Vec<&'static str>)> {
     let asked = from_value(base, project).map_err(villa::Error::invalid)?;
-    Ok(base.only_safer(&asked))
+    let (settings, mut refused) = base.only_safer(&asked);
+    // the caller's line names an old key too, which does nothing now
+    let old = forseti::sizing::OLD_SIZING_KEYS;
+    refused.extend(old.iter().filter(|k| project.get(**k).is_some()));
+    Ok((settings, refused))
 }
 
 /// A project's own `jobs.sizing` table as a job keeps it: the table's text. The record does not read into it; this
@@ -340,12 +344,22 @@ mod tests {
         assert_eq!(s.store.depth_max, 8);
     }
 
+    // [D] pure: an old key in a project's own table is named to the caller, and the other keys of the table hold
+    #[test]
+    fn an_old_key_of_a_project_is_named_and_the_rest_holds() {
+        let base = SizingSettings::default();
+        let table = json!({"merge": {"max": 2}, "owed-share": 1.3});
+        let (s, refused) = with_project(&base, &table).unwrap();
+        assert_eq!(s.owed_share, 1.3);
+        assert_eq!(refused, ["merge"]);
+    }
+
     // [D] pure (c45 item b): a key that is no sizing setting (a table set before `hattr` refused it at set time) is
     // passed over: the rest of the table holds, in the whole table and in a machine's own
     #[test]
     fn an_unknown_key_keeps_the_rest_of_the_table() {
         let v = json!({
-            "owed-shar": 1, "owed-share": 1.3,
+            "owed-shar": 1, "owed-share": 1.3, "merge": {"max": 2},
             "machine": {"x": {"evict-mx": 9, "evict-max": 1}},
         });
         let s = for_machine(&v, "x").unwrap();

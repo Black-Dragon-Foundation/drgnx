@@ -17,6 +17,7 @@ use crate::tree::View;
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+use urdr::Version;
 
 pub const DAMPING: f64 = 0.85;
 pub const TOLERANCE: f64 = 1e-6;
@@ -361,15 +362,33 @@ impl Graph {
     }
 }
 
-/// The graph cache of the memo: views' graphs within [`CACHE_BYTES`], least recently used first.
+/// The graph cache of the memo: views' graphs within [`CACHE_BYTES`], least recently used first. All of them are of one
+/// version of the store (`memo.rs` says what a version vouches for).
 #[derive(Default)]
 pub(crate) struct Graphs {
+    /// The version the reads that built them began after; none: nothing is kept yet.
+    at: Option<Version>,
     views: Vec<(View, Arc<Graph>)>,
 }
 
 impl Graphs {
-    pub fn clear(&mut self) {
-        self.views.clear();
+    /// VIEW's graph, when it holds all that a read at NOW has to have.
+    fn at(&mut self, view: View, now: Version) -> Option<Arc<Graph>> {
+        self.at?.reaches(now).then(|| self.get(view))?
+    }
+
+    /// VIEW's graph G, built by a read that began after NOW. The graphs of an older version go; when the kept ones are of
+    /// a newer version, G is not kept.
+    fn keep(&mut self, view: View, now: Version, g: Arc<Graph>) {
+        match self.at {
+            Some(at) if at == now => {}
+            Some(at) if at.reaches(now) => return,
+            _ => {
+                self.views.clear();
+                self.at = Some(now);
+            }
+        }
+        self.put(view, g);
     }
 
     fn bytes(&self) -> usize {
@@ -399,19 +418,20 @@ impl Graphs {
     }
 }
 
-/// VIEW's graph, from the memo or built (and whether it was built now), inside a read on the store thread.
+/// VIEW's graph, from the memo or built (and whether it was built now), inside a read that began after the store's version
+/// NOW. It is built with no lock held.
 pub(crate) fn graph_of(
     c: &Connection,
     m: &memo::Shared,
+    now: Version,
     view: View,
 ) -> rusqlite::Result<(Arc<Graph>, bool)> {
-    let mut guard = memo::lock(m);
-    let memo = guard.at(c)?;
-    if let Some(g) = memo.graphs.get(view) {
+    let kept = memo::lock(m).graphs.at(view, now);
+    if let Some(g) = kept {
         return Ok((g, false));
     }
     let g = Arc::new(Graph::build(c, view)?);
-    memo.graphs.put(view, g.clone());
+    memo::lock(m).graphs.keep(view, now, g.clone());
     Ok((g, true))
 }
 
@@ -437,12 +457,12 @@ pub async fn file_ranks(
     view: View,
     ask: &RankAsk,
 ) -> Result<(Vec<(String, f64)>, bool), StoreError> {
-    let memo = store.memo();
+    let (memo, now) = (store.memo(), store.version());
     let ask = ask.clone();
     Ok(store
         .handle()
         .read(move |c| {
-            let (g, built) = graph_of(c, &memo, view)?;
+            let (g, built) = graph_of(c, &memo, now, view)?;
             let focus: Vec<u32> = ask.focus.iter().filter_map(|p| g.node(p)).collect();
             let named = g.named(&ask.names);
             let rank = if focus.is_empty() && named.is_empty() {

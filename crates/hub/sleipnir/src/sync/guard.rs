@@ -17,10 +17,11 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use forseti::disk::folder::{Event as FolderEvent, Phase};
+use forseti::disk::freed::ours;
 use forseti::disk::pace as fpace;
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
 use forseti::disk::policy::DiskPolicy;
+use forseti::disk::real::Rates;
 use forseti::disk::state::{Event, ItemState, RestartStep, on_restart};
 use forseti::disk::{DiskItem, ItemKind, names};
 
@@ -45,7 +46,7 @@ pub fn df(_b: &saman::Blocking, path: &Path) -> io::Result<Df> {
 }
 
 /// The plan of one pass over REG's items at rest (`Kept`) under POLICY with PINS: `forseti`'s six steps
-/// (runner disk spec §5.3). A clone family counts by what its removal frees.
+/// (runner disk spec §5.3), each at the size that the register counts. A clone family counts by what its removal frees.
 ///
 /// A cache its tool keeps at its share (`size-env`) that is still over twice that share (`budget_bytes`) goes whole at
 /// step 4, between jobs: the tool did not keep it.
@@ -55,18 +56,26 @@ pub fn plan_pass(
     pass: &Pass,
     pins: &PlanPins,
 ) -> Vec<fplan::Evict> {
-    plan_pass_noted(reg, policy, pass, pins).0
+    plan_pass_noted(reg, policy, pass, pins, &Rates::default()).0
 }
 
-/// [`plan_pass`], and the first [`fplan::Shortfall`]: a budget (the quota, a kind's `max`, `total`) that the items that
-/// may go cannot meet (the plan then takes no live item for it).
+/// [`plan_pass`] with the items' real sizes by RATES, and the first [`fplan::Shortfall`]: a budget (the quota, a kind's
+/// `max`, `total`) that the items that may go cannot meet (the plan then takes no live item for it).
 pub fn plan_pass_noted(
     reg: &Register,
     policy: &DiskPolicy,
     pass: &Pass,
     pins: &PlanPins,
+    rates: &Rates,
 ) -> (Vec<fplan::Evict>, Option<fplan::Shortfall>) {
-    let items = reg.kept();
+    let items = rates.entries(reg.kept());
+    let at_rest: Vec<DiskItem> = items.iter().map(|e| e.item.clone()).collect();
+    let all = ours(&rates.items(reg.items()));
+    let pins = &PlanPins {
+        estimate: rates.estimate(),
+        held_bytes: all.saturating_sub(ours(&at_rest)),
+        ..pins.clone()
+    };
     let (mut out, short) = fplan::plan_noted(pass, &items, pins, policy);
     let short = short.into_iter().next();
     if !pass.idle {
@@ -81,7 +90,7 @@ pub fn plan_pass_noted(
             && i.budget_bytes
                 .is_some_and(|b| i.bytes > b.saturating_mul(2));
         let young = pass.now.saturating_sub(i.last_used) < policy.kind(i.kind).min_age_s;
-        let pinned = [&pins.active, &pins.queued, &pins.newest, &pins.user]
+        let pinned = [&pins.active, &pins.queued, &pins.user]
             .iter()
             .any(|set| names(set, &i.id));
         if twice_over && !young && !pinned && !out.iter().any(|x| x.id == i.id) {
@@ -104,10 +113,6 @@ pub fn wire_why(w: &fplan::Why) -> Why {
         fplan::Why::Quota => Why::Quota,
         fplan::Why::Budget(ItemKind::Cache) => Why::CacheBudget,
         fplan::Why::Ordered(why) => Why::Ordered(why.clone()),
-        fplan::Why::Folder(rule, why) => Why::Folder {
-            rule: *rule,
-            why: Box::new(wire_why(why)),
-        },
         other => Why::Ordered(other.text()),
     }
 }
@@ -134,6 +139,9 @@ pub struct Means<'a> {
     /// file itself.
     pub look: &'a mut dyn FnMut(Option<Duration>) -> Option<f64>,
     pub policy: &'a DiskPolicy,
+    /// The rates of the pass, as its plan read them: the used bytes of the disk fall late after a removal, so they are not
+    /// read again here.
+    pub rates: &'a Rates,
     pub log: &'a mut dyn FnMut(&Evicted),
 }
 
@@ -162,13 +170,7 @@ pub fn carry_out(
         // register ([`forget_if_gone`]), and what it held no longer counts, so a quota that is met by now takes nothing more
         if e.step == 2
             && let Some(quota) = policy.quota
-            && reg
-                .items()
-                .iter()
-                .filter(|i| i.kind != ItemKind::Unknown)
-                .map(|i| i.bytes)
-                .sum::<u64>()
-                <= quota
+            && ours(&m.rates.items(reg.items())) <= quota
         {
             continue;
         }
@@ -184,7 +186,8 @@ pub fn carry_out(
         }
         let mut freed = None;
         let mut gone = false;
-        let (kind, bytes, refused) = match reg.get(&e.id) {
+        let now = reg.get(&e.id).map(|(item, rel)| (m.rates.item(item), rel));
+        let (kind, bytes, refused) = match now {
             None => (
                 ItemKind::Unknown,
                 0,
@@ -434,6 +437,11 @@ pub fn remove_one_sliced(
             format!("{id} is not in the disk register"),
         ));
     };
+    // a part of a result: a job that needs the result keeps it
+    if let Err(e) = super::results::let_go(b, reg, id) {
+        refuse(b, reg, id, evict, &e.to_string());
+        return Err(io::Error::other(e));
+    }
     if item.kind != ItemKind::Image {
         let Some((_, rel)) = reg.get(id) else {
             return Err(io::Error::new(
@@ -518,8 +526,8 @@ fn drop_image(
 /// The path of ITEM's claim (kept at REL under the runner folder), where a live maker or reader holds a shared `flock`
 /// (rule R3); none for an item that has no claim. One function, so the restart pass, the removal and the makers agree.
 pub(crate) fn claim_path(item: &DiskItem, rel: &Path) -> Option<PathBuf> {
-    if item.id.starts_with(super::outputs::ID_PREFIX) {
-        Some(rel.join("hold"))
+    if super::results::part_of(&item.id).is_some() {
+        Some(rel.join(super::results::LOCK))
     } else if item.id.starts_with("import:") || item.id.starts_with("export:") {
         Some(rel.join("claim"))
     } else if item.id.starts_with("artifact:") {
@@ -583,6 +591,11 @@ pub(crate) fn claim_live(b: &saman::Blocking, reg: &Register, id: &str) -> bool 
     let Some((item, rel)) = reg.get(id) else {
         return false;
     };
+    if id.starts_with(super::results::OLD_POOL)
+        && super::results::old_folder_held(b, &reg.root().join(&rel)).is_some()
+    {
+        return true;
+    }
     let Some(path) = claim_path(&item, &rel) else {
         return false;
     };
@@ -594,11 +607,9 @@ pub(crate) fn claim_live(b: &saman::Blocking, reg: &Register, id: &str) -> bool 
         })
 }
 
-/// What a removal holds while it moves an item's paths: a slot's locks, or a pool folder's partition lock and its
-/// `hold`, so no job takes the item meanwhile.
+/// What a removal holds while it moves an item's paths: a slot's locks, so no job takes the item meanwhile.
 struct Holds {
     _slot: Vec<Held>,
-    _files: Vec<eitri::LockFile>,
 }
 
 /// Takes what keeps a job off ITEM (kept at REL under ROOT) while it moves, or says why it can't go now.
@@ -608,7 +619,7 @@ fn hold_for_removal(
     item: &DiskItem,
     rel: &Path,
 ) -> io::Result<Holds> {
-    let (mut locks_held, mut files) = (vec![], vec![]);
+    let mut locks_held = vec![];
     let slot = match item.kind {
         ItemKind::Slot => Some(slot_id(rel, "slots")?),
         ItemKind::BuildDir => Some(slot_id(rel, "slots-target")?),
@@ -624,42 +635,15 @@ fn hold_for_removal(
     let live = |p: PathBuf| {
         eitri::claim::probe(b, &root.join(p)).map_or(true, |p| p == eitri::claim::Probe::Live)
     };
-    if let Some(claim) = claim_path(item, rel)
-        && ((!item.id.starts_with(super::outputs::ID_PREFIX) && live(claim))
-            || live(lock_rel(&item.id)))
-    {
+    let old = item.id.starts_with(super::results::OLD_POOL)
+        && super::results::old_folder_held(b, &root.join(rel)).is_some();
+    if old || claim_path(item, rel).is_some_and(|claim| live(claim) || live(lock_rel(&item.id))) {
         return Err(io::Error::other(format!(
             "{} is in use (its claim is held)",
             item.id
         )));
     }
-    if item.id.starts_with(super::outputs::ID_PREFIX) {
-        let dir = root.join(rel);
-        let part = dir
-            .parent()
-            .ok_or_else(|| io::Error::other("a pool folder with no partition"))?;
-        for (file, what) in [
-            (part.join("lock"), "partition"),
-            (dir.join("hold"), "folder"),
-            (dir.join("seed"), "folder (a copy reads it)"),
-        ] {
-            let f = eitri::open_lock(b, &file, 0o600).map_err(io::Error::from)?;
-            match rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => files.push(f),
-                Err(rustix::io::Errno::WOULDBLOCK) => {
-                    return Err(io::Error::other(format!(
-                        "the pool {what} of {} is in use",
-                        item.id
-                    )));
-                }
-                Err(e) => return Err(e.into()),
-            }
-        }
-    }
-    Ok(Holds {
-        _slot: locks_held,
-        _files: files,
-    })
+    Ok(Holds { _slot: locks_held })
 }
 
 /// The paths of ITEM (kept at REL) under the runner folder: a slot is its checkout, its git dir and its build dir.
@@ -889,8 +873,10 @@ pub fn restart_while(
     boot: &str,
     step: &mut dyn FnMut(&str) -> bool,
 ) -> Option<usize> {
-    let rebooted = !reg.boot().is_empty() && reg.boot() != boot;
-    let acted = restart_pass(b, reg, rebooted, step)?;
+    if let Err(e) = super::results::restart(b, reg, boot) {
+        tracing::warn!(error = %e, "the disk guard: the results of the builds could not be restarted");
+    }
+    let acted = restart_pass(b, reg, step)?;
     if reg.boot() != boot
         && let Err(e) = reg.set_boot(b, boot)
     {
@@ -903,60 +889,10 @@ pub fn restart_while(
 fn restart_pass(
     b: &saman::Blocking,
     reg: &mut Register,
-    rebooted: bool,
     step: &mut dyn FnMut(&str) -> bool,
 ) -> Option<usize> {
     let mut acted = 0;
     let now = epoch_s();
-    // a pool folder's record first (output-folder review 6.6): a lent folder that no `job-exec` holds crashed, a change
-    // that did not end is interrupted, except a merge, which resumes from its record (each entry is in one place after
-    // each rename). The item state is set in the same transition, so the item pass below finds `Held` only for a job that
-    // is alive.
-    let ids: Vec<String> = reg.states().into_iter().map(|(id, _)| id).collect();
-    for id in ids {
-        let Some(folder) = reg.folder(&id) else {
-            continue;
-        };
-        // after a reboot a free folder takes the restart too: what it holds may not be on the disk
-        if folder.phase == Phase::Free && !(rebooted && folder.lost_to_reboot()) {
-            continue;
-        }
-        if !step(&format!("the disk register: {id}")) {
-            return None;
-        }
-        let hold_live = claim_live(b, reg, &id);
-        // a layer is live while its lock is held: the record closes the others (10.3)
-        let live_layers = super::outputs::live_layers(b, reg.root(), &id, &folder);
-        // the stacks of the views it closes, by the record, before it closes them (P6 B)
-        super::outputs::stack::unmount_dead_views(b, reg.root(), &id, &folder, &live_layers);
-        if let Err(e) = reg.folder_event(b, &id, None, |_| FolderEvent::Restart {
-            hold_live,
-            live_layers,
-            rebooted,
-        }) {
-            tracing::warn!(id, error = %e, "the disk guard: a folder's record could not be restarted");
-            continue;
-        }
-        acted += 1;
-        if let Some(words) = reg.folder(&id).and_then(|now| folder.dropped(&now)) {
-            annall::eline!("sleipnir serve: the restart: {id}: {words}");
-        }
-        // a job that died with the runner had no release, so its folder is owed the walk that a release owes (its tool may
-        // have copied a read-only input, over which the next job cannot write)
-        if folder.phase == Phase::Lent
-            && reg
-                .folder(&id)
-                .is_some_and(|f| f.phase == Phase::Free && !f.is_lost())
-            && let Err(e) = reg.folder_event(b, &id, None, |_| FolderEvent::SettleBegin)
-        {
-            tracing::warn!(id, error = %e, "the disk guard: a folder's walk could not be recorded");
-        }
-        // a merge that did not end stays `Changing(Merge)` and resumes (the settle scheduler's resumable merges): the
-        // layers the record no longer names (merged by a `MergeStep`) go like any other
-        if let Some(now) = reg.folder(&id) {
-            super::outputs::sweep_layers(b, reg.root(), &id, &now);
-        }
-    }
     for (id, state) in reg.states() {
         let todo = on_restart(&state);
         if !matches!(todo, RestartStep::Stay) && !step(&format!("the disk register: {id}")) {
@@ -989,10 +925,6 @@ fn restart_pass(
             tracing::warn!(id, error = %e, "the disk guard: an item's restart step failed");
         }
     }
-    if !step("the folders that a reboot lost") {
-        return None;
-    }
-    set_lost_aside(b, reg);
     // a crash between a commit's link and its record leaves blobs that no copy holds
     if !step("the blobs that no copy holds") {
         return None;
@@ -1002,11 +934,7 @@ fn restart_pass(
         return None;
     }
     sweep_temporaries(b, reg.root());
-    // a merge or a scratch that did not end: trashed whole
-    if !step("the scratches that did not end") {
-        return None;
-    }
-    Some(acted + super::outputs::trash_unfinished(b, reg))
+    Some(acted)
 }
 
 /// What a process that was ended in a write or in a probe left in the runner folder ROOT, removed: each temporary file and
@@ -1080,48 +1008,13 @@ pub fn set_aside(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Resul
     reg.remove(b, id).map_err(io::Error::other)
 }
 
-/// Each pool folder whose files a reboot lost (`Folder::is_lost`) set aside, one rename each, said with its reason and its
-/// size. One that cannot be moved now stays, and no job takes it: the next look or the next start tries again.
-fn set_lost_aside(b: &saman::Blocking, reg: &mut Register) {
-    for (id, _) in reg.states() {
-        let lost = reg
-            .folder(&id)
-            .is_some_and(|f| f.is_lost() && f.phase == Phase::Free);
-        if !lost || claim_live(b, reg, &id) {
-            continue;
-        }
-        let Some((item, rel)) = reg.get(&id) else {
-            continue;
-        };
-        // moved, and the runner stopped before it forgot the name
-        if !eitri::fs::present(b, reg.root().join(&rel)) {
-            if let Err(e) = reg.remove(b, &id) {
-                tracing::warn!(id, error = %e, "the disk guard: a folder that is gone stays on record");
-            }
-            continue;
-        }
-        let mib = item.bytes.div_ceil(1 << 20);
-        let why = forseti::disk::folder::Why::Reboot.text();
-        match set_aside(b, reg, &id) {
-            Ok(()) => {
-                annall::eline!("sleipnir serve: {id} goes ({mib} MiB at its last measure): {why}")
-            }
-            Err(e) => annall::eline!(
-                "sleipnir serve: {id} must go ({why}) and cannot be moved yet, so no job takes it: {e}"
-            ),
-        }
-    }
-}
-
 /// Whether item ID is a folder that [`set_aside`] moved, whose files are still there.
 fn is_aside(b: &saman::Blocking, reg: &Register, id: &str) -> bool {
     Path::new(id).starts_with(super::register::TRASH) && eitri::fs::present(b, reg.root().join(id))
 }
 
-/// The files of the folders that [`set_aside`] moved, removed; how many folders. One whose rename did not come yet stays. The
-/// folders that a reboot lost and that no rename moved yet are moved first ([`set_lost_aside`]).
+/// The files of the folders that [`set_aside`] moved, removed; how many folders. One whose rename did not come yet stays.
 pub fn empty_aside(b: &saman::Blocking, reg: &mut Register) -> usize {
-    set_lost_aside(b, reg);
     let mut gone = 0;
     for (id, state) in reg.states() {
         if state != ItemState::Making || !is_aside(b, reg, &id) {

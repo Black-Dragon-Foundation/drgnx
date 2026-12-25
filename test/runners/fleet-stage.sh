@@ -43,14 +43,17 @@ DEFAULT=(
 # the `fleet-fixtures` stage: the root file system of the fixture projects' tools (its `fixture-tools` artifact), and the rows
 # that need it are its default list
 fixture_tools=${DRGNX_FLEET_FIXTURE_TOOLS:-}
-[ -z "$fixture_tools" ] || DEFAULT=(fleet::fleet_fixtures::)
+[ -z "$fixture_tools" ] || DEFAULT=(fleet::fleet_fixtures:: fleet::fleet_results::)
+# the row whose runner answers each session with a login banner has a fleet of its own: it is named alone
+banner=; [ "$#" != 3 ] || case $3 in fleet_link::transport::needs_login_from_*) banner=1 ;; esac
 # why a test (BIN::NAME, or the BIN of a row) does not run in this stage: no word when it runs. Such a test is never "ok"
 cannot_run() {
   case $1 in
     fleet::fleet_hub::*) echo "it runs inside a fake runner: name the row hub:fleet::fleet_hub::" ;;
-    fleet::fleet_fixtures::*) [ -n "$fixture_tools" ] || echo "the \`fleet-fixtures\` stage runs it: it has the image of the fixtures' tools" ;;
+    fleet::fleet_fixtures::* | fleet::fleet_results::*) [ -n "$fixture_tools" ] || echo "the \`fleet-fixtures\` stage runs it: it has the image of the fixtures' tools" ;;
     fleet::fleet_runners::watchdog::a_spot_notice_*) [ -n "$mock" ] || echo "it needs the mock cloud: name the row fleet::fleet_runners::" ;;
     fleet::fleet_real_path::a_filtered_run_of_an_output_keyed_*) echo "output keys are off until after v1 (docs/guide/job-packs.md)" ;;
+    fleet_link::transport::needs_login_from_*) [ -n "$banner" ] || echo "its runner answers each session with a login banner: name this row alone" ;;
     fleet_drills::*::a_set_spreads_*) echo "a timing test: it needs a quiet machine (drills.sh --timing)" ;;
   esac
 }
@@ -61,7 +64,7 @@ lines=()
 mock=""   # the mock cloud's program, when a row needs it
 if [ $# = 0 ]; then
   set -- "${DEFAULT[@]}"
-  [ -n "$fixture_tools" ] || { r=fleet::fleet_fixtures::; lines+=("NOT RUN  $r ($(cannot_run "$r"))"); }
+  [ -n "$fixture_tools" ] || for r in fleet::fleet_fixtures:: fleet::fleet_results::; do lines+=("NOT RUN  $r ($(cannot_run "$r"))"); done
 fi
 [ -z "$fixture_tools" ] || [ -x "$fixture_tools/usr/bin/cargo" ] || { echo "fleet-stage: no /usr/bin/cargo in $fixture_tools (the fixture-tools artifact)" >&2; exit 2; }
 [ -f "$base/base.tar" ] || { echo "fleet-stage: no base.tar in $base (the fleet-base artifact)" >&2; exit 2; }
@@ -172,6 +175,13 @@ cloud_words() {
     podman exec "$m" journalctl -b --no-pager -p warning 2>&1 | tail -30 || true
   done
 }
+# the end of the hub's log of a test that the time limit ended: the test itself had no time to print it, and the hub's
+# container goes with the fleet
+hub_words() {
+  echo "== the hub's log"
+  podman exec "$DRGNX_FLEET_PREFIX-$DRGNX_FLEET_RUN-hub" find / -xdev -path '*/drgnx/hub/log/hub-*.jsonl' \
+    -newermt "@$1" -exec tail -n 120 {} + 2>/dev/null || true
+}
 # each test of harness binary $1 (its file $2) that FILTER $3 names, alone and in its own time; ROW $4 is the word that
 # named them
 harness_row() {
@@ -192,7 +202,7 @@ harness_row() {
     [ "$code" = 0 ] || { sshd_words "$at"; cloud_words; }
     case $code in
       0) ok "$bin::$t ($((SECONDS - began)) s)" ;;
-      124 | 137) fail "$bin::$t ($ROW_LIMIT s)" "TIME LIMIT"; linger_on ;;
+      124 | 137) fail "$bin::$t ($ROW_LIMIT s)" "TIME LIMIT"; hub_words "$at"; linger_on ;;
       *) fail "$bin::$t ($((SECONDS - began)) s)"; linger_on ;;
     esac
   done
@@ -215,6 +225,7 @@ if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
   case " $* " in *" fleet_link::"*)
     export DRGNX_FLEET_RUNNER_OPTS="-v $top/test/runners/link/sshd-agent-forwarding.conf:/etc/ssh/sshd_config.d/05-link.conf:ro" ;;
   esac
+  [ -z "$banner" ] || export DRGNX_FLEET_RUNNER_OPTS="-v $top/test/runners/link/sshd-tailscale-check.conf:/etc/ssh/sshd_config.d/05-link.conf:ro"
   trap '$F down >/dev/null 2>&1 || true' EXIT
   echo "== fleet up"
   # the runner's root file system, copied to the job's disk: an overlay over the artifact folder itself is refused
