@@ -420,8 +420,8 @@ says whether container jobs can run here: refused first for a confined `user_u` 
 then without podman, then by `podman info`'s checks; `gateway` is the running hub's: the providers named in `keys_held`, never a key;
 `keys_refused` only from a hub that could not be hardened, above). `exe_mode` (the text's `files run after writing:` line) says how a file the hub writes or copies and then runs is kept from ETXTBSY: `private-table` (the writing on a thread with its own file table), `lock` (where `unshare` is refused, as Docker's default seccomp profile does: a process-wide lock held shared by each write and exclusively by each spawn through draugr; a raw spawn elsewhere is outside it) or `direct` (not Linux). `ratatoskr restart` calls `restart`. `status.degraded` (and `doctor --json`'s `degraded`) is `[{part, kind, why}]`: each part
 that is down, or reduced and still answers, read from the part's own state when asked (`runners`: `down`, the job store did
-not open or it ended while the hub ran; `runners/local`: `jobs-off`, the user's pause keeps every
-job off it; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
+not open or it ended while the hub ran, and `disk`, the job store's writes wait for a saturated disk;
+`runners/local`: `jobs-off`, the user's pause keeps every job off it; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
 [{kind, detail}]` (`no-model`, `embed-down`, `rerank`, `cpu-fallback`, `deny-list`); `jobs/list` and `jobs/status` are an error, not an empty list,
 when the job store cannot be read or the runners are down. `status.deny_list` (and `doctor --json`'s `deny_list`, a line of its text) is
 the state of the user's deny-list for the search, only while the file has a problem: `{state: "stopped"|"bypassed", problem, mark, holds}`.

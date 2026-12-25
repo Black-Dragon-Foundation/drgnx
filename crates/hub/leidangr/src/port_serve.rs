@@ -41,6 +41,21 @@ pub async fn serve(r: &Runner, method: &str, params: Value) -> Option<Result<Val
     if !ours.contains(&method) {
         return None;
     }
+    // `status` answers for a runner that is down: it is where the reason belongs
+    if method == calls::STATUS
+        && let Some(why) = r.down()
+    {
+        let mut degraded: Vec<_> = r.store_missing().into_iter().collect();
+        degraded.push(runstav::methods::hub::Degraded {
+            part: "runners".into(),
+            kind: "down".into(),
+            why: why.into(),
+        });
+        return Some(answer(calls::Status {
+            busy: Vec::new(),
+            degraded,
+        }));
+    }
     if !r.is_open() || r.down().is_some() {
         // nothing was done: the call may be sent again
         let mut away = Error::unavailable(Service::Runners, ServiceState::Backoff, false, None);
@@ -70,6 +85,7 @@ async fn answer_of(r: &Runner, method: &str, data: Value) -> Result<Value, Error
                 .map_err(|e| Error::new(ErrorCode::Internal, e.message))?;
             let mut degraded: Vec<_> = r.store_missing().into_iter().collect();
             degraded.extend(q.local_degraded());
+            degraded.extend(r.disk_degraded());
             answer(calls::Status {
                 busy: q.unended_jobs().await.map_err(wire_of)?,
                 degraded,
