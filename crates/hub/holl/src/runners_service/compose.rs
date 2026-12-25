@@ -49,6 +49,10 @@ pub const NEEDS: Needs = Needs {
         CERT_VARS[0],
         CERT_VARS[1],
         #[cfg(feature = "test-hooks")]
+        urdr::pressure::NEVER_MOVED_VAR,
+        #[cfg(feature = "test-hooks")]
+        "TEST_OUTPUT_KEYS",
+        #[cfg(feature = "test-hooks")]
         "DRGNX_TEST_HUB_BOOT_ID",
         #[cfg(feature = "test-hooks")]
         "DRGNX_TEST_JOB_SLOTS",
