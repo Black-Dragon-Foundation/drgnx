@@ -274,6 +274,9 @@ pub struct Services {
     stopping: watch::Sender<bool>,
     tasks: Mutex<Vec<saman::Task<()>>>,
     live: Arc<crate::live_jobs::LiveJobs>,
+    /// Told at each change of a row, for [`Services::all_run`].
+    #[cfg(feature = "test-hooks")]
+    moved: watch::Sender<()>,
 }
 
 impl Services {
@@ -287,6 +290,8 @@ impl Services {
             stopping: watch::channel(false).0,
             tasks: Mutex::default(),
             live: crate::live_jobs::LiveJobs::new(),
+            #[cfg(feature = "test-hooks")]
+            moved: watch::channel(()).0,
         })
     }
 
@@ -533,6 +538,21 @@ impl Services {
         self.store.transition(Delta::Services {
             names: [service.name().to_string()].into(),
         });
+        #[cfg(feature = "test-hooks")]
+        self.moved.send_replace(());
+    }
+
+    /// Waits until the process of each service runs (the test hook `__test_services_run`). Under the sequencer the events
+    /// of the store [`STORE`] are held, so a client cannot wait on them.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) async fn all_run(&self) {
+        let mut moved = self.moved.subscribe();
+        let runs = |s: &ServiceEntry| s.state == ServiceState::Running;
+        while !self.list().services.iter().all(runs) {
+            if moved.changed().await.is_err() {
+                return;
+            }
+        }
     }
 
     /// The one writer of a service's row: its state as CHILD has it, and its LINK while it runs.

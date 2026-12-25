@@ -206,6 +206,7 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
                 || test_group::serve(&out, &l).await
                 || nofile::serve(&out, &l).await
                 || buffer_views::serve(&front, &out, &l)
+                || services_run::serve(&front, &out, &l).await
                 || of_the_search::serve(&front, &out, &l).await
                 || hold_fsync::serve(&front, &out, &l)
                 || test_sql::serve(&front, &out, &l).await
@@ -280,7 +281,8 @@ async fn sequenced(
                             || matrix_ask::serve(front, out, &l).await
                             || browser_endpoint::serve(out, &l).await
                             || real_wait::serve(out, &l)
-                            || buffer_views::serve(front, out, &l))
+                            || buffer_views::serve(front, out, &l)
+                            || services_run::serve(front, out, &l).await)
                     {
                         front.line(session, out, &l).await;
                     }
@@ -413,6 +415,30 @@ fn barrier_refused(out: &Outbox, line: &str) -> bool {
         out.push(format!("{a}\n").into());
     }
     true
+}
+
+/// `__test_services_run` (test-hooks): answered `true` once the process of each service runs
+/// ([`crate::services::Services::all_run`]). The conformance harness waits on it under the sequencer.
+#[cfg(feature = "test-hooks")]
+mod services_run {
+    use super::Outbox;
+    use crate::front::Front;
+    use runstav::wire::Request;
+
+    /// Serve LINE when it is a `__test_services_run` request (true), else leave it to the dispatcher.
+    pub(super) async fn serve(front: &Front, out: &Outbox, line: &str) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_services_run" {
+            return false;
+        }
+        front.services.all_run().await;
+        if let Some(id) = req.id {
+            super::hook_answer(out, &req.method, id, serde_json::Value::Bool(true));
+        }
+        true
+    }
 }
 
 /// `__test_buffer_views` (test-hooks): the editors' buffer views open now and the frame bodies built so far

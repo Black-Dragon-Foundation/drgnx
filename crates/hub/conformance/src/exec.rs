@@ -1158,6 +1158,7 @@ impl Runner<'_> {
             .map(|(k, v)| (k, pre_sub(v)))
             .collect();
         self.started += 1;
+        let sequenced = args.iter().any(|a| a == "--test-sequencer");
         let mut hub = Hub::start(
             b,
             StartSpec {
@@ -1177,7 +1178,7 @@ impl Runner<'_> {
             .unwrap_or(true)
         {
             hub.wait_ready(b, Duration::from_secs(10))
-                .and_then(|()| Self::services_run(b, &hub, Duration::from_secs(10)))
+                .and_then(|()| Self::services_run(b, &hub, sequenced, Duration::from_secs(10)))
         } else {
             Ok(())
         };
@@ -1186,8 +1187,9 @@ impl Runner<'_> {
     }
 
     /// Wait until the process of each service of HUB runs: the hub answers before them, and a question to a service is an
-    /// error until then. A hub that keeps no service, or has no `services/list`, is ready.
-    fn services_run(b: &saman::Blocking, hub: &Hub, within: Duration) -> R {
+    /// error until then. A hub that keeps no service, or has no `services/list`, is ready. A hub with a sequencer
+    /// (SEQUENCED) holds the events of the services until a serving step, so it is asked to answer when they run.
+    fn services_run(b: &saman::Blocking, hub: &Hub, sequenced: bool, within: Duration) -> R {
         let mut conn = Conn::open(b, &hub.socket, Duration::from_secs(2))?;
         let (user, caps) = (HelloSpec::user(), &mut Captures::default());
         Self::do_hello(b, &mut conn, &hub.cap(), &user, caps, None)?;
@@ -1198,6 +1200,14 @@ impl Runner<'_> {
             conn.send_line(&line.to_string(), true)?;
             conn.expect(b, &json!({"id": id}), within, caps)
         };
+        if sequenced {
+            return ask(&mut conn, "__test_services_run", json!({}))
+                .map(drop)
+                .map_err(|e| {
+                    let log = hub.log_tail(b);
+                    format!("a service does not run: {e}; the hub's log:\n{log}")
+                });
+        }
         let mut follows = false;
         loop {
             let answer = ask(&mut conn, "services/list", json!({}))?;
