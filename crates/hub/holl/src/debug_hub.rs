@@ -5,12 +5,13 @@ use crate::debug::host::{SealedJob, SealedSpec};
 use crate::debug::wire::LISTEN_WITHIN;
 use crate::debug::{BoxFut, Opened, Terminals};
 use crate::front::Front;
+use crate::live_jobs::Told;
 use crate::matrix_gate::ActionCtx;
-use leidangr::exec::JobEvent;
 use norn::matrix::Who;
 use runstav::methods::matrix::Action;
 use serde_json::{Value, json};
 use std::ffi::OsString;
+use stjorn::host::Host as _;
 
 /// Who session SID is to the permissions matrix, with the context of its call: a session the hub runs, or a bound
 /// outside agent (`ext:…`: its binding is read now, the caps apply).  No such session is an error.
@@ -53,7 +54,7 @@ pub(crate) async fn gate(
 
 /// JOB started as a sealed job; its end is heard from before the start.
 pub(crate) async fn sealed_start(f: &Front, job: SealedSpec) -> villa::Result<SealedJob> {
-    let mut events = f.core.exec.subscribe();
+    let mut events = f.services.live().ends();
     let params = serde_json::from_value(json!({
         "argv": job.argv,
         "cwd": job.tree.to_string_lossy(),
@@ -61,11 +62,12 @@ pub(crate) async fn sealed_start(f: &Front, job: SealedSpec) -> villa::Result<Se
         "name": job.name,
     }))
     .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let sealed = crate::exec::Sealed {
+    let sealed = stjorn::host::Sealed {
         label: job.label,
         tree: job.tree,
     };
-    let id = crate::exec::start_sealed(f, &sealed, params)
+    let id = f
+        .start_sealed(&sealed, params)
         .await
         .map_err(|e| villa::Error::invalid(e.message))?
         .id;
@@ -74,15 +76,16 @@ pub(crate) async fn sealed_start(f: &Front, job: SealedSpec) -> villa::Result<Se
     let end = Box::pin(async move {
         loop {
             match events.recv().await {
-                Ok(JobEvent::Done(d)) if d.id == ended => return Ok(d.exit),
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    let row = match front.as_ref().and_then(std::sync::Weak::upgrade) {
-                        Some(f) => f.core.exec.get(&ended).await,
-                        None => None,
-                    };
-                    if row.is_none_or(|r| r.ended.is_some()) {
+                Ok(Told::Done(d)) if d.id == ended => return Ok(d.exit),
+                Ok(Told::Done(_)) => {}
+                // ends may be missing: the job's own record says whether this one is among them
+                Ok(Told::Gap) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    let Some(f) = front.as_ref().and_then(std::sync::Weak::upgrade) else {
                         return Err(villa::Error::invalid("its end was missed"));
+                    };
+                    // no answer, or not ended: its end, or the next gap, is waited for
+                    if let Ok(Some(d)) = f.jobs().done(&ended).await {
+                        return Ok(d.exit);
                     }
                 }
                 Err(_) => return Err(villa::Error::invalid("the hub is stopping")),

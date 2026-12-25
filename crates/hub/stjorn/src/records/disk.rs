@@ -553,16 +553,11 @@ pub fn add_sources(f: &dyn crate::host::Host, data: &Path) {
     let Some(dirs) = f.dirs().get() else {
         return;
     };
-    // the job runner is not open: no source joins and no check is heard
     let records = RecordsSource::new(dirs.hub.clone(), data.join("backup"));
     if f.add_disk_source(Arc::new(records)).is_err() {
         return;
     }
     let settings = f.settings().clone();
-    let checks = super::runs::on_check_ended(f.writer().db.clone());
-    if f.on_check_ended(Box::new(checks)).is_err() {
-        return;
-    }
     let recordings = RecordingsSource::new(
         Box::new(move || match settings.effective("recordings.root", None) {
             Some((Value::String(p), _)) if Path::new(&p).is_absolute() => Some(PathBuf::from(p)),

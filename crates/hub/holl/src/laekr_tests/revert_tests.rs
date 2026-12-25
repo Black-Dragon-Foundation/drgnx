@@ -70,6 +70,8 @@ struct Disk {
 fn disk(b: &saman::Blocking, commit: bool) -> Disk {
     let d = tempfile::tempdir().unwrap();
     let f = crate::runner::graph_plan_tests::front_in(b, d.path());
+    f.in_process_jobs
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     for s in ["home", "config", "hub"] {
         eitri::fs::create_dir_all(b, d.path().join(s)).unwrap();
     }

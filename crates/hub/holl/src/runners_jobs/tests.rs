@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::net::UnixStream;
 
 /// What the double does with one call.
-enum Does {
+pub(crate) enum Does {
     Answers(Value, u64),
     Hangs,
     EndsTheLink,
@@ -19,7 +19,7 @@ enum Does {
 }
 
 /// A jobs service that answers as its test says, and keeps what it was asked.
-struct Double {
+pub(crate) struct Double {
     does: fn(&str, usize) -> Does,
     seen: Mutex<Vec<(String, Value)>>,
     count: AtomicUsize,
@@ -27,7 +27,7 @@ struct Double {
 }
 
 impl Double {
-    fn new(does: fn(&str, usize) -> Does) -> Arc<Double> {
+    pub(crate) fn new(does: fn(&str, usize) -> Does) -> Arc<Double> {
         Arc::new(Double {
             does,
             seen: Mutex::default(),
@@ -116,7 +116,7 @@ impl crate::services::Launch for InTask {
 const WITHIN: Duration = Duration::from_secs(10);
 
 /// A hub's services with DOUBLE as the running jobs service.
-async fn with(double: &Arc<Double>) -> (Arc<Services>, saman::tree::Tree) {
+pub(crate) async fn with(double: &Arc<Double>) -> (Arc<Services>, saman::tree::Tree) {
     let bus = straumr::Bus::new(straumr::Limits::default());
     let services = Services::new(&bus, "run-1".into(), "test-build".into());
     let tree = saman::tree::Tree::strict("test-jobs", saman::tree::Mode::InOrder);

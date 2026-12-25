@@ -60,7 +60,6 @@ pub trait Host: Base + 'static {
     /// S joins the disk register of the jobs' queue. `Err`: the job runner is not open (it opens at the hub's start).
     fn add_disk_source(&self, s: Arc<dyn forseti::disk::DiskSource>) -> Result<(), Error>;
     /// CB hears each gate check that ends, once, when its last stage's row is final. `Err` as above.
-    fn on_check_ended(&self, cb: CheckEndedCb) -> Result<(), Error>;
     /// `exec/start` of the sealed job S, made by the hub (`exec::start_sealed`).
     fn start_sealed<'a>(
         &'a self,
@@ -153,9 +152,6 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn add_disk_source(&self, s: Arc<dyn forseti::disk::DiskSource>) -> Result<(), Error> {
         (**self).add_disk_source(s)
-    }
-    fn on_check_ended(&self, cb: CheckEndedCb) -> Result<(), Error> {
-        (**self).on_check_ended(cb)
     }
     fn start_sealed<'a>(
         &'a self,
@@ -511,6 +507,8 @@ pub trait Jobs: Send + Sync {
     ) -> Boxed<'a, villa::Result<String>>;
     /// The jobs SESSION started that wait or run.
     fn running(&self, session: &str) -> Vec<RunningJob>;
+    /// Whether SESSION is to be taken as waiting on a job, for a decision: when that is not known, yes.
+    fn has_jobs(&self, session: &str) -> bool;
     /// The jobs SESSION started that wait or run, each with where it is: `queued`, `on RUNNER` or `here`.
     fn places(&self, session: &str) -> Vec<JobPlace>;
     /// What the woken agent reads of job D's end.

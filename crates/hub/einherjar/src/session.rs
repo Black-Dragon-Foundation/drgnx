@@ -1723,7 +1723,7 @@ impl Session {
     pub fn is_free(&self) -> bool {
         life::process(&self.cell.life()).is_some()
             && lock(&self.state).core().is_free()
-            && !self.has_jobs()
+            && !self.front().is_some_and(|f| f.jobs().has_jobs(&self.id))
     }
 
     /// Does the prompt the hub keyed KEY (`message:ID`, `wake:JOB`) wait in the queue or stand in the transcript?  (A

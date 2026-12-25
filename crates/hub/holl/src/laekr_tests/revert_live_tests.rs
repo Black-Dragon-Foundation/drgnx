@@ -183,6 +183,9 @@ pub(crate) async fn base_repo(fx: &Fx) -> PathBuf {
 impl Live {
     pub(crate) async fn new() -> Live {
         let fx = Fx::open().await;
+        fx.front
+            .in_process_jobs
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         base_repo(&fx).await;
         streams_on(&fx).await;
         let sid = start(&fx, None).await;
@@ -320,6 +323,8 @@ impl Live {
                     &f.tree,
                 )
                 .unwrap();
+            f.in_process_jobs
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             f.core.agents.open_store(runtime);
             f
         })
@@ -648,6 +653,9 @@ fn a_runners_patch_after_the_revert_is_kept_not_applied() {
 fn an_out_of_band_edit_is_the_agents_step() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::open().await;
+        fx.front
+            .in_process_jobs
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         streams_on(&fx).await;
         let wt = base_repo(&fx).await;
         // a worker: a chat's project is read-only, so its `fs/write_text_file` is refused
@@ -699,6 +707,9 @@ fn an_out_of_band_edit_is_the_agents_step() {
 fn a_long_shell_step_is_its_own_edit() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::open().await;
+        fx.front
+            .in_process_jobs
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let wt = base_repo(&fx).await;
         streams_on(&fx).await;
         let p: StartParams =
@@ -744,6 +755,9 @@ fn a_long_shell_step_is_its_own_edit() {
 fn manager_is_told() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::open().await;
+        fx.front
+            .in_process_jobs
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         base_repo(&fx).await;
         streams_on(&fx).await;
         let manager = start(&fx, None).await;

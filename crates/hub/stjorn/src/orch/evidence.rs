@@ -48,11 +48,14 @@ pub async fn run(front: Arc<dyn Host>, mut ends: Box<dyn JobEnds>) {
             // missed here is no one's evidence; its next run is)
             Err(EndsGap::Lagged(n)) => {
                 tracing::warn!("the evidence watcher missed {n} job events");
-                let done = crate::orch::gates::ended_ids(front.as_ref()).await;
+                let (done, mut all) = crate::orch::gates::ended_ids(front.as_ref()).await;
                 for (id, run) in front.orch().take_ended(|id| done.contains(id)) {
-                    settle(&front, &id, run).await;
+                    all &= settle(&front, &id, run).await;
                 }
-                front.jobs().settled_all();
+                // a run that could not be read or settled keeps its job busy: the next end or gap takes it
+                if all {
+                    front.jobs().settled_all();
+                }
                 continue;
             }
             Err(EndsGap::Closed) => return,

@@ -61,6 +61,8 @@ fn front_in(b: &saman::Blocking, dir: &std::path::Path, db: bool) -> (Front, Opt
         crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
         norn::store::CoordDb::spawn(b, dir.join("work.db")),
     );
+    f.in_process_jobs
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     if !db {
         return (f, None);
     }

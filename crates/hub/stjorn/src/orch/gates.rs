@@ -111,14 +111,23 @@ impl Runs {
 
 /// Which of the gates' runs in flight have ended, as the runner says (read before the claim: the claim's check is
 /// sync, under the runs' lock; a run added after the read counts as in flight).
-pub async fn ended_ids(front: &dyn Host) -> std::collections::HashSet<String> {
+/// The second answer is false when a job could not be asked about: the ids are not all of the ended ones.
+pub async fn ended_ids(front: &dyn Host) -> (std::collections::HashSet<String>, bool) {
     let mut ended = std::collections::HashSet::new();
+    let mut all = true;
     for id in front.orch().ids() {
-        if matches!(front.jobs().done(&id).await, Ok(Some(_))) {
-            ended.insert(id);
+        match front.jobs().done(&id).await {
+            Ok(Some(_)) => {
+                ended.insert(id);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!("job {id}: whether it ended is not known: {}", e.message());
+                all = false;
+            }
         }
     }
-    ended
+    (ended, all)
 }
 
 /// A command to run again: from the task's job JOB, in REL (relative to the tree's top).
@@ -233,7 +242,7 @@ pub async fn start(
     key: &str,
     rerun: &Rerun,
 ) -> villa::Result<Option<String>> {
-    let done = ended_ids(front).await;
+    let (done, _) = ended_ids(front).await;
     let ended = |id: &str| done.contains(id);
     let Some(claim) = front.orch().claim(task, key, &rerun.selector, ended) else {
         return Ok(None);

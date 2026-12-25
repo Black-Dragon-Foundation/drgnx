@@ -105,7 +105,7 @@ pub async fn serve(
     p: Params,
 ) -> Result<Result<Value, Error>, Box<Params>> {
     use crate::{
-        agents, brief, budget, exec, forecast, manager, matrix_gate, records, runner, runners, say,
+        agents, brief, budget, forecast, manager, matrix_gate, records, runner, runners, say,
         timeline, work,
     };
     let (f, c) = (front, caller);
@@ -169,16 +169,6 @@ pub async fn serve(
         Params::AgentsPair(p) => arm!(answer(agents::session::pair(f, c, p).await)),
         Params::AgentsFollow(p) => answer(crate::editor::follow(f, c, p)),
         Params::AgentsUnfollow(p) => answer(crate::editor::unfollow(f, c, p)),
-        Params::ExecStart(p) => arm!(answer(
-            exec::start(f, &crate::call::Open::new(c), c, p).await
-        )),
-        Params::ExecGet(p) => arm!(answer(exec::get(f, c, p).await)),
-        Params::ExecList(p) => arm!(answer(exec::list(f, c, p).await)),
-        Params::ExecStop(p) => arm!(answer(exec::stop(f, c, p).await)),
-        Params::ExecLog(p) => arm!(answer(exec::log(f, c, p).await)),
-        Params::ExecLogSubscribe(p) => arm!(answer(exec::log_subscribe(f, c, p).await)),
-        Params::ExecLogUnsubscribe(p) => arm!(answer(exec::log_unsubscribe(f, c, p).await)),
-        Params::ExecBump(p) => arm!(answer(exec::bump(f, c, p).await)),
         Params::JobPropose(p) => arm!(answer(runner::propose(f, c, p).await)),
         Params::JobStartTask(p) => arm!(answer(runner::start_task(f, c, p).await)),
         Params::JobApprove(p) => arm!(answer(runner::approve(f, c, p).await)),
@@ -257,15 +247,6 @@ pub async fn serve(
         Params::CommentsList(p) => arm!(answer(work::comments::list(f, c, p).await)),
         Params::CommentsResolve(p) => arm!(answer(work::comments::resolve(f, c, p).await)),
         Params::MachinesList(p) => arm!(answer(work::machines::list(f, c, p).await)),
-        Params::RunnersList(p) => arm!(answer(runners::methods::list(f, c, p).await)),
-        Params::RunnersProbeHost(p) => arm!(answer(runners::methods::probe_host(f, c, p).await)),
-        Params::RunnersAdd(p) => arm!(answer(runners::methods::add(f, c, p).await)),
-        Params::RunnersCheck(p) => arm!(answer(runners::methods::check(f, c, p).await)),
-        Params::RunnersBench(p) => arm!(answer(
-            runners::methods::bench(f, &crate::call::Open::new(c), c, p).await
-        )),
-        Params::RunnersUpgrade(p) => arm!(answer(runners::methods::upgrade(f, c, p).await)),
-        Params::RunnersSet(p) => arm!(answer(runners::methods::set(f, c, p).await)),
         Params::HistoryRevertPreview(p) => {
             arm!(answer(laekr::undo::revert::preview(f, c, p).await))
         }
@@ -300,92 +281,11 @@ pub async fn serve(
         Params::HistoryRevertHunk(p) => {
             arm!(answer(laekr::streams::views::revert_hunk(f, c, p).await))
         }
-        Params::RunnersUnbench(p) => arm!(answer(
-            runners::methods::unbench(f, &crate::call::Open::new(c), c, p).await
-        )),
-        Params::RunnersPause(p) => arm!(answer(
-            runners::methods::pause(f, &crate::call::Open::new(c), c, p).await
-        )),
-        Params::RunnersResume(p) => arm!(answer(
-            runners::methods::resume(f, &crate::call::Open::new(c), c, p).await
-        )),
-        Params::RunnersFeature(p) => arm!(answer(runners::methods::feature(f, c, p).await)),
-        Params::JobsAllow(p) => arm!(answer(runners::methods::allow(f, c, p).await)),
-        Params::JobsMove(p) => arm!(answer(
-            runners::methods::job_move(f, &crate::call::Open::new(c), c, p).await
-        )),
-        Params::JobsForce(p) => arm!(answer(
-            runners::methods::job_force(f, &crate::call::Open::new(c), c, p).await
-        )),
-        Params::JobsPause(p) => arm!(answer(
-            runners::methods::job_pause(f, &crate::call::Open::new(c), c, p).await
-        )),
-        Params::JobsResume(p) => arm!(answer(
-            runners::methods::job_resume(f, &crate::call::Open::new(c), c, p).await
-        )),
-        Params::JobsPriority(p) => arm!(answer(
-            runners::methods::job_priority(f, &crate::call::Open::new(c), c, p).await
-        )),
-        Params::JobsProjectSend(p) => {
-            arm!(answer(
-                runners::methods::project_send(f, &crate::call::Open::new(c), c, p).await
-            ))
-        }
-        Params::JobsProjectAdd(p) => arm!(answer(runners::methods::project_add(f, c, p).await)),
-        Params::JobsProjectList(p) => arm!(answer(runners::methods::project_list(f, c, p).await)),
-        Params::JobsProjectRemove(p) => {
-            arm!(answer(runners::methods::project_remove(f, c, p).await))
-        }
-        Params::RunnersRemove(p) => arm!(answer(runners::methods::remove(f, c, p).await)),
         Params::PluginsList(p) => arm!(answer(crate::plugins::list(f, c, p).await)),
         Params::PluginsApprove(p) => arm!(answer(crate::plugins::approve(f, c, p).await)),
         Params::PluginsDisable(p) => arm!(answer(crate::plugins::disable(f, c, p).await)),
         Params::RunnersKeys(p) => arm!(answer(runners::methods::keys(f, c, p).await)),
         Params::RunnersKeysHeld(p) => arm!(answer(runners::methods::keys_held(f, c, p).await)),
-        Params::RunnersAudit(p) => arm!(answer(runners::methods::audit(f, c, p).await)),
-        Params::RunnersDisk(p) => arm!(answer(runners::methods::disk(f, c, p).await)),
-        Params::RunnersDiskWhy(p) => arm!(answer(runners::methods::disk_why(f, c, p).await)),
-        Params::RunnersNet(p) => arm!(answer(runners::methods::net(f, c, p).await)),
-        Params::RunnersReclaim(p) => arm!(answer(runners::methods::reclaim(f, c, p).await)),
-        Params::RunnersPin(p) => arm!(answer(runners::methods::pin(f, c, p).await)),
-        Params::JobsCheck(p) => arm!(answer(
-            runners::jobs::check(f, &crate::call::Open::new(c), c, p).await
-        )),
-        Params::JobsCheckState(p) => arm!(answer(runners::jobs::check_state(f, c, p).await)),
-        Params::JobsChecks(p) => arm!(answer(runners::jobs::checks(f, c, p).await)),
-        Params::JobsStatus(p) => arm!(answer(runners::jobs::status(f, c, p).await)),
-        Params::JobsWhy(p) => arm!(answer(runners::jobs::why(f, c, p).await)),
-        Params::JobsReads(p) => arm!(answer(runners::jobs::reads(f, c, p).await)),
-        Params::JobsTests(p) => arm!(answer(runners::jobs::tests(f, c, p).await)),
-        Params::JobsTestsSubscribe(p) => {
-            arm!(answer(runners::jobs::tests_subscribe(f, c, p).await))
-        }
-        Params::JobsTestsUnsubscribe(p) => {
-            arm!(answer(runners::jobs::tests_unsubscribe(f, c, p).await))
-        }
-        Params::JobsHistory(p) => arm!(answer(runners::jobs::history(f, c, p).await)),
-        Params::JobsPeaks(p) => arm!(answer(runners::jobs::peaks(f, c, p).await)),
-        Params::JobsPin(p) => arm!(answer(runners::jobs::pin(f, c, p).await)),
-        Params::JobsArtifacts(p) => arm!(answer(runners::jobs::artifacts(f, c, p).await)),
-        Params::JobsRetire(p) => arm!(answer(runners::jobs::retire(f, c, p).await)),
-        Params::JobsGreen(p) => arm!(answer(
-            runners::jobs::green(f, &crate::call::Open::new(c), c, p).await
-        )),
-        Params::JobsOutput(p) => arm!(answer(runners::jobs::output(f, c, p).await)),
-        Params::JobsRecordsPrune(p) => arm!(answer(runners::jobs::records_prune(f, c, p).await)),
-        Params::JobsRecordsForget(p) => arm!(answer(runners::jobs::records_forget(f, c, p).await)),
-        Params::RunnersGraph(p) => arm!(answer(runners::jobs::graph(f, c, p).await)),
-        Params::RunnersWhy(p) => arm!(answer(runners::jobs::runner_why(f, c, p).await)),
-        Params::RunnersUses(p) => arm!(answer(runners::jobs::runner_uses(f, c, p).await)),
-        Params::RunnersSwitch(p) => arm!(answer(
-            runners::jobs::switch(f, &crate::call::Open::new(c), c, p).await
-        )),
-        Params::RunnersTelemetrySubscribe(p) => {
-            arm!(answer(runners::methods::telemetry_subscribe(f, c, p).await))
-        }
-        Params::RunnersTelemetryRange(p) => {
-            arm!(answer(runners::methods::telemetry_range(f, c, p).await))
-        }
         Params::WorkConclusions(p) => arm!(answer(work::conclusions::get(f, c, p).await)),
         Params::ReviewEffects(p) => arm!(answer(work::task_effects::effects(f, c, p).await)),
         Params::AgentsPresenceSubscribe(p) => {
