@@ -246,8 +246,8 @@ The names of the calls and events, and the type of each line, are once in `leida
 | in the queue | it waits | it waits again, from `jobs.db`; `jobs why` says that the jobs service restarted |
 | here, plain or sealed; a server; a container with no network and no key | it goes on; its wrapper writes the log and the exit | adopted, with its time box and its progress guard |
 | a session's | the same; its network is the proxy in the hub | adopted |
-| a container with a network | it goes on until it needs its relay | ended `infra`, with the reason |
-| with keys | nobody reads its output, and the values went with the service | ended `infra`, with the reason |
+| here, a container with a network | it goes on until it needs its relay | ended `infra`, with the reason |
+| here, with keys | nobody reads its output, and the values went with the service | ended `infra`, with the reason |
 
 An end of that kind tells the user that the work can be half done, and nothing starts it again by itself. A job whose
 start was not recorded never ran: its wrapper waits for a word that comes after the record is on the disk. A normal stop
@@ -260,6 +260,10 @@ never named. The service has an `oom_score_adj` of 500; a job gets the hub's val
 **Where to look.** `services/list` has the state and the reason. The service has a control socket of its own
 (`hub-HASH.runners.ctl.sock`), its log and its dumps are in `hub/service/runners`, and the hub's `status` and dump ask it
 ([Debug](#debug-the-hubs-own-state-ratatoskr-debug-stacks)).
+
+**Rows.** `jobs/the-jobs-service-starts-again-and-its-jobs-go-on` and
+`jobs/a-jobs-service-that-stays-down-is-said-and-the-hub-goes-on` (conformance);
+`control::status_and_the_dump_say_how_the_queue_of_the_jobs_service_is` in `ratatoskr/tests`.
 
 ## Processes
 
