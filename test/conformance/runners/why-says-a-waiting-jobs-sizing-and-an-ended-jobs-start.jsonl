@@ -1,0 +1,39 @@
+{"scenario": "runners/why-says-a-waiting-jobs-sizing-and-an-ended-jobs-start", "requires": ["v1", "test-hooks"], "doc": "[B] jobs/why of a job that waits for memory gives the wait chain and then the job's lines (its estimate and its need); jobs/why of an ended job says what its output folder started from and how many files differ from what that folder was built from."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo/.drgnx && cd $ROOT/repo && git init -q && printf 'fn main() {}\\n' > a.rs"], "expect_code": 0}
+{"do": "write_file", "path": "$ROOT/repo/.drgnx/jobs.toml", "text": "jobs = 1\nproject = \"fx\"\n\n[toolchains.rust]\nimage = \"registry.example/rust:1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n\n[[stage]]\nname = \"build\"\ntoolchain = \"rust\"\npreset = \"cargo\"\nrun = [\"true\"]\nparser = \"exit\"\n"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/repo && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m first"], "expect_code": 0}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "subscribe"}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": true}}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "expect", "conn": "r1", "json": {"t": "probe"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100}, "missing": [], "features": [], "mem_available_mib": 4096}}
+{"do": "expect", "conn": "r1", "json": {"t": "ping", "at": "$capture:at", "ms": "$capture:ms"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "pong", "at": "$at", "ms": "$ms", "now_ms": "$ms"}}
+{"do": "expect", "conn": "r1", "json": {"t": "job", "r": "$capture:canary", "spec": {"kind": "Canary"}}, "within_ms": 30000}
+{"do": "send", "conn": "r1", "json": {"t": "admit", "r": "$canary", "grant": {"cores": 1, "mem_cap_mib": 512, "reserve_mib": 256}}}
+{"do": "expect", "conn": "r1", "json": {"t": "start", "r": "$canary"}, "within_ms": 30000}
+{"do": "send", "conn": "r1", "json": {"t": "finished", "r": "$canary", "result": {"verdict": "Pass"}}}
+{"do": "expect", "conn": "c", "json": {"event": "runners/health-ended", "data": {"name": "r1", "verdict": "pass"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/project-add", "params": {"path": "$ROOT/repo", "name": "fx"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:pid", "name": "fx"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "jobs/project-send", "params": {"project": "$pid", "mode": "all"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "jobs/allow", "params": {"project": "fx", "class": "image", "value": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"class": "image"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/check", "params": {"worktree": "$ROOT/repo", "stages": ["build"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"check": "$capture:check", "stages": [{"stage": "build", "job": "$capture:build"}]}}, "within_ms": 60000}
+{"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 1}, "frame": {"state": "fill", "free_for_jobs_mib": 1, "mode": "away", "role": "dedicated", "ceiling_mib": 0, "need_mib": 0, "terms": {"avail_mib": 1, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}}}}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "jobs/why", "params": {"id": "$build"}}, "expect": {"id": 3, "result": {"steps": {"$contains": [{"job": "$build"}]}, "end": null, "lines": {"$contains": [{"$text": "need: "}]}}}, "within_ms": 30000}
+{"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 2}, "frame": {"state": "fill", "free_for_jobs_mib": 5000, "mode": "away", "role": "dedicated", "ceiling_mib": 0, "need_mib": 0, "terms": {"avail_mib": 7000, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}}}}
+{"do": "send", "conn": "r1", "json": {"t": "pull", "version": {"epoch": 1, "counter": 2}, "free_for_jobs_mib": 5000}}
+{"do": "expect", "conn": "r1", "json": {"t": "job", "r": {"job": "$build", "attempt": "$capture:attempt", "nonce": "$capture:nonce"}, "spec": {"name": "build"}}, "within_ms": 30000}
+{"do": "send", "conn": "r1", "json": {"t": "admit", "r": {"job": "$build", "attempt": "$attempt", "nonce": "$nonce"}, "grant": {"cores": 1, "mem_cap_mib": 1024, "reserve_mib": 512}}}
+{"do": "send", "conn": "r1", "json": {"t": "started", "r": {"job": "$build", "attempt": "$attempt", "nonce": "$nonce"}, "unit": "u1", "at": 1}}
+{"do": "send", "conn": "r1", "json": {"t": "finished", "r": {"job": "$build", "attempt": "$attempt", "nonce": "$nonce"}, "result": {"verdict": "Pass", "lend": {"outcome": "lent", "folders": [{"output": "target", "folder": "o1", "warm": true, "pick": "stage", "distance": 3}]}}}}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "jobs/why", "params": {"id": "$build"}}, "expect": {"id": 4, "result": {"steps": [], "end": {"reason": "$any"}, "lines": {"$contains": [{"$text": "target o1 (warm; the folder of its stage closest to its source; 3 files differ from what it was built from)"}]}}}, "within_ms": 30000}

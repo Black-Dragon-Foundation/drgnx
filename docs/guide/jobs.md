@@ -146,6 +146,12 @@ take none of its job slots. They are jobs like any other: they show in the jobs 
 user stops it"), and `stop` ends them. After a restart of the hub or of its jobs service, a server whose process still runs is watched again; one
 whose process is gone ends as infra (`the jobs service restarted: the server … was gone`), so you know to start it again.
 
+`jobs why J` shows the wait chain, then the job's own lines: what it waited for and how long, its sizing, what its
+output folders started from and its phase times. An ended job keeps those lines. A line such as `attempt 1 outputs:
+target o1 (warm; the folder of its stage closest to its source; 3 files differ from what it was built from)` names the
+folder the job built in and how far that folder's last build was from the job's tree; `cold` means that the folder was
+new or empty.
+
 A job that ended always says how. `jobs why J` names the reason and prints the last lines of the job's log, for a job
 that failed on a step (`ended red: step 2 of 3 failed, exit 7`), a fetch artifact's download that did not reach its
 hosts (`ended red: fetch failed (step 1 of 1, exit 6; hosts github.com:443)`), a tree that does not compile (`ended red:

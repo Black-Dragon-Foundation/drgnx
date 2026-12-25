@@ -7544,7 +7544,8 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   `runners/health-ended` (`name`, `verdict` pass, unknown or fail, `reason`). `ratatoskr update` waits on it for the
   canary's verdict of each upgraded runner, with one deadline (the check's own limit).
 - **The views.** `jobs/status` (the live jobs and each machine: free memory, reservations, pressure, the island's
-  holder, disk classes), `jobs/why` (the wait chain: each step's `needs` that is still in the queue), `jobs/history`
+  holder, disk classes), `jobs/why` (the wait chain: each step's `needs` that is still in the queue; then `lines`, the
+  job's own lines from `Queue::wait_lines`: waits, sizing, lends and phase times, also of an ended job), `jobs/history`
   (the runs of a stage by machine), `jobs/artifacts`, `jobs/pin` (the user's pin on an artifact key, kept through the
   disk guard; an agent may only list), `jobs/retire` (a worktree's pins go). `jobs/check`, `check-state`, `status`,
   `why`, `history`, `artifacts` and `pin` are for the user's and an agent's connections (an agent sees only its own jobs

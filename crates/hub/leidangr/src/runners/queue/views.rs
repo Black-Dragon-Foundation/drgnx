@@ -35,13 +35,19 @@ pub(super) fn lend_line(n: u32, lend: &Lend) -> String {
             .iter()
             .map(|f| {
                 format!(
-                    "{} {} ({}; {}{})",
+                    "{} {} ({}; {}{}{})",
                     f.output,
                     f.folder,
                     if f.warm { "warm" } else { "cold" },
                     match &f.seeded_from {
                         Some(from) => format!("{}, a copy of {from}", pick(f.pick)),
                         None => pick(f.pick).to_string(),
+                    },
+                    match f.distance {
+                        Some(0) => "; built from the same files".to_string(),
+                        Some(1) => "; 1 file differs from what it was built from".to_string(),
+                        Some(n) => format!("; {n} files differ from what it was built from"),
+                        None => String::new(),
                     },
                     match f.pruned_bytes {
                         Some(n) if n > 0 =>
@@ -1433,6 +1439,24 @@ mod lend_tests {
         assert_eq!(
             lend_line(2, &read(pruned)),
             "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source; freed 5 MiB of units it did not use)"
+        );
+        // how far the folder's last build is from the job's tree
+        let far = |n: u32| {
+            let fact = serde_json::json!({"outcome": "lent", "folders": [
+                {"output": "target", "folder": "o2", "warm": true, "pick": "stage", "distance": n},
+            ]});
+            lend_line(2, &read(fact))
+        };
+        let start =
+            "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source; ";
+        assert_eq!(far(0), format!("{start}built from the same files)"));
+        assert_eq!(
+            far(1),
+            format!("{start}1 file differs from what it was built from)")
+        );
+        assert_eq!(
+            far(3),
+            format!("{start}3 files differ from what it was built from)")
         );
         assert_eq!(
             lend_line(
