@@ -25,8 +25,8 @@
 use crate::cli::{AgentSocket, ServeArgs, Supervisor};
 use crate::conn;
 use crate::coord;
+use crate::front::Front;
 use crate::front::index::linked;
-use crate::front::{DumpedQueue, Front};
 use crate::gateway;
 use crate::hello::Socket;
 use crate::idle;
@@ -134,6 +134,8 @@ fn keep_services(
         runners.hub = crate::runners_port::handler(front.clone(), Default::default());
         // the queue of the service opens only with the names of the keys: they follow the settings
         runners.feeds.push(crate::runners_port::keys::feed(front));
+        // and with the environment of its jobs
+        runners.feeds.push(crate::runners_port::shell::feed(front));
         front.services.keep(&front.tree, runners);
     }
     if probed != Some(Service::Index)
@@ -645,14 +647,6 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         });
     }
     front.tool_hub.bind(&front);
-    // `debug stacks` reads the runners queue from here on (once the runner is open; a dump before says so)
-    {
-        let weak = Arc::downgrade(&front);
-        vaka::stacks::set_queue(Arc::new(move || {
-            let queue = weak.upgrade()?.core.exec.queue()?;
-            Some(Arc::new(DumpedQueue(queue)))
-        }));
-    }
     // `debug stacks` names the reads that hold their snapshot too long, from the front's facts
     {
         let weak = Arc::downgrade(&front);
@@ -2122,6 +2116,7 @@ mod tests {
     /// was given, are in the dump's file.
     #[test]
     fn the_dump_reads_the_queue_through_its_port() {
+        use crate::front::DumpedQueue;
         use leidangr::runners::link::LinkEvent;
         use leidangr::runners::local::{Admission, LocalRunner};
         use leidangr::runners::queue::{Queue, QueueCfg};
