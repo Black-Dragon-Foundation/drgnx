@@ -415,10 +415,27 @@ pub struct Store {
 
 /// Where one job's record is read from ([`Store::record_at`]).
 pub(in crate::runners) enum RecordAt {
-    /// A job that has not ended, or no job: the owner has the answer.
+    /// A job that has not ended, an end that is not committed yet, or no job: the owner has the answer.
     Here(Option<Box<Job>>),
-    /// An ended job: the writer reads it from the file.
-    Later(Later<Vec<Job>>),
+    /// A committed end: a reader of the file has it ([`records_in`]).
+    InFile(urdr::Handle),
+}
+
+/// The records of the ended jobs IDS, from a reader of the file: it waits for no write. A job that the file no longer
+/// holds is left out.
+pub(in crate::runners) async fn records_in(
+    reader: urdr::Handle,
+    ids: Vec<String>,
+) -> villa::Result<Vec<Job>> {
+    reader
+        .read(move |c| {
+            Ok(ids
+                .iter()
+                .filter_map(|id| super::check::job_in(c, id))
+                .collect())
+        })
+        .await
+        .map_err(super::writer::of_store)
 }
 
 /// N rows of the store's memory read: one unit each of the control plane's work meter (prevention D, the scale check),
@@ -970,14 +987,9 @@ impl Store {
         (here, in_file)
     }
 
-    /// The records of the ended jobs IDS, read from the file by the writer after the open batch's commit, so they are what
-    /// the owner decided. A job that the file no longer holds is left out.
-    pub(in crate::runners) fn records_later(&mut self, ids: Vec<String>) -> Later<Vec<Job>> {
-        self.later(move |c| {
-            ids.iter()
-                .filter_map(|id| super::check::job_in(c, id))
-                .collect()
-        })
+    /// The readers of the file ([`records_in`]); none for a store with no thread of its own.
+    pub(in crate::runners) fn reader(&self) -> Option<urdr::Handle> {
+        self.sink.reader()
     }
 
     /// Job ID's record: from the file when its end is committed, else from the owner.
@@ -986,8 +998,11 @@ impl Store {
         let in_file = saman::lock(&self.ended)
             .get(id)
             .is_some_and(|(seq, _)| *seq <= acked);
-        if !self.jobs.contains_key(id) && in_file {
-            return RecordAt::Later(self.records_later(vec![id.to_string()]));
+        if !self.jobs.contains_key(id)
+            && in_file
+            && let Some(reader) = self.reader()
+        {
+            return RecordAt::InFile(reader);
         }
         RecordAt::Here(self.record(id).map(Box::new))
     }

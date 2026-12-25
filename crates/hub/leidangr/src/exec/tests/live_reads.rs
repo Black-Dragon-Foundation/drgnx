@@ -76,3 +76,36 @@ fn a_list_of_all_takes_no_ended_record_from_the_owner() {
     })
     .unwrap();
 }
+
+/// The records of ended jobs come from a reader of the store's file, so a read of them does not stand in the writer's
+/// line: a writer that takes no batch (a slow disk) holds no list and no read of an ended job.
+#[test]
+fn an_ended_record_is_read_while_the_writer_stands() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let r = one_slot(b, d.path());
+            let id = r.start(agents(d.path(), "true")).await.unwrap();
+            ended(&r, &id).await;
+            let queue = r.inner.get().expect("the runner is open").queue.clone();
+            let hold = queue.pause_writer(b);
+            let bound = Duration::from_secs(5);
+            let page = stund::real::timeout(bound, queue.ended_records(vec![id.clone()]))
+                .await
+                .expect("a page of ended records waits for no write")
+                .unwrap();
+            assert_eq!(page.len(), 1, "{page:?}");
+            let one = stund::real::timeout(bound, queue.job(&id))
+                .await
+                .expect("a read of one ended job waits for no write")
+                .unwrap()
+                .expect("an ended job");
+            assert!(one.phase.ended().is_some(), "{one:?}");
+            hold.release();
+            r.stop_tasks().await;
+            blocking(b, move |b| r.shutdown_queue(b));
+        });
+    })
+    .unwrap();
+}

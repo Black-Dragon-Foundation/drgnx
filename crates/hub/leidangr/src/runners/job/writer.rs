@@ -240,7 +240,7 @@ pub(super) enum Sent {
 }
 
 /// The error of an urdr store as the job store gives it: a writer of the file that has not ended is a conflict.
-fn of_store(e: urdr::Error) -> villa::Error {
+pub(super) fn of_store(e: urdr::Error) -> villa::Error {
     match e {
         urdr::Error::Leased { .. } => villa::Error::new(villa::Kind::Conflict, e.to_string()),
         other => super::store::db(other),
@@ -473,6 +473,11 @@ impl Writer {
         *saman::lock(&self.shared.bus) = Some(bus);
     }
 
+    /// The handle whose [`urdr::Handle::read`] reads the file on the store's reader threads.
+    pub(super) fn reader(&self) -> urdr::Handle {
+        self.handle.clone()
+    }
+
     /// P runs on the store thread after the commit of batch SEQ (and every one before it). A full queue refuses it. Only
     /// a test's pause and read use it.
     #[cfg(any(test, feature = "test-support"))]
@@ -679,6 +684,15 @@ impl Sink {
                 p(c);
                 Ok(())
             }
+        }
+    }
+
+    /// The store's readers; none for an inline sink, which has its one connection.
+    pub(super) fn reader(&self) -> Option<urdr::Handle> {
+        match self {
+            Sink::Thread(w) => Some(w.reader()),
+            #[cfg(any(test, feature = "test-support"))]
+            Sink::Inline { .. } => None,
         }
     }
 

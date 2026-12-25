@@ -1049,22 +1049,27 @@ impl Queue {
 
     /// Job ID as the job store holds it, ended or not: one whose end is committed is read from the file.
     pub async fn job(&self, id: &str) -> villa::Result<Option<QJob>> {
-        let id = id.to_string();
+        let asked = id.to_string();
         let at = self
-            .ask_owner(move |_, _, st| st.store.record_at(&id))
+            .ask_owner(move |_, _, st| st.store.record_at(&asked))
             .await?;
         match at {
             jb::store::RecordAt::Here(job) => Ok(job.map(|j| *j)),
-            jb::store::RecordAt::Later(later) => Ok(jb::answered(later).await?.pop()),
+            jb::store::RecordAt::InFile(reader) => {
+                Ok(jb::store::records_in(reader, vec![id.to_string()])
+                    .await?
+                    .pop())
+            }
         }
     }
 
-    /// The records of the ended jobs IDS, from the file: the pages of a list of all.
+    /// The records of the ended jobs IDS, whose ends are committed, from the file: the pages of a list of all.
     pub async fn ended_records(&self, ids: Vec<String>) -> villa::Result<Vec<QJob>> {
-        let later = self
-            .ask_owner(move |_, _, st| st.store.records_later(ids))
-            .await?;
-        jb::answered(later).await
+        let reader = self
+            .ask_owner(move |_, _, st| st.store.reader())
+            .await?
+            .ok_or_else(|| villa::Error::unavailable("the job store has no reader"))?;
+        jb::store::records_in(reader, ids).await
     }
 
     /// Job ID's row as the job store has it, while it is live.
