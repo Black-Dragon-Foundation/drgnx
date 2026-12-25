@@ -19,7 +19,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, Weak};
-use straumr::Cursor;
+use straumr::{Cursor, Delivery};
 
 /// The link as the process of the search has it.
 pub(crate) struct Line(pub(crate) Arc<Link>);
@@ -236,10 +236,10 @@ struct Run {
 }
 
 /// Has each process of the search open the projects of the list that wait for it, and tells the list when the search is
-/// down and when it runs again. A task that runs as long as the hub.
+/// down and when it runs again, and when the settings move. A task that runs as long as the hub.
 pub(crate) async fn follow(front: Weak<Front>) {
     let Some((mut news, shots)) = front.upgrade().map(|f| {
-        let stores = [STORE, straumr::PROJECTS].map(|s| Cursor::start(s.into()));
+        let stores = [STORE, straumr::PROJECTS, hattr::BUS_STORE].map(|s| Cursor::start(s.into()));
         let shots = crate::clock::Shots::new(&f.tree, "search:opens");
         (f.bus.bus().subscribe(stores), shots)
     }) else {
@@ -247,12 +247,20 @@ pub(crate) async fn follow(front: Weak<Front>) {
     };
     let (mut was, mut run) = (None, None::<Run>);
     loop {
-        // the first deliveries are the heads of the two stores, so what waited before is found too
-        news.next().await;
-        while news.try_next().is_some() {}
+        // the first deliveries are the heads of the stores, so what waited before is found too
+        let mut settings_moved = of_settings(&news.next().await);
+        while let Some(more) = news.try_next() {
+            settings_moved |= of_settings(&more);
+        }
         let Some(f) = front.upgrade() else {
             return;
         };
+        if settings_moved {
+            annall::done(
+                f.opens.apply(Event::SettingsMoved),
+                "a change of the settings",
+            );
+        }
         let all = f.services.list().services;
         let Some(search) = all.into_iter().find(|s| s.service == Service::Index) else {
             continue;
@@ -290,6 +298,14 @@ pub(crate) async fn follow(front: Weak<Front>) {
             }
         }
     }
+}
+
+fn of_settings(d: &Delivery) -> bool {
+    let store = match d {
+        Delivery::Change(c) => &c.store,
+        Delivery::Resync(r) => &r.store,
+    };
+    store.as_str() == hattr::BUS_STORE
 }
 
 /// The search opens the project ID at ROOT, whose opening is EPOCH. It tells the list each step itself; this one closes a

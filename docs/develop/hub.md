@@ -113,7 +113,7 @@ the open. The parts below the hub read the list through the port `stjorn::host::
 | `Opening` | why (asked for, or again and for what), the epoch, whether the index process was told | open, failed, a reason to open again, a delete, a stop |
 | `Open` | the epoch | a reason to open again, a delete, a stop, the end of the index process |
 | `Closing` | why (deleted, the hub stops, or again), the epoch that ends | the end of the close |
-| `Closed` | why (deleted, the hub stopped, the open failed and how, the index process is down) | somebody asks for it |
+| `Closed` | why (deleted, the hub stopped, the open failed and how, the index process is down) | somebody asks for it, or a change of the settings while it is held and its index did not open |
 
 - **An epoch** is the number of one opening. A report names its epoch, so a late one is refused and changes nothing.
 - **A holder** is an agent's session or an editor, with the checkout it needs. The entry has the holders beside its state,
@@ -121,6 +121,9 @@ the open. The parts below the hub read the list through the port `stjorn::host::
   process, its index was deleted) and opens later follows the checkout of each holder that lives. A checkout is followed
   while the project is open and the checkout has a holder. A hold does not open a project, and the last release does not
   close it. The end of a connection and the end of a session release what they hold.
+- **A settings file that cannot be read** fails the opening of its project. Nobody asks for that project again, so the
+  hub tries each held project that did not open for its index again at each change of the settings. The repaired file is
+  then followed: a waiting merge lands.
 - **A hold of a project whose opening never began** (the user's deny file is broken when the hub starts, and the sessions
   resume) makes its entry first: `Closed`, with the reason that the open failed. The project's id comes from its
   repository, not from its index. When the file is repaired and the project is asked for, the opening follows the held
@@ -1031,6 +1034,10 @@ tests share one such runtime and run one at a time. The hub's own unit tests nev
 share one process under libtest (the macOS job runs the test binaries as they are), and a process clock standing
 still stops every other test's timeouts and sleeps. A unit test takes a clock of its own with `clock::on_virtual(f)`,
 a two-worker runtime with the park hooks whose threads alone read it.
+
+**`__test_services_run`** (test-hooks) answers `true` once the process of each service runs. The sequencer holds the
+`bus/change` events of the store `services` until a serving step, so a client cannot wait on them: the conformance
+harness asks this when it starts a hub with `--test-sequencer`.
 
 A hub without the sequencer refuses `__test_barrier` (`not-allowed`). A release build has none of these: `__test_advance`
 and `__test_barrier` are unknown methods (`no-method`), `__seq` is dropped and listed in the answer's `ignored`, and

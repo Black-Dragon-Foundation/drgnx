@@ -25,6 +25,10 @@
 //! ([`Event::IndexDown`]). The fault is then the process's own, so the projects that its ends closed since the last one
 //! that opened are no longer named as the ones that ended it. When the user starts it again ([`Event::IndexUp`]), each
 //! project that this closed is opened again.
+//!
+//! A project whose opening failed for its index, as a settings file of it that cannot be read, is opened again at each
+//! change of the settings ([`Event::SettingsMoved`]) while somebody holds a checkout of it: the file can be repaired, and
+//! nobody asks for the project again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -232,6 +236,8 @@ pub enum Event {
     IndexDown,
     /// The index process runs. After [`Event::IndexDown`] the user had it started again (`services/restart`).
     IndexUp,
+    /// What the settings say has changed: a project that did not open for its index, and that is held, is tried again.
+    SettingsMoved,
     /// The hub stops.
     Stop,
 }
@@ -479,6 +485,19 @@ impl OpenProjects {
                     } = p.state
                     {
                         p.state = opening(newest, OpenWhy::Again(Again::IndexEnded));
+                    }
+                }))
+            }
+            Event::SettingsMoved => {
+                if self.stopping || self.down {
+                    return Ok(Vec::new());
+                }
+                let failed = State::Closed {
+                    why: ClosedWhy::OpenFailed(FailKind::Index),
+                };
+                Ok(self.each(|p, newest| {
+                    if p.state == failed && !p.holders.is_empty() {
+                        p.state = opening(newest, OpenWhy::Again(Again::SettingsMoved));
                     }
                 }))
             }

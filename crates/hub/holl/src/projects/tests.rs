@@ -516,6 +516,32 @@ fn the_text_of_a_search_that_is_down_names_the_action() {
     }
 }
 
+/// Catches: a held project that did not open for a settings file that is now repaired, and is never tried again (a merge
+/// that waits for it never lands).
+#[test]
+fn a_change_of_the_settings_tries_again_a_held_project_that_did_not_open() {
+    let mut p = OpenProjects::default();
+    let editor = Holder::Editor {
+        conn: 1,
+        checkout: "/w/a".into(),
+    };
+    for id in ["a", "b"] {
+        p.transition(unopened(id, FailKind::Index)).unwrap();
+    }
+    p.transition(unopened("c", FailKind::Denied)).unwrap();
+    p.transition(hold("a", &editor)).unwrap();
+    p.transition(hold("c", &editor)).unwrap();
+    assert_eq!(p.transition(Event::SettingsMoved), Ok(vec!["a".into()]));
+    assert!(matches!(
+        p.get("a").map(|e| e.state),
+        Some(State::Opening {
+            why: OpenWhy::Again(Again::SettingsMoved),
+            sent: false,
+            ..
+        })
+    ));
+}
+
 const IDS: [&str; 3] = ["a", "b", "c"];
 
 fn holders(p: &OpenProjects, id: &str) -> BTreeSet<Holder> {
@@ -544,6 +570,9 @@ fn random(rng: &mut Rng, p: &OpenProjects) -> Event {
     ][rng.below(4) as usize];
     if rng.below(20) == 0 {
         return Event::IndexUp;
+    }
+    if rng.below(20) == 0 {
+        return Event::SettingsMoved;
     }
     // nothing opens after a stop, or between a `Down` and the user's action, so both are rare
     if rng.below(100) == 0 {
@@ -673,6 +702,15 @@ fn the_list_over_random_events() {
                     p.iter()
                         .all(|(_, e)| matches!(e.state, State::Closed { .. })),
                     "{p:?}"
+                );
+            }
+            if ev == Event::SettingsMoved && !stopped && !p.down {
+                let failed = ClosedWhy::OpenFailed(FailKind::Index);
+                assert!(
+                    p.iter()
+                        .all(|(_, e)| e.state != State::Closed { why: failed }
+                            || e.holders.is_empty()),
+                    "a held project stays closed for a settings file: {p:?}"
                 );
             }
             if ev == Event::IndexUp {
