@@ -945,6 +945,8 @@ pub struct Runner {
     down: OnceLock<String>,
     /// `jobs.db` was missing at this start of the hub, on a machine where a hub ran before ([`Runner::store_missing`]).
     store_missing: OnceLock<()>,
+    /// Why the last settings that came could not be read; none: they were ([`Runner::settings_read`]).
+    unread_settings: Mutex<Option<String>>,
     /// The service's run ends: no job starts from here ([`Runner::prepare_stop`]).
     stopping: OnceLock<()>,
     /// Held while [`Runner::open`] runs: one open at a time.
@@ -1391,6 +1393,21 @@ impl Runner {
                 kind: "store-missing".into(),
                 why: STORE_MISSING.into(),
             })
+    }
+
+    /// The composition took the settings that came, or REFUSED them and goes on with the ones before: its one writer.
+    pub fn settings_read(&self, refused: Option<String>) {
+        *saman::lock(&self.unread_settings) = refused;
+    }
+
+    /// The row of `status.degraded` while the settings in use are not the last that came.
+    pub fn settings_degraded(&self) -> Option<runstav::methods::hub::Degraded> {
+        let why = saman::lock(&self.unread_settings).clone()?;
+        Some(runstav::methods::hub::Degraded {
+            part: "runners".into(),
+            kind: "settings".into(),
+            why: format!("{why}; the jobs service goes on with the settings from before"),
+        })
     }
 
     /// The row of `status.degraded` while the job store's writer waits for its disk.

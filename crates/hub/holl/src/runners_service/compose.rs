@@ -288,8 +288,15 @@ impl Inner {
         Ok(answer)
     }
 
-    /// The settings are DATA from now on.
+    /// The settings are DATA from now on; DATA that does not read changes nothing, and `status` says so.
     fn settings(&self, data: &Value) -> villa::Result<()> {
+        let taken = self.take_settings(data);
+        self.runner
+            .settings_read(taken.as_ref().err().map(ToString::to_string));
+        taken
+    }
+
+    fn take_settings(&self, data: &Value) -> villa::Result<()> {
         let view = Arc::new(View::new(data)?);
         let generation = view.generation();
         let queue = Arc::new(QueueSettings::read(&Views(Some(view.clone())))?);

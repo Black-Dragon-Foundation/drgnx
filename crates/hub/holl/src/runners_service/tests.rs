@@ -1069,3 +1069,33 @@ fn the_service_dials_a_lost_runner_again() {
         front.end_now().await;
     })
 }
+
+// settings that do not read change nothing, and `status` says so until some that read have come
+#[test]
+fn settings_that_do_not_read_are_a_row_of_status() {
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let (front, _inner, service, answered, _hub) = started(hub_dir.path(), nothing).await;
+        answered.expect("the settings are taken");
+        let data = front.settings.view_data(NEEDS.settings);
+        let mut bad = data.clone();
+        bad["values"]["jobs.wait-limit"] = json!("soon");
+        let rows = async || {
+            let status = service
+                .clone()
+                .call(leidangr::port::calls::STATUS.into(), Value::Null, None)
+                .await
+                .expect("the status");
+            status.result["degraded"].to_string()
+        };
+        service.event(runstav::service::SETTINGS, bad);
+        let said = rows().await;
+        assert!(said.contains(r#""kind":"settings""#), "{said}");
+        assert!(said.contains("jobs.wait-limit"), "{said}");
+        service.event(runstav::service::SETTINGS, data);
+        let said = rows().await;
+        assert!(!said.contains(r#""kind":"settings""#), "{said}");
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}

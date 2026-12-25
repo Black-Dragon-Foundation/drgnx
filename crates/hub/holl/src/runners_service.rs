@@ -31,8 +31,8 @@ mod tests;
 use compose::{Jobs, compose};
 pub use compose::{NEEDS, composed};
 
-/// The bound of a question to the hub that only reads. A call that writes has none: it ends with the link, and is sent
-/// again by the same key.
+/// The bound of a question to the hub that only reads. A call that writes has none: it ends with the link. The ones that
+/// are sent again (the end of a check, the end of a job) stay in the job store until the hub has answered for them.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 
 /// The bound of a wait for a generation that an answer carries.

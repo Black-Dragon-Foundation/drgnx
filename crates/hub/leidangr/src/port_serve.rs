@@ -86,6 +86,7 @@ async fn answer_of(r: &Runner, method: &str, data: Value) -> Result<Value, Error
             let mut degraded: Vec<_> = r.store_missing().into_iter().collect();
             degraded.extend(q.local_degraded());
             degraded.extend(r.disk_degraded());
+            degraded.extend(r.settings_degraded());
             answer(calls::Status {
                 busy: q.unended_jobs().await.map_err(wire_of)?,
                 degraded,
