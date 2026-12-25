@@ -148,6 +148,60 @@ fn a_hooked_write_of_a_memory_file_makes_a_record_and_no_file() {
             eitri::fs::read_to_string_async(&path).await.is_err(),
             "the hook wrote a file"
         );
+        let body = f
+            .tools()
+            .db()
+            .clone()
+            .read(|c| Ok(mem::find(c, &Scope::Org, "x").unwrap().unwrap().fields.body))
+            .await
+            .unwrap();
+        assert!(body.starts_with("The desktop is reached"), "{body}");
+        f.end_now().await;
+    })
+}
+
+// [D] a temp front
+#[test]
+fn a_hooked_write_keeps_the_headers_date_and_names_what_it_drops() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (f, root) = world(dir.path()).await;
+        let text = FACT.replace("desktop-builder", "x").replace(
+            "  type: reference\n",
+            "  type: reference\n  originSessionId: s\nupdated: 2026-12-01\nscope: here\n",
+        );
+        let w = stjorn::memory::write(
+            &*f,
+            &user(),
+            MemoryWrite::HookWrite {
+                path: root.join("kb/memory/x.md").to_string_lossy().into_owned(),
+                content: Some(text),
+                old: None,
+                new: None,
+                replace_all: false,
+                agent: Some("claude:s1".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            w.saved.as_deref(),
+            Some("saved as memory x; not kept: scope")
+        );
+        let state = f
+            .tools()
+            .db()
+            .clone()
+            .read(|c| Ok(mem::find(c, &Scope::Org, "x").unwrap().unwrap().state))
+            .await
+            .unwrap();
+        let norn::lifecycle::validity::State::Active { confirmed_at, .. } = state else {
+            panic!("{state:?}");
+        };
+        assert_eq!(
+            confirmed_at,
+            stjorn::records::memories::parse_iso("2026-12-01T00:00:00Z")
+        );
         f.end_now().await;
     })
 }

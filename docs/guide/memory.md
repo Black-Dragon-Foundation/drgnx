@@ -7,8 +7,9 @@ records, and a hand edit of one is held, not applied. A memory has no file and d
 read them as text, run `ratatoskr memory export > FILE`.
 
 To move your existing memory files into the records, once, run `ratatoskr records adopt` with the files of `kb/memory/`.
-The report names every file it refused and why; a second run changes nothing. A memory takes the time of its own
-`modified:` line, else of its file's last git commit.
+The report names every file it refused and why, and the header lines that a record does not keep (`not kept: x, y`);
+a second run changes nothing. A memory takes the later time of its own `modified:` and `updated:` lines, else the time
+of its file's last git commit. An agent's write of a memory file follows the same two rules.
 
 ## What an agent can do
 

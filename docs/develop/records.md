@@ -643,10 +643,12 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
   as an active memory is refused with that memory's name, unless the writer sets `new=true`
   (`write::memory::near`).
 - **The import.** `ratatoskr records adopt FILE…` (the memory files under `kb/memory/`) makes one record for each file
-  (name, type, description, body, `[[links]]`) with no mirror. The record's time is the file's own `modified:` line,
-  else the time of the file's last git commit, else the file's time on disk: never the time of the import. A file that
+  (name, type, description, body, `[[links]]`) with no mirror. The record's time is the later of the file's own
+  `modified:` and `updated:` lines, else the time of the file's last git commit, else the file's time on disk: never the time of the import. A file that
   does not parse is refused by name with its reason. A second run changes nothing (same text, no new row). The report
-  lists the adopted files and the refused ones, so files in equal records out plus refusals.
+  lists the adopted files and the refused ones, so files in equal records out plus refusals. A header line that no
+  record keeps is named by its key, on a dry run too (`not kept: x, y`). `metadata`, `node_type` and `originSessionId`
+  are not named: the agent's harness writes them.
 - **The brief.** A session starts with a pointer (`memory op=recall`, `read`, `write`) and a few memories in short form
   (one line each): the user's rules, what is known of the user, and the facts for the work, under a byte budget
   (`stjorn::recall::BRIEF_*_BYTES`; the rest says how many more there are). Everything else is `memory op=recall`.
@@ -657,7 +659,8 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
   (`first-hand`, or `secondhand` when its source was read by snippets).
 - **Hook.** `agents hook pre-edit` asks `records/mirror-kind` and sends a write of a memory or research file to
   `memory/write hook-write`. The hub parses the text the write would have made and writes the record as the agent
-  (`stjorn::memory`); an agent's file write is never a rule.
+  (`stjorn::memory`); an agent's file write is never a rule. The header's date and the answer's `not kept: x, y` are
+  as in the import.
 - **Recall** (`stjorn::recall`): keywords over the records and the entities' aliases are two routes, and Hrafn's
   answer over the research files (a mirror row maps a file back to its record) is a third; the routes are fused by
   rank. A memory has no file, so the meaning route (vectors) covers research only until the records are indexed. Only `active`,

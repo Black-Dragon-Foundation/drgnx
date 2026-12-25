@@ -603,6 +603,22 @@ pub fn write(
     put(tx, f, candidate, caller)
 }
 
+/// The memory ID is as old as its file says: confirmed and modified AT, not when the hub wrote it.
+pub fn dated(tx: &mut Tx<'_>, id: &str, caller: &Caller, at: f64) -> Result<(), Refused> {
+    validity::transition(tx, id, Event::Confirm, caller, at)?;
+    let e = live_row(tx, id)?;
+    entity::update(
+        tx,
+        e.n,
+        None,
+        Changes {
+            data_patch: Some(json!({ "modified": at })),
+            ..Changes::default()
+        },
+    )?;
+    Ok(())
+}
+
 /// A memory the adoption of a file made: the same record, without the self-contained rule (a file that was written
 /// before the rule stays as it was). The only caller is the records' adoption.
 pub fn adopt(
@@ -629,18 +645,7 @@ pub fn adopt(
     }
     let w = put(tx, f, None, caller)?;
     if let Some(at) = confirmed_at {
-        validity::transition(tx, &w.id, Event::Confirm, caller, at)?;
-        // the memory's own time is the file's, never the time of the import
-        let e = live_row(tx, &w.id)?;
-        entity::update(
-            tx,
-            e.n,
-            None,
-            Changes {
-                data_patch: Some(json!({ "modified": at })),
-                ..Changes::default()
-            },
-        )?;
+        dated(tx, &w.id, caller, at)?;
     }
     Ok(w)
 }

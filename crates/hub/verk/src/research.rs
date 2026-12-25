@@ -40,7 +40,7 @@ pub struct SourceAddArgs {
     title: Option<String>,
     authors: Option<String>,
     published: Option<String>,
-    /// first-hand, snippets or extracted
+    /// first-hand, snippet or extracted
     read_how: Option<String>,
     /// Hash of the content you fetched
     content_hash: Option<String>,

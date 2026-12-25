@@ -590,6 +590,7 @@ db = "work.db"
 tables = ["message"]
 writers = ["crates/hub/norn/src/write/messages.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
+records = ["Send"]
 version = "the row id"
 restart = "read from the file"
 
@@ -634,6 +635,7 @@ db = "work.db"
 tables = ["step", "step_detail", "worktree_base"]
 writers = ["crates/hub/norn/src/write/steps.rs", "crates/hub/norn/src/write/work.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
+records = ["StepNew", "StepEnd"]
 version = "the step's key"
 restart = "read from the file; an open step of a lost session is closed"
 
@@ -768,6 +770,27 @@ class = "source"
 kinds = ["memory"]
 writers = ["crates/hub/norn/src/write/memory.rs", "crates/hub/norn/src/lifecycle/"]
 records = ["MemoryData"]
+version = "the graph's tx.id"
+restart = "read from the graph"
+
+[[store]]
+name = "research-record"
+owner = "norn"
+class = "source"
+kinds = ["source", "research", "finding"]
+writers = ["crates/hub/norn/src/write/research.rs", "crates/hub/norn/src/lifecycle/"]
+records = ["SourceFields", "ResearchFields", "FindingFields"]
+version = "the graph's tx.id"
+restart = "read from the graph"
+
+# a report's body is the caller's own JSON object, so `ReportNew` is not listed
+[[store]]
+name = "work-record"
+owner = "norn"
+class = "source"
+kinds = ["ask", "comment", "exec"]
+writers = ["crates/hub/norn/src/write/work.rs", "crates/hub/norn/src/write/exec.rs", "crates/hub/norn/src/lifecycle/"]
+records = ["AskNew", "CommentNew", "ExecNew", "ExecEnd"]
 version = "the graph's tx.id"
 restart = "read from the graph"
 

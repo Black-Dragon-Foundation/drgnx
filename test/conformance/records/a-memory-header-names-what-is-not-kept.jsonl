@@ -1,0 +1,9 @@
+{"scenario": "records/a-memory-header-names-what-is-not-kept", "requires": ["v1"], "doc": "A header line of a memory file that no record keeps is named by its key: in records/adopt's dry run and in the answer of the hook's write (memory/write hook-write)."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/org/kb/memory/a.md", "text": "---\nname: a\ndescription: A fact for the test\nmetadata:\n  node_type: memory\n  type: reference\nupdated: 2026-12-01\nscope: here\n---\nThe fact is small.\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "records/adopt", "params": {"root": "$ROOT/org", "paths": ["$ROOT/org/kb/memory/a.md"], "dry_run": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"dry_run": true, "adopted": [{"path": "$ROOT/org/kb/memory/a.md", "pieces": 0, "not_kept": ["scope"]}]}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "memory/write", "params": {"op": "hook-write", "path": "$ROOT/org/kb/memory/x.md", "content": "---\nname: x\ndescription: A second fact for the test\nmetadata:\n  node_type: memory\n  type: reference\nscope: here\n---\nThe second fact is small.\n", "agent": "claude:s1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"saved": "saved as memory x; not kept: scope"}}}

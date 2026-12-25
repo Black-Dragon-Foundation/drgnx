@@ -381,11 +381,19 @@ pub struct AdoptParams {
 /// One file adopted: its head entity and how many pieces it holds (none and 0 on a dry run).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct AdoptedFile {
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entity: Option<String>,
     pub pieces: u64,
+    /// The keys of a memory file's header that the record does not keep.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_empty"
+    )]
+    pub not_kept: Vec<String>,
 }
 
 /// What keeps a file from being adopted: the file, the task (when one), the line (1-based) and why.

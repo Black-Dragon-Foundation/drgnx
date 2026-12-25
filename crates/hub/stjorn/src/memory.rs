@@ -209,14 +209,22 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
                 fields.source.words = None;
                 fields.source.actor = who.clone();
                 let name = fields.name.clone();
+                let (at, not_kept) = memories::header(&parsed.front);
                 db.write(meta, move |tx| {
                     let caller = norn::lifecycle::caller_of(tx);
-                    mem::write(tx, fields, None, &caller)?;
+                    let written = mem::write(tx, fields, None, &caller)?;
+                    if let Some(at) = at {
+                        mem::dated(tx, &written.id, &caller, at)?;
+                    }
                     Ok(())
                 })
                 .await
                 .map_err(wire)?;
-                format!("saved as memory {name}")
+                if not_kept.is_empty() {
+                    format!("saved as memory {name}")
+                } else {
+                    format!("saved as memory {name}; not kept: {}", not_kept.join(", "))
+                }
             } else {
                 let parsed = saga::research::parse_research(&text, &shown)
                     .map_err(|p| refused(p.first().map(ToString::to_string).unwrap_or_default()))?;

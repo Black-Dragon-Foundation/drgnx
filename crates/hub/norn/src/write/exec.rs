@@ -3,7 +3,8 @@
 //! waits on it has a `waits_on` link to it (made by the waiter's own writer, checked by [`crate::kinds`]).
 
 use crate::store::{CoordError, WTx};
-use serde_json::{Value, json};
+use runstav::methods::exec::ExecSummary;
+use serde_json::json;
 use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin};
 
 /// The statuses an exec ends in.
@@ -32,8 +33,8 @@ pub struct ExecEnd {
     pub status: String,
     pub exit: Option<i32>,
     pub ended: f64,
-    /// The summary the hub kept (`{exit, failing, lines, log}`).
-    pub summary: Option<Value>,
+    /// The summary the hub kept.
+    pub summary: Option<ExecSummary>,
 }
 
 /// Make the job; answers its id.
@@ -140,7 +141,12 @@ mod tests {
             status: "done".into(),
             exit: Some(1),
             ended: 12.0,
-            summary: Some(json!({"failing": ["a"]})),
+            summary: Some(ExecSummary {
+                exit: None,
+                failing: vec!["a".into()],
+                lines: Vec::new(),
+                log: "l".into(),
+            }),
         };
         finish(&mut tx, &id, end.clone()).unwrap();
         let j = get(tx.sql(), &id).unwrap().unwrap();
@@ -148,7 +154,10 @@ mod tests {
             (j.status.as_str(), j.exit, j.ended),
             ("done", Some(1), Some(12.0))
         );
-        assert_eq!(j.summary, Some(json!({"failing": ["a"]})));
+        assert_eq!(
+            j.summary,
+            Some(json!({"failing": ["a"], "lines": [], "log": "l"}))
+        );
         assert!(finish(&mut tx, &id, end).is_err());
         let bad = ExecEnd {
             status: "running".into(),

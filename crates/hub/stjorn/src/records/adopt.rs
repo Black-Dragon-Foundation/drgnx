@@ -22,6 +22,19 @@ pub struct Adopted {
     pub path: PathBuf,
     pub entity: Option<String>,
     pub pieces: u64,
+    /// The keys of a memory file's header that the record does not keep.
+    pub not_kept: Vec<String>,
+}
+
+impl From<Adopted> for runstav::methods::records::AdoptedFile {
+    fn from(a: Adopted) -> Self {
+        Self {
+            path: a.path.to_string_lossy().into_owned(),
+            entity: a.entity,
+            pieces: a.pieces,
+            not_kept: a.not_kept,
+        }
+    }
 }
 
 /// What an adoption did: the files adopted, and the problems of those it refused (a file with a problem is not
@@ -114,11 +127,13 @@ pub async fn adopt(
                 report.problems.extend(found);
                 continue;
             }
+            let not_kept = super::memories::not_kept(row_kind, &text);
             if dry_run {
                 report.adopted.push(Adopted {
                     path: path.clone(),
                     entity: None,
                     pieces: 0,
+                    not_kept,
                 });
                 continue;
             }
@@ -127,6 +142,7 @@ pub async fn adopt(
                 path: path.clone(),
                 entity: Some(made.entity),
                 pieces: made.pieces,
+                not_kept,
             });
             continue;
         }
@@ -154,6 +170,7 @@ pub async fn adopt(
                 path: path.clone(),
                 entity: None,
                 pieces: 0,
+                not_kept: Vec::new(),
             });
             continue;
         }
@@ -218,6 +235,7 @@ pub async fn adopt(
             path: path.clone(),
             entity: head,
             pieces: live.len() as u64,
+            not_kept: Vec::new(),
         });
     }
     Ok(report)

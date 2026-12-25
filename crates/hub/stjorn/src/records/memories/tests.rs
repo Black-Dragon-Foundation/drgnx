@@ -377,3 +377,38 @@ fn an_iso_time_is_seconds_since_the_epoch() {
     assert_eq!(parse_iso("2000-03-01T00:00:00Z"), Some(951_868_800.0));
     assert_eq!(parse_iso("yesterday"), None);
 }
+
+#[test]
+fn a_memorys_header_gives_its_date_and_names_what_is_not_kept() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let text = FACT.replace(
+            "  type: reference\n",
+            "  type: reference\n  originSessionId: s\n  modified: 2026-11-23T14:02:48.826Z\nupdated: 2026-12-01\nscope: here\n",
+        );
+        let p = put(&f, "kb/memory/desktop-builder.md", &text).await;
+        let dry = adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &f.root,
+            std::slice::from_ref(&p),
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(dry.adopted[0].not_kept, ["scope"]);
+        let (_, r) = adopt_one(&f, "kb/memory/desktop-builder.md", &text).await;
+        assert_eq!(r.adopted[0].not_kept, ["scope"]);
+        let id = norn::write::memory::memory_id(&Scope::Org, "desktop-builder");
+        let m =
+            f.db.read(move |c| Ok(mem::read(c, &id).unwrap().unwrap()))
+                .await
+                .unwrap();
+        let norn::lifecycle::validity::State::Active { confirmed_at, .. } = m.state else {
+            panic!("{:?}", m.state);
+        };
+        // the later of the two dates
+        assert_eq!(confirmed_at, parse_iso("2026-12-01T00:00:00Z"));
+    })
+}

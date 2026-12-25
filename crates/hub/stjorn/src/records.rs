@@ -2473,7 +2473,7 @@ pub async fn adopt_files(
     _: &Caller,
     p: runstav::methods::records::AdoptParams,
 ) -> Result<runstav::methods::records::AdoptReport, Error> {
-    use runstav::methods::records::{AdoptProblem, AdoptReport as Report, AdoptedFile};
+    use runstav::methods::records::{AdoptProblem, AdoptReport as Report};
     let shared = deny_of(f)?;
     let (was, deny) = (shared.now(), shared.door());
     let why = deny
@@ -2535,15 +2535,7 @@ pub async fn adopt_files(
     }));
     Ok(Report {
         dry_run: dry,
-        adopted: r
-            .adopted
-            .into_iter()
-            .map(|a| AdoptedFile {
-                path: a.path.to_string_lossy().into_owned(),
-                entity: a.entity,
-                pieces: a.pieces,
-            })
-            .collect(),
+        adopted: r.adopted.into_iter().map(Into::into).collect(),
         problems,
     })
 }

@@ -723,6 +723,74 @@ mod tests {
         .unwrap();
     }
 
+    /// The step commits before the pass that follows it. A hub that stops in the pass leaves the pass's mark, and the
+    /// next start runs the whole pass again. What the pass writes, the text for the search and the vectors to make
+    /// again, is in the file when it commits, so a stop before the embedder runs loses nothing.
+    #[test]
+    fn a_stop_in_the_pass_after_the_step_is_done_again_at_the_next_start() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("work.db");
+            make_file(b, &file).unwrap();
+            let c = urdr::open_fixture(&file).unwrap();
+            c.execute_batch(
+                "insert into entity (n, id, kind, title, status, data, origin, ver, created_tx, updated_tx) values
+                   (5, 'memory:m', 'memory', 'm', 'active', '{\"name\":\"m\",\"description\":\"zebrafish\"}', 'recorded', 1, 1, 1);
+                 insert into entity_vec (n, model, bits, vec, scale) values (5, 'm', x'00', x'00', 1.0);
+                 drop table run_test; drop table test_name; alter table entity drop column hub;
+                 update meta set value = '24' where key = 'schema';",
+            )
+            .unwrap();
+            drop(c);
+            let rule = open_rule(b, &file);
+            let title = |conn: &Connection| -> String {
+                conn.query_row("select title from entity where n = 5", [], |r| r.get(0))
+                    .unwrap()
+            };
+            let mut conn = urdr::open_fixture(&file).unwrap();
+            // of this connection only, so the step before the pass does not see it in the schema
+            conn.execute_batch(
+                "create temp trigger stopped before update of title on entity when new.title = 'm. zebrafish'
+                   begin select raise(abort, 'stopped'); end;",
+            )
+            .unwrap();
+            let first = rule(b, &mut conn, &file);
+            assert!(matches!(first, OpenOutcome::NotReady(_)), "{first:?}");
+            assert_eq!(urdr::meta(&conn, "schema").unwrap(), Some(SCHEMA.to_string()));
+            assert!(urdr::meta(&conn, "backfill").unwrap().is_some());
+            assert_eq!(title(&conn), "m");
+            drop(conn);
+            let mut conn = urdr::open_fixture(&file).unwrap();
+            assert_eq!(
+                rule(b, &mut conn, &file),
+                OpenOutcome::Ready { schema: SCHEMA }
+            );
+            drop(conn);
+            // another start, before any embedder ran
+            let mut conn = urdr::open_fixture(&file).unwrap();
+            assert_eq!(
+                rule(b, &mut conn, &file),
+                OpenOutcome::Ready { schema: SCHEMA }
+            );
+            assert_eq!(urdr::meta(&conn, "backfill").unwrap(), None);
+            assert_eq!(title(&conn), "m. zebrafish");
+            let found: i64 = conn
+                .query_row(
+                    "select count(*) from entity_fts where entity_fts match 'zebrafish'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, 1);
+            assert!(
+                urdr::graph::search::vec_stale(&conn, "m", 10)
+                    .unwrap()
+                    .contains(&5)
+            );
+        })
+        .unwrap();
+    }
+
     /// A file of schema 20 (before `spend_day`) is moved forward by the schema manager, with its rows kept.
     #[test]
     fn a_file_of_schema_20_is_moved_forward_and_keeps_its_spend() {
