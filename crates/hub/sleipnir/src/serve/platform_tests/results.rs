@@ -334,7 +334,7 @@ fn the_results_that_the_hub_names_are_kept() {
     .unwrap();
 }
 
-/// The loop's events by hand (each followed by the pump and an owed settle, as a tick does) until DONE; ten seconds with no
+/// The loop's events by hand (a pump and an owed settle before each, as a tick does) until DONE; ten seconds with no
 /// event, or 500 events, fail the test with WHAT.
 fn drive(
     b: &saman::Blocking,
@@ -343,10 +343,16 @@ fn drive(
     what: &str,
     done: impl Fn(&Serve<Out>) -> bool,
 ) {
-    let mut events = 0;
-    while !done(s) {
-        events += 1;
-        assert!(events < 500, "500 events: {what}");
+    for _ in 0..500 {
+        // a loop with no folder watch paces its passes by a clock: here each event is followed by one, and so is the start
+        s.last_pump = None;
+        assert!(s.pump(b, true) == Next::Go);
+        if s.settle_due {
+            assert!(s.settle_folders(b) == Next::Go);
+        }
+        if done(s) {
+            return;
+        }
         match saman::recv_timeout(b, rx, Duration::from_secs(10)) {
             Ok(Event::Done(id, end)) => assert!(s.call_done(b, id, end) == Next::Go),
             Ok(Event::Cleaned) => s.cleaned(b),
@@ -354,13 +360,8 @@ fn drive(
             Ok(_) => {}
             Err(_) => panic!("no event for ten seconds: {what}"),
         }
-        // a loop with no folder watch paces its passes by a clock: here each event is followed by one
-        s.last_pump = None;
-        assert!(s.pump(b, true) == Next::Go);
-        if s.settle_due {
-            assert!(s.settle_folders(b) == Next::Go);
-        }
     }
+    panic!("500 events: {what}");
 }
 
 /// [D] (the desktop, 2026-12-21 and 22: folders of 17 and 23 GB stayed after their jobs) At the end of the tests `job-exec`

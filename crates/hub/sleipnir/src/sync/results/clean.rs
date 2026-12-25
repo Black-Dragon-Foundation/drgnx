@@ -4,12 +4,12 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use forseti::disk::plan as fplan;
-use forseti::disk::state::ItemState;
+use forseti::disk::state::{Event::Release, ItemState};
 use forseti::results::{Event, Name, State};
 
 use super::{LOCK, WORK, dir_of, part_of};
 use crate::sync::outputs;
-use crate::sync::register::Register;
+use crate::sync::register::{Change, Register, epoch_s};
 
 /// Before the disk plan removes the item ID: each result that has this part gives it up. Refused when a job needs one of them
 /// or a build runs over it. An item that is no part: nothing.
@@ -103,6 +103,13 @@ pub fn empty_old_pool(b: &saman::Blocking, reg: &mut Register) -> Swept {
             .or_else(|| crate::sync::guard::claim_live(b, reg, &id).then(|| dir.join("hold")));
         if let Some(lock) = held {
             out.held.push((id, lock));
+            continue;
+        }
+        // its job ended and its lock is free, but no end gives an old folder back now: the record says so here
+        if matches!(reg.state(&id), Some(ItemState::Held { .. }))
+            && let Err(e) = reg.transition(b, &id, Change::State(Release), epoch_s())
+        {
+            annall::eline!("the results of builds: the old folder {id} stays held: {e}");
             continue;
         }
         let evict = fplan::Evict {
