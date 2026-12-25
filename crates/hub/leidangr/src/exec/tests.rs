@@ -10,6 +10,7 @@ mod freeze;
 mod guard_job;
 mod job_ends;
 mod log_push;
+mod memory;
 mod once;
 mod prepare;
 mod rebuild;

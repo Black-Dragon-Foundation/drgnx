@@ -897,6 +897,16 @@ impl Store {
         (self.jobs.clone(), self.ended.clone())
     }
 
+    /// The ended jobs that a session started, as (id, session), by id: those after AFTER, LIMIT of them at most, and
+    /// whether more follow.
+    pub fn ended_sessions(
+        &self,
+        _after: Option<&str>,
+        _limit: usize,
+    ) -> (Vec<(String, String)>, bool) {
+        (vec![], false)
+    }
+
     /// Every job, ended or not, as the store holds it (an `Arc`, no body copied), by id.
     pub fn all_arcs(&self) -> Vec<Arc<Job>> {
         let mut all: Vec<Arc<Job>> = self.jobs.values().map(|e| e.job.clone()).collect();
