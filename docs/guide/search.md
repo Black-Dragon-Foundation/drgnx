@@ -114,8 +114,9 @@ list and the secret names above are over all of them: no rule takes such a file 
 index follows at once: the rows and the vectors of the files that are out go. The search by file name uses the lists 2 to 4:
 it finds a picture or a lock file by its name. It also answers when the search of the project is off.
 
-When a file of the project's settings cannot be read, or one of these values in it is wrong, the search of that project
-stops with an error that names the file and the key. Repair the file and the search goes on.
+When `.drgnx/search.toml` or a file of the project's settings cannot be read, or one of these values in it is wrong, the
+search of that project stops with an error that names the file and what is wrong in it. The search by file name stops too:
+it gives no list, because the list could have files that the rules leave out. Repair the file and the search goes on.
 
 ### Which git settings count
 
