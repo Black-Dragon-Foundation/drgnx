@@ -230,6 +230,8 @@ fn a_full_disk_lets_the_tests_end_and_free_their_result() {
         let of = |stage: &str| jobs.iter().find(|(s, _)| s == stage).unwrap().1.clone();
         let (build, tests, late) = (of("build"), of("test"), of("late"));
         says(b, &p, &tests, TESTED);
+        // read while the tests run: a disk under its floor takes the folders of ended jobs too
+        tested_the_build(b, &p, &tests, &build);
         let (again, after) = start(b, &p, &other, "waits");
         says(b, &p, &again, BUILT);
         // under the stop floor (20 GB), over half of it
@@ -240,7 +242,6 @@ fn a_full_disk_lets_the_tests_end_and_free_their_result() {
         });
         passes(b, &p, &tests);
         passes(b, &p, &late);
-        tested_the_build(b, &p, &tests, &build);
         assert!(!log(b, &p, &late).contains("Compiling"), "{}", log(b, &p, &late));
         // no job needs the result now, and the disk is under its floor: the parts go
         until(b, &p, "the result is freed", 60, |last| {
