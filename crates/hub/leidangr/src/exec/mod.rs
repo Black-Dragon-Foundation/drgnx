@@ -985,6 +985,7 @@ impl Runner {
             starting: Mutex::default(),
             unsettled: Arc::default(),
             owners: saman::tree::Tree::strict("exec-owners", saman::tree::Mode::InOrder),
+            unread_settings: Mutex::default(),
             #[cfg(feature = "test-hooks")]
             gate_waited: tokio::sync::Notify::new(),
         }
