@@ -1065,10 +1065,7 @@ impl Queue {
                     if let Some(r) = st.relays.get_mut(&job) {
                         let outs = r.stop();
                         self.relay_outs(b, st, &job, outs, now);
-                    } else if st
-                        .store
-                        .get(&job)
-                        .is_some_and(|j| j.phase.ended().is_none())
+                    } else if st.store.live_job(&job).is_some()
                         && let Err(e) = self.stop_in(b, st, &job, "the hub: no job wants it", now)
                     {
                         tracing::warn!("runners: job {job}: {}", e.message());

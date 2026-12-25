@@ -149,7 +149,7 @@ impl Queue {
     pub(super) fn started_in(&self, b: &saman::Blocking, st: &mut Core, id: &str, site: &jb::Site) {
         let starting = st
             .store
-            .get(id)
+            .live_job(id)
             .is_some_and(|j| matches!(&j.phase, Phase::Starting { site: s, .. } if s == site));
         if starting {
             let now = crate::clock::wall_secs() as u64;
@@ -496,7 +496,7 @@ impl Queue {
     ) -> villa::Result<Phase> {
         let j = st
             .store
-            .get(id)
+            .record(id)
             .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))?;
         if j.phase.ended().is_some() {
             return Err(villa::Error::invalid(format!(
@@ -512,7 +512,7 @@ impl Queue {
         st.outbox.extend(out);
         let phase = st
             .store
-            .get(id)
+            .record(id)
             .map(|j| j.phase)
             .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))?;
         st.ask_place();

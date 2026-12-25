@@ -2022,7 +2022,7 @@ impl Queue {
         // does no tree-sized work here (the control plane answers in 100 ms)
         let tree = st
             .store
-            .get(job)
+            .record(job)
             .and_then(|j| j.stage)
             .map(|s| s.tree)
             .unwrap_or_default();
