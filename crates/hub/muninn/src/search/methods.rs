@@ -223,6 +223,20 @@ fn internal(message: impl ToString) -> Error {
     error(ErrorCode::Internal, message.to_string(), None)
 }
 
+/// How long a question waits for its project to open. An open has no bound (after an update the file of the index is brought
+/// to the new form and checked whole, which reads all of it), and no event can end the wait of a caller that needs an answer.
+/// Usual openings took 40 to 340 ms, the slowest on a loaded disk: with less than that, a question would be asked twice.
+const OPEN_WAIT: Duration = Duration::from_secs(1);
+
+/// The answer to a question about ROOT whose project did not open within [`OPEN_WAIT`]; WORK is what its turn does.
+fn still_opens(root: &Path, work: &str) -> Error {
+    internal(format!(
+        "search: the index of {} is not ready: {work}. After an update the index is changed to the new form and checked, \
+         which takes longer for a large project. It goes on in the background: ask again, and read the files meanwhile",
+        root.display(),
+    ))
+}
+
 fn pack_error(e: super::packs::PackError) -> Error {
     match e {
         super::packs::PackError::Refused(m) => error(ErrorCode::InvalidParams, m, None),
@@ -890,17 +904,18 @@ impl Hub {
 
     /// The project of ROOT, opened if it is not (and opened again when its settings say something else).
     pub async fn project(&self, host: &dyn Host, root: &Path) -> Result<Arc<Project>, Error> {
-        Ok(self.project_asked(host, root, false).await?.0)
+        Ok(self.project_asked(host, root, false, None).await?.0)
     }
 
     /// [`Hub::project`], with what the hub said on the way that a question goes on with. All that needs only ROOT is asked at
     /// the same time: over a link that is one way there and back. BY_NAME: the user asks for the project's index, which also
-    /// opens a project that ended the search.
+    /// opens a project that ended the search. WAIT is how long the caller waits for the project's turn (none: to its end).
     async fn project_asked(
         &self,
         host: &dyn Host,
         root: &Path,
         by_name: bool,
+        wait: Option<Duration>,
     ) -> Result<(Arc<Project>, Asked), Error> {
         let dirs = self.dirs()?;
         // `search.cache-cap` as it is now, for the caches' next sweep (a change applies at once); held to the end,
@@ -992,13 +1007,18 @@ impl Hub {
         );
         let held = slot.clone();
         let before = slot.peek(|o| o.epoch);
-        let project = slot
-            .turn(move |mut open| async move {
-                let opened = me.open_project(&bound, given, &held, &mut open).await;
-                (open, opened)
-            })
-            .await
-            .map_err(|e| internal(format!("search: the project's turn: {e}")))??;
+        let turn = slot.turn(move |mut open| async move {
+            let opened = me.open_project(&bound, given, &held, &mut open).await;
+            (open, opened)
+        });
+        let project = match wait {
+            // the turn goes on without its caller
+            Some(wait) => clock::timeout(wait, turn)
+                .await
+                .map_err(|_| still_opens(root, &slot.work()))?,
+            None => turn.await,
+        }
+        .map_err(|e| internal(format!("search: the project's turn: {e}")))??;
         // an opening takes long enough for a sandboxed job to begin its work in ROOT meanwhile
         let waited = before.is_none() || before != slot.peek(|o| o.epoch);
         let touched = if waited {
@@ -1646,7 +1666,8 @@ impl Hub {
         root: &Path,
         base: bool,
     ) -> Result<(Arc<Project>, ViewOf, Asked), Error> {
-        let (p, asked) = self.project_asked(host, root, false).await?;
+        let asked = self.project_asked(host, root, false, Some(OPEN_WAIT));
+        let (p, asked) = parts::part("project", asked).await?;
         // the gate of the base and of the tree runs inside: the view is exact, or says what lags
         let of = if base {
             parts::part("view", p.base_view())
@@ -2242,7 +2263,7 @@ impl Hub {
 
     async fn index(&self, host: &dyn Host, i: w::IndexParams) -> Result<w::Started, Error> {
         let root = Path::new(i.root.as_str());
-        let (p, _) = self.project_asked(host, root, true).await?;
+        let (p, _) = self.project_asked(host, root, true, None).await?;
         if i.now == Some(true) {
             p.index_now().await.map_err(project_error)?;
         }

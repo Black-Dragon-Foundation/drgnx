@@ -1392,6 +1392,9 @@ small reads and one `stat`).
 - **A worktree opens in the background.** The first question about it starts the opening (its row, its watch, its seed). When
   that does not end in the question's time, the base answers with the lag `seeding` and the name of the worktree. The main
   checkout proves its events during that wait, so such an answer does not say that the base lags too.
+- **A project that opens for long** (after an update its index is changed to the new form and checked whole) answers a
+  question after 1 s (`OPEN_WAIT`) with an error that says so and for how long the opening has run. The open goes on; a
+  later question finds the project open.
 - **A proof that does not come** costs one question. Its cookie file is removed, the log says it once with the cause, and the
   tree is listed for each question until the cookie's event comes after all or the tree joins the watcher again. The making
   and the removal of the file are jobs: a disk that makes it only after the question's time costs one question too, and once
