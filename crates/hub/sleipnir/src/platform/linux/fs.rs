@@ -210,7 +210,7 @@ mod tests {
             let option = layer_option().unwrap();
             let mount = ["-Urm", "mount", "-t", "overlay", "overlay", "-o"];
             let args: Vec<&str> = mount.into_iter().chain([&*option, "../merged"]).collect();
-            let direct = crate::tool::limited_in(
+            let direct = jord::tool::limited_in(
                 b,
                 Path::new("unshare"),
                 &args,
