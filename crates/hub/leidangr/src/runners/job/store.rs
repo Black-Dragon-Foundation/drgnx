@@ -454,6 +454,8 @@ pub(in crate::runners) async fn records_in(
 ) -> villa::Result<Vec<Job>> {
     reader
         .read(move |c| {
+            #[cfg(test)]
+            read_fails()?;
             let mut lists = Default::default();
             Ok(ids
                 .iter()
@@ -469,6 +471,20 @@ pub(in crate::runners) async fn records_in(
 #[cfg(test)]
 pub(crate) static RECORDS_ASKED: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+
+/// Test: how many of the next reads of an ended job's record fail (a test is its own process).
+#[cfg(test)]
+pub(crate) static FAILED_READS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+fn read_fails() -> Result<(), urdr::Error> {
+    use std::sync::atomic::Ordering::SeqCst;
+    match FAILED_READS.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)) {
+        Ok(_) => Err(urdr::Error::Refused("the test fails this read".into())),
+        Err(_) => Ok(()),
+    }
+}
 
 /// N rows of the store's memory read: one unit each of the control plane's work meter (prevention D, the scale check),
 /// so an owner turn that reads every job counts the jobs. The SQL reads run on the writer thread, in no owner turn.
