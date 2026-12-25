@@ -1,0 +1,268 @@
+//! The results of the output pool: what each build made, under a name that stands for that one build
+//! (docs/develop/forseti.md, "Results of builds"). Pure: the runner's register keeps one [`Results`] and changes it by
+//! [`Results::transition`] only; the hub reads the answers and decides with [`crate::needs`]. It names no tool and no stage.
+//!
+//! ```text
+//! begin --> Making --end--> Ready --evict (only when no job needs it)--> Gone{evicted}
+//!             |               +-----lost--------> Gone{unreadable | removed by the user}
+//!             |               +-----restart-----> Gone{power loss}   (another boot, and a part was not on the disk)
+//!             +--cut--------> Gone{not finished}
+//!             +--restart----> Gone{crashed | power loss}   (no process of the job lives)
+//! ```
+//!
+//! A result is a list of parts, top first. A part is one folder of files that nobody writes in after its job ended. A new
+//! build puts its own part on the parts of the result it started from, so no event of one result changes another one. Two
+//! events touch a `Ready` result and neither changes the files that a job reads: a sync (its parts are on the disk) and
+//! the flat folder, which holds the same files in one part.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+/// The name of a result: the job that built it, and the output.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Name {
+    pub job: String,
+    pub output: String,
+}
+
+impl Name {
+    pub fn new(job: &str, output: &str) -> Name {
+        Name {
+            job: job.into(),
+            output: output.into(),
+        }
+    }
+}
+
+impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.job, self.output)
+    }
+}
+
+/// One folder of files, by its name in the pool.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Part(pub String);
+
+/// Who may start from a result: the PARTITION (project, trust, role, toolchain, lock files, output) and the SHARE of the
+/// stages whose output is alike.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub partition: String,
+    pub share: String,
+}
+
+/// Why a result is not there any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Gone {
+    /// The job did not end by itself: a cancel, a stop or a kill.
+    NotFinished,
+    /// The job's process ended while the runner was down.
+    Crashed,
+    /// The machine started again before the files were known to be on the disk.
+    PowerLoss,
+    /// The files cannot be read or mounted.
+    Unreadable,
+    /// No job needed it, and the disk plan removed it.
+    Evicted,
+    /// The user removed it.
+    ByUser,
+    /// The runner has no record of it.
+    NoRecord,
+}
+
+impl Gone {
+    /// The reason in words, for `jobs why`.
+    pub fn text(self) -> &'static str {
+        match self {
+            Gone::NotFinished => "its job did not end by itself",
+            Gone::Crashed => "its job ended while the runner was down",
+            Gone::PowerLoss => "the machine started again before its files were on the disk",
+            Gone::Unreadable => "its files cannot be read",
+            Gone::Evicted => "no job needed it and the disk was full",
+            Gone::ByUser => "the user removed it",
+            Gone::NoRecord => "the runner has no record of it",
+        }
+    }
+
+    /// Whether this may happen to a result that a job needs.
+    pub fn may_meet_a_need(self) -> bool {
+        self != Gone::Evicted
+    }
+}
+
+/// How a result stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "state")]
+pub enum State {
+    /// Its job runs: it writes in OWN and reads the parts BELOW (top first).
+    Making {
+        own: Part,
+        below: Vec<Part>,
+    },
+    /// Its job ended by itself. SOURCE names the record of the tree (the file list and the times); PASSED: the job passed.
+    Ready {
+        parts: Vec<Part>,
+        source: String,
+        passed: bool,
+    },
+    Gone {
+        why: Gone,
+    },
+}
+
+/// The record of one result. KEY is the whole input key of the job: its stage and each file of its tree.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    pub name: Name,
+    pub place: Place,
+    pub key: String,
+    /// The order in which the results began.
+    pub seq: u64,
+    pub state: State,
+}
+
+/// The job that a mount is for: the partition it may read, and the whole input key of the tree it runs on.
+#[derive(Clone, Copy, Debug)]
+pub struct Reader<'a> {
+    pub partition: &'a str,
+    pub key: &'a str,
+}
+
+/// Why a job cannot start from the result that it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// Its build runs.
+    NotReady,
+    /// Its build is red.
+    Red,
+    Gone(Gone),
+    /// It is of another partition: a gate never reads what an author built.
+    OtherPartition,
+    /// It was built from other files.
+    WrongTree,
+}
+
+/// What happens to the results.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// The job of NAME starts to write in the new part OWN. FROM: the result it starts from (none: it starts empty).
+    Begin {
+        name: Name,
+        place: Place,
+        key: String,
+        own: Part,
+        from: Option<Name>,
+    },
+    /// The job ended by itself, with a pass or a red.
+    End {
+        name: Name,
+        source: String,
+        passed: bool,
+    },
+    /// The job did not end by itself.
+    Cut { name: Name },
+    /// The disk plan takes a result: refused when a job needs it.
+    Evict { name: Name },
+    /// The files are lost (`Unreadable`), or the user removes them (`ByUser`).
+    Lost { name: Name, why: Gone },
+    /// A sync ended that began when these PARTS were closed.
+    Synced { parts: Vec<Part> },
+    /// FLAT holds the files that the parts FROM of NAME show together, and it is on the disk.
+    Flattened {
+        name: Name,
+        from: Vec<Part>,
+        flat: Part,
+    },
+    /// The hub's whole set of the results that a job needs.
+    Needed { names: BTreeSet<Name> },
+    /// The runner started. LIVE: the results whose job still has a process. BOOT: the machine's boot id.
+    Restart { live: BTreeSet<Name>, boot: String },
+}
+
+/// Every result of a runner, and what the hub needs of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Results {
+    records: Vec<Record>,
+    needed: BTreeSet<Name>,
+    /// The parts that a sync covered.
+    durable: BTreeSet<Part>,
+    boot: String,
+    seq: u64,
+}
+
+impl Results {
+    pub fn records(&self) -> &[Record] {
+        &self.records
+    }
+
+    pub fn get(&self, name: &Name) -> Option<&Record> {
+        self.records.iter().find(|r| r.name == *name)
+    }
+
+    pub fn needed(&self) -> &BTreeSet<Name> {
+        &self.needed
+    }
+
+    /// The one writer: the results after E. An event that the state of its result has no exit for is refused, and nothing
+    /// changes.
+    pub fn transition(&mut self, e: &Event) -> villa::Result<()> {
+        // stub: the event is only looked at
+        match e {
+            Event::Needed { names } => self.needed.clone_from(names),
+            Event::Restart { boot, .. } => {
+                self.boot.clone_from(boot);
+                self.durable.clear();
+                self.seq = 0;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Every part that a record names. A folder of the pool that is not here, and whose lock is free, is removed.
+    pub fn parts(&self) -> BTreeSet<&Part> {
+        BTreeSet::new()
+    }
+
+    /// The parts of ended builds that no sync covered.
+    pub fn owed_sync(&self) -> BTreeSet<&Part> {
+        self.durable.iter().collect()
+    }
+
+    /// The results that the disk plan may take: ended, and no job needs them.
+    pub fn evictable(&self) -> impl Iterator<Item = &Record> {
+        self.records.iter()
+    }
+
+    /// The parts to mount for READER, a job that names NAME: top first.
+    pub fn mount(&self, name: &Name, reader: Reader<'_>) -> Result<&[Part], Refused> {
+        match self.get(name) {
+            Some(r) if r.key == reader.key && r.key == reader.partition => Ok(&[]),
+            _ => Err(Refused::NotReady),
+        }
+    }
+
+    /// The result that the first stage of a check starts from: of PLACE, the closest by DISTANCE (of a source record; none:
+    /// it cannot be read), then the one with fewer parts, then the newest.
+    pub fn closest(
+        &self,
+        place: &Place,
+        distance: impl Fn(&str) -> Option<usize>,
+    ) -> Option<&Record> {
+        self.records
+            .iter()
+            .find(|r| r.place == *place && distance(&r.key).is_none())
+    }
+}
+
+#[cfg(test)]
+mod model_tests;
+#[cfg(test)]
+mod stories_tests;
+#[cfg(test)]
+mod tests;

@@ -1034,6 +1034,11 @@ file = "crates/hub/sleipnir/src/serve/act.rs"
 only_from = { set_control = "acted", set = "set_control" }
 
 [[state_type]]
+type = "Results"
+file = "crates/hub/forseti/src/results.rs"
+writers = ["transition"]
+
+[[state_type]]
 type = "OpenProjects"
 file = "crates/hub/holl/src/projects.rs"
 writers = ["transition"]

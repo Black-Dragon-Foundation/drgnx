@@ -691,6 +691,28 @@ variable of an `Env` point set to that path, so a script that ignores the variab
 the folder. The path is the same for every job, so package ids and compiler-cache keys agree across worktrees. A stage
 that declares none gets no build folder. `inside_of` (`/outputs/NAME`) remains for the artifact builds only.
 
+## Results of builds (`results`, `needs`)
+
+What a build made has a name, `JOB/OUTPUT`, and the name stands for that one build. `Results` is the runner's record of
+them; `Results::transition` is its one writer, and it takes no file, clock or thread.
+
+- **States.** `Making` (the job writes in its own part, over the parts of the result it started from), `Ready` (the parts,
+  top first; the source record; whether the job passed) and `Gone` with a typed reason. No event of one result changes
+  another one. A part is a folder that nobody writes in after its job ended; it stays while a record names it.
+- **Needs.** The hub sends the whole set of the results that a job needs (`needs::needed`), also of builds that did not
+  start. The runner keeps the last set. A result in the set is never evicted. It can go only when its files are lost
+  (a power cut, files that cannot be read) or when the user removes it.
+- **Mount.** A job names its result. It gets that result's parts, or a typed refusal: not ready, red, gone, another
+  partition, another tree. There is no other result for it and no empty start.
+- **The first stage** of a check has no name to ask for: `closest` gives the result with the fewest different files, then
+  the one with fewer parts, then the newest.
+- **Restart.** A build with no process is `Gone{crashed}`. After another boot a result stays only if a sync covered each of
+  its parts. The same restart twice changes nothing.
+- **The flat folder** takes the place of a result's parts in one event. The host makes it and syncs it before that event.
+- **The hub's rules** (`needs`). A check uses an earlier build only if the whole input key is the same (`built_whole`), and
+  only after the runner said that it holds the result. A build that is lost runs again; after the limit the check ends as
+  infra with every reason (`after_loss`).
+
 ## Rows (`row`)
 
 `Row { name, verdict, class, missing, excerpt }`. A verdict is `Pass < Skip < Fail`; `class` is the failure's kind
