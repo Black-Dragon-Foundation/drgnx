@@ -20,6 +20,7 @@ mod compose;
 #[cfg(all(unix, not(target_os = "android")))]
 mod history;
 mod host;
+mod keys;
 mod live;
 mod settings;
 #[cfg(test)]

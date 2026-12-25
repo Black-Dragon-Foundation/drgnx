@@ -15,9 +15,9 @@ use leidangr::host::Host;
 use leidangr::port::{self, hub, hub_events, service, service_events};
 #[cfg(all(unix, not(target_os = "android")))]
 use leidangr::runners::registry::{Store, UrdrStore};
+use runstav::methods::runners::{AuditKind, AuditRow};
 use runstav::service::{LinkCaller, Service};
 use runstav::wire::{self, ErrorCode};
-use secrecy::ExposeSecret;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -27,6 +27,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
+
+pub mod keys;
 
 /// The bound of one call of the hub to the jobs service: a service that lives and does not answer is `unavailable`.
 /// The calls that work on a machine (`runners/add`, `check`, `upgrade`, `probe-host`, `remove`) have none: the link's
@@ -89,6 +91,7 @@ impl Drop for Open {
 
 /// The handler of the calls that the jobs service makes into FRONT's hub, for the calls of CALLS.
 pub fn handler(front: Arc<Front>, calls: Arc<Calls>) -> Arc<dyn Handler> {
+    keys::wire(&front);
     Arc::new(Hub {
         front,
         calls,
@@ -301,8 +304,15 @@ impl Hub {
                 Ok(Value::Null)
             }
             hub::KEY_AUDIT_WRITE => {
-                let row = params(data)?;
-                leidangr::runners::keys::graph_sink(front.writer.db.clone())(&row);
+                let row: AuditRow = params(data)?;
+                // the hub writes the rows of its own leases
+                if row.kind == AuditKind::Lease {
+                    return Err(wire::Error::new(
+                        ErrorCode::NotAllowed,
+                        "a lease's row is the hub's",
+                    ));
+                }
+                front.core.job_keys.record(row);
                 Ok(Value::Null)
             }
             hub::HISTORY_PART => {
@@ -348,16 +358,8 @@ impl Hub {
                 Ok(Value::Null)
             }
             hub::SECRET_LEASE => {
-                let p: port::SecretLease = params(data)?;
-                let value = front.core.job_keys.value(&p.name).ok_or_else(|| {
-                    wire::Error::new(
-                        ErrorCode::NotAllowed,
-                        format!("job {}: the hub holds no key {}", p.job, p.name),
-                    )
-                })?;
-                answer(port::Leased {
-                    value: value.expose_secret().to_string(),
-                })
+                let p: port::LeaseAsk = params(data)?;
+                answer(keys::lease(front, &p))
             }
             _ => Err(wire::Error::new(
                 ErrorCode::NoMethod,

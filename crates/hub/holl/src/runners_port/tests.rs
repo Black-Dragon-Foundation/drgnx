@@ -300,22 +300,6 @@ fn a_handle_is_judged_as_its_caller_until_its_call_ends() {
     })
 }
 
-// a lease of a name that the hub does not hold is refused
-#[test]
-fn a_lease_of_a_key_that_is_not_held_is_refused() {
-    saman::block_on_current(async {
-        let dir = tempfile::tempdir().unwrap();
-        let front = Arc::new(crate::runner::graph_plan_tests::front(dir.path()).await);
-        let hub = crate::runners_port::handler(front.clone(), Default::default());
-        let ask = json!({"job": "x1", "name": "NO_SUCH_KEY"});
-        let answer = hub
-            .call(leidangr::port::hub::SECRET_LEASE.into(), ask, None)
-            .await;
-        assert!(answer.is_err(), "a lease of a name that is not held");
-        front.end_now().await;
-    })
-}
-
 /// A jobs service that says hello and answers no call.
 struct Hangs;
 

@@ -9,10 +9,14 @@
 //!   never `shared`; `my-cloud` only the keys on its list), one `key` frame per key. Each is recorded as `key_sent`
 //!   (`job`, `attempt`, `key`, `runner`, `at`), the fact the hub knows for sure; a runner's `key-use` frames become
 //!   `key_use`, labelled runner-reported.
+//! - **In the jobs service** ([`Keys::leased`]) no key is held: a value is leased from the hub for one key of one job
+//!   ([`super::leases`]), and only for a runner that may have it.
 
+use super::leases::Leases;
+use crate::port::{LeaseAsk, SecretLease};
 use forseti::{JobTrust, RunnerTrust};
 use hofr::{Frame, JobRef, Key, KeyValue};
-use runstav::methods::runners::{AuditKind, AuditRow, KeyNames};
+use runstav::methods::runners::{AuditKind, AuditRow, KeyNames, KeyPurpose};
 use runstav::types::KeyName;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
@@ -27,22 +31,149 @@ type Tell = Box<dyn Fn(&str, Value) + Send + Sync>;
 /// Where an audit row is written for good (the graph).
 type Sink = Box<dyn Fn(&AuditRow) + Send + Sync>;
 
+/// Asks the hub for a lease; the answer comes back through [`Keys::leases`].
+type Lease = Box<dyn Fn(SecretLease) + Send + Sync>;
+
+/// Where the values are.
+enum Holds {
+    /// Here, by name: the hub.
+    Own(BTreeMap<String, SecretString>),
+    /// At the hub: the jobs service.
+    Leased(Leases),
+}
+
+/// What there is of one key for one job.
+pub enum Look {
+    Here(SecretString),
+    /// The job does not get it, and why.
+    Refused(String),
+    Missing,
+}
+
+/// Why [`Keys::wait_for`] has no value.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Undelivered {
+    /// The wait ran out.
+    Late(stund::Elapsed),
+    Refused(String),
+}
+
+impl From<stund::Elapsed> for Undelivered {
+    fn from(e: stund::Elapsed) -> Undelivered {
+        Undelivered::Late(e)
+    }
+}
+
 /// The job keys the hub holds, and the audit of where they went.
-#[derive(Default)]
 pub struct Keys {
-    held: Mutex<BTreeMap<String, SecretString>>,
+    holds: Mutex<Holds>,
     audit: Mutex<VecDeque<AuditRow>>,
     tell: OnceLock<Tell>,
     sink: OnceLock<Sink>,
-    /// Woken by every [`Keys::take`]: a job on this machine waiting for a key ([`Keys::wait_for`]).
+    lease: OnceLock<Lease>,
+    /// Woken by every [`Keys::take`] and each change of the leases: a job on this machine waiting for a key
+    /// ([`Keys::wait_for`]).
     came: tokio::sync::Notify,
+    /// Moves with every [`Keys::take`].
+    taken: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for Keys {
+    fn default() -> Keys {
+        Keys::of(Holds::Own(BTreeMap::new()))
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     saman::lock(m)
 }
 
+fn copy(v: &SecretString) -> SecretString {
+    SecretString::from(v.expose_secret().to_string())
+}
+
+/// JOB's wants of NAMES for PURPOSE.
+fn wants<'a>(
+    job: &'a str,
+    names: &'a [String],
+    purpose: KeyPurpose,
+) -> impl Iterator<Item = SecretLease> + 'a {
+    names.iter().map(move |name| SecretLease {
+        job: job.to_string(),
+        name: name.clone(),
+        purpose,
+    })
+}
+
 impl Keys {
+    fn of(holds: Holds) -> Keys {
+        Keys {
+            holds: Mutex::new(holds),
+            audit: Mutex::default(),
+            tell: OnceLock::new(),
+            sink: OnceLock::new(),
+            lease: OnceLock::new(),
+            came: tokio::sync::Notify::new(),
+            taken: tokio::sync::watch::channel(0).0,
+        }
+    }
+
+    /// The keys of the jobs service: each value leased from the hub ([`Keys::set_lease`]).
+    pub fn leased() -> Keys {
+        Keys::of(Holds::Leased(Leases::default()))
+    }
+
+    /// Whether the values are the hub's ([`Keys::leased`]).
+    pub fn is_leased(&self) -> bool {
+        matches!(*lock(&self.holds), Holds::Leased(_))
+    }
+
+    /// The hub is asked for a lease through LEASE; the first call wins.
+    pub fn set_lease(&self, lease: impl Fn(SecretLease) + Send + Sync + 'static) {
+        annall::done(self.lease.set(Box::new(lease)), "keys");
+    }
+
+    /// CHANGE of the leases, then the jobs here that wait for a key look again. The default answer where the values are
+    /// not leased.
+    pub fn leases<T: Default>(&self, change: impl FnOnce(&mut Leases) -> T) -> T {
+        let done = match &mut *lock(&self.holds) {
+            Holds::Leased(l) => change(l),
+            Holds::Own(_) => return T::default(),
+        };
+        self.came.notify_waiters();
+        done
+    }
+
+    /// Waits until the hub's names of GENERATION, or later ones, are here, up to WITHIN.
+    pub async fn told_by(
+        &self,
+        generation: u64,
+        within: std::time::Duration,
+    ) -> Result<(), stund::Elapsed> {
+        let here = || match &*lock(&self.holds) {
+            Holds::Leased(l) => l.names().is_some_and(|n| n.generation >= generation),
+            Holds::Own(_) => true,
+        };
+        let told = async {
+            loop {
+                let came = self.came.notified();
+                tokio::pin!(came);
+                came.as_mut().enable();
+                if here() {
+                    return;
+                }
+                came.await;
+            }
+        };
+        // a bound, as the names can be lost with no word of it: the hub is another process
+        crate::clock::timeout(within, told).await
+    }
+
+    /// Moves with every [`Keys::take`].
+    pub fn taken(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.taken.subscribe()
+    }
+
     /// Events go through TELL (the hub's broadcast to user connections); the first call wins.
     pub fn set_tell(&self, tell: impl Fn(&str, Value) + Send + Sync + 'static) {
         annall::done(self.tell.set(Box::new(tell)), "keys");
@@ -53,37 +184,50 @@ impl Keys {
         annall::done(self.sink.set(Box::new(sink)), "keys");
     }
 
-    /// `runners/keys`: PAIRS to memory, nowhere else. The names now held.
+    /// `runners/keys`: PAIRS to memory, nowhere else. The names now held. Leased keys take none: the hub holds them.
     pub fn take(&self, pairs: impl IntoIterator<Item = (String, SecretString)>) -> Vec<String> {
-        let mut held = lock(&self.held);
-        for (name, value) in pairs {
-            held.insert(name, value);
+        if let Holds::Own(held) = &mut *lock(&self.holds) {
+            held.extend(pairs);
         }
-        let names = held.keys().cloned().collect();
-        drop(held);
+        self.taken.send_modify(|n| *n += 1);
         self.came.notify_waiters();
-        names
+        self.names()
     }
 
-    /// A copy of NAME's value once the hub holds it, waiting up to WAIT (asking for it once with
-    /// `runners/need-keys` when it isn't held); [`stund::Elapsed`] when it didn't come in time (we stopped waiting).
+    fn names(&self) -> Vec<String> {
+        match &*lock(&self.holds) {
+            Holds::Own(held) => held.keys().cloned().collect(),
+            Holds::Leased(l) => l
+                .names()
+                .map(|n| n.held.iter().cloned().collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// A copy of the value of key NAME for JOB once it is here, waiting up to WAIT ([`Keys::want`]). A key that JOB does
+    /// not get is not waited for.
     pub async fn wait_for(
         &self,
+        job: &str,
         name: &str,
         wait: std::time::Duration,
-    ) -> Result<SecretString, stund::Elapsed> {
+    ) -> Result<SecretString, Undelivered> {
         let end = crate::clock::real_now() + wait;
+        let leased = self.is_leased();
         let mut asked = false;
         loop {
             // registered before the look, so a `take` between the look and the wait still wakes it
             let came = self.came.notified();
             tokio::pin!(came);
             came.as_mut().enable();
-            if let Some(v) = self.value(name) {
-                return Ok(v);
+            match self.look(job, name, KeyPurpose::Job) {
+                Look::Here(v) => return Ok(v),
+                Look::Refused(why) => return Err(Undelivered::Refused(why)),
+                Look::Missing => {}
             }
-            if !asked {
-                self.ask(&[name.to_string()]);
+            // new names drop what was asked, so a lease is wanted again; one that is still asked for is asked once
+            if !asked || leased {
+                self.want(job, &[name.to_string()], KeyPurpose::Job);
                 asked = true;
             }
             let left = end.saturating_duration_since(crate::clock::real_now());
@@ -94,28 +238,88 @@ impl Keys {
     /// `runners/keys-held`: the names, never a value.
     pub fn held(&self) -> KeyNames {
         KeyNames {
-            names: lock(&self.held)
-                .keys()
+            names: self
+                .names()
+                .iter()
                 .filter_map(|n| KeyName::new(n.as_str()).ok())
                 .collect(),
         }
     }
 
-    /// A copy of NAME's value, for the one frame or job that takes it.
+    /// A copy of the value that the hub holds for NAME; none where the values are leased.
     pub fn value(&self, name: &str) -> Option<SecretString> {
-        lock(&self.held)
-            .get(name)
-            .map(|v| SecretString::from(v.expose_secret().to_string()))
+        match &*lock(&self.holds) {
+            Holds::Own(held) => held.get(name).map(copy),
+            Holds::Leased(_) => None,
+        }
     }
 
-    /// Of NAMES, those the hub doesn't hold.
-    pub fn missing(&self, names: &[String]) -> Vec<String> {
-        let held = lock(&self.held);
-        names
-            .iter()
-            .filter(|n| !held.contains_key(n.as_str()))
-            .cloned()
-            .collect()
+    /// What there is of key NAME for JOB and PURPOSE, asking nobody. The value is a copy, for the one frame or job that
+    /// takes it.
+    pub fn look(&self, job: &str, name: &str, purpose: KeyPurpose) -> Look {
+        match &*lock(&self.holds) {
+            Holds::Own(held) => held
+                .get(name)
+                .map_or(Look::Missing, |v| Look::Here(copy(v))),
+            Holds::Leased(l) => l.look(&SecretLease {
+                job: job.to_string(),
+                name: name.to_string(),
+                purpose,
+            }),
+        }
+    }
+
+    /// The values of NAMES that are here for JOB.
+    pub fn values(&self, job: &str, names: &[String]) -> Vec<SecretString> {
+        let here = |n: &String| match self.look(job, n, KeyPurpose::Job) {
+            Look::Here(v) => Some(v),
+            Look::Refused(_) | Look::Missing => None,
+        };
+        names.iter().filter_map(here).collect()
+    }
+
+    /// The values of all of JOB's keys NAMES, none while one is not here; an error: one that JOB does not get, and why.
+    pub fn all(&self, job: &str, names: &[String]) -> villa::Result<Option<Vec<SecretString>>> {
+        let mut all = Some(vec![]);
+        for n in names {
+            match self.look(job, n, KeyPurpose::Job) {
+                Look::Here(v) => all.iter_mut().for_each(|a| a.push(copy(&v))),
+                Look::Refused(why) => return Err(villa::Error::refused(format!("{n}: {why}"))),
+                Look::Missing => all = None,
+            }
+        }
+        Ok(all)
+    }
+
+    /// JOB needs its keys NAMES for PURPOSE now: those not here are asked for, of the hub (a lease) or of the user
+    /// (`runners/need-keys`).
+    pub fn want(&self, job: &str, names: &[String], purpose: KeyPurpose) {
+        let wanted = match &mut *lock(&self.holds) {
+            Holds::Own(held) => super::leases::Wanted {
+                lease: vec![],
+                user: names
+                    .iter()
+                    .filter(|n| !held.contains_key(n.as_str()))
+                    .cloned()
+                    .collect(),
+            },
+            Holds::Leased(l) => l.want(wants(job, names, purpose)),
+        };
+        if let Some(lease) = self.lease.get() {
+            wanted.lease.into_iter().for_each(lease);
+        }
+        self.ask(&wanted.user);
+    }
+
+    /// JOB may need key NAME for PURPOSE soon: a lease is asked for when the hub holds it. The user is asked nothing.
+    pub fn may_want(&self, job: &str, name: &str, purpose: KeyPurpose) {
+        let held = match &*lock(&self.holds) {
+            Holds::Own(_) => false,
+            Holds::Leased(l) => l.names().is_some_and(|n| n.held.contains(name)),
+        };
+        if held {
+            self.want(job, &[name.to_string()], purpose);
+        }
     }
 
     /// Tells the user's connections the hub needs NAMES (`runners/need-keys`): a card for the editor, never answered
@@ -140,12 +344,20 @@ impl Keys {
         }
     }
 
-    /// Records ROW: in memory, and in the graph.
+    /// Records ROW: in memory, and in the graph. A refusal is one row for each job, key, purpose and reason, however
+    /// often it is asked again.
     pub fn record(&self, row: AuditRow) {
+        let mut a = lock(&self.audit);
+        let same = |o: &AuditRow| {
+            (&o.job, &o.key, o.purpose, &o.refused)
+                == (&row.job, &row.key, row.purpose, &row.refused)
+        };
+        if row.refused.is_some() && a.iter().any(same) {
+            return;
+        }
         if let Some(s) = self.sink.get() {
             s(&row);
         }
-        let mut a = lock(&self.audit);
         if a.len() >= AUDIT_KEPT {
             a.pop_front();
         }
@@ -172,6 +384,26 @@ pub fn row(kind: AuditKind, r: &JobRef, name: &str, runner: &str, at: u64) -> Op
         runner: runner.into(),
         at,
         runner_reported: kind == AuditKind::Use,
+        purpose: None,
+        project: None,
+        refused: None,
+    })
+}
+
+/// The row of the lease that ASK asked for at AT, given or REFUSED. None for a name that no key has.
+pub fn lease_row(ask: &LeaseAsk, refused: Option<String>, at: u64) -> Option<AuditRow> {
+    let lease = &ask.lease;
+    Some(AuditRow {
+        kind: AuditKind::Lease,
+        job: lease.job.clone(),
+        attempt: 0,
+        key: KeyName::new(lease.name.as_str()).ok()?,
+        runner: String::new(),
+        at,
+        runner_reported: false,
+        purpose: Some(lease.purpose),
+        project: ask.project.clone(),
+        refused,
     })
 }
 
@@ -211,19 +443,23 @@ pub struct Sent {
     pub refused: Option<String>,
 }
 
-/// The runner keys go to: RUNNER of TRUST whose list is ALLOWED, reached through LINK.
+/// The runner keys go to: RUNNER of TRUST whose list is ALLOWED, reached through LINK. MASK gets each value before it
+/// goes: what is sent is then what the job's log hides, also when the keys change meanwhile.
 pub struct KeysTo<'a> {
     pub link: &'a dyn Fn(Frame) -> bool,
+    pub mask: &'a dyn Fn(&SecretString),
     pub runner: &'a str,
     pub trust: RunnerTrust,
     pub allowed: &'a [String],
 }
 
 /// Sends the started attempt R the job keys NAMES through the link of TO (one `key` frame each), only where
-/// [`trust_ok`]; each one sent is recorded as `key_sent` at NOW. Keys the hub doesn't hold are asked for.
+/// [`trust_ok`]; each one sent is recorded as `key_sent` at NOW. Keys that are not here are asked for ([`Keys::want`]),
+/// for a runner that may not have them not at all.
 pub fn send(to: KeysTo<'_>, r: &JobRef, names: &[String], keys: &Keys, now: u64) -> Sent {
     let KeysTo {
         link,
+        mask,
         runner,
         trust,
         allowed,
@@ -237,10 +473,11 @@ pub fn send(to: KeysTo<'_>, r: &JobRef, names: &[String], keys: &Keys, now: u64)
         return out;
     }
     for name in names {
-        let Some(value) = keys.value(name) else {
+        let Look::Here(value) = keys.look(&r.job, name, KeyPurpose::Job) else {
             out.missing.push(name.clone());
             continue;
         };
+        mask(&value);
         let sent = link(Frame::Key(Key {
             r: r.clone(),
             name: name.clone(),
@@ -255,12 +492,13 @@ pub fn send(to: KeysTo<'_>, r: &JobRef, names: &[String], keys: &Keys, now: u64)
         }
         out.sent.push(name.clone());
     }
-    keys.ask(&out.missing);
+    keys.want(&r.job, &out.missing, KeyPurpose::Job);
     out
 }
 
 /// The graph's records of ROW: `key_sent:<job>.<attempt>.<key>`, or `key_use:<job>.<attempt>.<key>.<at>.<n>` (one per
-/// read), written as `("hub", Class::System)`.
+/// read), or `key_lease:<job>.<key>.<purpose>.<at>.<n>` (`….refused.<why>` for a refusal), written as
+/// `("hub", Class::System)`.
 pub fn graph_sink(db: norn::store::CoordDb) -> impl Fn(&AuditRow) + Send + Sync + 'static {
     let seq = std::sync::atomic::AtomicU64::new(0);
     move |row: &AuditRow| {
@@ -280,6 +518,24 @@ pub fn graph_sink(db: norn::store::CoordDb) -> impl Fn(&AuditRow) + Send + Sync 
                     seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 ),
             ),
+            AuditKind::Lease => {
+                let of = format!(
+                    "{}.{}.{}",
+                    row.job,
+                    row.key.as_str(),
+                    row.purpose.map_or("", KeyPurpose::name)
+                );
+                let name = match &row.refused {
+                    // the same name for the same refusal: a hub that started again adds no second record
+                    Some(why) => format!("{of}.refused.{why}"),
+                    None => format!(
+                        "{of}.{}.{}",
+                        row.at,
+                        seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    ),
+                };
+                ("key_lease", name)
+            }
         };
         let data = json!(row);
         let db = db.clone();
@@ -297,10 +553,10 @@ pub fn graph_sink(db: norn::store::CoordDb) -> impl Fn(&AuditRow) + Send + Sync 
     }
 }
 
-/// The graph's `key_sent` and `key_use` rows, oldest first.
+/// The graph's `key_sent`, `key_use` and `key_lease` rows, oldest first.
 pub async fn graph_audit(db: &norn::store::CoordDb) -> villa::Result<Vec<AuditRow>> {
     let mut rows = vec![];
-    for kind in ["key_sent", "key_use"] {
+    for kind in ["key_sent", "key_use", "key_lease"] {
         let got = db
             .read(move |c| norn::read::runners::list(c, kind))
             .await
@@ -375,6 +631,7 @@ mod tests {
         ) -> KeysTo<'a> {
             KeysTo {
                 link,
+                mask: &|_| {},
                 runner,
                 trust,
                 allowed,
@@ -449,5 +706,100 @@ mod tests {
             serde_json::to_value(keys.held()).unwrap(),
             json!({"names": ["A", "B"]})
         );
+    }
+
+    /// The keys of a jobs service whose hub holds A and lists it, and what was asked of the hub.
+    fn leased() -> (
+        std::sync::Arc<Keys>,
+        std::sync::Arc<Mutex<Vec<SecretLease>>>,
+    ) {
+        let keys = std::sync::Arc::new(Keys::leased());
+        let asked = std::sync::Arc::new(Mutex::new(vec![]));
+        let a = asked.clone();
+        keys.set_lease(move |l| lock(&a).push(l));
+        keys.leases(|l| {
+            l.told(crate::port::KeyNames {
+                generation: 1,
+                held: ["A".to_string()].into(),
+                listed: ["A".to_string()].into(),
+            })
+        });
+        (keys, asked)
+    }
+
+    // [D] pure: a runner that may not have the keys leads to no lease; one that may have them does, for the job
+    #[test]
+    fn no_lease_is_asked_for_a_shared_runner() {
+        let (keys, asked) = leased();
+        let r = JobRef {
+            job: "x1".into(),
+            attempt: 1,
+            nonce: Nonce([1; 16]),
+        };
+        let to = |trust| KeysTo {
+            link: &|_| true,
+            mask: &|_| {},
+            runner: "r1",
+            trust,
+            allowed: &[],
+        };
+        send(to(RunnerTrust::Shared), &r, &names(&["A"]), &keys, 7);
+        assert!(lock(&asked).is_empty(), "leased for a shared runner");
+        send(to(RunnerTrust::Mine), &r, &names(&["A"]), &keys, 7);
+        let asked = lock(&asked);
+        assert_eq!(asked.len(), 1);
+        assert_eq!((asked[0].job.as_str(), asked[0].name.as_str()), ("x1", "A"));
+    }
+
+    // [D] pure: each value that goes was given to the log's mask first
+    #[test]
+    fn a_value_is_masked_before_it_goes() {
+        let keys = Keys::default();
+        keys.take([("A".to_string(), SecretString::from("va".to_string()))]);
+        let seen = std::cell::RefCell::new(vec![]);
+        let r = JobRef {
+            job: "x1".into(),
+            attempt: 1,
+            nonce: Nonce([1; 16]),
+        };
+        let to = KeysTo {
+            link: &|_| {
+                seen.borrow_mut().push("sent".to_string());
+                true
+            },
+            mask: &|v| seen.borrow_mut().push(v.expose_secret().to_string()),
+            runner: "r1",
+            trust: RunnerTrust::Mine,
+            allowed: &[],
+        };
+        send(to, &r, &names(&["A"]), &keys, 7);
+        assert_eq!(*seen.borrow(), ["va", "sent"]);
+    }
+
+    // [D] pure: a refusal asked again is one row; another reason, and each lease that was given, is a row of its own
+    #[test]
+    fn a_refused_lease_is_recorded_once() {
+        let keys = Keys::default();
+        let lease = LeaseAsk {
+            lease: SecretLease {
+                job: "x1".into(),
+                name: "A".into(),
+                purpose: KeyPurpose::Job,
+            },
+            project: None,
+        };
+        for why in [
+            Some("not listed"),
+            Some("not listed"),
+            Some("other"),
+            None,
+            None,
+        ] {
+            keys.record(lease_row(&lease, why.map(String::from), 7).unwrap());
+        }
+        let rows = keys.audit(Some("x1"), Some("A"));
+        let refused: Vec<_> = rows.iter().map(|r| r.refused.as_deref()).collect();
+        assert_eq!(refused, [Some("not listed"), Some("other"), None, None]);
+        assert!(rows.iter().all(|r| r.purpose == Some(KeyPurpose::Job)));
     }
 }
