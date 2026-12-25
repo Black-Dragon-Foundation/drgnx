@@ -462,6 +462,11 @@ fn an_end_that_the_reader_missed_is_evidence_once() {
         };
         let busy = async || w.f.jobs().busy_in_tree(&w.repo).await.unwrap();
         assert!(busy().await, "owed");
+        let gone = stjorn::supervisor::job_gone(w.f.jobs(), &done.id).await;
+        assert!(
+            !gone,
+            "a job that ended is not lost to the session that waits for it"
+        );
         w.f.orch().keep(&done.id, run());
         let (tell, ends) = tokio::sync::mpsc::unbounded_channel();
         let host: Arc<dyn stjorn::host::Host> = w.f.clone();

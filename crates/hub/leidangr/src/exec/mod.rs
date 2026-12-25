@@ -1808,7 +1808,10 @@ impl Runner {
         let Some(i) = self.inner.get() else {
             return Ok(false);
         };
-        if saman::lock(&i.watching).contains(id) || saman::lock(&i.finishing).contains(id) {
+        if saman::lock(&i.watching).contains(id)
+            || saman::lock(&i.finishing).contains(id)
+            || saman::lock(&i.unfinished).contains_key(id)
+        {
             return Ok(false);
         }
         let Some(m) = i.meta(id).await? else {
@@ -1942,6 +1945,9 @@ impl Runner {
     /// Whether a run in TOP (or a folder inside it) has no result yet: a session's `exec/start` there on its way, a
     /// job there queued or running, or one that ended whose end the reader of the ends has not taken yet.  TOP is a
     /// true name (no link on the way), as the jobs' folders are recorded: [`Runner::busy_in_tree`] finds it.
+    ///
+    /// A run only goes forward: on its way, then live, then owed. The store answers for the last two in one look
+    /// ([`crate::runners::job::owed::OpenWork`]), and the first is read before it, so a run that moves on is still found.
     pub async fn busy_in(&self, top: &Path) -> bool {
         saman::lock(&self.starting)
             .iter()
