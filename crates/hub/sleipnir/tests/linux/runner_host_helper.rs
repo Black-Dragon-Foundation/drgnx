@@ -874,6 +874,7 @@ mod relay_keys {
                 &[
                     "run",
                     "--rm",
+                    "--network=none",
                     "--pull=never",
                     px_image(b).as_str(),
                     "--listen",
