@@ -477,15 +477,8 @@ fn a_flat_folder_has_what_the_parts_show_and_copies_nothing() {
         );
         let s = c.start("two", NEXT, &Want::Build).unwrap();
         c.write(&s, "d/new", "2");
-        // the kernel's record of a removed file
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            s.files().join("gone"),
-            rustix::fs::FileType::CharacterDevice,
-            rustix::fs::Mode::empty(),
-            0,
-        )
-        .unwrap();
+        // the kernel's record of a removed file; a system with no overlay has none, and the file stays
+        let removed = crate::platform::make_whiteout(&s.files().join("gone"));
         assert!(c.end(s, Ending::Passed, NEXT));
         let reads = c.over("t", "two", NEXT).unwrap();
         let old = c.dir(&Part("one.1.target".into())).join("files/d/keep");
@@ -499,7 +492,7 @@ fn a_flat_folder_has_what_the_parts_show_and_copies_nothing() {
         let text = |rel: &str| eitri::fs::read_to_string(b, flat.join(rel)).ok();
         assert_eq!(text("d/keep").as_deref(), Some("1"));
         assert_eq!(text("d/new").as_deref(), Some("2"));
-        assert!(!eitri::fs::present(b, flat.join("gone")));
+        assert_eq!(eitri::fs::present(b, flat.join("gone")), !removed);
         assert_eq!(
             eitri::fs::metadata(b, flat.join("d/keep")).unwrap().ino(),
             inode

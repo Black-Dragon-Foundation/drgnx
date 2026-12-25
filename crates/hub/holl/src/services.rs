@@ -263,6 +263,17 @@ impl Row {
             }
         }
     }
+
+    /// [`Services::route`] of this service.
+    fn route(&mut self) -> (ServiceState, Option<Arc<Link>>) {
+        self.push_feeds();
+        let link = self.link.as_ref().filter(|l| !l.has_ended());
+        match (wire_state(&self.state), link) {
+            // its link has ended and its task has not said so yet
+            (ServiceState::Running, None) => (ServiceState::Backoff, None),
+            (state, link) => (state, link.cloned()),
+        }
+    }
 }
 
 /// The services, their states and their links.
@@ -459,15 +470,14 @@ impl Services {
         self.live.clone()
     }
 
-    /// Ends SERVICE's link and leaves its row as it is.
-    #[cfg(test)]
-    pub(crate) fn end_link(&self, service: Service) {
-        if let Some(link) = saman::lock(&self.rows)
-            .get(&service)
-            .and_then(|r| r.link.as_ref())
-        {
-            link.close();
-        }
+    /// Ends SERVICE's link, and whether a call would still go out on it. Its row stays held between the two, so its task
+    /// cannot take the link out of it: a caller sees this moment when the task has not read the end yet.
+    #[cfg(all(test, feature = "test-hooks"))]
+    pub(crate) fn takes_calls_after_end(&self, service: Service) -> bool {
+        let mut rows = saman::lock(&self.rows);
+        let row = rows.get_mut(&service).expect("the service has a row");
+        row.link.as_ref().expect("the service runs").close();
+        row.route().1.is_some()
     }
 
     /// Whether a call of SERVICE made now has a link to go out on.
@@ -478,16 +488,8 @@ impl Services {
     /// SERVICE's state as a caller reads it, and its link when a call may go there.
     fn route(&self, service: Service) -> (ServiceState, Option<Arc<Link>>) {
         let mut rows = saman::lock(&self.rows);
-        let Some(row) = rows.get_mut(&service) else {
-            return (ServiceState::Down, None);
-        };
-        row.push_feeds();
-        let link = row.link.as_ref().filter(|l| !l.has_ended());
-        match (wire_state(&row.state), link) {
-            // its link has ended and its task has not said so yet
-            (ServiceState::Running, None) => (ServiceState::Backoff, None),
-            (state, link) => (state, link.cloned()),
-        }
+        rows.get_mut(&service)
+            .map_or((ServiceState::Down, None), Row::route)
     }
 
     /// The client's connection CONN has ended: no service's link waits for its calls any more, and the jobs service ends

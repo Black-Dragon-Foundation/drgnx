@@ -303,10 +303,7 @@ fn a_link_that_has_ended_takes_no_call() {
         let double = Double::new(link_ends_then_started);
         let (services, tree) = with(&double).await;
         assert!(services.takes_calls(Service::Runners));
-        // no turn of the runtime between the two: the state still says that the service runs
-        services.end_link(Service::Runners);
-        assert_eq!(services.list().services[0].state, ServiceState::Running);
-        assert!(!services.takes_calls(Service::Runners));
+        assert!(!services.takes_calls_after_end(Service::Runners));
         tree.stop(&saman::Cancel::new()).await;
     });
 }

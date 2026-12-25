@@ -330,6 +330,11 @@ pub(super) async fn rig_under(
         .await
         .unwrap();
     let hub = Hub::new(&host.tree);
+    // a query waits for the first pass, however slow the machine is: its test judges the answer, not the time
+    annall::done(
+        hub.gate_wait.set(std::time::Duration::from_secs(60)),
+        "methods",
+    );
     hub.bind(Arc::<FakeHost>::downgrade(&host));
     hub.configure(
         &env_of(dir),

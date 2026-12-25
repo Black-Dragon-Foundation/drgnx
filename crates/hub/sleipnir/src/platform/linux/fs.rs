@@ -144,6 +144,14 @@ pub fn open_work(b: &saman::Blocking, w: &Path) {
     }
 }
 
+/// Makes the kernel's record AT that a file of a lower folder was removed; whether this system has such a record.
+#[cfg(test)]
+pub fn make_whiteout(at: &Path) -> bool {
+    let (dir, kind) = (rustix::fs::CWD, rustix::fs::FileType::CharacterDevice);
+    rustix::fs::mknodat(dir, at, kind, rustix::fs::Mode::empty(), 0).unwrap();
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

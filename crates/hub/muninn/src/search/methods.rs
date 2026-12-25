@@ -151,6 +151,9 @@ pub struct Hub {
     following_overlays: OnceLock<()>,
     /// The hub's stop tree: the search's owners of turns start in it ([`Hub::configure`]).
     owners: saman::tree::Tree,
+    /// How long a query of each project that opens waits for its checks ([`Project::set_gate_wait`]), when a test says it.
+    #[cfg(test)]
+    gate_wait: OnceLock<std::time::Duration>,
 }
 
 /// What [`Hub::project`] worked out before the project's turn, which its open needs.
@@ -484,6 +487,8 @@ impl Hub {
             held: Arc::new(super::held::HeldTexts::new(super::held::KEPT_LIMIT)),
             following_overlays: OnceLock::new(),
             owners: tree.clone(),
+            #[cfg(test)]
+            gate_wait: OnceLock::new(),
         })
     }
 
@@ -1116,6 +1121,10 @@ impl Hub {
                 return Err(project_error(e));
             }
         };
+        #[cfg(test)]
+        if let Some(wait) = self.gate_wait.get() {
+            project.set_gate_wait(*wait);
+        }
         // the index's snapshots are changes on the hub's bus from now on
         if let Err(e) = project.publish_to(host.bus().clone()).await {
             tracing::warn!(

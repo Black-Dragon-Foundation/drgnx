@@ -36,9 +36,6 @@ fn an_answer_says_what_it_could_not_read_of_the_editor() {
             let dir = tempfile::tempdir().unwrap();
             let (hub, host, _runtime, _kept) = rig(dir.path()).await;
             let root = repo(b, dir.path());
-            // the test judges a complete answer: a query waits for the first pass, however slow the machine is
-            let project = hub.project(&*host, &root).await.unwrap();
-            project.set_gate_wait(std::time::Duration::from_secs(60));
             let (before, outline) = asked(&hub, &host, &root).await;
             assert!(before.complete && before.exact.len() == 1, "{before:?}");
             assert_eq!(whys(&before.view), Vec::<&str>::new());
