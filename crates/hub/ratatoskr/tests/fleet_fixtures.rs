@@ -37,7 +37,7 @@ fn fixture(b: &saman::Blocking, name: &str) -> PathBuf {
 }
 
 /// FILE of the clone WT with FROM replaced by TO (FROM must be there), committed.
-fn edit(b: &saman::Blocking, wt: &Path, file: &str, from: &str, to: &str) {
+pub(crate) fn edit(b: &saman::Blocking, wt: &Path, file: &str, from: &str, to: &str) {
     let p = wt.join(file);
     let s = eitri::fs::read_to_string(b, &p).unwrap();
     assert!(s.contains(from), "{file} has {from:?}");
@@ -60,15 +60,15 @@ fn walk(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
 }
 
 /// A fixture as a project of the hub that has `r1`.
-struct Project {
-    on: OnR1,
+pub(crate) struct Project {
+    pub(crate) on: OnR1,
     name: String,
-    wt: PathBuf,
+    pub(crate) wt: PathBuf,
 }
 
 /// The hub with `r1`, and a clone of fixture NAME registered with it as `fixture-NAME`, whose toolchain is the image that
 /// the stage loaded into `r1`.
-fn project(b: &saman::Blocking, name: &str) -> Project {
+pub(crate) fn project(b: &saman::Blocking, name: &str) -> Project {
     let mut root = Root::new(b);
     root.hung_after = HUNG_AFTER;
     let on = on_a_runner_in(b, root);
@@ -99,13 +99,13 @@ fn project(b: &saman::Blocking, name: &str) -> Project {
 }
 
 impl Project {
-    fn cli(&self, b: &saman::Blocking, args: &[&str]) -> (i32, String) {
+    pub(crate) fn cli(&self, b: &saman::Blocking, args: &[&str]) -> (i32, String) {
         cli(b, &self.on.root, &self.on.bin, &self.wt, args)
     }
 
     /// `jobs check WT` with no words (the default pipeline) to its end: its exit status, the lines of the results in
     /// `summary.txt`, and all that the check left, for a failure's words.
-    fn check(&self, b: &saman::Blocking, tag: &str) -> (i32, Vec<String>, String) {
+    pub(crate) fn check(&self, b: &saman::Blocking, tag: &str) -> (i32, Vec<String>, String) {
         let (out, rc, mut all) = self.on.try_check(b, &self.wt, tag, &["--role", "gate"]);
         for file in walk(b, &out) {
             let text = eitri::fs::read_to_string(b, &file).unwrap_or_default();
@@ -131,8 +131,18 @@ impl Project {
 
     /// `jobs check WT --json` (no words): each stage of the check it started, with the job that answers it. A stage whose
     /// tree has a pass is answered by that pass's job, so a check whose every job is an earlier check's runs nothing.
-    fn started(&self, b: &saman::Blocking, tag: &str) -> Vec<(String, String)> {
-        let wt = self.wt.to_str().unwrap();
+    pub(crate) fn started(&self, b: &saman::Blocking, tag: &str) -> Vec<(String, String)> {
+        self.started_at(b, &self.wt, tag)
+    }
+
+    /// [`Project::started`] on WT, a worktree of the same repository.
+    pub(crate) fn started_at(
+        &self,
+        b: &saman::Blocking,
+        wt: &Path,
+        tag: &str,
+    ) -> Vec<(String, String)> {
+        let wt = wt.to_str().unwrap();
         let tag = format!("tag={tag}");
         let (rc, text) = self.cli(b, &["jobs", "check", wt, &tag, "--role", "gate", "--json"]);
         assert_eq!(rc, 0, "{}: {text}", self.name);

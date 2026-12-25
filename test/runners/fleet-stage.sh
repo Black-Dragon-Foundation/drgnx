@@ -43,12 +43,12 @@ DEFAULT=(
 # the `fleet-fixtures` stage: the root file system of the fixture projects' tools (its `fixture-tools` artifact), and the rows
 # that need it are its default list
 fixture_tools=${DRGNX_FLEET_FIXTURE_TOOLS:-}
-[ -z "$fixture_tools" ] || DEFAULT=(fleet::fleet_fixtures::)
+[ -z "$fixture_tools" ] || DEFAULT=(fleet::fleet_fixtures:: fleet::fleet_results::)
 # why a test (BIN::NAME, or the BIN of a row) does not run in this stage: no word when it runs. Such a test is never "ok"
 cannot_run() {
   case $1 in
     fleet::fleet_hub::*) echo "it runs inside a fake runner: name the row hub:fleet::fleet_hub::" ;;
-    fleet::fleet_fixtures::*) [ -n "$fixture_tools" ] || echo "the \`fleet-fixtures\` stage runs it: it has the image of the fixtures' tools" ;;
+    fleet::fleet_fixtures::* | fleet::fleet_results::*) [ -n "$fixture_tools" ] || echo "the \`fleet-fixtures\` stage runs it: it has the image of the fixtures' tools" ;;
     fleet::fleet_runners::watchdog::a_spot_notice_*) [ -n "$mock" ] || echo "it needs the mock cloud: name the row fleet::fleet_runners::" ;;
     fleet::fleet_real_path::a_filtered_run_of_an_output_keyed_*) echo "output keys are off until after v1 (docs/guide/job-packs.md)" ;;
     fleet_drills::*::a_set_spreads_*) echo "a timing test: it needs a quiet machine (drills.sh --timing)" ;;
@@ -61,7 +61,7 @@ lines=()
 mock=""   # the mock cloud's program, when a row needs it
 if [ $# = 0 ]; then
   set -- "${DEFAULT[@]}"
-  [ -n "$fixture_tools" ] || { r=fleet::fleet_fixtures::; lines+=("NOT RUN  $r ($(cannot_run "$r"))"); }
+  [ -n "$fixture_tools" ] || for r in fleet::fleet_fixtures:: fleet::fleet_results::; do lines+=("NOT RUN  $r ($(cannot_run "$r"))"); done
 fi
 [ -z "$fixture_tools" ] || [ -x "$fixture_tools/usr/bin/cargo" ] || { echo "fleet-stage: no /usr/bin/cargo in $fixture_tools (the fixture-tools artifact)" >&2; exit 2; }
 [ -f "$base/base.tar" ] || { echo "fleet-stage: no base.tar in $base (the fleet-base artifact)" >&2; exit 2; }
