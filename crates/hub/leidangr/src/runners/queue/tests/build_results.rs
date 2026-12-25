@@ -173,21 +173,17 @@ fn an_ended_job_needs_no_result_after_a_restart_of_the_hub() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            {
-                let (q, _rx) = test_queue(b, dir.path(), None, true);
-                add(&q, "r1", 600);
-                hello(&q, "r1", true, 100);
-                ready(&q, "r1", 8000, &[], &[], 100);
-                q.submit_on_owner(build("b1"), 100);
-                q.submit_on_owner(dependent("x1", "b1", None), 100);
-                q.submit_on_owner(dependent("x2", "b1", None), 100);
-                built_on(&q, "r1", "b1", 101);
-                q.stop_on_owner("x1", "test", 103).unwrap();
-                q.hand(|b, _, st| {
-                    st.store
-                        .flush(b, forseti::sizing::StoreBounds::default().ask_bound())
-                });
-            }
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.submit_on_owner(build("b1"), 100);
+            q.submit_on_owner(dependent("x1", "b1", None), 100);
+            q.submit_on_owner(dependent("x2", "b1", None), 100);
+            built_on(&q, "r1", "b1", 101);
+            q.stop_on_owner("x1", "test", 103).unwrap();
+            // the end waits for the store's writer: a queue that is only dropped may still have the file
+            assert!(q.end(b).is_some(), "the queue gave its file's end");
             let (q, _rx) = test_queue_unrestored(b, dir.path(), None, false);
             q.restore_owned(Kept::default(), Default::default())
                 .await
