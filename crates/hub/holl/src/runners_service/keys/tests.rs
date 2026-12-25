@@ -322,6 +322,15 @@ fn a_lease_names_the_project_of_its_job() {
             .call(runstav::service::SETTINGS.into(), data, None)
             .await
             .expect("the settings are taken");
+        rig.jobs
+            .clone()
+            .call(
+                leidangr::port::SHELL_ENV.into(),
+                crate::runners_port::shell::vars(&front),
+                None,
+            )
+            .await
+            .expect("the environment is taken");
         // it waits for a Mac, so it stays as it is
         let mut spec = blank_spec("x1");
         spec.os = forseti::Os::Macos;

@@ -291,6 +291,19 @@ pub struct KeyNames {
 /// The feed of [`KeyNames`]: a line before the service runs, and an event at each change.
 pub const KEY_NAMES: &str = "jobs-port/key-names";
 
+/// The feed of [`ShellVars`]: a line before the service runs, and an event at each change. The service's queue waits
+/// for the first one.
+pub const SHELL_ENV: &str = "jobs-port/shell-env";
+
+/// The environment that a job starts with, as the hub has it now, and the providers' key variables, which are not in it
+/// and which no job or project may add. No `Debug`: the values can hold secrets.
+#[derive(Serialize, Deserialize)]
+pub struct ShellVars {
+    pub generation: u64,
+    pub vars: Vec<(String, String)>,
+    pub key_envs: Vec<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Tell {
     pub conn: u64,

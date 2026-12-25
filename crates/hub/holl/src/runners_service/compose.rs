@@ -27,6 +27,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use tokio::sync::watch;
 
@@ -92,6 +93,9 @@ pub(super) fn compose(dir: &Path) -> Arc<Inner> {
         registry: OnceLock::new(),
         told: Told::default(),
         cards: Mutex::default(),
+        shell: Default::default(),
+        key_envs: Arc::default(),
+        shell_here: AtomicBool::new(false),
         nevers: Default::default(),
     })
 }
@@ -118,6 +122,11 @@ pub(super) struct Inner {
     pub(super) nevers: kanna::nevers::Nevers,
     /// The count of the changes of each job's cards, while the job has them.
     cards: Mutex<HashMap<String, watch::Sender<u64>>>,
+    /// The environment that a job starts with, and the providers' key variables, as the hub sent them last.
+    pub(super) shell: stofn::shell_env::ShellEnv,
+    pub(super) key_envs: Arc<RwLock<Vec<String>>>,
+    /// Whether the hub has sent them: the queue opens only then.
+    shell_here: AtomicBool,
     /// What the hub was told of the live jobs.
     pub(super) told: Told,
 }
@@ -185,6 +194,25 @@ impl Inner {
             cards.send_modify(|n| *n += 1);
         }
         Ok(())
+    }
+
+    /// `jobs-port/shell-env`: a job that started keeps what it had, the next start takes this.
+    fn shell_env(&self, data: &Value) -> villa::Result<()> {
+        let said = port::ShellVars::deserialize(data).map_err(|_| {
+            villa::Error::invalid("the environment of the hub's line does not read")
+        })?;
+        *self
+            .key_envs
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = said.key_envs;
+        self.shell.replace(said.vars);
+        self.shell_here.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Whether what the queue opens with has all come from the hub.
+    fn can_open(&self) -> bool {
+        self.shell_here.load(Ordering::SeqCst) && self.queue_settings().is_some()
     }
 
     /// A call into the hub. No answer is `Unavailable`; the hub's refusal keeps its words.
@@ -348,6 +376,16 @@ impl Inner {
                 log_watch: Some(Arc::new(crate::exec::log_watch::watch)),
                 memory: set.job_memory.clone(),
                 nevers: Some(inner.nevers.clone()),
+                shell_env: inner.shell.clone(),
+                key_envs: {
+                    let key_envs = inner.key_envs.clone();
+                    Arc::new(move || {
+                        key_envs
+                            .read()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .clone()
+                    })
+                },
                 projects: Some(Arc::new(super::projects::HubProjects(inner.clone()))),
                 cards: Some(Arc::new(super::cards::HubCards(inner.clone()))),
                 ..Hooks::new(b)
@@ -577,7 +615,16 @@ impl Handler for Jobs {
             let result = match method.as_str() {
                 SETTINGS => {
                     inner.settings(&params).map_err(internal)?;
-                    inner.open().await.map_err(internal)?;
+                    if inner.can_open() {
+                        inner.open().await.map_err(internal)?;
+                    }
+                    Value::Bool(true)
+                }
+                port::SHELL_ENV => {
+                    inner.shell_env(&params).map_err(internal)?;
+                    if inner.can_open() {
+                        inner.open().await.map_err(internal)?;
+                    }
                     Value::Bool(true)
                 }
                 port::KEY_NAMES => {
@@ -625,6 +672,7 @@ impl Handler for Jobs {
         let taken = match event {
             SETTINGS => self.0.settings(&data),
             port::KEY_NAMES => self.0.key_names(&data),
+            port::SHELL_ENV => self.0.shell_env(&data),
             port::hub_events::CARD_CHANGED => self.0.card_changed(&data),
             _ => return,
         };
@@ -635,6 +683,8 @@ impl Handler for Jobs {
 
     fn ended(&self) -> bool {
         self.0.keys.leases(Leases::unlinked);
+        // no environment of a hub that is gone stays here
+        self.0.shell.replace(Vec::new());
         false
     }
 

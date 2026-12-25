@@ -29,6 +29,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 pub mod keys;
+pub mod shell;
 
 /// The bound of one call of the hub to the jobs service: a service that lives and does not answer is `unavailable`.
 /// The calls that work on a machine (`runners/add`, `check`, `upgrade`, `probe-host`, `remove`) have none: the link's

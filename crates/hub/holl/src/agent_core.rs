@@ -51,6 +51,8 @@ pub struct Core {
     pub job_keys: std::sync::Arc<crate::runners::keys::Keys>,
     /// Their names as the jobs service is told them.
     pub job_key_names: std::sync::Arc<crate::runners_port::keys::Names>,
+    /// Moves with each change of the environment that the jobs service is told ([`crate::runners_port::shell`]).
+    pub shell_moved: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
     pub runs: crate::runner::Runs,
     pub matrix: crate::matrix_gate::MatrixGate,
     pub timeline: crate::timeline::Timeline,

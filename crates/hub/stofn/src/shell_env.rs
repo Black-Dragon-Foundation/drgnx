@@ -35,9 +35,17 @@ pub const PATH_RULE_NAMES: [&str; 14] = [
 ];
 
 /// The overlay.  A clone shares it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct ShellEnv {
     overlay: Arc<RwLock<BTreeMap<String, String>>>,
+}
+
+/// The variables can hold secrets: only their count is shown.
+impl std::fmt::Debug for ShellEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let count = self.overlay.read().map_or(0, |overlay| overlay.len());
+        write!(f, "ShellEnv({count} variables)")
+    }
 }
 
 impl ShellEnv {
@@ -95,6 +103,12 @@ impl ShellEnv {
 
     /// The process environment with the overlay applied: an overlaid name replaces the process's value, the others keep
     /// it.  For `draugr::env::build_from`.
+    /// The overlay is VARS from now on, as they are: a copy of the environment that another process holds, which it has
+    /// judged and merged already.
+    pub fn replace(&self, vars: Vec<(String, String)>) {
+        *self.overlay.write().expect("shell env") = vars.into_iter().collect();
+    }
+
     pub fn vars_os(&self) -> Vec<(OsString, OsString)> {
         let overlay = self.overlay.read().expect("shell env");
         let mut out: Vec<(OsString, OsString)> = stig::vars()

@@ -288,6 +288,7 @@ impl Front {
                 exec: crate::exec::Runner::with_bus(bus.bus().clone()),
                 job_keys: Default::default(),
                 job_key_names: Default::default(),
+                shell_moved: std::sync::Arc::new(tokio::sync::watch::channel(0).0),
                 plugins: {
                     let plugins = crate::plugins::Plugins::default();
                     plugins.publish_to(bus.bus(), urdr::new_instance());
@@ -1166,6 +1167,9 @@ impl Front {
                     .map(|v| (v.name.as_str().to_owned(), v.value.into_inner()))
                     .collect();
                 let applied = self.shell_env.set(vars, &self.provider_key_envs());
+                if !applied.is_empty() {
+                    self.core.shell_moved.send_modify(|n| *n += 1);
+                }
                 Ok(json!(EnvSetResult { applied }))
             }
             // the agents' settings tools: the editor's answers (crate::settings::agents)

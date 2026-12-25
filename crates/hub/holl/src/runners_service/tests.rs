@@ -193,6 +193,7 @@ fn the_composed_service_opens_its_queue_at_the_settings() {
             .call(runstav::service::SETTINGS.into(), data, None)
             .await
             .expect("the settings are taken");
+        environment(&service, &front).await;
         assert_eq!(answered.result, Value::Bool(true));
         let busy = service
             .clone()
@@ -255,6 +256,7 @@ fn the_composed_service_registers_its_jobs_store_with_the_hub() {
             .call(runstav::service::SETTINGS.into(), data, None)
             .await
             .expect("the settings are taken");
+        environment(&service, &front).await;
         let within = std::time::Duration::from_secs(10);
         let said = crate::clock::real_timeout(within, stores.recv())
             .await
@@ -306,12 +308,14 @@ fn the_composed_service_tells_the_live_jobs_whole_and_answers_with_their_generat
         })
         .detach("ends with the link");
         service.linked(Arc::new(service_end));
-        let answered = service
+        service
             .clone()
             .call(runstav::service::SETTINGS.into(), data, None)
             .await
             .expect("the settings are taken");
-        assert!(answered.generation > 0, "no generation");
+        // the line that opens the queue answers with the generation of the live jobs
+        let generation = environment(&service, &front).await;
+        assert!(generation > 0, "no generation");
         let within = std::time::Duration::from_secs(10);
         let set = crate::clock::real_timeout(within, sets.recv())
             .await
@@ -376,6 +380,19 @@ async fn started(
         .clone()
         .call(runstav::service::SETTINGS.into(), data, None)
         .await;
+    let answered = match answered {
+        Ok(_) => {
+            service
+                .clone()
+                .call(
+                    leidangr::port::SHELL_ENV.into(),
+                    crate::runners_port::shell::vars(&front),
+                    None,
+                )
+                .await
+        }
+        refused => refused,
+    };
     let answered = answered.map(|served| served.result);
     (front, inner, service, answered, hub_end)
 }
@@ -594,5 +611,103 @@ fn a_jobs_cards_are_asked_of_the_hub() {
             .await
             .expect("the change wakes");
         assert_eq!(cards.seen(), 1);
+    })
+}
+
+/// The hub's environment line, as the feed sends it after the settings.
+async fn environment(service: &Arc<dyn Handler>, front: &crate::front::Front) -> u64 {
+    service
+        .clone()
+        .call(
+            leidangr::port::SHELL_ENV.into(),
+            crate::runners_port::shell::vars(front),
+            None,
+        )
+        .await
+        .expect("the environment is taken")
+        .generation
+}
+
+/// The front's providers' key variable that the defaults name, and a variable of the user's.
+fn set_variables(front: &crate::front::Front) -> String {
+    let key = front
+        .provider_key_envs()
+        .first()
+        .cloned()
+        .expect("a provider");
+    front.shell_env.set(
+        vec![
+            ("DRGNX_JOB_VARIABLE".into(), "of the user".into()),
+            (key.clone(), "a secret".into()),
+        ],
+        &[],
+    );
+    key
+}
+
+// a provider's key variable is taken out in the hub: its value is not on the wire, and its name is
+#[test]
+fn a_provider_key_is_not_in_the_environment_that_the_hub_sends() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let front = crate::runner::graph_plan_tests::front(dir.path()).await;
+        let key = set_variables(&front);
+        let sent = crate::runners_port::shell::vars(&front).to_string();
+        assert!(sent.contains("of the user"), "{key}");
+        assert!(!sent.contains("a secret"), "the value of {key} crossed");
+        assert!(sent.contains(&key), "{key} is not named");
+        front.end_now().await;
+    })
+}
+
+// the queue waits for the environment, and takes each change of it for the next job
+#[test]
+fn the_queue_opens_with_the_hubs_environment_and_takes_its_changes() {
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let front = crate::runner::graph_plan_tests::front(hub_dir.path()).await;
+        set_variables(&front);
+        let data = front.settings.view_data(NEEDS.settings);
+        let inner = compose(&hub_dir.path().join("service").join("runners"));
+        let service: Arc<dyn Handler> = Arc::new(Jobs(inner.clone()));
+        let (service_end, _hub) = linked_try(nothing);
+        service.linked(service_end);
+        service
+            .clone()
+            .call(runstav::service::SETTINGS.into(), data, None)
+            .await
+            .expect("the settings are taken");
+        assert!(!inner.runner.is_open(), "open with no environment");
+        environment(&service, &front).await;
+        assert!(inner.runner.is_open(), "not open");
+        assert_eq!(
+            inner.shell.var_os("DRGNX_JOB_VARIABLE"),
+            Some("of the user".into())
+        );
+        // a change, larger than any process could have, and a new key variable
+        let large = "v".repeat(8 << 20);
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (hub_end, _from_service) = Link::open(ours);
+        let (_service_end, mut from_hub) = Link::open(theirs);
+        assert!(
+            hub_end.event(
+                leidangr::port::SHELL_ENV,
+                json!({"generation": 9, "vars": [["DRGNX_LARGE", large]], "key_envs": ["NEW_KEY"]}),
+            ),
+            "the line is too long for the link"
+        );
+        let Some(Incoming::Event(event)) = from_hub.recv().await else {
+            panic!("no event");
+        };
+        service.event(&event.event, event.data);
+        assert_eq!(
+            inner.shell.var_os("DRGNX_LARGE").map(|v| v.len()),
+            Some(8 << 20)
+        );
+        assert_eq!(*inner.key_envs.read().unwrap(), ["NEW_KEY"]);
+        service.ended();
+        assert!(inner.shell.overlay().is_empty(), "kept after the link");
+        service.prepare_stop().await;
+        front.end_now().await;
     })
 }
