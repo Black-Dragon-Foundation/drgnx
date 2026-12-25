@@ -1047,10 +1047,24 @@ impl Queue {
             .await
     }
 
-    /// Job ID as the job store holds it, ended or not.
+    /// Job ID as the job store holds it, ended or not: one whose end is committed is read from the file.
     pub async fn job(&self, id: &str) -> villa::Result<Option<QJob>> {
         let id = id.to_string();
-        self.ask_owner(move |_, q, st| q.job_in(st, &id)).await
+        let at = self
+            .ask_owner(move |_, _, st| st.store.record_at(&id))
+            .await?;
+        match at {
+            jb::store::RecordAt::Here(job) => Ok(job.map(|j| *j)),
+            jb::store::RecordAt::Later(later) => Ok(jb::answered(later).await?.pop()),
+        }
+    }
+
+    /// The records of the ended jobs IDS, from the file: the pages of a list of all.
+    pub async fn ended_records(&self, ids: Vec<String>) -> villa::Result<Vec<QJob>> {
+        let later = self
+            .ask_owner(move |_, _, st| st.store.records_later(ids))
+            .await?;
+        jb::answered(later).await
     }
 
     /// Job ID's row as the job store has it, while it is live.

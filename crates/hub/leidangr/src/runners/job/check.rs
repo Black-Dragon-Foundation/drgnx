@@ -201,7 +201,7 @@ pub(super) fn ids_in(
 }
 
 /// Job ID as the store's row on C has it; none for a row that is gone or cannot be read.
-fn job_in(c: &urdr::Connection, id: &str) -> Option<Job> {
+pub(super) fn job_in(c: &urdr::Connection, id: &str) -> Option<Job> {
     let body: String = c
         .query_row("select body from job where id = ?1", [id], |r| r.get(0))
         .ok()?;

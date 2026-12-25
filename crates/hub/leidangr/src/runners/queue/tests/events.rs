@@ -293,6 +293,7 @@ fn a_listing_of_the_live_jobs_copies_no_ended_body() {
             assert_eq!(copies, 0, "a listing copied job bodies");
             let ids = |l: &JobList| {
                 let mut v: Vec<_> = l.jobs.iter().map(|j| j.id.clone()).collect();
+                v.extend(l.ended.iter().cloned());
                 v.sort();
                 v
             };

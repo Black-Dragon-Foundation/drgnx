@@ -697,10 +697,14 @@ impl Queue {
 
     /// The jobs of a listing and each live one's row and facts ([`Queue::listed`]): the store's own bodies, none copied.
     pub(super) fn listed_in(&self, st: &mut Core, live_only: bool, now: u64) -> JobList {
-        let jobs: Vec<Arc<jb::Job>> = if live_only {
-            st.store.live_arcs()
+        // a canary is no job of the live list, and it is one of the list of all
+        let (jobs, ended): (Vec<Arc<jb::Job>>, Vec<String>) = if live_only {
+            (st.store.live_arcs(), Vec::new())
         } else {
-            st.store.all_arcs()
+            let mut jobs = st.store.unended_arcs();
+            let (here, in_file) = st.store.ended_for_list();
+            jobs.extend(here);
+            (jobs, in_file)
         };
         let minutes = st.quiet_minutes.as_ref().map_or(QUIET_MINUTES, |r| r());
         let mut rows = HashMap::new();
@@ -713,7 +717,7 @@ impl Queue {
             };
             rows.insert(j.id.clone(), (row, live));
         }
-        JobList { jobs, rows }
+        JobList { jobs, ended, rows }
     }
 
     /// Job ID's row as the job store has it, while it is live: where its attempt is (none while it waits), the

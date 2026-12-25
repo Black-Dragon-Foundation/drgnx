@@ -413,6 +413,14 @@ pub struct Store {
     path: Option<PathBuf>,
 }
 
+/// Where one job's record is read from ([`Store::record_at`]).
+pub(in crate::runners) enum RecordAt {
+    /// A job that has not ended, or no job: the owner has the answer.
+    Here(Option<Box<Job>>),
+    /// An ended job: the writer reads it from the file.
+    Later(Later<Vec<Job>>),
+}
+
 /// N rows of the store's memory read: one unit each of the control plane's work meter (prevention D, the scale check),
 /// so an owner turn that reads every job counts the jobs. The SQL reads run on the writer thread, in no owner turn.
 fn rows_read(n: usize) {
@@ -946,6 +954,44 @@ impl Store {
         self.entry(id).map(|e| (*e.job).clone())
     }
 
+    /// The ended jobs for a list: the records of those whose end is not committed yet (the owner's word, and no wait for
+    /// the writer), and the ids of the others, whose records the file holds.
+    pub(in crate::runners) fn ended_for_list(&self) -> (Vec<Arc<Job>>, Vec<String>) {
+        let acked = self.acked();
+        let (mut here, mut in_file) = (Vec::new(), Vec::new());
+        for (id, (seq, e)) in saman::lock(&self.ended).iter() {
+            if *seq <= acked {
+                in_file.push(id.clone());
+            } else {
+                here.push(e.job.clone());
+            }
+        }
+        rows_read(here.len() + in_file.len());
+        (here, in_file)
+    }
+
+    /// The records of the ended jobs IDS, read from the file by the writer after the open batch's commit, so they are what
+    /// the owner decided. A job that the file no longer holds is left out.
+    pub(in crate::runners) fn records_later(&mut self, ids: Vec<String>) -> Later<Vec<Job>> {
+        self.later(move |c| {
+            ids.iter()
+                .filter_map(|id| super::check::job_in(c, id))
+                .collect()
+        })
+    }
+
+    /// Job ID's record: from the file when its end is committed, else from the owner.
+    pub(in crate::runners) fn record_at(&mut self, id: &str) -> RecordAt {
+        let acked = self.acked();
+        let in_file = saman::lock(&self.ended)
+            .get(id)
+            .is_some_and(|(seq, _)| *seq <= acked);
+        if !self.jobs.contains_key(id) && in_file {
+            return RecordAt::Later(self.records_later(vec![id.to_string()]));
+        }
+        RecordAt::Here(self.record(id).map(Box::new))
+    }
+
     /// [`Store::record`] under the name the store's own tests use.
     #[cfg(test)]
     pub fn get(&self, id: &str) -> Option<Job> {
@@ -1069,6 +1115,12 @@ impl Store {
             .filter(|e| e.job.phase.ended().is_none() && e.job.kind != Kind::Canary)
             .map(|e| e.job.clone())
             .collect()
+    }
+
+    /// Every job that has not ended, a canary too, without a copy of any body.
+    pub(in crate::runners) fn unended_arcs(&self) -> Vec<Arc<Job>> {
+        rows_read(self.jobs.len());
+        self.jobs.values().map(|e| e.job.clone()).collect()
     }
 
     /// [`Store::live_all`] without a copy of any body.

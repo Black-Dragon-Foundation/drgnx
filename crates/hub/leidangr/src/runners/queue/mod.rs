@@ -1327,7 +1327,11 @@ pub const QUIET_MINUTES: u64 = 10;
 
 /// The jobs of a listing and, for each that has not ended, its row and live facts ([`Queue::listed`]).
 pub struct JobList {
+    /// The jobs that have not ended, and those whose end is not committed yet (in a list of all).
     pub jobs: Vec<Arc<jb::Job>>,
+    /// The ids of the other ended ones (none in a listing of the live jobs): the caller reads their records in pages
+    /// ([`Queue::ended_records`]).
+    pub ended: Vec<String>,
     pub rows: HashMap<String, (Option<Row>, LiveRow)>,
 }
 

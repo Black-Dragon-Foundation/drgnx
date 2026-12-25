@@ -2,6 +2,9 @@ use super::*;
 use crate::runners::job::publish::Request;
 use crate::runners::queue::Submitted;
 
+/// The ended jobs' records that one read of a list takes: the writer is busy with a page for some milliseconds only.
+const ENDED_PAGE: usize = 200;
+
 impl Runner {
     /// The job that REQUEST made before, when it did.
     pub async fn made(&self, request: &Request) -> Result<Option<String>, Refusal> {
@@ -258,6 +261,27 @@ impl Inner {
             let facts = rows_of.remove(&j.id);
             if let Some(r) = self.row_of(j, facts).await {
                 all.push((submitted, r));
+            }
+        }
+        // the ended jobs' records come from the store's file, a page at a time: the store keeps none for a list
+        for page in listed.ended.chunks(ENDED_PAGE) {
+            let records = self.queue.ended_records(page.to_vec()).await.map_err(|e| {
+                error(
+                    ErrorCode::Internal,
+                    format!("the job store could not be read: {e}"),
+                )
+            })?;
+            for j in records {
+                let submitted = j.submitted;
+                // an ended job has no row in the queue and no live facts
+                let facts = j
+                    .phase
+                    .ended()
+                    .is_some()
+                    .then(|| (None, Default::default()));
+                if let Some(r) = self.row_of(Arc::new(j), facts).await {
+                    all.push((submitted, r));
+                }
             }
         }
         let mut rows: Vec<(u64, ExecRow)> = all
