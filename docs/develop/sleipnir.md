@@ -4,6 +4,20 @@
 over SSH. It is a library, shared by the hub and the runners, and the `sleipnir` binary (its modes: `serve`, `job-exec`, `job-helper`, `bench`, `git-receive`, `credential-helper`), with `drgnx-key` beside it.
 The scheduling decisions are [`forseti`](forseti.md)'s; sleipnir reads the machine for them and carries them out.
 
+**"The hub" in this page** is the hub's jobs service (`ratatoskr service runners`): the process that has the queue and the
+other end of each runner's link ([hub.md](hub.md#the-hub-and-its-jobs)). The local runner's `serve` is its child. The hub
+itself never talks to a runner. When the jobs service ends, by a crash, a kill or a restart, a runner sees only that its
+link ended:
+- `serve` ends with its input, and the attempts go on in their units, with their time boxes and their progress guards.
+- What an attempt writes stays in its folder. The next link gets it from the offset that the job store has.
+- The next `hello` is answered with the list of the attempts that the runner has, those that ended meanwhile too, and the
+  job store decides each: it goes on, its result is taken, or it is let go.
+- A runner that cannot be reached at that time keeps its attempts for their grace
+  ([the attempts](hub.md#runners-attempts)).
+
+A keyed attempt on a runner goes on too. The new process of the service has no values, so it leases them from the hub again,
+and it takes the attempt's log in only when it can mask them.
+
 ## Features
 
 | Feature | What | Dependencies |
