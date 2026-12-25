@@ -617,7 +617,7 @@ pub async fn stop<H: Host>(f: &H, c: &Caller, p: ById) -> Result<ExecRow, Error>
 /// `exec/bump`: a queued job raised to priority 1 (classes `[User]`: the registry refuses every other connection).
 pub async fn bump<H: Host>(f: &H, _: &Caller, p: ById) -> Result<ExecRow, Error> {
     let id = p.id.as_str();
-    let row = runner(f)?.bump(id).await.map_err(owner_error)?;
+    let row = runner(f)?.bump(id).await.map_err(wire_of)?;
     row.ok_or_else(|| {
         error(
             ErrorCode::InvalidParams,

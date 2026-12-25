@@ -628,13 +628,13 @@ impl Inner {
     }
 
     pub(super) async fn stop(self: Arc<Self>, id: &str) -> Result<ExecRow, Error> {
-        if self.meta(id).await.map_err(owner_error)?.is_none() {
+        if self.meta(id).await.map_err(wire_of)?.is_none() {
             // a job the queue made itself (an artifact's build) has no folder until it starts: queued, it ends
             // cancelled, and the stages that wait on it end at the next tick, naming it
             let stopped = self.queue.stop(id, "you", now() as u64).await;
             return queue_stop_answer(id, stopped);
         }
-        if self.end(id).await.map_err(owner_error)?.is_none() {
+        if self.end(id).await.map_err(wire_of)?.is_none() {
             // subscribed before the first look, so an end after it is an event this receiver holds
             let mut events = self.events.subscribe();
             // the stop is the job store's (kept, so it survives a restart)
@@ -646,7 +646,7 @@ impl Inner {
                     return self
                         .row(id)
                         .await
-                        .map_err(owner_error)?
+                        .map_err(wire_of)?
                         .ok_or_else(|| no_job(id));
                 }
                 // on a runner: cancelled there; its end comes back through the link (or at once when it can't be
@@ -669,7 +669,7 @@ impl Inner {
                     return self
                         .row(id)
                         .await
-                        .map_err(owner_error)?
+                        .map_err(wire_of)?
                         .ok_or_else(|| no_job(id));
                 }
                 // here: the store's stop is a kill effect, which the queue gives the job layer ([`Inner::kill_unit`])
@@ -708,14 +708,14 @@ impl Inner {
                 return self
                     .row(id)
                     .await
-                    .map_err(owner_error)?
+                    .map_err(wire_of)?
                     .ok_or_else(|| no_job(id));
             }
             annall::done(ended.await, "mod");
         }
         self.row(id)
             .await
-            .map_err(owner_error)?
+            .map_err(wire_of)?
             .ok_or_else(|| no_job(id))
     }
 

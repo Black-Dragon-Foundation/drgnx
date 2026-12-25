@@ -46,6 +46,7 @@ pub use toolchain::{env_stamp, env_stamp_ready};
 use crate::agents::launch::{self, NetCell};
 use crate::agents::lock::{Enforced, LaunchPlan};
 use crate::port::live::LiveJob;
+use crate::port::wire_of;
 use crate::runners::local::{Admission, LocalRunner};
 use crate::runners::projects::Projects;
 use crate::runners::queue::{
@@ -1944,7 +1945,7 @@ impl Runner {
         };
         // someone waits for this tree: an end that met a failed read is recorded now
         i.finish_left();
-        Ok(Some(i.queue.open_work().await.map_err(owner_error)?))
+        Ok(Some(i.queue.open_work().await.map_err(wire_of)?))
     }
 
     /// Whether a run in TOP (or a folder inside it) has no result yet: a session's `exec/start` there on its way, a
@@ -2598,7 +2599,7 @@ fn stopped_row(id: &str) -> ExecRow {
 /// Job ID's row, when CALLER may see it: an agent only its own session's jobs (the user's hold the editor's argv, folders
 /// and logs, and ids are easy to guess); the user and services every job.
 pub async fn visible(r: &Runner, c: &stofn::caller::Caller, id: &str) -> Result<ExecRow, Error> {
-    let row = (r.get(id).await.map_err(owner_error)?).ok_or_else(|| no_job(id))?;
+    let row = (r.get(id).await.map_err(wire_of)?).ok_or_else(|| no_job(id))?;
     if matches!(c.class, runstav::registry::Class::Agent)
         && (c.sid.is_none() || row.session != c.sid)
     {
