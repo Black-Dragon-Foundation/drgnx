@@ -1,9 +1,9 @@
 //! MEASUREMENT (2026-12-25, not to be kept as it is): what one project's search holds: after the index, after its
 //! vectors, at rest, what a trim gives back, after the close; and the first question after the memory was pushed out.
+//! Two sizes, to part the fixed memory from the memory per vector.
 
 use super::*;
 
-const FILES: usize = 400;
 const FUNCTIONS: usize = 50;
 const WIDE: usize = 1024;
 
@@ -146,11 +146,25 @@ async fn timed_ask(p: &Project, id: &Identity) -> (Duration, usize) {
     (from.elapsed(), answer.hits.len())
 }
 
+/// Writes one step's line at once, so that a run that is stopped still gives its numbers.
+fn step(at: Duration, line: String) {
+    annall::cli_err(&format!("STEP at {at:?}: {line}")).unwrap();
+}
+
 #[test]
-fn what_one_projects_search_holds() {
+fn what_one_projects_search_holds_at_a_quarter() {
+    measure(100);
+}
+
+#[test]
+fn what_one_projects_search_holds_at_an_eighth() {
+    measure(50);
+}
+
+fn measure(files: usize) {
     saman::entry(|b| {
-        let said = on_hub_runtime(async {
-            let mut said = String::new();
+        on_hub_runtime(async {
+            let since = stund::real::instant();
             let sysfs = power(b, true);
             let start = held(b);
             let never = Some(urdr::pressure::Limits::never_moved());
@@ -158,7 +172,7 @@ fn what_one_projects_search_holds() {
             let root = home.path().join("src/p");
             eitri::fs::create_dir_all_async(root.join("core")).await.unwrap();
             git(b, &root, &["init", "-q", "-b", "main"]);
-            for f in 0..FILES {
+            for f in 0..files {
                 let text: String = (0..FUNCTIONS)
                     .map(|n| {
                         format!(
@@ -172,16 +186,22 @@ fn what_one_projects_search_holds() {
             }
             git(b, &root, &["add", "-A"]);
             git(b, &root, &["commit", "-q", "-m", "many files"]);
+            step(since.elapsed(), format!("{files} files of {FUNCTIONS} definitions written; start {start:?}"));
             let p = open_at(b, (home.path(), state.path()), (sysfs.path(), 1), never, hrafn::Config::default()).await;
             p.refresh_now().await.unwrap();
-            said += &format!("start {start:?}; after the index {:?}", held(b));
+            step(since.elapsed(), format!("after the index {:?}", held(b)));
             let id = wide_ident();
             p.add_sources(vec![Arc::new(Wide(id.clone()))]);
             let from = stund::real::instant();
+            let mut told = 0;
             loop {
                 let s = p.status().borrow().clone();
+                if from.elapsed().as_secs() / 10 > told {
+                    told = from.elapsed().as_secs() / 10;
+                    step(since.elapsed(), format!("{} vectors so far: {:?}", s.embedded, held(b)));
+                }
                 if s.embedded > 0 && s.tier2 == Tier2::Idle {
-                    said += &format!("; {} chunk vectors in {:?}: {:?}", s.embedded, from.elapsed(), held(b));
+                    step(since.elapsed(), format!("{} chunk vectors in {:?}: {:?}", s.embedded, from.elapsed(), held(b)));
                     break;
                 }
                 assert!(from.elapsed() < Duration::from_secs(600), "tier 2 never ended: {s:?}");
@@ -189,22 +209,23 @@ fn what_one_projects_search_holds() {
                 stund::real::sleep(Duration::from_millis(20)).await;
             }
             let (first, hits) = timed_ask(&p, &id).await;
+            step(since.elapsed(), format!("first question {first:?} ({hits} hits): {:?}", held(b)));
             let (second, _) = timed_ask(&p, &id).await;
-            said += &format!("; first question {first:?} ({hits} hits), second {second:?}: {:?}", held(b));
+            step(since.elapsed(), format!("second question {second:?}: {:?}", held(b)));
             trim();
-            said += &format!("; after a trim {:?}", held(b));
+            step(since.elapsed(), format!("after a trim {:?}", held(b)));
             push_out(b);
             let out = held(b);
             let (cold, _) = timed_ask(&p, &id).await;
+            step(since.elapsed(), format!("pushed out {out:?}, then a question {cold:?}: {:?}", held(b)));
             let (warm, _) = timed_ask(&p, &id).await;
-            said += &format!("; pushed out {out:?}, then a question {cold:?}, the next {warm:?}: {:?}", held(b));
+            step(since.elapsed(), format!("the next question {warm:?}: {:?}", held(b)));
             p.close().await;
             drop(p);
             trim();
-            said += &format!("; after the close and a trim {:?}; peak {}", held(b), status_mib(b, "VmHWM:"));
-            said
+            step(since.elapsed(), format!("after the close and a trim {:?}; peak {}", held(b), status_mib(b, "VmHWM:")));
         });
-        panic!("MEASURED (RssAnon, VmSwap) MiB: {said}");
+        panic!("MEASURED (RssAnon, VmSwap) MiB: the STEP lines above");
     })
     .unwrap();
 }
