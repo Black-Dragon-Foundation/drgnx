@@ -1007,7 +1007,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         compiles: e.compiles.clone(),
         outputs_from: e.outputs_from.clone(),
         may_build: e.may_build,
-        fresh_only: packjob::stop_script(e),
+        fresh_only: packjob::stop_script(&e),
         compile_errors,
         // a timing run measures, so it never skips
         units: if timing || unrecorded {
