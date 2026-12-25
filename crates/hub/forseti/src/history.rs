@@ -516,7 +516,7 @@ mod tests {
     /// build and keeps the key of those runs.
     #[test]
     fn a_start_on_a_builds_result_has_its_own_history() {
-        let mut s = spec();
+        let mut s = spec("make");
         s.suite = Some("nextest".into());
         s.derived.tree_bucket = Some(3);
         let plain = history_key(&s);
