@@ -17,6 +17,7 @@ use super::super::checks::{CheckRec, JobEnd, all_ended, finish};
 use super::phase::Job;
 use super::rows::{BadRow, Rows, read};
 use super::store::{Store, attempt_of, db, decode, encode};
+use super::testrows::{self, At};
 use super::transition::Ctx;
 use runstav::methods::runners::{CheckEnded, CheckRole, TestRow};
 use serde::{Deserialize, Serialize};
@@ -85,7 +86,7 @@ fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
         .as_ref()
         .map(|(a, b, _)| (((*a).max(0)) as u32, ((*b).max(0)) as u32));
     let rows: Vec<TestRow> = kept
-        .and_then(|(_, _, rows)| decode(&rows).ok())
+        .and_then(|(_, _, rows)| super::testrows::rows(c, decode(&rows).ok()?).ok())
         .unwrap_or_default();
     Some(JobEnd {
         verdict: end.verdict.clone(),
@@ -174,9 +175,10 @@ fn held_rows(
         then: "the check is not shown, and its end is not told",
     };
     read(c, &q, args, bad, |r| {
-        let held = decode(&r.col::<String>(1)?)?;
+        let held = testrows::read_in(c, At::Rec, &r.col::<String>(1)?)?;
         let ended = r.col::<Option<String>>(2)?;
-        Ok((held, ended.map(|e| decode(&e)).transpose()?))
+        let ended = ended.map(|e| testrows::read_in(c, At::Ended, &e));
+        Ok((held, ended.transpose()?))
     })
 }
 
@@ -291,7 +293,7 @@ pub(super) fn end_checks(
         if let CheckState::Ended(done) = state_in(tx, &h) {
             tx.execute(
                 "update job_check set ended = ?2 where id = ?1",
-                (&h.rec.check, encode(&done)?),
+                (&h.rec.check, testrows::keep_in(tx, At::Ended, &done)?),
             )
             .map_err(db)?;
             urdr::outbox::put(
@@ -394,8 +396,8 @@ fn open_op(
     shared: Arc<super::writer::Shared>,
 ) -> villa::Result<super::writer::RowOp> {
     let held = Held { rec, reused };
-    let body = encode(&held)?;
     Ok(super::store::row_op(move |tx| {
+        let body = testrows::keep_in(tx, At::Rec, &held)?;
         tx.execute(
             "insert into job_check(id, seq, rec, ended) \
              values (?1, (select coalesce(max(seq), 0) + 1 from job_check), ?2, null)",
@@ -406,7 +408,7 @@ fn open_op(
         if let CheckState::Ended(done) = state_in(tx, &held) {
             tx.execute(
                 "update job_check set ended = ?2 where id = ?1",
-                (&held.rec.check, encode(&done)?),
+                (&held.rec.check, testrows::keep_in(tx, At::Ended, &done)?),
             )
             .map_err(db)?;
             urdr::outbox::put(
@@ -516,8 +518,9 @@ impl Store {
         failed: u32,
         rows: &[TestRow],
     ) -> villa::Result<()> {
-        let (job, body) = (job.to_string(), encode(&rows)?);
+        let (job, rows) = (job.to_string(), rows.to_vec());
         self.stage_op(super::store::row_op(move |tx| {
+            let body = encode(&testrows::keep(tx, &rows)?)?;
             tx.execute(
                 "insert or replace into job_tests(job, ran, failed, rows) values (?1, ?2, ?3, ?4)",
                 (&job, ran, failed, &body),

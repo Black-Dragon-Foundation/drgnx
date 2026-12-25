@@ -267,6 +267,7 @@ fn put_op(j: &Job, was: Option<&Phase>, at: u64, due: Due, rev: u64) -> villa::R
     use super::render::{kind, phase};
     let (body, lists) = super::blobs::encode_job(j)?;
     let id = j.id.clone();
+    let job = j.clone();
     let word = j.phase.word().to_string();
     let ended = j.phase.ended().map(|e| e.at as i64);
     let step = |p: &Phase| (p.word(), kind(&phase(p)));
@@ -294,6 +295,7 @@ fn put_op(j: &Job, was: Option<&Phase>, at: u64, due: Due, rev: u64) -> villa::R
             ),
         }
         .map_err(db)?;
+        super::columns::set(tx, &job)?;
         if let Some(p) = &event {
             tx.execute(
                 "insert into job_event(job, at, phase) values (?1, ?2, ?3)",

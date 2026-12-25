@@ -1,7 +1,9 @@
-//! A job's big lists, kept once. A check's jobs each hold the same list of artifact build specs (300 KB) three times: in
+//! A job's big lists and its repeated values, kept once, and the form of its row. A check's jobs each hold the same list of artifact build specs (300 KB) three times: in
 //! the job's spec, in its placement's pack and in its pending start. The job's row keeps a reference (`{"$blob": digest}`)
 //! in their place and `job_blob` holds the list once by the digest of its JSON, so a job's write is a few KB, not 0.9 MB,
-//! and a restart reads each list once. The reference form is the file's own: a [`Job`] in memory is whole.
+//! and a restart reads each list once. The values that many jobs hold the same ([`VALUES`]) are kept the same way. The
+//! row also holds no fact twice: a start's command and session are left out when the job's spec and the job say the same.
+//! The reference form is the file's own: a [`Job`] in memory is whole.
 
 use super::phase::Job;
 use super::store::{bad_row, db, decode};
@@ -20,34 +22,81 @@ pub const PATHS: [&[&str]; 3] = [
 /// A list that is smaller than this (its JSON, in bytes) stays in the job's row.
 pub const MIN: usize = 2048;
 
+/// Where the values that repeat from job to job are: what a spec is derived from, a start's container, and the project's
+/// sizing table (a file's text).
+pub const VALUES: [&[&str]; 3] = [
+    &["spec", "derived"],
+    &["pending", "container"],
+    &["place", "sizing"],
+];
+
+/// A value that is smaller than this stays in the job's row: a reference is not much shorter.
+const MIN_VALUE: usize = 1024;
+
+/// What a start says again of its job: (its key in `pending`, where the job says it).
+const SAID: [(&str, &[&str]); 2] = [("argv", &["spec", "command"]), ("session", &["session"])];
+
 /// The key of a reference.
 pub const KEY: &str = "$blob";
+
+/// The name of TEXT in `job_blob`.
+pub(super) fn digest(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
 
 /// The rows `job_blob` takes for job body V: its big lists, each as (digest, JSON), replaced in V by references.
 pub fn split(v: &mut Value) -> Vec<(String, String)> {
     let mut rows: Vec<(String, String)> = vec![];
-    for path in PATHS {
+    leave_out(v);
+    let lists = PATHS.iter().map(|p| (p, MIN));
+    for (path, min) in lists.chain(VALUES.iter().map(|p| (p, MIN_VALUE))) {
         let Some(slot) = at_mut(v, path) else {
             continue;
         };
-        // a reference already (or no list): nothing to move
-        if !slot.is_array() {
+        // a reference already (or nothing): nothing to move
+        if !(slot.is_array() || slot.is_object()) || slot.get(KEY).is_some() {
             continue;
         }
         let text = slot.to_string();
-        if text.len() < MIN {
+        if text.len() < min {
             continue;
         }
-        let digest: String = Sha256::digest(text.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let digest = digest(&text);
         *slot = serde_json::json!({ KEY: digest });
         if !rows.iter().any(|r| r.0 == digest) {
             rows.push((digest, text));
         }
     }
     rows
+}
+
+/// The start's copies of what its job says leave job body V.
+fn leave_out(v: &mut Value) {
+    for (key, path) in SAID {
+        let said = at_mut(v, path).map(|s| s.clone());
+        if let Some(start) = v.get_mut("pending").and_then(Value::as_object_mut)
+            && start.get(key).is_some()
+            && start.get(key) == said.as_ref()
+        {
+            start.remove(key);
+        }
+    }
+}
+
+/// What [`leave_out`] took from job body V, put back: a key that a start does not hold is the job's own.
+fn put_back(v: &mut Value) {
+    for (key, path) in SAID {
+        let said = at_mut(v, path).map(|s| s.clone());
+        if let Some(start) = v.get_mut("pending").and_then(Value::as_object_mut)
+            && !start.contains_key(key)
+            && let Some(said) = said
+        {
+            start.insert(key.to_string(), said);
+        }
+    }
 }
 
 /// The value at PATH in V, when every step of it is there.
@@ -60,7 +109,7 @@ pub fn join(
     v: &mut Value,
     fetch: &mut dyn FnMut(&str) -> villa::Result<Value>,
 ) -> villa::Result<()> {
-    for path in PATHS {
+    for path in PATHS.iter().chain(&VALUES) {
         let Some(slot) = at_mut(v, path) else {
             continue;
         };
@@ -83,6 +132,22 @@ pub fn encode_job(j: &Job) -> villa::Result<(String, Vec<(String, String)>)> {
 /// (a check's jobs read the same lists of 300 KB: a hub that holds thousands of jobs held thousands of copies).
 pub type Lists = HashMap<String, Arc<Vec<forseti::ArtifactUse>>>;
 
+/// The text that `job_blob` keeps under DIGEST.
+fn kept(c: &urdr::Connection, digest: &str) -> villa::Result<String> {
+    c.query_row(
+        "select body from job_blob where digest = ?1",
+        [digest],
+        |r| r.get(0),
+    )
+    .map_err(|e| match e {
+        // the job's row is bad, the file is not
+        urdr::SqliteError::QueryReturnedNoRows => {
+            villa::Error::invalid(format!("its value {digest} is not in `job_blob`"))
+        }
+        e => db(e),
+    })
+}
+
 /// The list of DIGEST, read from C once.
 fn list_of(
     c: &urdr::Connection,
@@ -92,20 +157,7 @@ fn list_of(
     if let Some(list) = cache.get(digest) {
         return Ok(list.clone());
     }
-    let text: String = c
-        .query_row(
-            "select body from job_blob where digest = ?1",
-            [digest],
-            |r| r.get(0),
-        )
-        .map_err(|e| match e {
-            // the job's row is bad, the file is not
-            urdr::SqliteError::QueryReturnedNoRows => {
-                villa::Error::invalid(format!("its list {digest} is not in `job_blob`"))
-            }
-            e => db(e),
-        })?;
-    let list: Arc<Vec<forseti::ArtifactUse>> = Arc::new(decode(&text)?);
+    let list: Arc<Vec<forseti::ArtifactUse>> = Arc::new(decode(&kept(c, digest)?)?);
     cache.insert(digest.to_string(), list.clone());
     Ok(list)
 }
@@ -126,10 +178,9 @@ pub fn decode_job(c: &urdr::Connection, body: &str, cache: &mut Lists) -> villa:
     let mut v: Value = decode(body)?;
     let spec = take_ref(&mut v, PATHS[0]);
     let pack = take_ref(&mut v, PATHS[1]);
-    // what is left (a start's copy, in a row of before it went) is made whole as it was
-    join(&mut v, &mut |digest| {
-        serde_json::to_value(&*list_of(c, digest, cache)?).map_err(db)
-    })?;
+    // what is left is made whole as it was: the values, and a start's copy of a list (a row of before it went)
+    join(&mut v, &mut |digest| decode(&kept(c, digest)?))?;
+    put_back(&mut v);
     let mut job: Job = serde_json::from_value(v).map_err(bad_row)?;
     if let Some(d) = spec {
         job.spec.artifacts = list_of(c, &d, cache)?;
@@ -152,27 +203,42 @@ pub enum Swept {
     Kept { unread: String },
 }
 
-/// The statement of [`sweep`]: the digests that the jobs name at the places of [`PATHS`] are read once, then each list is
-/// looked up among them.
+/// The statement of [`sweep`]: the digests that the jobs name at the places of [`PATHS`], those that the test rows and
+/// the check records name ([`super::testrows`]), and the name lists that the named lists of lists name.
 fn sweep_sql() -> String {
-    let named: Vec<String> = PATHS
+    let mut named: Vec<String> = PATHS
         .iter()
+        .chain(&VALUES)
         .map(|path| {
             let steps: String = path.iter().map(|k| format!(".\"{k}\"")).collect();
-            format!("select json_extract(body, '${steps}.\"{KEY}\"') as digest from job")
+            format!("select json_extract(body, '${steps}.\"{KEY}\"') from job")
         })
         .collect();
+    let rows = [
+        "select json_extract(rows, '$.names') as digest from job_tests",
+        "select json_extract(s.value, '$.rows.names') from job_check, json_each(job_check.ended, '$.stages') s \
+         where ended is not null",
+        "select json_extract(r.value, '$.rows.names') from job_check, json_each(job_check.rec, '$.reused') r",
+    ];
+    named.extend(rows.iter().map(|q| q.to_string()));
     format!(
-        "delete from job_blob where digest not in (select digest from ({}) where digest is not null)",
+        "with lists(digest) as ({}), \
+         named(digest) as ({} union all select e.value from job_blob b, json_each(b.body) e \
+             where b.digest in (select digest from lists)) \
+         delete from job_blob where digest not in (select digest from named where digest is not null)",
+        rows.join(" union all "),
         named.join(" union all ")
     )
 }
 
-/// The lists no job refers to any more are deleted (a job's row names its lists by digest). One job whose body does not
-/// parse keeps them all: which it needs is not known, and the read of its body would fail the batch and end the store.
+/// The lists no job, test row or check record refers to any more are deleted. One row whose JSON does not parse keeps
+/// them all: which it needs is not known, and the read of it would fail the batch and end the store.
 pub fn sweep(c: &urdr::Connection) -> urdr::Result<Swept> {
     let unread: Option<String> = c.query_row(
-        "select min(id) from job where not json_valid(body)",
+        "select min(id) from (select id from job where not json_valid(body) \
+         union all select job from job_tests where not json_valid(rows) \
+         union all select id from job_check where not json_valid(rec) \
+         union all select id from job_check where ended is not null and not json_valid(ended))",
         [],
         |r| r.get(0),
     )?;

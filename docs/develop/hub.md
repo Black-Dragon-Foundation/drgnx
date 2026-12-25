@@ -5230,6 +5230,17 @@ the job's `place` is the store's one copy. The retention pass removes the lists 
 (`blobs::sweep`: the digests are read from all rows once; a row that does not parse keeps every list, with a warning). Schema step 6 writes every
 existing job row in this form and drops none.
 
+The values that many jobs hold the same are kept the same way, from 1 KB on: what a spec is derived from, a start's
+container and the project's sizing table. A row holds no fact twice: a start's command and session are left out when the
+job's spec and the job say the same. The facts that are listed or searched are also columns of `job` (`kind`, `session`,
+`submitted`, `name`, `project`, `verdict`, `stage`, `stage_digest`; `job/columns.rs`), written with the body.
+
+The test rows of a run (`job/testrows.rs`) are not kept as whole names: the names are sorted, one list for each crate
+(the part before the first `::`), each list once in `job_blob` by its digest; the list of those digests is also kept
+once; and `job_tests.rows`, `job_check.rec` and `job_check.ended` hold that digest and `(position, verdict)` for each
+test that did not pass. A reader gets the rows in name order. The sweep counts the names of all these places. Schema
+step 17 adds the columns and writes every existing row in these forms; a body or a row that does not parse stays.
+
 The store's map of jobs holds the jobs that have not ended; an ended job is in a second map (`Store::ended`, shared with the
 readers that cannot ask the owner, each entry with the number of the batch that ended it) until `prune` drops it (`jobs.ended-days`).
 The map that every owner turn changes, and that each batch's snapshot shares, so does not grow with the days the store keeps

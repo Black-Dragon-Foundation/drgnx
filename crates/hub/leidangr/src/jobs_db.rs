@@ -20,6 +20,8 @@
 //! - the general outbox (data-flow design §8.1), the `version` counters (one row per store of the file, §8.5) and `req`,
 //!   the kept outcomes of `(actor, req)` commands (§8.2).
 
+use crate::runners::job::testrows::{self, At};
+use crate::runners::job::{blobs, columns};
 use std::path::Path;
 
 /// The number jobs.db's chain starts at: it was made whole at once, from the tables `runtime.db` held before it.
@@ -116,6 +118,72 @@ const EMPTY_COLUMN: &str = "alter table job_unit_pass add column empty integer n
 /// not kept before; its peak counts now for the key's memory, and its times still count for nothing. Every row that exists
 /// has 0: it was not paused.
 const STEP_16: &str = DISTURBED_COLUMN;
+
+/// 16 to 17 (the job record, 2026-12-25): the facts of a job that are listed or searched get columns of `job`; every
+/// body is written in the form of [`crate::runners::job::blobs`] (repeated values once, no fact twice); and the test rows of
+/// `job_tests` and of the check records are kept by digest ([`crate::runners::job::testrows`]). A body or a row that does not
+/// parse stays as it is, and the start says it as before.
+fn step_17(_b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
+    let refused = |e: villa::Error| urdr::Error::Refused(e.message().to_string());
+    tx.execute_batch(RECORD_COLUMNS)?;
+    let cells = |sql: &str| -> urdr::Result<Vec<(String, String)>> {
+        tx.prepare(sql)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
+    };
+    let mut lists = Default::default();
+    for (id, body) in cells("select id, body from job")? {
+        let Ok(job) = blobs::decode_job(tx, &body, &mut lists) else {
+            continue;
+        };
+        let (body, values) = blobs::encode_job(&job).map_err(refused)?;
+        for (digest, text) in values {
+            tx.execute(blobs::KEEP, (digest, text))?;
+        }
+        tx.execute("update job set body = ?2 where id = ?1", (&id, &body))?;
+        columns::set(tx, &job).map_err(refused)?;
+    }
+    for (job, text) in cells("select job, rows from job_tests where rows != '[]'")? {
+        let Ok(rows) = serde_json::from_str::<Vec<runstav::methods::runners::TestRow>>(&text)
+        else {
+            continue;
+        };
+        let kept = testrows::keep(tx, &rows).map_err(refused)?;
+        tx.execute(
+            "update job_tests set rows = ?2 where job = ?1",
+            (&job, kept.to_string()),
+        )?;
+    }
+    for (at, column) in [(At::Rec, "rec"), (At::Ended, "ended")] {
+        let sql = format!("select id, {column} from job_check where {column} is not null");
+        for (id, text) in cells(&sql)? {
+            let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            // a record with rows that do not parse keeps them as they are
+            if testrows::pack(tx, at, &mut v).is_ok() {
+                tx.execute(
+                    &format!("update job_check set {column} = ?2 where id = ?1"),
+                    (&id, v.to_string()),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The columns of `job` beside its body ([`crate::runners::job::columns`]): a fresh file has them from its start, an older one
+/// from [`step_17`].
+const RECORD_COLUMNS: &str = "\
+alter table job add column kind text; \
+alter table job add column session text; \
+alter table job add column submitted integer; \
+alter table job add column name text; \
+alter table job add column project text; \
+alter table job add column verdict text; \
+alter table job add column stage text; \
+alter table job add column stage_digest text;";
 
 /// The `disturbed` column: a fresh file has it from its start, an older one from [`STEP_16`].
 const DISTURBED_COLUMN: &str =
@@ -293,7 +361,7 @@ create table runner_allow(project text not null, class text not null, body text 
 /// The whole of jobs.db: the tables above, then the general outbox, version counters and kept commands.
 fn create() -> String {
     format!(
-        "{TABLES}\n{}\n{}\n{}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{TOKENS_COLUMN}\n{DISTURBED_COLUMN}\n{EMPTY_COLUMN}\n{JOB_BLOB}\n{RECORDED}",
+        "{TABLES}\n{}\n{}\n{}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{TOKENS_COLUMN}\n{DISTURBED_COLUMN}\n{EMPTY_COLUMN}\n{JOB_BLOB}\n{RECORDED}\n{RECORD_COLUMNS}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA
@@ -381,6 +449,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 16,
             up: urdr::schema::Up::Sql(STEP_16),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 17,
+            up: urdr::schema::Up::Rust(step_17),
             foreign_keys_off: false,
         },
     ],
