@@ -337,7 +337,6 @@ mod tests {
 
     /// [D] §4.8: below the stop floor (20 GB free; the runner folder's facts file sets the disk) the job that grew most
     /// is stopped with `infra: disk`, the others are not; at 21 GB free nothing is stopped.
-    #[cfg(feature = "test-hooks")]
     #[test]
     fn below_the_stop_floor_the_job_that_grew_most_is_stopped_as_infra_disk() {
         saman::entry(|b| {
@@ -400,7 +399,6 @@ mod tests {
     /// [D] A build and the tests over a result, with the free space between half of the floor (20 GB) and the floor: the
     /// build is stopped, by what it wrote in its part, and the tests go on to their end. Under half they are stopped too,
     /// and the line says so.
-    #[cfg(feature = "test-hooks")]
     #[test]
     fn between_half_the_floor_and_the_floor_only_a_build_is_stopped() {
         saman::entry(|b| {
