@@ -8,7 +8,7 @@
 use mimir::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::guard::{CoordTool, guarded, text_cut};
 use super::{Coord, Ctx, Identity, Who};
@@ -452,28 +452,21 @@ async fn record_decision(
             version,
         }),
         DecideResult::Held(h) => held_text(h.version, &h.changes),
-        DecideResult::Error(m) => json!({"error": m}).to_string(),
+        DecideResult::Error(m) => return Err(m),
     })
 }
 
 // ---- claim_task, update_task, complete_task ----
 
 /// A claim's or status change's answer (`drgnx-coord-claim`, `drgnx-coord-set-status`).
-fn claim_text(r: &ClaimResult) -> String {
-    match r {
+fn claim_text(r: &ClaimResult) -> Result<String, String> {
+    Ok(match r {
         ClaimResult::Ok => json!({"ok": true}).to_string(),
         ClaimResult::Held(h) => held_text(h.version, &h.changes),
         ClaimResult::Taken(a) => json!({"taken": a}).to_string(),
-        ClaimResult::NotReady(deps) => {
-            let deps = if deps.is_empty() {
-                Value::Null
-            } else {
-                json!(deps)
-            };
-            json!({"not-ready": deps}).to_string()
-        }
-        ClaimResult::Error(m) => json!({"error": m}).to_string(),
-    }
+        ClaimResult::NotReady(deps) => json!({"not-ready": deps}).to_string(),
+        ClaimResult::Error(m) => return Err(m.clone()),
+    })
 }
 
 /// A task write by ME: F's answer, the held count noted, the hub told.
@@ -498,7 +491,18 @@ async fn task_write(
         .await
         .map_err(err)?;
     coord.hub().notify();
-    Ok(claim_text(&result))
+    claim_text(&result)
+}
+
+/// The ops `claim`, `update` and `complete` move a job's task (`JOB#N`): for any other TASK, the refusal that names the
+/// call to make. It comes before the matrix, so that no card is made for a call that cannot do anything.
+fn job_task(task: &str) -> Result<(), String> {
+    if task.contains('#') {
+        return Ok(());
+    }
+    Err(format!(
+        "{task} is not a job's task (JOB#N), which this op is for: for a task of the tracker call `work` op=task_write with op claim, update or complete"
+    ))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -551,6 +555,7 @@ async fn outside_task_gate(
 }
 
 async fn claim_task(coord: &Coord, who: &Identity, args: ClaimArgs) -> Result<String, String> {
+    job_task(&args.task)?;
     outside_task_gate(
         coord,
         who,
@@ -615,6 +620,7 @@ impl CoordTool for UpdateTask {
 /// `update_task`: in a job a task is done when its review passed and it is merged, never by its agent's word;
 /// outside one an agent may also fail it, and `complete_task` finishes it.
 async fn update_task(coord: &Coord, who: &Identity, args: UpdateArgs) -> Result<String, String> {
+    job_task(&args.task)?;
     outside_task_gate(
         coord,
         who,
@@ -670,6 +676,7 @@ impl CoordTool for CompleteTask {
         args: ClaimArgs,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
+            job_task(&args.task)?;
             outside_task_gate(
                 coord,
                 who,
