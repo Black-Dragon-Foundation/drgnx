@@ -1619,6 +1619,12 @@ impl Queue {
         self.views_now(jb::store::Views::live_jobs)
     }
 
+    /// How many records the views have given to their readers.
+    #[cfg(test)]
+    pub(crate) fn records_given(&self) -> usize {
+        self.views_now(|v| v.given.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
     /// Whether the job store holds job ID, read as [`Queue::read_jobs`] reads.
     pub fn read_has(&self, id: &str) -> bool {
         self.views_now(|v| v.has(id))

@@ -256,6 +256,7 @@ The names of the calls and events, and the type of each line, are once in `leida
 | Job | While the service is away | At its next start |
 |---|---|---|
 | on a runner, the local one too | it goes on in its unit | the link comes up, the runner's `hello-ok` lists the attempt, and it goes on |
+| on a runner that lost it, when the service ended before the job went back to the queue | it waits | it goes back to the queue; a job that selects rows first reads the rows that the lost attempt's log shows |
 | in the queue | it waits | it waits again, from `jobs.db`; `jobs why` says that the jobs service restarted |
 | here, plain or sealed; a server; a container with no network and no key | it goes on; its wrapper writes the log and the exit | adopted, with its time box and its progress guard |
 | a session's | the same; its network is the proxy in the hub | adopted |

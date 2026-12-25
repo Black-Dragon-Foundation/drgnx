@@ -130,6 +130,9 @@ pub struct Views {
     /// The last batch the writer acknowledged as the owner published it: an ended job shows in [`Views::jobs`] `acked` from
     /// the batch that ended it.
     pub acked_seq: u64,
+    /// How many records the readers of these views were given, for the test that a change of the store reads no ended job.
+    #[cfg(any(test, feature = "test-support"))]
+    pub given: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Views {
@@ -148,17 +151,26 @@ impl Views {
                 out.insert(id, e.job.clone());
             }
         }
-        out.into_values().collect()
+        self.gave(out.into_values().collect())
     }
 
     /// The jobs that have not ended, by id, as the owner decided them: what is read often reads no ended job.
     pub fn live_jobs(&self) -> Vec<Arc<Job>> {
         let ended = saman::lock(&self.ended);
-        self.mem
+        let live = self
+            .mem
             .iter()
             .filter(|(id, e)| e.job.phase.ended().is_none() && !ended.contains_key(*id))
             .map(|(_, e)| e.job.clone())
-            .collect()
+            .collect();
+        self.gave(live)
+    }
+
+    fn gave(&self, records: Vec<Arc<Job>>) -> Vec<Arc<Job>> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.given
+            .fetch_add(records.len(), std::sync::atomic::Ordering::SeqCst);
+        records
     }
 
     /// Whether the store holds job ID, ended or not, as the owner decided it.
@@ -550,6 +562,8 @@ impl Store {
             acked: jobs.clone(),
             ended: ended.clone(),
             acked_seq: 0,
+            #[cfg(any(test, feature = "test-support"))]
+            given: Default::default(),
         };
         Store {
             sink,

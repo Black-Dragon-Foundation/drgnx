@@ -239,6 +239,7 @@ impl Queue {
             Ok(fx) => self.carry(b, st, fx, None, now, &mut out),
             Err(e) => tracing::warn!("runners: the job store's restart: {}", e.message()),
         }
+        self.requeue_unmade(b, st, now, &mut out);
         self.rebuild_on(st, now);
         // the artifact copies' restart story follows their jobs' (spec §12)
         self.copies_restart(b, st, now);
@@ -255,6 +256,34 @@ impl Queue {
         }
         st.ask_place();
         out
+    }
+
+    /// A job still on a runner whose current attempt is `requeued`: the hub ended between that decision and the job's
+    /// requeue (a job that selects rows is requeued after the file thread has read the lost attempt's log). No event
+    /// moves such an attempt again, so the requeue is carried out here, and its rows are read from the log as before.
+    fn requeue_unmade(&self, b: &saman::Blocking, st: &mut Core, now: u64, out: &mut Vec<Outcome>) {
+        let unmade: Vec<(String, u32)> = st
+            .attempts
+            .attempts()
+            .filter(|(_, a)| a.state == attempts::AttemptState::Requeued)
+            .map(|(key, _)| key.clone())
+            .collect();
+        let effects = unmade
+            .into_iter()
+            .filter(|(job, n)| {
+                st.job(job).is_some_and(|j| {
+                    j.attempt == *n
+                        && j.phase.runner().is_some()
+                        && j.phase.ended().is_none()
+                        && !j.phase.queued()
+                })
+            })
+            .map(|(job, _)| Effect::Requeue {
+                job,
+                reason: attempts::RUNNER_LOST.to_string(),
+            })
+            .collect();
+        self.apply(b, st, effects, now, out);
     }
 
     /// The jobs on runners as backfill and the machine lines count them, read again from the store after a restart (F16): an
