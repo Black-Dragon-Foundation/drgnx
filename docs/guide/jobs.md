@@ -40,7 +40,9 @@ snapshot, whatever you edit meanwhile.
 - `--wait` (the default) follows the stages and writes `summary.txt` (`STAGE rc=N`, `rc=no-result` for a stage that
   never reported) and one log per stage into `--out` (default `.claude/tmp/check/TAG/`). A stage's log is there as soon
   as the stage ends, so a red stage's log can be read while the others still run, or after you stop the check. It
-  exits 0 when every stage passed, 1 when one failed and 75 when one had no result. `--detach` starts and returns.
+  exits 0 when every stage passed, 1 when one failed and 75 when one had no result. When the tree does not compile, the
+  exit is 1, also for the stages that did not run for that: such a stage has `rc=no-result` and the line `STAGE: not run:
+  the tree does not compile (stage S)`, where S found it (`jobs why` names its job too). `--detach` starts and returns.
   After the `rc=` lines, `summary.txt` has what the hub says of a stage, as `STAGE: WORDS`: its listing of units failed,
   no test ran with its filter, or its run made no pass record. For a stage that counts tests it says how many ran, as
   `nextest: 812 tests ran; 11188 tests in the records of 90 units; no test in 1 unit: mal`. A check
@@ -147,8 +149,8 @@ whose process is gone ends as infra (`the jobs service restarted: the server …
 A job that ended always says how. `jobs why J` names the reason and prints the last lines of the job's log, for a job
 that failed on a step (`ended red: step 2 of 3 failed, exit 7`), a fetch artifact's download that did not reach its
 hosts (`ended red: fetch failed (step 1 of 1, exit 6; hosts github.com:443)`), a tree that does not compile (`ended red:
-the tree does not compile`), a stage that stopped because another stage of its check found that (`ended stopped: not run:
-the tree does not compile`), a time out, a stop, a lost runner, an
+the tree does not compile`), a stage that stopped, or did not start, because another stage of its check or a job it needs
+found that (`ended stopped: not run: the tree does not compile`), a time out, a stop, a lost runner, an
 infra end and the rest. The download of a fetch or an image artifact is a job of its own, kind `input`, in the list and
 for `jobs why` like any job. The list never shows a job as running once the hub has ended it, even in the moment before
 its summary is written, and a hub that starts again writes the summary of every job the last hub left ended without

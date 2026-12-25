@@ -934,6 +934,11 @@ pub struct CheckRef {
     pub check: Bounded<String, 64>,
 }
 
+/// The start of [`StageState::state`] for a stage that the hub did not run, or stopped, because its tree does not compile:
+/// after it come the reason and the stage that found it (`jobs/why` names its job too). It is no red and no pass, and no
+/// machine failed.
+pub const NOT_RUN: &str = "stopped: not run";
+
 /// One stage's state: what `jobs check --wait` prints and writes (`summary.txt`'s `STAGE rc=N`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -941,7 +946,7 @@ pub struct CheckRef {
 pub struct StageState {
     pub stage: String,
     pub job: String,
-    /// `queued: WHY`, `running on M`, or how it ended (`pass`, `fail`, `infra: WHY`, `stopped`).
+    /// `queued: WHY`, `running on M`, or how it ended (`pass`, `fail`, `infra: WHY`, `stopped`, or [`NOT_RUN`] and why).
     pub state: String,
     /// The exit code once it ended; `no-result` for a stage that never reported (infra).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -111,10 +111,20 @@ fn after(
             red(&q, last, 100);
             // the commit of that end names the jobs to stop. The first turn is answered after the commit, so the second
             // one has them, and "nothing stopped" after it is evidence
-            q.tick(103);
-            q.tick(104);
+            let mut told = q.tick(103).outcomes;
+            told.extend(q.tick(104).outcomes);
             let by = Some(("lint".to_string(), "xlint".to_string()));
             let stopped = ids.iter().filter(|j| stopped_for(&q, j) == by);
+            // the job layer hears the end of each that waited (one that a runner holds ends when the runner says so): else
+            // no record says that it ended
+            let ended = |j: &&&str| q.job_on_owner(j).is_some_and(|x| x.phase.ended().is_some());
+            for j in stopped.clone().filter(ended) {
+                let heard = |o: &Outcome| matches!(o, Outcome::Done { id, .. } if id == j);
+                assert!(
+                    told.iter().any(heard),
+                    "the job layer hears the end of {j}: {told:?}"
+                );
+            }
             let phase = |j: &&str| format!("{j}: {:?}\n", q.job_on_owner(j).map(|x| x.phase));
             (
                 stopped.map(|j| j.to_string()).collect(),
@@ -134,6 +144,63 @@ fn a_compile_error_stops_the_stages_that_compile_the_same_tree() {
     let others = [("xbuild", "linux"), ("xtests", "linux"), ("xdocs", "linux")];
     let (stopped, phases) = after(AUTHOR, &others, WORDS, false);
     assert_eq!(stopped, ["xbuild", "xtests", "xdocs"], "{phases}");
+}
+
+// a stage that needs the red one did not run for the same reason, and so did a stage behind it: also in a gate, and when the
+// red had ended before the submit. The check says so for each
+#[test]
+fn a_stage_that_needs_one_that_does_not_compile_is_not_run() {
+    let needs = |id: &str, need: &str| {
+        let mut s = compiling(id, "");
+        s.spec.needs = vec![forseti::JobId(need.into())];
+        s
+    };
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let jobs = vec![needs("xtests", "xlint"), needs("xship", "xtests")];
+            with_jobs(&q, jobs, 100);
+            check(&q, "c1", CheckRole::Gate, &["xlint", "xtests", "xship"]);
+            red(&q, WORDS, 100);
+            q.tick(103);
+            q.submit_on_owner(needs("xlate", "xlint"), 104);
+            q.tick(104);
+            for id in ["xtests", "xship", "xlate"] {
+                let by = Some(("lint".to_string(), "xlint".to_string()));
+                let phase = q.job_on_owner(id).map(|j| j.phase);
+                assert_eq!(stopped_for(&q, id), by, "{id}: {phase:?}");
+            }
+            let c = q.check_state_on_owner(b, "c1").expect("the check");
+            let not_run = "stopped: not run: the tree does not compile (stage `lint`)";
+            let states: Vec<&str> = c.stages.iter().map(|s| s.state.as_str()).collect();
+            assert_eq!(states, ["fail", not_run, not_run]);
+        })
+    })
+    .unwrap();
+}
+
+// a red with other last words: a stage that needs it has no result, as before
+#[test]
+fn a_stage_that_needs_one_with_another_red_has_no_result() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let mut s = compiling("xtests", "");
+            s.spec.needs = vec![forseti::JobId("xlint".into())];
+            with_jobs(&q, vec![s], 100);
+            red(&q, "1 lint failed", 100);
+            q.tick(103);
+            let phase = q.job_on_owner("xtests").map(|j| j.phase);
+            let end = phase.as_ref().and_then(|p| p.ended());
+            assert!(
+                end.is_some_and(|e| matches!(e.how, jb::How::Need { .. })),
+                "{phase:?}"
+            );
+        })
+    })
+    .unwrap();
 }
 
 // the hub's own loop: the commit of the red end wakes the owner, and the other stage stops with no other event

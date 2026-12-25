@@ -117,6 +117,7 @@ fn a_need_that_ends_while_paused_leaves_the_list_and_a_failed_one_ends_the_job()
     let passed = Event::NeedEnded {
         job: "xa".into(),
         verdict: forseti::Verdict::Pass,
+        no_tree: None,
     };
     let r = transition(&paused_dependent(&["xa", "xb"]), &passed, &ctx(400));
     assert!(r.is_ok(), "{r:?}");
@@ -124,6 +125,7 @@ fn a_need_that_ends_while_paused_leaves_the_list_and_a_failed_one_ends_the_job()
     let failed = Event::NeedEnded {
         job: "xb".into(),
         verdict: forseti::Verdict::Red,
+        no_tree: None,
     };
     let r = transition(&paused_dependent(&["xb"]), &failed, &ctx(410));
     assert!(r.is_ok(), "{r:?}");
@@ -132,6 +134,22 @@ fn a_need_that_ends_while_paused_leaves_the_list_and_a_failed_one_ends_the_job()
         matches!(&p, Phase::Ended(e) if matches!(&e.how, super::phase::How::Need { job, .. } if job == "xb")),
         "a failed need ends the paused job: {p:?}"
     );
+}
+
+// [D] pure: a paused dependent whose need says that the tree does not compile ends as not run, like one that is not paused
+#[test]
+fn a_paused_dependent_of_a_tree_that_does_not_compile_is_not_run() {
+    let found = Event::NeedEnded {
+        job: "xb".into(),
+        verdict: forseti::Verdict::Red,
+        no_tree: Some(super::phase::By::DoesNotCompile {
+            stage: "build".into(),
+            job: "xb".into(),
+        }),
+    };
+    let (p, _) = transition(&paused_dependent(&["xb"]), &found, &ctx(410)).unwrap();
+    let end = p.ended().expect("it ends");
+    assert_eq!(end.not_run(), Some(("build", "xb")), "{end:?}");
 }
 
 // [D] pure: resume holds a paused dependent for the needs that are left, and queues it when none is left

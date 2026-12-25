@@ -356,6 +356,18 @@ pub struct End {
 }
 
 impl End {
+    /// The stage and the job that said that the tree does not compile, when this job did not run, or was stopped, for that
+    /// ([`By::DoesNotCompile`]): it is no red and no pass, and its machine did not fail.
+    pub fn not_run(&self) -> Option<(&str, &str)> {
+        match &self.how {
+            How::Cancelled(Stop {
+                by: By::DoesNotCompile { stage, job },
+                ..
+            }) => Some((stage, job)),
+            _ => None,
+        }
+    }
+
     /// The last non-empty line of the output kept for its failure (a fetch's or a step's tail).
     pub fn last_line(&self) -> Option<&str> {
         let tail = match self.failure.as_ref()? {
@@ -764,6 +776,23 @@ impl Phase {
 }
 
 impl Job {
+    /// Who said that the job's tree does not compile, when the job ended for that: this job, or the one it was stopped for.
+    /// A job that needs this one cannot run then, and nothing but the code is the cause.
+    pub fn no_tree(&self) -> Option<By> {
+        let end = self.phase.ended()?;
+        if let Some((stage, job)) = end.not_run() {
+            return Some(By::DoesNotCompile {
+                stage: stage.into(),
+                job: job.into(),
+            });
+        }
+        let stage = &self.place.pack.as_ref()?.stage;
+        matches!(end.failure, Some(Failure::DoesNotCompile { .. })).then(|| By::DoesNotCompile {
+            stage: stage.clone(),
+            job: self.id.clone(),
+        })
+    }
+
     /// The artifact keys the job uses: it runs only where every one of them is.
     pub fn uses(&self) -> Vec<String> {
         self.spec

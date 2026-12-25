@@ -1690,6 +1690,16 @@ impl Runner {
         })
     }
 
+    /// Whether job ID did not run, or was stopped, because its tree does not compile, by the word of another stage of its
+    /// check.
+    pub async fn not_run(&self, id: &str) -> bool {
+        let Some(i) = self.inner.get() else {
+            return false;
+        };
+        let job = i.queue.job(id).await.ok().flatten();
+        job.is_some_and(|j| j.phase.ended().is_some_and(|e| e.not_run().is_some()))
+    }
+
     /// Job ID's rows (`vordr::rows`) once it ended; none while it runs or when it is unknown.
     pub async fn rows(&self, id: &str) -> Option<Vec<vordr::rows::Row>> {
         Some(self.inner.get()?.end(id).await?.rows)

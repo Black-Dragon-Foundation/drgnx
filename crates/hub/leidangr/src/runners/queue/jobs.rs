@@ -469,13 +469,27 @@ impl Queue {
 
     /// The user's (BY's) stop of job ID at NOW, wherever it is: its phase after (ended cancelled when it was queued,
     /// stopping where an attempt runs: its runner is told, and a unit here is the job layer's to stop). A job the store
-    /// doesn't hold, or that has ended, is refused, saying so. What ended goes to the job layer at the next tick.
+    /// doesn't hold, or that has ended, is refused, saying so. The caller records the job's own end when it ended here; what
+    /// else ended (a job that needs it) goes to the job layer at the next tick.
     pub(super) fn stop_in(
         &self,
         b: &saman::Blocking,
         st: &mut Core,
         id: &str,
-        by: impl Into<jb::By>,
+        by: &str,
+        now: u64,
+    ) -> villa::Result<Phase> {
+        self.stop_told(b, st, id, by.into(), Some(id), now)
+    }
+
+    /// [`Queue::stop_in`]; the job layer hears every end but that of the job TOLD, whose caller records it.
+    pub(super) fn stop_told(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        id: &str,
+        by: jb::By,
+        told: Option<&str>,
         now: u64,
     ) -> villa::Result<Phase> {
         let j = st
@@ -488,14 +502,11 @@ impl Queue {
                 jb::render::phase(&j.phase)
             )));
         }
-        let stop = jb::Stop {
-            by: by.into(),
-            at: now,
-        };
+        let stop = jb::Stop { by, at: now };
         let ctx = st.ctx_for(now, id);
         let fx = st.store.apply(id, jb::Event::Stop(stop), &ctx)?;
         let mut out = vec![];
-        self.carry(b, st, fx, Some(id), now, &mut out);
+        self.carry(b, st, fx, told, now, &mut out);
         st.outbox.extend(out);
         let phase = st
             .store
@@ -507,13 +518,14 @@ impl Queue {
     }
 
     /// Stops the jobs whose tree does not compile by the word of another stage of their check, after the commit that says it
-    /// (`job::check::early_stops`). One that ended meanwhile has its own end.
+    /// (`job::check::early_stops`). One that ended meanwhile has its own end. Nobody waits for these stops, so the job layer
+    /// hears each end from here: else a job that never started would have no record of its end.
     pub(super) fn stop_early(&self, b: &saman::Blocking, st: &mut Core, now: u64) {
         for (id, by) in st.store.early_stops() {
             if st.job(&id).is_none_or(|j| j.phase.ended().is_some()) {
                 continue;
             }
-            if let Err(e) = self.stop_in(b, st, &id, by, now) {
+            if let Err(e) = self.stop_told(b, st, &id, by, None, now) {
                 tracing::warn!(
                     "runners: job {id} goes on, its stop failed: {}",
                     e.message()

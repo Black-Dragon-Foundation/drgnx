@@ -2,7 +2,7 @@
 //! transaction; nothing else changes a job's phase.
 
 use super::phase::{
-    CacheStats, Class, End, Failure, Found, FrozenWhy, Held, How, Job, Kind, Lost, Phase, Proc,
+    By, CacheStats, Class, End, Failure, Found, FrozenWhy, Held, How, Job, Kind, Lost, Phase, Proc,
     Requeue, Room, Site, Stop, Why,
 };
 use forseti::Verdict;
@@ -143,8 +143,13 @@ pub struct Reported {
 /// What happens to a job.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// A job it needs ended so (the store sends it to every consumer in the same transaction).
-    NeedEnded { job: String, verdict: Verdict },
+    /// A job it needs ended so (the store sends it to every consumer in the same transaction). NO_TREE: that job says that
+    /// the tree does not compile ([`Job::no_tree`]).
+    NeedEnded {
+        job: String,
+        verdict: Verdict,
+        no_tree: Option<By>,
+    },
     /// A path it holds exclusively is held by HOLDER: it waits, holding nothing, until the holder lets go.
     Holds {
         path: std::path::PathBuf,
@@ -305,6 +310,33 @@ pub fn ready(job: &Job, why: Why, ctx: &Ctx) -> Phase {
 /// Whether a verdict lets the jobs that need it go on.
 pub fn passed(v: &Verdict) -> bool {
     matches!(v, Verdict::Pass | Verdict::Cached(_))
+}
+
+/// How a job ends at NOW because job NEED, which it needs, ended VERDICT, not passed. The tree of NO_TREE does not compile:
+/// the job is not run, as each other stage that the hub stops for that. Else the job has no result, and NEED is the
+/// reason. The one rule for a need that ends and for one that had ended at the submit.
+pub fn failed_need(
+    need: &str,
+    verdict: &Verdict,
+    no_tree: Option<&By>,
+    now: u64,
+) -> (Verdict, How) {
+    match no_tree {
+        Some(by) => (
+            Verdict::Cancelled,
+            How::Cancelled(Stop {
+                by: by.clone(),
+                at: now,
+            }),
+        ),
+        None => (
+            Verdict::Infra(format!("needed job {need} failed")),
+            How::Need {
+                job: need.to_string(),
+                verdict: verdict.clone(),
+            },
+        ),
+    }
 }
 
 fn refused(why: impl Into<String>) -> villa::Error {
@@ -514,18 +546,17 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         (Phase::Stopping { .. }, Event::Stop(_)) => same(),
 
         // a need that ends while its dependent is paused: the pause stays, with the needs left (a failed need ends it)
-        (Phase::Held(Held::Paused { by, at, needs }), Event::NeedEnded { job: need, verdict })
-            if needs.contains(need) =>
-        {
+        (
+            Phase::Held(Held::Paused { by, at, needs }),
+            Event::NeedEnded {
+                job: need,
+                verdict,
+                no_tree,
+            },
+        ) if needs.contains(need) => {
             if !passed(verdict) {
-                let text = format!("needed job {need} failed");
-                return Ok(end(
-                    Verdict::Infra(text),
-                    How::Need {
-                        job: need.clone(),
-                        verdict: verdict.clone(),
-                    },
-                ));
+                let (verdict, how) = failed_need(need, verdict, no_tree.as_ref(), now);
+                return Ok(end(verdict, how));
             }
             Ok((
                 Phase::Held(Held::Paused {
@@ -536,16 +567,17 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 vec![],
             ))
         }
-        (Phase::Held(Held::Needs(left)), Event::NeedEnded { job: need, verdict }) => {
+        (
+            Phase::Held(Held::Needs(left)),
+            Event::NeedEnded {
+                job: need,
+                verdict,
+                no_tree,
+            },
+        ) => {
             if !passed(verdict) {
-                let text = format!("needed job {need} failed");
-                return Ok(end(
-                    Verdict::Infra(text),
-                    How::Need {
-                        job: need.clone(),
-                        verdict: verdict.clone(),
-                    },
-                ));
+                let (verdict, how) = failed_need(need, verdict, no_tree.as_ref(), now);
+                return Ok(end(verdict, how));
             }
             let rest: Vec<String> = left.iter().filter(|n| *n != need).cloned().collect();
             if rest.is_empty() {

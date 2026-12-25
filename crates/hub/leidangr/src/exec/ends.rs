@@ -33,9 +33,10 @@ pub fn wake_text(d: &ExecDone) -> String {
 }
 
 /// Job ID of RUNNER as evidence for TASK: `green` when it ended `done` with exit 0 and no failed row, else `red`; none
-/// while it runs, for a job without facts (outside a git tree) or one whose result never counts (a `shared` runner's).
+/// while it runs, for a job without facts (outside a git tree), one whose result never counts (a `shared` runner's) or one
+/// that did not run because its tree does not compile: the red is the job that found it.
 pub async fn of_job(runner: &Runner, id: &str, task: &str) -> Option<Evidence> {
-    if !runner.counts_for_gates(id).await {
+    if !runner.counts_for_gates(id).await || runner.not_run(id).await {
         return None;
     }
     let facts = runner.facts(id).await?;
@@ -61,6 +62,8 @@ pub async fn of_job(runner: &Runner, id: &str, task: &str) -> Option<Evidence> {
 pub async fn no_evidence(runner: &Runner, id: &str) -> &'static str {
     if !runner.counts_for_gates(id).await {
         "a shared runner's result, or no job"
+    } else if runner.not_run(id).await {
+        "it did not run: its tree does not compile"
     } else if runner.facts(id).await.is_none() {
         "no facts (its folder was outside a git tree)"
     } else if runner.done(id).await.is_none() {
