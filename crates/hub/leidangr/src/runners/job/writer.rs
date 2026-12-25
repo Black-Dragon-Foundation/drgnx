@@ -131,6 +131,10 @@ pub struct Shared {
     /// The checks that ended in a commit and are not told yet: the store thread fills it in the transaction that ends
     /// them, the owner takes them after the ack ([`Shared::take_ended`]).
     ended: Mutex<Vec<runstav::methods::runners::CheckEnded>>,
+    /// The jobs whose tree a commit found not to compile, with the stage that said so (`check::early_stops`): the store
+    /// thread fills it in the transaction of that end, the owner stops them after the ack ([`Shared::take_stops`]). Lost
+    /// with the process: a restart lets them go on, and they end red by themselves.
+    stops: Mutex<Vec<(String, super::phase::By)>>,
     /// The checks (by id) that a commit opened or whose stage jobs ended: filled in the transaction, and the publish hook
     /// names them on the bus ([`transition`]).
     touched: Mutex<std::collections::BTreeSet<String>>,
@@ -148,6 +152,20 @@ impl Shared {
     /// A check ended in the transaction the writer runs now.
     pub fn push_ended(&self, e: runstav::methods::runners::CheckEnded) {
         saman::lock(&self.ended).push(e);
+    }
+
+    /// Job ID is to stop, because of BY, as the transaction the writer runs now found.
+    pub fn push_stop(&self, id: String, by: super::phase::By) {
+        saman::lock(&self.stops).push((id, by));
+    }
+
+    /// The jobs that the commits so far want stopped, once.
+    pub fn take_stops(&self) -> Vec<(String, super::phase::By)> {
+        std::mem::take(&mut *saman::lock(&self.stops))
+    }
+
+    pub fn has_stops(&self) -> bool {
+        !saman::lock(&self.stops).is_empty()
     }
 
     /// Check ID was opened, or a stage job of it ended, in the transaction the writer runs now.

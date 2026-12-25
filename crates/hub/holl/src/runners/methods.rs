@@ -88,12 +88,12 @@ mod on {
     /// The folder of the runners a test plays (a test-hooks build with `DRGNX_TEST_RUNNER_LINK` set): the hub reaches
     /// them by Unix sockets there, not by ssh.
     #[cfg(feature = "test-hooks")]
-    fn played_dir() -> Option<PathBuf> {
+    pub(crate) fn played_dir() -> Option<PathBuf> {
         stig::var_os(crate::runners::played::LINK_VAR).map(PathBuf::from)
     }
 
     #[cfg(not(feature = "test-hooks"))]
-    fn played_dir() -> Option<PathBuf> {
+    pub(crate) fn played_dir() -> Option<PathBuf> {
         None
     }
 
@@ -161,24 +161,7 @@ mod on {
             let writer: leidangr::runners::registry::ReserveWriter =
                 Arc::new(move |machine, edit| {
                     let settings = owner.clone();
-                    Box::pin(async move {
-                        let s = settings.clone();
-                        crate::clock::blocking(move |b| {
-                            let mut table = s
-                                .explain(b, "jobs.sizing", None)?
-                                .layers
-                                .into_iter()
-                                .find(|l| l.level == "user")
-                                .map_or(serde_json::Value::Null, |l| l.value);
-                            leidangr::runners::registry::apply_reserve(&mut table, &machine, edit)?;
-                            s.set_level(b, "jobs.sizing", table, "user", None)
-                                .map(|_| ())
-                        })
-                        .await
-                        .map_err(|e| villa::Error::internal(e.to_string()))??;
-                        drop(settings.refresh().await);
-                        Ok::<(), villa::Error>(())
-                    })
+                    Box::pin(async move { super::write_reserve(settings, machine, edit).await })
                 });
             Ok(self
                 .reg
@@ -352,9 +335,36 @@ mod on {
     pub fn start(_: &Arc<Front>) {}
 }
 
+#[cfg(all(feature = "test-hooks", unix, not(target_os = "android")))]
+pub(crate) use on::played_dir;
 pub use on::{Hub, start};
 #[cfg(all(unix, not(target_os = "android")))]
 pub(crate) use on::{hub_boot_id, link_dir};
+
+/// EDIT written into MACHINE's reserve keys (`jobs.sizing`), into the user's own table; the hub reads its files again
+/// at once.
+pub(crate) async fn write_reserve(
+    settings: std::sync::Arc<hattr::Settings>,
+    machine: String,
+    edit: leidangr::runners::registry::ReserveEdit,
+) -> villa::Result<()> {
+    let s = settings.clone();
+    crate::clock::blocking(move |b| {
+        let mut table = s
+            .explain(b, "jobs.sizing", None)?
+            .layers
+            .into_iter()
+            .find(|l| l.level == "user")
+            .map_or(serde_json::Value::Null, |l| l.value);
+        leidangr::runners::registry::apply_reserve(&mut table, &machine, edit)?;
+        s.set_level(b, "jobs.sizing", table, "user", None)
+            .map(|_| ())
+    })
+    .await
+    .map_err(|e| villa::Error::internal(e.to_string()))??;
+    drop(settings.refresh().await);
+    Ok(())
+}
 
 /// What the Work map shows of runner R: its icon (a cloud machine, a dedicated host, a machine somebody sits at), its
 /// state as the list says it and its jobs.

@@ -611,7 +611,7 @@ impl Inner {
         let (tree, visibility, overlay) =
             (tree.to_path_buf(), place.visibility, place.shared_overlay);
         #[cfg(any(test, feature = "test-support"))]
-        let freezer = self.hooks.freezer.clone();
+        let freezer = self.hooks.doubles.freezer.clone();
         let freeze = move |b: &saman::Blocking| {
             #[cfg(any(test, feature = "test-support"))]
             if let Some(f) = freezer {

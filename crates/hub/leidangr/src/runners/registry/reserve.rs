@@ -38,7 +38,7 @@ impl Reserve {
 }
 
 /// How one key of a machine's reserves changes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Edit<T> {
     /// It stays as it is.
     #[default]
@@ -66,7 +66,7 @@ impl<T: Copy> Edit<T> {
 
 /// What the registry changes of a machine's reserves: written by the one owner of the setting
 /// ([`super::Registry::with_reserve_writer`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReserveEdit {
     pub mib: Edit<u64>,
     pub threads: Edit<u32>,

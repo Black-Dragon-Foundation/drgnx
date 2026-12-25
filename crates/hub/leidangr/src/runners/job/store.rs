@@ -285,6 +285,27 @@ fn put_op(j: &Job, was: Option<&Phase>, at: u64, due: Due, rev: u64) -> villa::R
     }))
 }
 
+/// The row of `status.degraded` when VIEWS say that the disk of a `jobs.db` is saturated by that store's own commits:
+/// its writes wait.
+pub(crate) fn waits_for_disk(
+    views: Vec<urdr::disk::DiskView>,
+) -> Option<runstav::methods::hub::Degraded> {
+    let slow = views.into_iter().find(|view| {
+        let ours = view.held_by.as_deref();
+        ours.is_some_and(|store| store.ends_with("jobs.db"))
+            && matches!(
+                view.reading.pressure,
+                urdr::pressure::Pressure::Saturated { .. }
+            )
+    })?;
+    let why = slow.reading.pressure.why()?.text();
+    Some(runstav::methods::hub::Degraded {
+        part: "runners".into(),
+        kind: "disk".into(),
+        why: format!("jobs.db waits for the disk: {why}"),
+    })
+}
+
 /// The `jobs.db` file beside the hub's `exec` folder EXEC_ROOT (`<state>/hub/exec`): the hub made or migrated it before the
 /// runner opens.
 pub fn file_beside(exec_root: &Path) -> std::path::PathBuf {
@@ -599,6 +620,16 @@ impl Store {
             }
         }
         self.untold.clone()
+    }
+
+    /// The jobs whose tree does not compile by the word of another stage of their check, once ([`super::check::early_stops`]).
+    pub fn early_stops(&self) -> Vec<(String, super::phase::By)> {
+        self.shared.take_stops()
+    }
+
+    /// Whether [`Store::early_stops`] has a job.
+    pub fn has_early_stops(&self) -> bool {
+        self.shared.has_stops()
     }
 
     /// Whether a check ended and was not told (the writer's, after an ack).

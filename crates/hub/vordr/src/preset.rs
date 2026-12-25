@@ -67,6 +67,9 @@ pub struct ResultsDecl {
     pub parser: Option<String>,
     /// The report's path, where the tool writes one.
     pub report: Option<String>,
+    /// `compile-errors`: plain substrings of the last line of a red job's output when the tree does not compile
+    /// (`forseti::classify::last_line_says`). Never in the key: they only say why a job is red.
+    pub compile_errors: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -259,7 +262,7 @@ const TRIM: &[&str] = &["prune"];
 const PRUNE: &[&str] = &["used", "key", "dirs"];
 const CACHE: &[&str] = &["kind", "env", "size-env", "sharing", "tool"];
 const UNITS: &[&str] = &["command", "reader", "dialect"];
-const RESULTS: &[&str] = &["parser", "report", "pass-exits"];
+const RESULTS: &[&str] = &["parser", "report", "pass-exits", "compile-errors"];
 /// Why `name` of `[units]` and `unit` of `[results]` are refused: no key changes the rule for a row's unit.
 const UNIT_RULE: &str =
     "no program reads it: a row's unit is always the text before `::` in its name; remove it";
@@ -420,6 +423,10 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
         p.results = ResultsDecl {
             parser: s("parser"),
             report: s("report"),
+            compile_errors: r
+                .get("compile-errors")
+                .map(|i| strings(&mut cx, i, "compile-errors"))
+                .unwrap_or_default(),
         };
         if let Some(v) = r.get("pass-exits") {
             cx.err(
@@ -965,6 +972,8 @@ fn canon(p: &Preset) -> Canon {
                 parser,
                 // where the rows are read, not what is built: a pass with rows stays a pass when the path changes
                 report: _,
+                // why a job is red, not what is built
+                compile_errors: _,
             },
         unit_from_argv,
         // scheduling, and what the pack reader puts into the stage's own entry

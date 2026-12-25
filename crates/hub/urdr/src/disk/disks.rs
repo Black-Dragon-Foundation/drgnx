@@ -130,6 +130,16 @@ impl Disks {
         self.0.sync_hold.register(asker);
     }
 
+    /// What each disk that has a store says now.
+    pub fn views(&self) -> Vec<super::DiskView> {
+        // the disks are taken out first: a disk's view takes its own lock
+        let disks: Vec<_> = lock(&self.0.disks)
+            .values()
+            .filter_map(Known::upgrade)
+            .collect();
+        disks.iter().map(|disk| disk.view()).collect()
+    }
+
     /// A store NAME whose file is in FOLDER joins its disk (the folder's device id).
     pub fn join(&self, b: &saman::Blocking, folder: &Path, name: &str) -> Result<Member> {
         use std::os::unix::fs::MetadataExt;

@@ -2,16 +2,12 @@
 //! that the hub forwards, with the hub behind the link ([`leidangr::port`]).
 
 use crate::link::Link;
-use crate::service_child::{Handler, Served};
-use crate::services::Boxed;
 #[cfg(all(unix, not(target_os = "android")))]
 use leidangr::port::{RunnerName, RunnerPut, hub};
 #[cfg(all(unix, not(target_os = "android")))]
 use leidangr::runners::registry::{Record, Store};
 #[cfg(all(unix, not(target_os = "android")))]
 use mimir::BoxFuture;
-use runstav::service::LinkCaller;
-use runstav::wire;
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,11 +41,6 @@ pub const GENERATION_WITHIN: Duration = Duration::from_secs(10);
 /// The hub's `__test_runner_line` as its call into this service: the text, answered by whether a runner wrote it.
 #[cfg(feature = "test-hooks")]
 pub(crate) const TEST_RUNNER_LINE: &str = "test/runner-line";
-
-/// The handler of the jobs service, whose hub is at the other end of HUB.
-pub fn handler(_hub: Arc<Link>) -> Arc<dyn Handler> {
-    Arc::new(Service)
-}
 
 /// The registry's store over the link: the records are in the hub's `work.db`.
 #[cfg(all(unix, not(target_os = "android")))]
@@ -97,25 +88,6 @@ impl Store for Records {
                 name: name.to_string()
             });
             self.ask(hub::RUNNER_REMOVE, params).await.map(drop)
-        })
-    }
-}
-
-struct Service;
-
-impl Handler for Service {
-    fn call(
-        self: Arc<Self>,
-        _method: String,
-        _params: Value,
-        _caller: Option<LinkCaller>,
-    ) -> Boxed<'static, Result<Served, wire::Error>> {
-        Box::pin(async {
-            Ok(Served {
-                result: Value::Null,
-                ignored: Vec::new(),
-                generation: 0,
-            })
         })
     }
 }

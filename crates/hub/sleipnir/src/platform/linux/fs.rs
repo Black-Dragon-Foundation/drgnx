@@ -52,18 +52,18 @@ pub fn overlay_probe(b: &saman::Blocking, tmp: &Path) -> villa::Result<Option<u3
         .iter()
         .map(std::ffi::OsString::from)
         .collect();
-    // run in the folder: $1..$4 the overlay's folders (from the folder), then pairs of a depth and its option; it prints
-    // the deepest stack that mounted
+    // run in the folder: $1 the overlay's option, then pairs of a depth and its option; it prints the deepest stack that
+    // mounted
     args.push(
         format!(
-            "mount -t overlay overlay -o \"lowerdir=$1,upperdir=$2,workdir=$3,userxattr\" \"$4\" || exit {REFUSED}; \
-             shift 4; d=0; while [ $# -ge 2 ]; do mount -t overlay overlay -o \"$2\" layers/probe/lower \
+            "mount -t overlay overlay -o \"$1\" ../merged || exit {REFUSED}; \
+             shift; d=0; while [ $# -ge 2 ]; do mount -t overlay overlay -o \"$2\" layers/probe/lower \
              || break; umount layers/probe/lower || break; d=$1; shift 2; done; echo $d"
         )
         .into(),
     );
     args.push("sh".into());
-    args.extend(["../lower", "../upper", "../work", "../merged"].map(std::ffi::OsString::from));
+    args.push(layer_option()?.into());
     for (n, option) in crate::sync::share::stack_probe_options() {
         args.push(n.to_string().into());
         args.push(option.into());
@@ -76,9 +76,23 @@ pub fn overlay_probe(b: &saman::Blocking, tmp: &Path) -> villa::Result<Option<u3
         Some(&folder),
         MOUNT_LIMIT,
     );
-    // the kernel makes `work/work` with mode 0: opened, so that the probe's folder can be removed
+    // the kernel makes its folders in `work` with mode 0: opened, so that the probe's folder can be removed
     open_work(b, &paths[2].join("work"));
     answer(out)
+}
+
+/// The option of the probe's overlay, its folders named from the probe's `o1`: the one of a job's layer, built by the same
+/// code ([`jord::linux::ownmount::options`]), so the probe finds what a job's layer gets. It is `volatile`: the unmount of a
+/// writable overlay without it first writes every waiting page of the whole file system, those of the jobs that run too, and
+/// the probe ends with one (desktop, 2026-12-24: borrows of 144 s while a build wrote).
+fn layer_option() -> villa::Result<String> {
+    let layer = jord::linux::ownmount::OwnMount {
+        lowers: vec!["../lower".into()],
+        upper: Some("../upper".into()),
+        work: "../work".into(),
+        file: None,
+    };
+    jord::linux::ownmount::options(&layer, None)
 }
 
 /// What the overlay probe's process says, from how it ended (OUT): the deepest stack that mounts, or none where the
@@ -111,13 +125,22 @@ fn answer(out: villa::Result<jord::tool::Output>) -> villa::Result<Option<u32>> 
     Ok(Some(depth))
 }
 
-/// The kernel's own folder W of an overlay's work folder, mode 0, opened for its owner.
+/// The kernel's own folder W of an overlay's work folder, mode 0, opened for its owner, with the folders in it (a `volatile`
+/// mount leaves `incompat/volatile` there, each with mode 0 too).
 pub fn open_work(b: &saman::Blocking, w: &Path) {
     use std::os::unix::fs::PermissionsExt;
-    if let Err(e) = eitri::fs::set_permissions(b, w, std::fs::Permissions::from_mode(0o700))
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        annall::eline!("sleipnir: share probe: {}: {e}", w.display());
+    let opened = eitri::fs::set_permissions(b, w, std::fs::Permissions::from_mode(0o700))
+        .and_then(|()| eitri::fs::read_dir(b, w));
+    match opened {
+        Ok(all) => {
+            for e in all.flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    open_work(b, &e.path());
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => annall::eline!("sleipnir: share probe: {}: {e}", w.display()),
     }
 }
 
@@ -158,5 +181,76 @@ mod tests {
             ))),
             &["the probe's process", "made no progress for 20s"],
         );
+    }
+
+    // [D] pure (desktop, 2026-12-24: borrows of 144 s while a build wrote) The probe's overlay has the option of a job's
+    // layer: with no `volatile` its unmount writes every waiting page of the file system, and the borrow waits for that.
+    #[test]
+    fn the_probes_overlay_is_volatile_as_a_jobs_layer_is() {
+        assert_eq!(
+            layer_option().unwrap(),
+            "lowerdir+=../lower,upperdir=../upper,workdir=../work,userxattr,volatile"
+        );
+    }
+
+    // [D] The probe says what a job's layer gets: a depth where the layer's option mounts, and "none" where the kernel
+    // refuses the overlay (here: its work folder is its upper folder), never an error.
+    #[test]
+    fn the_probe_says_yes_where_a_jobs_layer_mounts_and_no_where_the_kernel_refuses_it() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (at, refused) = (d.path().join("yes"), d.path().join("no"));
+            let layer = d.path().join("layer");
+            for p in [&at, &refused, &layer] {
+                eitri::fs::create_dir_all(b, p).unwrap();
+            }
+            for n in ["lower", "upper", "work", "merged", "o1"] {
+                eitri::fs::create_dir_all(b, layer.join(n)).unwrap();
+            }
+            let option = layer_option().unwrap();
+            let mount = ["-Urm", "mount", "-t", "overlay", "overlay", "-o"];
+            let args: Vec<&str> = mount.into_iter().chain([&*option, "../merged"]).collect();
+            let direct = jord::tool::limited_in(
+                b,
+                Path::new("unshare"),
+                &args,
+                &[],
+                Some(&layer.join("o1")),
+                MOUNT_LIMIT,
+            )
+            .unwrap();
+            let mounts = overlay_probe(b, &at).unwrap();
+            assert_eq!(
+                mounts.is_some(),
+                direct.status.success(),
+                "{mounts:?}: {}",
+                String::from_utf8_lossy(&direct.stderr)
+            );
+            eitri::fs::create_dir_all(b, refused.join("upper")).unwrap();
+            eitri::fs::symlink(b, "upper", refused.join("work")).unwrap();
+            assert_eq!(overlay_probe(b, &refused).unwrap(), None);
+        })
+        .unwrap();
+    }
+
+    // [D] (a `volatile` mount leaves `work/incompat/volatile`, all of mode 0) what the kernel leaves in a work folder can be
+    // removed by its owner, so no probe leaves its folder
+    #[test]
+    fn the_folders_of_a_volatile_mount_can_be_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let work = d.path().join("work");
+            let inner = work.join("incompat/volatile");
+            eitri::fs::create_dir_all(b, &inner).unwrap();
+            for p in [&inner, &work.join("incompat"), &work] {
+                eitri::fs::set_permissions(b, p, std::fs::Permissions::from_mode(0o0)).unwrap();
+            }
+            open_work(b, &work);
+            let mode = |p: &Path| eitri::fs::metadata(b, p).map(|m| m.permissions().mode() & 0o777);
+            assert_eq!(mode(&inner).ok(), Some(0o700), "it is open to its owner");
+            eitri::fs::remove_dir_all(b, &work).unwrap();
+        })
+        .unwrap();
     }
 }

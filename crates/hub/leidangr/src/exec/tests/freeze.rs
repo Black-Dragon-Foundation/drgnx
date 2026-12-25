@@ -9,7 +9,10 @@ fn freezing(b: &saman::Blocking, root: &Path, freezer: Freezer) -> Runner {
         b,
         root,
         Hooks {
-            freezer: Some(freezer),
+            doubles: Doubles {
+                freezer: Some(freezer),
+                ..Doubles::default()
+            },
             ..hooks()
         },
     )

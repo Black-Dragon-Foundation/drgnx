@@ -58,6 +58,22 @@ pub fn fetch_network(verdict: Verdict, tail: &[String], patterns: &[String]) -> 
     }
 }
 
+/// How a line of the runner's own begins, which it writes at the end of a job's log (a report that the job did not write).
+pub const RUNNER_NOTE: &str = "sleipnir job-exec: ";
+
+/// The last line of TAIL (what a job that failed left; blank lines and the runner's own do not count) when it holds one of
+/// PATTERNS, plain substrings of a preset (`[results] compile-errors`: the tree does not compile). Only the last line: a
+/// test may print the same words, and its run goes on after them. The patterns are the preset's, so this code holds no
+/// tool's words.
+pub fn last_line_says(tail: &[String], patterns: &[String]) -> Option<String> {
+    let last = (tail.iter().rev().map(|l| l.trim()))
+        .find(|l| !l.is_empty() && !l.starts_with(RUNNER_NOTE))?;
+    patterns
+        .iter()
+        .any(|p| !p.is_empty() && last.contains(p.as_str()))
+        .then(|| last.to_string())
+}
+
 /// What is known about how a job's process ended.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExitEvidence {
@@ -209,6 +225,26 @@ mod tests {
             Verdict::Pass
         );
         assert_eq!(fetch_network(Verdict::Red, &tail(dns), &[]), Verdict::Red);
+    }
+
+    /// [D] pure: only the last line of a failed job's output says that the tree does not compile: the same words from a test,
+    /// before the end, and a preset with no such line say nothing
+    #[test]
+    fn the_last_line_of_a_failed_job_says_why() {
+        let pats = vec![String::new(), "does not compile".to_string()];
+        let tail = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let note = format!("{RUNNER_NOTE}the stage's report was not written");
+        let red = tail(&[
+            "error[E0432]: x",
+            " this tree does not compile: E0432 ",
+            &note,
+            "",
+        ]);
+        let said = "this tree does not compile: E0432";
+        assert_eq!(last_line_says(&red, &pats).as_deref(), Some(said));
+        let printed = tail(&["this tree does not compile", "1 test failed"]);
+        assert_eq!(last_line_says(&printed, &pats), None);
+        assert_eq!(last_line_says(&red, &[]), None);
     }
 
     fn ev() -> ExitEvidence {

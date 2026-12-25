@@ -31,6 +31,20 @@ fn var<'a>(job: &'a PackJob, name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+// [D] pure: what the hub stops the other stages of a check by is in the job: the stage's `compiles` and its preset's
+// `compile-errors`; nothing of it is in what a runner gets
+#[test]
+fn a_stages_compiles_and_its_presets_compile_errors_are_the_jobs() {
+    let run = "[\"cargo\", \"build\"]";
+    let job = planned("cargo", run, "compiles = \"linux\"");
+    assert_eq!(job.compiles, "linux");
+    assert_eq!(job.compile_errors, ["drgnx: this tree does not compile"]);
+    let without = planned("cargo", run, "");
+    assert_eq!(without.compiles, "");
+    assert_eq!(without.derived, job.derived);
+    assert_eq!(without.stage_id, job.stage_id);
+}
+
 // [D] pure: a go project that writes only `go build`: its build cache is mounted and named to the tool, the count of the
 // grant is in go's variable, its image is looked at for `go`, and its module cache is not put over the image's
 #[test]

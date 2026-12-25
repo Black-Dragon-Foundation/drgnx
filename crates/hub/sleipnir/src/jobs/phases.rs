@@ -21,8 +21,17 @@ pub fn row(name: &str, lap: &stund::Lap) -> PhaseRow {
 
 /// ROW added to the attempt's file in DIR, after the rows that are there.
 pub fn note(b: &saman::Blocking, dir: &Path, row: PhaseRow) -> io::Result<()> {
+    note_all(b, dir, [row])
+}
+
+/// The rows MORE added in one write, as [`note`] adds one (each write waits for the disk).
+pub fn note_all(
+    b: &saman::Blocking,
+    dir: &Path,
+    more: impl IntoIterator<Item = PhaseRow>,
+) -> io::Result<()> {
     let mut rows = read(b, dir);
-    rows.push(row);
+    rows.extend(more);
     let text = serde_json::to_string(&rows).map_err(io::Error::other)?;
     eitri::fs::write_atomic(b, &dir.join(FILE), &text)
 }

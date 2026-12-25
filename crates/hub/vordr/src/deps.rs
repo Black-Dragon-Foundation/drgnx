@@ -246,6 +246,7 @@ fn artifact(w: &Wanted) -> Entry {
         pinned: none.then(|| "none".to_string()),
         closure: vec![],
         wrapped: 0,
+        compiles: String::new(),
         raw: Canon::Plist(raw),
         line: w.line,
     }

@@ -49,6 +49,10 @@ pub const NEEDS: Needs = Needs {
         CERT_VARS[0],
         CERT_VARS[1],
         #[cfg(feature = "test-hooks")]
+        urdr::pressure::NEVER_MOVED_VAR,
+        #[cfg(feature = "test-hooks")]
+        "TEST_OUTPUT_KEYS",
+        #[cfg(feature = "test-hooks")]
         "DRGNX_TEST_HUB_BOOT_ID",
         #[cfg(feature = "test-hooks")]
         "DRGNX_TEST_JOB_SLOTS",
@@ -128,6 +132,10 @@ pub(super) fn compose(dir: &Path) -> Arc<Inner> {
         shell_here: AtomicBool::new(false),
         conns: super::conns::Conns::default(),
         nevers: Default::default(),
+        #[cfg(all(feature = "test-hooks", unix, not(target_os = "android")))]
+        played: crate::runners::methods::played_dir()
+            .map(std::sync::OnceLock::from)
+            .unwrap_or_default(),
     })
 }
 
@@ -147,6 +155,9 @@ pub(super) struct Inner {
     pub(super) bus: straumr::Bus,
     /// The owners of the registry's tasks, ended at prepare-stop.
     pub(super) tree: saman::tree::Tree,
+    /// The folder of the runners that a test plays, in place of ssh.
+    #[cfg(all(feature = "test-hooks", unix, not(target_os = "android")))]
+    pub(super) played: OnceLock<PathBuf>,
     #[cfg(all(unix, not(target_os = "android")))]
     pub(super) registry: OnceLock<Arc<leidangr::runners::registry::Registry>>,
     /// This machine's addresses and ports, as a job's proxy refuses them.
@@ -423,7 +434,7 @@ impl Inner {
             #[cfg(not(all(unix, not(target_os = "android"))))]
             let history = None;
             // every field is named: a new hook does not build before this process has said what it is here
-            let mut hooks = Hooks {
+            let hooks = Hooks {
                 confirm_ends: Some(confirm_ends),
                 work: Some(inner.clone() as Arc<dyn Work>),
                 events: Some(inner.clone() as Arc<dyn Events>),
@@ -465,17 +476,17 @@ impl Inner {
                 guard_slice: base.guard_slice,
                 guard_read: base.guard_read,
                 scope_of: base.scope_of,
-                platform: base.platform,
-                runner_probe: base.runner_probe,
-                plain_sessions: base.plain_sessions,
-                freezer: base.freezer,
-                launched_hold: base.launched_hold,
+                doubles: base.doubles,
             };
             // test-hooks: admission by this many slots, as the hub's composition takes it
             #[cfg(feature = "test-hooks")]
-            if let Some(n) = stig::var("DRGNX_TEST_JOB_SLOTS").and_then(|n| n.parse().ok()) {
-                hooks.admission = leidangr::runners::local::Admission::Fixed(n);
-            }
+            let hooks = {
+                let mut hooks = hooks;
+                if let Some(n) = stig::var("DRGNX_TEST_JOB_SLOTS").and_then(|n| n.parse().ok()) {
+                    hooks.admission = leidangr::runners::local::Admission::Fixed(n);
+                }
+                hooks
+            };
             inner.runner.open(b, inner.exec_root.clone(), hooks);
         })
         .await
@@ -533,6 +544,8 @@ impl Inner {
             return Ok(());
         }
         let inner = self.clone();
+        #[cfg(feature = "test-hooks")]
+        let played = self.played.get().cloned();
         let registry = crate::clock::blocking(move |b| {
             let runtime_dir = crate::runners::methods::link_dir(
                 b,
@@ -541,10 +554,27 @@ impl Inner {
             .map_err(|e| villa::Error::internal(e.message))?;
             let images = inner.clone();
             let toolchains = inner.clone();
-            Ok::<_, villa::Error>(Registry::new(Cfg {
-                transport: Arc::new(crate::runners::transport::OpensshTransport::new(
-                    runtime_dir.clone(),
-                )),
+            let ssh = crate::runners::transport::OpensshTransport::new(runtime_dir.clone());
+            let transport: Arc<dyn crate::runners::transport::Transport> = Arc::new(ssh);
+            #[cfg(feature = "test-hooks")]
+            let transport = match played {
+                Some(dir) => Arc::new(crate::runners::played::Played::new(dir)),
+                None => transport,
+            };
+            // the reserve for the user is the hub's setting: one call writes it, and its new value is here before the
+            // answer
+            let owner = inner.clone();
+            let writer: leidangr::runners::registry::ReserveWriter =
+                Arc::new(move |machine, edit| {
+                    let inner = owner.clone();
+                    Box::pin(async move {
+                        let asked = serde_json::json!(port::ReserveWrite { machine, edit });
+                        let generation: u64 = inner.ask(port::hub::RESERVE_WRITE, asked).await?;
+                        inner.arrived(generation).await
+                    })
+                });
+            let registry = Registry::new(Cfg {
+                transport,
                 store: Arc::new(super::Records(link)),
                 queue,
                 hub_id: "hub".into(),
@@ -565,7 +595,8 @@ impl Inner {
                         .map(|set| set.mac_toolchains.clone())
                         .unwrap_or_default()
                 }),
-            }))
+            });
+            Ok::<_, villa::Error>(registry.with_reserve_writer(writer))
         })
         .await
         .map_err(|e| villa::Error::internal(e.to_string()))??;
@@ -573,8 +604,16 @@ impl Inner {
         registry.start(&self.tree);
         let inner = self.clone();
         crate::clock::spawn_in(&self.tree, "runners:connect", async move {
+            #[cfg(feature = "test-hooks")]
+            if let Some(dir) = inner.played.get() {
+                registry.seed_played(dir).await;
+            }
             registry.connect_all().await;
             leidangr::runners::methods::changed(&*inner).await;
+            // the service holds the links, so it dials a lost one again
+            registry
+                .redial_lost(inner.nevers.host_addrs.subscribe())
+                .await;
         });
         Ok(())
     }

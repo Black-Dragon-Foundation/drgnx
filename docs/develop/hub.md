@@ -495,8 +495,8 @@ says whether container jobs can run here: refused first for a confined `user_u` 
 then without podman, then by `podman info`'s checks; `gateway` is the running hub's: the providers named in `keys_held`, never a key;
 `keys_refused` only from a hub that could not be hardened, above). `exe_mode` (the text's `files run after writing:` line) says how a file the hub writes or copies and then runs is kept from ETXTBSY: `private-table` (the writing on a thread with its own file table), `lock` (where `unshare` is refused, as Docker's default seccomp profile does: a process-wide lock held shared by each write and exclusively by each spawn through draugr; a raw spawn elsewhere is outside it) or `direct` (not Linux). `ratatoskr restart` calls `restart`. `status.degraded` (and `doctor --json`'s `degraded`) is `[{part, kind, why}]`: each part
 that is down, or reduced and still answers, read from the part's own state when asked (`runners`: `down`, the job store did
-not open or it ended while the hub ran; `runners/local`: `jobs-off`, the user's pause keeps every
-job off it; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
+not open or it ended while the hub ran, and `disk`, the job store's writes wait for a saturated disk;
+`runners/local`: `jobs-off`, the user's pause keeps every job off it; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
 [{kind, detail}]` (`no-model`, `embed-down`, `rerank`, `cpu-fallback`, `deny-list`); `jobs/list` and `jobs/status` are an error, not an empty list,
 when the job store cannot be read or the runners are down. `status.deny_list` (and `doctor --json`'s `deny_list`, a line of its text) is
 the state of the user's deny-list for the search, only while the file has a problem: `{state: "stopped"|"bypassed", problem, mark, holds}`.
@@ -549,7 +549,7 @@ restarts, with one WARN in the log and one `notice` event
   `serve-link` or `serve-telemetry` thread, and no GPU-probe library. After an end the supervisor starts it on a new
   session of the runner `local` (`Queue::set_session`); attempts run on in their units and come back through its
   `hello-ok`. When the service ends, the child's stdin closes, and `serve` ends with the link. There is this one path:
-  `Hooks.platform` and the
+  `Hooks.doubles.platform` and the
   thread of `serve` on a double of the OS (`runners::here::double`) exist in test builds only (`test`, the `test-support`
   feature).
 - **The engine, the embed worker and the parse worker start on demand.** Their owners tell their `Supervised` with
@@ -5656,7 +5656,7 @@ start(LOCAL)`) on the other, added with `add_runner`. It is the last row of the 
 type as any runner, `local_record()`); its `hello` carries the hub's own `boot_id`, so its candidate is `local: true`.
 A supervisor restarts the thread when `run_on` returns (after `Redial::delay(n)`, through `crate::clock`) and the new
 `hello` reattaches what ran. The bundle `serve` runs from is installed from `Hooks.bundles`; its platform comes from
-`Hooks.platform` (the machine's own, `platform::native`; a test's, `exec::fake_platform(&[features])`). Its probe
+`Hooks.doubles.platform` (the machine's own, `platform::native`; a test's, `exec::fake_platform(&[features])`). Its probe
 `features` are what this machine has: whether it has podman is read from them (`Queue::local_podman`, none until the
 probe is `Ready`, then a wait as `Transient`), never from a probe of the hub's own. The switches (`battery_ok`,
 `heavy_until`) are sent as a `rules` frame at its `hello` and on each change; another machine's runner gets the same frame
@@ -6300,7 +6300,8 @@ whole part against its sum (a bad sum removes the part); a file is tried `jobs.s
 `Registry::serve_cfg` reads them (through `Queue::machine_settings`) into `--reserve-mib` and `--reserve-threads` at every
 start; `runners/add` and `runners/set` (`reserve_mib`, `reserve_threads`) write them through the one `ReserveWriter` the
 hub gives the registry (the user's own `jobs.sizing` table, `machine.<NAME>` only; a new profile without a reserve takes
-both keys out). A record an older hub kept with a `reserve_mib` is moved by `Registry::move_reserves` at the first
+both keys out). The registry is in the jobs service, whose writer asks the hub (`jobs-port/reserve-write`) and returns
+when the service has the settings of that write. A record an older hub kept with a `reserve_mib` is moved by `Registry::move_reserves` at the first
 `connect_all`: copied into the setting when it has none, then cleared from the record; one that cannot be written stays in
 its record. A runner with a
 stale mark is given the bundle again by `Registry::retry_stale`, which `redial_lost` runs every `STALE_RETRY` (ten
@@ -6308,8 +6309,13 @@ minutes). `runners/upgrade` (`runner upgrade NAME`) stays as the override: it li
 again, and answers the copy's failure as its error. The old bundle goes at the runner's
 next cleanup (`serve::cleanup::plan`: older than its own and not in use). At the hub's start every record is linked in the background (`runners::methods::start`); one that can't be
 reached stays recorded and shows `not connected`, and `Registry::redial_lost` dials a lost link again on its backoff.
+The jobs service holds the links, so it runs that loop. In a test build, the service takes the folder of played runners
+that the hub would take; a release build has no such switch.
 Each change of a runner (`add`, `set`, `check`, `bench`, `pause`, `upgrade`, `remove`, a link at the start, a redial)
-runs as one turn of that runner's own owner (`Registry::turn`, one `saman::ordered::Ordered` per name): changes of one
+runs as one turn of that runner's own owner (`Registry::turn`, one `registry::turns::Turns` per name). `pause`, `resume`,
+`set`, `bench` and `unbench` wait at most 45 s (`turns::TURN_WITHIN`, under the 60 s bound of their caller): then they
+change nothing, and name the change that holds the turn. So a caller that has given up never sees its change applied
+later. Changes of one
 runner never interleave, and a change of one runner never waits for another (audit M2: one turn for all let the dial
 of a host that did not answer hold a `pause` of every other runner). The links at the start and the dials of one
 redial round run at the same time, each in its runner's turn; this machine's switches and opt-ins are the turn of
@@ -7513,7 +7519,8 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   - **Hub phases are a view of `job_event`** (the one record of each phase change): `leidangr::runners::job::phase_rows`
     makes one row for each run of steps in the same phase. Nothing is kept a second time.
   - **Runner phases** are measured with `stund::Lap` (the installed clock; a test moves it with `Manual`). `serve` notes
-    `checkout`, `outputs-borrow` and `launch` in the attempt's `phases.json` (`sleipnir::jobs::phases`); job-exec adds
+    `checkout`, `outputs-borrow` (with `outputs-probe`, the part of it that tries a real clone and a real mount on the
+    pool's file system) and `launch` in the attempt's `phases.json` (`sleipnir::jobs::phases`); job-exec adds
     `setup`, `command` and `results-write` and puts all of them in `result.json` as `phases`. The hub keeps them in the
     job's `End` (`End::phases`, as `cache` is kept) and shows them in `jobs why` and in the `phases` lines of
     `StageState` (`jobs/check-state`).

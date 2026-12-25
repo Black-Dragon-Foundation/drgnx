@@ -200,8 +200,43 @@ impl Why {
 /// Who stopped a job, and when.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stop {
-    pub by: String,
+    pub by: By,
     pub at: u64,
+}
+
+/// Who stopped a job. A name is kept as its string, as each row before the second case has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum By {
+    /// The user, a session or the hub, by its name.
+    Named(String),
+    /// The hub: stage STAGE of its check (job JOB) says that the tree does not compile, so this one would say the same
+    /// ([`crate::runners::check::PackJob::compiles`]).
+    DoesNotCompile { stage: String, job: String },
+}
+
+impl From<&str> for By {
+    fn from(name: &str) -> Self {
+        By::Named(name.into())
+    }
+}
+
+impl From<&String> for By {
+    fn from(name: &String) -> Self {
+        By::Named(name.clone())
+    }
+}
+
+impl std::fmt::Display for By {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            By::Named(n) => f.write_str(n),
+            By::DoesNotCompile { stage, job } => write!(
+                f,
+                "the hub: the tree does not compile (`{stage}`, job {job})"
+            ),
+        }
+    }
 }
 
 /// How a job ended, besides its verdict.
@@ -249,6 +284,13 @@ pub enum Failure {
         steps: u32,
         exit: Option<i32>,
         signal: Option<i32>,
+        tail: Vec<String>,
+    },
+    /// The tree does not compile, as LINE, the last line of its output, says by its preset's `compile-errors`; EXIT and TAIL
+    /// as in a step.
+    DoesNotCompile {
+        line: String,
+        exit: Option<i32>,
         tail: Vec<String>,
     },
     /// The same for a fetch artifact's download; HOSTS are the hosts its network reaches.
@@ -317,7 +359,9 @@ impl End {
     /// The last non-empty line of the output kept for its failure (a fetch's or a step's tail).
     pub fn last_line(&self) -> Option<&str> {
         let tail = match self.failure.as_ref()? {
-            Failure::Fetch { tail, .. } | Failure::Step { tail, .. } => tail.as_slice(),
+            Failure::Fetch { tail, .. }
+            | Failure::Step { tail, .. }
+            | Failure::DoesNotCompile { tail, .. } => tail.as_slice(),
             Failure::Infra { detail, .. } => std::slice::from_ref(detail),
             _ => return None,
         };

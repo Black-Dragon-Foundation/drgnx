@@ -204,6 +204,7 @@ mod redial;
 mod reserve;
 mod step;
 mod store;
+mod turns;
 use connect::{RestartEnds, UpgradeEnds};
 pub use pause::{LocalSwitches, Paused, local_record_in, seed_local};
 pub use reserve::{Edit, Reserve, ReserveEdit, ReserveWriter, apply_reserve};
@@ -239,7 +240,7 @@ pub struct Registry {
     /// another change of the same runner, and never waits for a change of another one (audit M2: a dial of an
     /// unreachable host held a `pause` of every other runner). Each runs as a job of its runner's owner
     /// ([`Registry::turn`]), made at its first change; the map only grows with the names the hub has seen.
-    turns: Mutex<BTreeMap<String, saman::ordered::Ordered>>,
+    turns: Mutex<BTreeMap<String, turns::Turns>>,
     /// The hub's stop tree, from [`Registry::start`]: each runner's owner starts in it. Until then a change is refused.
     tree: std::sync::OnceLock<saman::tree::Tree>,
     /// Why a runner still runs an older bundle than the hub's: its last link's copy failed, and why (by name).
@@ -540,7 +541,7 @@ impl Registry {
     pub fn start(&self, tree: &saman::tree::Tree) {
         if self.tree.set(tree.clone()).is_ok() {
             for turns in saman::lock(&self.turns).values() {
-                turns.start(tree);
+                turns.ordered.start(tree);
             }
         }
         self.cfg.transport.start(tree);
@@ -551,7 +552,7 @@ impl Drop for Registry {
     /// Only asks: each runner's owner of the changes ends by itself, and nothing waits for it here.
     fn drop(&mut self) {
         for turns in saman::lock(&self.turns).values() {
-            turns.stop();
+            turns.ordered.stop();
         }
     }
 }
@@ -569,26 +570,54 @@ impl Registry {
         T: Send + 'static,
         Fut: std::future::Future<Output = Result<T, RegError>> + Send + 'static,
     {
-        let turns = saman::lock(&self.turns)
+        self.turn_as(name, "another change", f).await
+    }
+
+    /// [`Registry::turn`] for a long change, which is WHAT to the ones that wait for it.
+    async fn turn_as<T, Fut>(
+        self: &Arc<Self>,
+        name: &str,
+        what: &'static str,
+        f: impl FnOnce(Arc<Registry>) -> Fut + Send + 'static,
+    ) -> Result<T, RegError>
+    where
+        T: Send + 'static,
+        Fut: std::future::Future<Output = Result<T, RegError>> + Send + 'static,
+    {
+        let me = self.clone();
+        let change = async move { f(me).await };
+        self.line(name).run(what, change).await
+    }
+
+    /// [`Registry::turn`] for a short change that its caller waits a minute for: with no turn in time, nothing is changed
+    /// ([`turns::Turns::run_bounded`]).
+    async fn turn_bounded<T, Fut>(
+        self: &Arc<Self>,
+        name: &str,
+        f: impl FnOnce(Arc<Registry>) -> Fut + Send + 'static,
+    ) -> Result<T, RegError>
+    where
+        T: Send + 'static,
+        Fut: std::future::Future<Output = Result<T, RegError>> + Send + 'static,
+    {
+        let me = self.clone();
+        let change = async move { f(me).await };
+        self.line(name).run_bounded(name, change).await
+    }
+
+    /// The line of runner NAME's changes, made at its first one.
+    fn line(&self, name: &str) -> turns::Turns {
+        saman::lock(&self.turns)
             .entry(name.to_string())
             .or_insert_with(|| {
-                let turns = saman::ordered::Ordered::new("runners-registry");
+                let turns = turns::Turns::new();
                 // not started before the hub's start, nor after its stop: the change is refused
                 if let Some(tree) = self.tree.get().filter(|t| !t.is_stopped()) {
-                    turns.start(tree);
+                    turns.ordered.start(tree);
                 }
                 turns
             })
-            .clone();
-        let me = self.clone();
-        // on the control plane in each step (prevention B): a blocking call in a turn is the plane's fault, the async
-        // dial waits off the thread and passes
-        turns
-            .run(saman::plane::marked("runners-registry", async move {
-                f(me).await
-            }))
-            .await
-            .map_err(owner)?
+            .clone()
     }
 
     fn base_cfg(&self, name: &str, host: &str) -> RunnerCfg {
@@ -859,7 +888,7 @@ impl Registry {
         };
         let (at, on) = (name.clone(), host.to_string());
         let staged = self
-            .turn(&name, move |me| async move {
+            .turn_as(&name, "the add", move |me| async move {
                 let staged = me.stage(&at, &on, None, None, (false, false), &keys).await;
                 me.cfg.transport.stop(&at).await;
                 Ok(staged)
@@ -1085,7 +1114,7 @@ impl Registry {
         for name in names {
             let at = name.clone();
             let turn = self
-                .turn(&name, move |me| async move {
+                .turn_as(&name, "the upgrade", move |me| async move {
                     // another change (an upgrade, a remove) may have ended the mark meanwhile
                     if me.stale_bundle(&at).is_none() {
                         return Ok(());
@@ -1119,10 +1148,9 @@ impl Registry {
     /// from it). The call dropped, the upgrade runs to its end (the drain ends with it).
     pub async fn upgrade(self: &Arc<Self>, name: &str) -> Result<wire::Runner, RegError> {
         let name = name.to_string();
-        self.turn(
-            &name.clone(),
-            move |me| async move { me.upgraded(&name).await },
-        )
+        self.turn_as(&name.clone(), "the upgrade", move |me| async move {
+            me.upgraded(&name).await
+        })
         .await
     }
 
@@ -1277,7 +1305,7 @@ impl Registry {
     pub async fn add(self: &Arc<Self>, p: AddParams) -> Result<wire::Runner, RegError> {
         // the new name's turn: a second add of the same name waits for this one and finds it recorded
         let name = added_name(&p);
-        self.turn(&name, move |me| async move { me.added(p).await })
+        self.turn_as(&name, "the add", move |me| async move { me.added(p).await })
             .await
     }
 
@@ -1614,10 +1642,9 @@ impl Registry {
             return self.view(&rec).await;
         }
         let name = name.to_string();
-        self.turn(
-            &name.clone(),
-            move |me| async move { me.checked(&name).await },
-        )
+        self.turn_as(&name.clone(), "the check", move |me| async move {
+            me.checked(&name).await
+        })
         .await
     }
 
@@ -1655,7 +1682,7 @@ impl Registry {
     /// NAME benched again.
     pub async fn bench(self: &Arc<Self>, name: &str) -> Result<wire::Runner, RegError> {
         let name = name.to_string();
-        self.turn(
+        self.turn_bounded(
             &name.clone(),
             move |me| async move { me.benched(&name).await },
         )
@@ -1689,7 +1716,7 @@ impl Registry {
     /// frame: no restart. A new island or IO limit starts `serve` again (they are its flags).
     pub async fn set(self: &Arc<Self>, p: wire::SetParams) -> Result<wire::Runner, RegError> {
         let name = p.name.as_str().to_owned();
-        self.turn(&name, move |me| async move { me.changed(p).await })
+        self.turn_bounded(&name, move |me| async move { me.changed(p).await })
             .await
     }
 
@@ -1785,7 +1812,7 @@ impl Registry {
     /// NAME back in rotation, with no strikes.
     pub async fn unbench(self: &Arc<Self>, name: &str) -> Result<wire::Runner, RegError> {
         let name = name.to_string();
-        self.turn(&name.clone(), move |me| async move {
+        self.turn_bounded(&name.clone(), move |me| async move {
             let rec = me.record(&name).await?;
             me.cfg.queue.unbench(&name).await.map_err(owner)?;
             me.view(&rec).await
@@ -1797,10 +1824,9 @@ impl Registry {
     /// Refused while a job is on it.
     pub async fn remove(self: &Arc<Self>, name: &str) -> Result<(), RegError> {
         let name = name.to_string();
-        self.turn(
-            &name.clone(),
-            move |me| async move { me.removed(&name).await },
-        )
+        self.turn_as(&name.clone(), "the removal", move |me| async move {
+            me.removed(&name).await
+        })
         .await
     }
 

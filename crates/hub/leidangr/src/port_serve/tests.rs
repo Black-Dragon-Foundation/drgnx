@@ -27,3 +27,72 @@ fn a_runner_that_is_not_open_says_so_and_never_no_job() {
         );
     });
 }
+
+/// A runner over the folder DIR on the disks DISKS, open or down.
+async fn opened(dir: std::path::PathBuf, disks: urdr::disk::Disks) -> std::sync::Arc<Runner> {
+    let r = std::sync::Arc::new(Runner::with_bus(straumr::Bus::new(
+        straumr::Limits::default(),
+    )));
+    let open = r.clone();
+    crate::clock::blocking(move |b| {
+        let hooks = crate::exec::Hooks {
+            disks,
+            ..crate::exec::Hooks::default()
+        };
+        open.open(b, dir.join("exec"), hooks);
+    })
+    .await
+    .unwrap();
+    r
+}
+
+async fn degraded_of(r: &Runner) -> Vec<(String, String)> {
+    let answered = serve(r, calls::STATUS, Value::Null).await.expect("a row");
+    let status: calls::Status = serde_json::from_value(answered.expect("answered")).unwrap();
+    status
+        .degraded
+        .into_iter()
+        .map(|row| (row.kind, row.why))
+        .collect()
+}
+
+#[test]
+fn status_answers_why_the_runners_are_down() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("jobs.db");
+        crate::clock::blocking(move |b| eitri::fs::create_dir_all(b, store).expect("made"))
+            .await
+            .unwrap();
+        let r = opened(dir.path().to_path_buf(), Default::default()).await;
+        let rows = degraded_of(&r).await;
+        assert!(
+            rows.iter()
+                .any(|(kind, why)| kind == "down" && why.contains("jobs.db")),
+            "{rows:?}"
+        );
+    })
+}
+
+#[test]
+fn status_says_that_the_job_store_waits_for_its_disk() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = urdr::disk::Disks::default();
+        let r = opened(dir.path().to_path_buf(), disks.clone()).await;
+        let before = degraded_of(&r).await;
+        assert!(before.iter().all(|(kind, _)| kind != "disk"), "{before:?}");
+        // a second store of that name on a disk of its own, saturated
+        let slow = disks.join_device(u64::MAX, "state/jobs.db").unwrap();
+        slow.report(
+            crate::clock::now(),
+            Some((2, urdr::pressure::PressureWhy::CommitSlow { ms: 900 })),
+        );
+        let rows = degraded_of(&r).await;
+        assert!(
+            rows.iter()
+                .any(|(kind, why)| kind == "disk" && why.contains("900 ms")),
+            "{rows:?}"
+        );
+    })
+}

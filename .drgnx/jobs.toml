@@ -263,6 +263,10 @@ env = { CARGO_TERM_COLOR = "never" }
 [[stage]]
 name = "clippy"
 toolchain = "ci-rust"
+# the stages that compile this code for Linux (docs/guide/job-packs.md, "Stop at a compile error"): when one says that the
+# tree does not compile, the others of an author's check stop. `clippy-macos` and `clippy-lean` compile other code (another
+# target, no features), so they have no `compiles`
+compiles = "linux"
 git = "ro"
 preset = "cargo"
 deps = true
@@ -289,6 +293,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "build"
 toolchain = "ci-rust"
+compiles = "linux"
 git = "ro"
 preset = "cargo"
 deps = true
@@ -313,6 +318,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "check"
 toolchain = "ci-rust"
+compiles = "linux"
 git = "ro"
 preset = "cargo"
 deps = true
@@ -373,6 +379,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "nextest"
 toolchain = "ci-rust"
+compiles = "linux"
 git = "ro"
 preset = "cargo"
 deps = true
@@ -420,6 +427,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "doctest"
 toolchain = "ci-rust"
+compiles = "linux"
 git = "ro"
 preset = "cargo"
 deps = true
@@ -573,6 +581,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
 [[stage]]
 name = "conformance-1"
 toolchain = "ci-rust"
+compiles = "linux"
 git = "ro"
 preset = "cargo"
 deps = true
@@ -603,6 +612,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "conformance-2"
 toolchain = "ci-rust"
+compiles = "linux"
 git = "ro"
 preset = "cargo"
 deps = true
@@ -627,6 +637,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 [[stage]]
 name = "conformance-3"
 toolchain = "ci-rust"
+compiles = "linux"
 git = "ro"
 preset = "cargo"
 deps = true

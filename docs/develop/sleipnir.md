@@ -1603,7 +1603,11 @@ attempt ends.
        real stacks of growing depth (2, 4, … 64) on the pool's file system, in the same process as its overlay probe,
        with the options built by the same function as the real stack's (`stack::stack_option`,
        `share::stack_probe_options`), until the mount refuses (the kernel's limit on a mount's options
-       among them), and the facts carry `ShareFacts::stack_max` (0: no stacking). **A probe that failed is not a file
+       among them), and the facts carry `ShareFacts::stack_max` (0: no stacking). The probe's writable overlay has the
+       option of a job's layer (`ownmount::options`), so the probe says what a job's layer gets, and it is `volatile`:
+       without that word its unmount writes every waiting page of the file system, and each borrow waits for the writes of
+       the other jobs (desktop, 2026-12-24: borrows of up to 144 s while a build wrote). A borrow probes once for all its
+       outputs, and the time is its phase row `outputs-probe`. **A probe that failed is not a file
        system that stacks nothing** (desktop, 2026-12-22: 42 settle lines of one day said "at the stack bound 0" where
        stacks mounted): the kernel's refusal of the mount is an answer (the script's exit 32), but a folder that could
        not be made, a process that made no progress, a namespace that did not start or a depth that was not printed is a

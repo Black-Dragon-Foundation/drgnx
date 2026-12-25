@@ -59,6 +59,15 @@ pub struct PackJob {
     /// The frozen tree's key the job runs at: with the identity, where the job sits in the store's pass index.
     #[serde(default)]
     pub tree_key: String,
+    /// The stage's `compiles`: stages of one check with the same word compile the same code for the same platform, so when
+    /// one of them does not compile the others stop. Empty: the stage stops no other, and no other stops it. Only the hub
+    /// reads it, so it is here and not in what a runner gets.
+    #[serde(default)]
+    pub compiles: String,
+    /// The plain substrings of its preset's `[results] compile-errors` that the last line of a red job's output holds when
+    /// the tree does not compile ([`forseti::classify::last_line_says`]).
+    #[serde(default)]
+    pub compile_errors: Vec<String>,
 }
 
 impl PackJob {

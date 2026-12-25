@@ -419,6 +419,15 @@ pub struct Hooks {
     /// The hub's built runner bundles (`<bundles>/<arch>/sleipnir`): the local runner's `sleipnir serve` process is
     /// installed from there ([`crate::runners::here`]); none: no process (tests, which have a `platform`).
     pub bundles: Option<PathBuf>,
+    /// What a test puts in place of the OS and of parts of the job layer. It has no field outside test builds, so a
+    /// composition names it in every build.
+    pub doubles: Doubles,
+}
+
+/// [`Hooks::doubles`]. [`Doubles::default`] is what a test's base has; a product build's holds nothing.
+#[derive(Clone)]
+#[cfg_attr(not(any(test, feature = "test-support")), derive(Default))]
+pub struct Doubles {
     /// The double of the OS a test's local runner runs on, in a thread of the test's process (`sleipnir`'s
     /// `fake-platform`); none: the runner is a `sleipnir serve` process on this machine's own platform. Test builds
     /// only: the hub has the one path.
@@ -451,7 +460,7 @@ pub type LogTell = Box<dyn Fn(&saman::Blocking) + Send + Sync>;
 /// [`Hooks::scope_of`]: job ID's unit's leading process and its start time; none when the unit does not live.
 pub type ScopeOf = Arc<dyn Fn(&str) -> Option<(i32, u64)> + Send + Sync>;
 
-/// [`Hooks::freezer`]: the tree's freeze, as `sync::freeze` makes it.
+/// [`Doubles::freezer`]: the tree's freeze, as `sync::freeze` makes it.
 #[cfg(any(test, feature = "test-support"))]
 pub type Freezer = Arc<dyn Fn(&Path) -> villa::Result<sync::Frozen> + Send + Sync>;
 
@@ -559,6 +568,15 @@ impl Default for Hooks {
             log_watch: None,
             confirm_ends: None,
             bundles: None,
+            doubles: Doubles::default(),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Default for Doubles {
+    fn default() -> Doubles {
+        Doubles {
             // tests (this crate's and the ones that enable `test-support`) never start the machine's own platform: the
             // double of the OS, with podman
             #[cfg(any(test, feature = "test-support"))]
@@ -1237,9 +1255,9 @@ impl Runner {
                     root: root.with_file_name("runner"),
                     bundles: hooks.bundles.clone(),
                     #[cfg(any(test, feature = "test-support"))]
-                    platform: hooks.platform.clone(),
+                    platform: hooks.doubles.platform.clone(),
                     #[cfg(any(test, feature = "test-support"))]
-                    probe: hooks.runner_probe.clone(),
+                    probe: hooks.doubles.runner_probe.clone(),
                 },
             ) {
                 tracing::warn!("runners: this machine is not a runner: {e}");
@@ -1373,6 +1391,12 @@ impl Runner {
                 kind: "store-missing".into(),
                 why: STORE_MISSING.into(),
             })
+    }
+
+    /// The row of `status.degraded` while the job store's writer waits for its disk.
+    pub fn disk_degraded(&self) -> Option<runstav::methods::hub::Degraded> {
+        let views = self.inner.get()?.hooks.disks.views();
+        crate::runners::job::store::waits_for_disk(views)
     }
 
     /// [`Runner::inner`] for the calls whose error is a [`villa::Error`].
@@ -1776,7 +1800,7 @@ impl Runner {
     #[cfg(all(feature = "test-hooks", feature = "test-support"))]
     pub async fn line_from_local_runner(&self, text: &str) -> bool {
         match self.inner.get() {
-            Some(inner) => inner.hooks.runner_probe.line(text).await,
+            Some(inner) => inner.hooks.doubles.runner_probe.line(text).await,
             None => false,
         }
     }
@@ -2158,7 +2182,7 @@ fn user_env(source: Vec<(OsString, OsString)>, key_envs: &[String]) -> Vec<(OsSt
 /// unit tests ask for it in their `Hooks`.
 fn unsandboxed_for_tests(_hooks: &Hooks) -> bool {
     #[cfg(any(test, feature = "test-support"))]
-    if _hooks.plain_sessions {
+    if _hooks.doubles.plain_sessions {
         return true;
     }
     cfg!(any(test, feature = "test-hooks", feature = "test-support"))

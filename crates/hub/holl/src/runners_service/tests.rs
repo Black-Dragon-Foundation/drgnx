@@ -998,3 +998,74 @@ fn the_composed_service_says_that_its_runner_is_down() {
         front.end_now().await;
     })
 }
+
+/// A hub that keeps one runner, `box`.
+#[cfg(feature = "test-hooks")]
+fn one_runner(method: &str) -> Result<Value, wire::Error> {
+    if method == hub::RUNNER_ROWS {
+        return Ok(json!([{
+            "name": "box", "host": "box", "trust": "mine", "role": "dedicated", "accept": "all", "root": "/r",
+            "prefix": "drgnx-", "bundle": "b", "arch": "x86_64", "os": "fedora 45", "cores": 8, "mem_mib": 16000,
+            "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0
+        }]));
+    }
+    no_keys(method)
+}
+
+// a link that is lost is dialled again by the service itself
+#[cfg(feature = "test-hooks")]
+#[test]
+fn the_service_dials_a_lost_runner_again() {
+    crate::clock::on_virtual(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let front = crate::runner::graph_plan_tests::front(hub_dir.path()).await;
+        let data = front.settings.view_data(NEEDS.settings);
+        let inner = compose(&hub_dir.path().join("service").join("runners"));
+        let played = hub_dir.path().join("played");
+        let made = played.clone();
+        crate::clock::blocking(move |b| eitri::fs::create_dir_all(b, made).expect("made"))
+            .await
+            .expect("the folder");
+        inner.played.set(played.clone()).expect("not set before");
+        let service: Arc<dyn Handler> = Arc::new(Jobs(inner.clone()));
+        let (service_end, _hub) = linked_try(one_runner);
+        service.linked(service_end);
+        service
+            .clone()
+            .call(runstav::service::SETTINGS.into(), data, None)
+            .await
+            .expect("the settings are taken");
+        // a runner that was linked once and lost its link: the first link is dropped at once
+        let listens = tokio::net::UnixListener::bind(played.join("box.sock")).expect("bound");
+        let (dropped, first) = tokio::sync::oneshot::channel();
+        let (dialled, second) = tokio::sync::oneshot::channel();
+        saman::spawn("test:accept", async move {
+            drop(listens.accept().await);
+            saman::delivered(dropped.send(()), "test: the first link");
+            let again = listens.accept().await.is_ok();
+            saman::delivered(dialled.send(again), "test: the second link");
+        })
+        .detach("ends with the test's runtime");
+        environment(&service, &front).await;
+        // the dials run on other threads too: each is waited for by its event, in real time
+        let within = std::time::Duration::from_secs(10);
+        crate::clock::real_timeout(within, first)
+            .await
+            .expect("a first dial")
+            .expect("the link is dropped");
+        let redialled = async {
+            let mut second = second;
+            loop {
+                crate::clock::advance(std::time::Duration::from_secs(1)).await;
+                let step = std::time::Duration::from_millis(20);
+                if let Ok(done) = crate::clock::real_timeout(step, &mut second).await {
+                    break done;
+                }
+            }
+        };
+        let redialled = crate::clock::real_timeout(within, redialled).await;
+        assert!(matches!(redialled, Ok(Ok(true))), "no second dial");
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}
