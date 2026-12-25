@@ -452,11 +452,8 @@ async fn plan_of(s: &CodeStore, sql: &'static str, binds: usize) -> String {
 #[test]
 fn overlay_predicates_use_indexes() {
     saman::block_on_current(async {
-        let (d, s, t, _t2) = store().await;
+        let (_d, s, t, _t2) = store().await;
         put(&s, t, "src/new.rs", "fn brand_new_fn() {}\n").await;
-        // the lag's SQL reads the vectors of the cache attached as `vc` (it stays attached on the store's connection)
-        let c = cache(&d).await;
-        s.attach_cache(c.path(), |_| Ok(())).await.unwrap();
         let routes = [
             hrafn::query::PINNED_SQL,
             hrafn::query::NAME_EXACT_SQL,
@@ -469,8 +466,7 @@ fn overlay_predicates_use_indexes() {
             hrafn::query::META_SQL,
             hrafn::refs::REFS_SQL,
             hrafn::index::LAG_TOTAL_SQL,
-            hrafn::index::LAG_BEHIND_SQL,
-            hrafn::index::LAG_FILES_SQL,
+            hrafn::index::LAG_KEYS_SQL,
             hrafn::index::LAG_TREE_SQL,
         ];
         for sql in routes {

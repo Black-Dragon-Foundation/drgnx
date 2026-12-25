@@ -192,8 +192,10 @@ that checkout would else never be exact again.
 ## The read lane and one version per query
 
 A planned read (`CodeStore::snapshot_planned`) runs on the store's read lane (`reads.rs`, `urdr::Handle::read_tx`: a
-reader thread's read-only connection, 2 to 8 threads for each store). It needs the store thread for nothing, so a long write does not
-hold a query. Inside one transaction of that connection it reads the epoch `e`, takes the published snapshot of epoch
+reader thread's read-only connection). It needs the store thread for nothing, so a long write does not
+hold a query. Every other read of a question is on the readers too. A store has three (`READERS`), because each has a page
+cache of its own: the reads of the index's own work (a pass, a worktree's job, what has no vector yet) take one place among
+them and no more (`CodeStore::work`), so two are always left for questions. Inside one transaction of that connection it reads the epoch `e`, takes the published snapshot of epoch
 `e` (the current one or the previous one; a commit not published yet is waited for while a write is in flight, an
 event, no poll), and plans against the index of that transaction. A merge drops only blobs no file names, and a
 transaction of epoch `e` sees no later commit, so every blob `e`'s snapshot names is in the index it reads (P4). When both

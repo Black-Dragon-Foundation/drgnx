@@ -36,7 +36,7 @@ fn a_query_is_answered_while_the_writer_is_held() {
             let hold = saman::spawn("pool-test-hold", async move {
                 holder
                     .store
-                    .handle()
+                    .store_thread()
                     .read(move |_| {
                         held_tx.send(()).unwrap();
                         // the store thread is no runtime's: it takes its own token

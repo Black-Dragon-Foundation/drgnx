@@ -228,34 +228,67 @@ impl FileRow {
     }
 }
 
-/// The vector cache the store's connection has attached as `vc` (none yet), shared with the closures that run on the
-/// store thread.
-pub(crate) type Attached = Arc<Mutex<Option<PathBuf>>>;
+/// How many reader threads a store has, each with a connection of its own. One of them is what the work of the index (a
+/// pass, a worktree's job, the vectors) can take at a time ([`CodeStore::work`]), so two are always free for questions,
+/// and a long question by meaning leaves one for the short ones. Each connection keeps a page cache (SQLite's 2 MB, for
+/// the store and again for the vector cache), so more readers are more memory for each open project.
+pub const READERS: usize = 3;
 
-/// The store's reads: closures on the store thread with `query_only` set for their length, so none can write.
+/// The store's reads: closures on the store's reader threads, whose connections cannot write. A read never waits for a
+/// write, a commit or a merge step of the store thread.
 #[derive(Clone)]
-pub struct Reader(Handle);
+pub struct Reader {
+    lane: Handle,
+    /// The one place of the index's own work in the lane; none for a question's reads.
+    place: Option<Arc<tokio::sync::Semaphore>>,
+}
 
 impl Reader {
-    /// Run F on the store thread with the connection, read-only.
+    /// Run F on a reader's connection, in one read transaction: all its statements see the store as one commit left it.
     #[track_caller]
     pub fn read<R: Send + 'static>(
         &self,
         f: impl FnOnce(&Connection) -> urdr::Result<R> + Send + 'static,
     ) -> impl std::future::Future<Output = urdr::Result<R>> + Send {
-        self.0.read(move |c| {
-            c.execute_batch("pragma query_only = 1")?;
-            let out = f(c);
-            c.execute_batch("pragma query_only = 0")?;
+        self.read_with(None, f)
+    }
+
+    /// [`read`](Self::read) with the vector cache at PATH (when there is one) attached read-only as `vc`, so the vector
+    /// route and the lag are one connection's SQL over both files. A connection is in no transaction before F's, so the
+    /// attach is done first.
+    #[track_caller]
+    pub fn read_with<R: Send + 'static>(
+        &self,
+        path: Option<PathBuf>,
+        f: impl FnOnce(&Connection) -> urdr::Result<R> + Send + 'static,
+    ) -> impl std::future::Future<Output = urdr::Result<R>> + Send {
+        let place = self.place.clone();
+        let read = self.lane.read(move |c| {
+            if let Some(path) = &path {
+                attach_vc(c, path)?;
+            }
+            // deferred: the snapshot starts at F's first statement; the guard rolls back at the end, `Ok` or `Err`
+            let tx = c.unchecked_transaction()?;
+            let out = f(&tx);
+            drop(tx);
             out
-        })
+        });
+        async move {
+            let _place = match &place {
+                Some(place) => Some(place.acquire().await.map_err(|_| urdr::Error::Closed)?),
+                None => None,
+            };
+            read.await
+        }
     }
 }
 
 pub struct CodeStore {
     /// The store thread, until [`CodeStore::closer`] takes it to end it.
     store: Mutex<Option<Store>>,
+    /// The reads of questions, and those of the index's own work: one lane of threads.
     reader: Reader,
+    work: Reader,
     /// The store thread's one writer: only `snapshot.rs` and its children can call it (the type's methods are private
     /// there), so no other module writes a row.
     pub(crate) writer: crate::snapshot::Writer,
@@ -263,7 +296,6 @@ pub struct CodeStore {
     /// The published snapshot, the read pool and the settings of the reads (`reads.rs`).
     shared: Arc<crate::reads::Shared>,
     path: PathBuf,
-    attached: Attached,
     /// The embedding model's tokenizer, when the hub has set one (`tokens.rs`): what tier 1 and the overlay fit their
     /// chunks to.
     tokens: Mutex<Option<Arc<dyn crate::tokens::TokenCount>>>,
@@ -287,18 +319,22 @@ fn ro_uri(path: &Path) -> String {
     out
 }
 
-/// The vector cache at PATH attached read-only as `vc` on the store's connection C, unless it is already (another one
-/// is detached first). Outside a transaction only: a read closure's.
-pub(crate) fn ensure_vc(c: &Connection, attached: &Attached, path: &Path) -> rusqlite::Result<()> {
-    let mut a = saman::lock(attached);
-    if a.as_deref() == Some(path) {
-        return Ok(());
-    }
-    if a.take().is_some() {
-        c.execute_batch("detach database vc")?;
+/// The vector cache at PATH attached read-only as `vc` on the reader's connection C, unless it is already (another one
+/// is detached first). What is attached is the connection's own state, so the connection is asked. SQLite names a file by
+/// its true path: a PATH with a link in it is attached again for each read, which is right and a little slower. Outside
+/// a transaction only.
+fn attach_vc(c: &Connection, path: &Path) -> rusqlite::Result<()> {
+    let attached: Option<String> = c
+        .prepare("select file from pragma_database_list where name = 'vc'")?
+        .query_map([], |r| r.get(0))?
+        .next()
+        .transpose()?;
+    match attached {
+        Some(file) if Path::new(&file) == path => return Ok(()),
+        Some(_) => c.execute_batch("detach database vc")?,
+        None => {}
     }
     c.execute("attach database ?1 as vc", [ro_uri(path)])?;
-    *a = Some(path.to_path_buf());
     Ok(())
 }
 
@@ -339,27 +375,29 @@ impl CodeStore {
             mode: Mode::ReadWrite { file_mode: 0o600 },
             schema: Some(&crate::schema::SCHEMA_CHAIN),
         };
-        // the store's read lane serves the queries: as many reader threads as the machine has workers (2 to 8)
-        let workers = std::thread::available_parallelism().map_or(2, usize::from);
-        let (store, handle) = Store::spawn_readers(b, spec(), disks, workers.clamp(2, 8))?;
+        let (store, handle) = Store::spawn_readers(b, spec(), disks, READERS)?;
         // a merge a kill cut left a `building` segment: it was never live, and it is gone before anything reads: the
         // store thread's first request, so the file has one writer from its first statement
         saman::apart(b, "hrafn-open-code", async {
             handle.write(crate::snapshot::drop_building).await
         })??;
-        // this store keeps state on its owner connection (the attached vector cache, `query_only` for a read, the
-        // generation), and the queries read on the store's read lane ([`crate::reads`]): its other reads stay on the owner
-        let lane = handle.clone();
-        let handle = handle.on_owner();
-        let shared = Arc::new(crate::reads::Shared::open(b, lane)?);
+        // every read is on the store's read lane; what the writer does to its own connection (a vacuum, its page cache)
+        // stays on the store thread
+        let shared = Arc::new(crate::reads::Shared::open(b, handle.clone())?);
         Ok(CodeStore {
             store: Mutex::new(Some(store)),
-            writer: crate::snapshot::Writer::new(handle.clone()),
-            reader: Reader(handle),
+            writer: crate::snapshot::Writer::new(handle.on_owner()),
+            work: Reader {
+                lane: handle.clone(),
+                place: Some(Arc::new(tokio::sync::Semaphore::new(1))),
+            },
+            reader: Reader {
+                lane: handle,
+                place: None,
+            },
             memo: Default::default(),
             shared,
             path: path.to_path_buf(),
-            attached: Default::default(),
             tokens: Mutex::new(None),
             bus: std::sync::OnceLock::new(),
             parsers,
@@ -382,7 +420,7 @@ impl CodeStore {
             self.epoch().await?,
         );
         // the store thread's pressure is a fact on the same bus (`store-pressure/code/<id>.db`)
-        self.reader.0.publish_pressure(&bus);
+        self.reader.lane.publish_pressure(&bus);
         if self.bus.set((bus, store)).is_err() {
             tracing::warn!("{name}: the store publishes on a bus already");
         }
@@ -405,13 +443,18 @@ impl CodeStore {
         &self.path
     }
 
-    /// The store's generation now: it moves with every write (the store thread's changes and SQLite's `data_version`).
-    /// What is kept beside the store is keyed by it, so a write makes it a miss.
-    pub async fn generation(&self) -> Result<(u64, i64), StoreError> {
-        Ok(self
-            .reader
-            .read(|c| Ok(crate::memo::generation(c)?))
-            .await?)
+    /// The store's version now ([`urdr::Handle::version`]): it moves with every commit of the store thread. What is kept
+    /// beside the store is keyed by it, so a write makes it a miss.
+    pub fn version(&self) -> urdr::Version {
+        self.reader.lane.version()
+    }
+
+    /// The versions that a read which begins now has to be of: this store's, and CACHE's when the read attaches it.
+    pub(crate) fn now(&self, cache: Option<&crate::cache::VectorCache>) -> crate::memo::Now {
+        crate::memo::Now {
+            store: self.version(),
+            cache: cache.map(crate::cache::VectorCache::version),
+        }
     }
 
     /// The store's name as a holder of the vector cache's keys: its file's stem (`<id>` of `<state>/code/<id>.db`).
@@ -421,55 +464,54 @@ impl CodeStore {
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
     }
 
-    /// F run on the store's connection with the vector cache at PATH attached read-only as `vc`, so the vector route
-    /// and the lag are one connection's SQL over both files. Every function that reads vectors attaches the cache it
-    /// is given itself; this is for SQL of the caller's own. (In the same closure: another read may attach another
-    /// cache before a later one.)
+    /// F run on a reader's connection with the vector cache at PATH attached read-only as `vc`: the read of the index's
+    /// own work (what has no vector yet, what a cache holds for this store), one at a time with its other reads
+    /// ([`CodeStore::work`]).
     pub async fn attach_cache<R: Send + 'static>(
         &self,
         path: &Path,
         f: impl FnOnce(&rusqlite::Connection) -> urdr::Result<R> + Send + 'static,
     ) -> Result<R, StoreError> {
-        let (attached, path) = (self.attached.clone(), path.to_path_buf());
-        Ok(self
-            .reader
-            .read(move |c| {
-                ensure_vc(c, &attached, &path)?;
-                f(c)
-            })
-            .await?)
+        Ok(self.work.read_with(Some(path.to_path_buf()), f).await?)
     }
 
-    /// Which cache is attached now (see [`ensure_vc`]).
-    pub(crate) fn attached(&self) -> Attached {
-        self.attached.clone()
-    }
-
-    /// The store's reads (closures on the store thread, read-only).
+    /// The store's reads for a question, on its reader threads.
     pub fn handle(&self) -> &Reader {
         &self.reader
+    }
+
+    /// The reads of the index's own work (a pass, a worktree's job, the vectors): one at a time, so they never hold the
+    /// readers that questions need.
+    pub(crate) fn work(&self) -> &Reader {
+        &self.work
     }
 
     /// What the store thread says of its disk now (the pressure and when it last measured it): the thread is its one
     /// writer, and a producer reads it (`urdr::pressure`).
     pub fn pressure(&self) -> urdr::pressure::Reading {
-        self.reader.0.pressure()
+        self.reader.lane.pressure()
     }
 
     /// The thread's readings for a producer that waits on them (read the value, then wait for a change).
     pub fn pressure_watch(&self) -> urdr::pressure::Watch {
-        self.reader.0.pressure_watch()
+        self.reader.lane.pressure_watch()
     }
 
     /// The store's disk and the store that holds it ([`urdr::Handle::disk_view`]).
     pub fn disk_view(&self) -> Option<urdr::disk::DiskView> {
-        self.reader.0.disk_view()
+        self.reader.lane.disk_view()
     }
 
     /// The store thread takes EVENT as a measurement of its own: a test's way to put the store under pressure.
     #[cfg(feature = "test-hooks")]
     pub async fn observe_pressure(&self, event: urdr::pressure::Event) -> Result<(), StoreError> {
-        Ok(self.reader.0.observe(event).await?)
+        Ok(self.reader.lane.observe(event).await?)
+    }
+
+    /// The store thread itself: a test's way to hold the writer while it asks questions.
+    #[cfg(feature = "test-hooks")]
+    pub fn store_thread(&self) -> urdr::Handle {
+        self.reader.lane.on_owner()
     }
 
     /// The published snapshot and the read pool (`reads.rs`).
