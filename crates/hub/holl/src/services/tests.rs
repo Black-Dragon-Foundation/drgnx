@@ -810,8 +810,9 @@ fn the_gap_of_a_new_link_is_told_when_the_service_takes_calls() {
         .await;
         assert!(ends.try_recv().is_err(), "a gap before the service runs");
         probe.let_first.notify_one();
-        let gap = soon("a gap", ends.recv()).await;
-        assert!(matches!(gap, Ok(Told::Gap)));
+        // the answer to the first lines crosses a socket: a number of yields is no bound for it
+        let gap = crate::clock::real_timeout(WITHIN, ends.recv()).await;
+        assert!(matches!(gap, Ok(Ok(Told::Gap))), "no gap: {gap:?}");
         r.services
             .call(Service::Runners, "probe/echo", Value::Null, None)
             .await

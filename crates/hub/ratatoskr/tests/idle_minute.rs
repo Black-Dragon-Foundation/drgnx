@@ -508,7 +508,8 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
         c.send(json!({"id": 6, "method": "__test_barrier"}));
         let (settled, frames) = c.answer(6);
         assert_eq!(settled["result"]["busy"], json!([]), "{settled}");
-        frames_seen.extend(frames);
+        // the barrier's own mark is no frame of the hub's work
+        frames_seen.extend(frames.into_iter().filter(|f| f["event"] != "__test_marker"));
 
         assert!(
             frames_seen.is_empty(),
