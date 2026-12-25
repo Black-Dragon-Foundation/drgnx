@@ -151,11 +151,14 @@ fn ask(pending: &AtomicBool, tx: &std::sync::mpsc::Sender<Msg>) {
     }
 }
 
-/// A cut of the log asked of the sync thread on TX, unless one is asked and has not ended (CUTTING): never waited for.
-fn ask_cut(cutting: &AtomicBool, tx: &std::sync::mpsc::Sender<Msg>) {
-    if !cutting.swap(true, Ordering::AcqRel) {
+/// A cut of the log asked of the sync thread on TX, unless one is asked and has not ended (CUTTING): never waited for. The
+/// answer is whether this ask was the one.
+fn ask_cut(cutting: &AtomicBool, tx: &std::sync::mpsc::Sender<Msg>) -> bool {
+    let taken = !cutting.swap(true, Ordering::AcqRel);
+    if taken {
         saman::delivered(tx.send(Msg::Cut { waits: CUT_WAITS }), "urdr cut ask");
     }
+    taken
 }
 
 /// The store's sync thread: it owns a connection of its own and runs the WAL's checkpoint, the one flush of a store in
@@ -289,9 +292,9 @@ impl Syncer {
         })
     }
 
-    /// The log is at its limit: a cut is asked, unless one is asked already. Never waited for here.
-    pub(crate) fn cut(&self) {
-        ask_cut(&self.cutting, &self.tx);
+    /// The log is at its limit: a cut is asked, unless one is asked already (false). Never waited for here.
+    pub(crate) fn cut(&self) -> bool {
+        ask_cut(&self.cutting, &self.tx)
     }
 
     /// Whether a cut is asked and has not ended.

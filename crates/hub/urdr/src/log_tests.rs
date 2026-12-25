@@ -515,6 +515,8 @@ fn a_reader_of_another_program_does_not_stop_the_background_work() {
             })
             .await;
             pass.await.unwrap();
+            // it has its turn only when no cut runs: the next cut is one that a commit asks for
+            write(&h.background(), 0).await;
             drop(tx);
             drop(program);
             write(&h, 1).await;

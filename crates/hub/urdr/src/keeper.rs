@@ -36,18 +36,15 @@ pub(crate) struct Keeper {
 struct Asked(u64);
 
 impl Asked {
-    /// Whether a commit that left a log of SIZE bytes asks for a cut: the log is at its LIMIT, and has grown by a quarter of
-    /// the limit since the last ask. A log under its limit begins again, and so does one that was cut.
-    fn due(&mut self, size: u64, limit: u64) -> bool {
+    /// A commit left a log of SIZE bytes. It asks for a cut when the log is at its LIMIT, and has grown by a quarter of
+    /// the limit since the last ask. A log under its limit begins again, and so does one that was cut. ASK says whether it
+    /// was taken: one that came while a cut runs is none, and the next commit asks again.
+    fn commit(&mut self, size: u64, limit: u64, ask: impl FnOnce() -> bool) {
         if size < limit {
             self.0 = 0;
-            return false;
-        }
-        let due = self.0 == 0 || size >= self.0.saturating_add(limit / 4);
-        if due {
+        } else if (self.0 == 0 || size >= self.0.saturating_add(limit / 4)) && ask() {
             self.0 = size;
         }
-        due
     }
 }
 
@@ -135,10 +132,8 @@ impl Keeper {
             self.frames.total() * self.page,
             self.gauge.limits().wal_hard,
         );
-        if self.asked.due(size, limit)
-            && let Some(s) = &self.syncer
-        {
-            s.cut();
+        if let Some(s) = &self.syncer {
+            self.asked.commit(size, limit, || s.cut());
         }
         if self.over.doubled(size, limit) {
             tracing::warn!(
@@ -219,9 +214,29 @@ mod tests {
     #[test]
     fn a_cut_that_failed_is_asked_again_when_the_log_has_grown() {
         let mut asked = Asked::default();
-        let sizes = [10, 64, 65, 79, 80, 81, 95, 100, 115, 116, 0, 63, 70, 71];
-        let due: Vec<u64> = sizes.into_iter().filter(|s| asked.due(*s, 64)).collect();
+        let mut due = Vec::new();
+        for size in [10, 64, 65, 79, 80, 81, 95, 100, 115, 116, 0, 63, 70, 71] {
+            asked.commit(size, 64, || {
+                due.push(size);
+                true
+            });
+        }
         assert_eq!(due, [64, 80, 100, 116, 70]);
+    }
+
+    /// Catches: a commit whose ask came while a cut ran counted as an ask. That cut failed, and the next one came only when
+    /// the log had grown by a further quarter.
+    #[test]
+    fn an_ask_that_was_not_taken_does_not_count() {
+        let mut asked = Asked::default();
+        let mut due = Vec::new();
+        for (size, runs) in [(64, false), (80, true), (81, false), (82, false)] {
+            asked.commit(size, 64, || {
+                due.push(size);
+                !runs
+            });
+        }
+        assert_eq!(due, [64, 80, 81]);
     }
 
     /// The log over its limit is said at twice the limit and then each time that it has doubled, not at each commit; after a
