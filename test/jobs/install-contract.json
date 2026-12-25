@@ -15,6 +15,7 @@
     "tools"
   ],
   "stage": [
+    "compiles",
     "name",
     "run",
     "steps",
@@ -59,6 +60,7 @@
     "outputs-mode",
     "split",
     "split-select",
+    "keep-going",
     "scope-from",
     "scope-features",
     "trace",
@@ -87,6 +89,7 @@
     "recheck"
   ],
   "artifact": [
+    "compiles",
     "name",
     "run",
     "steps",
@@ -131,6 +134,7 @@
     "outputs-mode",
     "split",
     "split-select",
+    "keep-going",
     "scope-from",
     "scope-features",
     "trace",
