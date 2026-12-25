@@ -1677,8 +1677,9 @@ fn check_limits_passes_inside_a_fake_runner() {
 fn a_capped_container_runs_in_a_transient_slice() {
     saman::entry(|b| {
     let script = format!(
-        "podman run -d --name s1-cap --cgroup-parent=s1-work-x.slice --memory=256m --memory-swap=256m {BASE} sleep 120 >/dev/null \
-         && podman inspect -f '{{{{.State.CgroupPath}}}}' s1-cap; podman rm -f -t 0 s1-cap >/dev/null"
+        "podman run -d --name s1-cap --network=none --cgroup-parent=s1-work-x.slice --memory=256m --memory-swap=256m {BASE} \
+         sleep 120 >/dev/null || exit 1; \
+         podman inspect -f '{{{{.State.CgroupPath}}}}' s1-cap; podman rm -f -t 0 s1-cap >/dev/null"
     );
     let path = run(b,
         "systemd-run",
@@ -1711,6 +1712,7 @@ fn the_container_gets_its_caps() {
             &[
                 "run",
                 "--rm",
+                "--network=none",
                 "--memory=256m",
                 "--memory-swap=256m",
                 "--pids-limit=100",
