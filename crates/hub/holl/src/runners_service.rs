@@ -16,6 +16,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod cards;
 mod compose;
 #[cfg(all(unix, not(target_os = "android")))]
 mod history;

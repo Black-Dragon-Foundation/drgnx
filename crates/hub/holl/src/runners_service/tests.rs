@@ -1,6 +1,7 @@
 //! What the service's side holds when the hub's answer is not enough: the generation that an answer carries, the parts
 //! of a record that is larger than a line, and no answer.
 
+use super::cards::HubCards;
 use super::compose::Inner;
 use super::history::History;
 use super::projects::HubProjects;
@@ -8,6 +9,7 @@ use super::*;
 use crate::link::Incoming;
 use crate::service_child::Handler;
 use leidangr::exec::ReturnedHistory as _;
+use leidangr::exec::hostgrants::{CardHub as _, CardRead, Posted};
 use leidangr::host::Host as _;
 use leidangr::port::{HistoryPart, HistoryRecord, SendModeSet, hub};
 use leidangr::runners::projects::{ProjectTable as _, Projects};
@@ -559,5 +561,38 @@ fn a_project_call_that_the_hub_refuses_keeps_its_kind() {
         assert!(inner.link.set(service_end).is_ok());
         let got = HubProjects(inner).register_name("p1", "app").await;
         assert_eq!(got.map_err(|e| e.kind()), Err(villa::Kind::Conflict));
+    })
+}
+
+fn a_card_waits(method: &str) -> Result<Value, wire::Error> {
+    Ok(match method {
+        hub::CARD_OPEN => json!(true),
+        hub::CARD_POST => json!(Posted::Card(3)),
+        hub::CARD_READ => json!(Some(CardRead::default())),
+        _ => Value::Null,
+    })
+}
+
+// a job's cards are the hub's: asked over the link, and the hub's word of a change wakes the job's loop
+#[test]
+fn a_jobs_cards_are_asked_of_the_hub() {
+    saman::block_on_current(async {
+        let inner = compose(&std::env::temp_dir().join("never-made").join("service"));
+        let (service_end, _hub) = linked_try(a_card_waits);
+        assert!(inner.link.set(service_end).is_ok());
+        let service: Arc<dyn Handler> = Arc::new(Jobs(inner.clone()));
+        let mut cards = HubCards(inner).open("x1", "s").expect("cards");
+        let target = gleipnir::net::host::parse_target("host.drgnx.internal:80").expect("a target");
+        assert_eq!(cards.post(&target).await, Posted::Card(3));
+        assert_eq!(cards.read(vec![3]).await, Some(CardRead::default()));
+        service.event(
+            leidangr::port::hub_events::CARD_CHANGED,
+            json!({"job": "x1"}),
+        );
+        let within = std::time::Duration::from_secs(10);
+        crate::clock::real_timeout(within, cards.changed())
+            .await
+            .expect("the change wakes");
+        assert_eq!(cards.seen(), 1);
     })
 }

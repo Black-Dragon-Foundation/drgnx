@@ -22,10 +22,12 @@ use leidangr::runners::queue::SendMode;
 use norn::write::exec::{ExecEnd, ExecNew};
 use runstav::service::{LinkCaller, SETTINGS};
 use runstav::wire::{self, ErrorCode};
+use serde::Deserialize as _;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use tokio::sync::watch;
 
 /// What the jobs service declares: the settings that its rows and its queue read, and the variables of the builds that
@@ -89,6 +91,7 @@ pub(super) fn compose(dir: &Path) -> Arc<Inner> {
         #[cfg(all(unix, not(target_os = "android")))]
         registry: OnceLock::new(),
         told: Told::default(),
+        cards: Mutex::default(),
         nevers: Default::default(),
     })
 }
@@ -113,6 +116,8 @@ pub(super) struct Inner {
     pub(super) registry: OnceLock<Arc<leidangr::runners::registry::Registry>>,
     /// This machine's addresses and ports, as a job's proxy refuses them.
     pub(super) nevers: kanna::nevers::Nevers,
+    /// The count of the changes of each job's cards, while the job has them.
+    cards: Mutex<HashMap<String, watch::Sender<u64>>>,
     /// What the hub was told of the live jobs.
     pub(super) told: Told,
 }
@@ -153,6 +158,35 @@ fn internal(e: impl std::fmt::Display) -> wire::Error {
 }
 
 impl Inner {
+    /// The changes of job JOB's cards from now on.
+    pub(super) fn card_changes(&self, job: &str) -> watch::Receiver<u64> {
+        saman::lock(&self.cards)
+            .entry(job.to_string())
+            .or_insert_with(|| watch::channel(0).0)
+            .subscribe()
+    }
+
+    /// One holder of job JOB's cards ends; true: it was the last.
+    pub(super) fn cards_ended(&self, job: &str) -> bool {
+        let mut cards = saman::lock(&self.cards);
+        // the holder that ends has its receiver still
+        let last = cards.get(job).is_some_and(|c| c.receiver_count() <= 1);
+        if last {
+            cards.remove(job);
+        }
+        last
+    }
+
+    /// `jobs-port/card-changed`.
+    fn card_changed(&self, data: &Value) -> villa::Result<()> {
+        let changed = port::CardChanged::deserialize(data)
+            .map_err(|e| villa::Error::invalid(e.to_string()))?;
+        if let Some(cards) = saman::lock(&self.cards).get(&changed.job) {
+            cards.send_modify(|n| *n += 1);
+        }
+        Ok(())
+    }
+
     /// A call into the hub. No answer is `Unavailable`; the hub's refusal keeps its words.
     pub(super) async fn ask<T: DeserializeOwned>(
         &self,
@@ -315,6 +349,7 @@ impl Inner {
                 memory: set.job_memory.clone(),
                 nevers: Some(inner.nevers.clone()),
                 projects: Some(Arc::new(super::projects::HubProjects(inner.clone()))),
+                cards: Some(Arc::new(super::cards::HubCards(inner.clone()))),
                 ..Hooks::new(b)
             };
             #[cfg(all(unix, not(target_os = "android")))]
@@ -590,6 +625,7 @@ impl Handler for Jobs {
         let taken = match event {
             SETTINGS => self.0.settings(&data),
             port::KEY_NAMES => self.0.key_names(&data),
+            port::hub_events::CARD_CHANGED => self.0.card_changed(&data),
             _ => return,
         };
         if let Err(e) = taken {
