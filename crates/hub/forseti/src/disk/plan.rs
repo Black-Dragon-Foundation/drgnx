@@ -57,7 +57,7 @@ pub struct PlanPins {
     /// Items that nothing can use again (a part of a build of a toolchain that was superseded): every step takes them before
     /// any other item, whatever their value. A pin still holds them.
     pub dead: BTreeSet<String>,
-    /// The parts of the newest result of each stage: what the stage's next build starts from. No protection, an order: in each
+    /// The parts of the newest result of each stage: with them its next build is not cold. No protection, an order: in each
     /// step they go after every other output, job folder, build dir and slot (a cold build costs far more than an old folder).
     pub latest: BTreeSet<String>,
     /// The role of each part of a build (by id): the runner reads it from the partition of its result. It orders

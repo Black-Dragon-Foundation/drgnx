@@ -17,7 +17,7 @@ pub struct Worth {
     /// (`PlanPins::dead`).
     pub dead: BTreeSet<String>,
     /// The parts of the newest result of each stage (a partition and a share), without the dead ones: the plan takes them last
-    /// (`PlanPins::latest`). A worktree does not count: the next build starts from this result, whichever tree made it.
+    /// (`PlanPins::latest`). The newest that passed, whichever worktree made it: with it, the stage's next build is not cold.
     pub latest: BTreeSet<String>,
     /// The role of each part (`PlanPins::roles`).
     pub roles: BTreeMap<String, Role>,
@@ -96,18 +96,20 @@ pub fn worth(results: &Results, pins: &PlanPins) -> Worth {
         }
     }
     out.dead.retain(|id| !kept.contains(id));
-    let mut last: BTreeMap<(&str, &str), &Record> = BTreeMap::new();
+    // the newest that passed; the newest of all only where none passed: a red build may have made next to nothing
+    let mut last: BTreeMap<(&str, &str), ((bool, u64), &Record)> = BTreeMap::new();
     for (r, _) in &known {
-        if matches!(r.state, State::Ready { .. }) {
+        if let State::Ready { passed, .. } = r.state {
+            let rank = (passed, r.seq);
             let of = last
                 .entry((&r.place.partition, &r.place.share))
-                .or_insert(r);
-            if r.seq > of.seq {
-                *of = r;
+                .or_insert((rank, r));
+            if rank > of.0 {
+                *of = (rank, r);
             }
         }
     }
-    let parts = last.values().flat_map(|r| r.state.parts());
+    let parts = last.values().flat_map(|(_, r)| r.state.parts());
     out.latest = parts.map(|p| item_id(&p.0)).collect();
     out.latest.retain(|id| !out.dead.contains(id));
     out
@@ -121,7 +123,8 @@ mod tests {
 
     use super::*;
 
-    /// The results of one build of each of JOBS, in this order: its name and its partition.
+    /// The results of one build of each of JOBS, in this order: its name and its partition. One whose name starts with `red`
+    /// did not pass.
     fn results(jobs: &[(&str, &str)]) -> Results {
         let mut all = Results::default();
         for (job, partition) in jobs {
@@ -140,7 +143,7 @@ mod tests {
             all.transition(&Event::End {
                 name,
                 source: "s".into(),
-                passed: true,
+                passed: !job.starts_with("red"),
             })
             .unwrap();
         }
@@ -173,7 +176,7 @@ mod tests {
         assert_eq!(worth(&all, &pins).dead, ids(&[]));
     }
 
-    // [D] The newest ended build of each stage, by its place and share, and no older one: the next build starts from it.
+    // [D] The newest build of each stage that passed, by its place and share, and no older one; a red one only where none passed.
     #[test]
     fn the_newest_result_of_each_stage_is_the_latest() {
         let line = "p/private/author/sha256%3Aaa/target";
@@ -181,9 +184,11 @@ mod tests {
             ("one", line),
             ("gate", "p/private/gate/sha256%3Aaa/target"),
             ("two", line),
+            ("red", line),
+            ("red-only", "p/private/gate/%/target"),
         ]);
         let got = worth(&all, &PlanPins::default());
-        assert_eq!(got.latest, ["gate", "two"].map(item_id).into());
+        assert_eq!(got.latest, ["gate", "two", "red-only"].map(item_id).into());
         assert!(got.dead.is_empty());
     }
 }

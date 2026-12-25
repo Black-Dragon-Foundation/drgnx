@@ -344,6 +344,16 @@ mod tests {
         assert_eq!(s.store.depth_max, 8);
     }
 
+    // [D] pure: an old key in a project's own table is named to the caller, and the other keys of the table hold
+    #[test]
+    fn an_old_key_of_a_project_is_named_and_the_rest_holds() {
+        let base = SizingSettings::default();
+        let table = json!({"merge": {"max": 2}, "owed-share": 1.3});
+        let (s, refused) = with_project(&base, &table).unwrap();
+        assert_eq!(s.owed_share, 1.3);
+        assert_eq!(refused, ["merge"]);
+    }
+
     // [D] pure (c45 item b): a key that is no sizing setting (a table set before `hattr` refused it at set time) is
     // passed over: the rest of the table holds, in the whole table and in a machine's own
     #[test]

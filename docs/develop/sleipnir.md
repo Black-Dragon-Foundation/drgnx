@@ -2019,8 +2019,9 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   item goes for them. An entry whose maker is alive (its maker's lock or the item's claim is held: the entry comes
   before the folder, R1) is never dropped. `reconcile` uses the same rule. The free-space timer runs only while a job or an offer waits for
   disk, so an idle runner depends on these two events.
-- **The newest result of each stage goes last, and is not protected.** The next build of a stage starts from the newest result
-  of its partition and share, so a removal of it costs a cold build. `results::worth` names its parts (`PlanPins::latest`), and
+- **The newest result of each stage goes last, and is not protected.** A build starts from the closest result of its
+  partition and share, so a stage that keeps one result never builds cold. `results::worth` names the parts of the newest one
+  that passed (`PlanPins::latest`; the newest of all where none passed), and
   each step of the plan takes them after every other output, job folder, build dir and slot, whatever their value; a class
   over its share does not give them before that. They go before the caches and the images. The worktree that made
   a result does not count. Tests: `the_newest_result_of_each_stage_goes_last_of_the_outputs`,
