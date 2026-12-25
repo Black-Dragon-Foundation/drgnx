@@ -228,7 +228,8 @@ async fn one_checkout(
     Ok(())
 }
 
-/// Refuses an outside agent with no binding for its project, with the command that makes one.
+/// Refuses an outside agent with no binding for its project, with the command that makes one. The other reasons for
+/// which a commit refuses (the bridge's folder) stay `tx commit`'s.
 async fn bound(f: &Arc<Front>, sid: &str) -> Result<(), String> {
     if !stjorn::outside::is_ext(sid) {
         return Ok(());
@@ -244,7 +245,7 @@ async fn bound(f: &Arc<Front>, sid: &str) -> Result<(), String> {
             a.kind,
             a.root.display()
         )),
-        _ => Err(e.message),
+        _ => Ok(()),
     }
 }
 
@@ -362,6 +363,9 @@ async fn can_edit(f: &Arc<Front>, p: &CanAnswerParams) -> Result<CanAnswer, Stri
         .of_process(&p.kind, &p.pids)
         .ok_or("no drgnx server of this agent is attached")?;
     bound(f, &agent.id).await?;
+    stjorn::outside::actor_for(&**f, &agent.id)
+        .await
+        .map_err(|e| e.message)?;
     let home = top_of(f, &agent.home)
         .await
         .ok_or("the agent works in no checkout")?;

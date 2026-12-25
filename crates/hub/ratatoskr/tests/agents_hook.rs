@@ -713,6 +713,12 @@ fn the_hook_command_guards_a_repositorys_worktree() {
             "{a}\nthe hub's stderr:\n{}",
             hub.stderr_text(b)
         );
+        // the hub checks a worktree at its first question
+        c.send(
+            json!({"id": 2, "method": "search/symbols", "params": {"root": wt, "name": "alpha"}}),
+        );
+        let (a, _) = c.answer(2);
+        assert!(a.get("error").is_none(), "{a}");
         let input_file = root.dir.path().join("t/hook-input.json");
         let cmd = format!("grep -n 'al.*ha' {}/x.rs", wt.display());
         eitri::fs::write(

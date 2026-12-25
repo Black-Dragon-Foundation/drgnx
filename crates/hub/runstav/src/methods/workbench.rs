@@ -192,6 +192,7 @@ pub struct CanAnswer {
     pub worktree: Option<String>,
     /// The paths, relative to that checkout.
     #[serde(default)]
+    #[schemars(length(max = 256))]
     pub paths: Vec<String>,
 }
 

@@ -29,7 +29,7 @@ impl Tool<Ctx> for Tx {
                 "op": {"type": "string", "enum": OPS},
                 "args": {
                     "type": "object",
-                    "description": "every op: `worktree` (absolute), as in `code`. commit: `token` (from check), `message` (optional)"
+                    "description": "commit: `token` (from check), `message`; worktree"
                 }
             },
             "required": ["op"],
