@@ -290,6 +290,7 @@ fn set_of(generation: u64, sid: &str, id: &str) -> Value {
     json!(live::Set {
         generation,
         whole: true,
+        down: false,
         sessions: vec![live::SessionJobs {
             session: sid.into(),
             jobs: vec![live::LiveJob {

@@ -187,7 +187,11 @@ async fn transcript_holds(front: &dyn Host, sid: &str, job: &str) -> bool {
 /// once.
 pub async fn watch(front: Arc<dyn Host>, mut changes: tokio::sync::watch::Receiver<u64>) {
     let mut told: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    // the last read failed: what each session shows is not known to be right
+    let mut unread = true;
     loop {
+        // a change of what is known of the jobs may free a session: the messages that wait for it get a pass
+        front.writer().signals.deliver.notify_one();
         // the jobs are read from the job store's owner, which is the truth; the first read is at once
         let mut now: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         let running = match front.jobs().list(None, true).await {
@@ -195,6 +199,9 @@ pub async fn watch(front: Arc<dyn Host>, mut changes: tokio::sync::watch::Receiv
             Err(e) => {
                 // an unreadable store is no "no jobs": what was told stays told until a read succeeds
                 tracing::warn!("wake: the running jobs cannot be read: {}", e.message);
+                // a session may have stopped or started to wait all the same
+                tell_all(front.as_ref());
+                unread = true;
                 if changes.changed().await.is_err() {
                     return;
                 }
@@ -217,8 +224,20 @@ pub async fn watch(front: Arc<dyn Host>, mut changes: tokio::sync::watch::Receiv
             }
         }
         told = now;
+        if std::mem::take(&mut unread) {
+            tell_all(front.as_ref());
+        }
         if changes.changed().await.is_err() {
             return;
+        }
+    }
+}
+
+/// Each live session's cell shows its session anew.
+fn tell_all(front: &dyn Host) {
+    for session in front.agent_hub().live_sessions() {
+        if let Ok(cell) = front.agent_hub().find_cell(&session.id) {
+            cell.changed();
         }
     }
 }

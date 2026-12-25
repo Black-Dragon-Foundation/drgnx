@@ -742,6 +742,12 @@ impl Queue {
         tracing::error!("runners: down: {why}");
         // a second reason comes from the end that the first one began
         self.down.get_or_init(|| why);
+        self.went_down.send_replace(true);
+    }
+
+    /// Turns true when the queue goes down.
+    pub fn down_watch(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.went_down.subscribe()
     }
 
     /// Why the queue takes nothing more: its owner thread ended by itself. None while it runs, and after a stop.

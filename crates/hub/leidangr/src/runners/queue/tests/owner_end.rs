@@ -170,6 +170,7 @@ fn a_panic_after_jobs_db_was_replaced_opens_no_other_file() {
             "the owner ends its turn"
         );
         let why = q.down().map(str::to_string).unwrap_or_default();
+        assert!(*q.down_watch().borrow(), "a follower is not told");
         for word in ["jobs.db", "replaced", "ratatoskr stop"] {
             assert!(why.contains(word), "{word:?} not in {why:?}");
         }

@@ -21,10 +21,20 @@ pub enum Told {
 struct State {
     /// The set of the running process of the service is held whole.
     whole: bool,
+    /// The supervisor has the service as down for good.
+    service_down: bool,
+    /// The running process of the service says that its runner is down.
+    runner_down: bool,
     generation: u64,
     /// The links that ended.
     ended: u64,
     sessions: BTreeMap<String, Vec<LiveJob>>,
+}
+
+impl State {
+    fn known_down(&self) -> bool {
+        self.service_down || self.runner_down
+    }
 }
 
 pub struct LiveJobs {
@@ -53,6 +63,7 @@ impl LiveJobs {
     pub fn linked(&self) {
         self.change(|s| {
             s.whole = false;
+            s.runner_down = false;
             s.generation = 0;
         });
     }
@@ -70,8 +81,22 @@ impl LiveJobs {
         });
     }
 
+    /// Whether the supervisor has the service as down for good.
+    pub fn service_down(&self, down: bool) {
+        if saman::lock(&self.state).service_down != down {
+            self.change(|s| s.service_down = down);
+        }
+    }
+
     pub fn set(&self, set: Set) {
         self.change(|s| {
+            if set.down {
+                // what was said last stays for display; no set of this process comes
+                s.whole = false;
+                s.runner_down = true;
+                s.generation = set.generation;
+                return;
+            }
             if set.whole {
                 s.sessions.clear();
                 s.whole = true;
@@ -105,20 +130,26 @@ impl LiveJobs {
         state.sessions.get(session).cloned().unwrap_or_default()
     }
 
-    /// Whether SESSION is to be taken as waiting on a job, for a decision: with the service away, yes.
+    /// Whether SESSION is to be taken as waiting on a job, for a decision. With the service away for a short time,
+    /// yes: no session is taken as idle. With the service or its runner known to be down, no: none of its jobs will be
+    /// told, and a session is not held back for them.
     pub fn has_jobs(&self, session: &str) -> bool {
         let state = saman::lock(&self.state);
-        !state.whole || state.sessions.contains_key(session)
+        !state.known_down() && (!state.whole || state.sessions.contains_key(session))
     }
 
-    /// Ready once the set holds GENERATION, or the link ended: no later set of that process comes.
+    /// Ready once the set holds GENERATION, or the link ended: no later set of that process comes. Ready at once while
+    /// the service or its runner is known to be down.
     pub async fn reached(&self, generation: u64) {
         let mut changed = self.changed.subscribe();
         let at = saman::lock(&self.state).ended;
         loop {
             {
                 let state = saman::lock(&self.state);
-                if state.ended != at || state.whole && state.generation >= generation {
+                if state.ended != at
+                    || state.known_down()
+                    || state.whole && state.generation >= generation
+                {
                     return;
                 }
             }

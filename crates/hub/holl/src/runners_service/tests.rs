@@ -937,3 +937,64 @@ fn no_proxy_variable_is_in_the_environment_of_the_service() {
         );
     }
 }
+
+// a runner that is down will tell no set: the hub is told that, and does not take each session as busy
+#[test]
+fn the_composed_service_says_that_its_runner_is_down() {
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let store = hub_dir.path().join("jobs.db");
+        crate::clock::blocking(move |b| eitri::fs::create_dir_all(b, store).expect("made"))
+            .await
+            .expect("the folder");
+        let front = crate::runner::graph_plan_tests::front(hub_dir.path()).await;
+        let data = front.settings.view_data(NEEDS.settings);
+        let service = composed(&hub_dir.path().join("service").join("runners"));
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (service_end, mut from_hub) = Link::open(ours);
+        let (hub_end, mut from_service) = Link::open(theirs);
+        saman::spawn("test:service-end", async move {
+            while from_hub.recv().await.is_some() {}
+        })
+        .detach("ends with the link");
+        let (told, mut sets) = tokio::sync::mpsc::unbounded_channel();
+        saman::spawn("test:hub-end", async move {
+            while let Some(message) = from_service.recv().await {
+                match message {
+                    Incoming::Event(e) if e.event == leidangr::port::live::SET => {
+                        if told.send(e.data).is_err() {
+                            return;
+                        }
+                    }
+                    Incoming::Request(r) => hub_end.answer(
+                        r.id,
+                        Ok(LinkAnswer {
+                            id: r.id,
+                            result: nothing(&r.method).unwrap_or_default(),
+                            ignored: Vec::new(),
+                            generation: 0,
+                        }),
+                    ),
+                    _ => {}
+                }
+            }
+        })
+        .detach("ends with the link");
+        service.linked(Arc::new(service_end));
+        service
+            .clone()
+            .call(runstav::service::SETTINGS.into(), data, None)
+            .await
+            .expect("the settings are taken");
+        environment(&service, &front).await;
+        let within = std::time::Duration::from_secs(10);
+        let set = crate::clock::real_timeout(within, sets.recv())
+            .await
+            .expect("the hub is told that the runner is down")
+            .expect("the hub");
+        let set: leidangr::port::live::Set = serde_json::from_value(set).unwrap();
+        assert!(set.down, "{set:?}");
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}

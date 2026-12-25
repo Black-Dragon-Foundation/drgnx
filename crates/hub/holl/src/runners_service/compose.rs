@@ -487,6 +487,16 @@ impl Inner {
             queue.set_disk_policy(self.disk_policy());
         }
         self.add_hub_sources();
+        // a queue that goes down commits nothing more: the hub is told at that event
+        if let Some(queue) = self.runner.queue() {
+            let mut down = queue.down_watch();
+            let inner = self.clone();
+            crate::clock::spawn_in(&self.tree, "runners:down", async move {
+                if down.wait_for(|down| *down).await.is_ok() {
+                    inner.generation();
+                }
+            });
+        }
         // what a networked job's proxy treats as this machine: the hub binds no TCP listener, so these watches are
         // the whole of it
         let inner = self.clone();

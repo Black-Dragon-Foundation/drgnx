@@ -538,6 +538,11 @@ impl Services {
     /// The one writer of a service's row: its state as CHILD has it, and its LINK while it runs.
     fn show(&self, service: Service, child: &Supervised<Refusal>, link: Option<Arc<Link>>) {
         let state = child.state();
+        // a service that the supervisor gave up; at the hub's own end nothing is to be freed
+        if service == Service::Runners && !*self.stopping.borrow() {
+            self.live
+                .service_down(matches!(state, ChildState::Down { .. }));
+        }
         let moved = {
             let mut rows = saman::lock(&self.rows);
             let Some(row) = rows.get_mut(&service) else {
