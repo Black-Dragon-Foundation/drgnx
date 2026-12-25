@@ -35,6 +35,14 @@ fn a_queue_that_does_not_open_leaves_the_runners_down_with_the_reason() {
                 down["why"].as_str().is_some_and(|said| said.contains(&why)),
                 "{status}"
             );
+            // a call that needs the runners is refused over the wire with the same cause
+            let list =
+                crate::port_serve::serve(&r, crate::port::calls::LIST, serde_json::Value::Null)
+                    .await
+                    .expect("a call of the hub")
+                    .expect_err("the runners are down");
+            assert_eq!(list.code, runstav::wire::ErrorCode::Unavailable);
+            assert!(list.message.contains(&why), "{}", list.message);
             // a second open changes nothing
             let (again, exec) = (r.clone(), d.path().join("exec"));
             blocking(b2, move |b| again.open(b, exec, hooks()));
