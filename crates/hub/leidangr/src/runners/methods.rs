@@ -469,6 +469,7 @@ pub async fn disk<H: Host>(f: &H, _: &Caller, p: DiskParams) -> Result<Disks, Er
                 .map(|r| disk_fs(r, v.reclaim_still_s, v.policy.as_ref()))
                 .collect(),
             ephemeral: v.ephemeral,
+            unknown: v.unknown.clone(),
             stop_floor: v.policy.as_ref().map(|p| p.stop_floor),
             clean_below: v.policy.as_ref().map(|p| p.clean_below),
             clean_to: v.policy.as_ref().map(|p| p.clean_to),

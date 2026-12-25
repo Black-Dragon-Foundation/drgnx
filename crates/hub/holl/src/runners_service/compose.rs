@@ -11,10 +11,14 @@ use crate::front::index::linked::Line;
 use crate::link::Link;
 use crate::service_child::{Handler, Served};
 use crate::services::{Boxed, Needs};
+use forseti::disk::policy::OwnerCaps;
 use hattr::View;
+#[cfg(all(unix, not(target_os = "android")))]
+use leidangr::exec::ReturnedHistory;
 use leidangr::exec::methods::{SealedRun, start_as};
 use leidangr::exec::{Events, Hooks, Runner, SessionMachines, Work};
 use leidangr::port::{self, calls, hub, hub_events, service, service_events};
+use leidangr::runners::disk_policy::policy_for;
 use leidangr::runners::leases::Leases;
 use leidangr::runners::queue::SendMode;
 use norn::write::exec::{ExecEnd, ExecNew};
@@ -38,6 +42,7 @@ pub const NEEDS: Needs = Needs {
     env_prefixes: &[],
     settings: &[
         "agents.job-memory",
+        "disk.*",
         "jobs.ended-days",
         "jobs.manifests-per-key",
         "jobs.quiet-minutes",
@@ -49,7 +54,6 @@ pub const NEEDS: Needs = Needs {
         "retention.job-check-days",
         "retention.outbox-days",
         "retention.req-days",
-        "jobs.sizing",
         "runners.heavy",
         "runners.image",
         "runners.job-keys",
@@ -88,6 +92,7 @@ pub(super) fn compose(dir: &Path) -> Arc<Inner> {
         registry: OnceLock::new(),
         told: Told::default(),
         conns: super::conns::Conns::default(),
+        nevers: Default::default(),
     })
 }
 
@@ -99,7 +104,7 @@ pub(super) struct Inner {
     /// What the queue reads of that view.
     queue_settings: RwLock<Option<Arc<QueueSettings>>>,
     /// The generation of that view.
-    generation: watch::Sender<u64>,
+    pub(super) generation: watch::Sender<u64>,
     pub(super) runner: Runner,
     /// The job keys that the service leases for its jobs ([`super::keys`]).
     pub(super) keys: Arc<leidangr::runners::keys::Keys>,
@@ -109,6 +114,8 @@ pub(super) struct Inner {
     pub(super) tree: saman::tree::Tree,
     #[cfg(all(unix, not(target_os = "android")))]
     pub(super) registry: OnceLock<Arc<leidangr::runners::registry::Registry>>,
+    /// This machine's addresses and ports, as a job's proxy refuses them.
+    pub(super) nevers: kanna::nevers::Nevers,
     /// What the hub was told of the live jobs.
     pub(super) told: Told,
     /// The clients' connections that have calls open here.
@@ -255,6 +262,33 @@ impl Inner {
         Ok(())
     }
 
+    /// The disk policy of a machine as the settings give it now: the parent from the user's values, and a child for
+    /// each project that sets one. A project's values only lower what the parent keeps.
+    pub(super) fn disk_policy(self: &Arc<Self>) -> leidangr::runners::disk::PolicyFn {
+        let of = self.clone();
+        Arc::new(move |machine, total, role| {
+            let view = of
+                .view
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let Some(view) = view else {
+                // no queue opens before the first view, and no view goes away
+                return Default::default();
+            };
+            let projects: Vec<String> = view.stack().project_ids().into_iter().collect();
+            policy_for(
+                view.stack(),
+                machine,
+                total,
+                role,
+                OwnerCaps::default(),
+                &projects,
+            )
+            .0
+        })
+    }
+
     /// Opens the runner over the hooks, once.
     async fn open(self: &Arc<Self>) -> villa::Result<()> {
         if self.runner.is_open() {
@@ -291,6 +325,7 @@ impl Inner {
                 keys: inner.keys.clone(),
                 log_watch: Some(Arc::new(crate::exec::log_watch::watch)),
                 memory: set.job_memory.clone(),
+                nevers: Some(inner.nevers.clone()),
                 ..Hooks::new(b)
             };
             #[cfg(all(unix, not(target_os = "android")))]
@@ -309,6 +344,13 @@ impl Inner {
             let read = now.clone();
             hooks.retention = Some(Arc::new(move || read().retention));
             hooks.sizing = Some(Arc::new(move || now().sizing.clone()));
+            #[cfg(all(unix, not(target_os = "android")))]
+            {
+                let link = inner.link.get().cloned();
+                hooks.history = link.map(|link| {
+                    Arc::new(super::history::History::new(link)) as Arc<dyn ReturnedHistory>
+                });
+            }
             // test-hooks: admission by this many slots, as the hub's composition takes it
             #[cfg(feature = "test-hooks")]
             if let Some(n) = stig::var("DRGNX_TEST_JOB_SLOTS").and_then(|n| n.parse().ok()) {
@@ -321,9 +363,31 @@ impl Inner {
         if let Some(why) = self.runner.down() {
             return Err(villa::Error::unavailable(why.to_string()));
         }
+        // before the registry: a queue with no policy source takes the defaults
+        if let Some(queue) = self.runner.queue() {
+            queue.set_disk_policy(self.disk_policy());
+        }
+        self.add_hub_sources();
+        // what a networked job's proxy treats as this machine: the hub binds no TCP listener, so these watches are
+        // the whole of it
+        let inner = self.clone();
+        crate::clock::blocking(move |b| inner.nevers.start(b, &inner.tree))
+            .await
+            .map_err(|e| villa::Error::internal(e.to_string()))?;
         #[cfg(all(unix, not(target_os = "android")))]
         self.open_registry().await?;
         Ok(())
+    }
+
+    /// The hub's disk sources join the service's disk engine, each one asking the hub.
+    fn add_hub_sources(self: &Arc<Self>) {
+        let Some(queue) = self.runner.queue() else {
+            return;
+        };
+        let runtime = tokio::runtime::Handle::current();
+        for source in super::disk::HubSource::all(self, &runtime) {
+            queue.add_disk_source(Arc::new(source));
+        }
     }
 
     /// The registry over the hub's records, and its links to the runners, in the background: an unreachable runner

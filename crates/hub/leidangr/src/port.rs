@@ -20,6 +20,15 @@ pub type Handle = u64;
 
 /// The calls of the service into the hub.
 pub mod hub {
+    /// The items of one of the hub's disk sources ([`super::DiskAsk`]), a part at a time ([`super::DiskPart`]).
+    pub const DISK_ITEMS: &str = "jobs-port/disk-items";
+    /// The ids of its items that are in use now.
+    pub const DISK_ACTIVE: &str = "jobs-port/disk-active";
+    /// Which of these items the source keeps ([`super::DiskIds`]).
+    pub const DISK_LIVE: &str = "jobs-port/disk-live";
+    /// Removes these items, at most [`super::DISK_GROUP`]: the hub looks again at each before it goes
+    /// ([`super::DiskRemoved`]).
+    pub const DISK_REMOVE: &str = "jobs-port/disk-remove";
     pub const WORKTREE: &str = "jobs-port/worktree";
     pub const JUDGE: &str = "jobs-port/judge";
     pub const KEYS_PROTECTED: &str = "jobs-port/keys-protected";
@@ -442,6 +451,56 @@ pub mod live {
         /// `queued`, `on RUNNER` or `here`.
         pub at: String,
     }
+}
+
+/// The disk sources of the hub that the service's disk engine plans over: each by its name, and whether it only
+/// reports the size of what its owner removes.
+pub const HUB_SOURCES: [(&str, bool); 7] = [
+    ("models", false),
+    ("debug-runs", false),
+    ("shadow-repos", true),
+    ("vector-caches", true),
+    ("records", true),
+    ("recordings", false),
+    ("streams", false),
+];
+
+/// The most items in one [`hub::DISK_REMOVE`] and in one [`DiskPart`].
+pub const DISK_GROUP: usize = 32;
+pub const DISK_PART: usize = 1000;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DiskAsk {
+    pub source: String,
+    pub now: u64,
+    /// The first item asked for.
+    pub from: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DiskPart {
+    pub items: Vec<forseti::disk::DiskItem>,
+    /// Where the next part starts; none: that was the last.
+    pub next: Option<usize>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DiskIds {
+    pub source: String,
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DiskRemoved {
+    pub id: String,
+    pub outcome: DiskOutcome,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub enum DiskOutcome {
+    Removed { bytes: u64 },
+    InUse,
+    Failed { why: String },
 }
 
 /// The field of a wire error's data that holds the kind.

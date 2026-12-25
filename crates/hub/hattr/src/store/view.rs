@@ -39,6 +39,14 @@ struct Folders {
     main: String,
 }
 
+/// Whether NAMES, as a service declares them, hold NAME. A declared name that ends in `.*` holds each name under it.
+fn declares<'a>(mut names: impl Iterator<Item = &'a str>, name: &str) -> bool {
+    names.any(|n| match n.strip_suffix('*') {
+        Some(prefix) if prefix.ends_with('.') => name.starts_with(prefix),
+        _ => n == name,
+    })
+}
+
 /// The settings at one generation of the hub's, read only.
 pub struct View {
     stack: SettingsSnapshot,
@@ -82,8 +90,13 @@ impl View {
         &self.names
     }
 
+    /// The stack as it crossed: the entries of the declared keys, for a reader that takes a whole group of them.
+    pub fn stack(&self) -> &SettingsSnapshot {
+        &self.stack
+    }
+
     fn declared(&self, name: &str) -> villa::Result<()> {
-        if self.names.iter().any(|n| n == name) {
+        if declares(self.names.iter().map(String::as_str), name) {
             return Ok(());
         }
         Err(villa::Error::invalid(format!(
@@ -269,7 +282,7 @@ impl Settings {
         // read before the values: a change that comes while they are read moves it past this one, and is sent again
         let generation = *self.view_moved.borrow();
         let current = self.current();
-        let declared = |name: &str| names.contains(&name);
+        let declared = |name: &str| declares(names.iter().copied(), name);
         let values = RUNTIME
             .iter()
             .filter(|s| declared(s.name))

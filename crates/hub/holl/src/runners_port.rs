@@ -225,6 +225,9 @@ impl Hub {
     async fn serve(&self, method: &str, data: Value) -> Result<Value, wire::Error> {
         let front = &*self.front;
         match method {
+            hub::DISK_ITEMS | hub::DISK_ACTIVE | hub::DISK_LIVE | hub::DISK_REMOVE => {
+                disk::serve(front, method, data).await
+            }
             hub::WORKTREE => {
                 let call = self.calls.call(params::<port::Of>(data)?.call)?;
                 answer(Host::worktree(front, &call).await.map_err(failed)?)
@@ -487,5 +490,6 @@ impl Hub {
     }
 }
 
+mod disk;
 #[cfg(test)]
 mod tests;
