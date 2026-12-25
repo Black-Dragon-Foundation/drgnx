@@ -175,7 +175,8 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
     };
     // a container (the job's, or its sidecar) is the attempt's while its unit runs: the shared sweep picks those of our
     // label whose attempt isn't running, the job's containers before the sidecars (S11), and only names of our prefix
-    // go. An attempt keeps its containers while the live map holds it; while its folder of ours, read, is alive and its
+    // go. An attempt keeps its containers while the live map holds it; while its folder of ours, read, is alive and names
+    // no unit yet (the listing of its units makes a container before its slice is up); while that folder is alive and its
     // slice is up (a slice that is gone has no unit left to own them: orphans, design §5.7); and, with no folder of ours
     // read, while its slice is up or the slices couldn't be listed. The containers were read before the slices, so a
     // slice that is down was down after the container was seen.
@@ -192,7 +193,10 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
                 .filter(ours)
                 .filter(|f| f.meta.r.run_id() == *id)
                 .collect();
-            held(id) || ((read.is_empty() || read.iter().any(alive)) && slice_up(id) != Some(false))
+            let starting = read.iter().any(|f| alive(f) && f.meta.unit.is_none());
+            held(id)
+                || starting
+                || ((read.is_empty() || read.iter().any(alive)) && slice_up(id) != Some(false))
         })
         .map(str::to_string)
         .collect();
@@ -1036,6 +1040,22 @@ mod tests {
         };
         // the other job's slice goes; the starting one's slice and containers stay
         assert_eq!(plan(&A, &seen), vec![work_slice("a2_1")]);
+    }
+
+    /// [D] (the fleet's fixture row: a pass that a build's end ran removed the container that the next stage had just made
+    /// for the listing of its units, before it started) A container that is made and not started has no slice yet: a
+    /// starting attempt keeps it. Once the record names its unit, a slice that is gone frees it.
+    #[test]
+    fn a_starting_attempt_keeps_a_container_that_has_no_slice_yet() {
+        let mut seen = Seen {
+            containers: serde_json::json!([ctr("run-s1_1", Some("hubA"))]),
+            folders: vec![unnamed(folder("hubA", "s1", AttemptState::Lost, false, 1))],
+            slices: Some(HashSet::new()),
+            ..Seen::default()
+        };
+        assert_eq!(plan(&A, &seen), vec![]);
+        seen.folders = vec![folder("hubA", "s1", AttemptState::Running, false, 1)];
+        assert_eq!(plan(&A, &seen), vec![Remove::Container("run-s1_1".into())]);
     }
 
     /// [D] An attempt's slice that holds its active unit is never stopped, whatever its folders say; another attempt's

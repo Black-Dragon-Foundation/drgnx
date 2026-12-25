@@ -83,7 +83,7 @@ disk they are about the values of §4.8:
 | rule | where |
 |---|---|
 | a machine cleans below this much free | `DiskPolicy::clean_below` (`FsReading::level` warns under it; about 80 GB on a large disk) |
-| running jobs stop below it (`infra: disk`, the job that grew most first); admission keeps it free after a job's need. A job over the result of a build may use half of it, for its start and for its stop (`disk::hold::floor_of`, `to_stop`), because its end frees the result | `DiskPolicy::stop_floor` (`FsReading::level` alarms under it; about 20 GB on a large disk) |
+| running jobs stop below it (`infra: disk`, the job that grew most first); admission keeps it free after a job's need. A job over the result of a build may use half of it, for its start and for its stop (`disk::hold::low`, `floor_of`, `to_stop`), because its end frees the result; so may a health check's canary | `DiskPolicy::stop_floor` (`FsReading::level` alarms under it; about 20 GB on a large disk) |
 | an item reads as evictable once unused this long | `KindPolicy::idle_s`: build output 24 h, a recording 30 days, every other kind 3 days, none for a kind that never ages |
 | the newest images per name are kept | `KindPolicy::keep_newest` (2 for images) |
 | the owner's cap on what drgnx keeps on the machine | `DiskPolicy::quota` |

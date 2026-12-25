@@ -68,11 +68,12 @@ pub fn over_cap(b: &saman::Blocking, dir: &Path) -> bool {
     }
 }
 
-/// Whether the attempt in DIR starts from the result of a build, by its record.
-fn over_a_result(b: &saman::Blocking, dir: &Path) -> bool {
+/// Whether the attempt in DIR may use the lower half of the stop floor ([`hold::low`]), by its record. One whose record
+/// cannot be read may not.
+fn low(b: &saman::Blocking, dir: &Path) -> bool {
     let text = eitri::fs::read(b, dir.join(jobexec::META)).unwrap_or_default();
-    let meta: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
-    !meta["spec"]["derived"]["start_from"].is_null()
+    let mut meta: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+    serde_json::from_value(meta["spec"].take()).is_ok_and(|spec| hold::low(&spec))
 }
 
 /// The running attempt under `<root>/jobs/` that the disk with FREE bytes left and the stop floor STOP stops now.
@@ -89,8 +90,8 @@ pub fn to_stop(b2: &saman::Blocking, root: &Path, free: u64, stop: u64) -> Optio
         if let Some(own) = growth(b2, &d) {
             let attempt = d.file_name().and_then(|n| n.to_str()).unwrap_or_default();
             let by = own + crate::sync::results::written(b2, root, attempt);
-            let over_a_result = over_a_result(b2, &d);
-            jobs.push((d, hold::Grown { by, over_a_result }));
+            let low = low(b2, &d);
+            jobs.push((d, hold::Grown { by, low }));
         }
     }
     let grown: Vec<hold::Grown> = jobs.iter().map(|(_, g)| *g).collect();
@@ -149,7 +150,7 @@ pub fn check(
             return None;
         }
         let gb = |n: u64| n as f64 / 1e9;
-        let under = match over_a_result(b, dir) {
+        let under = match low(b, dir) {
             true => "half of the stop floor, and no build is left to stop",
             false => "the stop floor",
         };
@@ -417,10 +418,17 @@ mod tests {
                 eitri::fs::create_dir_all(b, at.parent().unwrap()).unwrap();
                 eitri::replace_file(b, &at, text).unwrap();
             };
-            let mk = |n: &str, start_from: &str, wrote: usize| {
+            let mk = |n: &str, from: Option<&str>, wrote: usize| {
                 let d = root.join("jobs").join(n);
                 put(d.join(DISK_START), b"0");
-                let meta = format!(r#"{{"spec": {{"derived": {{{start_from}}}}}}}"#);
+                let mut spec = crate::serve::tests_spec();
+                spec.derived.start_from = from.map(|job| forseti::StartFrom {
+                    job: job.into(),
+                    key: "k".into(),
+                    may_build: false,
+                    fresh_only: None,
+                });
+                let meta = serde_json::json!({ "spec": spec }).to_string();
                 put(d.join(jobexec::META), meta.as_bytes());
                 put(
                     root.join(format!("parts/{n}.target/files/out")),
@@ -428,9 +436,9 @@ mod tests {
                 );
                 d
             };
-            let build = mk("b1.1", "", 500);
-            let other = mk("b2.1", "", 100);
-            let tests = mk("t1.1", r#""start_from": {"job": "b0", "key": "k"}"#, 9000);
+            let build = mk("b1.1", None, 500);
+            let other = mk("b2.1", None, 100);
+            let tests = mk("t1.1", Some("b0"), 9000);
             let free = |gb: u64| {
                 put(
                     root.join(jord::linux::probe::TEST_MACHINE),

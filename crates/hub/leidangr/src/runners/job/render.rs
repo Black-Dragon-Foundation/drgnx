@@ -71,6 +71,9 @@ fn requeue(r: &Requeue) -> std::borrow::Cow<'static, str> {
             "its attempt stalled (no progress for its stall limit); it runs once more"
         }
         Requeue::Setup => "its attempt could not start on its runner (infra: setup); it runs again",
+        Requeue::DiskFull => {
+            "its runner stopped it because the disk was full (infra: disk); it runs again when there is space"
+        }
         Requeue::NotStarted => "the jobs service restarted before its start here, which never ran",
         Requeue::HubRestarted => "the jobs service restarted; it is still queued",
         Requeue::Rebooted => "its machine started again while it was frozen: it runs again",

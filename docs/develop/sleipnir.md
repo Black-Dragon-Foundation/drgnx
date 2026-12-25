@@ -2969,10 +2969,11 @@ attempts whose record counts), whatever the reads say. `SystemHost` reads the co
 - containers of its prefix labelled `drgnx.runner=<hub id>` whose `drgnx.job` attempt doesn't run, the job's
   container (`<prefix>-<run id>`) before its relay sidecar (`<prefix>-px-<run id>`): `jobs::sweep::leftovers`, the
   sweep the hub shares, over `podman ps -a --format json` (a running job's sidecar stays). An attempt keeps its
-  containers while it is held; while its folder of this hub is read alive and its slice `drgnx-runner-work-<run
+  containers while it is held; while its folder of this hub is read alive and its record names no unit yet (the listing of
+  its units makes a container before the slice is up); while that folder is alive and its slice `drgnx-runner-work-<run
   id>.slice` is up (`cleanup::slices`, from `systemctl --user list-units`; when that can't be asked, the folders alone
   decide); and, with no folder of this hub read, while its slice is up or the slices couldn't be listed. A labelled
-  container whose slice is gone is an orphan and goes. A container without the label is never touched (the user's own
+  container of a started attempt whose slice is gone is an orphan and goes. A container without the label is never touched (the user's own
   containers, whatever their name);
 - this hub's ended units (named in its own attempt records) still loaded;
 - the slice `drgnx-runner-work-<run id>.slice` (and the timing slice `drgnx-runner-timing-<run id>.slice`) of an

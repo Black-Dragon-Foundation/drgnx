@@ -321,6 +321,43 @@ fn a_build_that_waits_for_the_disk_names_the_results_that_stay() {
     });
 }
 
+// [D] (the fleet's full disk row: the stage over the result was never offered, so nothing freed the disk) A disk between
+// half of its stop floor and the floor: a build is held off, and a job over a result is given to the runner. One that the
+// runner refused under half goes again when the disk is over half, not at the whole floor
+#[test]
+fn a_job_over_a_result_is_offered_on_a_disk_that_holds_a_build() {
+    with_runners(&["r1"], |_, q| {
+        q.submit_on_owner(build("b1"), 100);
+        built_on(q, "r1", "b1", 101);
+        let results = vec![HeldResult {
+            name: Name::new("b1", "target"),
+            key: KEY.into(),
+        }];
+        frame(q, "r1", Frame::Held { results }, 102);
+        let disk = |free_gib: u64, now: u64| {
+            set_disk("r1", free_gib * 1024, 20 * 1024);
+            ready(q, "r1", 8000, &[], &[], now);
+        };
+        disk(15, 103);
+        q.submit_on_owner(build("b2"), 103);
+        q.tick(103);
+        assert_eq!(machine_of(q, "b2"), None);
+        q.submit_on_owner(dependent("x1", "b1", Some("r1")), 104);
+        place_on(q, "r1", "x1", 104);
+        assert_eq!(machine_of(q, "b2"), None, "the build waits");
+        let under_half = WaitReason::DiskFloorStop {
+            free_mib: 9 * 1024,
+            stop_mib: 10 * 1024,
+        };
+        refused(q, "r1", "x1", under_half, 105);
+        disk(9, 106);
+        q.tick(106);
+        assert_eq!(machine_of(q, "x1"), None);
+        disk(12, 107);
+        place_on(q, "r1", "x1", 107);
+    });
+}
+
 /// Job ID over the build FROM (on the runner ON), for a machine with the feature `lab`.
 fn lab_job(id: &str, from: &str, on: Option<&str>) -> Submit {
     let mut s = dependent(id, from, on);

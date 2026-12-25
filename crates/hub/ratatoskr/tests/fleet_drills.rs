@@ -1225,7 +1225,8 @@ mod drill {
     }
 
     /// [C] The runner's disk falls below its floor during a job (its folder's figures, as a test build reads them):
-    /// the job's helper stops it with `infra: disk`, the guard's verdict, never `red`; the link stays up.
+    /// the job's helper stops it for the disk, never `red`, and it waits for space: it runs again when the figures say that
+    /// there is some. The link stays up.
     #[test]
     #[ignore = "fleet"]
     fn disk_full_during_a_job() {
@@ -1238,21 +1239,39 @@ mod drill {
                 d.link().await;
                 d.submit(d.job(
                     "xdisk",
-                    "echo parked; while :; do echo grows; sleep 1; done",
+                    "echo parked; while [ ! -e /tmp/gate ]; do echo grows; sleep 1; done",
                     &[],
                 ));
                 d.parked(b, "xdisk").await;
+                let disk = |figures: &str| {
+                    let to = format!("{}/test-machine.json", d.root);
+                    sh(b, "r1", &format!("printf %s '{figures}' > {to}"));
+                };
                 // under the stop floor, 2 % of the 200 GB that the folder's figures give
                 let full = QUIET_MACHINE.replace("\"disk_free_gb\": 100", "\"disk_free_gb\": 1");
-                sh(
-                    b,
-                    "r1",
-                    &format!("printf %s '{full}' > {}/test-machine.json", d.root),
-                );
+                disk(&full);
+                d.drive("xdisk waits for the disk", |q, _, _| {
+                    let row = q.row_on_owner("xdisk")?;
+                    row.waiting.filter(|w| w.contains("disk"))
+                })
+                .await;
+                assert!(d.outcomes.is_empty(), "{:?}", d.outcomes);
+                disk(QUIET_MACHINE);
+                d.drive("xdisk runs again", |q, _, _| {
+                    let row = q.row_on_owner("xdisk")?;
+                    (row.attempt == Some(2) && row.waiting.is_none()).then_some(())
+                })
+                .await;
+                skuld::wait_until("its container is up", WAIT, || {
+                    let name = format!("name=^{}-xdisk_2", d.prefix);
+                    let up = sh(b, "r1", &format!("podman ps -q --filter '{name}'"));
+                    (!up.trim().is_empty()).then_some(())
+                });
+                d.release(b, "xdisk");
                 let (attempt, result) = d.done("xdisk").await;
                 assert_eq!(
                     (attempt, &result["verdict"]),
-                    (1, &json!({"Infra": forseti::classify::infra::DISK})),
+                    (2, &json!("Pass")),
                     "{result}"
                 );
                 assert!(d.lost.is_empty(), "{:?}", d.lost);

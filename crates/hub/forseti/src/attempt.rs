@@ -452,9 +452,11 @@ pub struct DiskRoom {
 }
 
 impl DiskRoom {
-    /// Why a job that needs NEED_MIB of disk may not be given here, if this disk does not cover it.
-    pub fn hold(&self, need_mib: u64) -> Option<crate::model::WaitReason> {
-        crate::disk::hold::disk_hold(self.free_mib, need_mib, 0, self.stop_mib)
+    /// Why a job that needs NEED_MIB of disk may not be given here, if this disk does not cover it. LOW: the job may use
+    /// the lower half of the stop floor ([`crate::disk::hold::low`]).
+    pub fn hold(&self, need_mib: u64, low: bool) -> Option<crate::model::WaitReason> {
+        let stop = crate::disk::hold::floor_of(self.stop_mib, low);
+        crate::disk::hold::disk_hold(self.free_mib, need_mib, 0, stop)
     }
 }
 
@@ -875,7 +877,9 @@ mod tests {
             free_mib: 10_000,
             stop_mib: 4_000,
         };
-        assert!(d.hold(6_000).is_none());
-        assert!(d.hold(6_001).is_some());
+        assert!(d.hold(6_000, false).is_none());
+        assert!(d.hold(6_001, false).is_some());
+        assert!(d.hold(8_000, true).is_none());
+        assert!(d.hold(8_001, true).is_some());
     }
 }

@@ -532,7 +532,8 @@ impl Queue {
     /// Runner NAME said a state that lets more in (more free memory or disk, the stop over), with FREE_MIB free for jobs
     /// and its DISK: only the refusals that depend on the room may end, and each only when the new state covers it: no
     /// room for the memory when FREE_MIB covers its need, the disk need when the disk covers it with its reserve above
-    /// the stop floor, the stop floor when the disk is back at it. A rise that stays below a held job's need keeps it
+    /// the stop floor, the stop floor when the disk is back at it (the floor that the refusal names: a job over a result has
+    /// half of the disk's). A rise that stays below a held job's need keeps it
     /// held (the NoRoom loop, 2026-12-20: every jitter of free memory gave back jobs that need far more, each refused
     /// again about once a second). Every other refusal ends with its own event (a finish there, a core more free, a new
     /// link, and a disk report for the disk's state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
@@ -550,12 +551,16 @@ impl Queue {
                 WaitReason::DiskNeed {
                     need_mib,
                     reserved_mib,
+                    stop_mib,
                     ..
                 } => disk.is_none_or(|d| {
-                    forseti::disk::hold::disk_hold(d.free_mib, *need_mib, *reserved_mib, d.stop_mib)
+                    let stop = d.stop_mib.min(*stop_mib);
+                    forseti::disk::hold::disk_hold(d.free_mib, *need_mib, *reserved_mib, stop)
                         .is_some()
                 }),
-                WaitReason::DiskFloorStop { .. } => disk.is_none_or(|d| d.free_mib < d.stop_mib),
+                WaitReason::DiskFloorStop { stop_mib, .. } => {
+                    disk.is_none_or(|d| d.free_mib < d.stop_mib.min(*stop_mib))
+                }
                 _ => true,
             });
         }
@@ -1103,9 +1108,7 @@ impl Queue {
                         .map(|m| m.what.clone())
                         .collect();
                     c.facts.limits = limits;
-                    // the probe's facts carry the free space only: the floor is its 20 GB part; an answer without
-                    // facts has no reading of it (never 0 GB)
-                    c.facts.disk_free_gb = facts.map(|f| f.disk_free_gb);
+                    c.facts.facts = facts.is_some();
                 }
                 return;
             }

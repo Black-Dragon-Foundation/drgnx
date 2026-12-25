@@ -115,6 +115,9 @@ pub enum Requeue {
     /// WHO`, `oomd/killed`): it goes back to the queue on the count of [`Requeue::Setup`]
     /// ([`super::transition::infra_retry`]).
     Killed(String),
+    /// Its runner stopped it because the disk was under its stop floor (`infra: disk`): that says nothing of the job. It
+    /// waits for space, on the count of [`Requeue::Setup`] ([`super::transition::infra_retry`]).
+    DiskFull,
 }
 
 /// Why a job is held before it may be placed.

@@ -1,7 +1,7 @@
 //! Admission's machine checks: the rules of a start that no memory or pressure figure decides. The runner's controller
 //! (`crate::control`) decides memory, CPU and pressure (the allocator design, 5.3); this decides the rest.
 
-use crate::disk::hold::{disk_hold, floor_of};
+use crate::disk::hold::{self, disk_hold, floor_of};
 use crate::model::{Job, Lane, Limits, MachineState, WaitReason};
 
 /// The timing lane (design §5.6): an island run needs the machine's island, free; a whole-machine run needs the
@@ -65,8 +65,7 @@ fn disk(job: &Job, m: &MachineState, limits: &Limits) -> Result<(), WaitReason> 
     // the stop floor stays free after the job's need and the need of the jobs admitted before it that have not written
     // yet; the floor is the runner's policy (`limits.disk_stop_gb`), a pass that runs holds nothing
     let mib = |gib: u64| gib.saturating_mul(1024);
-    let over_a_result = job.spec.derived.start_from.is_some();
-    let stop = floor_of(mib(limits.disk_stop_gb), over_a_result);
+    let stop = floor_of(mib(limits.disk_stop_gb), hold::low(&job.spec));
     match disk_hold(
         mib(m.disk_free_gb),
         mib(u64::from(job.spec.disk_gib)),
@@ -203,11 +202,16 @@ mod tests {
             may_build: false,
             fresh_only: None,
         });
+        // a runner with a new bundle takes no job before its canary passed
+        let mut canary = job("c", Priority::P1, 0);
+        canary.spec.kind = crate::Kind::Canary;
         m.disk_free_gb = 15;
         assert!(machine_checks(&build, &m, &lim).is_err());
         assert_eq!(machine_checks(&tests, &m, &lim), Ok(()));
+        assert_eq!(machine_checks(&canary, &m, &lim), Ok(()));
         m.disk_free_gb = 9;
         assert!(machine_checks(&tests, &m, &lim).is_err());
+        assert!(machine_checks(&canary, &m, &lim).is_err());
     }
 
     #[test]

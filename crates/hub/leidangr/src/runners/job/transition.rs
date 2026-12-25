@@ -29,6 +29,10 @@ pub fn stall_retry(job: &Job, verdict: &Verdict, max: u32) -> bool {
 /// the same count: a build makes the same files on each run, so a kill says nothing of it (the runner faults of
 /// 2026-12-20: a `hub-grammars` build killed under load failed the check that waited on it). A killed command still
 /// ends: its tests may be what made the kill.
+///
+/// A job that its runner stopped because the disk was under its stop floor (`disk`) goes back too, of any kind: the disk was
+/// full of what other jobs need. It is offered when there is space, and the count ends one that fills the disk each time. A
+/// job that wrote more than its own `disk_gib` says so in its reason, and ends.
 pub fn infra_retry(job: &Job, verdict: &Verdict, max: u32) -> bool {
     use forseti::classify::infra;
     let Verdict::Infra(why) = verdict else {
@@ -39,7 +43,7 @@ pub fn infra_retry(job: &Job, verdict: &Verdict, max: u32) -> bool {
     job.spec.restartable
         && !matches!(job.kind, Kind::Server | Kind::Canary)
         && job.infra_requeues < max
-        && (why == infra::SETUP || (killed && job.kind == Kind::Build))
+        && (why == infra::SETUP || why == infra::DISK || (killed && job.kind == Kind::Build))
 }
 
 /// Whether VERDICT is the end of an attempt of JOB that its runner stopped because the tool compiled, although the job
@@ -1124,6 +1128,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             | Phase::Detached { .. },
             Event::Verdict { verdict, .. },
         ) if infra_retry(job, verdict, ctx.infra_setup_max) => Ok(requeue(match verdict {
+            Verdict::Infra(why) if why == forseti::classify::infra::DISK => Requeue::DiskFull,
             Verdict::Infra(why) if why != forseti::classify::infra::SETUP => {
                 Requeue::Killed(why.clone())
             }

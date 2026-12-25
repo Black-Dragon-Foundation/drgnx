@@ -614,7 +614,8 @@ impl Queue {
         if let Some(reason) = held {
             return Some(reason.wait_reason(rd.state.mode));
         }
-        if let Some(why) = rd.disk.and_then(|d| d.hold(disk_need_mib)) {
+        let low = job.is_some_and(|(j, ..)| forseti::disk::hold::low(&j.spec));
+        if let Some(why) = rd.disk.and_then(|d| d.hold(disk_need_mib, low)) {
             return Some(why);
         }
         None
@@ -686,7 +687,8 @@ impl Queue {
             });
         };
         let disk_mib = u64::from(spec.disk_gib) * 1024;
-        if let Some(why) = rd.disk.and_then(|d| d.hold(disk_mib)) {
+        let low = forseti::disk::hold::low(spec);
+        if let Some(why) = rd.disk.and_then(|d| d.hold(disk_mib, low)) {
             return Err(why);
         }
         let est = st.estimate_on(

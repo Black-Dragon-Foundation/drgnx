@@ -293,7 +293,7 @@ fn fleet_fixture_a_test_stage_starts_from_its_build_and_compiles_nothing() {
             let start = p.start_of(b, job("test"));
             assert_eq!(start, (Some(build.clone()), Some(0), parts), "{tag}: {all}");
             let (_, log) = p.cli(b, &["jobs", "log", job("test")]);
-            assert!(log.contains("test run"), "{tag}: the tests ran: {log}");
+            assert!(log.contains("tests run"), "{tag}: the tests ran: {log}");
             for word in ["Compiling", "Dirty", "drgnx: not fresh"] {
                 assert!(!log.contains(word), "{tag}: the test stage compiled: {log}");
             }

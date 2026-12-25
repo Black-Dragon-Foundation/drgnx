@@ -5176,7 +5176,9 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   healthy one is proven. A count, never a timer. Only `setup` is sent back, and, for an artifact's build that may run
   again, a kill on the runner's side (`killed`, `killed from outside: WHO`, `oomd/killed`; reason `Requeue::Killed`, on
   the same count): a build makes the same files on each run, so the kill says nothing of it. A killed command still
-  ends. `sync`, `image`, `disk` and the other infra ends still end the job and strike. The runner's controller writes
+  ends. A job of any kind that its runner stopped because the disk was under its stop floor (`disk`; `Requeue::DiskFull`)
+  goes back on the same count and waits for space; it is no strike. `sync`, `image` and the other infra ends still end the job
+  and strike. The runner's controller writes
   its own reason: a unit it killed (shed, the one-job kill) that ends before job-exec wrote a result ends `shed`
   (`serve::pump`, read from the attempt's control record), never `killed`.
 - **Late results** (L8): an attempt whose job was requeued that still finishes is `KeepLate`: its log, patch, outputs
@@ -5530,7 +5532,9 @@ of each of their checks. A build is offered only to the runners that can take ev
 is such a runner. A result on a runner that can never take its job (an earlier build that a check uses, a feature that was
 taken away) counts as lost when another runner can take both. No pass removes a needed result: on a full disk new builds wait
 (`jobs why` says how many results stay and for how many jobs), and the jobs over the results start in half of the stop floor,
-because their ends free the disk. `ResultOfOtherTree` ends the job as infra.
+because their ends free the disk (`forseti::disk::hold::low`, the one rule for the hub's placement, the runner's admission and
+the stop of running jobs; a health check's canary has it too, because a runner with a new bundle takes no job before one
+passed). `ResultOfOtherTree` ends the job as infra.
 `net_hosts` is what a container job's network grant reaches (its cell over the caps' hosts, as its
 proxy here allows them): a runner's `start` frame carries it, and the runner's proxy allows those hosts (it pins no
 name, so `pins` stay empty). `exec/start` lost `check_machine` and the agents' semaphore:
@@ -6111,9 +6115,11 @@ the output unpacked).
 ## Runners: health
 
 `runners/health.rs` (design §6.9). `is_strike(verdict, StrikeCtx {link_lost_today, link_stayed_up})` is the strike
-table: `infra: setup`, `sync`, `image`, `disk`, `killed` and `health check` always; `runner lost` the second time in a day
+table: `infra: setup`, `sync`, `image`, `killed` and `health check` always; `runner lost` the second time in a day
 (the day's count in the runner's fitness); `key not delivered` only on a link that stayed up; nothing else (reds, crashes, `oom`, `oomd/killed`, `killed from outside`,
-timeouts, `preempted`, evictions, cancels).
+timeouts, `preempted`, evictions, cancels). `infra: disk` is no strike, and a low disk is no part of the health check:
+the disk is full of what jobs need, admission holds each job that has no space, and a bench would stop the jobs whose ends
+free it.
 
 **The fitness record** (`runners/fitness.rs`, audit D2/M5: a bench ended with a hub restart, and the runner's state
 had 16 writers). A runner's `Fitness` is one record in jobs.db (`runner_health.fitness`, schema step 11): the health of
@@ -6160,14 +6166,14 @@ reaches the job layer), and the runner's clock from its last `pong`
 runner's `pong` echoes it and adds its own `now_ms`, and the session stamps t1 as it reads the pong (never at a tick
 or when the queue handles the event). The skew is `now_ms - (t0 + t1) / 2`, sure to within `(t1 - t0) / 2`
 (`health::skew_of`), so a slow link is never read as a skew. `judge(Facts)` passes only when all hold: the probe
-answered with nothing missing and no `check_limits` failure, 20 GB free (and 10 % where the size is known), the canary
+answered with its facts, nothing missing and no `check_limits` failure, the canary
 `Pass`, the clock within 2 s (`CLOCK_SKEW_S`) once the uncertainty is taken off; else it names every part that failed.
 A reading less sure than 5 s (`CLOCK_JUDGE_MAX_MS`) judges nothing: the check logs that it can't judge the clock
 (`health::clock_note`) and never benches for it. It judges once every answer is in,
 or after 120 s (`CHECK_WAIT_S`) with what it has. `judge` answers `Judged`: `Pass`, `Fail(why)` or `Unknown(why)`. A part
 that answered and failed is a `Fail`. A part that gave **no answer** is `Unknown`: a probe that did not come, a tool
 the runner killed at its bound (`hofr::Missing::late`: a `podman info` that took longer than 30 s, the
-caps check), no disk reading (`Facts::disk_free_gb` is none when the probe had no facts, never 0 GB), a canary that did
+caps check), a probe with no facts, a canary that did
 not finish, a clock not read, a canary the runner turned down for its own state (`Facts::turned_down`: on battery; the
 canary never ran, so it tells nothing of the runner's health, and a battery is never a fault: proof run ipf5 benched `local` for it). A
 check whose probe answered and whose canary was turned down is parked (`Facts::parked`): it has no time limit and ends by the event its refusal waits for (`Check::may_offer`: a refusal on battery waits for the runner's `state` to say another battery; any other typed refusal waits for the runner's next `state`, of a newer version; the canary is then offered again), by a lost link or by a pass. The runner admits a canary past the memory room (`serve::admit`: it is `true` in at most 256 MiB); its battery and disk checks still hold it. A `Fail` beats an `Unknown` (the check names only what failed). Every bench

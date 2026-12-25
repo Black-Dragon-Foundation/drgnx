@@ -106,7 +106,7 @@ fn says(b: &saman::Blocking, p: &Project, job: &str, word: &str) {
 
 /// Waits until JOB ended with a pass.
 fn passes(b: &saman::Blocking, p: &Project, job: &str) {
-    let end = until(b, p, &format!("{job} ends"), 200, |last| {
+    let end = until(b, p, &format!("{job} ends"), 90, |last| {
         *last = why(b, p, job);
         last.starts_with("ended").then(|| last.clone())
     });
@@ -152,14 +152,16 @@ fn two_checks_whose_builds_end_together_each_test_their_own() {
 }
 
 /// [D] (the power failures of the desktop, 19 to 23 December 2026) All processes of the runner are killed at one moment, in
-/// the middle of a build and then in the middle of its tests: `serve`, podman, the jobs. The build runs again, its tests
+/// the middle of a build and then in the middle of its tests: `serve`, podman, the jobs. Podman's pause process stays: it
+/// holds the user namespace, which the fleet's `runner` cannot make again after the kill (a real machine can). The build runs again, its tests
 /// start from the result that it left before the second kill, and nothing compiles in a test stage.
 #[test]
 #[ignore = "fleet"]
 fn a_runner_whose_processes_all_die_keeps_the_results() {
     saman::entry(|b| {
         let p = slow(b, 5, 8);
-        let kill = "for i in $(pgrep -u $(id -u)); do [ $i != $$ ] || continue; \
+        let kill = "pause=$(cat /run/user/$(id -u)/libpod/tmp/pause.pid); \
+                    for i in $(pgrep -u $(id -u)); do [ $i != $$ ] && [ $i != $pause ] || continue; \
                     case $(cat /proc/$i/comm 2>/dev/null) in systemd | '(sd-pam)' | sshd* | dbus*) ;; \
                     *) kill -KILL $i 2>/dev/null ;; esac; done; true";
         let (build, tests) = start(b, &p, &p.wt, "cut");
@@ -214,7 +216,7 @@ fn a_full_disk_lets_the_tests_end_and_free_their_result() {
         disk(15);
         let stopped = until(b, &p, "the build waits", 60, |last| {
             *last = why(b, &p, &again);
-            last.contains("disk").then(|| last.clone())
+            (!last.starts_with("ended") && last.contains("GB free")).then(|| last.clone())
         });
         passes(b, &p, &tests);
         passes(b, &p, &late);
