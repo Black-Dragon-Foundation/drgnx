@@ -22,9 +22,9 @@ const AWAY: &str = "the jobs service is away";
 /// What a task or a person is told of a call that failed: no answer is named, not taken for an answer.
 fn failed(e: Error) -> villa::Error {
     if e.code == ErrorCode::Unavailable {
-        villa::Error::unavailable(AWAY)
+        villa::Error::unavailable(format!("{AWAY}: {}", e.message))
     } else {
-        villa::Error::invalid(e.message)
+        port::villa_of(e)
     }
 }
 

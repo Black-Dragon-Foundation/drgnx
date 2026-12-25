@@ -107,3 +107,22 @@ fn status_names_the_job_that_a_restart_would_cut() {
     })
     .unwrap();
 }
+
+// an error of the runner's store keeps its kind on the way to the hub: a wrong id is not an internal fault
+#[test]
+fn an_error_of_a_call_of_the_hub_keeps_its_kind() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let r = open_with(b, d.path(), hooks());
+            let params = json!({"id": "999", "machine": "local", "by": "user"});
+            let e = serve(&r, calls::MOVE, params)
+                .await
+                .expect("a call of the hub")
+                .expect_err("no such job");
+            let kind = crate::port::villa_of(e).kind();
+            assert_eq!(kind, villa::Kind::Invalid);
+        });
+    })
+    .unwrap();
+}

@@ -476,3 +476,54 @@ fn a_read_of_the_hub_has_a_bound() {
         assert_eq!(got.map_err(|e| e.kind()), Err(villa::Kind::Timeout));
     })
 }
+
+/// A hub that holds no key variable and has nothing else to say of a start.
+fn no_keys(method: &str) -> Result<Value, wire::Error> {
+    if method == hub::KEY_ENV_NAMES || method == hub::PROJECT_NAMES {
+        Ok(json!([]))
+    } else {
+        nothing(method)
+    }
+}
+
+// the hub asks again for a sealed start whose answer was lost: the service makes the job once, under the request's name
+#[test]
+fn a_sealed_start_that_is_asked_again_makes_no_second_job() {
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let tree = hub_dir.path().join("tree");
+        let made = tree.clone();
+        crate::clock::blocking(move |b| eitri::fs::create_dir_all(b, made).expect("made"))
+            .await
+            .expect("the tree");
+        let (front, inner, service, answered, _hub) = started(hub_dir.path(), no_keys).await;
+        answered.expect("the settings are taken");
+        let asked = json!({
+            "req": "r1",
+            "label": "gate",
+            "tree": tree,
+            "params": {"argv": ["true"], "cwd": tree, "local_only": true},
+        });
+        let ask = || {
+            let caller = runstav::service::LinkCaller {
+                class: runstav::registry::Class::User,
+                sid: None,
+                job: None,
+                conn_id: 0,
+            };
+            service.clone().forwarded(
+                1,
+                leidangr::port::calls::START_SEALED.into(),
+                asked.clone(),
+                Some(caller),
+            )
+        };
+        let first = ask().await.expect("started").result;
+        let second = ask().await.expect("answered").result;
+        assert_eq!(first["id"], second["id"]);
+        let jobs = inner.runner.list(None, false).await.expect("the jobs");
+        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}

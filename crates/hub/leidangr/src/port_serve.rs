@@ -1,7 +1,7 @@
 //! The service's side of the hub's own job calls ([`crate::port::calls`]), over the service's runner.
 
 use crate::exec::{Runner, ends};
-use crate::port::calls;
+use crate::port::{calls, wire_of};
 use crate::runners::queue::{Machine, Moved};
 use runstav::service::{Service, ServiceState};
 use runstav::wire::{Error, ErrorCode};
@@ -60,10 +60,6 @@ fn answer<T: Serialize>(value: T) -> Result<Value, Error> {
     serde_json::to_value(value).map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))
 }
 
-fn failed(e: villa::Error) -> Error {
-    Error::new(ErrorCode::Internal, e.message().to_string())
-}
-
 async fn answer_of(r: &Runner, method: &str, data: Value) -> Result<Value, Error> {
     let id = |data| params::<calls::Id>(data).map(|p| p.id);
     let on = |data| params::<calls::On>(data);
@@ -75,7 +71,7 @@ async fn answer_of(r: &Runner, method: &str, data: Value) -> Result<Value, Error
             let mut degraded: Vec<_> = r.store_missing().into_iter().collect();
             degraded.extend(q.local_degraded());
             answer(calls::Status {
-                busy: q.unended_jobs().await.map_err(failed)?,
+                busy: q.unended_jobs().await.map_err(wire_of)?,
                 degraded,
             })
         }
@@ -128,12 +124,12 @@ async fn answer_of(r: &Runner, method: &str, data: Value) -> Result<Value, Error
         calls::PREFER => {
             let p: calls::Prefer = params(data)?;
             let to = Machine::parse(Some(&p.machine));
-            answer(r.prefer(&p.session, to).await.map_err(failed)?)
+            answer(r.prefer(&p.session, to).await.map_err(wire_of)?)
         }
         calls::MOVE => {
             let p = on(data)?;
             let to = Machine::parse(Some(&p.machine));
-            let moved = r.move_job(&p.id, to, &p.by).await.map_err(failed)?;
+            let moved = r.move_job(&p.id, to, &p.by).await.map_err(wire_of)?;
             answer(match moved {
                 Moved::Requeued => calls::Moved::Requeued,
                 Moved::Same => calls::Moved::Same,
@@ -143,7 +139,7 @@ async fn answer_of(r: &Runner, method: &str, data: Value) -> Result<Value, Error
         _ => {
             let p = on(data)?;
             let to = Machine::parse(Some(&p.machine));
-            answer(r.restart_on(&p.id, to, &p.by).await.map_err(failed)?)
+            answer(r.restart_on(&p.id, to, &p.by).await.map_err(wire_of)?)
         }
     }
 }

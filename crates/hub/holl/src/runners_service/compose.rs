@@ -11,8 +11,9 @@ use crate::link::Link;
 use crate::service_child::{Handler, Served};
 use crate::services::{Boxed, Needs};
 use hattr::View;
+use leidangr::exec::methods::{SealedRun, start_as};
 use leidangr::exec::{Events, Hooks, Runner, SessionMachines, Work};
-use leidangr::port::{self, hub, service, service_events};
+use leidangr::port::{self, calls, hub, service, service_events};
 use leidangr::runners::queue::SendMode;
 use norn::write::exec::{ExecEnd, ExecNew};
 use runstav::service::{LinkCaller, SETTINGS};
@@ -420,6 +421,36 @@ impl SessionMachines for Inner {
 }
 
 impl Inner {
+    /// The hub's sealed start ([`calls::START_SEALED`]), made by CALLER as its call HANDLE: one job for one request.
+    async fn sealed_start(
+        &self,
+        handle: port::Handle,
+        params: Value,
+        caller: LinkCaller,
+    ) -> Result<Served, wire::Error> {
+        let asked: calls::SealedStart = serde_json::from_value(params)
+            .map_err(|e| wire::Error::new(ErrorCode::InvalidParams, e.to_string()))?;
+        let gate = SealedRun {
+            tree: asked.tree,
+            label: asked.label,
+            request: Some(asked.req),
+        };
+        // boxed: the start holds a whole job across its awaits
+        let started = Box::pin(start_as(
+            self,
+            &handle,
+            &caller_of(caller),
+            asked.params,
+            Some(&gate),
+        ))
+        .await?;
+        Ok(Served {
+            result: serde_json::to_value(started).map_err(internal)?,
+            ignored: Vec::new(),
+            generation: self.generation(),
+        })
+    }
+
     /// A row that the hub forwarded as its call HANDLE, made by CALLER.
     async fn row(
         &self,
@@ -436,12 +467,7 @@ impl Inner {
         };
         let row = runstav::registry::find(method).ok_or_else(no_row)?;
         let (params, ignored) = (row.decode)(params)?;
-        let caller = stofn::caller::Caller {
-            class: caller.class,
-            sid: caller.sid,
-            job: caller.job,
-            conn_id: caller.conn_id,
-        };
+        let caller = caller_of(caller);
         let result = leidangr::rows::serve(self, &handle, &caller, params)
             .await
             .ok_or_else(no_row)??;
@@ -450,6 +476,15 @@ impl Inner {
             ignored,
             generation: self.generation(),
         })
+    }
+}
+
+fn caller_of(caller: LinkCaller) -> stofn::caller::Caller {
+    stofn::caller::Caller {
+        class: caller.class,
+        sid: caller.sid,
+        job: caller.job,
+        conn_id: caller.conn_id,
     }
 }
 
@@ -472,6 +507,12 @@ impl Handler for Jobs {
     ) -> Boxed<'static, Result<Served, wire::Error>> {
         let inner = self.0.clone();
         Box::pin(async move {
+            // the hub's own start of a sealed job has its caller, and is no row of a client
+            if method == calls::START_SEALED
+                && let Some(caller) = caller.clone()
+            {
+                return inner.sealed_start(id, params, caller).await;
+            }
             if let Some(caller) = caller {
                 return inner.row(id, &method, &params, caller).await;
             }

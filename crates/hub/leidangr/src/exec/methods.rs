@@ -311,6 +311,19 @@ pub async fn start_as<H: Host>(
     p: StartParams,
     gate: Option<&SealedRun>,
 ) -> Result<Started, Error> {
+    // the label names the job in its starter
+    if let Some(g) = gate
+        && (g.label.is_empty()
+            || !g
+                .label
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    {
+        return Err(crate::agents::session::invalid(
+            "label",
+            "a sealed job's label: letters, digits, - and _",
+        ));
+    }
     let request = request_of(gate, &p)?;
     // asked again after the job was made: its gates judged it then
     if let Some(request) = &request

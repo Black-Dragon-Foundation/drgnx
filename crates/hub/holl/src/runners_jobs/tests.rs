@@ -15,6 +15,7 @@ enum Does {
     Answers(Value, u64),
     Hangs,
     EndsTheLink,
+    Fails(villa::Kind),
 }
 
 /// A jobs service that answers as its test says, and keeps what it was asked.
@@ -54,6 +55,9 @@ impl Handler for Double {
         let link = saman::lock(&self.link).clone();
         Box::pin(async move {
             match does {
+                Does::Fails(kind) => {
+                    Err(port::wire_of(villa::Error::new(kind, "the job moved on")))
+                }
                 Does::EndsTheLink => {
                     link.expect("linked").close();
                     std::future::pending().await
@@ -344,6 +348,20 @@ fn a_job_end_of_the_service_reaches_the_hubs_reader() {
             .expect("told")
             .expect("open");
         assert!(matches!(told, crate::live_jobs::Told::Done(d) if d.id == "1"));
+        tree.stop(&saman::Cancel::new()).await;
+    });
+}
+
+// what the service refuses keeps its kind: "changed since you read it" is not a wrong request
+#[test]
+fn an_error_of_the_service_keeps_its_kind() {
+    crate::clock::on_virtual(async {
+        let double = Double::new(|_, _| Does::Fails(villa::Kind::Conflict));
+        let (services, tree) = with(&double).await;
+        let jobs = RunnerJobs::new(services.clone());
+        let e = jobs.get("1").await.expect_err("refused");
+        assert_eq!(e.kind(), villa::Kind::Conflict, "{}", e.message());
+        assert!(e.message().contains("moved on"), "{}", e.message());
         tree.stop(&saman::Cancel::new()).await;
     });
 }
