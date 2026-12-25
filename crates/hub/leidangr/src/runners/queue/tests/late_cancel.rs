@@ -5,10 +5,10 @@
 use super::*;
 use hofr::{AttemptInfo, AttemptState};
 
-type Heard = tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>;
+pub(super) type Heard = tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>;
 
 /// Job x1 of three listed rows, whose command takes the rows still to run.
-fn rows_job() -> Submit {
+pub(super) fn rows_job() -> Submit {
     let mut s = job("x1", Priority::P3, 64);
     s.spec.command = vec!["run".into(), ROWS.into()];
     s.place.suite = Some(Suite {
@@ -21,7 +21,7 @@ fn rows_job() -> Submit {
 }
 
 /// Runner NAME up at NOW, its hello listing ATTEMPTS as running: the frames it is sent, and the end it would answer on.
-fn up_heard(
+pub(super) fn up_heard(
     q: &Arc<Queue>,
     name: &str,
     attempts: &[&JobRef],
@@ -81,7 +81,7 @@ fn refused(b: &saman::Blocking, q: &Queue, runner: &str, r: &JobRef, now: u64) -
 }
 
 /// Job x1's attempt on RUNNER, placed, admitted and started at NOW.
-fn runs_on(q: &Queue, runner: &str, now: u64) -> JobRef {
+pub(super) fn runs_on(q: &Queue, runner: &str, now: u64) -> JobRef {
     assert_eq!(
         placed(q, now).as_deref(),
         Some(runner),
@@ -252,7 +252,7 @@ fn a_late_attempt_is_stopped_after_a_restart_of_the_hub() {
 
 /// Job S runs as attempt 1 on r1, whose link is lost past its grace, then as attempt 2 on r2, where it passes: the job has
 /// ended, and r1 was not heard from. Attempt 1.
-async fn ended_on_r2(b: &saman::Blocking, q: &TestQueue, s: Submit) -> JobRef {
+pub(super) async fn ended_on_r2(b: &saman::Blocking, q: &TestQueue, s: Submit) -> JobRef {
     let (_h1, _a1) = up_heard(q, "r1", &[], 100);
     q.submit_on_owner(s, 100);
     let r = runs_on(q, "r1", 100);
@@ -434,7 +434,7 @@ fn the_log_of_a_late_attempt_stays_keyed_after_its_job_has_ended() {
 }
 
 /// The kinds of the frames about a job on LINES, in order, up to a mark sent now.
-async fn told(
+pub(super) async fn told(
     b: &saman::Blocking,
     q: &Queue,
     runner: &str,
@@ -533,7 +533,7 @@ fn rows_from(q: &Queue, runner: &str, r: &JobRef, names: &[&str], now: u64) {
 }
 
 /// The user's trust in runner NAME is TRUST from now on (none: the runner is removed).
-fn trusted(q: &Queue, name: &str, trust: Option<RunnerTrust>) {
+pub(super) fn trusted(q: &Queue, name: &str, trust: Option<RunnerTrust>) {
     let name = name.to_string();
     q.core(move |st| match trust {
         Some(t) => st.runners.get_mut(&name).expect("the runner").r.trust = t,

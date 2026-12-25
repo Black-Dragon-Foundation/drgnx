@@ -367,6 +367,20 @@ While the service is down, nobody looks at the time box of a job that runs on th
 ends the job one minute after its time box. A Mac has no systemd: there the job goes on until the service runs again, and is
 then ended at once.
 
+## Keys
+
+A job names the keys that it needs, and each name must be on your list `runners.job-keys`. The hub keeps the values in its
+memory only. Before a job gets one, the hub looks at the list again. When you take a name off the list while a job waits for
+that key, the job ends with `key not delivered` and the reason. When you have not given the key yet, the job waits and
+drgnx asks you for it.
+
+`runners.origin-key` names the deploy key that a runner of yours fetches a private commit with. It is never a variable of
+a job. When it cannot be used, the commit goes from the hub's machine, and a notice and the last line of the log say why.
+A file in a repository can set neither of the two. A runner with the trust `shared` gets no key.
+
+`ratatoskr runner audit` shows which key was given for which job (`lease`, with the reason when it was refused), sent to
+which runner (`sent`), and read by the job (`use`). It never shows a value.
+
 ## Memory peaks
 
 Every runner job records its biggest processes by memory peak, sampled from its cgroup every 50 ms and read once more

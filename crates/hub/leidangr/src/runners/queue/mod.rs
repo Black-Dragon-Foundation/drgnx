@@ -54,6 +54,7 @@ mod hand;
 mod handle;
 mod inputs;
 mod jobs;
+mod keyed;
 mod kinds;
 mod live;
 mod owner;
@@ -1406,12 +1407,24 @@ impl Queue {
         b2: &saman::Blocking,
         cfg: QueueCfg,
     ) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
+        Self::for_test_keyed(b2, cfg, Arc::default())
+    }
+
+    /// [`Queue::for_test`] over KEYS.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test_keyed(
+        b2: &saman::Blocking,
+        cfg: QueueCfg,
+        keys: Arc<Keys>,
+    ) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
         // the open thread reads the clock its caller reads, and the owner, writer and file threads it starts read it too:
         // `saman::spawn_thread` carries it
-        let opened = saman::spawn_thread("runners-queue-for-test", move |b| Queue::open(b, cfg))
-            .and_then(|t| {
-                saman::join(b2, t).map_err(|_| villa::Error::internal("the queue's open panicked"))
-            });
+        let opened = saman::spawn_thread("runners-queue-for-test", move |b| {
+            Queue::open_keyed(b, cfg, keys)
+        })
+        .and_then(|t| {
+            saman::join(b2, t).map_err(|_| villa::Error::internal("the queue's open panicked"))
+        });
         match opened {
             Ok(Ok((owner, rx))) => {
                 let q = owner.share();
@@ -1651,118 +1664,6 @@ impl Queue {
             };
             self.keys.tell_event("notice", data);
         }
-    }
-
-    /// PAIRS held from now on, then [`Queue::keys_came_in`]. The names now held.
-    pub(super) fn take_keys_in(
-        &self,
-        b: &saman::Blocking,
-        st: &mut Core,
-        pairs: impl IntoIterator<Item = (String, secrecy::SecretString)>,
-        now: u64,
-    ) -> Vec<String> {
-        let held = self.keys.take(pairs);
-        self.keys_came_in(b, st, now);
-        held
-    }
-
-    /// The hub holds keys it did not hold before. Started attempts still waiting for one get it now; a keyed attempt
-    /// whose log waited for its keys (a hub restart) is attached again from where the hub's copy ends.
-    pub(super) fn keys_came_in(&self, b: &saman::Blocking, st: &mut Core, now: u64) {
-        let waiting: Vec<(String, u32)> = st.keyed.keys().cloned().collect();
-        for (job, attempt) in waiting {
-            self.send_keys(st, &job, attempt, now);
-        }
-        // the keyed attempts on runners with no redactor yet: once every key of theirs is held, their logs are taken
-        // in again
-        let mut attach = vec![];
-        for j in st.store.live_arcs() {
-            let Some(runner) = j.phase.runner() else {
-                continue;
-            };
-            if j.place.keys.is_empty() || !self.keys.missing(&j.place.keys).is_empty() {
-                continue;
-            }
-            let Some((attempt, a)) = st.attempts.current(&j.id) else {
-                continue;
-            };
-            if !a.state.open() || self.redactors().contains_key(&(j.id.clone(), attempt)) {
-                continue;
-            }
-            attach.push((j.id.clone(), attempt, a.nonce, runner.to_string()));
-        }
-        for (job, attempt, nonce, runner) in attach {
-            let r = JobRef {
-                job: job.clone(),
-                attempt,
-                nonce,
-            };
-            let Some(from) = self.new_redactor(b, st, &r, true) else {
-                continue;
-            };
-            if let Some(rr) = st.runners.get(&runner) {
-                rr.session.send(Frame::Attach {
-                    r,
-                    log_offset: from,
-                });
-            }
-        }
-    }
-
-    /// Sends JOB's started attempt ATTEMPT the keys it hasn't had yet (those the hub holds), and masks each in its log.
-    fn send_keys(&self, st: &mut Core, job: &str, attempt: u32, now: u64) {
-        let Some(q) = st.job(job) else {
-            st.keyed.remove(&(job.to_string(), attempt));
-            return;
-        };
-        let names = q.place.keys;
-        let Some(runner) = q.phase.runner().map(String::from) else {
-            return;
-        };
-        let Some(a) = st.attempts.attempt(job, attempt) else {
-            return;
-        };
-        let r = JobRef {
-            job: job.to_string(),
-            attempt,
-            nonce: a.nonce,
-        };
-        let sent = st
-            .keyed
-            .get(&(job.to_string(), attempt))
-            .cloned()
-            .unwrap_or_default();
-        let want: Vec<String> = names.into_iter().filter(|n| !sent.contains(n)).collect();
-        if want.is_empty() {
-            return;
-        }
-        let Some(rr) = st.runners.get(&runner) else {
-            return;
-        };
-        // masked before it can reach the job, so before it can reach its log
-        {
-            let mut red = self.redactors();
-            if let Some(rd) = red.get_mut(&(job.to_string(), attempt)) {
-                for v in want.iter().filter_map(|n| self.keys.value(n)) {
-                    rd.r.add(&v);
-                }
-            }
-        }
-        let link = |f: Frame| rr.session.send(f);
-        let to = keys::KeysTo {
-            link: &link,
-            runner: &runner,
-            trust: rr.r.trust,
-            allowed: &[],
-        };
-        let out = keys::send(to, &r, &want, &self.keys, now);
-        if let Some(why) = out.refused {
-            tracing::warn!("runners: {job}: {why}");
-        }
-        st.keyed
-            .entry((job.to_string(), attempt))
-            .or_default()
-            .extend(out.sent);
     }
 
     /// Writes the queue's own rows (OP) to `jobs.db` through the job store's connection, in one transaction.

@@ -399,9 +399,16 @@ impl Services {
             hub.zip(told)
                 .and_then(|(hub, caller)| hub.opened(id, &caller))
         });
-        // the calls that may wait long: each installs or looks over a machine
+        // the calls that may wait long: each works on a machine
         let within = (service == Service::Runners
-            && !matches!(method, "runners/add" | "runners/check" | "runners/upgrade"))
+            && !matches!(
+                method,
+                "runners/add"
+                    | "runners/check"
+                    | "runners/upgrade"
+                    | "runners/probe-host"
+                    | "runners/remove"
+            ))
         .then_some(crate::runners_port::CALL_WITHIN);
         match sent {
             Ok(answer) => {

@@ -5800,7 +5800,7 @@ shared runner; the shared runner fetches from origin; the shared overlay off by 
 
 `runners/keys.rs` and `runners/redact.rs` (design §6.3, §6.6; the user's side is docs/guide/runners.md, "Keys").
 
-**Naming a key.** `exec/start`'s `keys` (names) must each be on the project's `runners.job-keys`
+**Naming a key.** `exec/start`'s `keys` (names) must each be on the global `runners.job-keys`
 (`keys::on_the_project_list`, else invalid-params naming the key and the setting); a session's start also passes the
 matrix's `job.keys` (`gate_session_job`; Cautious and Balanced ask, Autonomous allows the manager and workers, chat
 never). The names go to `Placement::keys` and the spec; the job is `private+keys`. This machine is a candidate for a
@@ -5837,8 +5837,34 @@ command the user runs.
 its own `key` frame, only where `keys::trust_ok` (never `shared`; `my-cloud` only its list, empty until cloud runners
 come); each is a `key_sent` row. Keys taken later go to the started attempts still missing them. A `key-use` frame
 from an attempt the hub placed there becomes a `key_use` row, `runner_reported: true`. Rows go to memory (the last
-10 000) and to the graph (norn kind `key_sent` / `key_use`, written as `("hub", System)`); `runners/audit {job?, key?}`
-reads the graph, or memory when the graph can't be read.
+10 000) and to the graph (norn kind `key_sent` / `key_use` / `key_lease`, written as `("hub", System)`);
+`runners/audit {job?, key?}` reads the graph, or memory when the graph can't be read.
+
+**The leases of the jobs service.** The hub holds the keys (`runners/keys` and `runners/keys-held` are its own rows); the
+jobs service has none of them and leases a value for one job and one purpose (`port::hub::SECRET_LEASE`, a `LeaseAsk`):
+- *The names.* The feed `jobs-port/key-names` (`runners_port::keys::feed`) tells the service the names that the hub holds
+  and the list `runners.job-keys`, with a generation that moves with each `runners/keys`, each change of the list and
+  each change of a `runners.origin-key`. New names drop every lease (`runners::leases::Leases`), so a replaced value or a
+  name that left the list is asked for again.
+- *What the hub checks* (`runners_port::keys::lease`), at each lease: the form of the job's id; for the purpose `job`,
+  that the name is on the global `runners.job-keys`; for the purpose `origin`, that it is the global `runners.origin-key`
+  or that of the job's project (the user's levels: a repository's file sets neither); and that it holds the key. A key
+  of one purpose is never given for the other. The matrix's cell `job.keys` is asked once, at the start.
+- *The answer* carries the generation that it was made at. It can overtake the names, so the service waits for them, at
+  most 10 s, and uses a value only at the names that it was made from.
+- *The audit.* Each lease is a `key_lease` row with its purpose and its project; a refusal has the reason, and is one row
+  for each job, key, purpose and reason. The job and the project of a row are what the service said.
+- *When a value goes:* at the end of the job's attempt, at new names, at the service's stop and at the end of the link. A
+  mask that has the value lives as long as the log that it masks. None is leased for an ended job, so the log of its late
+  attempt is not taken in, nor for a `shared` runner.
+- *A refusal ends the wait.* The attempt is stopped and the job ends `infra: key not delivered` with the reason in its
+  log and its result, with no strike for the runner. A refused deploy key stops no job: the commit goes from the hub's
+  machine, and a notice and the last line of the log say why. A hub that goes away refuses nothing.
+
+This does not protect against a service that lies: the service has the values of its running jobs, and it can name a job
+or a project that is not the true one. The checks of the hub hold a mistake in the service, and keep each key that no
+setting of the user names out of it. A value that is replaced between two starts of the service is not masked in the rest
+of the log of an attempt that got the old one.
 
 **Redaction.** `QRoute::write_log` (the link's `Route` hook for `log` frames) runs a keyed attempt's chunks through its
 `Redactor` before they reach the hub's copy: every value sent masked in its raw, base64 (both alphabets, padded or not)

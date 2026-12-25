@@ -14,6 +14,7 @@ use hattr::View;
 use leidangr::exec::methods::{SealedRun, start_as};
 use leidangr::exec::{Events, Hooks, Runner, SessionMachines, Work};
 use leidangr::port::{self, calls, hub, service, service_events};
+use leidangr::runners::leases::Leases;
 use leidangr::runners::queue::SendMode;
 use norn::write::exec::{ExecEnd, ExecNew};
 use runstav::service::{LinkCaller, SETTINGS};
@@ -79,7 +80,7 @@ pub(super) fn compose(dir: &Path) -> Arc<Inner> {
         queue_settings: RwLock::new(None),
         generation: watch::channel(0).0,
         runner: Runner::with_bus(bus.clone()),
-        keys: Arc::default(),
+        keys: Arc::new(leidangr::runners::keys::Keys::leased()),
         bus,
         tree: saman::tree::Tree::strict("runners-service", saman::tree::Mode::InOrder),
         #[cfg(all(unix, not(target_os = "android")))]
@@ -98,12 +99,12 @@ pub(super) struct Inner {
     /// The generation of that view.
     generation: watch::Sender<u64>,
     pub(super) runner: Runner,
-    /// The job keys that the service holds for its jobs.
+    /// The job keys that the service leases for its jobs ([`super::keys`]).
     pub(super) keys: Arc<leidangr::runners::keys::Keys>,
     /// The service's own bus: its job store publishes there, and the hub is told of each of its stores.
     pub(super) bus: straumr::Bus,
     /// The owners of the registry's tasks, ended at prepare-stop.
-    tree: saman::tree::Tree,
+    pub(super) tree: saman::tree::Tree,
     #[cfg(all(unix, not(target_os = "android")))]
     pub(super) registry: OnceLock<Arc<leidangr::runners::registry::Registry>>,
     /// What the hub was told of the live jobs.
@@ -532,6 +533,10 @@ impl Handler for Jobs {
                     inner.open().await.map_err(internal)?;
                     Value::Bool(true)
                 }
+                port::KEY_NAMES => {
+                    inner.key_names(&params).map_err(internal)?;
+                    Value::Bool(true)
+                }
                 service::BUSY_IN => {
                     let asked: port::BusyIn = serde_json::from_value(params)
                         .map_err(|e| wire::Error::new(ErrorCode::InvalidParams, e.to_string()))?;
@@ -557,6 +562,7 @@ impl Handler for Jobs {
             tracing::warn!("the jobs service was linked two times");
             return;
         }
+        self.0.link_keys(&link);
         let bus = self.0.bus.clone();
         let wire = Line(link.clone());
         crate::clock::spawn_in(&self.0.tree, "runners:stores", async move {
@@ -569,11 +575,19 @@ impl Handler for Jobs {
     }
 
     fn event(&self, event: &str, data: Value) {
-        if event == SETTINGS
-            && let Err(e) = self.0.settings(&data)
-        {
-            tracing::warn!("the settings: {e}");
+        let taken = match event {
+            SETTINGS => self.0.settings(&data),
+            port::KEY_NAMES => self.0.key_names(&data),
+            _ => return,
+        };
+        if let Err(e) = taken {
+            tracing::warn!("{event}: {e}");
         }
+    }
+
+    fn ended(&self) -> bool {
+        self.0.keys.leases(Leases::unlinked);
+        false
     }
 
     fn prepare_stop(self: Arc<Self>) -> Boxed<'static, ()> {
@@ -582,6 +596,7 @@ impl Handler for Jobs {
             // the registry's links and the telling of the stores first, then the runner
             inner.tree.stop(&saman::Cancel::new()).await;
             inner.runner.prepare_stop().await;
+            inner.keys.leases(Leases::unlinked);
         })
     }
 }

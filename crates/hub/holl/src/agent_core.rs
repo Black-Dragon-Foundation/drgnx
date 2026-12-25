@@ -49,6 +49,8 @@ pub struct Core {
     pub exec: crate::exec::Runner,
     /// The job keys the user handed over, in memory only, and their audit (`runners/keys`).
     pub job_keys: std::sync::Arc<crate::runners::keys::Keys>,
+    /// Their names as the jobs service is told them.
+    pub job_key_names: std::sync::Arc<crate::runners_port::keys::Names>,
     pub runs: crate::runner::Runs,
     pub matrix: crate::matrix_gate::MatrixGate,
     pub timeline: crate::timeline::Timeline,
