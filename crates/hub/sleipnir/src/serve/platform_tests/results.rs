@@ -19,7 +19,7 @@ fn job(id: &str) -> JobRef {
 /// The build of the tree that has the key KEY.
 fn build(key: &str) -> forseti::JobSpec {
     let mut spec = spec_with_target();
-    spec.derived.result_key = Some(key.into());
+    spec.derived.result_key = key.into();
     spec
 }
 
