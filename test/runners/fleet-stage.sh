@@ -44,6 +44,8 @@ DEFAULT=(
 # that need it are its default list
 fixture_tools=${DRGNX_FLEET_FIXTURE_TOOLS:-}
 [ -z "$fixture_tools" ] || DEFAULT=(fleet::fleet_fixtures:: fleet::fleet_results::)
+# the row whose runner answers each session with a login banner has a fleet of its own: it is named alone
+banner=; [ "$#" != 3 ] || case $3 in fleet_link::transport::needs_login_from_*) banner=1 ;; esac
 # why a test (BIN::NAME, or the BIN of a row) does not run in this stage: no word when it runs. Such a test is never "ok"
 cannot_run() {
   case $1 in
@@ -51,6 +53,7 @@ cannot_run() {
     fleet::fleet_fixtures::* | fleet::fleet_results::*) [ -n "$fixture_tools" ] || echo "the \`fleet-fixtures\` stage runs it: it has the image of the fixtures' tools" ;;
     fleet::fleet_runners::watchdog::a_spot_notice_*) [ -n "$mock" ] || echo "it needs the mock cloud: name the row fleet::fleet_runners::" ;;
     fleet::fleet_real_path::a_filtered_run_of_an_output_keyed_*) echo "output keys are off until after v1 (docs/guide/job-packs.md)" ;;
+    fleet_link::transport::needs_login_from_*) [ -n "$banner" ] || echo "its runner answers each session with a login banner: name this row alone" ;;
     fleet_drills::*::a_set_spreads_*) echo "a timing test: it needs a quiet machine (drills.sh --timing)" ;;
   esac
 }
@@ -222,6 +225,7 @@ if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
   case " $* " in *" fleet_link::"*)
     export DRGNX_FLEET_RUNNER_OPTS="-v $top/test/runners/link/sshd-agent-forwarding.conf:/etc/ssh/sshd_config.d/05-link.conf:ro" ;;
   esac
+  [ -z "$banner" ] || export DRGNX_FLEET_RUNNER_OPTS="-v $top/test/runners/link/sshd-tailscale-check.conf:/etc/ssh/sshd_config.d/05-link.conf:ro"
   trap '$F down >/dev/null 2>&1 || true' EXIT
   echo "== fleet up"
   # the runner's root file system, copied to the job's disk: an overlay over the artifact folder itself is refused

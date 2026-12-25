@@ -237,6 +237,7 @@ tests can't run in this stage, and it says so, never `ok`:
 | `fleet::fleet_fixtures::`, `fleet::fleet_results::` | the `fleet-fixtures` stage runs it: it has the image of the fixtures' tools |
 | `fleet::fleet_hub::` | its hub runs inside a fake runner, not in the harness: `hub:fleet::fleet_hub::` runs it here |
 | the drills' `a_set_spreads_…` | a timing test: `drills.sh --timing`, on a quiet machine |
+| `fleet_link::transport::needs_login_from_a_forcecommand_banner` | its runner answers each session with a login banner: it runs here when it is the only row named |
 
 A row of `fleet_cloud` or `fleet::fleet_runners::` brings the mock cloud up too ("Cloud machines" above; the stage builds
 `ratatoskr-mock`): `fleet=fleet_cloud::` runs its five rows. A failed row prints the mock's words and each machine's.

@@ -83,16 +83,17 @@ async fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
     let dir = tempfile::tempdir().unwrap();
     let bundles: PathBuf = dir.path().join("bundles").join(std::env::consts::ARCH);
     eitri::fs::create_dir_all(b, &bundles).unwrap();
-    eitri::fs::copy(
-        b,
-        Path::new(&share).join("sleipnir"),
-        bundles.join("sleipnir"),
-    )
-    .expect("fleet.sh test puts sleipnir in the share");
-    // the other files of the bundle's list (the hub copies none of a bundle that lacks one; these runs use none of them)
+    // the real files of the bundle's list: the health check of a new runner runs a job with them
     let px = format!("drgnx-px-{}-linux-musl", std::env::consts::ARCH);
-    for name in ["drgnx-key", "drgnx-njosn", "drgnx-view", px.as_str()] {
-        eitri::replace_file(b, &bundles.join(name), b"unused").unwrap();
+    for name in [
+        "sleipnir",
+        "drgnx-key",
+        "drgnx-njosn",
+        "drgnx-view",
+        px.as_str(),
+    ] {
+        eitri::fs::copy(b, Path::new(&share).join(name), bundles.join(name))
+            .unwrap_or_else(|e| panic!("the stage puts {name} in the share: {e}"));
     }
     let (queue, events) = Queue::for_test(
         b,
@@ -204,6 +205,7 @@ mod registry {
                 // new bundle, which a tick starts, has passed
                 let q = h.queue.clone();
                 let events = &mut h.events;
+                let mut told = String::new();
                 skuld::wait_until_async("the runner ready in the queue", WAIT, || {
                     while let Ok(ev) = events.try_recv() {
                         if let LinkEvent::Lost { why, .. } = &ev {
@@ -212,7 +214,15 @@ mod registry {
                         q.on_link(ev, now());
                     }
                     q.tick(now());
-                    std::future::ready(q.runner_on_owner("rone").filter(|r| r.state.is_ready()))
+                    let r = q.runner_on_owner("rone").expect("rone's row");
+                    // the open step, in the log each time it changes; a health check that ended red ends the wait
+                    let text = r.state.text();
+                    if text != told {
+                        annall::eline!("rone: {text}");
+                        told.clone_from(&text);
+                    }
+                    assert!(!text.contains("health check failed"), "{text}");
+                    std::future::ready(r.state.is_ready().then_some(r))
                 })
                 .await;
                 h.reg.remove("rone").await.expect("remove");
