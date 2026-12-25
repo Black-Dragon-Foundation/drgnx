@@ -921,3 +921,50 @@ fn a_notice_for_the_user_is_in_the_text_of_every_tool_that_shows_files() {
         super::render(&q)
     );
 }
+
+/// An empty structural answer of a hub with no grammar for some language is not a "no": it says that it does not know. With
+/// every grammar there, the answer is the plain "no definitions" and "no usages".
+#[test]
+fn an_empty_answer_without_a_grammar_says_that_it_is_not_known() {
+    let answers = |lags: Value| {
+        let mut view = view();
+        view["lags"] = lags;
+        let fresh = json!({"files_pending": 0, "view": view});
+        let symbols = json!({"matched": "exact", "symbols": [], "fresh": fresh});
+        let named = json!({"matched": "exact", "symbols": [], "fresh": fresh,
+            "by_name": [{"name": "f", "matched": "exact", "symbols": []}]});
+        let outline = json!({"path": "b.rs", "lang": "rust", "entries": [], "fresh": fresh});
+        let usages = json!({"defined": [], "usages": [], "fresh": fresh});
+        [
+            render_symbols(&serde_json::from_value(symbols).unwrap()),
+            render_symbols(&serde_json::from_value(named).unwrap()),
+            render_outline(&serde_json::from_value(outline).unwrap()),
+            render_usages("f", &serde_json::from_value(usages).unwrap()),
+        ]
+    };
+    let why = "not known: this hub has no grammar for go, rust, so it did not look for definitions and uses in their \
+               files; `ratatoskr packs install` builds the grammars\n";
+    let missing = json!([{"why": "no-grammar", "files": ["go", "rust"], "more": 0}]);
+    let [symbols, named, outline, usages] = answers(missing);
+    assert!(symbols.starts_with(why), "{symbols}");
+    assert!(named.starts_with(&format!("f: {why}")), "{named}");
+    assert!(
+        outline.starts_with(&format!("b.rs (rust)\n{why}")),
+        "{outline}"
+    );
+    assert!(
+        usages.starts_with(&format!(
+            "f: no definition in the index; usages by name only\n{why}"
+        )),
+        "{usages}"
+    );
+
+    let [symbols, named, outline, usages] = answers(json!([]));
+    assert!(symbols.starts_with("no definitions\n"), "{symbols}");
+    assert!(named.starts_with("f: not found\n"), "{named}");
+    assert!(
+        outline.starts_with("b.rs (rust)\nno definitions\n"),
+        "{outline}"
+    );
+    assert!(usages.contains("\nno usages\n"), "{usages}");
+}

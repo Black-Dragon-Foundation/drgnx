@@ -16,7 +16,8 @@
 use hrafn::chunk::worker::{Launch, Started, WorkerSpec};
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -38,71 +39,174 @@ pub struct Sandboxed {
     sandbox: gleipnir::Sandbox,
     ctx: gleipnir::Context,
     exe: PathBuf,
+    /// Where the children's copies of their files lie ([`copies_root`]).
+    copies_root: PathBuf,
     /// Environment the worker gets besides its fixed one: tests' probes only.
     pub extra_env: Vec<(String, String)>,
 }
 
 impl Sandboxed {
-    /// A launcher on SANDBOX, for the hub binary EXE (the helper of the sandbox and the worker's program).
-    pub fn new(sandbox: gleipnir::Sandbox, ctx: gleipnir::Context, exe: PathBuf) -> Sandboxed {
+    /// A launcher on SANDBOX in the environment ENV, for the hub binary EXE (the helper of the sandbox and the worker's
+    /// program).
+    pub fn new(
+        b: &saman::Blocking,
+        sandbox: gleipnir::Sandbox,
+        env: &runstav::paths::Env,
+        exe: PathBuf,
+    ) -> Sandboxed {
         Sandboxed {
             sandbox,
-            ctx,
+            ctx: crate::sandbox::context(b, env),
             exe,
+            copies_root: copies_root(env),
             extra_env: Vec::new(),
         }
     }
+}
 
-    /// The worker's resource caps: 1 GiB of address space (a grammar that allocates without bound fails its allocations,
-    /// the worker dies, and the hub reads the file as text) and 64 open files. macOS refuses the field (Seatbelt has no
-    /// such limit to set), so a macOS worker has only the request deadline: documented in `docs/develop/packs.md`.
-    fn rlimits() -> Option<gleipnir::Rlimits> {
-        cfg!(target_os = "linux").then(|| gleipnir::Rlimits {
-            address_space: Some(1 << 30),
-            data: None,
-            cpu_seconds: None,
-            open_files: Some(64),
-        })
+/// The worker's resource caps: 1 GiB of address space (a grammar that allocates without bound fails its allocations,
+/// the worker dies, and the hub reads the file as text) and 64 open files. macOS refuses the field (Seatbelt has no
+/// such limit to set), so a macOS worker has only the request deadline: documented in `docs/develop/packs.md`.
+fn rlimits() -> Option<gleipnir::Rlimits> {
+    cfg!(target_os = "linux").then(|| gleipnir::Rlimits {
+        address_space: Some(1 << 30),
+        data: None,
+        cpu_seconds: None,
+        open_files: Some(64),
+    })
+}
+
+/// The spec of one child that loads a fetched grammar: see the module doc. READ is (the copy of) its library, for the
+/// load check the query files, and on macOS this binary; EXTRA_ENV is what it gets besides `PATH` and `LANG`.
+fn spec_of(
+    read: Vec<PathBuf>,
+    extra_env: &[(String, String)],
+    target: gleipnir::Target,
+) -> gleipnir::Spec {
+    let mut env = vec![
+        ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+        ("LANG".to_owned(), "C.UTF-8".to_owned()),
+    ];
+    env.extend(extra_env.iter().cloned());
+    gleipnir::Spec {
+        read,
+        write: vec![],
+        hide: vec![],
+        sockets: vec![],
+        binds: vec![],
+        home: None,
+        run: None,
+        env,
+        chdir: PathBuf::from("/"),
+        net: gleipnir::Net::None,
+        tmp: None,
+        layers: gleipnir::Layers::for_target(target),
+        extra_tcp_ports: vec![],
+        trace: gleipnir::Trace::Off,
+        browser: None,
+        rlimits: rlimits(),
+    }
+}
+
+/// Where the copies of a user's children lie: `<tmp>/drgnx-grammar-UID`, a private folder. It is no closed directory (as
+/// `<tmp>/drgnx-hub-UID` is).
+fn copies_root(env: &runstav::paths::Env) -> PathBuf {
+    crate::sandbox::tmp_dir(env).join(format!("drgnx-grammar-{}", env.uid))
+}
+
+/// The files of one child, copied out of the hub's own folders. The installed libraries and the pack job's work folder are
+/// in the data folder, which is closed to every sandbox; the child gets a copy, and the folder stays closed. The copies
+/// live as long as the child: [`Copies::end`] removes them.
+struct Copies {
+    dir: PathBuf,
+    /// The copies, in the order of the files asked for.
+    files: Vec<PathBuf>,
+}
+
+impl Copies {
+    /// FILES copied into a new private folder of ROOT.
+    fn make(b: &saman::Blocking, root: &Path, files: &[PathBuf]) -> Result<Copies, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let mut copies = Copies {
+            dir: root.join(name),
+            files: Vec::new(),
+        };
+        match copies.fill(b, root, files) {
+            Ok(()) => Ok(copies),
+            Err(e) => {
+                let why = format!(
+                    "the grammar's files were not copied to {}: {e}",
+                    copies.dir.display()
+                );
+                copies.end(b);
+                Err(why)
+            }
+        }
     }
 
-    /// The spec of one child that loads a fetched grammar: see the module doc. READ is its library, this binary (the
-    /// helper and the program) and, for the load check, the query files.
-    fn spec(&self, read: Vec<PathBuf>, target: gleipnir::Target) -> Result<gleipnir::Spec, String> {
-        let mut env = vec![
-            ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
-            ("LANG".to_owned(), "C.UTF-8".to_owned()),
-        ];
-        env.extend(self.extra_env.iter().cloned());
-        Ok(gleipnir::Spec {
-            read,
-            write: vec![],
-            hide: vec![],
-            sockets: vec![],
-            binds: vec![],
-            home: None,
-            run: None,
-            env,
-            chdir: PathBuf::from("/"),
-            net: gleipnir::Net::None,
-            tmp: None,
-            layers: gleipnir::Layers::for_target(target),
-            extra_tcp_ports: vec![],
-            trace: gleipnir::Trace::Off,
-            browser: None,
-            rlimits: Self::rlimits(),
-        })
+    fn fill(
+        &mut self,
+        _b: &saman::Blocking,
+        _root: &Path,
+        files: &[PathBuf],
+    ) -> std::io::Result<()> {
+        self.files = files.to_vec();
+        Ok(())
     }
+
+    /// Removes the copies: the child has ended.
+    fn end(self, b: &saman::Blocking) {
+        if let Err(e) = eitri::fs::remove_dir_all(b, &self.dir)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %self.dir.display(), error = %e, "could not remove the copies of a grammar");
+        }
+    }
+}
+
+/// A child that loads a fetched grammar, ready to start: its spawn spec, the status pipe's read end (to hold while the
+/// child runs) and its files (to end after it).
+struct Ready {
+    spec: draugr::Spec,
+    status: Option<OwnedFd>,
+    copies: Copies,
 }
 
 impl Sandboxed {
     /// The one policy for running a fetched grammar's library, whoever loads it (the parse worker, the pack sync's
-    /// load check): only the full tier, with a backend; the spec of [`Sandboxed::spec`]; this binary with ARGS under
-    /// it. The spawn spec and the status pipe's read end (to hold while the child runs). The refusal is a reason a
-    /// person reads.
+    /// load check): only the full tier, with a backend; the spec of [`spec_of`], which reads copies of FILES; this
+    /// binary under it, with the arguments that ARGS gives for the copies. The refusal is a reason a person reads.
+    fn prepared(
+        &self,
+        b: &saman::Blocking,
+        files: &[PathBuf],
+        args: impl FnOnce(&[PathBuf]) -> Vec<String>,
+    ) -> Result<Ready, String> {
+        let copies = Copies::make(b, &self.copies_root, files)?;
+        let args = args(&copies.files);
+        match self.invocation(b, copies.files.clone(), args) {
+            Ok((spec, status)) => Ok(Ready {
+                spec,
+                status,
+                copies,
+            }),
+            Err(e) => {
+                copies.end(b);
+                Err(e)
+            }
+        }
+    }
+
+    /// The child that reads READ and runs this binary with ARGS.
     ///
     /// On Linux the program is the helper, which bwrap binds at [`gleipnir::HELPER_INSIDE`] (this binary's own folder
     /// is a closed directory, so a spec cannot also read it); elsewhere it is this binary, read through the spec.
-    fn prepared(
+    fn invocation(
         &self,
         b: &saman::Blocking,
         mut read: Vec<PathBuf>,
@@ -124,7 +228,7 @@ impl Sandboxed {
             .sandbox
             .target()
             .ok_or("there is no sandbox backend here: a fetched pack's grammar does not run")?;
-        let spec = self.spec(read, target)?;
+        let spec = spec_of(read, &self.extra_env, target);
         let valid = gleipnir::validate(b, spec, &self.ctx, target).map_err(|r| r.message)?;
         let prepared = self
             .sandbox
@@ -140,19 +244,48 @@ impl Sandboxed {
 impl Launch for Sandboxed {
     fn start(&self, b: &saman::Blocking, w: &WorkerSpec) -> Result<Started, String> {
         // one file and nothing else: the library (the worker is this binary)
-        let read = vec![w.lib.clone()];
-        let args: Vec<String> = vec![
-            "hrafn-parse".into(),
-            "--lib".into(),
-            w.lib.to_string_lossy().into_owned(),
-            "--grammar".into(),
-            w.grammar.clone(),
-            "--sha256".into(),
-            w.sha256.clone(),
-        ];
-        let (mut dspec, status) = self.prepared(b, read, args)?;
+        let ready = self.prepared(b, std::slice::from_ref(&w.lib), |copies| {
+            vec![
+                "hrafn-parse".into(),
+                "--lib".into(),
+                copies[0].to_string_lossy().into_owned(),
+                "--grammar".into(),
+                w.grammar.clone(),
+                "--sha256".into(),
+                w.sha256.clone(),
+            ]
+        })?;
+        let Ready {
+            spec: mut dspec,
+            status,
+            copies,
+        } = ready;
         // the worker's stdin is the protocol's request end (a sandboxed one-shot reads /dev/null)
         dspec.stdin_null = false;
+        match Self::spawned(dspec, status) {
+            Ok(mut started) => {
+                let mut kill = started.kill;
+                let mut copies = Some(copies);
+                started.kill = Box::new(move || {
+                    kill();
+                    // after the end of the worker, once
+                    if let Some(copies) = copies.take() {
+                        runtime().drive(crate::clock::blocking(move |b| copies.end(b)));
+                    }
+                });
+                Ok(started)
+            }
+            Err(e) => {
+                copies.end(b);
+                Err(e)
+            }
+        }
+    }
+}
+
+impl Sandboxed {
+    /// The worker of DSPEC, started, once the sandbox said so on STATUS.
+    fn spawned(dspec: draugr::Spec, status: Option<OwnedFd>) -> Result<Started, String> {
         runtime().drive(async move {
             let mut child = draugr::spawn_pinned(dspec)
                 .await
@@ -314,7 +447,7 @@ fn sandboxed(b: &saman::Blocking, env: &runstav::paths::Env) -> Result<Sandboxed
             r.message
         )
     })?;
-    Ok(Sandboxed::new(sb, crate::sandbox::context(b, env), exe))
+    Ok(Sandboxed::new(b, sb, env, exe))
 }
 
 /// The launcher of the hub's fetched packs' workers: under this binary's sandbox (the full tier) or, where there is
@@ -340,16 +473,31 @@ pub fn check_launch(b: &saman::Blocking, env: &runstav::paths::Env) -> skald::jo
 /// [`check_launch`] on a given sandbox (the tests give one on a tier they choose).
 pub fn check_launch_on(sb: Sandboxed) -> skald::job::CheckLaunch {
     Arc::new(move |b, job| {
-        let mut read = vec![job.lib.clone()];
-        read.extend(job.queries.iter().map(|(_, p)| p.clone()));
-        let args = job
-            .args()
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        let (spec, status) = sb.prepared(b, read, args)?;
-        let hold = status.map(|fd| Box::new(fd) as Box<dyn std::any::Any + Send>);
-        Ok(skald::job::CheckStart { spec, hold })
+        let mut files = vec![job.lib.clone()];
+        files.extend(job.queries.iter().map(|(_, p)| p.clone()));
+        let ready = sb.prepared(b, &files, |copies| {
+            let mut job = job.clone();
+            job.lib = copies[0].clone();
+            for ((_, path), copy) in job.queries.iter_mut().zip(&copies[1..]) {
+                *path = copy.clone();
+            }
+            job.args()
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        })?;
+        let Ready {
+            spec,
+            status,
+            copies,
+        } = ready;
+        Ok(skald::job::CheckStart {
+            spec,
+            end: Box::new(move |b| {
+                drop(status);
+                copies.end(b);
+            }),
+        })
     })
 }
 
@@ -484,5 +632,73 @@ pub mod fixture {
             }],
             Arc::new(InProcess),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A home with the default folders: `~/.local/share/drgnx` is the data folder.
+    fn home(b: &saman::Blocking) -> (tempfile::TempDir, runstav::paths::Env) {
+        let dir = tempfile::Builder::new().prefix("prs-").tempdir().unwrap();
+        let top = eitri::fs::canonicalize(b, dir.path()).unwrap();
+        for d in ["home", "run", "t"] {
+            eitri::fs::create_dir_all(b, top.join(d)).unwrap();
+        }
+        let s = |rel: &str| top.join(rel).to_str().unwrap().to_owned();
+        let env = runstav::paths::Env::new(
+            &[
+                (stig::HOME_VAR, &s("home")),
+                (stig::SYSTEM_RUNTIME_VAR, &s("run")),
+                ("TMPDIR", &s("t")),
+                ("PATH", "/usr/bin:/bin"),
+            ],
+            rustix::process::geteuid().as_raw(),
+        );
+        (dir, env)
+    }
+
+    /// [D] `packs install` in the default data folder was refused: "is inside a closed directory". The pack job's work
+    /// folder and the installed libraries are in the data folder, and that folder stays closed: the child reads copies.
+    #[test]
+    fn a_library_in_the_data_folder_is_read_as_a_copy_and_the_folder_stays_closed() {
+        saman::entry(|b| {
+            let (_dir, env) = home(b);
+            let work = runstav::paths::data_dir(&env).join("grammars/.staging-1/.work-1");
+            let (lib, query) = (work.join("lib-rust/lib.so"), work.join("query-rust-0.scm"));
+            eitri::fs::create_dir_all(b, lib.parent().unwrap()).unwrap();
+            eitri::fs::write(b, &lib, "library").unwrap();
+            eitri::fs::write(b, &query, "query").unwrap();
+            let ctx = crate::sandbox::context_for(b, &env, None);
+            let target = gleipnir::Target::LinuxBwrap;
+            let valid = |read: Vec<PathBuf>| {
+                gleipnir::validate(b, spec_of(read, &[], target), &ctx, target)
+            };
+
+            let Err(refused) = valid(vec![lib.clone()]) else {
+                panic!("the data folder is open to a sandbox");
+            };
+            assert!(
+                refused.message.contains("closed directory"),
+                "{}",
+                refused.message
+            );
+
+            let copies = Copies::make(b, &copies_root(&env), &[lib, query]).unwrap();
+            if let Err(r) = valid(copies.files.clone()) {
+                panic!("{}", r.message);
+            }
+            let text: Vec<String> = copies
+                .files
+                .iter()
+                .map(|f| eitri::fs::read_to_string(b, f).unwrap())
+                .collect();
+            assert_eq!(text, ["library", "query"]);
+            let made = copies.files.clone();
+            copies.end(b);
+            assert!(made.iter().all(|f| !eitri::fs::present(b, f)));
+        })
+        .unwrap();
     }
 }

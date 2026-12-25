@@ -1365,3 +1365,63 @@ fn the_hub_says_that_an_overlay_holds_a_file_only_for_its_agents_process() {
     })
     .unwrap();
 }
+
+/// [D] A hub with no grammars said "no definitions" for a file full of them. Its answers say that it cannot know: the
+/// outline names the language of its file alone, a name that is not found names every language that was not parsed, and a
+/// read of a symbol says why there is none.
+#[test]
+fn a_hub_without_grammars_says_that_it_cannot_know() {
+    saman::entry(|b| {
+        let mut root = Root::new(b);
+        let p = |s: &str| root.dir.path().join(s);
+        let (lock, grammars) = (p("none.lock.toml"), p("none"));
+        eitri::fs::write(b, &lock, "schema = 1\n").unwrap();
+        eitri::fs::create_dir(b, &grammars).unwrap();
+        root.extra = vec![
+            ("DRGNX_PACK_LOCK".into(), lock.display().to_string()),
+            ("DRGNX_PACK_GRAMMARS".into(), grammars.display().to_string()),
+        ];
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(base_pass_done(b, &root, &proj));
+        let a = call(
+            &mut c,
+            1,
+            "search/outline",
+            json!({"root": proj, "path": "src/widget.rs"}),
+        );
+        assert_eq!(
+            a["result"]["fresh"]["view"]["lags"][0]["files"],
+            json!(["rust"]),
+            "{a}"
+        );
+        let text =
+            kvedja::mcp::render_outline(&serde_json::from_value(a["result"].clone()).unwrap());
+        assert!(
+            text.starts_with("src/widget.rs (rust)\nnot known: this hub has no grammar for rust,"),
+            "{text}"
+        );
+        let a = call(
+            &mut c,
+            2,
+            "search/symbols",
+            json!({"root": proj, "name": "make_widget"}),
+        );
+        let text =
+            kvedja::mcp::render_symbols(&serde_json::from_value(a["result"].clone()).unwrap());
+        assert!(!text.contains("no definitions"), "{text}");
+        assert!(text.contains("rust, shell, tsx, typescript,"), "{text}");
+        let a = call(
+            &mut c,
+            3,
+            "search/read",
+            json!({"root": proj, "symbol": "make_widget"}),
+        );
+        let said = a["error"].to_string();
+        assert!(said.contains("this hub has no grammar for"), "{a}");
+        hub.end(b);
+    })
+    .unwrap();
+}

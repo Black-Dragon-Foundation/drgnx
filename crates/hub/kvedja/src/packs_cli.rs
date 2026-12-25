@@ -628,6 +628,22 @@ mod tests {
         .unwrap();
     }
 
+    /// An install whose build fails leaves no `.staging-N` folder in `grammars/`.
+    #[test]
+    fn a_failed_build_leaves_no_staging_folder() {
+        saman::entry(|b| {
+            let d = std::env::temp_dir().join(format!("packs-staging-{}", std::process::id()));
+            let (grammars, none) = (d.join("grammars"), d.join("no-sources"));
+            let staging = grammars.join(".staging-1");
+            let e = build_builtin(b, &grammars, &staging, &["rust".into()], Some(&none))
+                .expect_err("there are no sources");
+            assert!(e.to_string().contains("there is no source"), "{e}");
+            assert!(!eitri::fs::present(b, &staging));
+            eitri::fs::remove_dir_all(b, &d).unwrap();
+        })
+        .unwrap();
+    }
+
     #[test]
     fn installing_a_removed_pack_by_name_takes_its_removal_back() {
         let old = lock_of("schema = 1\nremoved_packs = [\"go\", \"java\"]\n");

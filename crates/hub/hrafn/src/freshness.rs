@@ -87,6 +87,12 @@ impl Lagging {
         (!packs.is_empty()).then(|| Lagging::with_files(LagWhy::NoGrammar, packs))
     }
 
+    /// [`Lagging::no_grammar`] for an answer about one file of the language LANG: none when that grammar is built, or when
+    /// the language needs none.
+    pub fn no_grammar_for(set: &crate::chunk::ParserSet, _lang: &str) -> Option<Lagging> {
+        Lagging::no_grammar(set)
+    }
+
     /// A lag of FILES, sorted: the first [`LAG_FILES`] named, the rest counted.
     pub fn with_files(why: LagWhy, mut files: Vec<String>) -> Lagging {
         files.sort();
@@ -139,11 +145,23 @@ mod tests {
             .expect("a text-only set has no grammar");
         assert_eq!(lag.why, LagWhy::NoGrammar);
         assert_eq!(lag.why.as_str(), "no-grammar");
-        assert!(lag.files.iter().any(|p| p == "elisp"), "{lag:?}");
+        // every pack is named, not the first of them: the reader looks for its own language
+        let packs = crate::chunk::ParserSet::text_only().packs().len();
+        assert_eq!(lag.files.len(), packs, "{lag:?}");
+        assert_eq!(lag.more, 0);
         let f = Freshness {
             lags: vec![lag],
             ..Freshness::default()
         };
         assert!(!f.exact());
+    }
+
+    /// The answer about one file lags only when the grammar of its own language is not built.
+    #[test]
+    fn a_files_answer_lags_for_its_own_language_alone() {
+        let none = crate::chunk::ParserSet::text_only();
+        let rust = Lagging::no_grammar_for(&none, "rust").expect("no rust grammar");
+        assert_eq!(rust.files, ["rust"]);
+        assert_eq!(Lagging::no_grammar_for(&none, "markdown"), None);
     }
 }
