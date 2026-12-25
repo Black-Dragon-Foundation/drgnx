@@ -355,6 +355,69 @@ fn hub_stacks_returns_a_dump_path_during_a_stall() {
     .unwrap();
 }
 
+/// The queue of the jobs is in the jobs service's process: the hub's own `status` has none, the service's has it, and the
+/// two places where a person reads the hub's state have both: `hub op=status` of an outside agent, and the dump that the
+/// user asks for, which names the dump of the service too.
+#[test]
+fn status_and_the_dump_say_how_the_queue_of_the_jobs_service_is() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &socket);
+        let mut c = Client::open(b, &socket);
+        c.hello(b, &socket);
+        c.send(json!({"id": 1, "method": "services/list"}));
+        let (listed, _) = c.answer(1);
+        let all = listed["result"]["services"].as_array().cloned();
+        let jobs = all
+            .unwrap_or_default()
+            .into_iter()
+            .find(|s| s["service"] == "runners")
+            .unwrap_or_else(|| panic!("the hub has no jobs service: {listed}"));
+        let queue_of = |status: &Value| {
+            assert!(status["runners_queue"].is_u64(), "{status}");
+            assert!(status["jobs_writer"].is_object(), "{status}");
+            assert_eq!(status["pid"], jobs["pid"], "{status}");
+        };
+
+        let own = ask(b, &ctl_of(&socket), "status", FAILED_AFTER).unwrap();
+        assert_eq!(own["runners_queue"], Value::Null, "{own}");
+        assert_eq!(own["jobs_writer"], Value::Null, "{own}");
+        let service = ctl_of(&runstav::paths::service_socket(&socket, "runners"));
+        queue_of(&ask(b, &service, "status", FAILED_AFTER).unwrap());
+
+        let mut bridge = Bridge::start(b, &root);
+        bridge.handshake(b);
+        bridge.send(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "hub", "arguments": {"op": "status"}}}));
+        let text = tool_text(&bridge.answer_in_time(b, (&hub, &root), 3, FAILED_AFTER));
+        let both: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+        assert_eq!(both["runners_queue"], Value::Null, "{text}");
+        queue_of(&both["jobs_service"]);
+
+        let made = ask(b, &ctl_of(&socket), "stacks", FAILED_AFTER).unwrap();
+        let path = made["path"].as_str().expect("a path").to_owned();
+        let said = skuld::wait_until("the dump names the service's own", 30, || {
+            let text = dump_text(b, &path);
+            text.contains("its own dump: ").then_some(text)
+        });
+        assert!(said.contains(&format!("pid {}", jobs["pid"])), "{said}");
+        assert!(
+            said.contains("messages waiting for its runners queue: "),
+            "{said}"
+        );
+        let theirs = said
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("its own dump: "))
+            .expect("the line of the service's dump");
+        assert!(theirs.contains("/service/runners/"), "{theirs}");
+        assert!(dump_text(b, theirs).contains("ratatoskr stacks dump"));
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 /// The dump file at PATH, once it exists.
 fn dump_text(b: &saman::Blocking, path: &str) -> String {
     skuld::wait_until("the dump file is written", 30, || {

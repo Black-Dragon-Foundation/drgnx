@@ -1,0 +1,39 @@
+{"scenario": "jobs/a-jobs-service-that-stays-down-is-said-and-the-hub-goes-on", "requires": ["v1"], "doc": "The service `runners` may start again three times within a minute; its next end leaves it down. Then `services/list` says why, and a row of the jobs answers `unavailable` with sent: false and names the command that starts the service, never an empty list. The hub's own rows go on: the sessions, a read of a file, and the names of the job keys, which the hub holds. `services/restart` starts the service again with no restart of the hub."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/a.txt", "mode": "600", "text": "alpha\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "services/list"}, "expect": {"id": 1, "result": {"services": {"$contains": [{"service": "runners", "state": "running", "pid": "$capture:P1"}]}, "cursor": {"store": "services", "instance_id": "$capture:instance", "version": "$capture:v1"}}}, "within_ms": 15000}
+{"do": "connect", "conn": "s1", "hub": "h"}
+{"do": "send", "conn": "s1", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "services", "instance_id": "$instance", "version": "$v1"}]}}}
+{"do": "expect", "conn": "s1", "json": {"id": 1, "result": {"cursors": "$any"}}}
+{"do": "kill", "pid": "$P1", "signal": "KILL"}
+{"do": "expect", "conn": "s1", "json": {"event": "bus/change", "data": {"store": "services", "delta": {"kind": "services", "names": ["runners"]}}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 2, "method": "services/list"}, "expect": {"id": 2, "result": {"services": {"$contains": [{"service": "runners", "state": "running", "pid": "$capture:P2"}]}, "cursor": {"store": "services", "version": "$capture:v2"}}}, "within_ms": 30000}
+{"do": "connect", "conn": "s2", "hub": "h"}
+{"do": "send", "conn": "s2", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "services", "instance_id": "$instance", "version": "$v2"}]}}}
+{"do": "expect", "conn": "s2", "json": {"id": 1, "result": {"cursors": "$any"}}}
+{"do": "kill", "pid": "$P2", "signal": "KILL"}
+{"do": "expect", "conn": "s2", "json": {"event": "bus/change", "data": {"store": "services", "delta": {"kind": "services", "names": ["runners"]}}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "services/list"}, "expect": {"id": 3, "result": {"services": {"$contains": [{"service": "runners", "state": "running", "pid": "$capture:P3"}]}, "cursor": {"store": "services", "version": "$capture:v3"}}}, "within_ms": 30000}
+{"do": "connect", "conn": "s3", "hub": "h"}
+{"do": "send", "conn": "s3", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "services", "instance_id": "$instance", "version": "$v3"}]}}}
+{"do": "expect", "conn": "s3", "json": {"id": 1, "result": {"cursors": "$any"}}}
+{"do": "kill", "pid": "$P3", "signal": "KILL"}
+{"do": "expect", "conn": "s3", "json": {"event": "bus/change", "data": {"store": "services", "delta": {"kind": "services", "names": ["runners"]}}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "services/list"}, "expect": {"id": 4, "result": {"services": {"$contains": [{"service": "runners", "state": "running", "pid": "$capture:P4"}]}}}, "within_ms": 30000}
+{"do": "kill", "pid": "$P4", "signal": "KILL"}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "services/list"}, "expect": {"id": 5, "result": {"services": {"$contains": [{"service": "runners", "state": "down", "why": "$string"}]}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "exec/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "unavailable", "message": {"$text": "ratatoskr services restart runners"}, "data": {"service": "runners", "state": "down", "sent": false}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "exec/start", "params": {"argv": ["sh", "-c", "echo ran > $ROOT/ran"], "cwd": "$ROOT"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "error": {"code": "unavailable", "data": {"service": "runners", "state": "down", "sent": false}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/list"}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": {"sessions": "$any"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "search/read", "params": {"root": "$ROOT", "path": "a.txt"}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"text": {"$text": "alpha"}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 10, "method": "runners/keys-held"}}
+{"do": "expect", "conn": "c", "json": {"id": 10, "result": "$any"}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 11, "method": "services/restart", "params": {"service": "runners"}}}
+{"do": "expect", "conn": "c", "json": {"id": 11, "result": true}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 12, "method": "exec/list", "params": {}}, "expect": {"id": 12, "result": {"jobs": []}}, "within_ms": 30000}

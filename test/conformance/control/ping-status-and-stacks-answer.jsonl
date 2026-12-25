@@ -1,6 +1,6 @@
-{"scenario": "control/ping-status-and-stacks-answer", "requires": ["v1"], "doc": "The control socket answers ping, status and stacks without a hello, refuses a method it has not, and says the hub is ready with its beats."}
+{"scenario": "control/ping-status-and-stacks-answer", "requires": ["v1"], "doc": "The control socket answers ping, status and stacks without a hello, refuses a method it has not, and says the hub is ready with its beats. The queue of the jobs and the writer of their store are null: they are in the process of the jobs service, and null is not 0."}
 {"do": "start", "hub": "h"}
 {"do": "control", "hub": "h", "method": "ping", "expect": {"id": 1, "result": {"pong": true, "pid": "$any"}}}
-{"do": "control", "hub": "h", "method": "status", "expect": {"id": 1, "result": {"ready": true, "stalled": false, "degraded": [], "beats": "$any", "fds": "$any", "fd_limit": "$any", "runners_queue": "$any", "jobs_writer": "$any"}}}
+{"do": "control", "hub": "h", "method": "status", "expect": {"id": 1, "result": {"ready": true, "stalled": false, "degraded": [], "beats": "$any", "fds": "$any", "fd_limit": "$any", "runners_queue": null, "jobs_writer": null}}}
 {"do": "control", "hub": "h", "method": "stacks", "expect": {"id": 1, "result": {"path": "$any"}}}
 {"do": "control", "hub": "h", "method": "shutdown", "expect": {"id": 1, "error": {"code": "unknown-method"}}}

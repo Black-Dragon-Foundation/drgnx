@@ -10,11 +10,18 @@ use serde_json::{Value, json};
 #[cfg(target_os = "linux")]
 use std::time::Duration;
 
-/// The one service of `services/list`.
-fn service(c: &mut Client, id: u64) -> Value {
+/// The entry of the service NAME in `services/list`; null when the hub keeps none.
+fn entry(c: &mut Client, id: u64, name: &str) -> Value {
     c.send(json!({"id": id, "method": "services/list"}));
     let (answer, _) = c.answer(id);
-    answer["result"]["services"][0].clone()
+    let all = answer["result"]["services"].as_array().cloned();
+    let mut named = all.unwrap_or_default().into_iter();
+    named.find(|s| s["service"] == name).unwrap_or_default()
+}
+
+/// The probe's entry.
+fn service(c: &mut Client, id: u64) -> Value {
+    entry(c, id, "index")
 }
 
 /// The service once it is running as another process than NOT.

@@ -1177,7 +1177,7 @@ impl Runner<'_> {
             .unwrap_or(true)
         {
             hub.wait_ready(b, Duration::from_secs(10))
-                .and_then(|()| Self::search_runs(b, &hub, Duration::from_secs(10)))
+                .and_then(|()| Self::services_run(b, &hub, Duration::from_secs(10)))
         } else {
             Ok(())
         };
@@ -1185,9 +1185,9 @@ impl Runner<'_> {
         ready
     }
 
-    /// Wait until the process of HUB's search runs: the hub answers before it, and a question to the search is an error
-    /// until then. A hub that keeps no such process, or has no `services/list`, is ready.
-    fn search_runs(b: &saman::Blocking, hub: &Hub, within: Duration) -> R {
+    /// Wait until the process of each service of HUB runs: the hub answers before them, and a question to a service is an
+    /// error until then. A hub that keeps no service, or has no `services/list`, is ready.
+    fn services_run(b: &saman::Blocking, hub: &Hub, within: Duration) -> R {
         let mut conn = Conn::open(b, &hub.socket, Duration::from_secs(2))?;
         let (user, caps) = (HelloSpec::user(), &mut Captures::default());
         Self::do_hello(b, &mut conn, &hub.cap(), &user, caps, None)?;
@@ -1202,8 +1202,7 @@ impl Runner<'_> {
         loop {
             let answer = ask(&mut conn, "services/list", json!({}))?;
             let all = answer["result"]["services"].as_array();
-            let search = all.and_then(|all| all.iter().find(|s| s["service"] == "index"));
-            if search.is_none_or(|s| s["state"] == "running") {
+            if all.is_none_or(|all| all.iter().all(|s| s["state"] == "running")) {
                 return Ok(());
             }
             if !follows {
@@ -1215,7 +1214,7 @@ impl Runner<'_> {
             conn.expect(b, &moved, within, &mut Captures::default())
                 .map_err(|e| {
                     let log = hub.log_tail(b);
-                    format!("the search does not run ({answer}): {e}; the hub's log:\n{log}")
+                    format!("a service does not run ({answer}): {e}; the hub's log:\n{log}")
                 })?;
         }
     }

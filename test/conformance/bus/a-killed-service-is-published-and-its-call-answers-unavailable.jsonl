@@ -1,9 +1,9 @@
-{"scenario": "bus/a-killed-service-is-published-and-its-call-answers-unavailable", "requires": ["v1"], "doc": "A service of the hub (here the probe of a test build, in the place of `index`): services/list gives its state and process; a call in flight when the process is killed answers `unavailable` with sent: true; the store `services` announces the change; a call of a service that the hub does not run answers `unavailable` with sent: false."}
+{"scenario": "bus/a-killed-service-is-published-and-its-call-answers-unavailable", "requires": ["v1"], "doc": "A service of the hub (here the probe of a test build, in the place of `index`): services/list gives its state and process; a call in flight when the process is killed answers `unavailable` with sent: true; the store `services` announces the change."}
 {"do": "root"}
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_PROBE": "index"}}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "s", "hub": "h"}
-{"do": "poll", "conn": "c", "json": {"id": 1, "method": "services/list"}, "expect": {"id": 1, "result": {"services": [{"service": "index", "state": "running", "pid": "$capture:P"}], "cursor": {"store": "services", "instance_id": "$capture:instance", "version": "$capture:version"}}}, "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "services/list"}, "expect": {"id": 1, "result": {"services": {"$contains": [{"service": "index", "state": "running", "pid": "$capture:P"}]},"cursor": {"store": "services", "instance_id": "$capture:instance", "version": "$capture:version"}}}, "within_ms": 15000}
 {"do": "send", "conn": "s", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "services", "instance_id": "$instance", "version": "$version"}]}}}
 {"do": "expect", "conn": "s", "json": {"id": 1, "result": {"cursors": "$any"}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "__test_probe", "params": {"service": "index", "method": "probe/hold", "params": {}}}}
@@ -12,5 +12,3 @@
 {"do": "kill", "pid": "$P", "signal": "KILL"}
 {"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "unavailable", "message": "$string", "data": {"service": "index", "state": "$string", "sent": true}}}, "within_ms": 10000}
 {"do": "expect", "conn": "s", "json": {"event": "bus/change", "data": {"store": "services", "instance_id": "$instance", "version": "$number", "delta": {"kind": "services", "names": ["index"]}}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 4, "method": "__test_probe", "params": {"service": "runners", "method": "probe/echo", "params": {}}}}
-{"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "unavailable", "message": "$string", "data": {"service": "runners", "state": "down", "sent": false}}}, "within_ms": 10000}
