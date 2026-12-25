@@ -39,7 +39,7 @@ impl Source for Wide {
         "wide"
     }
     fn kind(&self) -> SourceKind {
-        SourceKind::Own
+        SourceKind::LocalEngine
     }
     fn identity(&self) -> Option<Identity> {
         Some(self.0.clone())
