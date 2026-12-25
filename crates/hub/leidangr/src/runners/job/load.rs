@@ -86,7 +86,11 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
         then: ASIDE,
     };
     let mut jobs: BTreeMap<String, Entry> = read(c, &q, &[], &mut aside, |r| {
-        let job = super::blobs::decode_job(c, &r.col::<String>(1)?, &mut lists)?;
+        let mut job = super::blobs::decode_job(c, &r.col::<String>(1)?, &mut lists)?;
+        // a row that a hub before wrote holds the pack of its ended job: the memory does not keep it
+        if job.phase.ended().is_some() {
+            job.drop_work();
+        }
         let entry = Entry {
             job: Arc::new(job),
             rev: r.col::<i64>(2)?.max(0) as u64,

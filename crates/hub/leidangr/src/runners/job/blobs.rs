@@ -282,7 +282,7 @@ pub fn rewrite(c: &urdr::Connection) -> urdr::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runners::job::store::Store;
+    use crate::runners::job::store::{Store, row_op};
     use crate::runners::job::testkit::*;
     use serde_json::json;
 
@@ -366,6 +366,44 @@ mod tests {
             drop(s);
             let again = reload(b, dir.path());
             assert_eq!(again.jobs(), jobs, "a restart reads the jobs whole");
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs file (job record design): a row that an older hub wrote holds the pack of its ended job: a restart drops
+    // it from the memory and keeps the stage name and the compile word
+    #[test]
+    fn a_restart_drops_the_pack_of_an_ended_row_of_before() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
+            let stop = super::super::phase::Stop {
+                by: "you".into(),
+                at: 101,
+            };
+            s.apply("xa", super::super::transition::Event::Stop(stop), &ctx(101))
+                .unwrap();
+            let mut old = s.record("xa").unwrap();
+            old.place.pack = Some(crate::runners::check::PackJob {
+                stage: "clippy".into(),
+                compiles: "w".into(),
+                ..Default::default()
+            });
+            let (body, _) = encode_job(&old).unwrap();
+            s.write_rows(row_op(move |tx| {
+                tx.execute("update job set body = ?1 where id = 'xa'", [&body])
+                    .map_err(db)?;
+                Ok(())
+            }))
+            .unwrap();
+            s.seal();
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
+            drop(s);
+            let again = reload(b, dir.path());
+            let j = again.record("xa").unwrap();
+            assert_eq!(j.place.pack, None, "the pack left the memory");
+            assert_eq!((j.stage_name(), j.compiles()), (Some("clippy"), "w"));
         })
         .unwrap();
     }
