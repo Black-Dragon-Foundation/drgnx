@@ -933,6 +933,31 @@ fn restart_rebind_frees_and_reuses_the_name() {
     .unwrap();
 }
 
+/// A held socket takes connections and serves none until `restart_up`, however long that is.
+#[test]
+fn restart_hold_socket_serves_nobody_until_up() {
+    saman::entry(|b| {
+        let env = Env::new(b, "sway", &[]);
+        let accepted =
+            || ok(env.rec.control(b, json!({"cmd": "connections"})))["accepted"].as_u64();
+        let before = accepted().unwrap();
+        restart(b, &env, "hold-socket", 0);
+        let _waits = eitri::socket::connect_unix(b, socket_path(&env)).unwrap();
+        // each answer is one turn of the recorder's loop: a socket that is served would be accepted by the second
+        for _ in 0..3 {
+            assert_eq!(accepted(), Some(before));
+        }
+        ok(env.rec.control(b, json!({"cmd": "restart_up"})));
+        assert!(list_globals(b, &env).names.contains_key("wl_compositor"));
+        assert_eq!(
+            accepted(),
+            Some(before + 2),
+            "the one that waited and the new one"
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn restart_gone_refuses_until_up() {
     saman::entry(|b| {
