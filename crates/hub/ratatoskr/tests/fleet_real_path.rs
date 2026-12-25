@@ -333,11 +333,14 @@ impl OnR1 {
 #[test]
 #[ignore = "fleet"]
 fn a_check_ends_green_over_three_ends_of_the_jobs_service() {
+    // each step says when it is done: a run that the test hub's own limit ends names no wait of its own
+    let step = |done: &str| annall::err_line(&format!("row step done: {done}"));
     saman::entry(|b| {
         let mut root = Root::new(b);
         // a runner is added, and a check of a slow stage goes through three ends of the service
         root.hung_after = std::time::Duration::from_secs(900);
         let on = on_a_runner_in(b, root);
+        step("the runner is added");
         let pack = format!(
             "jobs = 1\nproject = \"kills\"\ndefault-pipeline = \"all\"\n\n[toolchains.base]\nimage = \"{}\"\n\n\
              [[stage]]\nname = \"ok\"\ntoolchain = \"base\"\nrun = [\"sleep\", \"90\"]\ninputs = [\"README\"]\n\n\
@@ -352,6 +355,7 @@ fn a_check_ends_green_over_three_ends_of_the_jobs_service() {
         let words = ["jobs", "check", w, "tag=kills", "--detach"];
         let (rc, text) = cli(b, &on.root, &on.bin, &wt, &words);
         assert_eq!(rc, 0, "{text}");
+        step("the check is started");
         let runs = |b: &saman::Blocking| {
             let listed = ask(b, &socket, "exec/list", json!({}))?;
             let all = listed["result"]["jobs"].as_array()?;
@@ -360,6 +364,7 @@ fn a_check_ends_green_over_three_ends_of_the_jobs_service() {
                 .then_some(())
         };
         skuld::wait_until("the check's job runs", 300, || runs(b));
+        step("the check's job runs");
         let mut pid = crate::fleet_hub::jobs_service(b, &socket, 0);
         for end in 1..=3 {
             // the service is the one that the kernel picks when memory runs out: its value is above the hub's
@@ -374,9 +379,11 @@ fn a_check_ends_green_over_three_ends_of_the_jobs_service() {
             assert_eq!(unsafe { libc::kill(gone, libc::SIGKILL) }, 0);
             pid = crate::fleet_hub::jobs_service(b, &socket, pid);
             skuld::wait_until("the job runs on", 120, || runs(b));
+            step(&format!("the job runs on after end {end}"));
         }
         let (_out, results) = on.check(b, &wt, "kills", &[]);
         assert_eq!(results, ["ok rc=0"]);
+        step("the check is green");
         let (_root, store, ran) = on.end(b);
         assert_eq!(ran.len(), 1, "one job ran on rone: {:?}", store.jobs());
         let job = store.jobs().into_iter().find(|j| j.id == ran[0]).unwrap();
