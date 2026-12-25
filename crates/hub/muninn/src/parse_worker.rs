@@ -270,7 +270,10 @@ impl Launch for Sandboxed {
                     kill();
                     // after the end of the worker, once
                     if let Some(copies) = copies.take() {
-                        runtime().drive(crate::clock::blocking(move |b| copies.end(b)));
+                        annall::done(
+                            runtime().drive(crate::clock::blocking(move |b| copies.end(b))),
+                            "the end of a grammar's copies",
+                        );
                     }
                 });
                 Ok(started)
