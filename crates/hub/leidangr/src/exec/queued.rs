@@ -700,8 +700,7 @@ impl Inner {
             me.queue.launches_settled().await;
             let _adopted = me.clone().restore().await;
             // the ends the store settled before the panic and that no folder records: carried out now
-            let me2 = me.clone();
-            match crate::clock::blocking(move |b| me2.unrecorded_ends(b)).await {
+            match me.unrecorded_ends_off().await {
                 Ok(ids) => {
                     for id in ids {
                         let me = me.clone();

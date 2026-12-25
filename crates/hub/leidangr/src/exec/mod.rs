@@ -657,6 +657,9 @@ pub struct Inner {
     /// Every task the open runner starts (the queue's tick, links and output, a job's watch and progress, the ends and
     /// restores): ended by [`Runner::stop_tasks`], the first step of the hub's stop of the runners; none starts after it.
     tasks: crate::clock::Shots,
+    /// Held by each read of every job that runs on a blocking thread ([`Inner::unrecorded_ends_off`]): the stop of the
+    /// tasks cannot end such a thread, so it waits until none holds this.
+    reads: tokio::sync::watch::Sender<()>,
     /// The queue's one owner handle: taken, and consumed, by [`Runner::shutdown_queue`] (the hub's stop). `queue` is the
     /// shared handle every other use goes through.
     owner: Mutex<Option<crate::runners::queue::QueueOwner>>,
@@ -1294,6 +1297,7 @@ impl Runner {
                 freezing: saman::ordered::Ordered::new("exec-freeze"),
                 restored: tokio::sync::watch::channel(false).0,
                 tasks: crate::clock::Shots::unowned(),
+                reads: tokio::sync::watch::Sender::default(),
                 owner: Mutex::new(Some(owner)),
             });
             inner.freezing.start(&self.owners);
@@ -1364,6 +1368,8 @@ impl Runner {
         if !end.is_clean() {
             tracing::warn!("runners: a task did not end cleanly: {end}");
         }
+        // a task's end leaves its blocking read running, with every job in its hands: no job outlives the stop
+        inner.reads.closed().await;
         for session in inner.queue.sessions().await.unwrap_or_default() {
             // cut, not closed: the stop waits for no runner, and the next start's `serve` waits there for the old one
             session.cut().await;

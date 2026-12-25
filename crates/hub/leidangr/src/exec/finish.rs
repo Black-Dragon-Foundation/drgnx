@@ -677,18 +677,27 @@ impl Inner {
             .collect()
     }
 
+    /// [`Inner::unrecorded_ends`] on a blocking thread, which the stop of the tasks waits for.
+    pub(super) async fn unrecorded_ends_off(self: &Arc<Self>) -> villa::Result<Vec<String>> {
+        let (me, held) = (self.clone(), self.reads.subscribe());
+        crate::clock::blocking(move |b| {
+            let ids = me.unrecorded_ends(b);
+            drop(me);
+            drop(held);
+            ids
+        })
+        .await
+    }
+
     /// Records the end of every job the store ended whose folder has no record: the one place that settles what a hub
     /// that stopped between the store's end and [`Inner::finish`] left. Returns how many it recorded; a second call, with
     /// nothing left, returns 0.
     pub(super) async fn finish_unrecorded(self: &Arc<Self>) -> usize {
         let mut recorded = 0;
-        let me = self.clone();
-        let ids = crate::clock::blocking(move |b| me.unrecorded_ends(b))
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!("exec: the ended jobs' folders were not read: {e}");
-                vec![]
-            });
+        let ids = self.unrecorded_ends_off().await.unwrap_or_else(|e| {
+            tracing::warn!("exec: the ended jobs' folders were not read: {e}");
+            vec![]
+        });
         for id in ids {
             self.finish(&id).await;
             if self.end(&id).await.is_some() {
