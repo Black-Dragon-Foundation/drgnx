@@ -2,8 +2,8 @@
 //! fields a pack entry declares (split out of `check.rs`, which keeps the graph).
 
 use forseti::caches::{CacheSpec, Sharing};
+use forseti::passkey::TreeFile;
 use forseti::{ArtifactUse, Canon, Derived, Expect, JobSpec, Keep, Kind, Range, Role, Weight};
-use hofr::ManifestEntry;
 use serde::{Deserialize, Serialize};
 
 use crate::runners::queue::Suite;
@@ -316,7 +316,7 @@ pub(super) fn trace_spec(
 pub(super) fn result_key(
     derived: &Derived,
     stage_id: &forseti::stage::StageId,
-    files: &[ManifestEntry],
+    files: &[TreeFile],
 ) -> String {
     match derived.outputs.is_empty() || derived.unpooled {
         true => String::new(),
