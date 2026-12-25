@@ -314,6 +314,7 @@ impl Inner {
                 log_watch: Some(Arc::new(crate::exec::log_watch::watch)),
                 memory: set.job_memory.clone(),
                 nevers: Some(inner.nevers.clone()),
+                projects: Some(Arc::new(super::projects::HubProjects(inner.clone()))),
                 ..Hooks::new(b)
             };
             #[cfg(all(unix, not(target_os = "android")))]

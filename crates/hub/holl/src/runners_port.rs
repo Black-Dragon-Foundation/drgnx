@@ -209,6 +209,10 @@ fn records(front: &Front) -> UrdrStore {
     UrdrStore(front.writer.db.clone())
 }
 
+fn project_table(front: &Front) -> norn::project::Door {
+    norn::project::Door::new(front.writer.db.clone())
+}
+
 fn failed(e: villa::Error) -> wire::Error {
     leidangr::port::wire_of(e)
 }
@@ -314,6 +318,34 @@ impl Hub {
                 }
                 front.core.job_keys.record(row);
                 Ok(Value::Null)
+            }
+            hub::PROJECTS => answer(project_table(front).projects().await.map_err(failed)?),
+            hub::PROJECT_IDENTIFY => {
+                let p: port::ProjectAt = params(data)?;
+                answer(
+                    project_table(front)
+                        .identify(&p.dir)
+                        .await
+                        .map_err(failed)?,
+                )
+            }
+            hub::PROJECT_REGISTER => {
+                let p: port::ProjectRegister = params(data)?;
+                let door = project_table(front);
+                answer(door.register_name(&p.id, &p.name).await.map_err(failed)?)
+            }
+            hub::PROJECT_FORGET => {
+                let p: port::ProjectForget = params(data)?;
+                answer(
+                    project_table(front)
+                        .forget_name(&p.id)
+                        .await
+                        .map_err(failed)?,
+                )
+            }
+            hub::PROJECT_PLACE => {
+                let p: port::ProjectAt = params(data)?;
+                answer(project_table(front).place(&p.dir).await.map_err(failed)?)
             }
             hub::HISTORY_PART => {
                 let p: port::HistoryPart = params(data)?;

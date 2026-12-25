@@ -49,6 +49,13 @@ pub mod hub {
     pub const CARD_READ: &str = "jobs-port/card-read";
     pub const CARD_CLOSE: &str = "jobs-port/card-close";
     pub const SECRET_LEASE: &str = "jobs-port/secret-lease";
+    /// The project table of `work.db` ([`crate::runners::projects::ProjectTable`]; [`super::ProjectAt`],
+    /// [`super::ProjectRegister`]). Each but [`PROJECTS`] can write.
+    pub const PROJECTS: &str = "jobs-port/projects";
+    pub const PROJECT_IDENTIFY: &str = "jobs-port/project-identify";
+    pub const PROJECT_REGISTER: &str = "jobs-port/project-register";
+    pub const PROJECT_PLACE: &str = "jobs-port/project-place";
+    pub const PROJECT_FORGET: &str = "jobs-port/project-forget";
     /// The runner records of `work.db`: the registry's store ([`super::RunnerPut`], [`super::RunnerName`]).
     pub const RUNNER_ROWS: &str = "jobs-port/runner-rows";
     pub const RUNNER_PUT: &str = "jobs-port/runner-put";
@@ -105,6 +112,22 @@ pub struct PushRefusal {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ProjectNames {
     pub cwd: PathBuf,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectAt {
+    pub dir: PathBuf,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectForget {
+    pub id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectRegister {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

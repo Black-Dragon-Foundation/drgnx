@@ -22,6 +22,7 @@ mod history;
 mod host;
 mod keys;
 mod live;
+mod projects;
 mod settings;
 #[cfg(test)]
 mod tests;

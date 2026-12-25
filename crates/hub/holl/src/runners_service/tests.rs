@@ -3,12 +3,14 @@
 
 use super::compose::Inner;
 use super::history::History;
+use super::projects::HubProjects;
 use super::*;
 use crate::link::Incoming;
 use crate::service_child::Handler;
 use leidangr::exec::ReturnedHistory as _;
 use leidangr::host::Host as _;
 use leidangr::port::{HistoryPart, HistoryRecord, SendModeSet, hub};
+use leidangr::runners::projects::{ProjectTable as _, Projects};
 use runstav::line::MAX_HUB_LINE;
 use runstav::service::LinkAnswer;
 use runstav::wire::{self, ErrorCode};
@@ -520,5 +522,42 @@ fn the_composed_service_watches_the_addresses_of_this_machine() {
             .expect("the watch");
         service.prepare_stop().await;
         front.end_now().await;
+    })
+}
+
+fn one_project(method: &str) -> Result<Value, wire::Error> {
+    Ok(match method {
+        hub::PROJECTS => json!([{
+            "id": "p1", "name": "app", "state": "Bound", "origins": ["o"], "roots": ["r"], "checkouts": []
+        }]),
+        _ => Value::Null,
+    })
+}
+
+// the registry names projects from the hub's table, and a refusal of the hub's keeps its kind
+#[test]
+fn the_registry_reads_the_hubs_project_table() {
+    saman::block_on_current(async {
+        let inner = compose(&std::env::temp_dir().join("never-made").join("service"));
+        let (service_end, _hub) = linked_try(one_project);
+        assert!(inner.link.set(service_end).is_ok());
+        let projects = Projects::new(Some(Arc::new(HubProjects(inner))));
+        let names: Vec<String> = projects.list().await.into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["app"]);
+    })
+}
+
+#[test]
+fn a_project_call_that_the_hub_refuses_keeps_its_kind() {
+    saman::block_on_current(async {
+        let inner = compose(&std::env::temp_dir().join("never-made").join("service"));
+        let (service_end, _hub) = linked_try(|_| {
+            Err(leidangr::port::wire_of(villa::Error::conflict(
+                "name taken",
+            )))
+        });
+        assert!(inner.link.set(service_end).is_ok());
+        let got = HubProjects(inner).register_name("p1", "app").await;
+        assert_eq!(got.map_err(|e| e.kind()), Err(villa::Kind::Conflict));
     })
 }

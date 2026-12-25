@@ -338,7 +338,7 @@ pub type GuardRead = Arc<
 #[derive(Clone)]
 pub struct Hooks {
     /// The door of the hub's project table (in `work.db`); none: no project is known (tests).
-    pub projects: Option<norn::project::Door>,
+    pub projects: Option<Arc<dyn crate::runners::projects::ProjectTable>>,
     /// Where a job's record in the hub's work graph is written; none: no record (tests).
     pub work: Option<Arc<dyn Work>>,
     /// The hub's event feed to the user's connections; none: nobody listens (tests).

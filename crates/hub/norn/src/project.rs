@@ -670,7 +670,7 @@ impl ProjectCache {
 }
 
 /// Whether a project is bound to a history.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum State {
     Bound,
     /// Not bound yet, and why.
@@ -678,7 +678,7 @@ pub enum State {
 }
 
 /// A project as the door answers it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Identity {
     /// The minted id: `p` and 12 hex. What the settings levels and the search stores are keyed by.
     pub id: String,
@@ -696,7 +696,7 @@ pub struct Identity {
 }
 
 /// What [`Door::place`] found.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Placed {
     In(Identity),
     /// The folder matches these projects (their ids): it is in none until the user removes the one it is not.
@@ -714,7 +714,7 @@ struct Looked {
 }
 
 /// A project with what the table holds of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Info {
     pub id: String,
     /// The name the user registered it under (the runners' registry), if any.
