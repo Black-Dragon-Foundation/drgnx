@@ -947,7 +947,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
         rows.push(phases::row(name::COMMAND, &command_lap));
     }
     // the container has ended: the layers of the runner's own are unmounted (`volatile`: no sync, milliseconds) before
-    // the results are read from their uppers and the output pool merges or drops them
+    // the results are read from their uppers and the store of results keeps or drops them
     if let Some(o) = &spec.own {
         jord::linux::ownmount::unmount_all(b, &o.mounts);
     }

@@ -154,8 +154,6 @@ struct StartIn {
     island: Option<Option<String>>,
     /// The units command the hub sent for it (`units-ask`).
     units: Option<UnitsAsked>,
-    /// When the job was given back for an output folder the first time, seconds; none: it did not wait for one.
-    waits_since: Option<u64>,
 }
 
 /// What a `units-ask` says: the listing's command, and the output keys' spec of a stage that has them.
@@ -163,8 +161,8 @@ pub(super) type UnitsAsked = (Vec<String>, Option<OutputSpec>);
 
 impl Ctx {
     /// The work of a `start`: the checkout (synced inputs: the slot or a private copy of it; none: an empty source),
-    /// the island, the output folders (mountpoints in the source, and the pool's folders for the pooled outputs), then the
-    /// units listing (the attempt parks for the hub's plan) or the launch. The pool's choice needs the checkout's file
+    /// the island, the output folders (mountpoints in the source, and the results that they start from), then the
+    /// units listing (the attempt parks for the hub's plan) or the launch. The choice of a result needs the checkout's file
     /// list. When it says that the job waits, nothing of the attempt stays here ([`Started::GivenBack`]).
     fn start(&self, b: &saman::Blocking, s: StartIn) -> Started {
         let StartIn {

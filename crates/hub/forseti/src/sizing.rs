@@ -9,7 +9,7 @@ use crate::control::Targets;
 
 /// The keys of the `jobs.sizing` table, as the user writes them (§5.9), besides `machine` (a table of a machine's own
 /// keys). The settings layer refuses any other key at set time with its name; the hub's decoder reads each of these.
-pub const SIZING_KEYS: [&str; 27] = [
+pub const SIZING_KEYS: [&str; 26] = [
     "warm-hits",
     "oom-rerun",
     "oom-rerun-max",
