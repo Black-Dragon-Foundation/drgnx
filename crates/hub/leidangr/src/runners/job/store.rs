@@ -11,8 +11,8 @@
 use super::super::attempts::Attempt;
 use super::super::fitness::Fitness;
 use super::super::sync::Frozen;
-use super::passes::Listed;
-use super::phase::{End, Held, Job, Kind, Phase};
+use super::passes::{Listed, StageRef};
+use super::phase::{End, Held, Job, Kind, Phase, RedEnd};
 use super::publish::{Cmd, Outcome, Request, STORE};
 use super::transition::{self, Ctx, Effect, Event};
 #[cfg(any(test, feature = "test-support"))]
@@ -951,7 +951,8 @@ impl Store {
     }
 
     // A reader says what it needs of a job: whether the store holds it, a live job, one short fact of any job, or the
-    // whole record. An ended job's record is to leave the memory (job record design): only [`Store::record`] reads it.
+    // whole record. An ended job's record is to leave the memory (job record design): a reader of a job that may have
+    // ended long ago takes a fact, and only a reader of a live job or of an end not committed yet takes the record.
 
     /// Whether the store holds job ID, ended or not.
     pub fn holds(&self, id: &str) -> bool {
@@ -974,6 +975,31 @@ impl Store {
     /// Job ID's attempt, ended or not.
     pub fn attempt(&self, id: &str) -> Option<u32> {
         self.entry(id).map(|e| e.job.attempt)
+    }
+
+    /// Where job ID stands, ended or not.
+    pub fn phase(&self, id: &str) -> Option<Phase> {
+        self.entry(id).map(|e| e.job.phase.clone())
+    }
+
+    /// What kind of job ID is, ended or not.
+    pub(in crate::runners) fn kind(&self, id: &str) -> Option<Kind> {
+        self.entry(id).map(|e| e.job.kind)
+    }
+
+    /// The stage and the tree that job ID runs or ran.
+    pub(in crate::runners) fn stage_ref(&self, id: &str) -> Option<StageRef> {
+        self.entry(id).and_then(|e| e.job.stage.clone())
+    }
+
+    /// The key of job ID's frozen inputs.
+    pub(in crate::runners) fn input_key(&self, id: &str) -> Option<String> {
+        self.entry(id).and_then(|e| e.job.input.clone())
+    }
+
+    /// The red ends of build ID ([`Job::red_ends`]); none for a job the store does not hold.
+    pub(in crate::runners) fn red_ends(&self, id: &str) -> Vec<RedEnd> {
+        self.entry(id).map_or_else(Vec::new, |e| e.job.red_ends())
     }
 
     /// The whole record of job ID, ended or not: for a reader that needs more than the facts above.

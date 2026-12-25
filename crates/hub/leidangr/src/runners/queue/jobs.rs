@@ -65,14 +65,16 @@ impl Queue {
                 if told == Some(id) {
                     return;
                 }
-                let Some(j) = st.store.record(id) else { return };
-                let result = j
-                    .phase
+                let (Some(attempt), Some(phase)) = (st.store.attempt(id), st.store.phase(id))
+                else {
+                    return;
+                };
+                let result = phase
                     .ended()
                     .map_or_else(|| json!({"verdict": v}), Self::end_result);
                 out.push(Outcome::Done {
                     id: id.to_string(),
-                    attempt: j.attempt,
+                    attempt,
                     result,
                     shared: None,
                     machine: None,
@@ -425,7 +427,7 @@ impl Queue {
                 self.record_run(st, &j.spec, LOCAL, &result, now);
             }
         }
-        st.store.record(id)?.phase.ended().cloned()
+        st.store.phase(id)?.ended().cloned()
     }
 
     /// Tests of the job layer: job ID ended on RUNNER with VERDICT at NOW, as the store has it when a runner's `finished`
@@ -523,14 +525,14 @@ impl Queue {
         told: Option<&str>,
         now: u64,
     ) -> villa::Result<Phase> {
-        let j = st
+        let was = st
             .store
-            .record(id)
+            .phase(id)
             .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))?;
-        if j.phase.ended().is_some() {
+        if was.ended().is_some() {
             return Err(villa::Error::invalid(format!(
                 "job {id} has ended: {}",
-                jb::render::phase(&j.phase)
+                jb::render::phase(&was)
             )));
         }
         let stop = jb::Stop { by, at: now };
@@ -541,8 +543,7 @@ impl Queue {
         st.outbox.extend(out);
         let phase = st
             .store
-            .record(id)
-            .map(|j| j.phase)
+            .phase(id)
             .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))?;
         st.ask_place();
         Ok(phase)
@@ -628,8 +629,7 @@ impl Queue {
         st.outbox.extend(out);
         st.ask_place();
         st.store
-            .record(id)
-            .map(|j| j.phase)
+            .phase(id)
             .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))
     }
 

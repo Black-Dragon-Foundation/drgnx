@@ -2020,12 +2020,7 @@ impl Queue {
         // the recording the runner put in its result (recorded keys): its manifests and what each unit read or lost
         // it is made into evidence on the job store's thread, in the transaction that ends the job: the owner thread
         // does no tree-sized work here (the control plane answers in 100 ms)
-        let tree = st
-            .store
-            .record(job)
-            .and_then(|j| j.stage)
-            .map(|s| s.tree)
-            .unwrap_or_default();
+        let tree = st.store.stage_ref(job).map(|s| s.tree).unwrap_or_default();
         let pending = if traced {
             let Some(files) = st.store.unit_files(job) else {
                 return unrecorded(jb::recorded::NotRecorded::NoPlan);
@@ -2817,7 +2812,7 @@ impl Queue {
                     };
                     let fx = st.apply(&job, ev, now);
                     self.carry(b2, st, fx, Some(&job), now, out);
-                    match st.store.record(&job).map(|j| j.phase) {
+                    match st.store.phase(&job) {
                         Some(Phase::Ended(End {
                             how: How::Lost(_), ..
                         })) => out.push(Outcome::Lost { id: job }),

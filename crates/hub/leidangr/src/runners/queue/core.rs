@@ -435,7 +435,11 @@ impl Core {
 
     /// [`Core::frozen`] of job ID, live or not.
     pub(super) fn frozen_of(&self, id: &str) -> Option<Arc<Frozen>> {
-        self.frozen(&self.store.record(id)?)
+        let key = self.store.input_key(id)?;
+        self.inputs
+            .get(&key)
+            .cloned()
+            .or_else(|| self.store.input(id))
     }
 
     /// F entered the store with its job (write-through: the one place its row is written, `Store::enter`).

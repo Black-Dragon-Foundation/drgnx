@@ -388,7 +388,7 @@ impl Store {
     /// evidence) and the whole-tree key of a stage with `key-paths`.
     pub fn put_plan(&mut self, job_id: &str, plan: &Listed) -> villa::Result<()> {
         let job = job_id;
-        let stage = self.record(job).and_then(|j| j.stage).unwrap_or(StageRef {
+        let stage = self.stage_ref(job).unwrap_or(StageRef {
             digest: String::new(),
             tree: String::new(),
         });
