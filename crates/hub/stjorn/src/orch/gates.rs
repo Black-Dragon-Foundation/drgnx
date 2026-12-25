@@ -94,19 +94,6 @@ impl Runs {
     pub fn ids(&self) -> Vec<String> {
         saman::lock(&self.jobs).keys().cloned().collect()
     }
-
-    /// The runs whose jobs ENDED (never a claim), taken out: what a watcher that lagged behind the job events missed.
-    pub fn take_ended(&self, ended: impl Fn(&str) -> bool) -> Vec<(String, Run)> {
-        let mut jobs = saman::lock(&self.jobs);
-        let ids: Vec<String> = jobs
-            .keys()
-            .filter(|id| !id.starts_with("claim:") && ended(id))
-            .cloned()
-            .collect();
-        ids.into_iter()
-            .filter_map(|id| jobs.remove(&id).map(|r| (id, r)))
-            .collect()
-    }
 }
 
 /// Which of the gates' runs in flight have ended, as the runner says (read before the claim: the claim's check is
@@ -671,14 +658,9 @@ mod tests {
         // a claim that never started is let go
         let d = runs.claim("u", "K", "s", none).unwrap();
         runs.release(&d);
-        let e = runs.claim("u", "K", "s", none).unwrap();
-        // the watcher lagged: the runs whose jobs ended are taken out to settle; a claim and a running job stay
-        let ended = runs.take_ended(|id| id == "x1" || id == e);
-        assert_eq!(
-            ended.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
-            vec!["x1"]
-        );
-        assert!(runs.take("x1").is_none());
+        runs.claim("u", "K", "s", none).unwrap();
+        // the end of a run takes it out; a claim stays
+        assert!(runs.take("x1").is_some() && runs.take("x1").is_none());
         assert_eq!(runs.claim("u", "K", "s", none), None, "the claim stays");
     }
 

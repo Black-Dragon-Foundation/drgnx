@@ -113,13 +113,17 @@ pub fn composed(dir: &Path) -> Arc<dyn Handler> {
 pub(super) fn compose(dir: &Path) -> Arc<Inner> {
     let hub_dir = dir.parent().and_then(Path::parent).unwrap_or(dir);
     let bus = straumr::Bus::new(straumr::Limits::default());
+    let runner = Runner::with_bus(bus.clone());
+    // the hub takes each job's end ([`live::follow`]): a job that ended stays busy in its tree until then, also one that
+    // the open below finds ended
+    runner.settling();
     Arc::new(Inner {
         exec_root: hub_dir.join("exec"),
         link: OnceLock::new(),
         view: RwLock::new(None),
         queue_settings: RwLock::new(None),
         generation: watch::channel(0).0,
-        runner: Runner::with_bus(bus.clone()),
+        runner,
         keys: Arc::new(leidangr::runners::keys::Keys::leased()),
         bus,
         tree: saman::tree::Tree::strict("runners-service", saman::tree::Mode::InOrder),

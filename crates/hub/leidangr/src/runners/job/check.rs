@@ -200,22 +200,28 @@ pub(super) fn ids_in(
     Ok(read(c, &q, &[], bad, |r| r.col(0))?.into_iter().collect())
 }
 
-/// Job ID as the store's row on C has it; none for a row that is gone or cannot be read.
+/// Job ID as the store's row on C has it; none for a row that is gone or cannot be read, which the log says.
 pub(super) fn job_in(c: &urdr::Connection, id: &str) -> Option<Job> {
     job_of(c, id, &mut Default::default())
+        .inspect_err(|e| tracing::warn!("job {id}: its row was not read: {e}"))
+        .ok()
+        .flatten()
 }
 
 /// [`job_in`] for a reader of many jobs: each list that their rows name is parsed once (one list is about 180 KiB, and
-/// most jobs of a check name the same one).
+/// most jobs of a check name the same one). None for a job with no row; a row that cannot be read is an error.
 pub(super) fn job_of(
     c: &urdr::Connection,
     id: &str,
     lists: &mut super::blobs::Lists,
-) -> Option<Job> {
-    let body: String = c
+) -> villa::Result<Option<Job>> {
+    use urdr::sql::OptionalExtension;
+    let body: Option<String> = c
         .query_row("select body from job where id = ?1", [id], |r| r.get(0))
-        .ok()?;
-    super::blobs::decode_job(c, &body, lists).ok()
+        .optional()
+        .map_err(db)?;
+    body.map(|body| super::blobs::decode_job(c, &body, lists))
+        .transpose()
 }
 
 /// The jobs to stop because one of ENDED (which ended in transaction TX) says that its tree does not compile: the stages of

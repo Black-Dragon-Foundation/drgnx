@@ -305,24 +305,22 @@ impl Supervisor {
     }
 }
 
+/// Whether job ID, which a session waits for, is gone, so that no end of it comes. One that ended since the session was
+/// looked at is not: its end is on its way to the session. No answer is never "gone": the job stays waited on.
+pub async fn job_gone(jobs: &dyn crate::host::Jobs, id: &str) -> bool {
+    match jobs.get(id).await {
+        Ok(Some(_)) => matches!(jobs.process_gone(id).await, Ok(true)),
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+
 /// Read what [`judge`] needs beyond the observation.
 async fn facts_of(f: &dyn Host, o: &Obs, t: &Thresholds) -> Facts {
     let mut facts = Facts::default();
     if o.status == SessionStatus::Waiting {
         for j in &o.jobs {
-            // no answer is never "dead": the job stays waited on
-            let gone = match f.jobs().get(j).await {
-                Ok(Some(r)) => {
-                    !matches!(
-                        r.status,
-                        runstav::methods::exec::ExecStatus::Running
-                            | runstav::methods::exec::ExecStatus::Queued
-                    ) || matches!(f.jobs().process_gone(j).await, Ok(true))
-                }
-                Ok(None) => true,
-                Err(_) => false,
-            };
-            if gone {
+            if job_gone(f.jobs(), j).await {
                 facts.dead_jobs.push(j.clone());
             }
         }

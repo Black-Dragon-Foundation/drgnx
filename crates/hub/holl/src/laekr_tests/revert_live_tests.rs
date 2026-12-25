@@ -463,14 +463,14 @@ fn stops_the_sessions_jobs_first() {
         open_exec(&l.fx).await;
         let id = running_job(&l.fx, &l.sid).await;
         assert_eq!(
-            l.fx.front.core.exec.get(&id).await.unwrap().status,
+            l.fx.front.core.exec.get(&id).await.unwrap().unwrap().status,
             ExecStatus::Running
         );
         let edited = l.fx.read("a.txt").await;
         let a = l
             .apply_parked(RevertStep::Quiet, true, || async {
                 assert_eq!(
-                    l.fx.front.core.exec.get(&id).await.unwrap().status,
+                    l.fx.front.core.exec.get(&id).await.unwrap().unwrap().status,
                     ExecStatus::Stopped
                 );
                 assert_eq!(l.fx.read("a.txt").await, edited, "no file written yet");
@@ -496,8 +496,14 @@ fn cancels_queued_jobs() {
         let edited = l.fx.read("a.txt").await;
         l.apply_parked(RevertStep::Quiet, true, || async {
             let exec = &l.fx.front.core.exec;
-            assert_eq!(exec.get(&first).await.unwrap().status, ExecStatus::Stopped);
-            assert_eq!(exec.get(&second).await.unwrap().status, ExecStatus::Stopped);
+            assert_eq!(
+                exec.get(&first).await.unwrap().unwrap().status,
+                ExecStatus::Stopped
+            );
+            assert_eq!(
+                exec.get(&second).await.unwrap().unwrap().status,
+                ExecStatus::Stopped
+            );
             assert_eq!(l.fx.read("a.txt").await, edited);
         })
         .await

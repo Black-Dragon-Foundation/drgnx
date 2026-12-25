@@ -8,5 +8,5 @@
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "e", "json": {"id": 2, "method": "debug/bisect", "params": {"root": "$ROOT/proj", "good": {"kind": "commit", "id": "$good"}, "predicate": {"kind": "test", "argv": ["sh", "-c", "touch $ROOT/escaped; grep -q '^ok' state"], "timebox_s": 60}}}}
 {"do": "expect", "conn": "e", "json": {"id": 2, "result": {"bisect": "$capture:b"}}, "within_ms": 20000}
-{"do": "expect", "conn": "e", "json": {"event": "debug-bisect", "data": {"bisect": "$b", "state": "found", "result": {"first_bad": {"label": "break the state"}}}}, "within_ms": 120000}
+{"do": "expect", "conn": "e", "json": {"event": "debug-bisect", "data": {"bisect": "$b", "state": "found", "result": {"first_bad": {"label": "break the state"}}}}, "within_ms": 100000}
 {"do": "file", "path": "$ROOT/escaped", "exists": false}

@@ -124,8 +124,13 @@ impl Inner {
         let _watching = Watching::new(&self, id);
         let mut relay = relay;
         let mut acks = Vec::new();
-        let Some(meta) = self.meta(id).await else {
-            return;
+        let meta = match self.meta(id).await {
+            Ok(Some(meta)) => meta,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::error!("job {id}: not watched, the next start of the hub watches it: {e}");
+                return;
+            }
         };
         let dir = self.dir(id);
         // a job without a time box has no timer arm: it ends only by itself or by a stop
@@ -247,23 +252,60 @@ impl Inner {
     /// [`Inner::finish`] of a job that ended at AT, before this hub started (none: it ended now), so the time that it ran
     /// is its own and not the hub's absence too.
     async fn finish_at(&self, id: &str, at: Option<f64>) {
-        if self.end(id).await.is_some() || !saman::lock(&self.finishing).insert(id.to_string()) {
+        self.finish_or_keep(id, at).await;
+        self.finish_kept().await;
+    }
+
+    /// Records the end of each job that met a failed read of the store, in a task of its own.
+    pub(super) fn finish_left(self: &Arc<Self>) {
+        if saman::lock(&self.unfinished).is_empty() {
             return;
+        }
+        let me = self.clone();
+        self.tasks.spawn("exec:finish-left", async move {
+            me.finish_kept().await;
+        });
+    }
+
+    async fn finish_kept(&self) {
+        let kept = saman::lock(&self.unfinished).clone();
+        for (id, end) in kept {
+            self.finish_or_keep(&id, Some(end.ended)).await;
+        }
+    }
+
+    /// Records the end of job ID. A store that cannot be read loses no end: the job is kept in `unfinished`, and the next
+    /// end of a job or the next question about a tree tries again.
+    async fn finish_or_keep(&self, id: &str, at: Option<f64>) {
+        let ended = at.unwrap_or_else(now);
+        match self.record_end(id, at).await {
+            Ok(()) => {
+                saman::lock(&self.unfinished).remove(id);
+            }
+            Err(e) => {
+                tracing::error!("job {id}: its end is not recorded yet, it is tried again: {e}");
+                let why = e.message().to_string();
+                saman::lock(&self.unfinished).insert(id.to_string(), Unfinished { ended, why });
+                saman::lock(&self.finishing).remove(id);
+            }
+        }
+    }
+
+    /// The record of job ID's end, once: a second call, also one beside the first, changes nothing.
+    async fn record_end(&self, id: &str, at: Option<f64>) -> villa::Result<()> {
+        if self.end(id).await?.is_some() || !saman::lock(&self.finishing).insert(id.to_string()) {
+            return Ok(());
         }
         // a job that never started here (no meta: an artifact job whose build could not start) still leaves the
         // queue, so the jobs that need it end naming it instead of waiting on it
-        let Some(meta) = self.meta(id).await else {
+        let Some(meta) = self.meta(id).await? else {
             annall::done(self.queue.release(id).await, "release");
-            return;
+            return Ok(());
         };
-        // busy in its tree from before its result shows until the reader of the ends has taken it ([`Unsettled`])
-        if self.unsettled.on.load(Ordering::SeqCst) {
-            (saman::lock(&self.unsettled.jobs)).push((id.to_string(), PathBuf::from(&meta.cwd)));
-        }
         let dir = self.dir(id);
         // whether it ran in place on this machine's own tree, as the job store says (a job it never held ran here); one
         // that ran through this machine's runner ran on a copy of its inputs, as on any runner
-        let here = self.queue.job(id).await.ok().flatten().is_none_or(|j| {
+        let here = self.queue.job(id).await?.is_none_or(|j| {
             j.phase
                 .site()
                 .is_none_or(|s| matches!(s, crate::runners::job::Site::Local))
@@ -284,7 +326,7 @@ impl Inner {
         }
         // a job here ran on its tree as it was while it ran (a runner's ran on the inputs frozen at its submit): when
         // the tree's key moved since the submit, its facts go, so it is no one's evidence and never reused
-        if here && let Some(f) = self.facts(id).await {
+        if here && let Some(f) = self.facts(id).await? {
             let cwd = PathBuf::from(&meta.cwd);
             let key = f.tree_key.clone();
             let before: Option<Snap> = crate::disk::read(dir.join(SNAP))
@@ -317,14 +359,7 @@ impl Inner {
         // A process that ran here ends its job now, as its folder says it ended (the exit its wrapper wrote, the reason
         // the hub wrote before it killed it): the job store's end, which the status, the exit and the summary below read.
         // A job the store ended already (a runner's verdict, a stop while it queued, a wait that ran out) keeps that end.
-        if self
-            .queue
-            .job(id)
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|j| j.phase.ended().is_none())
-        {
+        if (self.queue.job(id).await?).is_some_and(|j| j.phase.ended().is_none()) {
             let folder = dir.clone();
             let exit = crate::clock::blocking(move |b| unit::read_exit(b, &folder))
                 .await
@@ -371,16 +406,16 @@ impl Inner {
                 "ended",
             );
         }
-        let Some(stored) = self.queue.job(id).await.ok().flatten() else {
+        let Some(stored) = self.queue.job(id).await? else {
             annall::done(self.queue.release(id).await, "release");
-            return;
+            return Ok(());
         };
         let Some(store_end) = stored.phase.ended() else {
             // the store holds it still (its end could not be taken): its slot goes, which ends or stops it, and the
             // next finish records it
             saman::lock(&self.finishing).remove(id);
             annall::done(self.queue.release(id).await, "release");
-            return;
+            return Ok(());
         };
         let status = status_of(store_end);
         let exit = exit_of(&stored);
@@ -512,6 +547,7 @@ impl Inner {
         }
         annall::done(self.queue.release(id).await, "release");
         annall::done(self.events.send(JobEvent::Done(done)), "events send");
+        Ok(())
     }
 
     /// Tells the work graph W that job ID, its record ENTITY, ended as END says; false when no answer came, and the end
@@ -550,15 +586,20 @@ impl Inner {
             return;
         };
         for id in self.queue.work_ends().await.unwrap_or_default() {
-            let entity = self.meta(&id).await.and_then(|m| m.entity);
-            let job = self.queue.job(&id).await.ok().flatten();
-            let (Some(entity), Some(_)) = (entity, job) else {
+            let (meta, end) = match (self.meta(&id).await, self.end(&id).await) {
+                (Ok(meta), Ok(end)) => (meta, end),
+                (Err(e), _) | (_, Err(e)) => {
+                    tracing::warn!("job {id}: its end is told again later: {e}");
+                    return;
+                }
+            };
+            let Some(entity) = meta.and_then(|m| m.entity) else {
                 // the job's record is gone: there is nothing left to tell
                 annall::done(self.queue.work_end_told(&id).await, "the end told");
                 continue;
             };
             // no record of its end yet: [`Inner::finish`] writes it and tells it
-            let Some(end) = self.end(&id).await else {
+            let Some(end) = end else {
                 continue;
             };
             if !self.tell_work_end(w.as_ref(), &id, entity, &end).await {
@@ -571,8 +612,13 @@ impl Inner {
     /// place that kills a job's process. A process that is not the job's (its pid is another start) is left alone, and so
     /// is a job with no process (it ends at its launch).
     pub(super) async fn kill_unit(&self, id: &str) {
-        let Some(meta) = self.meta(id).await else {
-            return;
+        let meta = match self.meta(id).await {
+            Ok(Some(meta)) => meta,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::error!("job {id}: its process was not ended: {e}");
+                return;
+            }
         };
         if let (Some(p), Some(t)) = (meta.pid, meta.start_time)
             && unit::same_process_async(p, t).await
@@ -582,13 +628,13 @@ impl Inner {
     }
 
     pub(super) async fn stop(self: Arc<Self>, id: &str) -> Result<ExecRow, Error> {
-        if self.meta(id).await.is_none() {
+        if self.meta(id).await.map_err(wire_of)?.is_none() {
             // a job the queue made itself (an artifact's build) has no folder until it starts: queued, it ends
             // cancelled, and the stages that wait on it end at the next tick, naming it
             let stopped = self.queue.stop(id, "you", now() as u64).await;
             return queue_stop_answer(id, stopped);
         }
-        if self.end(id).await.is_none() {
+        if self.end(id).await.map_err(wire_of)?.is_none() {
             // subscribed before the first look, so an end after it is an event this receiver holds
             let mut events = self.events.subscribe();
             // the stop is the job store's (kept, so it survives a restart)
@@ -597,7 +643,11 @@ impl Inner {
                 // still waiting in the queue: it never starts
                 Some(Phase::Ended(_)) => {
                     self.finish(id).await;
-                    return self.row(id).await.ok_or_else(|| no_job(id));
+                    return self
+                        .row(id)
+                        .await
+                        .map_err(wire_of)?
+                        .ok_or_else(|| no_job(id));
                 }
                 // on a runner: cancelled there; its end comes back through the link (or at once when it can't be
                 // told)
@@ -605,7 +655,7 @@ impl Inner {
                     self.pump();
                     annall::done(
                         crate::clock::timeout(STOP_WAIT, async {
-                            while self.end(id).await.is_none() {
+                            while matches!(self.end(id).await, Ok(None)) {
                                 if let Err(tokio::sync::broadcast::error::RecvError::Closed) =
                                     events.recv().await
                                 {
@@ -616,14 +666,18 @@ impl Inner {
                         .await,
                         "crate::clock::timeout",
                     );
-                    return self.row(id).await.ok_or_else(|| no_job(id));
+                    return self
+                        .row(id)
+                        .await
+                        .map_err(wire_of)?
+                        .ok_or_else(|| no_job(id));
                 }
                 // here: the store's stop is a kill effect, which the queue gives the job layer ([`Inner::kill_unit`])
                 _ => {}
             }
             // the watcher records the end, then says so: wait for that, at most 5 s on the hub's clock
             let ended = crate::clock::timeout(STOP_WAIT, async {
-                while self.end(id).await.is_none() {
+                while matches!(self.end(id).await, Ok(None)) {
                     if let Err(tokio::sync::broadcast::error::RecvError::Closed) =
                         events.recv().await
                     {
@@ -651,11 +705,18 @@ impl Inner {
                         ));
                     }
                 }
-                return self.row(id).await.ok_or_else(|| no_job(id));
+                return self
+                    .row(id)
+                    .await
+                    .map_err(wire_of)?
+                    .ok_or_else(|| no_job(id));
             }
             annall::done(ended.await, "mod");
         }
-        self.row(id).await.ok_or_else(|| no_job(id))
+        self.row(id)
+            .await
+            .map_err(wire_of)?
+            .ok_or_else(|| no_job(id))
     }
 
     /// The jobs the store ended whose end no folder records: the queue's state was built again, and an end its old state
@@ -698,7 +759,7 @@ impl Inner {
         });
         for id in ids {
             self.finish(&id).await;
-            if self.end(&id).await.is_some() {
+            if matches!(self.end(&id).await, Ok(Some(_))) {
                 recorded += 1;
             }
         }

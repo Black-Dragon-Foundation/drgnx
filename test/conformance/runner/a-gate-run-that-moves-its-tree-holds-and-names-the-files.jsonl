@@ -15,4 +15,4 @@
 {"do": "write_file", "path": "$ROOT/r.txt", "text": "say VERDICT: pass\n"}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "job/approve", "params": {"id": "$job"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$job"}}, "within_ms": 10000}
-{"do": "poll", "conn": "c", "json": {"id": 9, "method": "orch/evidence", "params": {"task": "$job#1"}}, "expect": {"id": 9, "result": {"evidence": {"$contains": [{"job": "$string", "note": "its tree moved while it ran (out.log): no facts kept; a file a run writes belongs in .gitignore"}]}}}, "within_ms": 180000, "every_ms": 500}
+{"do": "poll", "conn": "c", "json": {"id": 9, "method": "orch/evidence", "params": {"task": "$job#1"}}, "expect": {"id": 9, "result": {"evidence": {"$contains": [{"job": "$string", "note": "its tree moved while it ran (out.log): no facts kept; a file a run writes belongs in .gitignore"}]}}}, "within_ms": 100000, "every_ms": 500}

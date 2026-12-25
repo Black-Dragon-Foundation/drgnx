@@ -67,20 +67,6 @@ impl RunnerJobs {
         self.send(method, params, None).await.map_err(failed)
     }
 
-    /// Sends what needs no answer. A lost one is told again by the gap of the next link.
-    fn tell(&self, method: &'static str, params: impl Serialize) {
-        let Ok(params) = serde_json::to_value(params) else {
-            return;
-        };
-        let answer = self.services.call(Service::Runners, method, params, None);
-        saman::spawn("jobs:tell", async move {
-            if let Err(e) = answer.await {
-                tracing::debug!("{method} was not heard: {}", e.message);
-            }
-        })
-        .detach("ends with its call");
-    }
-
     /// `exec/start` of the sealed job S. A start whose answer is lost is asked once more with the same request id, so
     /// that the job starts one time.
     pub async fn start_sealed(&self, s: &Sealed, mut p: StartParams) -> Result<Started, Error> {
@@ -190,11 +176,11 @@ impl Jobs for RunnerJobs {
             self.ask(calls::BUSY_IN_TREE, ask).await
         })
     }
-    fn settled(&self, id: &str) {
-        self.tell(calls::SETTLED, of_id(id));
+    fn settled<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<()>> {
+        Box::pin(self.ask(calls::SETTLED, of_id(id)))
     }
-    fn settled_all(&self) {
-        self.tell(calls::SETTLED_ALL, ());
+    fn owed_ends(&self) -> Boxed<'_, villa::Result<Vec<ExecDone>>> {
+        Box::pin(self.ask(calls::OWED_ENDS, ()))
     }
     fn slot_counts(&self) -> Boxed<'_, villa::Result<Option<SlotCounts>>> {
         Box::pin(async move {

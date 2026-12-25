@@ -125,7 +125,8 @@ command and image, and the test selector variables its selector names, so the re
 its commit beside the task's tree (uncommitted files in the task's tree are never part of it), which goes when the job
 ends. A run is claimed in the same step as the check that none is in flight (`Runs::claim`), so two gates asking at
 once (two pushes) start it once (unit test `a_run_is_claimed_once_until_it_ends`). The watcher that settles them
-settles every ended run again when it falls behind the job events (`Runs::take_ended`).
+asks the runner which ends are owed when it falls behind the job events, and again after a read or a write failed, so
+no end is lost; an end that comes twice is one record (test `an_end_that_the_reader_missed_is_evidence_once`).
 
 **The hub's log** says what the gates decide of each task's merge, an info line each time it changes ("the gates
 wait: …", "the gates hold the merge: …", "the gates pass the merge: …"; a failure to judge is a warning), and of
@@ -144,8 +145,9 @@ key) saying what is wrong; a red-first wait with no run of the task's tests to r
 run in the task's tree has no result yet (a session's `exec/start` on its way, `exec::Runner::busy_in_tree`, which
 looks the tree up by its true name as the jobs' folders are recorded, so a tree named through a link (macOS's `/var`
 is `/private/var`) still matches; a job there
-queued or running, or one that ended whose end the evidence watcher has not recorded yet, so a tick between a run's
-end and its evidence never holds): red first then waits, and the next tick judges it with that run (a start that answered later
+queued or running, or one that ended whose end the evidence watcher has not recorded yet (an owed end, which the job
+store keeps from the batch that ends the job, also over a restart), so a tick between a run's end and its evidence never
+holds): red first then waits, and the next tick judges it with that run (a start that answered later
 than the review came, as on the macOS lane; row `runner/a-gate-waits-for-a-run-still-starting`, whose hub answers
 `exec/start` only after a gate has found the start on its way and waits for it, with the test hook
 `RATATOSKR_TEST_EXEC_START_HELD`: held on that event, not on a clock). Its actions:

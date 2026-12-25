@@ -7,4 +7,4 @@
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do":"send","conn":"c","json":{"id":1,"method":"exec/start","params":{"argv":["sh","-c","echo should-not-run"],"cwd":"$ROOT/work","kind":"container","image":"evil"}}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params"}}, "within_ms": 120000}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params"}}, "within_ms": 100000}

@@ -292,6 +292,10 @@ async fn started(r: &Runner, id: String) -> Started {
         let why = r
             .get(&id)
             .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("job {id}: why it waits is not read: {e}");
+                None
+            })
             .and_then(|row| {
                 row.waiting
                     .or(row.machine.map(|m| format!("it runs on {m}")))
@@ -617,7 +621,8 @@ pub async fn stop<H: Host>(f: &H, c: &Caller, p: ById) -> Result<ExecRow, Error>
 /// `exec/bump`: a queued job raised to priority 1 (classes `[User]`: the registry refuses every other connection).
 pub async fn bump<H: Host>(f: &H, _: &Caller, p: ById) -> Result<ExecRow, Error> {
     let id = p.id.as_str();
-    runner(f)?.bump(id).await.ok_or_else(|| {
+    let row = runner(f)?.bump(id).await.map_err(wire_of)?;
+    row.ok_or_else(|| {
         error(
             ErrorCode::InvalidParams,
             format!("job {id} is not in the queue"),

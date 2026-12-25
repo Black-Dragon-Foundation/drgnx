@@ -36,7 +36,7 @@
 {"do": "http", "conn": "g2", "to": "tcp:127.0.0.1:$gw", "method": "POST", "path": "/v1/messages", "headers": {"Host": "127.0.0.1:$gw", "Authorization": "Bearer $tok", "content-type": "application/json"}, "body": "{\"model\": \"m\", \"max_tokens\": 8, \"messages\": [{\"role\": \"user\", \"content\": \"again\"}]}"}
 {"do": "expect_http", "conn": "g2", "status": 200, "body_json": {"id": "msg-1"}}
 {"do": "expect", "conn": "e", "json": {"event": "request", "data": {"agent": "a1", "job": "$job", "task": "$job#2", "status": 200, "cost": 0.3}}, "within_ms": 10000}
-{"do": "poll", "conn": "c", "json": {"id": 8, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 8, "result": {"id": "$job", "status": "done", "tasks": [{"n": 1, "status": "done"}, {"n": 2, "status": "done"}]}}, "within_ms": 180000, "every_ms": 500}
+{"do": "poll", "conn": "c", "json": {"id": 8, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 8, "result": {"id": "$job", "status": "done", "tasks": [{"n": 1, "status": "done"}, {"n": 2, "status": "done"}]}}, "within_ms": 100000, "every_ms": 500}
 {"do": "send", "conn": "c", "json": {"id": 9, "method": "timeline/get", "params": {"scope": "task", "id": "$job#1", "rollup": true}}}
 {"do": "expect", "conn": "c", "json": {"id": 9, "result": {"rollup": {"tokens": {"in": "$capture:t1in", "out": "$capture:t1out"}}}}}
 {"do": "sql_expect", "sql": "select sum(tokens_in) = $t1in, sum(tokens_out) = $t1out, sum(tokens_in) > 0 from step where task = '$job#1'", "rows": [[1, 1, 1]]}
