@@ -331,7 +331,7 @@ fn results_of_builds(kind: &str) {
         let swept = results::sweep(b, &mut Register::open(b, root.path()).unwrap());
         assert_eq!(swept.gone, 1, "{kind}: the part of the first job over the result");
         eitri::fs::write_pipe(b, &step, b"go\n").unwrap();
-        let (runs, seen) = job.join().unwrap();
+        let (runs, seen) = saman::join(b, job).unwrap();
         assert_eq!(seen, before, "{kind}: the job that ran beside the flat folder");
         store.end(b, runs, Ending::Passed, &tree).unwrap();
         let after = start("after", &over);
