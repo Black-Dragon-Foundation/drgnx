@@ -5,7 +5,7 @@
 
 use super::attempts::{self, LOG, Meta};
 use super::calls::AttemptKey;
-use super::platform::{self, Platform};
+use super::platform::Platform;
 use super::results::Starts;
 use super::{BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, SyncIn, note, now_s};
 use crate::jobs::result::{ResultJson, StepEnd};
@@ -13,13 +13,12 @@ use crate::linux::jobexec;
 use crate::sync::blobs::Store;
 use crate::sync::mirror::Mirror;
 use crate::sync::outputs;
-use crate::sync::register::Register;
 use crate::sync::slot::{self, Overlay, SlotFamily};
 use forseti::{JobId, Kind, Limits, RunningJob, Verdict};
 use hofr::{JobRef, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 /// A copy of what a call of `serve` reads of it: its config, the machine, the limits at the call and

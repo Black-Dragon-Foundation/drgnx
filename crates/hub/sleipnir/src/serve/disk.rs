@@ -319,7 +319,7 @@ pub fn reclaim_plan(
                 && k.style != forseti::disk::policy::Style::Never
                 && idle >= k.min_age_s
                 && k.max_age_s.is_some_and(|max| idle >= max)
-                && ![&pins.active, &pins.queued, &pins.newest, &pins.user]
+                && ![&pins.active, &pins.queued, &pins.user]
                     .iter()
                     .any(|set| forseti::disk::names(set, &e.item.id))
         })

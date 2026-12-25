@@ -781,7 +781,7 @@ fn a_quota_the_removable_cannot_meet_removes_no_live_work() {
         );
         let mut policy = pol();
         policy.quota = Some(100 * GB);
-        // the pool folder is a queued pin (the newest of its stage); the rest is a running job's and its inputs
+        // the output item is a queued pin; the rest is a running job's and its inputs
         let pins = plan_pins(
             &["jobs/run.1"],
             &[
@@ -792,7 +792,7 @@ fn a_quota_the_removable_cannot_meet_removes_no_live_work() {
             ],
             &[],
         );
-        // a queued pin holds a pool folder over the quota (the newest of its stage never goes while free items can):
+        // a queued pin holds an output item over the quota:
         // nothing goes, and the shortfall is told
         let (p, short) = plan_pass_noted(&reg, &policy, &pass_at(400 * GB, true), &pins);
         assert!(p.is_empty(), "{p:?}");

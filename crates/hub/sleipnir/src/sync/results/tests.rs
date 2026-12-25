@@ -357,7 +357,7 @@ fn what_a_job_over_a_result_wrote_goes_after_its_process_ended() {
             c.sweep(),
             Swept {
                 gone: 1,
-                held: vec![]
+                ..Swept::default()
             }
         );
         assert_eq!(c.folders(), ["one.1.target"]);

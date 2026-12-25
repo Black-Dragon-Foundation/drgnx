@@ -80,7 +80,7 @@ pub fn plan_pass_noted(
             && i.budget_bytes
                 .is_some_and(|b| i.bytes > b.saturating_mul(2));
         let young = pass.now.saturating_sub(i.last_used) < policy.kind(i.kind).min_age_s;
-        let pinned = [&pins.active, &pins.queued, &pins.newest, &pins.user]
+        let pinned = [&pins.active, &pins.queued, &pins.user]
             .iter()
             .any(|set| names(set, &i.id));
         if twice_over && !young && !pinned && !out.iter().any(|x| x.id == i.id) {
