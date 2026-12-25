@@ -203,6 +203,7 @@ mod tests {
             job: "b1".into(),
             key: "k".into(),
             may_build: false,
+            fresh_only: None,
         });
         m.disk_free_gb = 15;
         assert!(machine_checks(&build, &m, &lim).is_err());

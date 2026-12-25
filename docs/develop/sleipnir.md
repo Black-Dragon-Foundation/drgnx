@@ -1936,7 +1936,8 @@ pooled outputs works on them.
 - **A named result that is not here** gives the job back to the hub (`refuse` with `result-gone`), and nothing of the attempt
   stays. A result of other files is `result-of-other-tree`, a fault of the hub. A build that gets no start for a file error
   builds in folders of its own.
-- **A stage that may not compile** (`start_from` without `may_build`) runs with `DRGNX_NO_COMPILE=1`. Its preset stops the tool at
+- **A stage that may not compile** (`start_from` without `may_build`) runs with `DRGNX_NO_COMPILE=1`. The runner puts the command behind the
+  script of its preset (`start_from.fresh_only`) at the launch, so also the command of a units plan; the record keeps the stage's own words. Its preset stops the tool at
   the first unit that is not fresh, and the last line of the log is `drgnx: not fresh: UNIT: REASON`. The red result is then
   `infra: not fresh`, and the hub runs the job one time as a build. The line counts only as the last one, and only for a
   stage that ran with the variable: a job can print it too.

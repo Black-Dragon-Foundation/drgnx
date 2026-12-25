@@ -96,6 +96,17 @@ pub(super) fn may_not_compile(spec: &JobSpec) -> bool {
         .is_some_and(|f| !f.may_build)
 }
 
+/// The command of a job of SPEC as its container runs it: behind the script that stops its tool, when it may not compile.
+pub(super) fn command(spec: &JobSpec) -> Vec<String> {
+    let start = spec.derived.start_from.as_ref();
+    let script = start
+        .filter(|_| may_not_compile(spec))
+        .and_then(|f| f.fresh_only.as_deref());
+    let before = script.map_or(vec![], |s| vec!["bash", "-c", s, "bash"]);
+    let before = before.into_iter().map(String::from);
+    before.chain(spec.command.iter().cloned()).collect()
+}
+
 /// The red RESULT of the attempt in DIR becomes `infra: not fresh` when its job was stopped at a unit that is not fresh: the
 /// last line of its log says so. Only for a job that ran with [`jord::ownvar::NO_COMPILE`]: any other can print the line.
 pub(super) fn not_fresh(

@@ -31,6 +31,7 @@ fn tests(build: &str, key: &str) -> forseti::JobSpec {
         job: build.into(),
         key: key.into(),
         may_build: false,
+        fresh_only: None,
     });
     spec
 }
@@ -230,11 +231,15 @@ fn a_stop_at_a_unit_that_is_not_fresh_is_no_red() {
         c.start("b2", &build("k1"));
         c.end("b2", "Pass", "");
         let mut may = tests("b2", "k1");
-        if let Some(f) = &mut may.derived.start_from {
-            f.may_build = true;
+        let mut held = tests("b2", "k1");
+        for (spec, may_build) in [(&mut may, true), (&mut held, false)] {
+            if let Some(f) = &mut spec.derived.start_from {
+                f.may_build = may_build;
+                f.fresh_only = Some("SCRIPT".into());
+            }
         }
         for (id, spec, log, stopped) in [
-            ("t1", tests("b2", "k1"), line.to_string(), true),
+            ("t1", held, line.to_string(), true),
             (
                 "t2",
                 tests("b2", "k1"),
@@ -248,6 +253,12 @@ fn a_stop_at_a_unit_that_is_not_fresh_is_no_red() {
                 env.contains(&("DRGNX_NO_COMPILE".to_string(), "1".to_string()))
             });
             assert_eq!(set, id != "t3", "{id}: the variable");
+            let ran = saman::lock(&c.calls).commands.last().cloned();
+            let mut want = tests_spec().command;
+            if id == "t1" {
+                want.splice(0..0, ["bash", "-c", "SCRIPT", "bash"].map(String::from));
+            }
+            assert_eq!(ran, Some(want), "{id}: the command");
             let (result, _) = c.end(id, "Red", &log);
             if stopped {
                 assert_eq!(result["verdict"]["Infra"], "not fresh", "{id}: {result}");

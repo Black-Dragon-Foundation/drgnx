@@ -306,6 +306,10 @@ pub struct StartFrom {
     /// runner stops it at the first unit that is not fresh.
     #[serde(default)]
     pub may_build: bool,
+    /// The script of the stage's preset that stops its tool there (`fresh-only`): the runner gives it the command as its
+    /// arguments. None: the preset has no such script, or the stage may compile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_only: Option<String>,
 }
 
 /// A job's derived fields ([`JobSpec::derived`]): the hub fills them at submit, from the frozen tree and the pack.

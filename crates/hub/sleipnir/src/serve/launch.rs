@@ -363,6 +363,8 @@ impl Ctx {
                 role: self.limits.role,
                 view,
             };
+            // the record keeps the stage's own words (a units plan has put its own in there by now)
+            req.meta.spec.command = super::results::command(&meta.spec);
             if let Some(v) = &vplan {
                 self.attach_view(b, &mut req, v)?;
             }

@@ -37,6 +37,7 @@ fn dependent(id: &str, from: &str, on: Option<&str>) -> Submit {
         job: from.into(),
         key: KEY.into(),
         may_build: false,
+        fresh_only: None,
     });
     if on.is_none() {
         s.spec.needs = vec![forseti::JobId(from.into())];

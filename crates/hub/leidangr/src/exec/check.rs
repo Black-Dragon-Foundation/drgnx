@@ -1096,6 +1096,7 @@ pub async fn start<H: Host>(
                     job: job.clone(),
                     key: of.job.derived.result_key.clone(),
                     may_build: pl.job.may_build,
+                    fresh_only: None,
                 },
                 StartOn {
                     on: on.clone(),

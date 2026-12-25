@@ -524,6 +524,7 @@ mod tests {
             job: "b1".into(),
             key: "k1".into(),
             may_build,
+            fresh_only: None,
         };
         s.derived.start_from = Some(from(false));
         let named = history_key(&s);
