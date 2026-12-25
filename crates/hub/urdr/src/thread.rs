@@ -696,10 +696,10 @@ impl Store {
                     path,
                     counted.clone(),
                     before.clone(),
-                    Box::new(move |log, done| {
+                    Box::new(move |ran| {
                         // weak: the report does not keep the thread's queue open
                         if let Some(tx) = weak.upgrade()
-                            && tx.try_send(Job::Checkpointed(log, done)).is_err()
+                            && tx.try_send(Job::Checkpointed(ran)).is_err()
                         {
                             // the report is lost: the pending count stays high until the next checkpoint's report
                             tracing::debug!(

@@ -6,7 +6,8 @@ use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const BUSY: Duration = Duration::from_secs(5);
+/// How long a connection waits for a lock of another one.
+pub(crate) const BUSY: Duration = Duration::from_secs(5);
 
 /// How long [`open_store_within`] sleeps between two looks at a file another connection holds.
 const BUSY_POLL: Duration = Duration::from_millis(50);

@@ -95,6 +95,13 @@ pressure measure (`urdr::pressure`, `Event::Checkpointed`). work.db's graph writ
 onto `urdr::Store` in batch 6 (steps 6c and 6d), and only the checkpoint SQL (`urdr::sync::checkpoint`) is shared until
 then.
 
+**The log has a limit** (64 MiB, `Limits::wal_hard`). SQLite begins a log again only when a write finds all of it copied back
+and no question on an older state; in a long run of writes that moment does not come, and a first pass over 175,000 files
+left a log of 34 GB. So a commit that leaves the log at the limit asks for a cut: a `PASSIVE` checkpoint, then a `TRUNCATE`
+one that waits 200 ms at most for the questions that run. The store takes no background request until the sync thread reports
+the end; an interactive one goes on. When a longer question held the log, one background write goes on and asks again, so the
+log grows with the length of that question and no more. The owner of the background lane needs no wait of its own for this.
+
 What a commit waits for is the schema's `commit` (`Commit::Fast`: `synchronous=NORMAL`; `Commit::Durable`: `FULL`, for a
 store whose commit has an outward effect: jobs.db, search.db, streams.db). No call site sets `synchronous`. A derived file
 that a build before the NOCOW flag made is made again once, with its rows, so it has the flag (source and live stores

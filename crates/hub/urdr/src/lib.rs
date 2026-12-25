@@ -12,6 +12,8 @@ pub mod disk;
 pub mod graph;
 mod keeper;
 mod lease;
+#[cfg(test)]
+mod log_tests;
 mod migrate;
 mod open;
 pub mod outbox;

@@ -55,6 +55,10 @@ impl Keeper {
     /// log: a write asks again).
     pub(crate) fn checkpointed(&mut self, in_log: u64, copied: u64) {
         self.frames.checkpointed(in_log, copied);
+        if in_log == 0 {
+            // a write that changes nothing runs no hook: it must not find the count of the log that was cut
+            self.log.store(0, Ordering::Relaxed);
+        }
         let pending = self.frames.pending() * self.page;
         self.feed(Event::Checkpointed(pending));
         if asks_again(copied, pending)
@@ -77,6 +81,17 @@ impl Keeper {
         if wal > WAL_SOFT {
             self.due = true;
         }
+        if self.frames.total() * self.page >= self.gauge.limits().wal_hard
+            && let Some(s) = &self.syncer
+        {
+            s.cut();
+        }
+    }
+
+    /// Whether the log is being cut: background work waits for the report of its end. When a question held the log for
+    /// longer than the cut waits, the work goes on, and its next commit asks for a cut again.
+    pub(crate) fn is_cutting(&self) -> bool {
+        self.syncer.as_ref().is_some_and(Syncer::is_cutting)
     }
 
     /// When a checkpoint is due, ask the sync thread (which flushes on a connection of its own: nothing here waits) and say

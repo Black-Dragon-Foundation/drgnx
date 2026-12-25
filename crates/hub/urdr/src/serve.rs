@@ -153,8 +153,8 @@ pub(crate) use crate::thread::Lane;
 /// A message to the store thread.
 pub(crate) enum Job {
     Run(Lane, Req),
-    /// A checkpoint ran: the frames in the log, and the frames it copied back (the sync thread's report).
-    Checkpointed(u64, u64),
+    /// A checkpoint ended (the sync thread's report). It also wakes the thread: background work can wait for it.
+    Checkpointed(crate::sync::Ran),
     /// A `TRUNCATE` checkpoint, asked of the sync thread; it answers whether the log was cut to nothing.
     Truncate(oneshot::Sender<Result<bool>>),
     Stop,
@@ -176,7 +176,8 @@ pub(crate) struct Waiting {
 impl Waiting {
     pub(crate) fn take(&mut self, job: Job) {
         match job {
-            Job::Checkpointed(log, done) => self.checkpointed = Some((log, done)),
+            Job::Checkpointed(Some(frames)) => self.checkpointed = Some(frames),
+            Job::Checkpointed(None) => {}
             Job::Run(Lane::Interactive, req) => self.interactive.push_back(req),
             Job::Run(Lane::Background, req) => self.background.push_back(req),
             Job::Truncate(reply) => self.truncates.push(reply),
@@ -397,6 +398,8 @@ impl Serve {
                 Some(req) => Some((Lane::Interactive, req)),
                 // asked of the sync thread, which flushes on a connection of its own: nothing here waits
                 None if keeper.ask_if_due() => continue,
+                // the log is at its limit: the report of its cut wakes the thread. At the stop all that waits is written
+                None if keeper.is_cutting() && !waiting.stopping => None,
                 None => {
                     let depth = waiting.background.len();
                     let req = waiting.background.pop_front();

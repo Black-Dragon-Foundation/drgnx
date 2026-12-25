@@ -97,9 +97,11 @@ pub fn open_owned(b: &saman::Blocking, spec: StoreSpec, disks: &Disks) -> Result
         &spec.path,
         Arc::clone(&checkpoints),
         before,
-        Box::new(move |log, done| {
+        Box::new(move |ran| {
             // the owner's next commit takes the report in; a gone owner needs none
-            if report_tx.send((log, done)).is_err() {
+            if let Some(frames) = ran
+                && report_tx.send(frames).is_err()
+            {
                 tracing::debug!("urdr: a checkpoint's report found its owner gone");
             }
         }),

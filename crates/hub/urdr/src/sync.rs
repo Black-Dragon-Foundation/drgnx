@@ -4,10 +4,15 @@
 //! The thread here owns a connection of its own and runs it, so no request, read or commit of the store's owner thread
 //! waits for the flush. It reports each checkpoint (the frames the log held, the frames it copied back) to the store's
 //! thread, whose pressure measure is that report ([`crate::pressure::Event::Checkpointed`]).
+//!
+//! A `PASSIVE` checkpoint copies what there is, and SQLite begins the log again only when a write finds all of it copied
+//! and no question on an older state. In a long run of writes that moment does not come, and the log grew without an end. So a
+//! log at its limit is **cut** ([`Syncer::cut`]), and the store takes no background work until the cut has ended.
 
 use crate::{Connection, Error, Result};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 /// What a test holds the sync thread with: it runs before each checkpoint.
 pub(crate) type Before = Arc<dyn Fn() + Send + Sync>;
@@ -54,6 +59,26 @@ enum Msg {
     Passive,
     /// A `TRUNCATE` checkpoint, whose answer (whether the log was cut to nothing) goes to the sender.
     Truncate(tokio::sync::oneshot::Sender<Result<bool>>),
+    /// The log is at its limit: everything copied back, then the log cut to nothing.
+    Cut,
+}
+
+/// How long the cut of a log waits for the questions that read an older state, and for a write that runs. SQLite gives no
+/// event for the end of a lock, and the writes of the store wait meanwhile, so it is short. All is copied back before it, so
+/// a question that begins now does not hold the log: only the ones that run already are waited for.
+const CUT_WAIT: Duration = Duration::from_millis(200);
+
+/// What the store is told of a checkpoint: the frames that the log held, and how many of them it copied back; none when it
+/// did not run (its thread is told all the same: work can wait for its end).
+pub(crate) type Ran = Option<(u64, u64)>;
+
+/// The log cut to nothing on CONN. A `PASSIVE` checkpoint does the long part first, with the store's writes going on.
+fn cut(conn: &Connection) -> rusqlite::Result<Report> {
+    checkpoint(conn, Kind::Passive)?;
+    conn.busy_timeout(CUT_WAIT)?;
+    let ran = checkpoint(conn, Kind::Truncate);
+    conn.busy_timeout(crate::open::BUSY)?;
+    ran
 }
 
 /// A checkpoint asked of the sync thread on TX, unless one is asked and not run yet (PENDING): never waited for.
@@ -69,6 +94,8 @@ pub(crate) struct Syncer {
     tx: std::sync::mpsc::Sender<Msg>,
     /// A checkpoint is asked and not run yet: a second ask changes nothing.
     pending: Arc<AtomicBool>,
+    /// A cut of the log is asked and has not ended.
+    cutting: Arc<AtomicBool>,
     thread: std::thread::JoinHandle<()>,
     /// The fault drill's way to ask this thread for a checkpoint now (test-hooks; the drill's hold keeps it weakly, and
     /// [`Syncer::end`] drops it before the join, so it never keeps the thread's channel open).
@@ -83,12 +110,14 @@ impl Syncer {
         path: &std::path::Path,
         counted: Arc<AtomicU64>,
         before: Option<Before>,
-        report: Box<dyn Fn(u64, u64) + Send>,
+        report: Box<dyn Fn(Ran) + Send>,
     ) -> Result<Syncer> {
         let conn = crate::open::open_maintenance(path)?;
         let (tx, rx) = std::sync::mpsc::channel::<Msg>();
         let pending = Arc::new(AtomicBool::new(false));
         let asked = pending.clone();
+        let cutting = Arc::new(AtomicBool::new(false));
+        let cuts = cutting.clone();
         let thread = saman::spawn_thread("urdr-sync", move |b| {
             crate::thread::mark_own_thread();
             while let Ok(msg) = saman::recv(b, &rx) {
@@ -97,26 +126,33 @@ impl Syncer {
                 }
                 // PASSIVE: a reader that holds the WAL never makes it wait; what it could not copy stays for the next one.
                 // TRUNCATE (asked): everything back, the log cut to nothing. The log's frames are -1 outside WAL mode.
-                let (kind, reply) = match msg {
-                    Msg::Passive => (Kind::Passive, None),
-                    Msg::Truncate(reply) => (Kind::Truncate, Some(reply)),
-                };
-                let ran = checkpoint(&conn, kind);
-                match &ran {
-                    Ok(Report { log, done, .. }) => {
-                        if let (Ok(log), Ok(done)) = (u64::try_from(*log), u64::try_from(*done)) {
-                            report(log, done);
-                        }
+                let passive = matches!(msg, Msg::Passive);
+                let (ran, reply) = match msg {
+                    Msg::Passive => (checkpoint(&conn, Kind::Passive), None),
+                    Msg::Truncate(reply) => (checkpoint(&conn, Kind::Truncate), Some(reply)),
+                    Msg::Cut => {
+                        let ran = cut(&conn);
+                        // before the report: the store that it wakes finds the cut ended
+                        cuts.store(false, Ordering::Release);
+                        (ran, None)
                     }
-                    Err(e) => tracing::debug!(error = %e, "urdr: a checkpoint did not run"),
-                }
+                };
+                report(match &ran {
+                    Ok(Report { log, done, .. }) => {
+                        u64::try_from(*log).ok().zip(u64::try_from(*done).ok())
+                    }
+                    Err(e) => {
+                        tracing::debug!(error = %e, "urdr: a checkpoint did not run");
+                        None
+                    }
+                });
                 // counted before the answer: an asker that has its answer sees its checkpoint in the count
                 counted.fetch_add(1, Ordering::Relaxed);
                 if let Some(reply) = reply {
                     let answer = ran.map(|r| !r.busy).map_err(Error::from);
                     saman::delivered(reply.send(answer), "urdr truncate reply");
                 }
-                if kind == Kind::Passive {
+                if passive {
                     asked.store(false, Ordering::Release);
                 }
             }
@@ -131,10 +167,23 @@ impl Syncer {
         Ok(Syncer {
             tx,
             pending,
+            cutting,
             thread,
             #[cfg(feature = "test-hooks")]
             asker,
         })
+    }
+
+    /// The log is at its limit: a cut is asked, unless one is asked already. Never waited for here.
+    pub(crate) fn cut(&self) {
+        if !self.cutting.swap(true, Ordering::AcqRel) {
+            saman::delivered(self.tx.send(Msg::Cut), "urdr cut ask");
+        }
+    }
+
+    /// Whether a cut is asked and has not ended.
+    pub(crate) fn is_cutting(&self) -> bool {
+        self.cutting.load(Ordering::Acquire)
     }
 
     /// A checkpoint is due: asked of the sync thread, never waited for.
