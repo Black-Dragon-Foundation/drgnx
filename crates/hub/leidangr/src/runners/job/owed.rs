@@ -132,7 +132,7 @@ impl Store {
 mod tests {
     use super::super::phase::Stop;
     use super::super::testkit::*;
-    use super::super::transition::Event;
+    use super::super::transition::{Effect, Event};
     use super::*;
     use serde_json::json;
 
@@ -166,7 +166,11 @@ mod tests {
             assert!(!s.open_work().is_in(tree), "no reader of the ends");
             s.owe_ends();
             assert!(s.open_work().is_in(tree), "a restart still owes it");
-            assert!(s.replay().effects.is_empty(), "it is no effect of a job");
+            let again = s.replay().effects;
+            assert!(
+                matches!(&again[..], [(id, Effect::Ended(_))] if id == "xj0"),
+                "the job's own effect and no other: {again:?}"
+            );
             s.end_taken("xj0").unwrap();
             assert!(!s.open_work().is_in(tree));
             drop(s);
