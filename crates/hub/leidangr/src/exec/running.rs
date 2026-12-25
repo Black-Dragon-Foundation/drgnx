@@ -618,6 +618,16 @@ impl Inner {
         if let Some(h) = &self.hooks.doubles.launched_hold {
             h(id).await;
         }
+        // beside the record: until its wrapper has the word, the folder says that nothing of the job ran
+        let held = (dir.to_path_buf(), unit::token(pid, start_time));
+        let written = saman::blocking::FS
+            .run("leidangr-hold", move |b| unit::hold(b, &held.0, &held.1))
+            .await;
+        if !matches!(written, Ok(Ok(()))) {
+            tracing::warn!("job {id}: a restart takes it as one that ran: {written:?}");
+        }
+        #[cfg(feature = "test-hooks")]
+        launch_held("before-record").await;
         if let Err(e) = self.queue.launched(id, proc.clone()).await {
             saman::lock(&self.nets).remove(id);
             let _group_ended =
@@ -629,6 +639,8 @@ impl Inner {
         }
         // the store holds the process: the command starts now, and never before. A wrapper that is gone already (a stop
         // came first) is the watch's to record
+        #[cfg(feature = "test-hooks")]
+        launch_held("after-record").await;
         if let Err(e) = unit::go(&mut child, &unit::token(pid, start_time)).await {
             tracing::info!("job {id}: its wrapper ended before its command: {e}");
         }
@@ -743,5 +755,18 @@ impl Inner {
             }
         }
         !last
+    }
+}
+
+/// `DRGNX_TEST_LAUNCH_HELD` (test-hooks): a launch stops for good at POINT while a file of that name is in the folder
+/// that the variable names, and takes the file with it, so a test kills this process at exactly that point.
+#[cfg(feature = "test-hooks")]
+async fn launch_held(point: &str) {
+    let Some(dir) = stig::var_os("DRGNX_TEST_LAUNCH_HELD") else {
+        return;
+    };
+    let file = std::path::Path::new(&dir).join(point);
+    if eitri::fs::remove_file_async(file).await.is_ok() {
+        std::future::pending::<()>().await;
     }
 }

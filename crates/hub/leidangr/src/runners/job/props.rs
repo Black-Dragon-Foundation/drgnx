@@ -977,7 +977,7 @@ proptest! {
                 let kernel = |p: &super::phase::Proc| {
                     super::adopt::found(p, Some(boot), &|pid| live.get(&pid).copied())
                 };
-                super::adopt::of_job(j, &kernel, &|_| false)
+                super::adopt::of_job(j, &kernel, &|_| super::adopt::Left::Nothing)
             };
             drop(store);
             let mut back = reload(b, t.path());

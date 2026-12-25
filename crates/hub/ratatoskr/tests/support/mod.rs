@@ -3,7 +3,7 @@
 
 mod hub;
 
-pub use hub::{BIN, FAILED_AFTER, Hub, Root, ping};
+pub use hub::{BIN, FAILED_AFTER, Hub, Root, ask, ping, send};
 
 use holl::proc::{Command, Io};
 use runstav::paths;

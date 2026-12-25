@@ -160,6 +160,44 @@ fn a_job_that_left_its_exit_stays_until_the_job_layer_ends_it() {
     }
 }
 
+// [D] pure: a job whose process the store holds and whose wrapper never had the word to start waits again, however far
+// its record went; a user's server does not queue, and a stop stays a stop
+#[test]
+fn a_job_whose_wrapper_never_had_the_word_waits_again() {
+    let after = |job: &Job, found: Found| {
+        transition(job, &Event::HubRestarted { found }, &ctx(500))
+            .unwrap()
+            .0
+    };
+    let mut j = ran_here(None);
+    let again = after(&j, Found::NotStarted);
+    assert!(matches!(again, Phase::Ready { .. }), "{again:?}");
+    let starting = Phase::Starting {
+        site: Site::Local,
+        attempt: 1,
+        since: 100,
+        unit: "q3.1".into(),
+    };
+    j.phase = starting;
+    assert_eq!(after(&j, Found::NotStarted), again);
+
+    let mut server = ran_here(None);
+    server.kind = Kind::Server;
+    let ended = after(&server, Found::NotStarted);
+    assert!(render::phase(&ended).contains("never started"), "{ended:?}");
+
+    j.phase = Phase::Stopping {
+        stop: Stop {
+            by: "you".into(),
+            at: 100,
+        },
+        site: Site::Local,
+        attempt: 1,
+        since: 100,
+    };
+    assert_eq!(after(&j, Found::NotStarted), after(&j, GONE));
+}
+
 // [D] pure: a held job (its needs, a path, its inputs) is held as before: its why line is its hold's
 #[test]
 fn a_held_job_stays_held_across_a_restart() {

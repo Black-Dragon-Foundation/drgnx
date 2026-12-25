@@ -118,9 +118,9 @@ pub(crate) fn hub_log(b: &saman::Blocking, root: &Root) -> String {
 pub(crate) struct OnR1 {
     pub(crate) root: Root,
     pub(crate) bin: PathBuf,
-    hub: Hub,
+    pub(crate) hub: Hub,
     /// The runner's base image by digest, and that digest.
-    image: String,
+    pub(crate) image: String,
     digest: String,
     /// The runner's folder on r1.
     runner_root: String,
@@ -230,7 +230,12 @@ pub(crate) fn on_a_runner_in(b: &saman::Blocking, mut root: Root) -> OnR1 {
 
 impl OnR1 {
     /// A git project NAME of FILES (path, text), linted, added to the hub and with the base image allowed; its folder.
-    fn project(&self, b: &saman::Blocking, name: &str, files: &[(&str, &str)]) -> PathBuf {
+    pub(crate) fn project(
+        &self,
+        b: &saman::Blocking,
+        name: &str,
+        files: &[(&str, &str)],
+    ) -> PathBuf {
         let wt = self.root.dir.path().join(name);
         for (path, text) in files {
             let path = wt.join(path);
@@ -263,7 +268,7 @@ impl OnR1 {
 
     /// `jobs check` of WT with STAGES under TAG, which must pass: the folder of its logs and its summary's lines of results
     /// (they come first, then the lines of the phases' times).
-    fn check(
+    pub(crate) fn check(
         &self,
         b: &saman::Blocking,
         wt: &Path,

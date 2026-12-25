@@ -806,7 +806,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     front.settings.keep_overrides(decisions.clone());
     front.refresh_settings().await;
     phases.done("the settings read");
-    phases.starting("the jobs, the disk sources and the streams");
+    phases.starting("the disk sources and the streams");
     crate::settings::watch(&front, &tree);
     // the matrix cards an earlier hub's sessions waited on: nobody waits any more (before any session resumes, so a
     // card a resumed session raises is never taken for one of them)

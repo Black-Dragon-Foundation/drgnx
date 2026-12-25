@@ -64,6 +64,8 @@ pub const NEEDS: Needs = Needs {
         "DRGNX_TEST_PLAIN_JOBS",
         #[cfg(feature = "test-hooks")]
         "RATATOSKR_TEST_EXEC_START_HELD",
+        #[cfg(feature = "test-hooks")]
+        "DRGNX_TEST_LAUNCH_HELD",
     ],
     env_prefixes: &[
         #[cfg(feature = "test-hooks")]

@@ -26,6 +26,7 @@ mod hrafn_parse_sandbox;
 mod hub_reads_its_clock;
 mod idle_minute;
 mod idle_restart;
+mod jobs_service;
 mod launch_sandboxed;
 mod mac_runner;
 mod macos;
