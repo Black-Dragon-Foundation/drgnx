@@ -432,7 +432,7 @@ impl Inner {
             #[cfg(not(all(unix, not(target_os = "android"))))]
             let history = None;
             // every field is named: a new hook does not build before this process has said what it is here
-            let mut hooks = Hooks {
+            let hooks = Hooks {
                 confirm_ends: Some(confirm_ends),
                 work: Some(inner.clone() as Arc<dyn Work>),
                 events: Some(inner.clone() as Arc<dyn Events>),
@@ -478,9 +478,13 @@ impl Inner {
             };
             // test-hooks: admission by this many slots, as the hub's composition takes it
             #[cfg(feature = "test-hooks")]
-            if let Some(n) = stig::var("DRGNX_TEST_JOB_SLOTS").and_then(|n| n.parse().ok()) {
-                hooks.admission = leidangr::runners::local::Admission::Fixed(n);
-            }
+            let hooks = {
+                let mut hooks = hooks;
+                if let Some(n) = stig::var("DRGNX_TEST_JOB_SLOTS").and_then(|n| n.parse().ok()) {
+                    hooks.admission = leidangr::runners::local::Admission::Fixed(n);
+                }
+                hooks
+            };
             inner.runner.open(b, inner.exec_root.clone(), hooks);
         })
         .await
