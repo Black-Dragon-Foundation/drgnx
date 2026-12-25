@@ -1028,8 +1028,8 @@ impl<W: Write + 'static> Serve<W> {
         if self.folders_free(b, free) == Next::Stop {
             return Next::Stop;
         }
-        // the private folders whose removal the guard's class refused are given to it again
-        if self.private_owed_go() == Next::Stop {
+        // the scratch still owed (a restart's, or a removal that the guard's class refused) goes now
+        if self.scratch_go() == Next::Stop {
             return Next::Stop;
         }
         self.remove_gone()

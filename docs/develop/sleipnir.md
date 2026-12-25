@@ -2589,14 +2589,16 @@ A trash name (`Register::next_trash`) is past both the counter and the highest `
 than its trash folder (a copy of the runner root while a serve ran: desktop, 2026-12-20) never gives a name twice. A
 removal whose trash folder holds another removal's `<i>` moves its path to `<i>-<k>` (`move_into`; desktop, 2026-12-21:
 `trash/4107` given twice, and the restart's rename failed with "Directory not empty"). Test: `a_taken_trash_name_is_not_given_and_a_restart_into_one_ends_the_removal`.
-When the hub collects an attempt (`done`), the private folders of its declared outputs (`outputs/NAME` of its job folder)
-are removed on the guard's class (`Serve::drop_private_outputs`); its log, result and records stay for their `keep`
-(desktop, 2026-12-21: such folders of collected jobs held 75 GiB for a day). Test:
-`a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records`. A removal that fails (the class refused
-the call, or the folder was busy) is **owed**: one set in `serve` (`Serve::private_owed`, its one writer the drop's end)
-keeps the attempt's folder and outputs, and the next settle's end gives the whole set again
-(`Serve::private_owed_go`), so no folder of a collected attempt stays for ever. Test:
-`a_refused_private_folder_removal_is_owed_and_runs_at_the_next_settle`.
+When an attempt's record closes (the hub's `done`, or a hub list that does not name it), its **scratch** goes at once on the
+guard's class (`Serve::scratch_go`): what the attempt wrote for itself only, as `attempts::scratch` lists it (`tmp`, `cow`,
+`ro`, `tree` with its layer and `base`, and the private folders `outputs/NAME` of its declared outputs), of a red job too.
+Its log, its result, its records and what it gives back (`returned.*`) stay for their `keep`. (Desktop, 2026-12-21: private
+outputs of collected jobs held 75 GiB for a day; 2026-12-25: seven `tmp` folders held 16 GB each.) The closed record is the
+memory: a `serve` that starts owes the scratch of every closed attempt, and its first settle's end removes it. A removal that
+the guard's class refuses is owed (`Serve::scratch_owed`) to the next settle's end; one that fails on a file is logged, and
+the next start tries again. Tests: `a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records`,
+`the_scratch_of_an_attempt_goes_when_the_hub_collects_it`, `the_scratch_of_a_closed_attempt_goes_after_a_restart`,
+`the_scratch_of_an_attempt_that_the_hub_dropped_goes`, `a_refused_scratch_removal_is_owed_and_runs_at_the_next_settle`.
 An admitted attempt joins the register as a job folder; a checkout as its slot and build dir. The admission writes the
 phase row `admit` into the attempt's phases (from the top of the offer's call to its written `meta`), so a job's time
 from its offer to its start shows the runner's part (test: `an_admission_notes_its_phase`). `finish` adds
@@ -2680,8 +2682,8 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
      before it writes the mark, so the cleanup never takes the folder of a lease that starts; a crash between the two leaves
      an empty folder that the next cold start takes. A crash of the runner leaves the rest for `trash_unfinished` at the next
      start. Tests: `serve::platform_tests::give_back`, `sync::outputs::scratch_tests`.
-  5. The job folder and its private outputs: the disk register (the job folder's keep); private outputs go at `done`
-     (`Serve::drop_private_outputs`, on the guard class). Not the end step.
+  5. The job folder and its scratch: the disk register (the job folder's keep); the scratch goes when the record closes
+     (`Serve::scratch_go`, on the guard class). Not the end step.
 
 ### Platforms (`serve::platform`)
 

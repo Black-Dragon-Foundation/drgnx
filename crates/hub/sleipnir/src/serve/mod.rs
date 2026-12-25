@@ -621,9 +621,9 @@ pub struct Serve<W: Write + 'static> {
     /// a waiter's thread could not start; none while no such error is open. One for the runner, not one for each folder
     /// ([`Serve::look_later`]).
     look_again: Option<stund::Deadline>,
-    /// The private output folders whose removal the guard's class refused (full), by attempt folder: owed, never lost.
-    /// Its one writer is the removal's end ([`Serve::private_dropped`]); a settle's end gives them to the class again.
-    private_owed: BTreeMap<PathBuf, Vec<String>>,
+    /// The scratch of closed attempts still to remove: the names in each attempt's folder ([`attempts::scratch`]). A
+    /// removal takes all of it ([`Serve::scratch_go`]), and one that the guard's class refused (full) puts it back.
+    scratch_owed: BTreeMap<PathBuf, Vec<PathBuf>>,
     /// The settle scheduler's executor: its budget and the merge calls in flight (their one owner).
     merges: merges::Merges,
     /// An offer was refused for the work disk's health (read-only, btrfs with no space to allocate) and no offer was admitted
@@ -838,7 +838,7 @@ impl<W: Write + 'static> Serve<W> {
             settle_due: false,
             settle_refused: false,
             look_again: None,
-            private_owed: BTreeMap::new(),
+            scratch_owed: BTreeMap::new(),
             merges: merges::Merges::new(),
             health_owed: false,
             dirty: BTreeSet::new(),
@@ -904,6 +904,14 @@ impl<W: Write + 'static> Serve<W> {
         let ctx = self.ctx();
         let found = ctx.ours(b, &self.held());
         let lent = ctx.lent_again(b, &found);
+        // an attempt whose record closed just before the last `serve` ended has its scratch still
+        self.scratch_owed.extend(
+            found
+                .iter()
+                .filter(|f| f.collected() && f.state != AttemptState::Running)
+                .map(|f| (f.dir.clone(), attempts::scratch(&f.meta))),
+        );
+        self.settle_due |= !self.scratch_owed.is_empty();
         self.take_running(found, lent);
     }
 
@@ -1604,7 +1612,7 @@ impl<W: Write + 'static> Serve<W> {
             "drop unnamed kept",
             None,
             move |b| {
-                let mut closed = 0u32;
+                let mut closed = BTreeMap::new();
                 for f in ctx.ours(b, &held) {
                     let key = (f.meta.r.job.clone(), f.meta.r.attempt);
                     if live.contains(&key)
@@ -1623,7 +1631,9 @@ impl<W: Write + 'static> Serve<W> {
                         continue;
                     }
                     match attempts::write_record(b, &f.dir, &record) {
-                        Ok(()) => closed += 1,
+                        Ok(()) => {
+                            closed.insert(f.dir, attempts::scratch(&f.meta));
+                        }
                         Err(e) => annall::eline!("sleipnir serve: {key:?}'s record: {e}"),
                     }
                 }
@@ -1631,8 +1641,12 @@ impl<W: Write + 'static> Serve<W> {
             },
             |s, b, done| {
                 match done {
-                    Ok(0) => {}
-                    Ok(_) => s.cleanup(b),
+                    Ok(closed) if closed.is_empty() => {}
+                    Ok(closed) => {
+                        s.cleanup(b);
+                        s.scratch_owed.extend(closed);
+                        return s.scratch_go();
+                    }
                     Err(e) => annall::eline!("sleipnir serve: the kept results: {e}"),
                 }
                 Next::Go
@@ -1768,7 +1782,7 @@ impl<W: Write + 'static> Serve<W> {
 
     /// The hub collected attempt R: its record is closed in its folder (on the control class, the same
     /// [`forseti::attempt::Attempt::step`] as [`Serve::attempt_step`]: a kept attempt is no longer live), then it goes
-    /// from here, the cleanup runs, and the private folders of its declared outputs go ([`Serve::drop_private_outputs`]).
+    /// from here, the cleanup runs, and its scratch goes ([`Serve::scratch_go`]).
     /// A record that is closed already (a reaped attempt) takes no second close.
     fn done(&mut self, r: &JobRef) -> Next {
         use forseti::attempt::Event;
@@ -1785,30 +1799,25 @@ impl<W: Write + 'static> Serve<W> {
                 let r = r.clone();
                 move |b: &saman::Blocking| match attempts::read_meta(b, &dir) {
                     Ok(mut meta) if meta.hub_id == hub_id && meta.r == r => {
-                        let outputs: Vec<String> = meta
-                            .spec
-                            .derived
-                            .outputs
-                            .iter()
-                            .map(|d| d.name.clone())
-                            .collect();
+                        let scratch = attempts::scratch(&meta);
                         if meta.record.over() {
-                            return Some(Ok(outputs));
+                            return Some(Ok(scratch));
                         }
                         let closed = meta.record.step(Event::Collect).map_err(|e| e.to_string());
                         let written = closed.and_then(|()| {
                             attempts::write_record(b, &dir, &meta.record).map_err(|e| e.to_string())
                         });
-                        Some(written.map(|()| outputs))
+                        Some(written.map(|()| scratch))
                     }
                     _ => None,
                 }
             },
             move |s, b, done| match done {
-                Ok(Some(Ok(outputs))) => {
+                Ok(Some(Ok(scratch))) => {
                     s.forget(&key);
                     s.cleanup(b);
-                    s.drop_private_outputs(at, outputs)
+                    s.scratch_owed.insert(at, scratch);
+                    s.scratch_go()
                 }
                 Ok(Some(Err(why))) => {
                     annall::eline!("sleipnir serve: done for {r:?}: {why}");
@@ -1828,71 +1837,51 @@ impl<W: Write + 'static> Serve<W> {
         )
     }
 
-    /// The private folders (`outputs/NAME` of the attempt's folder DIR) of the declared OUTPUTS of a collected attempt
-    /// removed, on the guard's class (the disk's one remover): the hub has its result, and no later job reads a private
-    /// folder (a pooled one is the pool's). Its log, its result and its records stay for their `keep` (desktop,
-    /// 2026-12-21: the private `target` folders of collected jobs held 75 GiB for a day).
-    fn drop_private_outputs(&mut self, dir: PathBuf, outputs: Vec<String>) -> Next {
-        if outputs.is_empty() {
+    /// The owed scratch of closed attempts removed, on the guard's class (the disk's one remover): the hub has the results,
+    /// and no later job reads a scratch folder. The log, the result and the records stay for their `keep` (desktop: the
+    /// private `target` folders of collected jobs held 75 GiB for a day, and later seven `tmp` folders held 16 GB each).
+    pub(super) fn scratch_go(&mut self) -> Next {
+        let owed = std::mem::take(&mut self.scratch_owed);
+        if owed.is_empty() {
             return Next::Go;
         }
-        let (owed_dir, owed) = (dir.clone(), outputs.clone());
+        let again = owed.clone();
         self.call(
             &calls::GUARD,
-            "private outputs",
+            "scratch",
             None,
             move |b| {
-                for name in outputs {
-                    // a declared name is one plain folder name; any other is no folder of ours
-                    let mut parts = Path::new(&name).components();
-                    if !matches!(
-                        (parts.next(), parts.next()),
-                        (Some(std::path::Component::Normal(_)), None)
-                    ) {
-                        continue;
-                    }
-                    let rel = Path::new(platform::OUTPUTS_DIR).join(&name);
-                    match crate::sync::guard::remove_beneath(b, &dir, &rel) {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => annall::eline!(
-                            "sleipnir serve: {}: its private `{name}` folder: {e}",
-                            dir.display()
-                        ),
+                for (dir, names) in &owed {
+                    for name in names {
+                        match crate::sync::guard::remove_beneath(b, dir, name) {
+                            Ok(()) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(e) => annall::eline!(
+                                "sleipnir serve: {}: its scratch `{}`: {e}",
+                                dir.display(),
+                                name.display()
+                            ),
+                        }
                     }
                 }
             },
-            move |s, _, done| s.private_dropped(owed_dir, owed, done),
+            move |s, _, done| s.scratch_gone(again, done),
         )
     }
 
-    /// The end DONE of the removal of DIR's private OUTPUTS. A removal the guard's class refused (it is full) is owed:
-    /// it goes into the owed set (its one writer is this end and the settle's end, [`Serve::private_owed_go`]), and the
-    /// next settle's end gives it to the class again. Nothing is lost and no timer waits.
-    fn private_dropped(
+    /// The end DONE of the removal of the scratch OWED. One that the guard's class refused (it is full) is owed again, and
+    /// the next settle's end gives it to the class: nothing is lost and no timer waits.
+    fn scratch_gone(
         &mut self,
-        dir: PathBuf,
-        outputs: Vec<String>,
+        owed: BTreeMap<PathBuf, Vec<PathBuf>>,
         done: villa::Result<()>,
     ) -> Next {
         if let Err(e) = done {
             annall::eline!(
-                "sleipnir serve: the private output folders of {} are owed to the next settle: {e}",
-                dir.display()
+                "sleipnir serve: the scratch of {} ended attempts is owed to the next settle: {e}",
+                owed.len()
             );
-            self.private_owed.insert(dir, outputs);
-        }
-        Next::Go
-    }
-
-    /// The owed removals of private output folders given to the guard's class again (a settle ended): each leaves the
-    /// owed set as its call goes, and comes back to it only if the class refuses it again.
-    fn private_owed_go(&mut self) -> Next {
-        let owed = std::mem::take(&mut self.private_owed);
-        for (dir, outputs) in owed {
-            if self.drop_private_outputs(dir, outputs) == Next::Stop {
-                return Next::Stop;
-            }
+            self.scratch_owed.extend(owed);
         }
         Next::Go
     }

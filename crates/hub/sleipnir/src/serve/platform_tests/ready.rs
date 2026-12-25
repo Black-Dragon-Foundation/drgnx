@@ -189,10 +189,10 @@ fn a_refused_settle_is_owed_and_runs_when_a_call_ends() {
 }
 
 /// [D] (desktop, 2026-12-22: "the private output folders: the `serve-guard` blocking class is full", and the folder
-/// stayed) The removal of an attempt's private output folders that the guard's class refuses is owed, never lost: the
+/// stayed) The removal of an attempt's scratch that the guard's class refuses is owed, never lost: the
 /// next settle's end gives it to the class again, and the folder goes.
 #[test]
-fn a_refused_private_folder_removal_is_owed_and_runs_at_the_next_settle() {
+fn a_refused_scratch_removal_is_owed_and_runs_at_the_next_settle() {
     saman::entry(|b| {
         let clock = stund::Manual::default();
         clock.advance(Duration::from_secs(3600));
@@ -204,18 +204,17 @@ fn a_refused_private_folder_removal_is_owed_and_runs_at_the_next_settle() {
         let target = attempt.join(platform::OUTPUTS_DIR).join("target");
         eitri::fs::create_dir_all(b, &target).unwrap();
         let refused = villa::Error::refused("the `serve-guard` blocking class is full");
-        assert!(
-            s.private_dropped(attempt.clone(), vec!["target".into()], Err(refused)) == Next::Go
-        );
-        assert_eq!(
-            s.private_owed.get(&attempt),
-            Some(&vec!["target".to_string()]),
-            "a refused removal is owed"
-        );
+        let owed: std::collections::BTreeMap<_, _> = [(
+            attempt.clone(),
+            vec![std::path::Path::new(platform::OUTPUTS_DIR).join("target")],
+        )]
+        .into();
+        assert!(s.scratch_gone(owed.clone(), Err(refused)) == Next::Go);
+        assert_eq!(s.scratch_owed, owed, "a refused removal is owed");
         assert!(eitri::fs::present(b, &target), "nothing removed yet");
         assert!(s.settled(b, Ok(super::super::merges::Look::default())) == Next::Go);
         assert!(
-            s.private_owed.is_empty(),
+            s.scratch_owed.is_empty(),
             "the settle's end gave it to the class again"
         );
         assert!(!eitri::fs::present(b, &target), "the private folder went");
