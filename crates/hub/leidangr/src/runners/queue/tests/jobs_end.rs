@@ -524,6 +524,46 @@ fn attempt_ends(q: &Arc<Queue>, b: &saman::Blocking, files: &[&str], verdict: &s
     q.tick(now + 1);
 }
 
+// [D] tmpfs: the owner's turn never reads a returned file back: each piece is hashed as it is written, so the last one
+// costs what the others do.
+#[test]
+fn one_owner_turn_reads_at_most_one_piece_of_a_large_returned_file() {
+    use sha2::Digest;
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let _tree = patching(&q, b, dir.path());
+            let r = current(&q, "w1");
+            admitted(&q, "r1", &r, 256, 101);
+            sync_done(&q, "r1", &r, 101);
+            started(&q, "r1", &r, 101);
+            let whole = vec![7u8; 3 * hofr::MAX_CHUNK];
+            let sha256 = Sha256(sha2::Sha256::digest(&whole).into());
+            for (i, piece) in whole.chunks(hofr::MAX_CHUNK).enumerate() {
+                // the count is the owner thread's own
+                let before = q.hand(|_, _, _| eitri::parts_read());
+                let sent = Frame::Returned {
+                    r: r.clone(),
+                    what: "outputs".into(),
+                    offset: (i * hofr::MAX_CHUNK) as u64,
+                    total: whole.len() as u64,
+                    sha256,
+                    left: vec![],
+                    kept: false,
+                    bytes: piece.to_vec(),
+                };
+                frame(&q, "r1", sent, 101);
+                let read = q.hand(|_, _, _| eitri::parts_read()) - before;
+                assert!(read <= hofr::MAX_CHUNK as u64, "one turn read {read} bytes");
+            }
+            let file = super::super::returned_file(&dir.path().join("w1"), "outputs", "");
+            assert_eq!(eitri::fs::read(b, file).unwrap(), whole);
+        })
+    })
+    .unwrap();
+}
+
 /// The texts of `a.txt` and `b.txt` in TREE.
 fn texts(b: &saman::Blocking, tree: &std::path::Path) -> [String; 2] {
     ["a.txt", "b.txt"].map(|f| eitri::fs::read_to_string(b, tree.join(f)).unwrap())

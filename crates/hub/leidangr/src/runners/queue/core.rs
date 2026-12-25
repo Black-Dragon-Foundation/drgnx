@@ -149,6 +149,9 @@ pub(crate) struct Core {
     pub(super) attempts: attempts::Core,
     pub(super) runners: BTreeMap<String, Remote>,
     pub(super) syncs: BTreeMap<(String, u32), SyncSt>,
+    /// The hash of each returned file that is still coming, by (job, `patch` or `outputs`): taken of each piece as it is
+    /// written, so no turn of the owner reads the file back.
+    pub(super) returned_hashes: BTreeMap<(String, String), sha2::Sha256>,
     /// The started attempts of keyed jobs: the keys sent to each so far.
     pub(super) keyed: BTreeMap<(String, u32), Vec<String>>,
     /// Each job's rows so far, by attempt (`rq_rows`).
@@ -313,6 +316,7 @@ impl Core {
             attempts: Default::default(),
             runners: Default::default(),
             syncs: Default::default(),
+            returned_hashes: Default::default(),
             keyed: Default::default(),
             rows: Default::default(),
             history: Default::default(),
