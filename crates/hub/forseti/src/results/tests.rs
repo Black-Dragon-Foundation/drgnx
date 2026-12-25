@@ -192,6 +192,17 @@ fn the_parts_that_a_sync_owes_are_those_of_ended_builds() {
         begin("c", None),
     ]);
     assert_eq!(r.owed_sync(), BTreeSet::from([&part("b")]));
+    // a sync that names the part of a running build covers nothing of it
+    let mut r = r;
+    for e in [
+        Event::Synced {
+            parts: vec![part("b"), part("c")],
+        },
+        end("c", true),
+    ] {
+        r.transition(&e).unwrap();
+    }
+    assert_eq!(r.owed_sync(), BTreeSet::from([&part("c")]));
 }
 
 #[test]
@@ -207,6 +218,11 @@ fn a_flat_folder_takes_the_place_of_the_parts_of_one_result_only() {
         begin("b", Some("a")),
         end("b", true),
     ]);
+    assert!(r.transition(&flat(&["b", "a"])).is_err(), "not on the disk");
+    r.transition(&Event::Synced {
+        parts: vec![part("a"), part("b")],
+    })
+    .unwrap();
     assert!(r.transition(&flat(&["b"])).is_err(), "of other parts");
     r.transition(&flat(&["b", "a"])).unwrap();
     assert_eq!(

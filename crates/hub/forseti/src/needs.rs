@@ -9,7 +9,10 @@ use crate::results::{Gone, Name};
 /// result, with that name and whether the job ended. A build that did not start yet is in it too, so a result is needed
 /// before it exists.
 pub fn needed<'a>(jobs: impl IntoIterator<Item = (&'a Name, bool)>) -> BTreeSet<Name> {
-    jobs.into_iter().map(|(name, _)| name.clone()).collect()
+    jobs.into_iter()
+        .filter(|(_, ended)| !ended)
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// A build that passed, as the hub's store has it.
@@ -30,9 +33,9 @@ pub fn built_whole<'a>(
     key: &str,
 ) -> Option<&'a Name> {
     past.into_iter()
-        .filter(|p| p.partition == partition || p.key == key || p.at == 0)
+        .filter(|p| p.partition == partition && p.key == key)
+        .max_by_key(|p| p.at)
         .map(|p| p.name)
-        .last()
 }
 
 /// What a check does when the result that its jobs wait for is lost.
@@ -46,7 +49,12 @@ pub enum Next {
 
 /// The step after the losses LOST of one check's build (the last one included). LIMIT: how often it is built again.
 pub fn after_loss(lost: &[Gone], limit: u32) -> Next {
+    let n = lost.len() as u32;
+    if n <= limit {
+        return Next::Again { n };
+    }
+    let why: Vec<&str> = lost.iter().map(|g| g.text()).collect();
     Next::Infra {
-        why: format!("stub {} {limit}", lost.len()),
+        why: format!("the build was lost {n} times: {}", why.join("; ")),
     }
 }

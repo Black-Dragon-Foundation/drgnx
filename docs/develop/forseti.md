@@ -708,7 +708,10 @@ them; `Results::transition` is its one writer, and it takes no file, clock or th
   the one with fewer parts, then the newest.
 - **Restart.** A build with no process is `Gone{crashed}`. After another boot a result stays only if a sync covered each of
   its parts. The same restart twice changes nothing.
-- **The flat folder** takes the place of a result's parts in one event. The host makes it and syncs it before that event.
+- **Durable.** A result can be used from its `Ready` event, and no job waits for a sync. A part is durable after the event
+  `Synced`; `owed_sync` names the parts that owe one. A result with a part that is not durable is lost in a power cut.
+- **The flat folder** takes the place of a result's parts in one event. The host makes it from durable parts only, and
+  writes its names to the disk before that event. A cut before the event leaves the result on its parts.
 - **The hub's rules** (`needs`). A check uses an earlier build only if the whole input key is the same (`built_whole`), and
   only after the runner said that it holds the result. A build that is lost runs again; after the limit the check ends as
   infra with every reason (`after_loss`).

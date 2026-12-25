@@ -519,7 +519,9 @@ impl World {
 
     fn flat_begins(&mut self) {
         let deep = self.results.records().iter().find_map(|r| match &r.state {
-            State::Ready { parts, .. } if parts.len() >= STACK => {
+            State::Ready { parts, .. }
+                if parts.len() >= STACK && parts.iter().all(|p| self.synced.contains(p)) =>
+            {
                 Some((r.name.clone(), parts.clone()))
             }
             _ => None,

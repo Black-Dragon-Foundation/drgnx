@@ -170,9 +170,10 @@ pub enum Event {
     Evict { name: Name },
     /// The files are lost (`Unreadable`), or the user removes them (`ByUser`).
     Lost { name: Name, why: Gone },
-    /// A sync ended that began when these PARTS were closed.
+    /// A sync ended that began when these PARTS were closed; a part that a job still writes stays not durable.
     Synced { parts: Vec<Part> },
-    /// FLAT holds the files that the parts FROM of NAME show together, and it is on the disk.
+    /// FLAT holds the files that the parts FROM of NAME show together, and its names are on the disk. Refused when a part
+    /// is not durable: a flat folder is never half after a power cut.
     Flattened {
         name: Name,
         from: Vec<Part>,
@@ -211,39 +212,213 @@ impl Results {
     /// The one writer: the results after E. An event that the state of its result has no exit for is refused, and nothing
     /// changes.
     pub fn transition(&mut self, e: &Event) -> villa::Result<()> {
-        // stub: the event is only looked at
+        let mut n = self.clone();
+        n.step(e)?;
+        n.durable = {
+            let named: BTreeSet<Part> = n.parts().into_iter().cloned().collect();
+            n.durable.intersection(&named).cloned().collect()
+        };
+        *self = n;
+        Ok(())
+    }
+
+    fn step(&mut self, e: &Event) -> villa::Result<()> {
         match e {
-            Event::Needed { names } => self.needed.clone_from(names),
-            Event::Restart { boot, .. } => {
-                self.boot.clone_from(boot);
-                self.durable.clear();
-                self.seq = 0;
+            Event::Begin {
+                name,
+                place,
+                key,
+                own,
+                from,
+            } => {
+                if self.get(name).is_some() || self.parts().contains(own) {
+                    return Err(villa::Error::refused(format!(
+                        "{name} or its folder {} is on record already",
+                        own.0
+                    )));
+                }
+                let below = match from {
+                    None => vec![],
+                    Some(from) => self.start_parts(from, place)?,
+                };
+                self.seq += 1;
+                self.records.push(Record {
+                    name: name.clone(),
+                    place: place.clone(),
+                    key: key.clone(),
+                    seq: self.seq,
+                    state: State::Making {
+                        own: own.clone(),
+                        below,
+                    },
+                });
             }
-            _ => {}
+            Event::End {
+                name,
+                source,
+                passed,
+            } => {
+                let r = self.making(name)?;
+                if let State::Making { own, below } = &r.state {
+                    let parts = std::iter::once(own).chain(below).cloned().collect();
+                    r.state = State::Ready {
+                        parts,
+                        source: source.clone(),
+                        passed: *passed,
+                    };
+                }
+            }
+            Event::Cut { name } => {
+                self.making(name)?.state = State::Gone {
+                    why: Gone::NotFinished,
+                };
+            }
+            Event::Evict { name } => {
+                if self.needed.contains(name) {
+                    return Err(villa::Error::refused(format!("a job needs {name}")));
+                }
+                self.ready(name)?.state = State::Gone { why: Gone::Evicted };
+            }
+            Event::Lost { name, why } => {
+                if !matches!(why, Gone::Unreadable | Gone::ByUser) {
+                    return Err(villa::Error::refused(format!(
+                        "{name} cannot be lost this way: {}",
+                        why.text()
+                    )));
+                }
+                self.ready(name)?.state = State::Gone { why: *why };
+            }
+            Event::Synced { parts } => {
+                // a sync says nothing of a part that a job still writes
+                let owed: BTreeSet<Part> = self.owed_sync().into_iter().cloned().collect();
+                self.durable
+                    .extend(parts.iter().filter(|p| owed.contains(p)).cloned());
+            }
+            Event::Flattened { name, from, flat } => {
+                let known = self.parts().contains(flat);
+                // the flat folder links the files of its parts: they must be on the disk before it can be
+                let whole = from.iter().all(|p| self.durable.contains(p));
+                let r = self.ready(name)?;
+                match &mut r.state {
+                    State::Ready { parts, .. } if parts == from && whole && !known => {
+                        *parts = vec![flat.clone()];
+                    }
+                    _ => {
+                        return Err(villa::Error::refused(format!(
+                            "the flat folder {} is not of the durable parts that {name} has",
+                            flat.0
+                        )));
+                    }
+                }
+                self.durable.insert(flat.clone());
+            }
+            Event::Needed { names } => {
+                self.needed.clone_from(names);
+                // the hub keeps the reason of an end with its job; here it stays only for a need that asks for it
+                self.records
+                    .retain(|r| !matches!(r.state, State::Gone { .. }) || names.contains(&r.name));
+            }
+            Event::Restart { live, boot } => {
+                let rebooted = *boot != self.boot;
+                self.boot.clone_from(boot);
+                for r in &mut self.records {
+                    let why = match &r.state {
+                        State::Making { .. } if rebooted => Gone::PowerLoss,
+                        State::Making { .. } if !live.contains(&r.name) => Gone::Crashed,
+                        State::Ready { parts, .. }
+                            if rebooted && parts.iter().any(|p| !self.durable.contains(p)) =>
+                        {
+                            Gone::PowerLoss
+                        }
+                        _ => continue,
+                    };
+                    r.state = State::Gone { why };
+                }
+            }
         }
         Ok(())
     }
 
+    /// The parts of FROM, for a new build of PLACE.
+    fn start_parts(&self, from: &Name, place: &Place) -> villa::Result<Vec<Part>> {
+        match self.get(from) {
+            Some(Record {
+                place: p,
+                state: State::Ready { parts, .. },
+                ..
+            }) if p == place => Ok(parts.clone()),
+            _ => Err(villa::Error::refused(format!(
+                "a build cannot start from {from}: it is not ready in this partition and share"
+            ))),
+        }
+    }
+
+    fn making(&mut self, name: &Name) -> villa::Result<&mut Record> {
+        self.in_state(name, "being made", |s| matches!(s, State::Making { .. }))
+    }
+
+    fn ready(&mut self, name: &Name) -> villa::Result<&mut Record> {
+        self.in_state(name, "ready", |s| matches!(s, State::Ready { .. }))
+    }
+
+    fn in_state(
+        &mut self,
+        name: &Name,
+        word: &str,
+        is: impl Fn(&State) -> bool,
+    ) -> villa::Result<&mut Record> {
+        self.records
+            .iter_mut()
+            .find(|r| r.name == *name && is(&r.state))
+            .ok_or_else(|| villa::Error::refused(format!("{name} is not {word}")))
+    }
+
     /// Every part that a record names. A folder of the pool that is not here, and whose lock is free, is removed.
     pub fn parts(&self) -> BTreeSet<&Part> {
-        BTreeSet::new()
+        self.records
+            .iter()
+            .flat_map(|r| match &r.state {
+                State::Making { own, below } => std::iter::once(own).chain(below).collect(),
+                State::Ready { parts, .. } => parts.iter().collect(),
+                State::Gone { .. } => vec![],
+            })
+            .collect()
     }
 
     /// The parts of ended builds that no sync covered.
     pub fn owed_sync(&self) -> BTreeSet<&Part> {
-        self.durable.iter().collect()
+        self.records
+            .iter()
+            .filter_map(|r| match &r.state {
+                State::Ready { parts, .. } => Some(parts),
+                _ => None,
+            })
+            .flatten()
+            .filter(|p| !self.durable.contains(p))
+            .collect()
     }
 
     /// The results that the disk plan may take: ended, and no job needs them.
     pub fn evictable(&self) -> impl Iterator<Item = &Record> {
-        self.records.iter()
+        self.records
+            .iter()
+            .filter(|r| matches!(r.state, State::Ready { .. }) && !self.needed.contains(&r.name))
     }
 
     /// The parts to mount for READER, a job that names NAME: top first.
     pub fn mount(&self, name: &Name, reader: Reader<'_>) -> Result<&[Part], Refused> {
-        match self.get(name) {
-            Some(r) if r.key == reader.key && r.key == reader.partition => Ok(&[]),
-            _ => Err(Refused::NotReady),
+        let r = self.get(name).ok_or(Refused::Gone(Gone::NoRecord))?;
+        if r.place.partition != reader.partition {
+            return Err(Refused::OtherPartition);
+        }
+        if r.key != reader.key {
+            return Err(Refused::WrongTree);
+        }
+        match &r.state {
+            State::Making { .. } => Err(Refused::NotReady),
+            State::Gone { why } => Err(Refused::Gone(*why)),
+            State::Ready { passed: false, .. } => Err(Refused::Red),
+            State::Ready { parts, .. } => Ok(parts),
         }
     }
 
@@ -256,7 +431,15 @@ impl Results {
     ) -> Option<&Record> {
         self.records
             .iter()
-            .find(|r| r.place == *place && distance(&r.key).is_none())
+            .filter(|r| r.place == *place)
+            .filter_map(|r| match &r.state {
+                State::Ready { parts, source, .. } => {
+                    Some((distance(source)?, parts.len(), std::cmp::Reverse(r.seq), r))
+                }
+                _ => None,
+            })
+            .min_by_key(|(far, parts, seq, _)| (*far, *parts, *seq))
+            .map(|(.., r)| r)
     }
 }
 
