@@ -334,6 +334,36 @@ fn the_results_that_the_hub_names_are_kept() {
     .unwrap();
 }
 
+/// [D] A disk pass that removes a result tells the hub so by itself: no job is started from it, and no job's end or new link
+/// has to come first.
+#[test]
+fn the_hub_hears_that_a_disk_pass_removed_a_result() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        for id in ["b1", "b2"] {
+            c.start(id, &build(id));
+            c.end(id, "Pass", "");
+        }
+        c.out.take();
+        let part = forseti::disk::plan::Evict {
+            id: "part:b1.1.target".into(),
+            step: 0,
+            why: forseti::disk::plan::Why::Ordered("the test".into()),
+            score: None,
+            rule: "parts".into(),
+        };
+        let why = forseti::disk::pass::Why::Clean { free: 0, clean: 0 };
+        assert!(c.s.guard_pass(Some((1, vec![part])), why) == Next::Go);
+        let left: Vec<String> = held(&c.out.take())
+            .expect("a list of results")
+            .iter()
+            .map(|h| h.name.to_string())
+            .collect();
+        assert_eq!(left, ["b2/target"]);
+    })
+    .unwrap();
+}
+
 /// The loop's events by hand (a pump and an owed settle before each, as a tick does) until DONE; ten seconds with no
 /// event, or 500 events, fail the test with WHAT.
 fn drive(

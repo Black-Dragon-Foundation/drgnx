@@ -1431,7 +1431,11 @@ impl<W: Write + 'static> Serve<W> {
                     {
                         return Next::Stop;
                     }
-                    s.guarded(g.number, g.done)
+                    if s.guarded(g.number, g.done) == Next::Stop {
+                        return Next::Stop;
+                    }
+                    // a part that went takes its results with it: the hub starts no job from them
+                    s.results_held()
                 }
                 Ok(None) => s.guard_idle(),
                 Err(e) => {
