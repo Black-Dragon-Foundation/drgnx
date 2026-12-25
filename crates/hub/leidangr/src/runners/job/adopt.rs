@@ -1,9 +1,20 @@
 //! A restarted hub's look at its jobs' processes (store batch 6d): jobs.db holds each job's [`Proc`], and the job store's
 //! restart asks the kernel about it, never a table of this process (a new hub's table is empty). The job's folder is
-//! asked one thing, and only of a process that is gone: whether it left its own exit ([`of_job`]). A process is the job's only with its recorded start time in this boot; any other process with its pid is
+//! asked only of a process that is gone: what it left ([`of_job`]). A process is the job's only with its recorded start time in this boot; any other process with its pid is
 //! another's and is never signalled.
 
 use super::phase::{Found, Job, Lost, Proc};
+
+/// What a job's process that is gone left in the job's folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// Nothing that says how far it came.
+    Nothing,
+    /// Its own whole exit.
+    Exit,
+    /// The word to start never reached its wrapper: nothing of the job ran.
+    NoGo,
+}
 
 /// What the kernel says of P: BOOT is this boot's id (none: it could not be read), START_OF the start time of a live,
 /// non-zombie pid (none: no such process).
@@ -24,14 +35,18 @@ pub fn found(p: &Proc, boot: Option<&str>, start_of: &dyn Fn(i32) -> Option<u64>
 /// What the kernel has of J's process, KERNEL asked about it: a job with no process here has none. LEFT says whether a
 /// process that is gone left its own whole exit; it is asked after the kernel, for a process writes its exit before it
 /// goes.
-pub fn of_job(j: &Job, kernel: &dyn Fn(&Proc) -> Found, left: &dyn Fn(&Job) -> bool) -> Found {
+pub fn of_job(j: &Job, kernel: &dyn Fn(&Proc) -> Found, left: &dyn Fn(&Job) -> Left) -> Found {
     let Some(p) = &j.proc else {
         return Found::Lost(Lost::ProcessGone);
     };
     match kernel(p) {
         // not after a reboot, also with a whole exit: a power cut can keep the exit and lose files that the job wrote
         // before it. A pass whose files can be lost is a wrong pass, and a second run costs less
-        Found::Lost(Lost::ProcessGone) if left(j) => Found::Exited,
+        said @ Found::Lost(Lost::ProcessGone) => match left(j) {
+            Left::Exit => Found::Exited,
+            Left::NoGo => Found::NotStarted,
+            Left::Nothing => said,
+        },
         said => said,
     }
 }
@@ -109,14 +124,18 @@ mod tests {
     fn a_left_exit_counts_only_for_a_process_that_is_gone() {
         let mut j = super::super::testkit::job("q1", &[]);
         j.proc = Some(proc_in("boot-a"));
-        let said = |kernel: Found, left: bool| of_job(&j, &|_| kernel, &|_| left);
+        let said = |kernel: Found, left: Left| of_job(&j, &|_| kernel, &|_| left);
         let gone = Found::Lost(Lost::ProcessGone);
-        assert_eq!(said(gone, true), Found::Exited);
-        assert_eq!(said(gone, false), gone);
-        assert_eq!(said(Found::Alive, true), Found::Alive);
+        assert_eq!(said(gone, Left::Exit), Found::Exited);
+        assert_eq!(said(gone, Left::NoGo), Found::NotStarted);
+        assert_eq!(said(gone, Left::Nothing), gone);
+        assert_eq!(said(Found::Alive, Left::Exit), Found::Alive);
+        assert_eq!(said(Found::Alive, Left::NoGo), Found::Alive);
         let rebooted = Found::Lost(Lost::Rebooted);
-        assert_eq!(said(rebooted, true), rebooted);
+        assert_eq!(said(rebooted, Left::Exit), rebooted);
+        assert_eq!(said(rebooted, Left::NoGo), rebooted);
         j.proc = None;
-        assert_eq!(of_job(&j, &|_| gone, &|_| true), gone, "it never ran here");
+        let exit = |_: &Job| Left::Exit;
+        assert_eq!(of_job(&j, &|_| gone, &exit), gone, "it never ran here");
     }
 }

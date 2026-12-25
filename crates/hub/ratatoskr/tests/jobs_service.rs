@@ -88,9 +88,11 @@ fn a_jobs_service_killed_at_a_start_never_runs_the_command_two_times() {
 
 // J7 proof 2 at the record window itself: the launch is held just before and just after the job's process is kept in the
 // store, and the service is killed there. The command waits for that record. With no record the job still waits, and the
-// next service runs it, one time; with the record and no word to go, the job ends and the command never runs
+// next service runs it, one time; with the record and no word to go, nothing ran and the next service runs it too. In
+// both the job ends as one that was never touched
+#[cfg(feature = "test-hooks")]
 #[test]
-fn a_jobs_service_killed_at_the_record_of_a_launch_runs_the_command_at_most_once() {
+fn a_jobs_service_killed_at_the_record_of_a_launch_loses_no_job_and_runs_it_once() {
     saman::entry(|b| {
         let mut root = Root::new(b);
         let held = root.dir.path().join("held");
@@ -102,7 +104,7 @@ fn a_jobs_service_killed_at_the_record_of_a_launch_runs_the_command_at_most_once
         let mut hub = Hub::start(b, &root, 2);
         hub.wait_ready(b, &socket);
         let at = root.dir.path().join("h");
-        for (point, runs) in [("before-record", 1), ("after-record", 0)] {
+        for point in ["before-record", "after-record"] {
             let mark = at.join(format!("ran-{point}"));
             let pid = service(b, &socket, 0).expect("the jobs service runs");
             let window = held.join(point);
@@ -126,8 +128,48 @@ fn a_jobs_service_killed_at_the_record_of_a_launch_runs_the_command_at_most_once
                 })
                 .then_some(())
             });
-            assert_eq!(lines(b, &mark), runs, "{point}: the command's own count");
+            assert_eq!(lines(b, &mark), 1, "{point}: the command's own count");
+            // how it ends is what a person sees: passed, no word of the restart, and no second job
+            let all = jobs(b, &socket).expect("the jobs");
+            let mine: Vec<&Value> = all.iter().filter(|j| j["name"] == point).collect();
+            assert_eq!(mine.len(), 1, "{point}: {all:?}");
+            assert_eq!(mine[0]["status"], "done", "{point}: {mine:?}");
+            assert_eq!(mine[0]["end_reason"]["kind"], "passed", "{point}: {mine:?}");
         }
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+// J7 item 8: the job that a service adopts keeps its guard, so one that goes quiet is still ended by it
+#[test]
+fn an_adopted_job_that_goes_quiet_is_ended_by_its_guard() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut hub = Hub::start(b, &root, 2);
+        hub.wait_ready(b, &socket);
+        let start = json!({"argv": ["sleep", "600"], "cwd": root.dir.path().join("h"), "name": "quiet",
+            "timebox_s": 300, "silent_s": 8});
+        let started = ask(b, &socket, "exec/start", start).expect("answered");
+        let id = started["result"]["id"].as_str().expect("an id").to_owned();
+        let pid = service(b, &socket, 0).expect("the jobs service runs");
+        kill(pid);
+        let row = || ask(b, &socket, "exec/get", json!({"id": id}));
+        wait_with_hub(&hub, b, "the next service has the job", 60, |last| {
+            let said = service(b, &socket, pid).and_then(|_| row());
+            *last = format!("{said:?}");
+            said.filter(|r| r["result"]["status"] == "running")
+                .map(drop)
+        });
+        let ended = wait_with_hub(&hub, b, "its guard ends it", 60, |last| {
+            let said = row()?;
+            *last = said.to_string();
+            (said["result"]["status"] != "running").then_some(said)
+        });
+        assert_eq!(ended["result"]["status"], "infra", "{ended}");
+        let why = ended["result"]["end_reason"].to_string();
+        assert!(why.contains("silent"), "{ended}");
         hub.end(b);
     })
     .unwrap();

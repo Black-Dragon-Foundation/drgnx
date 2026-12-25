@@ -1302,7 +1302,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 ..
             },
             Event::HubRestarted {
-                found: Found::Lost(_),
+                found: Found::Lost(_) | Found::NotStarted,
             },
         ) => Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone()))),
         // its unit lives: the stop goes on, and its kill is asked again (the hub that asked first may not have run it)
@@ -1320,7 +1320,15 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 site: Site::Local, ..
             },
             Event::HubRestarted {
-                found: Found::Lost(_),
+                found: Found::Lost(_) | Found::NotStarted,
+            },
+        )
+        | (
+            Phase::Running {
+                site: Site::Local, ..
+            },
+            Event::HubRestarted {
+                found: Found::NotStarted,
             },
         ) if job.kind == Kind::Server => Ok(end(
             Verdict::Infra(format!(
@@ -1329,6 +1337,18 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             )),
             How::HubRestarted,
         )),
+        // the store holds its process and its wrapper never had the word: nothing of it ran, so it waits again
+        (
+            Phase::Running {
+                site: Site::Local, ..
+            }
+            | Phase::Frozen {
+                site: Site::Local, ..
+            },
+            Event::HubRestarted {
+                found: Found::NotStarted,
+            },
+        ) => Ok(requeue(Requeue::NotStarted)),
         // a launch here that may have left: its unit lives (adopted: it runs), or no process of it lives and it goes back
         // to the queue (it never ran), so one process runs at most
         (

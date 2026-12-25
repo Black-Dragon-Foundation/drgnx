@@ -15,14 +15,14 @@ pub enum Submitted {
     Before(String),
 }
 
-/// Whether a job whose process is gone left its own whole exit, for the job layer to end it by.
-pub type LeftExit = Box<dyn Fn(&saman::Blocking, &jb::Job) -> bool + Send>;
+/// What a job whose process is gone left, for the restore to take it by.
+pub type LeftBy = Box<dyn Fn(&saman::Blocking, &jb::Job) -> jb::adopt::Left + Send>;
 
 /// Who says which jobs' processes here live at a restore.
 pub enum Alive {
     /// The kernel, about each job's process in the job store ([`jb::adopt::kernel`]), and the job layer about one that is
     /// gone: the hub's one way.
-    Kernel(LeftExit),
+    Kernel(LeftBy),
     /// These jobs' processes live, the others' are gone: a test's queue, whose jobs have no real process.
     #[cfg(any(test, feature = "test-support"))]
     Ids(std::collections::HashSet<String>),

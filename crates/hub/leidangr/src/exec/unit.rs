@@ -44,12 +44,13 @@ pub struct Meta {
 }
 
 /// The shell that wraps the command: `sh -c SCRIPT sh DIR PROGRAM ARGS…`.  It waits for the hub's line first ([`go`]);
-/// the end of its input means that the hub is gone or gave the start up: it exits, and nothing of the job has run.
-const SCRIPT: &str = r#"read -r p || exit 125; exec </dev/null; d=$1; shift; exec >"$d/log" 2>&1; "$@"; c=$?; echo "$c $p" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
+/// the end of its input means that the hub is gone or gave the start up: it exits, and nothing of the job has run. With
+/// the line, and before the command, it empties `held` ([`hold`]).
+const SCRIPT: &str = r#"read -r p || exit 125; exec </dev/null; d=$1; shift; if [ -e "$d/held" ]; then : >"$d/held" || exit 125; fi; exec >"$d/log" 2>&1; "$@"; c=$?; echo "$c $p" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
 
 /// [`SCRIPT`] for a keyed job: its output stays on the stdout pipe the hub reads, redacted into the log by the hub
 /// (`exec::keys`), never written by the shell.
-const SCRIPT_TO_HUB: &str = r#"read -r p || exit 125; exec </dev/null; d=$1; shift; exec 2>&1; "$@"; c=$?; echo "$c $p" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
+const SCRIPT_TO_HUB: &str = r#"read -r p || exit 125; exec </dev/null; d=$1; shift; if [ -e "$d/held" ]; then : >"$d/held" || exit 125; fi; exec 2>&1; "$@"; c=$?; echo "$c $p" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
 
 /// Whether a user systemd answers here: its runtime dir exists and `systemd-run` is on the PATH.
 pub fn systemd_user(b: &saman::Blocking) -> bool {
@@ -109,6 +110,18 @@ pub async fn go(child: &mut draugr::Child, token: &str) -> std::io::Result<()> {
         .take_stdin()
         .ok_or_else(|| std::io::Error::other("the job's wrapper has no input"))?;
     line.write_all(format!("{token}\n").as_bytes()).await
+}
+
+/// Says in DIR that the wrapper named by TOKEN ([`token`]) waits for its word: it empties the file when the word is
+/// there, so a hub that did not see the start knows which of the two it was ([`never_went`]).
+pub fn hold(b: &saman::Blocking, dir: &Path, token: &str) -> std::io::Result<()> {
+    eitri::fs::write(b, dir.join("held"), token)
+}
+
+/// Whether the wrapper with the pid PID of START_TIME never had its word. No file, another wrapper's, or an older hub's
+/// job (it wrote none) says no.
+pub fn never_went(b: &saman::Blocking, dir: &Path, pid: i32, start_time: u64) -> bool {
+    eitri::fs::read_to_string(b, dir.join("held")).is_ok_and(|t| t == token(pid, start_time))
 }
 
 /// The process PID that started at START_TIME, as its exit file names it.
@@ -479,6 +492,21 @@ mod tests {
             assert_eq!(read_exit(b, d.path()), None);
             eitri::fs::write(b, d.path().join("exit"), "3\n").unwrap();
             assert_eq!(read_exit(b, d.path()), Some(3));
+        })
+        .unwrap();
+    }
+
+    /// The wrapper had its word or not: only its own file that still holds its name says that it had not.
+    #[test]
+    fn a_held_wrapper_never_went() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            assert!(!never_went(b, d.path(), 7, 9), "an older hub's job");
+            hold(b, d.path(), &token(7, 9)).unwrap();
+            assert!(never_went(b, d.path(), 7, 9));
+            assert!(!never_went(b, d.path(), 7, 10), "another wrapper's");
+            eitri::fs::write(b, d.path().join("held"), "").unwrap();
+            assert!(!never_went(b, d.path(), 7, 9), "it had its word");
         })
         .unwrap();
     }

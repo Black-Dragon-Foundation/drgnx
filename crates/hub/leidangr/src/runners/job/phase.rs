@@ -651,6 +651,9 @@ pub enum Found {
     /// Its process is gone and left its own whole exit file: a running job stays as it is until the job layer ends it by
     /// that file; any other phase takes it as [`Lost::ProcessGone`].
     Exited,
+    /// Its process is gone, and its wrapper never had the word to start: nothing of the job ran. A job of a plain launch
+    /// goes back to the queue, however far its record went.
+    NotStarted,
     /// Its process is gone: the job ends (or runs again) with this reason.
     Lost(Lost),
 }

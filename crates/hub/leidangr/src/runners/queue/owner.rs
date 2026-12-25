@@ -826,7 +826,7 @@ impl Queue {
     pub async fn restore(
         &self,
         kept: Kept,
-        left: super::core::LeftExit,
+        left: super::core::LeftBy,
     ) -> villa::Result<HashSet<String>> {
         self.mail
             .ask(|reply| Msg::Restore {

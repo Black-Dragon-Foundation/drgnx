@@ -618,6 +618,14 @@ impl Inner {
         if let Some(h) = &self.hooks.launched_hold {
             h(id).await;
         }
+        // beside the record: until its wrapper has the word, the folder says that nothing of the job ran
+        let held = (dir.to_path_buf(), unit::token(pid, start_time));
+        let written = saman::blocking::FS
+            .run("leidangr-hold", move |b| unit::hold(b, &held.0, &held.1))
+            .await;
+        if !matches!(written, Ok(Ok(()))) {
+            tracing::warn!("job {id}: a restart takes it as one that ran: {written:?}");
+        }
         #[cfg(feature = "test-hooks")]
         launch_held("before-record").await;
         if let Err(e) = self.queue.launched(id, proc.clone()).await {
