@@ -615,7 +615,7 @@ impl Inner {
         // a test looks at the table of stop handles here, before the job store is asked for the launch: the handle is
         // there, whatever the order of a stop and the launch afterwards
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(h) = &self.hooks.launched_hold {
+        if let Some(h) = &self.hooks.doubles.launched_hold {
             h(id).await;
         }
         if let Err(e) = self.queue.launched(id, proc.clone()).await {

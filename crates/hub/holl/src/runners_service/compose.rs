@@ -468,11 +468,7 @@ impl Inner {
                 guard_slice: base.guard_slice,
                 guard_read: base.guard_read,
                 scope_of: base.scope_of,
-                platform: base.platform,
-                runner_probe: base.runner_probe,
-                plain_sessions: base.plain_sessions,
-                freezer: base.freezer,
-                launched_hold: base.launched_hold,
+                doubles: base.doubles,
             };
             // test-hooks: admission by this many slots, as the hub's composition takes it
             #[cfg(feature = "test-hooks")]

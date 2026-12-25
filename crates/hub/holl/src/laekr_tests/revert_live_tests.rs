@@ -398,7 +398,10 @@ async fn open_exec(fx: &Fx) {
             dir,
             crate::exec::Hooks {
                 admission: crate::runners::local::Admission::Fixed(1),
-                plain_sessions: true,
+                doubles: crate::exec::Doubles {
+                    plain_sessions: true,
+                    ..Default::default()
+                },
                 systemd: false,
                 ..crate::exec::Hooks::new(b)
             },
