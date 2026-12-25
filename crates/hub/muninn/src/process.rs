@@ -153,7 +153,12 @@ impl Process {
 
     /// The values of the names in [`needs::SECRETS`] that the hub has.
     pub fn secrets(&self, secrets: &BTreeMap<String, hulda::Secret<String>>) {
-        bifrost::upstream::use_proxies(|name| Some(secrets.get(name)?.expose().clone()));
+        // the hub's environment does not change while it runs: what came first is what holds
+        let held: BTreeMap<String, String> = secrets
+            .iter()
+            .map(|(name, value)| (name.clone(), value.expose().clone()))
+            .collect();
+        bifrost::upstream::use_proxies(move |name| held.get(name).cloned());
     }
 
     /// The link has ended: no answer and no text goes out any more, and nobody waits for the hub.

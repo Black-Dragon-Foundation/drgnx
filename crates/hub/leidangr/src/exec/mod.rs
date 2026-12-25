@@ -338,7 +338,7 @@ pub type GuardRead = Arc<
 #[derive(Clone)]
 pub struct Hooks {
     /// The door of the hub's project table (in `work.db`); none: no project is known (tests).
-    pub projects: Option<norn::project::Door>,
+    pub projects: Option<Arc<dyn crate::runners::projects::ProjectTable>>,
     /// Where a job's record in the hub's work graph is written; none: no record (tests).
     pub work: Option<Arc<dyn Work>>,
     /// The hub's event feed to the user's connections; none: nobody listens (tests).
@@ -412,6 +412,10 @@ pub struct Hooks {
     /// The OS's word that a file grew ([`LogWatcher`]): a plain local job's log is written by its process, so the feed
     /// hears of it through this; none: such a log is pushed at the job's end only.
     pub log_watch: Option<LogWatcher>,
+    /// Records the ends of checks elsewhere: it hears that there is one, reads them ([`queue::Queue::check_ends`]) and
+    /// says which are recorded ([`queue::Queue::told`]). Until then the job store holds an end, and it is heard of again
+    /// at the next start. None: an end is recorded, and told to `events`, in this process.
+    pub confirm_ends: Option<ConfirmEnds>,
     /// The hub's built runner bundles (`<bundles>/<arch>/sleipnir`): the local runner's `sleipnir serve` process is
     /// installed from there ([`crate::runners::here`]); none: no process (tests, which have a `platform`).
     pub bundles: Option<PathBuf>,
@@ -462,6 +466,9 @@ pub trait Work: Send + Sync {
         end: norn::write::exec::ExecEnd,
     ) -> Boxed<'_, villa::Result<()>>;
 }
+
+/// [`Hooks::confirm_ends`]: hears that a check ended.
+pub type ConfirmEnds = Arc<dyn Fn() + Send + Sync>;
 
 /// [`Hooks::events`]: an event of the jobs, to every connection that listens.
 pub trait Events: Send + Sync {
@@ -550,6 +557,7 @@ impl Default for Hooks {
             #[cfg(all(unix, not(target_os = "android")))]
             local: None,
             log_watch: None,
+            confirm_ends: None,
             bundles: None,
             // tests (this crate's and the ones that enable `test-support`) never start the machine's own platform: the
             // double of the OS, with podman
@@ -1264,9 +1272,11 @@ impl Runner {
                         sessions.keep(sid, machine)
                     }));
             }
-            // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`)
+            // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`), from the one who
+            // records the end where there is one
             let weak = Arc::downgrade(&inner);
-            let events = inner.hooks.events.clone();
+            let recorded_here = inner.hooks.confirm_ends.is_none();
+            let events = inner.hooks.events.clone().filter(|_| recorded_here);
             inner.queue.on_check_ended(Box::new(move |e| {
                 if let Some(i) = weak.upgrade() {
                     saman::lock(&i.frozen).remove(&e.check);
@@ -1705,6 +1715,13 @@ impl Runner {
                 _ => false,
             },
             None => true,
+        }
+    }
+
+    /// Connection CONN of the hub's has closed: what it followed of the jobs ends ([`Queue::conn_closed`]).
+    pub fn conn_closed(&self, conn: u64) {
+        if let Some(q) = self.queue() {
+            q.conn_closed(conn);
         }
     }
 

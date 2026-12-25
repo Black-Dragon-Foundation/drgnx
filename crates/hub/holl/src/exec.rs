@@ -212,7 +212,7 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
         let settings = f.settings.clone();
         let cards = card_hub(f);
         let mut hooks = Hooks {
-            projects: Some(norn::project::Door::new(f.writer.db.clone())),
+            projects: Some(Arc::new(norn::project::Door::new(f.writer.db.clone()))),
             work: Some(Arc::new(Records(f.writer.clone()))),
             events: Some(Arc::new(Told(f.editors.clone()))),
             shell_env: f.shell_env.clone(),

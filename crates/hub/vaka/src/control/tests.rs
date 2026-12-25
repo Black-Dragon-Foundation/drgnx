@@ -827,3 +827,49 @@ fn stop_and_restart_ask_the_hub_to_end() {
     })
     .unwrap();
 }
+
+/// A runners queue with 7 messages waiting, and 3 batches behind its writer.
+struct Waiting;
+
+impl crate::host::QueueDump for Waiting {
+    fn owner_report(&self) -> saman::owner::ReportNow {
+        saman::owner::ReportNow {
+            phase: saman::owner::Phase::Tick,
+            since_ms: 0,
+            age_ms: 0,
+            depth: 7,
+            oldest_wait_ms: 0,
+            head_wait_ms: 0,
+            last_batch_ms: 0,
+            batches: 0,
+            behind_depth: 3,
+            behind_age_ms: 250,
+        }
+    }
+
+    fn owner_kinds(&self) -> String {
+        String::new()
+    }
+
+    fn recent_frames(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+// a process with no runners queue says null, never 0; one that has it says how long it is now, with nothing published
+#[test]
+fn the_status_reads_the_queue_of_its_own_process() {
+    saman::entry(|b| {
+        let (_dir, ctl, _stop) = running(b);
+        let status = || client::ask(b, &ctl, "status", Duration::from_secs(10)).unwrap();
+        let none = status();
+        assert_eq!(none["runners_queue"], serde_json::Value::Null, "{none}");
+        assert_eq!(none["jobs_writer"], serde_json::Value::Null, "{none}");
+        crate::stacks::set_queue(Arc::new(|| Some(Arc::new(Waiting))));
+        let open = status();
+        assert_eq!(open["runners_queue"], 7, "{open}");
+        assert_eq!(open["jobs_writer"]["depth"], 3, "{open}");
+        assert_eq!(open["jobs_writer"]["age_ms"], 250, "{open}");
+    })
+    .unwrap();
+}

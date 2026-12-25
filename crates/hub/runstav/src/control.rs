@@ -78,9 +78,9 @@ pub const ROWS: &[Row] = &[
     Row {
         name: "status",
         kind: Kind::Method,
-        doc: "What the owners publish: pid, uptime, build, each beat's age, label and state, the queue length, the session count, the open fds and the fd limit. A beat row has a `health` (`process`, `service` or `shown`); `degraded` names the `service` beats that stand still now.",
+        doc: "What the owners publish: pid, uptime, build, each beat's age, label and state, the length of its runners queue (null in a process that has none: the jobs service has it), the session count, the open fds and the fd limit. A beat row has a `health` (`process`, `service` or `shown`); `degraded` names the `service` beats that stand still now.",
         params: "{}",
-        result: "{pid: integer, uptime_ms: integer, build: string, beats: Beat[], runners_queue: integer, sessions: integer, fds: integer, fd_limit: integer, degraded: string[]}",
+        result: "{pid: integer, uptime_ms: integer, build: string, beats: Beat[], runners_queue: integer|null, sessions: integer, fds: integer, fd_limit: integer, degraded: string[]}",
     },
     Row {
         name: "stop",

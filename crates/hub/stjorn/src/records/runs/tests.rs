@@ -296,6 +296,27 @@ fn a_repeated_check_end_adds_nothing() {
     .unwrap();
 }
 
+// the jobs service tells an end again when it does not know that the hub took it: the end is a run when it is answered
+// for, once, and an author's check is none
+#[test]
+fn an_end_that_is_told_again_is_one_run() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = W::new(b).await;
+            let runs = "select count(*) from entity where kind = 'run'";
+            take_end(&w.db, &end(CheckRole::Author)).await.unwrap();
+            assert_eq!(w.count(runs).await, 0, "an author's check");
+            take_end(&w.db, &end(CheckRole::Gate)).await.unwrap();
+            assert_eq!(w.count(runs).await, 1);
+            let txs = w.count("select count(*) from tx").await;
+            take_end(&w.db, &end(CheckRole::Gate)).await.unwrap();
+            assert_eq!(w.count(runs).await, 1);
+            assert_eq!(w.count("select count(*) from tx").await, txs, "no new tx");
+        })
+    })
+    .unwrap();
+}
+
 // [D] a temp work.db (RF3, through norn's guard)
 #[test]
 fn an_agent_cannot_write_a_run() {

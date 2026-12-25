@@ -12,9 +12,11 @@
 //! - Git runs through norn's hardened git and only reads.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use forseti::ProjectId;
-use norn::project::{Door, Info, Placed, State, Why};
+use hattr::host::Boxed;
+use norn::project::{Door, Identity, Info, Placed, State, Why};
 use serde::{Deserialize, Serialize};
 
 /// A registered project.
@@ -93,21 +95,58 @@ impl Resolved {
     }
 }
 
+/// The project table as the registry uses it: norn's [`Door`] in the process that holds `work.db`, else a call to that
+/// process.
+pub trait ProjectTable: Send + Sync {
+    /// [`Door::projects`].
+    fn projects(&self) -> Boxed<'_, villa::Result<Vec<Info>>>;
+    /// [`Door::identify`].
+    fn identify<'a>(&'a self, dir: &'a Path) -> Boxed<'a, villa::Result<Identity>>;
+    /// [`Door::register_name`].
+    fn register_name<'a>(&'a self, id: &'a str, name: &'a str) -> Boxed<'a, villa::Result<()>>;
+    /// [`Door::forget_name`].
+    fn forget_name<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<()>>;
+    /// [`Door::place`].
+    fn place<'a>(&'a self, worktree: &'a Path) -> Boxed<'a, villa::Result<Placed>>;
+}
+
+impl ProjectTable for Door {
+    fn projects(&self) -> Boxed<'_, villa::Result<Vec<Info>>> {
+        Box::pin(Door::projects(self))
+    }
+
+    fn identify<'a>(&'a self, dir: &'a Path) -> Boxed<'a, villa::Result<Identity>> {
+        Box::pin(Door::identify(self, dir))
+    }
+
+    fn register_name<'a>(&'a self, id: &'a str, name: &'a str) -> Boxed<'a, villa::Result<()>> {
+        Box::pin(Door::register_name(self, id, name))
+    }
+
+    fn forget_name<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<()>> {
+        Box::pin(Door::forget_name(self, id))
+    }
+
+    fn place<'a>(&'a self, worktree: &'a Path) -> Boxed<'a, villa::Result<Placed>> {
+        Box::pin(Door::place(self, worktree))
+    }
+}
+
 /// The registry: norn's project table, read and named through its door. Without a door (a hub with no work.db) nothing
 /// is registered and nothing can be.
 #[derive(Clone, Default)]
 pub struct Projects {
-    door: Option<Door>,
+    door: Option<Arc<dyn ProjectTable>>,
 }
 
 impl Projects {
-    pub fn new(door: Option<Door>) -> Projects {
+    pub fn new(door: Option<Arc<dyn ProjectTable>>) -> Projects {
         Projects { door }
     }
 
-    fn door(&self) -> villa::Result<&Door> {
+    fn door(&self) -> villa::Result<&dyn ProjectTable> {
         self.door
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| villa::Error::unavailable("the project table (work.db) is not open"))
     }
 
@@ -405,7 +444,10 @@ mod tests {
         });
         let db = temp.join("work.db");
         let db = crate::blocking(b2, move |b| norn::store::CoordDb::spawn(b, db));
-        (Projects::new(Some(Door::new(db.clone()).with_git(git))), db)
+        (
+            Projects::new(Some(Arc::new(Door::new(db.clone()).with_git(git)))),
+            db,
+        )
     }
 
     fn id(r: &Resolved) -> ProjectId {

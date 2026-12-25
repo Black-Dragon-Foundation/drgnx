@@ -144,17 +144,12 @@ pub struct Published {
     pub ready: AtomicBool,
     /// The stop began.
     pub stopping: AtomicBool,
-    /// The runners queue's mailbox depth, written by the hub once a second.
-    pub queue: AtomicUsize,
     /// The agent sessions the hub holds, written by the hub once a second.
     pub sessions: AtomicUsize,
-    /// The job store's batches that wait for `jobs.db`'s writer, and the age of the oldest, written with `queue`.
-    pub writer_depth: AtomicU64,
-    pub writer_age_ms: AtomicU64,
     /// The open descriptors and the limit, written by the control thread once a second.
     pub fds: AtomicUsize,
     pub fd_limit: AtomicU64,
-    /// When `queue` and `sessions` were written, in ms after `started` (0: never).
+    /// When `sessions` was written, in ms after `started` (0: never).
     pub published_ms: AtomicU64,
 }
 
@@ -166,25 +161,15 @@ impl Published {
             started: stund::real::instant(),
             ready: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
-            queue: AtomicUsize::new(0),
             sessions: AtomicUsize::new(0),
-            writer_depth: AtomicU64::new(0),
-            writer_age_ms: AtomicU64::new(0),
             fds: AtomicUsize::new(0),
             fd_limit: AtomicU64::new(0),
             published_ms: AtomicU64::new(0),
         })
     }
 
-    /// How far `jobs.db`'s writer is behind the queue's owner: DEPTH batches wait, the oldest for AGE_MS.
-    pub fn publish_writer(&self, depth: u64, age_ms: u64) {
-        self.writer_depth.store(depth, Ordering::Relaxed);
-        self.writer_age_ms.store(age_ms, Ordering::Relaxed);
-    }
-
-    /// The hub's once-a-second numbers: the queue's depth and the session count.
-    pub fn publish(&self, queue: usize, sessions: usize) {
-        self.queue.store(queue, Ordering::Relaxed);
+    /// The hub's once-a-second number: the session count.
+    pub fn publish(&self, sessions: usize) {
         self.sessions.store(sessions, Ordering::Relaxed);
         let ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.published_ms.store(ms.max(1), Ordering::Relaxed);

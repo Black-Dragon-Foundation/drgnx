@@ -407,21 +407,18 @@ impl Queue {
         self.tell_owner(move |_, q, st| q.add_disk_source_in(st, s));
     }
 
-    /// A viewer for RUNNER's LEVEL samples (IDS, none: all) every EVERY_MS at most: its batches go to SINK. The
-    /// watch's id.
+    /// Connection CONN views RUNNER's samples of a level, of the ids (none: all), every so many ms at most (WHAT): the
+    /// batches go to SINK until the connection closes ([`Queue::conn_closed`]). The watch's id.
     pub async fn telemetry_watch(
         &self,
+        conn: u64,
         runner: &str,
-        level: hofr::telemetry::Level,
-        ids: Vec<String>,
-        every_ms: u64,
+        what: (hofr::telemetry::Level, Vec<String>, u64),
         sink: super::telemetry::Sink,
     ) -> villa::Result<u64> {
         let runner = runner.to_string();
-        self.ask_owner(move |_, q, st| {
-            q.telemetry_watch_in(st, &runner, level, ids, every_ms, sink)
-        })
-        .await?
+        self.ask_owner(move |_, q, st| q.telemetry_watch_in(st, conn, &runner, what, sink))
+            .await?
     }
 
     /// RUNNER's stored history RANGE asks for: the receiver of the answer (it closes when the link is lost).

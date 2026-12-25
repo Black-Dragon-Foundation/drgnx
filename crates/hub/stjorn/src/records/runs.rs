@@ -439,16 +439,28 @@ pub fn on_check_ended(db: CoordDb) -> impl Fn(&CheckEnded) + Send + Sync + 'stat
     on_check_ended_with(move |r| {
         let db = db.clone();
         crate::clock::spawn("records:run", async move {
-            match record_run(&db, &r).await {
-                Ok(id) => {
-                    if let Err(e) = super::process_gates::refresh_linked(&db, &id).await {
-                        tracing::warn!("the process gates of a run were not read: {e}");
-                    }
-                }
-                Err(e) => tracing::warn!("a check's run record was not written: {e}"),
+            if let Err(e) = take(&db, &r).await {
+                tracing::warn!("a check's run record was not written: {e}");
             }
         });
     })
+}
+
+/// The end E of a check is taken: a gate check's is in the graph as a run when this answers. The same end again writes
+/// nothing.
+pub async fn take_end(db: &CoordDb, e: &CheckEnded) -> villa::Result<()> {
+    match run_of(e) {
+        Some(r) => take(db, &r).await,
+        None => Ok(()),
+    }
+}
+
+/// Writes R, then the process gates that it meets.
+async fn take(db: &CoordDb, r: &RunRecord) -> villa::Result<()> {
+    let id = record_run(db, r).await?;
+    super::process_gates::refresh_linked(db, &id)
+        .await
+        .map_err(coord)
 }
 
 /// The run a finished recording in DIR makes, from its manifest M; none while the recording is incomplete.  A manifest

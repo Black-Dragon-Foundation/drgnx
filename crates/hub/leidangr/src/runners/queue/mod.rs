@@ -82,7 +82,7 @@ pub use handle::QueueOwner;
 pub use handle::TestQueue;
 pub use inputs::build_id as artifact_build_id;
 pub use live::{Activity, LiveRow, quiet_since};
-pub use owner::Out;
+pub use owner::{FORCED_EXIT, Out};
 pub use slot::Slot;
 #[cfg(test)]
 use slot::{OWNER_THREADS, OwnerCount};

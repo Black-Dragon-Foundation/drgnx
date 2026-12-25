@@ -595,6 +595,14 @@ that does not answer is named ("no answer within N ms"), and the other parts are
 - the hub's own work ("own work"): the hold of the runtime that the hub itself makes now (cause and age), and how many
   holds each cause made since the start (see below). `hub op=status` shows the same as `own_work`.
 
+**The jobs service in the dump.** The runners queue is in the jobs service's process, so the hub's dump has a part for it
+(`crates/hub/holl/src/runners_port/stacks.rs`). The part asks the service's control socket, `hub-HASH.runners.ctl.sock`,
+for its `status`: the pid, the messages that wait for the queue's owner, the writer of `jobs.db`, and the parts that stand
+still. A thread with no runtime answers it, so the answer comes while the service's runtime is stuck, and it needs no
+link. When the user asked for the dump, the service makes one of itself too, and the part names its file; a stall of the
+hub asks for none. Each of the two questions has a bound of 800 ms, which is inside the 2 s of a part. A service that is
+down or hangs is one line, and the other parts are written.
+
 **The task dump is the hub's own work, and it never makes a stall.** tokio's `Handle::dump` pauses the workers and
 re-polls every task, so it makes the canaries late. Three rules keep the diagnosis of a stall from being a stall:
 - The task part is not started while a thread is inside a poll for more than 100 ms (tokio's dump cannot finish then).
@@ -1350,6 +1358,12 @@ on a stop. A panic of the control thread exits 70.
 **The bridge's own tool.** `ratatoskr mcp-bridge --outside` adds the tool `hub` (ops `status` and `stacks`, the control
 plane's tool rows above) to every `tools/list` answer and answers its calls itself (`mimir::bridge::Local`), also while
 the hub is away.
+
+**The queue in `status`.** `runners_queue` (the messages that wait for the queue's owner) and `jobs_writer` (how far the
+writer of `jobs.db` is behind) are read from the queue's own counters at the question, in the process that is asked. They
+are null in a process that has no queue: null is not 0. When the hub says null, the bridge's `hub op=status` asks the
+control socket of the jobs service second, with a bound of its own (2 s), and adds the answer as `jobs_service`; with no
+answer that is `{"no_answer": REASON}`, and the rest of the status is as it is.
 
 ## Every method is the hub's
 
@@ -4744,6 +4758,14 @@ Tests: `queue::tests::live_facts::`, `queue::live::tests::`, `queue::views::test
 `jobs_cli::tests::the_frame_shows_test_progress`, conformance `jobs/tests-*`, the fleet row
 `fleet_runners::progress::a_nextest_stage_shows_progress_on_the_hub`.
 
+## Runners: the jobs service's proxies
+
+No variable that names a proxy is in the environment of the jobs service's process (`runners_service/compose.rs`,
+`NEEDS`). The values come with the job environment (`jobs-port/shell-env`). The cloud client asks for them at each new
+connection and the credential command gets them as its own variables (`bifrost::upstream::use_proxies`,
+`handed_vars`). `ssh` gets none: the `openssh` crate starts the master and cannot set its environment
+(`docs/guide/runners.md`, "A proxy").
+
 ## Runners: the transport
 
 `leidangr/src/runners/` reaches the user's other machines (runners) over the user's own OpenSSH
@@ -5865,6 +5887,22 @@ This does not protect against a service that lies: the service has the values of
 or a project that is not the true one. The checks of the hub hold a mistake in the service, and keep each key that no
 setting of the user names out of it. A value that is replaced between two starts of the service is not masked in the rest
 of the log of an attempt that got the old one.
+
+**A client's connection that closes.** The clients are connected to the hub, and the jobs service holds what they follow: a
+job's log, the test progress and a runner's samples. So the hub tells the service of each close
+(`port::hub_events::CONN_CLOSED`, from `Services::conn_ended`), and `Queue::conn_closed` ends all three. A call to follow
+can still be open when its connection closes. The service counts the open calls of each connection
+(`runners_service::conns`) and ends what the connection follows once more at the end of the last one.
+
+**The end of a check, told until it is answered.** The hub writes the run record of a check that ended, and the jobs
+service has the end. The outbox of the job store (`check-ended`) is the one list of the ends that nobody has taken yet:
+- The runner wakes a task of the service at the end of a check (`Hooks::confirm_ends`). The task sends every end in the
+  outbox to the hub, oldest first (`port::hub::CHECK_ENDED`).
+- The hub answers when the run is in the graph (`stjorn::records::runs::take_end`); then the row leaves the outbox
+  (`Queue::told`). A refusal that will be the same the next time takes it out too, with a warning.
+- With no answer the row stays. It is told again after the next check's end and at the next start of the service.
+- So the hub can get one end two times. The run has the check's id, and the second time writes nothing. The event
+  `runners/check-ended` goes to the editors at each time: a reader takes the check's id, and does not count events.
 
 **Redaction.** `QRoute::write_log` (the link's `Route` hook for `log` frames) runs a keyed attempt's chunks through its
 `Redactor` before they reach the hub's copy: every value sent masked in its raw, base64 (both alphabets, padded or not)

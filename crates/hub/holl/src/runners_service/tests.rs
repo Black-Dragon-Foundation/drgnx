@@ -1,14 +1,18 @@
 //! What the service's side holds when the hub's answer is not enough: the generation that an answer carries, the parts
 //! of a record that is larger than a line, and no answer.
 
+use super::cards::HubCards;
 use super::compose::Inner;
 use super::history::History;
+use super::projects::HubProjects;
 use super::*;
 use crate::link::Incoming;
 use crate::service_child::Handler;
 use leidangr::exec::ReturnedHistory as _;
+use leidangr::exec::hostgrants::{CardHub as _, CardRead, Posted};
 use leidangr::host::Host as _;
-use leidangr::port::{HistoryPart, HistoryRecord, SendModeSet, hub};
+use leidangr::port::{HistoryPart, HistoryRecord, SendModeSet, hub, hub_events};
+use leidangr::runners::projects::{ProjectTable as _, Projects};
 use runstav::line::MAX_HUB_LINE;
 use runstav::service::LinkAnswer;
 use runstav::wire::{self, ErrorCode};
@@ -189,6 +193,7 @@ fn the_composed_service_opens_its_queue_at_the_settings() {
             .call(runstav::service::SETTINGS.into(), data, None)
             .await
             .expect("the settings are taken");
+        environment(&service, &front).await;
         assert_eq!(answered.result, Value::Bool(true));
         let busy = service
             .clone()
@@ -251,6 +256,7 @@ fn the_composed_service_registers_its_jobs_store_with_the_hub() {
             .call(runstav::service::SETTINGS.into(), data, None)
             .await
             .expect("the settings are taken");
+        environment(&service, &front).await;
         let within = std::time::Duration::from_secs(10);
         let said = crate::clock::real_timeout(within, stores.recv())
             .await
@@ -302,12 +308,14 @@ fn the_composed_service_tells_the_live_jobs_whole_and_answers_with_their_generat
         })
         .detach("ends with the link");
         service.linked(Arc::new(service_end));
-        let answered = service
+        service
             .clone()
             .call(runstav::service::SETTINGS.into(), data, None)
             .await
             .expect("the settings are taken");
-        assert!(answered.generation > 0, "no generation");
+        // the line that opens the queue answers with the generation of the live jobs
+        let generation = environment(&service, &front).await;
+        assert!(generation > 0, "no generation");
         let within = std::time::Duration::from_secs(10);
         let set = crate::clock::real_timeout(within, sets.recv())
             .await
@@ -321,7 +329,9 @@ fn the_composed_service_tells_the_live_jobs_whole_and_answers_with_their_generat
 }
 
 /// The two ends of a link whose hub answers each call as `answer(method)` says, a refusal included.
-fn linked_try(answer: fn(&str) -> Result<Value, wire::Error>) -> (Arc<Link>, Arc<Link>) {
+fn linked_try(
+    answer: impl Fn(&str) -> Result<Value, wire::Error> + Send + 'static,
+) -> (Arc<Link>, Arc<Link>) {
     let (ours, theirs) = UnixStream::pair().unwrap();
     let (service_end, mut from_hub) = Link::open(ours);
     let (hub_end, mut from_service) = Link::open(theirs);
@@ -354,7 +364,7 @@ fn linked_try(answer: fn(&str) -> Result<Value, wire::Error>) -> (Arc<Link>, Arc
 /// settings line answered. The test then ends it.
 async fn started(
     hub_dir: &Path,
-    answer: fn(&str) -> Result<Value, wire::Error>,
+    answer: impl Fn(&str) -> Result<Value, wire::Error> + Send + 'static,
 ) -> (
     crate::front::Front,
     Arc<Inner>,
@@ -372,6 +382,19 @@ async fn started(
         .clone()
         .call(runstav::service::SETTINGS.into(), data, None)
         .await;
+    let answered = match answered {
+        Ok(_) => {
+            service
+                .clone()
+                .call(
+                    leidangr::port::SHELL_ENV.into(),
+                    crate::runners_port::shell::vars(&front),
+                    None,
+                )
+                .await
+        }
+        refused => refused,
+    };
     let answered = answered.map(|served| served.result);
     (front, inner, service, answered, hub_end)
 }
@@ -445,9 +468,30 @@ fn a_runner_that_is_down_says_why() {
         crate::clock::blocking(move |b| eitri::fs::create_dir_all(b, store).expect("made"))
             .await
             .expect("the folder");
-        let (front, _inner, service, answered, _hub) = started(hub_dir.path(), nothing).await;
-        let why = answered.expect_err("a store that does not open").message;
+        let (front, inner, service, answered, _hub) = started(hub_dir.path(), nothing).await;
+        answered.expect("the service starts: a store that does not open is a state of the runner");
+        let why = inner.runner.down().expect("down");
         assert!(why.contains("jobs.db"), "{why}");
+        let caller = runstav::service::LinkCaller {
+            class: runstav::registry::Class::User,
+            sid: None,
+            job: None,
+            conn_id: 0,
+        };
+        let asked = service.clone().forwarded(
+            1,
+            leidangr::port::calls::START_SEALED.into(),
+            json!({
+                "req": "r1", "label": "gate", "tree": "/w",
+                "params": {"argv": ["true"], "cwd": "/w", "local_only": true},
+            }),
+            Some(caller),
+        );
+        let Err(said) = asked.await else {
+            panic!("a job started with no store");
+        };
+        let said = said.message;
+        assert!(said.contains("jobs.db"), "{said}");
         service.prepare_stop().await;
         front.end_now().await;
     })
@@ -502,6 +546,9 @@ fn a_read_of_the_hub_has_a_bound() {
 fn no_keys(method: &str) -> Result<Value, wire::Error> {
     if method == hub::KEY_ENV_NAMES || method == hub::PROJECT_NAMES {
         Ok(json!([]))
+    } else if method == hub::PROJECT_PLACE {
+        // a folder of no project
+        Ok(json!({"Ambiguous": []}))
     } else {
         nothing(method)
     }
@@ -572,4 +619,321 @@ fn the_composed_service_watches_the_addresses_of_this_machine() {
         service.prepare_stop().await;
         front.end_now().await;
     })
+}
+
+fn one_project(method: &str) -> Result<Value, wire::Error> {
+    Ok(match method {
+        hub::PROJECTS => json!([{
+            "id": "p1", "name": "app", "state": "Bound", "origins": ["o"], "roots": ["r"], "checkouts": []
+        }]),
+        _ => Value::Null,
+    })
+}
+
+// the registry names projects from the hub's table, and a refusal of the hub's keeps its kind
+#[test]
+fn the_registry_reads_the_hubs_project_table() {
+    saman::block_on_current(async {
+        let inner = compose(&std::env::temp_dir().join("never-made").join("service"));
+        let (service_end, _hub) = linked_try(one_project);
+        assert!(inner.link.set(service_end).is_ok());
+        let projects = Projects::new(Some(Arc::new(HubProjects(inner))));
+        let names: Vec<String> = projects.list().await.into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["app"]);
+    })
+}
+
+#[test]
+fn a_project_call_that_the_hub_refuses_keeps_its_kind() {
+    saman::block_on_current(async {
+        let inner = compose(&std::env::temp_dir().join("never-made").join("service"));
+        let (service_end, _hub) = linked_try(|_| {
+            Err(leidangr::port::wire_of(villa::Error::conflict(
+                "name taken",
+            )))
+        });
+        assert!(inner.link.set(service_end).is_ok());
+        let got = HubProjects(inner).register_name("p1", "app").await;
+        assert_eq!(got.map_err(|e| e.kind()), Err(villa::Kind::Conflict));
+    })
+}
+
+fn a_card_waits(method: &str) -> Result<Value, wire::Error> {
+    Ok(match method {
+        hub::CARD_OPEN => json!(true),
+        hub::CARD_POST => json!(Posted::Card(3)),
+        hub::CARD_READ => json!(Some(CardRead::default())),
+        _ => Value::Null,
+    })
+}
+
+// a job's cards are the hub's: asked over the link, and the hub's word of a change wakes the job's loop
+#[test]
+fn a_jobs_cards_are_asked_of_the_hub() {
+    saman::block_on_current(async {
+        let inner = compose(&std::env::temp_dir().join("never-made").join("service"));
+        let (service_end, _hub) = linked_try(a_card_waits);
+        assert!(inner.link.set(service_end).is_ok());
+        let service: Arc<dyn Handler> = Arc::new(Jobs(inner.clone()));
+        let mut cards = HubCards(inner).open("x1", "s").expect("cards");
+        let target = gleipnir::net::host::parse_target("host.drgnx.internal:80").expect("a target");
+        assert_eq!(cards.post(&target).await, Posted::Card(3));
+        assert_eq!(cards.read(vec![3]).await, Some(CardRead::default()));
+        service.event(
+            leidangr::port::hub_events::CARD_CHANGED,
+            json!({"job": "x1"}),
+        );
+        let within = std::time::Duration::from_secs(10);
+        crate::clock::real_timeout(within, cards.changed())
+            .await
+            .expect("the change wakes");
+        assert_eq!(cards.seen(), 1);
+    })
+}
+
+/// The hub's environment line, as the feed sends it after the settings.
+async fn environment(service: &Arc<dyn Handler>, front: &crate::front::Front) -> u64 {
+    service
+        .clone()
+        .call(
+            leidangr::port::SHELL_ENV.into(),
+            crate::runners_port::shell::vars(front),
+            None,
+        )
+        .await
+        .expect("the environment is taken")
+        .generation
+}
+
+/// The front's providers' key variable that the defaults name, and a variable of the user's.
+fn set_variables(front: &crate::front::Front) -> String {
+    let key = front
+        .provider_key_envs()
+        .first()
+        .cloned()
+        .expect("a provider");
+    front.shell_env.set(
+        vec![
+            ("DRGNX_JOB_VARIABLE".into(), "of the user".into()),
+            (key.clone(), "a secret".into()),
+        ],
+        &[],
+    );
+    key
+}
+
+// a provider's key variable is taken out in the hub: its value is not on the wire, and its name is
+#[test]
+fn a_provider_key_is_not_in_the_environment_that_the_hub_sends() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let front = crate::runner::graph_plan_tests::front(dir.path()).await;
+        let key = set_variables(&front);
+        let sent = crate::runners_port::shell::vars(&front).to_string();
+        assert!(sent.contains("of the user"), "{key}");
+        assert!(!sent.contains("a secret"), "the value of {key} crossed");
+        assert!(sent.contains(&key), "{key} is not named");
+        front.end_now().await;
+    })
+}
+
+// the queue waits for the environment, and takes each change of it for the next job
+#[test]
+fn the_queue_opens_with_the_hubs_environment_and_takes_its_changes() {
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let front = crate::runner::graph_plan_tests::front(hub_dir.path()).await;
+        set_variables(&front);
+        let data = front.settings.view_data(NEEDS.settings);
+        let inner = compose(&hub_dir.path().join("service").join("runners"));
+        let service: Arc<dyn Handler> = Arc::new(Jobs(inner.clone()));
+        let (service_end, _hub) = linked_try(nothing);
+        service.linked(service_end);
+        service
+            .clone()
+            .call(runstav::service::SETTINGS.into(), data, None)
+            .await
+            .expect("the settings are taken");
+        assert!(!inner.runner.is_open(), "open with no environment");
+        environment(&service, &front).await;
+        assert!(inner.runner.is_open(), "not open");
+        assert_eq!(
+            inner.shell.var_os("DRGNX_JOB_VARIABLE"),
+            Some("of the user".into())
+        );
+        // a change, larger than any process could have, and a new key variable
+        let large = "v".repeat(8 << 20);
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (hub_end, _from_service) = Link::open(ours);
+        let (_service_end, mut from_hub) = Link::open(theirs);
+        assert!(
+            hub_end.event(
+                leidangr::port::SHELL_ENV,
+                json!({"generation": 9, "vars": [["DRGNX_LARGE", large]], "key_envs": ["NEW_KEY"]}),
+            ),
+            "the line is too long for the link"
+        );
+        let Some(Incoming::Event(event)) = from_hub.recv().await else {
+            panic!("no event");
+        };
+        service.event(&event.event, event.data);
+        assert_eq!(
+            inner.shell.var_os("DRGNX_LARGE").map(|v| v.len()),
+            Some(8 << 20)
+        );
+        assert_eq!(*inner.key_envs.read().unwrap(), ["NEW_KEY"]);
+        service.ended();
+        assert!(inner.shell.overlay().is_empty(), "kept after the link");
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}
+
+/// The user on the client's connection 7.
+fn on_seven() -> runstav::service::LinkCaller {
+    runstav::service::LinkCaller {
+        class: runstav::registry::Class::User,
+        sid: None,
+        job: None,
+        conn_id: 7,
+    }
+}
+
+// a client that goes with no word: what it followed ends when the hub says that its connection closed
+#[test]
+fn a_closed_connection_ends_what_it_follows() {
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let (front, inner, service, answered, _hub) = started(hub_dir.path(), nothing).await;
+        answered.expect("the settings are taken");
+        let follow = "jobs/tests/subscribe".to_string();
+        let followed = service
+            .clone()
+            .call(follow, json!({"ids": []}), Some(on_seven()));
+        followed.await.expect("subscribed");
+        service.event(hub_events::CONN_CLOSED, json!({"conn": 7}));
+        let queue = inner.runner.queue().expect("the queue");
+        assert!(!queue.tests_feed().unsubscribe(7, &[]), "still followed");
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}
+
+// the call to follow is open when its connection closes, and follows only after it: nobody would end that
+#[test]
+fn a_call_that_is_open_at_the_close_leaves_nothing_followed() {
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let (front, inner, service, answered, _hub) = started(hub_dir.path(), nothing).await;
+        answered.expect("the settings are taken");
+        let follow = "jobs/tests/subscribe".to_string();
+        let open = service
+            .clone()
+            .call(follow, json!({"ids": []}), Some(on_seven()));
+        service.event(hub_events::CONN_CLOSED, json!({"conn": 7}));
+        open.await.expect("subscribed");
+        let queue = inner.runner.queue().expect("the queue");
+        assert!(!queue.tests_feed().unsubscribe(7, &[]), "still followed");
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}
+
+/// Check CHECK of INNER's queue, with one stage, job JOB, which has ended.
+async fn ended_check(inner: &Arc<Inner>, check: &str, job: &str) {
+    use leidangr::runners::checks::{CheckRec, StageRec};
+    let queue = inner.runner.queue().expect("the queue");
+    let (check, job) = (check.to_string(), job.to_string());
+    let ended = crate::clock::blocking(move |_b| {
+        queue.adopt_on_owner(&job, forseti::Priority::P3, 100);
+        let rec = CheckRec {
+            check,
+            project: "p".into(),
+            tree: "t".into(),
+            commit: None,
+            worktree: None,
+            tag: None,
+            role: Default::default(),
+            stages: vec![StageRec {
+                stage: "test".into(),
+                job: job.clone(),
+                command: None,
+                filter: None,
+                needs: vec![],
+            }],
+            artifacts: vec![],
+            submitter: "user".into(),
+            pipeline: vec![],
+            refused: None,
+        };
+        queue.open_check_on_owner(rec, Default::default());
+        let pass = leidangr::runners::queue::Exited::new(forseti::Verdict::Pass, 1.0);
+        queue.ended_on_owner(&job, pass, 101);
+        queue.release_on_owner(&job);
+    });
+    ended.await.expect("ended");
+}
+
+/// The checks whose end the service holds.
+async fn held(inner: &Arc<Inner>) -> Vec<String> {
+    let queue = inner.runner.queue().expect("the queue");
+    let ends = queue.check_ends().await.expect("the ends");
+    ends.into_iter().map(|e| e.check).collect()
+}
+
+// the end of a check is the service's until the hub answers for it: a hub that fails leaves it, the next end tells it
+// again, and so does the next start
+#[test]
+fn an_end_of_a_check_is_kept_until_the_hub_answers_for_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let busy = move |method: &str| {
+            if method == hub::CHECK_ENDED {
+                count.fetch_add(1, Ordering::SeqCst);
+                return Err(wire::Error::new(ErrorCode::Internal, "the store is busy"));
+            }
+            nothing(method)
+        };
+        let (front, inner, service, answered, _hub) = started(hub_dir.path(), busy).await;
+        answered.expect("the settings are taken");
+        let told = async |n: usize| {
+            skuld::wait_until_async("the hub is told", 10, async || {
+                (asked.load(Ordering::SeqCst) >= n).then_some(())
+            })
+            .await;
+        };
+        ended_check(&inner, "c1", "x1").await;
+        told(1).await;
+        ended_check(&inner, "c2", "x2").await;
+        // c1 again, and c2
+        told(3).await;
+        assert_eq!(held(&inner).await, ["c1", "c2"]);
+        service.prepare_stop().await;
+        front.end_now().await;
+        drop((inner, front));
+
+        let (front, inner, service, answered, _hub) = started(hub_dir.path(), nothing).await;
+        answered.expect("the settings are taken");
+        skuld::wait_until_async("the ends are answered for", 10, async || {
+            held(&inner).await.is_empty().then_some(())
+        })
+        .await;
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}
+
+// a proxy can hold a password: no variable that names one is in the environment of the service's process
+#[test]
+fn no_proxy_variable_is_in_the_environment_of_the_service() {
+    for name in bifrost::upstream::PROXY_VARS {
+        assert!(!NEEDS.env.contains(name), "{name}");
+        assert!(
+            !NEEDS.env_prefixes.iter().any(|p| name.starts_with(p)),
+            "{name}"
+        );
+    }
 }

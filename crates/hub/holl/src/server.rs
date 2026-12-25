@@ -105,7 +105,7 @@ fn keep_services(
                     "service".into(),
                     name.into(),
                     hub_dir.join("service").join(name).into(),
-                    socket.with_extension(format!("{name}.sock")).into(),
+                    runstav::paths::service_socket(socket, name).into(),
                 ],
                 needs,
             }),
@@ -1241,17 +1241,11 @@ pub fn harden() -> villa::Result<()> {
     }
 }
 
-/// One round of `control:publish`: the queue's depth and the session count go to `status`. A locked session table keeps
-/// the last count in SESSIONS: this runtime worker never waits for the lock's holder.
+/// One round of `control:publish`: the session count goes to `status`. A locked session table keeps the last count in
+/// SESSIONS: this runtime worker never waits for the lock's holder.
 pub(crate) fn publish_once(f: &Front, p: &vaka::control::Published, sessions: &mut usize) {
-    let report = f.core.exec.queue().map(|q| q.owner_report());
-    let depth = report.map_or(0, |r| r.depth);
     *sessions = f.mcp.sessions_now().unwrap_or(*sessions);
-    p.publish(depth, *sessions);
-    p.publish_writer(
-        report.map_or(0, |r| r.behind_depth),
-        report.map_or(0, |r| r.behind_age_ms),
-    );
+    p.publish(*sessions);
 }
 
 /// A child process the supervisor put down (its restarts in the window are used) reaches the clients as a `notice`

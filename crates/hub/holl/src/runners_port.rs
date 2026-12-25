@@ -15,7 +15,7 @@ use leidangr::host::Host;
 use leidangr::port::{self, hub, hub_events, service, service_events};
 #[cfg(all(unix, not(target_os = "android")))]
 use leidangr::runners::registry::{Store, UrdrStore};
-use runstav::methods::runners::{AuditKind, AuditRow};
+use runstav::methods::runners::{AuditKind, AuditRow, CheckEnded};
 use runstav::service::{LinkCaller, Service};
 use runstav::wire::{self, ErrorCode};
 use serde::Serialize;
@@ -29,6 +29,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 pub mod keys;
+pub mod shell;
+mod stacks;
 
 /// The bound of one call of the hub to the jobs service: a service that lives and does not answer is `unavailable`.
 /// The calls that work on a machine (`runners/add`, `check`, `upgrade`, `probe-host`, `remove`) have none: the link's
@@ -92,6 +94,7 @@ impl Drop for Open {
 /// The handler of the calls that the jobs service makes into FRONT's hub, for the calls of CALLS.
 pub fn handler(front: Arc<Front>, calls: Arc<Calls>) -> Arc<dyn Handler> {
     keys::wire(&front);
+    stacks::wire(&front.socket);
     Arc::new(Hub {
         front,
         calls,
@@ -209,6 +212,10 @@ fn records(front: &Front) -> UrdrStore {
     UrdrStore(front.writer.db.clone())
 }
 
+fn project_table(front: &Front) -> norn::project::Door {
+    norn::project::Door::new(front.writer.db.clone())
+}
+
 fn failed(e: villa::Error) -> wire::Error {
     leidangr::port::wire_of(e)
 }
@@ -318,6 +325,34 @@ impl Hub {
                 front.core.job_keys.record(row);
                 Ok(Value::Null)
             }
+            hub::PROJECTS => answer(project_table(front).projects().await.map_err(failed)?),
+            hub::PROJECT_IDENTIFY => {
+                let p: port::ProjectAt = params(data)?;
+                answer(
+                    project_table(front)
+                        .identify(&p.dir)
+                        .await
+                        .map_err(failed)?,
+                )
+            }
+            hub::PROJECT_REGISTER => {
+                let p: port::ProjectRegister = params(data)?;
+                let door = project_table(front);
+                answer(door.register_name(&p.id, &p.name).await.map_err(failed)?)
+            }
+            hub::PROJECT_FORGET => {
+                let p: port::ProjectForget = params(data)?;
+                answer(
+                    project_table(front)
+                        .forget_name(&p.id)
+                        .await
+                        .map_err(failed)?,
+                )
+            }
+            hub::PROJECT_PLACE => {
+                let p: port::ProjectAt = params(data)?;
+                answer(project_table(front).place(&p.dir).await.map_err(failed)?)
+            }
             hub::HISTORY_PART => {
                 let p: port::HistoryPart = params(data)?;
                 saman::lock(&self.parts)
@@ -358,6 +393,16 @@ impl Hub {
             hub::CARD_CLOSE => {
                 let p: port::CardJob = params(data)?;
                 saman::lock(&self.cards).remove(&p.job);
+                Ok(Value::Null)
+            }
+            hub::CHECK_ENDED => {
+                let end: CheckEnded = params(data)?;
+                // the answer says that it is recorded, so the record comes first
+                let db = &front.writer.db;
+                stjorn::records::runs::take_end(db, &end)
+                    .await
+                    .map_err(failed)?;
+                front.editors.broadcast("runners/check-ended", answer(end)?);
                 Ok(Value::Null)
             }
             hub::SECRET_LEASE => {

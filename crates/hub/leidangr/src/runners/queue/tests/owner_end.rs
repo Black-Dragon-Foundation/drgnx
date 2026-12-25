@@ -648,7 +648,7 @@ fn a_rebuild_keeps_the_disk_sources_the_watchers_and_the_upgrade_drain() {
         rt.block_on(async { add(&q, "r1", 600) });
         q.add_disk_source(Arc::new(NoItems));
         let _drain = q.upgrade_drain_on_owner("r1");
-        q.core(|st| st.telemetry.watch("r1", Box::new(|_| true)));
+        q.core(|st| st.telemetry.watch(1, "r1", Box::new(|_| true)));
         let seen = |q: &Queue| {
             q.core(|st| {
                 (
@@ -1374,6 +1374,36 @@ fn concurrent_senders_are_each_answered_and_the_state_holds() {
             st.store.live_all().len()
         }));
         assert!(matches!(ended, Ok(0)), "no job stays: {ended:?}");
+    })
+    .unwrap();
+}
+
+// what a connection followed ends with it, and nothing of another connection: a log, the test progress, a runner's samples
+#[test]
+fn a_closed_connection_follows_nothing() {
+    use crate::exec::feed::{Delivery, Follow};
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _out) = busy_queue(b, &rt, dir.path());
+        // the runner's link starts tasks: it is made inside the runtime
+        rt.block_on(async { add(&q, "r1", 600) });
+        let log = dir.path().join("x.log");
+        eitri::fs::write(b, &log, "one\n").unwrap();
+        for conn in [1, 2] {
+            let to_log = Follow::new(b, conn, "xbusy", &log, 0);
+            let sink = Box::new(|_: &_| Delivery::Sent);
+            q.feed().subscribe(b, to_log, None, sink).unwrap();
+            let sink = Box::new(|_: &_| Delivery::Sent);
+            q.tests_feed().subscribe(conn, &[], sink);
+            q.core(move |st| st.telemetry.watch(conn, "r1", Box::new(|_| true)));
+        }
+        q.conn_closed(1);
+        assert_eq!(q.core(|st| st.telemetry.counts().0), 1, "the samples");
+        assert!(!q.feed().unsubscribe(1, "xbusy"), "the log");
+        assert!(!q.tests_feed().unsubscribe(1, &[]), "the test progress");
+        assert!(q.feed().unsubscribe(2, "xbusy"));
+        assert!(q.tests_feed().unsubscribe(2, &[]));
     })
     .unwrap();
 }

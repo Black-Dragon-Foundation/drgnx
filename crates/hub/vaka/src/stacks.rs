@@ -17,7 +17,8 @@
 //! 5. the runtime's tasks (tokio's task dump through `saman::Handle::task_dump`, Linux x86-64 and arm64 builds with
 //!    `tokio_unstable`; else it says "not built in"). It is not started while a worker is held in a poll, nor by a stall
 //!    within the rate limit of the last one ([`own`]), and it holds the runtime's "own work" while it runs;
-//! 6. the own work: what the hub's own work holds the runtime for now, and how often each cause has since the start.
+//! 6. the own work: what the hub's own work holds the runtime for now, and how often each cause has since the start;
+//! 7. in the hub, the jobs service: what its control socket says of its queue, and the dump that it makes of itself.
 //!
 //! No secret is in any part: threads and counters are not secret, and a frame is its text without bytes,
 //! a `key` frame only named (`leidangr`'s ring). A part that is added keeps to that, and prints a secret never (`hulda`).
@@ -86,7 +87,7 @@ fn accept_text() -> String {
 
 // ---- the sources the hub gives once it has them ----
 
-/// The runners queue, once the hub's runner is open.
+/// The runners queue, once the runner of this process is open: the jobs service's, or the hub's.
 type QueueSource = Arc<dyn Fn() -> Option<Arc<dyn QueueDump>> + Send + Sync>;
 
 static QUEUE: OnceLock<QueueSource> = OnceLock::new();
@@ -100,8 +101,21 @@ pub fn set_queue(source: QueueSource) {
     }
 }
 
-fn queue() -> Option<Arc<dyn QueueDump>> {
+pub(crate) fn queue() -> Option<Arc<dyn QueueDump>> {
     QUEUE.get().and_then(|f| f())
+}
+
+/// What the jobs service says of itself, asked with a bound inside [`PART_WAIT`]; true: the user asked for the dump.
+type ServiceSource = Arc<dyn Fn(&saman::Blocking, bool) -> String + Send + Sync>;
+
+static SERVICE: OnceLock<ServiceSource> = OnceLock::new();
+
+/// How the hub's dump asks the jobs service from now on (a hub that runs it as a process of its own).
+pub fn set_service(source: ServiceSource) {
+    // set once, at start: a second call leaves the first
+    if SERVICE.set(source).is_err() {
+        tracing::debug!("stacks: the service source was already set");
+    }
 }
 
 // ---- the parts ----
@@ -170,7 +184,7 @@ fn readers_text() -> String {
 }
 
 /// The flags of the hub's parts, in the order of [`parts`].
-static BUSY: [AtomicBool; 8] = [const { AtomicBool::new(false) }; 8];
+static BUSY: [AtomicBool; 9] = [const { AtomicBool::new(false) }; 9];
 
 /// The hub's parts, in the order they are written.
 pub fn parts() -> Vec<Part> {
@@ -193,6 +207,11 @@ pub fn parts() -> Vec<Part> {
         Part::flagged("runtime tasks", &BUSY[5], |_b| tasks_text()),
         Part::flagged("own work", &BUSY[6], |_b| own_work_text()),
         Part::flagged("held readers", &BUSY[7], |_b| readers_text()),
+        // last: the hub's own parts are read and written also when the service does not answer
+        Part::flagged("the jobs service", &BUSY[8], |b| match SERVICE.get() {
+            None => "this process runs no jobs service".to_string(),
+            Some(ask) => ask(b, THIS_DUMP_IS_USERS.load(Ordering::Relaxed)),
+        }),
     ]
 }
 

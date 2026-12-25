@@ -58,12 +58,23 @@ pub mod hub {
     pub const CARD_READ: &str = "jobs-port/card-read";
     pub const CARD_CLOSE: &str = "jobs-port/card-close";
     pub const SECRET_LEASE: &str = "jobs-port/secret-lease";
+    /// The project table of `work.db` ([`crate::runners::projects::ProjectTable`]; [`super::ProjectAt`],
+    /// [`super::ProjectRegister`]). Each but [`PROJECTS`] can write.
+    pub const PROJECTS: &str = "jobs-port/projects";
+    pub const PROJECT_IDENTIFY: &str = "jobs-port/project-identify";
+    pub const PROJECT_REGISTER: &str = "jobs-port/project-register";
+    pub const PROJECT_PLACE: &str = "jobs-port/project-place";
+    pub const PROJECT_FORGET: &str = "jobs-port/project-forget";
     /// The runner records of `work.db`: the registry's store ([`super::RunnerPut`], [`super::RunnerName`]).
     pub const RUNNER_ROWS: &str = "jobs-port/runner-rows";
     pub const RUNNER_PUT: &str = "jobs-port/runner-put";
     pub const RUNNER_REMOVE: &str = "jobs-port/runner-remove";
     /// A key was sent or used: its row in the graph's audit ([`runstav::methods::runners::AuditRow`]).
     pub const KEY_AUDIT_WRITE: &str = "jobs-port/key-audit-write";
+    /// A check ended ([`runstav::methods::runners::CheckEnded`]). The answer says that the hub has recorded it; until
+    /// then the service keeps the end in its outbox, and asks again when it starts. The hub takes the same end a second
+    /// time with no second record.
+    pub const CHECK_ENDED: &str = "jobs-port/check-ended";
 }
 
 /// The calls of the hub into the service, beside the client rows that it forwards.
@@ -84,6 +95,14 @@ pub mod service_events {
 pub mod hub_events {
     /// A card of job [`super::CardChanged::job`] has a new answer.
     pub const CARD_CHANGED: &str = "jobs-port/card-changed";
+    /// A client's connection has closed ([`super::ConnClosed`]): what it followed ends.
+    pub const CONN_CLOSED: &str = "jobs-port/conn-closed";
+}
+
+/// The connection that closed ([`hub_events::CONN_CLOSED`]). The hub gives an id once in its life.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ConnClosed {
+    pub conn: u64,
 }
 
 /// Whether a job runs in the folder `top` ([`service::BUSY_IN`]).
@@ -114,6 +133,22 @@ pub struct PushRefusal {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ProjectNames {
     pub cwd: PathBuf,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectAt {
+    pub dir: PathBuf,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectForget {
+    pub id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectRegister {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -276,6 +311,19 @@ pub struct KeyNames {
 
 /// The feed of [`KeyNames`]: a line before the service runs, and an event at each change.
 pub const KEY_NAMES: &str = "jobs-port/key-names";
+
+/// The feed of [`ShellVars`]: a line before the service runs, and an event at each change. The service's queue waits
+/// for the first one.
+pub const SHELL_ENV: &str = "jobs-port/shell-env";
+
+/// The environment that a job starts with, as the hub has it now, and the providers' key variables, which are not in it
+/// and which no job or project may add. No `Debug`: the values can hold secrets.
+#[derive(Serialize, Deserialize)]
+pub struct ShellVars {
+    pub generation: u64,
+    pub vars: Vec<(String, String)>,
+    pub key_envs: Vec<String>,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Tell {

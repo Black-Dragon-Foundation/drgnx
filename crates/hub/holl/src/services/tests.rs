@@ -12,6 +12,8 @@ use tokio::sync::{Notify, mpsc, watch};
 const BUILD: &str = "test-build";
 /// The method of a second feed.
 const DENY: &str = "index/deny";
+/// The end of a client's connection.
+const CLOSED: &str = port::hub_events::CONN_CLOSED;
 
 /// What the hub was asked and told by a service, and what happened to its runs, in the order it happened.
 #[derive(Default)]
@@ -109,6 +111,9 @@ impl Handler for Probe {
     fn event(&self, event: &str, data: Value) {
         if event == SETTINGS || event == DENY {
             saman::lock(&self.asked).push(format!("{event} {}", data["generation"]));
+        }
+        if event == CLOSED {
+            saman::lock(&self.asked).push(format!("{event} {}", data["conn"]));
         }
     }
 
@@ -1059,4 +1064,22 @@ fn what_arrives_while_the_queue_is_taken_is_left() {
         }
     });
     assert_eq!(taken, [0, 1, 2]);
+}
+
+// the jobs service holds what a client's connection follows: it is told that the connection closed
+#[test]
+fn the_jobs_service_is_told_of_a_closed_connection() {
+    crate::clock::on_virtual(async {
+        let mut r = rig_of(Service::Runners, BUILD, true, false, false, false);
+        let (probe, _end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        r.services.conn_ended(7);
+        let closed = format!("{CLOSED} 7");
+        r.until("the close is told", |_| {
+            saman::lock(&probe.asked).contains(&closed)
+        })
+        .await;
+        r.end().await;
+    });
 }

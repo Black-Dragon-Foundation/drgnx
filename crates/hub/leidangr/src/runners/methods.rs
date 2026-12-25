@@ -600,7 +600,12 @@ pub async fn telemetry_subscribe<H: Host>(
         teller.tell(conn, "runners-telemetry", data, false) == crate::exec::feed::Delivery::Sent
     });
     let watch = q
-        .telemetry_watch(p.runner.as_str(), level, p.ids.clone(), p.every_ms, sink)
+        .telemetry_watch(
+            conn,
+            p.runner.as_str(),
+            (level, p.ids.clone(), p.every_ms),
+            sink,
+        )
         .await
         .map_err(disk_error)?;
     Ok(TelemetryWatching {

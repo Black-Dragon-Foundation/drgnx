@@ -300,6 +300,7 @@ impl Front {
                 exec: crate::exec::Runner::with_bus(bus.bus().clone()),
                 job_keys: Default::default(),
                 job_key_names: Default::default(),
+                shell_moved: std::sync::Arc::new(tokio::sync::watch::channel(0).0),
                 plugins: {
                     let plugins = crate::plugins::Plugins::default();
                     plugins.publish_to(bus.bus(), urdr::new_instance());
@@ -511,11 +512,8 @@ impl Front {
         self.core.terms.gone(conn);
         self.extensions.gone(conn);
         self.notebooks.gone(conn);
-        // the job logs and test progress it followed (no queue yet: none was followed)
-        if let Some(q) = self.core.exec.queue() {
-            q.feed().closed(conn);
-            q.tests_feed().closed(conn);
-        }
+        // the job logs, the test progress and the samples it followed (no queue yet: none was followed)
+        self.core.exec.conn_closed(conn);
     }
 
     /// EVENT with DATA to every subscribed connection: queued for each before any is written (a queue never waits),
@@ -1171,6 +1169,9 @@ impl Front {
                     .map(|v| (v.name.as_str().to_owned(), v.value.into_inner()))
                     .collect();
                 let applied = self.shell_env.set(vars, &self.provider_key_envs());
+                if !applied.is_empty() {
+                    self.core.shell_moved.send_modify(|n| *n += 1);
+                }
                 Ok(json!(EnvSetResult { applied }))
             }
             // the agents' settings tools: the editor's answers (crate::settings::agents)

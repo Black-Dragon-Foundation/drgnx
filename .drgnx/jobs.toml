@@ -795,7 +795,7 @@ uses = [
   { artifact = "deps-cargo", use = "cow" },
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
-env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # The source of the last release, the commit of prev-release.pin, for the build that `fleet-update` updates from. An
 # artifact's build has no git history, so it comes from the public repository. git checks each object against the commit's
