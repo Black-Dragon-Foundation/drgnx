@@ -291,6 +291,55 @@ fn a_removed_runner_loses_its_results() {
     });
 }
 
+/// Job ID over the build FROM (on the runner ON), for a machine with the feature `lab`.
+fn lab_job(id: &str, from: &str, on: Option<&str>) -> Submit {
+    let mut s = dependent(id, from, on);
+    s.spec.features = vec!["lab".into()];
+    s
+}
+
+// [D] the tests need a feature that one of two machines has: the build goes to that one, also when the other is free first.
+// When no machine has it, the build still runs, since other jobs of the check may need it
+#[test]
+fn a_build_runs_where_the_jobs_over_its_result_can_run() {
+    with_runners(&["r1", "r2"], |_, q| {
+        q.set_features_on_owner("r1", vec![]);
+        q.set_features_on_owner("r2", vec!["lab".into()]);
+        q.submit_on_owner(build("b1"), 100);
+        q.submit_on_owner(lab_job("x1", "b1", None), 100);
+        for now in 101..104 {
+            ready(q, "r1", 8000, &[], &[], now);
+            pull_now(q, "r1", now);
+            q.tick(now);
+            assert_ne!(machine_of(q, "b1").as_deref(), Some("r1"));
+        }
+        built_on(q, "r2", "b1", 105);
+        place_on(q, "r2", "x1", 107);
+        q.set_features_on_owner("r2", vec![]);
+        q.submit_on_owner(build("b2"), 110);
+        q.submit_on_owner(lab_job("x2", "b2", None), 110);
+        built_on(q, "r1", "b2", 111);
+        q.tick(113);
+        assert_eq!(starts_from(q, "x2"), "b2", "no machine helps: it waits");
+        assert!(q.job_on_owner("b2b").is_none());
+    });
+}
+
+// [D] an earlier build is on a machine that can never run the tests: they do not wait there for good, the build runs again on
+// the machine that can run both
+#[test]
+fn a_result_on_a_machine_that_cannot_run_the_job_is_built_again_on_one_that_can() {
+    with_runners(&["r1", "r2"], |_, q| {
+        q.set_features_on_owner("r1", vec![]);
+        q.set_features_on_owner("r2", vec!["lab".into()]);
+        q.submit_on_owner(lab_job("x1", "b1", Some("r1")), 100);
+        q.tick(101);
+        assert_eq!(starts_from(q, "x1"), "b1b");
+        built_on(q, "r2", "b1b", 102);
+        place_on(q, "r2", "x1", 104);
+    });
+}
+
 // [D] a check uses an earlier build only by its whole key, only when it passed, and only while a runner says that it has
 // the result
 #[test]

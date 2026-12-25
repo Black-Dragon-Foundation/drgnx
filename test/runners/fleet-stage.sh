@@ -172,6 +172,13 @@ cloud_words() {
     podman exec "$m" journalctl -b --no-pager -p warning 2>&1 | tail -30 || true
   done
 }
+# the end of the hub's log of a test that the time limit ended: the test itself had no time to print it, and the hub's
+# container goes with the fleet
+hub_words() {
+  echo "== the hub's log"
+  podman exec "$DRGNX_FLEET_PREFIX-$DRGNX_FLEET_RUN-hub" find / -xdev -path '*/drgnx/hub/log/hub-*.jsonl' \
+    -newermt "@$1" -exec tail -n 120 {} + 2>/dev/null || true
+}
 # each test of harness binary $1 (its file $2) that FILTER $3 names, alone and in its own time; ROW $4 is the word that
 # named them
 harness_row() {
@@ -192,7 +199,7 @@ harness_row() {
     [ "$code" = 0 ] || { sshd_words "$at"; cloud_words; }
     case $code in
       0) ok "$bin::$t ($((SECONDS - began)) s)" ;;
-      124 | 137) fail "$bin::$t ($ROW_LIMIT s)" "TIME LIMIT"; linger_on ;;
+      124 | 137) fail "$bin::$t ($ROW_LIMIT s)" "TIME LIMIT"; hub_words "$at"; linger_on ;;
       *) fail "$bin::$t ($((SECONDS - began)) s)"; linger_on ;;
     esac
   done

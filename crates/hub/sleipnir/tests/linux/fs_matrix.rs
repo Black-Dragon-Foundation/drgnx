@@ -263,6 +263,17 @@ fn in_mount(b: &saman::Blocking, s: &results::Start, run: &str) -> String {
 const LIST: &str =
     "find . -mindepth 1 -printf '%P %y %m %T@\\n' | sort; find . -type f | sort | xargs cat";
 
+/// The kernel makes `work/work` of a mount with mode 0: opened under ROOT, so that the folder can be removed.
+fn open_work(b: &saman::Blocking, root: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for p in eitri::fs::read_dir(b, root.join("parts")).unwrap() {
+        let w = p.unwrap().path().join("work/work");
+        if eitri::fs::present(b, &w) {
+            eitri::fs::set_permissions(b, &w, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+}
+
 /// A build, a build over it, and jobs over that one, on file system KIND with real mounts: what each job sees, before and
 /// after the flat folder, also for a job that runs while the flat folder is made and its parts go.
 fn results_of_builds(kind: &str) {
@@ -350,20 +361,77 @@ fn results_of_builds(kind: &str) {
         let after = start("after", &over);
         assert_eq!(after.below.len(), 1, "{kind}: one folder");
         assert_eq!(in_mount(b, &after, LIST), before, "{kind}: the flat folder");
+        // no byte was copied: the flat folder has one more name of the file that the first build wrote
+        let inode = |dir: &Path| {
+            let at = dir.join("files/d/keep");
+            std::os::unix::fs::MetadataExt::ino(&eitri::fs::metadata(b, at).unwrap())
+        };
+        let parts = root.path().join("parts");
+        assert_eq!(
+            inode(&parts.join(&after.below[0].0)),
+            inode(&parts.join("one.1.target")),
+            "{kind}"
+        );
         // the writes of the job that ran are in no part that others read: the next sync and flat folder find them so
         let three = start("three", &Want::Build);
         in_mount(b, &three, "printf 3 > three");
         store.end(b, three, Ending::Passed, &tree).unwrap();
         results::sync(b, root.path()).unwrap();
         assert_eq!(results::flatten(b, root.path(), 2).unwrap().len(), 1, "{kind}");
-        // the kernel makes `work/work` with mode 0: opened, so that the folder can be removed
-        for p in eitri::fs::read_dir(b, root.path().join("parts")).unwrap() {
-            use std::os::unix::fs::PermissionsExt;
-            let w = p.unwrap().path().join("work/work");
-            if eitri::fs::present(b, &w) {
-                eitri::fs::set_permissions(b, &w, std::fs::Permissions::from_mode(0o700)).unwrap();
-            }
-        }
+        open_work(b, root.path());
+    })
+    .unwrap();
+}
+
+/// A file that takes no further name (ext4 gives a file 65,000): the flat folder is not made and nothing is copied in its
+/// place. The result stays on its parts, and a job over it runs.
+#[test]
+fn a_result_whose_files_cannot_be_linked_stays_on_its_parts_on_ext4() {
+    saman::entry(|b| {
+        let root = tempfile::Builder::new()
+            .prefix("links-")
+            .tempdir_in(mount(b, "ext4"))
+            .unwrap();
+        let store = Store::new(root.path(), share::probe(b, root.path()), 0);
+        let src = tempfile::tempdir().unwrap();
+        put(b, src.path(), "a.rs", "1");
+        let tree = vec![("a.rs".to_string(), "blob-1".to_string())];
+        let (slot, decl) = (slot(), target());
+        let start = |job: &str, want: &Want| {
+            let ask = Ask {
+                job,
+                attempt: 1,
+                slot: &slot,
+                decl: &decl,
+                share: "objects",
+                key: "key",
+                src: src.path(),
+                tree: &tree,
+                want,
+            };
+            store.start(b, &ask).unwrap()
+        };
+        let one = start("one", &Want::Build);
+        put(b, &one.files(), "lib", "1");
+        let names = root.path().join("names");
+        eitri::fs::create_dir(b, &names).unwrap();
+        let full = (0..70_000)
+            .find_map(|n| {
+                eitri::fs::hard_link(b, one.files().join("lib"), names.join(n.to_string())).err()
+            })
+            .expect("ext4 has a limit");
+        assert_eq!(full.kind(), std::io::ErrorKind::TooManyLinks);
+        store.end(b, one, Ending::Passed, &tree).unwrap();
+        let two = start("two", &Want::Build);
+        in_mount(b, &two, "printf 2 > own");
+        store.end(b, two, Ending::Passed, &tree).unwrap();
+        results::sync(b, root.path()).unwrap();
+        assert_eq!(results::flatten(b, root.path(), 2).unwrap(), vec![]);
+        results::sweep(b, &mut Register::open(b, root.path()).unwrap());
+        let over = start("over", &Want::Over(Name::new("two", "target")));
+        assert_eq!(over.below.len(), 2, "the parts");
+        assert_eq!(in_mount(b, &over, "cat lib own"), "12");
+        open_work(b, root.path());
     })
     .unwrap();
 }

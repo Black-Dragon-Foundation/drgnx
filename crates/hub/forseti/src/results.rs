@@ -83,6 +83,8 @@ pub enum Gone {
     NoRecord,
     /// The machine that has it left the fleet.
     NoMachine,
+    /// The machine that has it can never take the job that needs it.
+    WrongMachine,
 }
 
 impl Gone {
@@ -97,6 +99,7 @@ impl Gone {
             Gone::ByUser => "the user removed it",
             Gone::NoRecord => "the runner has no record of it",
             Gone::NoMachine => "the machine that has it is not in the fleet any more",
+            Gone::WrongMachine => "the machine that has it can never take the job",
         }
     }
 

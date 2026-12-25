@@ -5526,7 +5526,9 @@ offered to that runner only (`WaitReason::ResultOn`). The hub tells each runner 
 the whole set, after each `hello-ok` and at each change), and each runner says which results it has (frame `held`), which is
 what a check looks at before it uses an earlier build. A runner that refuses the offer with `ResultGone`, or that is removed,
 makes the hub run the build again as one job for all the jobs that wait for the result (`queue/results.rs`); it is a new stage
-of each of their checks. `ResultOfOtherTree` ends the job as infra.
+of each of their checks. A build is offered only to the runners that can take every job that waits for its result, when there
+is such a runner. A result on a runner that can never take its job (an earlier build that a check uses, a feature that was
+taken away) counts as lost when another runner can take both. `ResultOfOtherTree` ends the job as infra.
 `net_hosts` is what a container job's network grant reaches (its cell over the caps' hosts, as its
 proxy here allows them): a runner's `start` frame carries it, and the runner's proxy allows those hosts (it pins no
 name, so `pins` stay empty). `exec/start` lost `check_machine` and the agents' semaphore:

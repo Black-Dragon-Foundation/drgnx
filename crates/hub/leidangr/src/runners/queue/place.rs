@@ -173,6 +173,8 @@ impl Queue {
         }
         // what the jobs here use now, from their slices
         self.count_local_use(b, st);
+        // a result on a machine that can never take its job: the build runs again before anything is placed
+        self.wrong_machines(b, st, now, &mut t.outcomes);
         // the jobs held for their inputs: each whose inputs are all there is placed below, in this tick
         self.review_held(b, st, now, &mut t.outcomes);
         // a job's needs before anything else (design §5.2 item 2): the store holds a job whose need hasn't ended, and
@@ -799,6 +801,7 @@ impl Queue {
             }
         }
         let inputs = st.frozen(q);
+        let users = self.where_its_jobs_run(st, q);
         for (name, r) in &st.runners {
             // this machine's own runner is the in-place candidate's other half: one or the other, by the job's kind
             if name == LOCAL && (pinned || local_off || !runner_job) || only_local && name != LOCAL
@@ -828,6 +831,11 @@ impl Queue {
             {
                 let why = WaitReason::ResultOn(on.clone());
                 off.push(refusal(name, why, Class::Never, None));
+                continue;
+            }
+            // the jobs that start from its result run on its machine: it goes where they can run
+            if let Some(Err(why)) = users.get(name) {
+                off.push(refusal(name, why.clone(), Class::Never, None));
                 continue;
             }
             // it refused this job after it started one (a busy thread, slot family, island, output folder, lock, disk or
@@ -1087,21 +1095,38 @@ impl Queue {
         if row.class == Class::Never {
             return row;
         }
-        let name = row.machine.as_str();
+        // a missing feature can come: it is left out too
+        let features = job.spec.features.clone();
+        match Self::never_takes(st, (job, q), &row.machine, features, send, ahead) {
+            Some(why) => refusal(&row.machine, why, Class::Never, None),
+            None => row,
+        }
+    }
+
+    /// Why machine NAME, which offers FEATURES, does not take the job even when it is ready and free. SEND and AHEAD are the
+    /// placement filter's.
+    pub(super) fn never_takes(
+        st: &Core,
+        (job, q): (&Job, &QJob),
+        name: &str,
+        features: Vec<String>,
+        send: forseti::place::Send,
+        ahead: u32,
+    ) -> Option<WaitReason> {
         let local = name == LOCAL;
         // a job that acts in place runs on this machine itself, not on its runner
         let r = st
             .runners
             .get(name)
             .filter(|_| !local || Self::is_runner_job(job, q));
-        // the machine with its state left out: ready, with every feature the job asks for
+        // the machine with its state left out
         let c = Candidate {
             name: name.into(),
             local,
             trust: r.map_or(RunnerTrust::Mine, |r| r.r.trust),
             keys_allowed: vec![],
             os: r.map_or(if local { Os::Linux } else { job.spec.os }, |r| r.r.os),
-            features: job.spec.features.clone(),
+            features,
             state: RunnerState::Ready,
             accept: r.map_or(Accept::All, |r| r.r.accept),
             link_bps: None,
@@ -1113,14 +1138,8 @@ impl Queue {
             counts: st.settings_of(name, None).history,
             cloud: None,
         };
-        let why = r
-            .and_then(|r| Self::never_there(r, job, q))
+        r.and_then(|r| Self::never_there(r, job, q))
             .or_else(|| forseti::place::filter(job, &c, send, q.place.machines_cell, ahead).err())
-            .filter(|why| class_of(why, name, None) == Class::Never);
-        match why {
-            Some(why) => refusal(name, why, Class::Never, None),
-            None => row,
-        }
     }
 
     /// The largest cap that any machine that may take job ID (ready, busy, away or paused) gives it: its ceiling less

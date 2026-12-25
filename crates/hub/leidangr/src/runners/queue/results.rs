@@ -139,6 +139,89 @@ impl Queue {
         st.outbox.extend(out);
     }
 
+    /// Why runner NAME never takes JOB, its missing features included. A runner that no probe described is taken to have
+    /// them.
+    fn never_runs(&self, st: &Core, name: &str, job: &QJob) -> Option<WaitReason> {
+        let r = st.runners.get(name)?;
+        let of = Self::forseti_job(job);
+        let features = match r.probed {
+            true => {
+                super::place::advertised(&r.features, &r.r.enabled, &of.spec.project, r.r.trust)
+            }
+            false => of.spec.features.clone(),
+        };
+        let send = job.place.send.forseti(self.local_takes_jobs(st));
+        let frozen = st.frozen(job);
+        let ahead = frozen.as_deref().map_or(0, Frozen::commits_not_on_origin);
+        Self::never_takes(st, (&of, job), name, features, send, ahead)
+    }
+
+    /// For each runner, whether every job that waits for the result of BUILD can run there, or the first reason against it.
+    /// Empty when no job waits for it, and when no runner can take the build and all of them: such a build runs anywhere,
+    /// since it may still serve some of the jobs.
+    pub(super) fn where_its_jobs_run(
+        &self,
+        st: &Core,
+        build: &QJob,
+    ) -> BTreeMap<String, Result<(), WaitReason>> {
+        if build.spec.derived.result_key.is_empty() {
+            return BTreeMap::new();
+        }
+        let jobs = st.store.live_arcs();
+        let users: Vec<&Arc<QJob>> = jobs.iter().filter(|j| j.starts_from(&build.id)).collect();
+        if users.is_empty() {
+            return BTreeMap::new();
+        }
+        let each: BTreeMap<String, Result<(), WaitReason>> = st
+            .runners
+            .keys()
+            .map(|name| {
+                let against = users.iter().find_map(|j| self.never_runs(st, name, j));
+                (name.clone(), against.map_or(Ok(()), Err))
+            })
+            .collect();
+        let both = |(name, ok): (&String, &Result<(), WaitReason>)| {
+            ok.is_ok() && self.never_runs(st, name, build).is_none()
+        };
+        match each.iter().any(both) {
+            true => each,
+            false => BTreeMap::new(),
+        }
+    }
+
+    /// Each job that waits for a result on a machine that can never take it, while another machine could take both the job
+    /// and its build: the result is lost for it, and the build runs again there. With no such machine the job waits, and
+    /// says why.
+    pub(super) fn wrong_machines(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        now: u64,
+        out: &mut Vec<Outcome>,
+    ) {
+        let misplaced = |j: &Arc<QJob>| {
+            let start = j.place.start_on.as_ref().filter(|_| waits_to_start(j))?;
+            let on = start.on.as_deref()?;
+            self.never_runs(st, on, j)?;
+            let build = QJob {
+                spec: start.build.spec.clone(),
+                place: start.build.place.clone(),
+                ..(**j).clone()
+            };
+            let other = st.runners.keys().any(|n| {
+                n != on
+                    && self.never_runs(st, n, j).is_none()
+                    && self.never_runs(st, n, &build).is_none()
+            });
+            let from = j.spec.derived.start_from.as_ref()?;
+            other.then(|| from.job.clone())
+        };
+        let lost: BTreeSet<String> = st.store.live_arcs().iter().filter_map(misplaced).collect();
+        for job in lost {
+            self.result_lost(b, st, &job, Gone::WrongMachine, now, out);
+        }
+    }
+
     /// The result of job LOST is lost for WHY: each job that starts from it and did not start waits for one new build, a
     /// job of its check. A job that lost its result too often ends `infra` with each reason. A job that runs has its files
     /// and keeps its name.

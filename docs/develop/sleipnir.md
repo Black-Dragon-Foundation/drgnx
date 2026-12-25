@@ -1920,7 +1920,8 @@ pooled outputs works on them.
   seconds. No job waits for it. A part whose files the runner cannot read (`closed.json` has no stamp) never becomes durable.
 - **The flat folder** (`results::flatten`) takes the place of a result's parts when it has `stack-max` of them, all durable. It
   is made of hard links by one thread, follows whiteouts and opaque folders, and leaves out the units that the passed job did
-  not use. Its names are on the disk before the record changes.
+  not use. Its names are on the disk before the record changes. It never copies a file: ext4, xfs and btrfs all link, and where a
+  link is refused (a file with the most names that its file system allows) the result stays on its parts.
 - **What goes** (`results::sweep`): each part that no record names and no process holds. A held one is returned with its lock
   file, so that the caller waits for the kernel's event. A build on record as running that no process holds is cut first. The
   disk guard asks `results::let_go` before it removes a part: a needed result refuses.
