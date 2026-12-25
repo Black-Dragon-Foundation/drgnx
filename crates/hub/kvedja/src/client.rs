@@ -1000,6 +1000,49 @@ pub(crate) mod tests {
         assert_eq!(listed, 2);
     }
 
+    /// [D] a hub from before the services has no `services/list` and answers each method itself, so nothing is waited for:
+    /// `ratatoskr update` asks such a hub for the green record of a commit. Its other errors stay errors
+    #[test]
+    fn a_hub_without_services_is_asked_at_once() {
+        saman::entry(|b| {
+            for (code, message, asked) in [
+                ("no-method", "no method services/list", true),
+                ("internal", "the store is away", false),
+            ] {
+                let root = tempfile::tempdir().unwrap();
+                let dir = root.path().join("drgnx");
+                eitri::fs::create_dir(b, &dir).unwrap();
+                private(b, &dir);
+                let (socket, _) = stub_with(b, &dir, None, Duration::ZERO, move |v| {
+                    let error = json!({"code": code, "message": message});
+                    match v["method"].as_str()? {
+                        "services/list" => Some(vec![json!({"id": v["id"], "error": error})]),
+                        "jobs/green" => {
+                            Some(vec![json!({"id": v["id"], "result": {"missing": []}})])
+                        }
+                        _ => None,
+                    }
+                });
+                let within = Duration::from_secs(5);
+                let mut c = Client::user_at(b, &socket, within).unwrap();
+                let green = c.call_of_command("jobs/green", json!({}), within);
+                let mut wait = Wait::Until(eykt::clock::real_now() + within);
+                let process = c.process_of(Service::Runners, &[], &mut wait);
+                if !asked {
+                    assert!(green.unwrap_err().message().contains(message));
+                    assert!(process.unwrap_err().message().contains(message));
+                    continue;
+                }
+                assert_eq!(green.unwrap(), json!({"missing": []}));
+                // no process to follow, and that does not change
+                let process = process.unwrap();
+                assert_eq!(process.pid, None);
+                c.still(process, &mut wait, &mut |_, _| {}).unwrap();
+            }
+        })
+        .unwrap();
+    }
+
     /// [D] a service that ended and came back between two looks has the state it had, but another process: whoever follows
     /// what the old one held is told. A move of another service is none for it
     #[test]

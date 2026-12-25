@@ -438,14 +438,12 @@ fn hub_socket_identifies_its_session() {
                 .expect("the session's MCP session");
             sockets.push(r["socket"].as_str().expect("its socket").to_string());
         }
-        // the bridge is this build's binary, copied where the child may run it
-        let bridge = fx.p("wt/ratatoskr");
-        hlaup::copy(b, RATATOSKR.as_ref(), &bridge).unwrap();
+        // the bridge by the path that the hub gives a session under bwrap: nothing is copied where the child may read it
         let out = fx.p("wt/child.out");
         let script = format!("exec >{}\n{IDENTIFY}", out.display())
             .replace("$OWN", &sockets[0])
             .replace("$OTHER", &sockets[1])
-            .replace("$BRIDGE", bridge.to_str().unwrap());
+            .replace("$BRIDGE", gleipnir::HELPER_INSIDE);
         let launch = launch_on(
             b,
             &env,
