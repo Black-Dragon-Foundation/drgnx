@@ -360,11 +360,11 @@ fn a_check_ends_green_over_three_ends_of_the_jobs_service() {
             let listed = ask(b, &socket, "exec/list", json!({}))?;
             let all = listed["result"]["jobs"].as_array()?;
             all.iter()
-                .any(|j| j["tag"] == "kills" && j["status"] == "running")
-                .then_some(())
+                .find(|j| j["tag"] == "kills" && j["status"] == "running")
+                .map(|j| j["attempt"].to_string())
         };
-        skuld::wait_until("the check's job runs", 300, || runs(b));
-        step("the check's job runs");
+        let attempt = skuld::wait_until("the check's job runs", 300, || runs(b));
+        step(&format!("the check's job runs, attempt {attempt}"));
         let mut pid = crate::fleet_hub::jobs_service(b, &socket, 0);
         for end in 1..=3 {
             // the service is the one to go when memory runs out: it has the service's value, or the hub's when that is higher
@@ -380,8 +380,8 @@ fn a_check_ends_green_over_three_ends_of_the_jobs_service() {
             // SAFETY: a signal to the process that the hub names as its jobs service; no memory is touched
             assert_eq!(unsafe { libc::kill(gone, libc::SIGKILL) }, 0);
             pid = crate::fleet_hub::jobs_service(b, &socket, pid);
-            skuld::wait_until("the job runs on", 120, || runs(b));
-            step(&format!("the job runs on after end {end}"));
+            let attempt = skuld::wait_until("the job runs on", 120, || runs(b));
+            step(&format!("the job runs on after end {end}, attempt {attempt}"));
         }
         let (_out, results) = on.check(b, &wt, "kills", &[]);
         assert_eq!(results, ["ok rc=0"]);
@@ -389,7 +389,7 @@ fn a_check_ends_green_over_three_ends_of_the_jobs_service() {
         let (_root, store, ran) = on.end(b);
         assert_eq!(ran.len(), 1, "one job ran on rone: {:?}", store.jobs());
         let job = store.jobs().into_iter().find(|j| j.id == ran[0]).unwrap();
-        assert_eq!(job.attempt, 1, "{:?}", job.phase);
+        assert_eq!(job.attempt, 1, "{:#?}", store.events(&job.id));
     })
     .unwrap();
 }
