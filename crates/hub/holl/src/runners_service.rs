@@ -23,6 +23,8 @@ mod host;
 mod keys;
 mod live;
 mod projects;
+#[cfg(all(test, feature = "test-hooks"))]
+mod reserve_tests;
 mod settings;
 #[cfg(test)]
 mod tests;
