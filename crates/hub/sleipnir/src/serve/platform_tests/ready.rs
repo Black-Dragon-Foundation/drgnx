@@ -139,6 +139,7 @@ fn a_removal_asked_while_one_runs_goes_when_that_one_ends() {
         assert!(s.look_at_ended() == Next::Go);
         assert!(s.gone_again, "the removal that a job's end asks for");
         s.end_held_calls();
+        s.gone(Default::default(), Ok(Default::default()));
         assert!(!s.gone_again && !s.running("gone"), "it went");
     })
     .unwrap();

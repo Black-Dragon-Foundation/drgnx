@@ -239,8 +239,8 @@ mod tests {
     use forseti::control::Targets;
     use serde_json::json;
 
-    // [D] pure (the allocator design, spec step 9): a key of the old sizing rules, which the controller replaced, is
-    // refused with its name, in the whole table and in a machine's own
+    // [D] pure (the allocator design, spec step 9): a key of the old sizing rules, which the controller replaced, and
+    // the table of the output pool's merges are refused with their name, in the whole table and in a machine's own
     #[test]
     fn a_dead_key_is_refused_with_its_name() {
         for key in [
@@ -258,6 +258,7 @@ mod tests {
             "danger-settle",
             "probes",
             "heavy-share",
+            "merge",
         ] {
             let whole = for_machine(&json!({ key: 1 }), "laptop");
             assert!(

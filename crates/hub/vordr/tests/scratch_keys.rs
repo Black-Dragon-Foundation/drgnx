@@ -105,7 +105,7 @@ fn the_old_outputs_mode_works_and_says_what_replaces_it() {
     let p = loaded(&text);
     let said: Vec<String> = p.notes.iter().map(ToString::to_string).collect();
     assert_eq!(said.len(), 2, "one line for each entry: {said:?}");
-    for (name, note) in ["bin", "suite"].iter().zip(&p.notes) {
+    for (name, note) in ["suite", "bin"].iter().zip(&p.notes) {
         let line = text.lines().nth(note.line as usize - 1).unwrap();
         assert!(line.starts_with("outputs-mode"), "{note}: {line}");
         assert!(note.msg.contains(&format!("`{name}`")), "{note}");

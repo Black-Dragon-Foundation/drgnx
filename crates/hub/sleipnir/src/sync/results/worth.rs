@@ -54,10 +54,10 @@ impl Words<'_> {
 }
 
 /// What the plan knows of the parts of RESULTS. A toolchain is live when a running or queued job names it (PINS), or when
-/// the newest build of its project, trust, role and output used it: a runner with no job names no toolchain, and the next
-/// run still starts from what was built last.
+/// the newest build of the same project, trust, role and output used it: a runner with no job names no toolchain, and the
+/// next run still starts from what was built last.
 pub fn worth(results: &Results, pins: &PlanPins) -> Worth {
-    let mut live: BTreeSet<String> = [&pins.active, &pins.queued, &pins.user]
+    let named: BTreeSet<String> = [&pins.active, &pins.queued, &pins.user]
         .into_iter()
         .flatten()
         .filter_map(|id| id.strip_prefix(TOOLCHAIN_PIN))
@@ -78,11 +78,12 @@ pub fn worth(results: &Results, pins: &PlanPins) -> Worth {
             *last = (r.seq, toolchain);
         }
     }
-    live.extend(newest.into_values().map(|(_, t)| t.clone()));
     let mut out = Worth::default();
     let mut kept = BTreeSet::new();
     for (r, words) in &known {
-        let dead = words.toolchain.as_ref().is_some_and(|t| !live.contains(t));
+        let last = newest.get(&words.line).map(|(_, t)| *t);
+        let toolchain = words.toolchain.as_ref();
+        let dead = toolchain.is_some_and(|t| !named.contains(t) && last != Some(t));
         for part in r.state.parts() {
             let id = item_id(&part.0);
             if let Some(role) = words.role() {
