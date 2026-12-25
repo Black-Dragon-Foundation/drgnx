@@ -422,6 +422,7 @@ impl Default for Placement {
             worktree: None,
             tag: None,
             try_first: None,
+            start_on: None,
         }
     }
 }
