@@ -41,7 +41,6 @@ fn the_job_row_needs_only_its_identity() {
             "id",
             "kind",
             "own",
-            "pending",
             "phase",
             "place",
             "spec",

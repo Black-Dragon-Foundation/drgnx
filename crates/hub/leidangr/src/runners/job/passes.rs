@@ -350,7 +350,7 @@ impl Store {
         ctx: &Ctx,
     ) -> bool {
         let event = Self::end_event(verdict, ev, oom);
-        self.get(id)
+        self.live_job(id)
             .and_then(|j| super::transition::transition(&j, &event, ctx).ok())
             .is_some_and(|(phase, _)| phase.ended().is_none())
     }
@@ -388,7 +388,7 @@ impl Store {
     /// evidence) and the whole-tree key of a stage with `key-paths`.
     pub fn put_plan(&mut self, job_id: &str, plan: &Listed) -> villa::Result<()> {
         let job = job_id;
-        let stage = self.get(job).and_then(|j| j.stage).unwrap_or(StageRef {
+        let stage = self.record(job).and_then(|j| j.stage).unwrap_or(StageRef {
             digest: String::new(),
             tree: String::new(),
         });

@@ -226,6 +226,10 @@ The names of the calls and events, and the type of each line, are once in `leida
   This is so while the service starts, or starts again. When the service is down for good, or says that its runner is down
   (its job store does not open), no end of a job will come: then a session counts as free, and the messages that wait for
   it are delivered. Only the delivery of messages reads it so. An update still takes jobs that are not known as busy.
+- **No answer of the port grows with the store.** The link refuses a line over 16 MiB (`runstav::line::MAX_HUB_LINE`),
+  and the job store holds thousands of ended jobs. So no call gives every job. The hub asks for the jobs that wait or run
+  (`jobs-port/job-live`), and the sweep that looks for an ended job with no wake asks for ids and sessions in pages
+  (`jobs-port/job-ended`), then reads one job by its id.
 - **A hub that refuses the runner records** (its `work.db` is one that it does not take) is no end of the jobs service:
   the service answers, keeps its queue closed and runs no job. Its calls are refused with the reason, `status` shows it
   as `runners`/`down`, and each next call of the hub tries to open the queue again, with no timer.

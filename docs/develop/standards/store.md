@@ -43,6 +43,22 @@ A table that several stores name (`meta`, which `urdr::schema` makes in every st
 modules of any of them: the scanner reads SQL text, not the connection it runs on. This leaves no hole: `one-door` keeps
 a module from naming another store's file, so a writer module has no connection to another store's `meta`.
 
+## Records
+
+A *record* is a type whose fields a store keeps.
+
+1. It is typed. No field holds `serde_json::Value` or `serde_json::Map`, also not inside `Option`, `Vec`, a tuple or a
+   map, and not in a type that a field leads to.
+2. A fact that the store is searched or listed by is a column.
+3. A value that repeats from row to row is kept once, by its digest.
+4. No fact is kept twice.
+5. A record with a life says which part is dropped at its end.
+
+The `records` key of a `[[store]]` row in `standards.toml` names the store's record types, as the owner crate calls them.
+The rule `record-value` reads each of them from the source, follows its field types through the workspace, and refuses
+a field that breaks rule 1; a listed name that the owner crate does not define is a finding too. A field with
+`#[serde(skip)]` is not stored and not read. Rules 2 to 5 are for review.
+
 ## The scan rules
 
 They are enforced by `cargo xtask standards` (`xtask/src/standards/state.rs` and `stores.rs`), on a crate marked `state`

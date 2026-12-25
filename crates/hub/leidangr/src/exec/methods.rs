@@ -142,7 +142,8 @@ pub async fn placement<H: Host>(
     let sizing = setting(f, &projects, HandlerSetting::Sizing)
         .await?
         .filter(|v| Some(v) != global_sizing.as_ref())
-        .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
+        .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
+        .map(|v| crate::runners::sizing_table::ProjectSizing::of(&v));
     Ok(Placement {
         // a machine the user's connection named is theirs: the row says "pinned by you"
         by_user: c.sid.is_none() && m != Machine::Auto,

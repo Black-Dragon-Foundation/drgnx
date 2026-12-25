@@ -357,7 +357,13 @@ pub mod calls {
 
     pub const GET: &str = "jobs-port/job-get";
     pub const DONE: &str = "jobs-port/job-done";
-    pub const LIST: &str = "jobs-port/job-list";
+    /// The jobs that wait or run, each with its row. No call asks for every job: the answer would grow with the store and
+    /// pass the link's line limit.
+    pub const LIVE: &str = "jobs-port/job-live";
+    /// The ended jobs that a session started, as (id, session), by id, [`ENDED_PAGE`] at most, and whether more follow.
+    pub const ENDED: &str = "jobs-port/job-ended";
+    /// The most jobs one answer of [`ENDED`] has.
+    pub const ENDED_PAGE: usize = 1000;
     pub const STOP: &str = "jobs-port/job-stop";
     pub const PROCESS_GONE: &str = "jobs-port/job-process-gone";
     pub const BUSY_IN_TREE: &str = "jobs-port/busy-in-tree";
@@ -396,10 +402,10 @@ pub mod calls {
         pub top: PathBuf,
     }
 
+    /// The request of the page of [`ENDED`] after the job AFTER (none: the first page).
     #[derive(Debug, Serialize, Deserialize)]
-    pub struct ListOf {
-        pub session: Option<String>,
-        pub running: bool,
+    pub struct After {
+        pub after: Option<String>,
     }
 
     #[derive(Debug, Serialize, Deserialize)]

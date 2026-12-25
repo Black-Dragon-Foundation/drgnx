@@ -25,7 +25,7 @@ pub struct Out {
     pub holds: Vec<Hold>,
     /// What each job of `fx.starts` and `fx.evict` starts from (its `Pending`), read by the owner with the batch: the job
     /// layer never asks the queue for it.
-    pub pending: HashMap<String, Value>,
+    pub(crate) pending: HashMap<String, crate::exec::Pending>,
     /// A panic made the owner build its state again from the job store ([`Queue::rebuild`]): the job layer runs the
     /// restart story now (`Queue::restore_owned`, with the jobs whose units live), and until it has run the owner holds
     /// every other message.

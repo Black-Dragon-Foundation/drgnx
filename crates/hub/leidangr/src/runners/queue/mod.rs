@@ -301,7 +301,7 @@ pub struct Placement {
     /// The project's own `jobs.sizing` table, when its settings set one (job-sizing design §5.9): the queue lets it make
     /// the rules safer, never looser ([`forseti::SizingSettings::only_safer`]).
     #[serde(default)]
-    pub sizing: Option<Value>,
+    pub sizing: Option<crate::runners::sizing_table::ProjectSizing>,
     /// The worktree and the tag of the check a stage's job belongs to (`jobs check WORKTREE tag=TAG`): what `jobs --once`
     /// shows next to the job. None: the job is no stage of a check.
     #[serde(default)]
@@ -462,7 +462,7 @@ pub struct Submit {
     pub spec: JobSpec,
     pub place: Placement,
     /// What the job layer starts it from (its `Pending`), kept with it.
-    pub pending: Value,
+    pub pending: Option<crate::exec::Pending>,
     /// Its inputs, frozen at submit: what a runner syncs. None: it can only run here, in its worktree as it is.
     pub inputs: Option<Frozen>,
 }
@@ -1602,19 +1602,31 @@ impl Queue {
         }
     }
 
-    /// Every job the job store holds, read from the file as it was last committed, with no ask: for the readers that hold
-    /// a lock and cannot wait for the owner (a session's running jobs). The owner is not asked and holds no lock here.
-    pub fn read_jobs(&self) -> Vec<QJob> {
-        let slot = saman::lock(&self.views).clone();
-        let views = saman::lock(&slot);
-        views.jobs(false)
+    /// Every job the job store holds, ended or not, as the owner decided them, read with no ask: for the readers that hold
+    /// a lock and cannot wait for the owner. The owner is not asked and holds no lock here. No body is copied.
+    pub fn read_jobs(&self) -> Vec<Arc<QJob>> {
+        self.views_now(|v| v.jobs(false))
     }
 
     /// The jobs as the last acknowledged batch left them: what a restart reads and decides from (the file's state).
-    pub fn read_jobs_acked(&self) -> Vec<QJob> {
+    pub fn read_jobs_acked(&self) -> Vec<Arc<QJob>> {
+        self.views_now(|v| v.jobs(true))
+    }
+
+    /// [`Queue::read_jobs`] of the jobs that have not ended: a session's running jobs.
+    pub fn read_live_jobs(&self) -> Vec<Arc<QJob>> {
+        self.views_now(jb::store::Views::live_jobs)
+    }
+
+    /// Whether the job store holds job ID, read as [`Queue::read_jobs`] reads.
+    pub fn read_has(&self, id: &str) -> bool {
+        self.views_now(|v| v.has(id))
+    }
+
+    fn views_now<R>(&self, read: impl FnOnce(&jb::store::Views) -> R) -> R {
         let slot = saman::lock(&self.views).clone();
         let views = saman::lock(&slot);
-        views.jobs(true)
+        read(&views)
     }
 
     /// What the writer calls at each ack and at its failure: one `Acked` in the owner's mailbox, however many acks come
@@ -2750,7 +2762,7 @@ impl Queue {
         if spec.needs.is_empty() {
             return Ok(());
         }
-        if let Some(n) = spec.needs.iter().find(|n| st.store.get(&n.0).is_none()) {
+        if let Some(n) = spec.needs.iter().find(|n| !st.store.holds(&n.0)) {
             return Err(villa::Error::invalid(format!(
                 "it needs job {n}, which the queue doesn't know"
             )));
@@ -2763,7 +2775,7 @@ impl Queue {
             own: Priority::P3,
             spec: spec.clone(),
             place: Placement::default(),
-            pending: Value::Null,
+            pending: None,
             inputs: None,
         };
         jobs.push(Self::forseti_job(&new_job(b, &new, 0)));

@@ -1697,3 +1697,48 @@ fn a_stop_of_the_user_reads_as_the_users() {
     })
     .unwrap();
 }
+
+/// The wake sweep's question (the runners' memory, 2026-12-25: the whole job list was over the link's 16 MiB, so the sweep
+/// never ran): the ended jobs that a session started, by id, in pages, ids and sessions only.
+#[test]
+fn the_ended_jobs_with_a_session_come_in_pages() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        let sessions = [
+            ("xa", Some("s1")),
+            ("xb", None),
+            ("xc", Some("s2")),
+            ("xd", Some("s1")),
+            ("xe", Some("s2")),
+        ];
+        for (id, session) in sessions {
+            let mut j = job(id, &[]);
+            j.session = session.map(Into::into);
+            s.submit(j, &ctx(100)).unwrap();
+        }
+        // `xe` stays in the queue
+        for id in ["xa", "xb", "xc", "xd"] {
+            let stop = Stop {
+                by: "you".into(),
+                at: 101,
+            };
+            s.apply(id, Event::Stop(stop), &ctx(101)).unwrap();
+        }
+        let of = |id: &str, sid: &str| (id.to_string(), sid.to_string());
+        let check = |s: &Store| {
+            assert_eq!(
+                s.ended_sessions(None, 2),
+                (vec![of("xa", "s1"), of("xc", "s2")], true)
+            );
+            assert_eq!(
+                s.ended_sessions(Some("xc"), 2),
+                (vec![of("xd", "s1")], false)
+            );
+        };
+        check(&s);
+        // a hub that started again holds the ended jobs apart from the live ones
+        check(&reload(b, t.path()));
+    })
+    .unwrap();
+}

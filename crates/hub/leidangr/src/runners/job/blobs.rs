@@ -240,7 +240,7 @@ mod tests {
             artifacts: j.spec.artifacts.clone(),
             ..Default::default()
         });
-        j.pending = json!({"place": {"pack": {"artifacts": j.spec.artifacts}}, "argv": [id]});
+        j.shared_why = Some(id.to_string());
         j
     }
 
@@ -253,7 +253,9 @@ mod tests {
     #[test]
     fn the_big_lists_of_a_job_split_out_and_join_back() {
         let j = with_list("xa", 40);
-        let whole = serde_json::to_value(&j).unwrap();
+        let mut whole = serde_json::to_value(&j).unwrap();
+        // the third place is in the rows of a build whose start request held its placement too
+        whole["pending"] = json!({"place": {"pack": {"artifacts": j.spec.artifacts}}});
         let mut v = whole.clone();
         let rows = split(&mut v);
         assert_eq!(rows.len(), 1, "one list: one row");
@@ -454,7 +456,7 @@ mod tests {
                 saman::lock(&views)
                     .jobs(acked)
                     .into_iter()
-                    .map(|j| j.id)
+                    .map(|j| j.id.clone())
                     .collect()
             };
             assert_eq!(ids(true), ["xa", "xb"]);

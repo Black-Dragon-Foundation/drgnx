@@ -435,7 +435,7 @@ impl Core {
 
     /// [`Core::frozen`] of job ID, live or not.
     pub(super) fn frozen_of(&self, id: &str) -> Option<Arc<Frozen>> {
-        self.frozen(&self.store.get(id)?)
+        self.frozen(&self.store.record(id)?)
     }
 
     /// F entered the store with its job (write-through: the one place its row is written, `Store::enter`).
@@ -461,7 +461,7 @@ impl Core {
 
     /// Job ID, while it is live (not ended).
     pub(super) fn job(&self, id: &str) -> Option<QJob> {
-        self.store.get(id).filter(|j| j.phase.ended().is_none())
+        self.store.live_job(id)
     }
 
     /// Runner NAME's state now: its link facts and its fitness in jobs.db, read at this call ([`fitness::runner_state`];
@@ -754,7 +754,7 @@ impl Core {
     pub(super) fn settings_of(
         &self,
         machine: &str,
-        project: Option<&Value>,
+        project: Option<&crate::runners::sizing_table::ProjectSizing>,
     ) -> forseti::SizingSettings {
         use crate::runners::sizing_table as table;
         let user = self.sizing.as_ref().map_or(Value::Null, |read| read());
@@ -765,10 +765,10 @@ impl Core {
                 return forseti::SizingSettings::default();
             }
         };
-        let Some(project) = project.filter(|p| !p.is_null()) else {
+        let Some(project) = project.map(table::ProjectSizing::table) else {
             return base;
         };
-        match table::with_project(&base, project) {
+        match table::with_project(&base, &project) {
             Ok((s, refused)) => {
                 if !refused.is_empty() {
                     self.say_once(format!(
@@ -800,7 +800,7 @@ impl Core {
     pub(super) fn basis_on(
         &self,
         spec: &JobSpec,
-        project: Option<&Value>,
+        project: Option<&crate::runners::sizing_table::ProjectSizing>,
         machine: &str,
         evictions: u32,
     ) -> forseti::Basis {
@@ -854,7 +854,7 @@ impl Core {
     pub(super) fn estimate_on(
         &self,
         spec: &JobSpec,
-        project: Option<&Value>,
+        project: Option<&crate::runners::sizing_table::ProjectSizing>,
         machine: &str,
         evictions: u32,
         oomed: bool,

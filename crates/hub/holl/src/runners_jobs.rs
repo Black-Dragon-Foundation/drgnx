@@ -12,7 +12,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::path::Path;
 use std::sync::Arc;
-use stjorn::host::{JobMeta, JobMoved, JobPlace, Jobs, MovedTree, RunningJob, Sealed, SlotCounts};
+use stjorn::host::{
+    EndedPage, JobMeta, JobMoved, JobPlace, Jobs, MovedTree, RunningJob, Sealed, SlotCounts,
+};
 use tokio::sync::broadcast::{self, error::RecvError};
 use vordr::evidence::Evidence;
 
@@ -157,18 +159,14 @@ impl Jobs for RunnerJobs {
     fn done<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecDone>>> {
         Box::pin(self.ask(calls::DONE, of_id(id)))
     }
-    fn list<'a>(
-        &'a self,
-        session: Option<&'a str>,
-        running: bool,
-    ) -> Boxed<'a, Result<Vec<ExecRow>, Error>> {
-        Box::pin(async move {
-            let ask = calls::ListOf {
-                session: session.map(str::to_owned),
-                running,
-            };
-            self.send(calls::LIST, ask, None).await
-        })
+    fn live(&self) -> Boxed<'_, Result<Vec<ExecRow>, Error>> {
+        Box::pin(self.send(calls::LIVE, (), None))
+    }
+    fn ended<'a>(&'a self, after: Option<&'a str>) -> Boxed<'a, Result<EndedPage, Error>> {
+        let ask = calls::After {
+            after: after.map(str::to_owned),
+        };
+        Box::pin(self.send(calls::ENDED, ask, None))
     }
     fn stop<'a>(&'a self, id: &'a str) -> Boxed<'a, Result<ExecRow, Error>> {
         Box::pin(self.send(calls::STOP, of_id(id), None))

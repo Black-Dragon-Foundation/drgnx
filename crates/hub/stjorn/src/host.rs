@@ -447,6 +447,9 @@ pub struct JobPlace {
     pub at: String,
 }
 
+/// A page of the ended jobs that a session started, as (id, session), by id, and whether more follow.
+pub type EndedPage = (Vec<(String, String)>, bool);
+
 /// The hub's jobs, as the plan runner, the sessions and the work views read them (`leidangr` behind it, in the jobs
 /// service). An `Err` says that the service did not answer: it is never "no such job" or "no evidence".
 pub trait Jobs: Send + Sync {
@@ -454,12 +457,11 @@ pub trait Jobs: Send + Sync {
     fn get<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecRow>>>;
     /// Job ID's end, once it ended.
     fn done<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecDone>>>;
-    /// The jobs (of SESSION; RUNNING: only those that run), an error when the store cannot be read.
-    fn list<'a>(
-        &'a self,
-        session: Option<&'a str>,
-        running: bool,
-    ) -> Boxed<'a, Result<Vec<ExecRow>, Error>>;
+    /// The jobs that wait or run, an error when the store cannot be read.
+    fn live(&self) -> Boxed<'_, Result<Vec<ExecRow>, Error>>;
+    /// The ended jobs that a session started after the job AFTER, one page at most. No call gives every job: the store
+    /// holds thousands.
+    fn ended<'a>(&'a self, after: Option<&'a str>) -> Boxed<'a, Result<EndedPage, Error>>;
     /// Job ID ended (its group stopped), its row once it ended.
     fn stop<'a>(&'a self, id: &'a str) -> Boxed<'a, Result<ExecRow, Error>>;
     /// Job ID's process is gone.

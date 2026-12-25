@@ -1,5 +1,6 @@
 use super::*;
 use crate::runners::artifact::store::USER_PIN;
+use sleipnir::sync::outputs::{Lend, Pick};
 
 /// The phase histories of jobs, by job ID, as the writer read them ([`jb::Store::histories_later`]).
 pub(super) type Histories = BTreeMap<String, Vec<crate::runners::job::store::JobEvent>>;
@@ -17,53 +18,47 @@ pub(super) struct ChecksRead {
 /// The `jobs why` line of attempt N's `lend` fact, as its runner's result carries it (the runner's `outputs::Lend`): the
 /// folders it lent with their warmth and the rule that chose each, or why it lent none. A shape it does not know is shown
 /// as it is, never dropped.
-pub(super) fn lend_line(n: u32, lend: &Value) -> String {
-    let word = |v: &Value| v.as_str().unwrap_or("?").to_string();
-    let pick = |p: &str| match p {
-        "stage" => "the folder of its stage closest to its source",
-        "free" => "a folder no stage claimed",
-        "new" => "a new folder",
-        _ => "an unknown rule",
+pub(super) fn lend_line(n: u32, lend: &Lend) -> String {
+    let pick = |p: Pick| match p {
+        Pick::Stage => "the folder of its stage closest to its source",
+        Pick::Free => "a folder no stage claimed",
+        Pick::New => "a new folder",
     };
-    let text = match lend["outcome"].as_str() {
-        Some("lent") => lend["folders"]
-            .as_array()
-            .map(|fs| {
-                fs.iter()
-                    .map(|f| {
-                        format!(
-                            "{} {} ({}; {}{})",
-                            word(&f["output"]),
-                            word(&f["folder"]),
-                            if f["warm"].as_bool().unwrap_or(false) {
-                                "warm"
-                            } else {
-                                "cold"
-                            },
-                            match f["seeded_from"].as_str() {
-                                Some(from) => format!(
-                                    "{}, a copy of {from}",
-                                    pick(f["pick"].as_str().unwrap_or(""))
-                                ),
-                                None => pick(f["pick"].as_str().unwrap_or("")).to_string(),
-                            },
-                            match f["pruned_bytes"].as_u64() {
-                                Some(n) if n > 0 =>
-                                    format!("; freed {} MiB of units it did not use", n >> 20),
-                                _ => String::new(),
-                            }
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
+    // the word the wire has for a reason
+    let word = |v: serde_json::Result<Value>| {
+        v.ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "?".into())
+    };
+    let text = match lend {
+        Lend::Lent { folders, .. } => folders
+            .iter()
+            .map(|f| {
+                format!(
+                    "{} {} ({}; {}{})",
+                    f.output,
+                    f.folder,
+                    if f.warm { "warm" } else { "cold" },
+                    match &f.seeded_from {
+                        Some(from) => format!("{}, a copy of {from}", pick(f.pick)),
+                        None => pick(f.pick).to_string(),
+                    },
+                    match f.pruned_bytes {
+                        Some(n) if n > 0 =>
+                            format!("; freed {} MiB of units it did not use", n >> 20),
+                        _ => String::new(),
+                    }
+                )
             })
-            .unwrap_or_default(),
-        Some("not-pooled") => format!("not pooled: {}", word(&lend["reason"])),
-        Some("private") => format!(
+            .collect::<Vec<_>>()
+            .join(", "),
+        Lend::NotPooled { reason } => {
+            format!("not pooled: {}", word(serde_json::to_value(reason)))
+        }
+        Lend::Private { reason } => format!(
             "built in folders of its own (it started cold): {}",
-            word(&lend["reason"])
+            word(serde_json::to_value(reason))
         ),
-        _ => lend.to_string(),
     };
     format!("attempt {n} outputs: {text}")
 }
@@ -805,7 +800,7 @@ impl Queue {
         }
         lines.extend(Self::sizing_lines(st, id));
         // the job's own record of each attempt's outputs (the attempts' map forgets an attempt at its end)
-        if let Some(j) = st.store.get(id) {
+        if let Some(j) = st.store.record(id) {
             let mut lends: Vec<_> = j.lends.iter().collect();
             lends.sort_by_key(|(n, _)| *n);
             lines.extend(lends.into_iter().map(|(n, v)| lend_line(*n, v)));
@@ -821,7 +816,7 @@ impl Queue {
     /// machine could not give more). A job the store does not hold has none.
     pub(super) fn sizing_lines(st: &Core, id: &str) -> Vec<String> {
         use forseti::why;
-        let Some(q) = st.store.get(id) else {
+        let Some(q) = st.store.record(id) else {
             return vec![];
         };
         if q.kind == jb::Kind::Canary {
@@ -1423,13 +1418,14 @@ mod lend_tests {
     // cold, by which rule, or why it built in folders of its own
     #[test]
     fn jobs_why_words_each_attempts_lend_fact() {
+        let read = |v: Value| serde_json::from_value::<Lend>(v).unwrap();
         let lent = serde_json::json!({"outcome": "lent", "folders": [
             {"output": "target", "folder": "o2", "warm": true, "pick": "stage"},
             {"output": "deps", "folder": "o1", "warm": false, "pick": "new"},
             {"output": "doc", "folder": "o4", "warm": true, "pick": "new", "seeded_from": "o2"},
         ]});
         assert_eq!(
-            lend_line(2, &lent),
+            lend_line(2, &read(lent)),
             "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source), deps o1 (cold; a new folder), doc o4 (warm; a new folder, a copy of o2)"
         );
         // a pass that removed the units it did not use says how much that freed
@@ -1437,27 +1433,22 @@ mod lend_tests {
             {"output": "target", "folder": "o2", "warm": true, "pick": "stage", "pruned_bytes": 5 * 1_048_576},
         ]});
         assert_eq!(
-            lend_line(2, &pruned),
+            lend_line(2, &read(pruned)),
             "attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source; freed 5 MiB of units it did not use)"
         );
         assert_eq!(
             lend_line(
                 1,
-                &serde_json::json!({"outcome": "private", "reason": "busy"})
+                &read(serde_json::json!({"outcome": "private", "reason": "io"}))
             ),
-            "attempt 1 outputs: built in folders of its own (it started cold): busy"
+            "attempt 1 outputs: built in folders of its own (it started cold): io"
         );
         assert_eq!(
             lend_line(
                 3,
-                &serde_json::json!({"outcome": "not-pooled", "reason": "network"})
+                &read(serde_json::json!({"outcome": "not-pooled", "reason": "network"}))
             ),
             "attempt 3 outputs: not pooled: network"
-        );
-        // a shape it does not know is shown as it is
-        assert_eq!(
-            lend_line(4, &serde_json::json!({"outcome": "later"})),
-            r#"attempt 4 outputs: {"outcome":"later"}"#
         );
     }
 }

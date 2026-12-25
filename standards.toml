@@ -774,6 +774,9 @@ tables = [
 ]
 writers = ["crates/hub/leidangr/src/runners/"]
 migrations = ["crates/hub/leidangr/src/jobs_db.rs"]
+# the record types `record-value` reads (docs/develop/standards/store.md, "Records"). A job's `place.sizing` is a copy of
+# the project file's own `jobs.sizing` table, kept as its text and parsed by `SizingSettings` at each read.
+records = ["Job", "Attempt"]
 # step 9: this machine's switches and features are its runner record's (the registry); nothing moved
 retired = ["local_switch", "local_feature"]
 version = "the job row's own version, bumped by transition()"

@@ -42,6 +42,10 @@ pub struct Store {
     /// change their schema (the drop).
     #[serde(default)]
     pub retired: Vec<String>,
+    /// The types whose fields the store keeps (docs/develop/standards/store.md, "Records"): `record-value` reads each in
+    /// the owner's crate, with every type of the workspace that its fields lead to.
+    #[serde(default)]
+    pub records: Vec<String>,
     /// Who allocates the store's version (data-flow design §8.5).
     pub version: String,
     /// What a restart restores or ends, read from the store.

@@ -73,7 +73,7 @@ impl Queue {
                     own: Priority::P1,
                     spec: spec.clone(),
                     place: Placement::default(),
-                    pending: Value::Null,
+                    pending: None,
                     inputs: None,
                 },
                 now,
@@ -2022,7 +2022,7 @@ impl Queue {
         // does no tree-sized work here (the control plane answers in 100 ms)
         let tree = st
             .store
-            .get(job)
+            .record(job)
             .and_then(|j| j.stage)
             .map(|s| s.tree)
             .unwrap_or_default();
@@ -2508,10 +2508,10 @@ impl Queue {
             return;
         }
         let mut result = ran.result;
-        if let Some(e) = st.store.get(id).and_then(|j| j.phase.ended().cloned())
+        if let Some(verdict) = st.store.verdict(id)
             && let Some(o) = result.as_object_mut()
         {
-            o.insert("verdict".into(), json!(e.verdict));
+            o.insert("verdict".into(), json!(verdict));
         }
         out.push(Outcome::Done {
             id: id.to_string(),
@@ -2719,8 +2719,15 @@ impl Queue {
                     }
                     // what its runner did for its outputs is the job's, kept before the attempt's own record is forgotten
                     // (the attempt ends, or goes back to the queue, and `jobs why` still names the folders it got)
-                    if let Some(fact) = result.get("lend").cloned() {
-                        drop(st.apply(&job, jb::Event::Lent { attempt, fact }, now));
+                    if let Some(fact) = result.get("lend") {
+                        match sleipnir::sync::outputs::Lend::deserialize(fact) {
+                            Ok(fact) => {
+                                drop(st.apply(&job, jb::Event::Lent { attempt, fact }, now));
+                            }
+                            Err(e) => tracing::warn!(
+                                "runners: job {job}: the runner's word of its outputs does not read: {e}"
+                            ),
+                        }
                     }
                     steps.step("failure and lend");
                     let back = self.back_of(st, &job, attempt, runner.as_deref());
@@ -2810,7 +2817,7 @@ impl Queue {
                     };
                     let fx = st.apply(&job, ev, now);
                     self.carry(b2, st, fx, Some(&job), now, out);
-                    match st.store.get(&job).map(|j| j.phase) {
+                    match st.store.record(&job).map(|j| j.phase) {
                         Some(Phase::Ended(End {
                             how: How::Lost(_), ..
                         })) => out.push(Outcome::Lost { id: job }),
@@ -2844,7 +2851,7 @@ impl Queue {
                     // its end twice. The attempt's own record says it is late: its number alone does not, as the offer after
                     // a refused one has the same number. The job may have ended by now, so its record is read, not the live
                     // job; with the record pruned nothing can use the attempt, and it is stopped too
-                    let record = st.store.get(&job);
+                    let record = st.store.record(&job);
                     let stop = a.state == super::super::attempts::AttemptState::Requeued
                         && record
                             .as_ref()

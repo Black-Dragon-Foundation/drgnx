@@ -133,22 +133,42 @@ pub struct Views {
 }
 
 impl Views {
-    /// Every job, by id: as the owner decided them, or ACKED as the last acknowledged batch left them.
-    pub fn jobs(&self, acked: bool) -> Vec<Job> {
+    /// Every job, by id: as the owner decided them, or ACKED as the last acknowledged batch left them. No body is copied
+    /// (the store holds thousands of ended jobs: a copy of them all was about 200 MiB a read).
+    pub fn jobs(&self, acked: bool) -> Vec<Arc<Job>> {
         let live = if acked { &self.acked } else { &self.mem };
-        let mut out: BTreeMap<String, Job> = live
+        let mut out: BTreeMap<&str, Arc<Job>> = live
             .iter()
-            .map(|(id, e)| (id.clone(), (*e.job).clone()))
+            .map(|(id, e)| (id.as_str(), e.job.clone()))
             .collect();
+        let ended = saman::lock(&self.ended);
         // an ended job is the newer word of its id (a snapshot of the live jobs may still hold it)
-        for (id, (seq, e)) in saman::lock(&self.ended).iter() {
+        for (id, (seq, e)) in ended.iter() {
             if !acked || *seq <= self.acked_seq {
-                out.insert(id.clone(), (*e.job).clone());
+                out.insert(id, e.job.clone());
             }
         }
         out.into_values().collect()
     }
+
+    /// The jobs that have not ended, by id, as the owner decided them: what is read often reads no ended job.
+    pub fn live_jobs(&self) -> Vec<Arc<Job>> {
+        let ended = saman::lock(&self.ended);
+        self.mem
+            .iter()
+            .filter(|(id, e)| e.job.phase.ended().is_none() && !ended.contains_key(*id))
+            .map(|(_, e)| e.job.clone())
+            .collect()
+    }
+
+    /// Whether the store holds job ID, ended or not, as the owner decided it.
+    pub fn has(&self, id: &str) -> bool {
+        self.mem.contains_key(id) || saman::lock(&self.ended).contains_key(id)
+    }
 }
+
+/// A page of the ended jobs that a session started, as (id, session), by id, and whether more follow.
+pub type EndedPage = (Vec<(String, String)>, bool);
 
 /// The slot the owner publishes [`Views`] in.
 pub type ViewSlot = Arc<Mutex<Views>>;
@@ -876,9 +896,41 @@ impl Store {
             .or_else(|| saman::lock(&self.ended).get(id).map(|(_, e)| e.clone()))
     }
 
-    /// Job ID, ended or not.
-    pub fn get(&self, id: &str) -> Option<Job> {
+    // A reader says what it needs of a job: whether the store holds it, a live job, one short fact of any job, or the
+    // whole record. An ended job's record is to leave the memory (job record design): only [`Store::record`] reads it.
+
+    /// Whether the store holds job ID, ended or not.
+    pub fn holds(&self, id: &str) -> bool {
+        self.entry(id).is_some()
+    }
+
+    /// Job ID while it has not ended.
+    pub fn live_job(&self, id: &str) -> Option<Job> {
+        self.entry(id)
+            .filter(|e| e.job.phase.ended().is_none())
+            .map(|e| (*e.job).clone())
+    }
+
+    /// How job ID ended: its verdict. None while it has not ended, and for a job the store does not hold.
+    pub fn verdict(&self, id: &str) -> Option<forseti::Verdict> {
+        self.entry(id)
+            .and_then(|e| e.job.phase.ended().map(|end| end.verdict.clone()))
+    }
+
+    /// Job ID's attempt, ended or not.
+    pub fn attempt(&self, id: &str) -> Option<u32> {
+        self.entry(id).map(|e| e.job.attempt)
+    }
+
+    /// The whole record of job ID, ended or not: for a reader that needs more than the facts above.
+    pub fn record(&self, id: &str) -> Option<Job> {
         self.entry(id).map(|e| (*e.job).clone())
+    }
+
+    /// [`Store::record`] under the name the store's own tests use.
+    #[cfg(test)]
+    pub fn get(&self, id: &str) -> Option<Job> {
+        self.record(id)
     }
 
     /// Job ID's own count as outside readers see it: one more for every change to it, under the owner's epoch.
@@ -895,6 +947,59 @@ impl Store {
     /// The live map and the ended map as they are now, to look up a job of any phase after the owner has gone on.
     pub fn both(&self) -> BothMaps {
         (self.jobs.clone(), self.ended.clone())
+    }
+
+    /// The ended jobs that a session started, as (id, session), by id: those after AFTER, LIMIT of them at most, and
+    /// whether more follow.
+    pub fn ended_sessions(&self, after: Option<&str>, limit: usize) -> EndedPage {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let from = after.map_or(Unbounded, Excluded);
+        let of = |(id, e): (&String, &Entry)| {
+            let session = e.job.session.clone()?;
+            e.job.phase.ended()?;
+            Some((id.clone(), session))
+        };
+        // one more than asked for says whether more follow
+        let mut out: Vec<(String, String)> = saman::lock(&self.ended)
+            .range::<str, _>((from, Unbounded))
+            .filter_map(|(id, (_, e))| of((id, e)))
+            .take(limit.saturating_add(1))
+            .collect();
+        // a job that ended and has not left the live map yet
+        out.extend(
+            self.jobs
+                .range::<str, _>((from, Unbounded))
+                .filter_map(of)
+                .take(limit.saturating_add(1)),
+        );
+        out.sort();
+        out.dedup_by(|a, b| a.0 == b.0);
+        let more = out.len() > limit;
+        out.truncate(limit);
+        rows_read(out.len());
+        (out, more)
+    }
+
+    /// The ids of every job, ended or not, or of the jobs of SESSION (whose own session is none: those with none), by id.
+    /// A canary is no user's job.
+    pub fn job_ids(&self, session: Option<&Option<String>>) -> Vec<String> {
+        let of = |j: &Job| j.kind != Kind::Canary && session.is_none_or(|s| j.session == *s);
+        let mut out: Vec<String> = self
+            .jobs
+            .values()
+            .filter(|e| of(&e.job))
+            .map(|e| e.job.id.clone())
+            .collect();
+        out.extend(
+            saman::lock(&self.ended)
+                .values()
+                .filter(|(_, e)| of(&e.job))
+                .map(|(_, e)| e.job.id.clone()),
+        );
+        out.sort();
+        out.dedup();
+        rows_read(out.len());
+        out
     }
 
     /// Every job, ended or not, as the store holds it (an `Arc`, no body copied), by id.
@@ -1063,7 +1168,7 @@ impl Store {
             .into_iter()
             .flatten()
             .filter_map(|w| {
-                staged.get(w).cloned().or_else(|| self.get(w)).filter(
+                staged.get(w).cloned().or_else(|| self.live_job(w)).filter(
                     |j| matches!(&j.phase, Phase::Held(h) if h.needs().iter().any(|n| n == id)),
                 )
             })
@@ -1355,7 +1460,7 @@ impl Store {
             &id,
             Event::Placed {
                 site: super::phase::Site::Local,
-                attempt: self.get(&id).map_or(0, |j| j.attempt) + 1,
+                attempt: self.attempt(&id).unwrap_or(0) + 1,
                 room: None,
             },
             ctx,
@@ -1381,7 +1486,7 @@ impl Store {
             &id,
             Event::Placed {
                 site: super::phase::Site::Runner(runner.into()),
-                attempt: self.get(&id).map_or(0, |j| j.attempt) + 1,
+                attempt: self.attempt(&id).unwrap_or(0) + 1,
                 room: None,
             },
             ctx,
@@ -1428,7 +1533,7 @@ impl Store {
     /// Job ID's data besides its phase, changed by F (a bump, a move, why it was placed): refused when F changes its
     /// id, phase or attempt, which only [`Store::apply`] writes.
     pub fn edit(&mut self, id: &str, f: impl FnOnce(&mut Job)) -> villa::Result<Job> {
-        let mut j = self.get(id).ok_or_else(|| self.missing(id))?;
+        let mut j = self.record(id).ok_or_else(|| self.missing(id))?;
         let (was_id, was_phase, was_attempt) = (j.id.clone(), j.phase.clone(), j.attempt);
         f(&mut j);
         if j.id != was_id || j.phase != was_phase || j.attempt != was_attempt {
@@ -1513,7 +1618,7 @@ impl Store {
                 ))
             });
         }
-        let job = self.get(id).ok_or_else(|| self.missing(id))?;
+        let job = self.record(id).ok_or_else(|| self.missing(id))?;
         if let Some(seen) = expect
             && self.rev(id) != Some(seen)
         {

@@ -367,7 +367,7 @@ fn heavy_job(id: &str, image: Option<&str>) -> Submit {
             image: image.map(String::from),
             ..Placement::default()
         },
-        pending: serde_json::Value::Null,
+        pending: None,
         inputs: None,
     }
 }
@@ -626,7 +626,7 @@ mod queue {
                             own: Priority::P3,
                             spec,
                             place: place(heavy),
-                            pending: serde_json::Value::Null,
+                            pending: None,
                             inputs: None,
                         },
                         now(),
@@ -782,7 +782,7 @@ mod drill {
                             }),
                             ..Placement::default()
                         },
-                        pending: serde_json::Value::Null,
+                        pending: None,
                         inputs: None,
                     },
                     now(),

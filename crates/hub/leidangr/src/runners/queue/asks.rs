@@ -984,7 +984,7 @@ impl Queue {
     }
 
     /// What job ID starts from (its `Pending`).
-    pub async fn pending(&self, id: &str) -> villa::Result<Option<Value>> {
+    pub(crate) async fn pending(&self, id: &str) -> villa::Result<Option<crate::exec::Pending>> {
         let id = id.to_string();
         self.ask_owner(move |_, q, st| q.pending_in(st, &id)).await
     }
@@ -1029,6 +1029,22 @@ impl Queue {
     /// Every job the job store holds (LIVE: only those that have not ended).
     pub async fn jobs(&self, live: bool) -> villa::Result<Vec<QJob>> {
         self.ask_owner(move |_, q, st| q.jobs_in(st, live)).await
+    }
+
+    /// [`jb::Store::ended_sessions`] of the job store.
+    pub async fn ended_sessions(
+        &self,
+        after: Option<String>,
+        limit: usize,
+    ) -> villa::Result<jb::store::EndedPage> {
+        self.ask_owner(move |_, _, st| st.store.ended_sessions(after.as_deref(), limit))
+            .await
+    }
+
+    /// [`jb::Store::job_ids`] of the job store.
+    pub async fn job_ids(&self, session: Option<Option<String>>) -> villa::Result<Vec<String>> {
+        self.ask_owner(move |_, _, st| st.store.job_ids(session.as_ref()))
+            .await
     }
 
     /// Job ID as the job store holds it, ended or not.

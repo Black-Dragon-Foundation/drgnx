@@ -176,7 +176,8 @@ fn with_no_service_no_answer_is_taken_for_no_job() {
         assert!(jobs.moved("1").await.is_err(), "moved");
         assert!(jobs.evidence_of("1", "t").await.is_err(), "evidence_of");
         assert!(jobs.meta("1").await.is_err(), "meta");
-        assert!(jobs.list(None, true).await.is_err(), "list");
+        assert!(jobs.live().await.is_err(), "live");
+        assert!(jobs.ended(None).await.is_err(), "ended");
         assert!(
             jobs.log_head("1").await.contains("jobs service"),
             "log_head"

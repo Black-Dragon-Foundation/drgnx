@@ -907,11 +907,8 @@ async fn graph(f: &dyn Host, p: &Plan, op: i64) -> villa::Result<()> {
 /// The session's jobs stopped: every one it runs or queued here or on a runner. The queued ones first: a running job
 /// that ends frees its slot, and the queue would start the next one before its turn to be stopped came.
 async fn stop_jobs(f: &dyn Host, sid: &str) -> Result<(), String> {
-    let mut rows = f
-        .jobs()
-        .list(Some(sid), true)
-        .await
-        .map_err(|e| e.message)?;
+    let mut rows = f.jobs().live().await.map_err(|e| e.message)?;
+    rows.retain(|r| r.session.as_deref() == Some(sid));
     rows.sort_by_key(|r| r.status != runstav::methods::exec::ExecStatus::Queued);
     for row in rows {
         if let Err(e) = f.jobs().stop(&row.id).await {

@@ -227,7 +227,7 @@ pub enum Event {
     /// doesn't change.
     Lent {
         attempt: u32,
-        fact: serde_json::Value,
+        fact: sleipnir::sync::outputs::Lend,
     },
     /// Placement chose MACHINE for it, and the artifacts it uses named in WAITS are made present there first: it is held
     /// there ([`Held::Inputs`]); held already, WAITS is what is left.

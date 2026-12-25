@@ -30,8 +30,7 @@ impl Inner {
 
     /// [`Inner::meta`] of job J, as the store holds it.
     pub(super) fn meta_from(j: &crate::runners::job::Job) -> Option<Meta> {
-        let p = serde_json::from_value::<Pending>(j.pending.clone()).ok()?;
-        Some(meta_of(j, &p))
+        Some(meta_of(j, j.pending.as_ref()?))
     }
 
     /// How job ID ended, once the job layer recorded it: the job store's end (its status, its exit, when), and the
@@ -76,8 +75,8 @@ impl Inner {
     /// The jobs SESSION started that run or wait, with what each is, read straight from the job store with no ask (the
     /// session code reads them where it holds a lock and cannot wait): a job is one of them until the store ends it.
     /// The same set as [`Inner::list`] with RUNNING. Read from the job store's file by a connection of its own
-    /// ([`Queue::read_jobs`]): no ask, no cache, no lock of the queue's.
-    pub(super) fn live_of(&self, session: &str) -> Vec<(crate::runners::job::Job, Meta)> {
+    /// ([`Queue::read_live_jobs`]): no ask, no cache, no lock of the queue's.
+    pub(super) fn live_of(&self, session: &str) -> Vec<(Arc<crate::runners::job::Job>, Meta)> {
         self.live_all()
             .into_iter()
             .filter(|(of, ..)| of == session)
@@ -86,14 +85,14 @@ impl Inner {
     }
 
     /// [`Inner::live_of`] for every session, each job with the session that started it.
-    pub(super) fn live_all(&self) -> Vec<(String, crate::runners::job::Job, Meta)> {
+    pub(super) fn live_all(&self) -> Vec<(String, Arc<crate::runners::job::Job>, Meta)> {
         self.queue
-            .read_jobs()
+            .read_live_jobs()
             .into_iter()
             .filter_map(|j| {
                 let m = Self::meta_from(&j)?;
                 let session = m.session.clone()?;
-                j.phase.ended().is_none().then_some((session, j, m))
+                Some((session, j, m))
             })
             .collect()
     }
@@ -151,11 +150,11 @@ impl Inner {
         let id = j.id.clone();
         // a job with a start request is a command or a stage; one with none is an artifact's build (an input job), which
         // the hub makes for a stage and the store alone describes
-        let input = j.kind == Kind::Build && matches!(j.pending, serde_json::Value::Null);
-        let m = match <Pending as serde::Deserialize>::deserialize(&j.pending) {
-            Ok(p) => meta_of(&j, &p),
-            Err(_) if input => input_meta_of(&j),
-            Err(_) => return None,
+        let input = j.kind == Kind::Build && j.pending.is_none();
+        let m = match &j.pending {
+            Some(p) => meta_of(&j, p),
+            None if input => input_meta_of(&j),
+            None => return None,
         };
         // the status is the store's phase, never whether the job layer wrote its record: the record only gives the
         // summary and the rows
@@ -507,10 +506,9 @@ impl Inner {
                 // or a rebuild that kept it). It is then entered: its start, if it had one, goes to the queue's output
                 let q = self.queue.clone();
                 let jid = id.clone();
-                let kept =
-                    crate::clock::blocking(move |_b| q.read_jobs().iter().any(|j| j.id == jid))
-                        .await
-                        .unwrap_or(false);
+                let kept = crate::clock::blocking(move |_b| q.read_has(&jid))
+                    .await
+                    .unwrap_or(false);
                 if kept {
                     return Ok(id);
                 }
@@ -554,7 +552,7 @@ impl Inner {
             own: spec.priority(),
             spec: fspec,
             place,
-            pending: serde_json::to_value(Pending::of(spec)).unwrap_or_default(),
+            pending: Some(Pending::of(spec)),
             inputs,
         })
     }
@@ -701,8 +699,7 @@ impl Inner {
             me.queue.launches_settled().await;
             let _adopted = me.clone().restore().await;
             // the ends the store settled before the panic and that no folder records: carried out now
-            let me2 = me.clone();
-            match crate::clock::blocking(move |b| me2.unrecorded_ends(b)).await {
+            match me.unrecorded_ends_off().await {
                 Ok(ids) => {
                     for id in ids {
                         let me = me.clone();
@@ -760,13 +757,10 @@ impl Inner {
     fn evict(
         self: &Arc<Self>,
         ids: Vec<String>,
-        pending: &mut std::collections::HashMap<String, serde_json::Value>,
+        pending: &mut std::collections::HashMap<String, Pending>,
     ) {
         for id in ids {
-            let Some(spec) = pending
-                .remove(&id)
-                .and_then(|v| serde_json::from_value::<Pending>(v).ok())
-            else {
+            let Some(spec) = pending.remove(&id) else {
                 tracing::warn!(
                     "job {id}: evicted for a whole-machine run, but its start request is gone"
                 );
@@ -798,7 +792,7 @@ impl Inner {
         }
     }
 
-    fn spawn_queued(self: &Arc<Self>, id: String, pending: Option<serde_json::Value>) {
+    fn spawn_queued(self: &Arc<Self>, id: String, pending: Option<Pending>) {
         let me = self.clone();
         let slot = self.queue.slot(&id);
         self.tasks.spawn("exec:queued", async move {
@@ -1024,14 +1018,8 @@ impl Inner {
 
     /// A queued job was admitted here: start it, or end it when it cannot start (stopped while it waited, its spec
     /// gone, the launch refused); the reason is in its log and its end is the usual `exec-done`.
-    async fn run_queued(
-        self: Arc<Self>,
-        id: String,
-        slot: queue::Slot,
-        pending: Option<serde_json::Value>,
-    ) {
+    async fn run_queued(self: Arc<Self>, id: String, slot: queue::Slot, pending: Option<Pending>) {
         let dir = self.dir(&id);
-        let pending = pending.and_then(|v| serde_json::from_value::<Pending>(v).ok());
         let mut permit = Some(slot);
         // stopped since the tick placed it (the store holds it stopping, or ended): it never starts. Placed here, it is
         // starting until its launch is out ([`queue::Slot::to_process`])

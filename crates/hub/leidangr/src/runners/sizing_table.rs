@@ -197,6 +197,36 @@ pub fn with_project(
     Ok(base.only_safer(&asked))
 }
 
+/// A project's own `jobs.sizing` table as a job keeps it: the table's text. The record does not read into it; this
+/// module does, at each sizing ([`with_project`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectSizing(String);
+
+impl ProjectSizing {
+    /// TABLE as a job keeps it.
+    pub fn of(table: &Value) -> ProjectSizing {
+        ProjectSizing(table.to_string())
+    }
+
+    /// The table. A text that does not parse gives none of its keys.
+    pub fn table(&self) -> Value {
+        serde_json::from_str(&self.0).unwrap_or(Value::Null)
+    }
+}
+
+// as the table itself in a job's body, not as a string
+impl serde::Serialize for ProjectSizing {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.table().serialize(s)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ProjectSizing {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Value::deserialize(d).map(|v| ProjectSizing::of(&v))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
