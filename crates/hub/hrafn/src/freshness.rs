@@ -78,19 +78,25 @@ impl Lagging {
 
     /// The lag of the built-in packs of SET whose grammar is not built, named by pack; none when every grammar is built.
     pub fn no_grammar(set: &crate::chunk::ParserSet) -> Option<Lagging> {
-        let packs: Vec<String> = set
+        // every one is named (there are a dozen at most): the reader looks for the language it asks about
+        let mut lag = Lagging::of(LagWhy::NoGrammar);
+        lag.files = set
             .packs()
             .into_iter()
             .filter(|(_, built)| built.is_err())
             .map(|(pack, _)| pack.to_string())
             .collect();
-        (!packs.is_empty()).then(|| Lagging::with_files(LagWhy::NoGrammar, packs))
+        lag.files.sort();
+        (!lag.files.is_empty()).then_some(lag)
     }
 
     /// [`Lagging::no_grammar`] for an answer about one file of the language LANG: none when that grammar is built, or when
     /// the language needs none.
-    pub fn no_grammar_for(set: &crate::chunk::ParserSet, _lang: &str) -> Option<Lagging> {
-        Lagging::no_grammar(set)
+    pub fn no_grammar_for(set: &crate::chunk::ParserSet, lang: &str) -> Option<Lagging> {
+        // a pack that the hub chunks with is named as its language
+        let mut lag = Lagging::no_grammar(set)?;
+        lag.files.retain(|pack| pack == lang);
+        (!lag.files.is_empty()).then_some(lag)
     }
 
     /// A lag of FILES, sorted: the first [`LAG_FILES`] named, the rest counted.

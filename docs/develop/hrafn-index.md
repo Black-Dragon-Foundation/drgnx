@@ -168,7 +168,10 @@ store file also goes out on the change bus as `store-pressure/<folder>/<file>`; 
 
 **Grammars and the answer.** A hub whose built-in packs are not built (`ratatoskr packs sync --builtin`) reads their
 files as text, so `symbols`, `outline`, `map` and `usages` find no definitions in them. Such an answer is never `exact`:
-its lag carries `no-grammar` (`LagWhy::NoGrammar`) and names the packs whose grammar is missing.
+its lag carries `no-grammar` (`LagWhy::NoGrammar`) and names every pack whose grammar is missing; an outline names only the
+language of its file, and is exact when that one is built. An answer that found nothing does not say "no definitions" or
+"no usages" then: its first line says that it is not known, and why (`Fresh::not_known`). A `read` of a symbol that is
+not found says the same.
 
 **The editor's unsaved text and the answer.** A query asks the host for the texts that the editor holds and has not saved
 (`muninn::host::Host::unsaved_texts`; see [hub.md](hub.md), "Texts that are not on disk"). A read that fails, or that does

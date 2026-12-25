@@ -348,10 +348,22 @@ fn build_builtin(
     let launch = muninn::parse_worker::check_launch(b, &runstav::paths::Env::process());
     let mut opts = skald::job::Options::new(staging.to_path_buf(), 14, launch);
     opts.sources = sources.map(Path::to_path_buf);
-    let staged = skald::job::run(b, &units, &[], &opts)
-        .map_err(|e| villa::Error::internal(e.to_string()))?;
+    let laid = skald::job::run(b, &units, &[], &opts)
+        .map_err(|e| villa::Error::internal(e.to_string()))
+        .and_then(|staged| lay_out(b, grammars, &staged));
+    // the staging folder goes whatever the job gave
+    annall::done(eitri::fs::remove_dir_all(b, staging), "remove_dir_all");
+    laid
+}
+
+/// Each library of STAGED copied to `GRAMMARS/NAME/COMMIT/`. The answer is the lock's grammar rows.
+fn lay_out(
+    b: &saman::Blocking,
+    grammars: &Path,
+    staged: &[skald::job::Staged],
+) -> villa::Result<Vec<skald::lock::LockGrammar>> {
     let mut rows = Vec::new();
-    for s in &staged {
+    for s in staged {
         let dir = grammars.join(&s.name).join(&s.commit);
         eitri::fs::create_dir_all(b, &dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
@@ -367,7 +379,6 @@ fn build_builtin(
             lib_sha256: s.lib_sha256.clone(),
         });
     }
-    annall::done(eitri::fs::remove_dir_all(b, staging), "remove_dir_all");
     Ok(rows)
 }
 

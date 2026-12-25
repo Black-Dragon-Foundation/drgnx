@@ -1,8 +1,9 @@
 //! The sandboxed launcher of the `hrafn-parse` worker (language packs Task 6b-1): what puts a fetched pack's grammar under
 //! Gleipnir. The worker is this binary (`ratatoskr hrafn-parse`); its sandbox is the narrowest one a spec can say:
 //!
-//! - **reads** only its library (and the system's, which every spec gets); this binary runs as the sandbox's helper,
-//!   bound inside by the sandbox itself (its folder is a closed directory, so no spec may read it);
+//! - **reads** only a copy of its library (and the system's, which every spec gets): the library is in the data folder,
+//!   which is a closed directory ([`Copies`]); this binary runs as the sandbox's helper, bound inside by the sandbox
+//!   itself (its folder is a closed directory too, so no spec may read it);
 //! - **writes** nothing: no write root, no home, no session dir, no socket;
 //! - **no network**: `Net::None`, a network namespace with nothing in it and every TCP port denied;
 //! - **stdin and stdout** are the whole interface: the framed protocol of `hrafn::chunk::worker`; stderr is kept (its
@@ -149,13 +150,19 @@ impl Copies {
         }
     }
 
-    fn fill(
-        &mut self,
-        _b: &saman::Blocking,
-        _root: &Path,
-        files: &[PathBuf],
-    ) -> std::io::Result<()> {
-        self.files = files.to_vec();
+    fn fill(&mut self, b: &saman::Blocking, root: &Path, files: &[PathBuf]) -> std::io::Result<()> {
+        for d in [root, self.dir.as_path()] {
+            runstav::paths::private_dir(b, d)?;
+        }
+        // the real path: a spec's read is refused through a link (macOS's temporary folder is one)
+        let dir = eitri::fs::canonicalize(b, &self.dir)?;
+        for (i, file) in files.iter().enumerate() {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            // two of the files may have one name
+            let copy = dir.join(format!("{i}-{name}"));
+            eitri::fs::copy(b, file, &copy)?;
+            self.files.push(copy);
+        }
         Ok(())
     }
 

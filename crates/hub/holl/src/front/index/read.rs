@@ -108,7 +108,13 @@ async fn target_of(f: &Front, p: &ReadParams) -> Result<(Target, Option<u32>), E
         };
         let found = f.search.index().definitions(asked).await?;
         return match found.symbols.as_slice() {
-            [] => Err(invalid("symbol", format!("no definition named {name}"))),
+            [] => Err(invalid(
+                "symbol",
+                match found.fresh.not_known() {
+                    None => format!("no definition named {name}"),
+                    Some(why) => format!("not known whether {name} is defined: {why}"),
+                },
+            )),
             [one] => Ok((target_of_hit(one), None)),
             many => {
                 let files: Vec<&str> = many.iter().map(|s| s.path.as_str()).collect();

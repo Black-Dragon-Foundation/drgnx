@@ -114,7 +114,10 @@ ratatoskr packs pin REPO COMMIT [--src DIR]
   the hub, which runs `sync` as a separate process, is never involved. The child runs in the same Gleipnir sandbox as
   the parse worker (`muninn::parse_worker::check_launch`, one policy for a fetched library: full tier only, reads only
   the library and the query files, runs this binary as the sandbox's helper, no write, no network, 1 GiB of address space, no core dump). Where the
-  worker refuses (the reduced tier, no backend), `sync` fails with the same reason; the library is never loaded in the
+  worker refuses (the reduced tier, no backend), `sync` fails with the same reason. The data folder is closed to every
+  sandbox, and both the job's work folder of an install and the installed libraries are in it, so the child reads copies
+  in `<tmp>/drgnx-grammar-UID/`, which are removed when it ends (a temporary folder mounted `noexec` cannot serve: the
+  load fails there). The library is never loaded in the
   caller's own process. `skald::job::Options` requires the launcher (`check_launch`); only skald's tests give a plain
   one (`plain_launch_for_tests`, feature `test-support`).
 - `pin` fetches a grammar at a commit and prints the `repo`, `commit`, `tree_sha256` and `src` lines of its
@@ -309,7 +312,7 @@ files no built-in language takes) goes through `chunk_file_refs` to the worker; 
   of crashes; an answer between two crashes does not end it) and the pack reads as text until its set is replaced or the hub restarts. The worker's state is
   one enum (`Idle`, `Live`, `Dead`, `Stopped`, each with a typed reason) moved by one `transition`. A reason, with the end of the worker's stderr, goes to the log once and to `ratatoskr doctor`
   (`pack X not built (why): its files read as text`).
-- **The sandbox** (`parse_worker.rs`): Gleipnir's full tier, a spec with two read-only files (the library and this
+- **The sandbox** (`parse_worker.rs`): Gleipnir's full tier, a spec with two read-only files (a copy of the library and this
   binary) and nothing else: no write root, no home, no session dir, no socket, `Net::None` (a network namespace with nothing
   in it, every TCP port denied), no environment but `PATH` and `LANG`, and `rlimits`: 1 GiB of address space and 64 open files
   (no core dump). **macOS:** Gleipnir refuses `rlimits` there (no helper sets them), so the macOS worker has the sandbox's

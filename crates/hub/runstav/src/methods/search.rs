@@ -1682,6 +1682,19 @@ pub struct Fresh {
     pub overlay_files: u32,
 }
 
+impl Fresh {
+    /// Why an empty answer does not mean that there is nothing: the hub has no grammar for some of the languages, so it
+    /// found no definition and no use in their files. None when every grammar that the answer needs is built.
+    pub fn not_known(&self) -> Option<String> {
+        let lag = self.view.lags.iter().find(|l| l.why == "no-grammar")?;
+        Some(format!(
+            "this hub has no grammar for {}, so it did not look for definitions and uses in their files; `ratatoskr \
+             packs install` builds the grammars",
+            lag.files.join(", ")
+        ))
+    }
+}
+
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
