@@ -178,6 +178,9 @@ pub struct CanAnswerParams {
     /// The names a definition or use lookup asks for.
     #[serde(default)]
     pub names: Vec<String>,
+    /// The hook's session, whose late mark the hub takes off when this answer is ready.
+    #[serde(default)]
+    pub session: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]

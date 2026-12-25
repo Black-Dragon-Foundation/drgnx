@@ -233,6 +233,14 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         annall::err_line(&format!("ratatoskr: cannot start: {e}"));
         return Exit::CannotStart;
     }
+    // no hub before this one answers its hooks' questions now
+    let state = paths::state_dir(&env);
+    match crate::clock::blocking(move |b| kvedja::agents_kit::late::clear_all(b, &state)).await {
+        Ok(cleared) => {
+            annall::done(cleared, "the hooks' late marks");
+        }
+        Err(e) => annall::err_line(&format!("ratatoskr: the hooks' late marks: {e}")),
+    }
     // the hub's folder by its true name, found once: what it makes under it (forks' trees, plugins) is then named
     // without a link, as the sandbox and the no-link file layer require (a link above it: macOS's /var, a moved home)
     let true_hub_dir = hub_dir.clone();

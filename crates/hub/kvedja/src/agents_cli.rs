@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::agents_kit::events;
 use crate::agents_kit::hook::{self, Context, Exempt, Served};
+use crate::agents_kit::late;
 use crate::agents_kit::log::{self, Entry};
 use crate::agents_kit::setup::{self, Kind, Scope, Setup};
 use crate::client::{Client, Wait};
@@ -343,6 +344,15 @@ impl Done {
     }
 }
 
+/// The folder of the agent's project: what its CLI says, since a shell that moved to a subfolder leaves the project
+/// where it was; else CWD.
+fn project_of(env: &Env, kind: &str, cwd: &str) -> PathBuf {
+    env.vars
+        .get("CLAUDE_PROJECT_DIR")
+        .filter(|dir| kind == "claude" && !dir.is_empty())
+        .map_or_else(|| PathBuf::from(cwd), PathBuf::from)
+}
+
 /// `hook EVENT`: always exit 0 (a hook that fails must not block the agent); a refusal is printed.
 fn hook_call(
     b: &saman::Blocking,
@@ -398,9 +408,7 @@ fn hook_call(
     if shell_event && cmd.is_empty() {
         return 0;
     }
-    let project = project
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from(&cwd));
+    let project = project.map_or_else(|| project_of(env, kind, &cwd), Path::to_path_buf);
     match handle(b, env, event, kind, &project, &input) {
         Ok(d) => {
             entry.rule = d.rule;
@@ -413,13 +421,17 @@ fn hook_call(
             // the hub could not be asked: a write of a memory or research file goes through and is logged by its name
             let unrouted = event == HookEvent::PreEdit
                 && events::edited_path(&input).is_some_and(|f| events::looks_like_memory(&f));
+            let late = e.kind() == villa::Kind::Timeout;
             entry.rule = if unrouted {
                 "unrouted-memory-write"
+            } else if late {
+                log::LATE
             } else {
                 "allow-error"
             }
             .into();
-            entry.error = Some(e.to_string());
+            // a late answer is counted as late, not as a failure of the hook
+            entry.error = (!late).then(|| e.to_string());
         }
     }
     annall::done(
@@ -433,6 +445,12 @@ fn hook_call(
 /// one implementation; the wiring tests hold a hub that records what it was asked.
 trait Calls {
     fn call(&mut self, method: &str, params: Value, slice: Duration) -> villa::Result<Value>;
+
+    /// A call that guards text: a write of a record, or a question of which files others hold. It has its own longer
+    /// deadline, and it is made after another call was late too.
+    fn guard(&mut self, method: &str, params: Value) -> villa::Result<Value> {
+        self.call(method, params, HOOK_SLICE)
+    }
 
     /// One call with WITHIN as its whole time: no answer by then is an error.
     fn ask(&mut self, method: &str, params: Value, within: Duration) -> villa::Result<Value> {
@@ -448,30 +466,74 @@ impl Calls for Client {
     }
 }
 
-/// The running hub's client, which waits for each answer for as long as the hub's watchdog holds the hub alive.
-struct Patient<'a> {
+/// The running hub's client as one hook call uses it. A call has WITHIN to answer (a deadline and no event: a busy hub
+/// is alive and answers late, and the hook holds the agent's step until then); after one miss the hub is asked nothing
+/// more, except by [`Calls::guard`], which has GUARD to answer each time.
+struct Patient {
     client: Client,
-    alive: &'a mut dyn FnMut() -> bool,
+    within: Duration,
+    guard: Duration,
+    missed: bool,
 }
 
-impl Calls for Patient<'_> {
-    fn call(&mut self, method: &str, params: Value, slice: Duration) -> villa::Result<Value> {
-        let mut wait = Wait::While {
-            slice,
-            alive: &mut *self.alive,
-        };
-        self.client
-            .call_waiting(method, params, &mut wait, &mut |_, _| {})
+impl Calls for Patient {
+    fn call(&mut self, method: &str, params: Value, _slice: Duration) -> villa::Result<Value> {
+        if self.missed {
+            return Err(villa::Error::timeout(
+                "the hub answered late before, so it is not asked again",
+            ));
+        }
+        let said = self.client.call(method, params, self.within);
+        self.missed = said
+            .as_ref()
+            .is_err_and(|e| e.kind() == villa::Kind::Timeout);
+        said
+    }
+
+    fn guard(&mut self, method: &str, params: Value) -> villa::Result<Value> {
+        self.client.call(method, params, self.guard)
     }
 
     fn ask(&mut self, method: &str, params: Value, within: Duration) -> villa::Result<Value> {
+        // not a timeout: this question is never put, so no late mark stands for it
+        if self.missed {
+            return Err(villa::Error::unavailable("the hub answered late before"));
+        }
         self.client.call(method, params, within)
     }
 }
 
-/// The most a refusal waits for the hub to say that the call it names answers. A deadline and no event: a busy hub is
-/// alive and answers late, and a hook holds the agent's tool call until then, so a late answer is "no".
-const ANSWER_WITHIN: Duration = Duration::from_secs(2);
+/// The most one call of a tool step's hook waits for the hub. A hub that misses it for the question before a refusal is
+/// asked nothing more by the session until its late answer is ready ([`late`]).
+const ANSWER_WITHIN: Duration = Duration::from_millis(100);
+
+/// The same for the events that come once in a turn or a session, where the hub may only now open the project.
+const TURN_WITHIN: Duration = Duration::from_secs(1);
+
+/// The deadline of the calls that guard text ([`Calls::guard`]): a write takes longer than a question.
+const GUARD_WITHIN: Duration = Duration::from_secs(1);
+
+/// DEADLINE, or what `DRGNX_HOOK_ANSWER_MS` says: a test of the rules on a loaded machine sets it.
+fn deadline(env: &Env, deadline: Duration) -> Duration {
+    env.vars
+        .get("DRGNX_HOOK_ANSWER_MS")
+        .and_then(|v| v.parse().ok())
+        .map_or(deadline, Duration::from_millis)
+}
+
+/// The deadline of EVENT's calls.
+fn within(env: &Env, event: HookEvent) -> Duration {
+    deadline(
+        env,
+        match event {
+            HookEvent::SessionStart
+            | HookEvent::Prompt
+            | HookEvent::PreCompact
+            | HookEvent::Stop => TURN_WITHIN,
+            _ => ANSWER_WITHIN,
+        },
+    )
+}
 
 /// The call that a refusal of RULE names; none for a refusal that names no call of the hub.
 fn call_of(rule: &str) -> Option<AnswerOp> {
@@ -486,32 +548,116 @@ fn call_of(rule: &str) -> Option<AnswerOp> {
     })
 }
 
-/// Whether the hub says that the call which the refusal V names answers now: Err for "no", for no answer and for a hub
-/// that has no such question. A refusal that names no call needs no word of the hub.
-fn answered(c: &mut dyn Calls, kind: &str, v: &hook::Verdict) -> Result<Option<CanAnswer>, ()> {
+/// Why a refusal does not stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unanswered {
+    /// The hub says no, or cannot be asked.
+    No,
+    /// The hub did not answer by the deadline.
+    Late,
+    /// The hub still owes the session an answer, so it was not asked.
+    NotAsked,
+}
+
+/// Where the hook keeps what one session is owed, and the clock's thread.
+struct Owed<'a> {
+    b: &'a saman::Blocking,
+    state: &'a Path,
+    session: &'a str,
+    within: Duration,
+}
+
+/// Whether the hub says that the call which the refusal V names answers now. A refusal that names no call needs no word
+/// of the hub.
+fn answered(
+    owed: &Owed,
+    c: &mut dyn Calls,
+    kind: &str,
+    v: &hook::Verdict,
+) -> Result<Option<CanAnswer>, Unanswered> {
     let Some(op) = call_of(&v.rule) else {
         return Ok(None);
     };
+    let Owed {
+        b,
+        state,
+        session,
+        within,
+    } = *owed;
+    let marked = !session.is_empty();
+    if marked {
+        if late::is_late(b, state, session) {
+            return Err(Unanswered::NotAsked);
+        }
+        annall::done(late::asking(b, state, session), "the hook's question mark");
+    }
     let params = json!({
-        "kind": kind, "pids": events::agent_pids(), "op": op, "paths": v.paths, "names": v.names,
+        "kind": kind, "session": session, "pids": events::agent_pids(), "op": op,
+        "paths": v.paths, "names": v.names,
     });
-    let said = c
-        .ask("agents/can-answer", params, ANSWER_WITHIN)
-        .map_err(drop)?;
-    let answer: CanAnswer = serde_json::from_value(said).map_err(drop)?;
-    if answer.answers {
-        Ok(Some(answer))
-    } else {
-        Err(())
+    let said = c.ask("agents/can-answer", params, within).map_err(|e| {
+        if e.kind() != villa::Kind::Timeout {
+            return Unanswered::No;
+        }
+        if marked {
+            annall::done(late::missed(b, state, session), "the hook's late mark");
+        }
+        Unanswered::Late
+    })?;
+    match serde_json::from_value::<CanAnswer>(said) {
+        Ok(answer) if answer.answers => Ok(Some(answer)),
+        _ => Err(Unanswered::No),
     }
 }
 
-/// The refusal DONE, or an allow that names why: the call it names does not answer now.
-fn unanswerable(mut done: Done) -> Done {
-    done.rule = "allow-unanswerable".into();
-    done.fired.push("unanswerable".into());
+/// The refusal DONE, or an allow that names why.
+fn unanswerable(mut done: Done, why: Unanswered) -> Done {
+    let (rule, fired) = match why {
+        Unanswered::No => ("allow-unanswerable", "unanswerable"),
+        Unanswered::Late => (log::LATE, "late"),
+        Unanswered::NotAsked => (log::LATE, "late-not-asked"),
+    };
+    done.rule = rule.into();
+    done.fired.push(fired.into());
     done.out = None;
     done
+}
+
+/// An Edit or Write while the hub is late to say which files are mirrors of its records. A markdown file of a served
+/// project may be one that another agent holds: it is refused once, and a second late answer lets it go, since the
+/// mirror's writer keeps a hand edit beside the file.
+fn mirrors_late(
+    b: &saman::Blocking,
+    c: &mut dyn Calls,
+    state: &Path,
+    session: &str,
+    input: &Value,
+    cx: &Context,
+) -> Done {
+    let cwd = input["cwd"].as_str().unwrap_or("/");
+    let file = events::edited_path(input).map(|f| PathBuf::from(cx.norm(cwd, &f)));
+    let may_be_one = file.as_ref().is_some_and(|f| {
+        f.extension().is_some_and(|x| x == "md")
+            // no list of the served projects either: taken as served, since the refusal comes once
+            && roots(c.guard("search/list", json!({})))
+                .is_none_or(|roots| roots.iter().any(|r| f.starts_with(r)))
+    });
+    let fired = |rule: &str, out| Done {
+        rule: rule.into(),
+        fired: vec![rule.into()],
+        out,
+    };
+    match file {
+        Some(f) if may_be_one && late::first_late(b, state, session) => fired(
+            "deny-mirror-late",
+            Some(hook::deny_output(&format!(
+                "Refused: drgnx's hub is late, and {} may be the mirror of a record that another agent holds. Try \
+                 again. Rule: the search-and-edit hook (docs/guide/agents.md).",
+                f.display()
+            ))),
+        ),
+        _ => fired(log::LATE, None),
+    }
 }
 
 /// The setting KEY as the hub holds it for PROJECT.
@@ -528,7 +674,7 @@ fn setting<T: DeserializeOwned>(c: &mut dyn Calls, key: &str, project: &Path) ->
 
 /// The mirrors of the hub's records that are not detached (`records/mirrors`).
 fn live_mirrors(c: &mut dyn Calls) -> villa::Result<Vec<PathBuf>> {
-    let v = c.call("records/mirrors", json!({}), HOOK_SLICE)?;
+    let v = c.guard("records/mirrors", json!({}))?;
     Ok(v["mirrors"]
         .as_array()
         .map(|a| {
@@ -577,9 +723,17 @@ fn handle(
     };
     let mut c = Patient {
         client,
-        alive: &mut alive,
+        within: within(env, event),
+        guard: deadline(env, GUARD_WITHIN),
+        missed: false,
     };
-    handle_with(b, &mut c, env, event, kind, project, input)
+    let mut done = handle_with(b, &mut c, env, event, kind, project, input)?;
+    // a late call that the event did without
+    if c.missed && done.out.is_none() {
+        done.rule = log::LATE.into();
+        done.fired.push("late".into());
+    }
+    Ok(done)
 }
 
 /// `agents/hook-session`: tells the hub that the hook session SESSION of an agent of KIND started (SOURCE is the CLI's own
@@ -620,6 +774,15 @@ fn handle_with(
     let cwd = input["cwd"].as_str().unwrap_or("/");
     let session = input["session_id"].as_str().unwrap_or_default();
     let agent = events::agent_id(kind, input);
+    let owed = Owed {
+        b,
+        state: &state,
+        session,
+        within: within(env, event),
+    };
+    if matches!(event, HookEvent::SessionStart | HookEvent::PreCompact) {
+        annall::done(late::clear(b, &state, session), "the hook's late mark");
+    }
     match event {
         HookEvent::PreBash => {
             let mut cx = context(b, c, env, kind, project)?;
@@ -632,10 +795,13 @@ fn handle_with(
                     (v, out) = hook::decide(input, &cx);
                 }
             }
-            let answers = out.is_none() || answered(c, kind, &v).is_ok();
+            let why = out
+                .is_some()
+                .then(|| answered(&owed, c, kind, &v).err())
+                .flatten();
             let mut done = Done::of(v, out);
-            if !answers {
-                done = unanswerable(done);
+            if let Some(why) = why {
+                done = unanswerable(done, why);
             }
             // the command will run: the mirrors it names are claimed before it does
             if done.out.is_none()
@@ -643,12 +809,8 @@ fn handle_with(
             {
                 let named = events::named_mirrors(cmd, project, &live_mirrors(c)?);
                 if !named.is_empty()
-                    && c.call(
-                        "records/claim",
-                        json!({"paths": named, "agent": a}),
-                        HOOK_SLICE,
-                    )
-                    .is_err()
+                    && c.guard("records/claim", json!({"paths": named, "agent": a}))
+                        .is_err()
                 {
                     done.fired.push("claim-dropped".into());
                 }
@@ -729,13 +891,22 @@ fn handle_with(
                     if let Some(a) = &agent {
                         params["agent"] = json!(a);
                     }
-                    return Ok(match c.call("memory/write", params, HOOK_SLICE) {
+                    return Ok(match c.guard("memory/write", params) {
                         Ok(v) => Done {
                             rule: "route-memory".into(),
                             fired: vec!["route-memory".into()],
                             out: Some(events::routed_output(
                                 v["saved"].as_str().unwrap_or("saved as a record"),
                                 kind.as_deref().unwrap_or("memory"),
+                            )),
+                        },
+                        // late is not "not written": the file must not be written over the record's mirror
+                        Err(e) if e.kind() == villa::Kind::Timeout => Done {
+                            rule: "deny-memory-late".into(),
+                            fired: vec!["deny-memory-late".into()],
+                            out: Some(events::route_refused_output(
+                                "the hub did not answer in time, and the record write may still be under way. \
+                                 Send the same write again: if it is written, you are told",
                             )),
                         },
                         Err(e) => Done {
@@ -746,7 +917,17 @@ fn handle_with(
                     });
                 }
             }
-            let (v, out) = events::guard(input, &cx, &live_mirrors(c)?);
+            let mirrors = match live_mirrors(c) {
+                Ok(mirrors) => {
+                    annall::done(late::in_time(b, &state, session), "the hook's mirror mark");
+                    mirrors
+                }
+                Err(e) if e.kind() == villa::Kind::Timeout => {
+                    return Ok(mirrors_late(b, c, &state, session, input, &cx));
+                }
+                Err(e) => return Err(e),
+            };
+            let (v, out) = events::guard(input, &cx, &mirrors);
             if out.is_some() {
                 return Ok(Done::of(v, out));
             }
@@ -762,7 +943,7 @@ fn handle_with(
                 }
             }
             if out.is_some() {
-                match answered(c, kind, &v) {
+                match answered(&owed, c, kind, &v) {
                     Ok(found) => {
                         full.writes = found.and_then(|a| {
                             let path = a.paths.into_iter().next()?;
@@ -770,7 +951,7 @@ fn handle_with(
                         });
                         (v, out) = hook::decide_edit(input, &full);
                     }
-                    Err(()) => return Ok(unanswerable(Done::of(v, out))),
+                    Err(why) => return Ok(unanswerable(Done::of(v, out), why)),
                 }
             }
             Ok(Done::of(v, out))
@@ -882,8 +1063,10 @@ fn handle_with(
                     (v, out) = hook::decide_grep(input, &cx);
                 }
             }
-            if out.is_some() && answered(c, kind, &v).is_err() {
-                return Ok(unanswerable(Done::of(v, out)));
+            if out.is_some()
+                && let Err(why) = answered(&owed, c, kind, &v)
+            {
+                return Ok(unanswerable(Done::of(v, out), why));
             }
             Ok(Done::of(v, out))
         }
@@ -1069,15 +1252,23 @@ fn unheld_of(
 /// The roots the hub serves (`search/list`).
 fn roots_of(c: &mut dyn Calls) -> villa::Result<Vec<PathBuf>> {
     let list = c.call("search/list", json!({}), HOOK_SLICE)?;
-    Ok(list["roots"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|r| r["root"].as_str())
-                .map(PathBuf::from)
-                .collect()
-        })
-        .unwrap_or_default())
+    Ok(roots(Ok(list)).unwrap_or_default())
+}
+
+/// The roots in an answer of `search/list`; none for no answer.
+fn roots(said: villa::Result<Value>) -> Option<Vec<PathBuf>> {
+    let list = said.ok()?;
+    Some(
+        list["roots"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|r| r["root"].as_str())
+                    .map(PathBuf::from)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    )
 }
 
 /// `hook stats`.

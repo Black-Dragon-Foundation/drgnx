@@ -99,6 +99,18 @@ fn made_text(
     })
 }
 
+fn digest(of: &impl std::hash::Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    of.hash(&mut h);
+    h.finish()
+}
+
+/// The digest of the file at PATH; of nothing when there is none.
+async fn file_digest(path: &Path) -> u64 {
+    digest(&eitri::fs::read_to_string_async(path).await.ok())
+}
+
 /// `memory/write`.
 pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWritten, Error> {
     let db = &f.writer().db;
@@ -161,6 +173,19 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
             let root = org_root(f, Some(&path)).await?.map_err(refused)?;
             let kind = memories::mirror_kind_of(&root, &path)
                 .ok_or_else(|| refused("the file is no memory or research"))?;
+            // the same write sent again, its first answer late: told its outcome, as long as the file is as it was left
+            let request = digest(&(&content, &old, &new, replace_all));
+            let prior = f.records().hooked(&path);
+            if let Some((sent, after, saved)) = prior
+                && sent == request
+                && file_digest(&path).await == after
+            {
+                return Ok(MemoryWritten {
+                    id: None,
+                    state: None,
+                    saved: Some(format!("{saved}; it is written")),
+                });
+            }
             let at = path.clone();
             let text =
                 crate::clock::blocking(move |b| made_text(b, &at, content, old, new, replace_all))
@@ -208,6 +233,9 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
                 .await
                 .map_err(villa_wire)?;
             f.tools().hub().notify();
+            let after = file_digest(&path).await;
+            f.records()
+                .set_hooked(path, (request, after, saved.clone()));
             Ok(MemoryWritten {
                 id: None,
                 state: None,

@@ -404,6 +404,20 @@ pub async fn can_answer(f: &Front, p: CanAnswerParams) -> Result<CanAnswer, Erro
             AnswerOp::Search => can_read(&front, Question::Search, &p).await,
         },
     };
+    // a hook that gave up on this answer asks again from now on
+    if !p.session.is_empty() {
+        let session = p.session.clone();
+        let taken = crate::clock::blocking(move |b| {
+            let state = runstav::paths::state_dir(&runstav::paths::Env::process());
+            kvedja::agents_kit::late::answered(b, &state, &session)
+        });
+        match taken.await {
+            Ok(taken) => {
+                annall::done(taken, "the hook's late mark");
+            }
+            Err(e) => annall::err_line(&format!("ratatoskr: the hook's late mark: {e}")),
+        }
+    }
     Ok(found.unwrap_or_else(|why| CanAnswer {
         reason: Some(why),
         ..CanAnswer::default()

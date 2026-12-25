@@ -1257,6 +1257,10 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
         .first()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
+    // `code` takes a path from the root of the checkout it answers about, never an absolute one
+    let rel = t
+        .and_then(|s| Path::new(&path).strip_prefix(&s.root).ok())
+        .map_or_else(|| path.clone(), |p| p.display().to_string());
     let text = match v.rule.as_str() {
         "deny-def" => {
             let call = match v.names.as_slice() {
@@ -1292,7 +1296,7 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
         ),
         "deny-headings" => format!(
             "Refused: a document's headings by grep. One call lists them with their line ranges: {}; {read}.",
-            code_call(cx, "outline", &args(&[("path", jstr(&path))], wt)),
+            code_call(cx, "outline", &args(&[("path", jstr(&rel))], wt)),
         ),
         "deny-regex" => format!(
             "Refused: a regex search over {}. Ask {}. grep stays allowed for exact strings and names: -F, plain \
@@ -1308,15 +1312,12 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
             "Refused: a project file read through a pipe (cat/head/tail/git show FILE | grep/sed/awk). Read it with \
              offset and limit; for its sections use {}; to find something in it, grep the file itself for the \
              exact string.",
-            code_call(cx, "outline", &args(&[("path", jstr(&path))], wt)),
+            code_call(cx, "outline", &args(&[("path", jstr(&rel))], wt)),
         ),
         "deny-read" => {
             "Refused: sed/awk/perl reading a project file. Read it (offset and limit); change it with Edit.".into()
         }
         "deny-read-file" => {
-            let rel = t
-                .and_then(|s| Path::new(&path).strip_prefix(&s.root).ok())
-                .map_or_else(|| path.clone(), |p| p.display().to_string());
             let mut pairs = vec![("path", jstr(&rel))];
             if !v.why.is_empty() {
                 pairs.push(("lines", jstr(&v.why)));
@@ -1331,12 +1332,9 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
             "Refused: an in-place sed/perl edit of a project file. Read, then Edit (or Write for a new file).".into()
         }
         "deny-edit-file" => {
-            let rel = t
-                .and_then(|s| Path::new(&path).strip_prefix(&s.root).ok())
-                .map_or_else(|| path.clone(), |p| p.display().to_string());
             let (worktree, rel) = match &cx.writes {
                 Some((w, p)) => (w.as_deref(), p.clone()),
-                None => (None, rel),
+                None => (None, rel.clone()),
             };
             let changes = args(
                 &[(

@@ -12,12 +12,20 @@ struct FakeHub {
     answers: BTreeMap<String, Value>,
     /// The methods (`METHOD`) or keyed calls (`METHOD:KEY`) the hub fails with an error.
     failing: Vec<String>,
+    /// The methods whose answer misses the caller's deadline.
+    slow: Vec<String>,
 }
 
 impl FakeHub {
     /// METHOD (or `METHOD:KEY`) answers with an error.
     fn failing(mut self, method: &str) -> FakeHub {
         self.failing.push(method.to_owned());
+        self
+    }
+
+    /// METHOD misses its deadline.
+    fn late(mut self, method: &str) -> FakeHub {
+        self.slow.push(method.to_owned());
         self
     }
 
@@ -44,6 +52,9 @@ impl Calls for FakeHub {
             .find_map(|k| params[*k].as_str())
             .map(|k| format!("{method}:{k}"));
         self.calls.push((method.to_owned(), params));
+        if self.slow.iter().any(|f| f == method) {
+            return Err(villa::Error::timeout("the hub did not answer in time"));
+        }
         if self
             .failing
             .iter()
@@ -729,6 +740,145 @@ fn a_refusal_that_names_a_call_waits_for_the_hubs_word_that_the_call_answers() {
                         "tool_input": {"command": "ls"}});
         run(b, &s, &mut hub, HookEvent::PreBash, ls).unwrap();
         assert!(hub.of("agents/can-answer").is_empty(), "{:?}", hub.calls);
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_hub_that_answers_late_is_asked_again_only_when_its_answer_is_ready() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let held = code.join("src/held.rs");
+        let state = runstav::paths::state_dir(&s.env);
+        let mut slow = serving(&s, &code).late("agents/can-answer");
+        let mut hub = serving(&s, &code);
+        let edit =
+            |hub: &mut FakeHub| run(b, &s, hub, HookEvent::PreEdit, edit_of(&s, &held)).unwrap();
+        let d = edit(&mut slow);
+        assert_eq!(
+            (d.rule.as_str(), &d.out),
+            ("allow-late", &None),
+            "{:?}",
+            d.fired
+        );
+        assert!(d.fired.iter().any(|f| f == "late"), "{:?}", d.fired);
+        // the hub still owes the answer: nothing is asked, and the call is allowed
+        let d = edit(&mut hub);
+        assert_eq!(
+            (d.rule.as_str(), &d.out),
+            ("allow-late", &None),
+            "{:?}",
+            d.fired
+        );
+        assert!(hub.of("agents/can-answer").is_empty(), "{:?}", hub.calls);
+        // the answer is ready: the next call asks, and is refused
+        late::answered(b, &state, "s1").unwrap();
+        assert_eq!(edit(&mut hub).rule, "deny-edit-file");
+        // a fresh start of the session owes nothing
+        edit(&mut slow);
+        let start = json!({"session_id": "s1", "cwd": code, "source": "startup"});
+        run(
+            b,
+            &s,
+            &mut serving(&s, &code),
+            HookEvent::SessionStart,
+            start,
+        )
+        .unwrap();
+        assert_eq!(edit(&mut hub).rule, "deny-edit-file");
+        // an answer that is ready before the hook gives up leaves no mark
+        late::asking(b, &state, "s1").unwrap();
+        late::answered(b, &state, "s1").unwrap();
+        late::missed(b, &state, "s1").unwrap();
+        assert!(!late::is_late(b, &state, "s1"));
+        // the log counts the calls that a late hub let through
+        let line = r#"{"ts_ms":1,"rule":"allow-late","kind":"claude"}"#;
+        let stats = log::stats(line, None);
+        assert_eq!((stats.late, stats.refused), (1, 0));
+        assert!(log::render(&stats).contains("1 allowed because the hub answered late"));
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_record_write_that_the_hub_is_late_with_is_not_written_to_the_file() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let memory = code.join("kb/memory/x.md");
+        let mut hub = serving(&s, &code)
+            .answering("records/mirror-kind", json!({"kind": "memory"}))
+            .late("memory/write");
+        let write = json!({"tool_name": "Write", "session_id": "s1", "cwd": code,
+                           "tool_input": {"file_path": memory, "content": "x"}});
+        let d = run(b, &s, &mut hub, HookEvent::PreEdit, write).unwrap();
+        assert_eq!(d.rule, "deny-memory-late", "{:?}", d.fired);
+        assert!(d.out.unwrap().contains("Send the same write again"));
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn an_edit_while_the_list_of_mirrors_is_late_is_refused_once() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let doc = code.join("docs/plan.md");
+        let mut slow = serving(&s, &code).late("records/mirrors");
+        let edit = |hub: &mut FakeHub, file: &Path| {
+            run(b, &s, hub, HookEvent::PreEdit, edit_of(&s, file)).unwrap()
+        };
+        let d = edit(&mut slow, &doc);
+        assert_eq!(d.rule, "deny-mirror-late", "{:?}", d.fired);
+        assert!(d.out.unwrap().contains("Try again"));
+        let d = edit(&mut slow, &doc);
+        assert_eq!((d.rule.as_str(), d.out), ("allow-late", None));
+        // an answer in time: the next late one is refused again
+        edit(&mut serving(&s, &code), &doc);
+        assert_eq!(edit(&mut slow, &doc).rule, "deny-mirror-late");
+        // no mirror is a source file, or a file outside the served projects
+        edit(&mut serving(&s, &code), &doc);
+        assert_eq!(
+            edit(&mut slow, &code.join("src/local.rs")).rule,
+            "allow-late"
+        );
+        assert_eq!(
+            edit(&mut slow, &s.dir.path().join("note.md")).rule,
+            "allow-late"
+        );
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_refusal_names_a_path_from_the_root_of_the_agents_project() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let doc = code.join("src/notes.md");
+        let mut hub = serving(&s, &code);
+        let grep = json!({"tool_name": "Bash", "session_id": "s1", "cwd": code.join("src"),
+                          "tool_input": {"command": format!("grep -n '^#' {}", doc.display())}});
+        let d = run(b, &s, &mut hub, HookEvent::PreBash, grep).unwrap();
+        assert_eq!(d.rule, "deny-headings", "{:?}", d.fired);
+        let out: Value = serde_json::from_str(&d.out.unwrap()).unwrap();
+        let reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
+        assert!(reason.contains(r#"{"path":"src/notes.md""#), "{reason}");
+        // a shell that moved to a subfolder leaves the project where the agent's CLI says it is
+        let sub = code.join("src").display().to_string();
+        let mut env = s.env.clone();
+        assert_eq!(project_of(&env, "claude", &sub), code.join("src"));
+        env.vars
+            .insert("CLAUDE_PROJECT_DIR".into(), code.display().to_string());
+        assert_eq!(project_of(&env, "claude", &sub), code);
+        assert_eq!(project_of(&env, "opencode", &sub), code.join("src"));
     })
     .unwrap();
 }

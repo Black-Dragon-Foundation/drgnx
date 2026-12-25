@@ -1623,6 +1623,8 @@ fn hook_call(
         .arg(proj)
         .env_clear()
         .envs(root.vars())
+        // these tests judge the rules; the hook's own deadline would fail them on a loaded machine
+        .env("DRGNX_HOOK_ANSWER_MS", "20000")
         .spawn(
             b,
             holl::proc::Io::file(eitri::fs::open(b, &input_file).unwrap()),

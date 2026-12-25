@@ -43,7 +43,7 @@ use runstav::wire::{Error, ErrorCode};
 use saga::import::{self, AnyDoc, GraphOp};
 use saga::{status, view};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -86,7 +86,13 @@ pub struct Mirrors {
     read_queue: Arc<Reads>,
     /// The mirrors' queue and a test's hooks: every mirror move takes it ([`mirror`]).
     lane: Arc<mirror::MirrorLane>,
+    /// The last hooked write of each file, for one that is sent again ([`Mirrors::hooked`]).
+    hooked: Arc<std::sync::Mutex<BTreeMap<PathBuf, Hooked>>>,
 }
+
+/// A hooked write as it ended: the digest of what was sent, the digest of the file it left, and the outcome told. The
+/// second digest is what keeps it true: a file that changed since makes the entry count for nothing.
+pub(crate) type Hooked = (u64, u64, String);
 
 impl Default for Mirrors {
     fn default() -> Mirrors {
@@ -95,7 +101,18 @@ impl Default for Mirrors {
             settings: Arc::default(),
             read_queue: Arc::new(Reads(saman::ordered::Ordered::new("records-reads"))),
             lane: Arc::default(),
+            hooked: Arc::default(),
         }
+    }
+}
+
+impl Mirrors {
+    pub(crate) fn hooked(&self, path: &Path) -> Option<Hooked> {
+        saman::lock(&self.hooked).get(path).cloned()
+    }
+
+    pub(crate) fn set_hooked(&self, path: PathBuf, write: Hooked) {
+        saman::lock(&self.hooked).insert(path, write);
     }
 }
 
