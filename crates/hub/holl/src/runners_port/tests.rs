@@ -194,6 +194,7 @@ fn no_writing_row_acts_without_the_hub() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let (service, _hub, front, _open) = linked(dir.path(), true).await;
+        let mut went_on = Vec::new();
         for (name, params) in GATED {
             let answer = service
                 .clone()
@@ -203,8 +204,14 @@ fn no_writing_row_acts_without_the_hub() {
                     Some(agent()),
                 )
                 .await;
-            assert!(answer.is_err(), "{name} acted with no hub");
+            // the question to the hub ends the call: a refusal of a later step says that the row went on without it
+            match answer {
+                Err(e) if e.message.starts_with("the hub does not answer") => {}
+                Err(e) => went_on.push(format!("{name}: {:?} {}", e.code, e.message)),
+                Ok(served) => went_on.push(format!("{name}: answered {}", served.result)),
+            }
         }
+        assert!(went_on.is_empty(), "{went_on:#?}");
         service.prepare_stop().await;
         front.end_now().await;
     })

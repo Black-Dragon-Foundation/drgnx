@@ -689,7 +689,10 @@ mod tests {
                 });
                 let err = client.send(get("http://cloud.test/")).await.unwrap_err();
                 assert!(!err.to_string().contains("s3cretword"), "{err}");
-                let head = proxy.await.unwrap();
+                let head = stund::real::timeout(Duration::from_secs(10), proxy)
+                    .await
+                    .expect("the connection goes to the proxy of now")
+                    .unwrap();
                 assert!(head.starts_with("CONNECT cloud.test:80 "), "{head}");
                 if let Some(next) = next {
                     *saman::lock(&now) = next;

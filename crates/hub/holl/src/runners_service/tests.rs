@@ -109,8 +109,8 @@ fn settings_that_do_not_arrive_are_no_answer() {
         let (inner, _hub) = unopened(set_at_five);
         inner.generation.send_replace(4);
         let set = setting(&inner);
-        // the bound is from the start of the wait
-        while inner.generation.receiver_count() == 0 {
+        // the bound is from the start of the wait; an answer with no wait is judged below
+        while inner.generation.receiver_count() == 0 && !set.is_finished() {
             tokio::task::yield_now().await;
         }
         crate::clock::advance(GENERATION_WITHIN + std::time::Duration::from_secs(1)).await;
@@ -712,13 +712,13 @@ fn set_variables(front: &crate::front::Front) -> String {
         .first()
         .cloned()
         .expect("a provider");
-    front.shell_env.set(
-        vec![
-            ("DRGNX_JOB_VARIABLE".into(), "of the user".into()),
-            (key.clone(), "a secret".into()),
-        ],
-        &[],
-    );
+    // `set` refuses a name that looks like a secret, so the key is here as in a hub that was started with it
+    let mut vars = front.shell_env.overlay();
+    vars.extend([
+        ("DRGNX_JOB_VARIABLE".into(), "of the user".into()),
+        (key.clone(), "a secret".into()),
+    ]);
+    front.shell_env.replace(vars);
     key
 }
 
