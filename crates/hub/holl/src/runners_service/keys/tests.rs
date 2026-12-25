@@ -2,7 +2,7 @@
 //! the link.
 
 use super::super::GENERATION_WITHIN;
-use super::super::compose::{Jobs, NEEDS, jobs};
+use super::super::compose::{Jobs, NEEDS, compose};
 use super::*;
 use crate::link::Incoming;
 use crate::service_child::Handler;
@@ -31,7 +31,8 @@ struct Rig {
 
 fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let jobs = Arc::new(jobs(&dir.path().join("service").join("runners")));
+    let folder = dir.path().join("service").join("runners");
+    let jobs = Arc::new(Jobs(compose(&folder)));
     let (ours, theirs) = UnixStream::pair().unwrap();
     let (service_end, mut from_hub) = Link::open(ours);
     let (hub, mut from_service) = Link::open(theirs);
@@ -48,8 +49,13 @@ fn rig() -> Rig {
                 continue;
             };
             if r.method != hub::SECRET_LEASE {
-                // the restore of the queue waits for an answer
-                answers.answer(r.id, answered(r.id, Value::Null));
+                // the start of the queue waits for an answer; the hub has no record of a runner
+                let result = if r.method == hub::RUNNER_ROWS {
+                    json!([])
+                } else {
+                    Value::Null
+                };
+                answers.answer(r.id, answered(r.id, result));
             } else if told.send(r).is_err() {
                 return;
             }

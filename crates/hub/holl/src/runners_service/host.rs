@@ -72,7 +72,7 @@ impl Host for Inner {
     }
 
     fn worktree<'a>(&'a self, call: &'a Self::Call) -> Boxed<'a, villa::Result<Option<PathBuf>>> {
-        Box::pin(self.ask(hub::WORKTREE, json!(port::Of { call: *call })))
+        Box::pin(self.read(hub::WORKTREE, json!(port::Of { call: *call })))
     }
 
     fn judge<'a>(
@@ -90,25 +90,25 @@ impl Host for Inner {
     }
 
     fn keys_protected(&self) -> Boxed<'_, villa::Result<Result<(), Error>>> {
-        Box::pin(self.ask(hub::KEYS_PROTECTED, Value::Null))
+        Box::pin(self.read(hub::KEYS_PROTECTED, Value::Null))
     }
 
     fn key_env_names(&self) -> Boxed<'_, villa::Result<Vec<String>>> {
-        Box::pin(self.ask(hub::KEY_ENV_NAMES, Value::Null))
+        Box::pin(self.read(hub::KEY_ENV_NAMES, Value::Null))
     }
 
     fn push_refusal<'a>(&'a self, argv: &'a [String]) -> Boxed<'a, villa::Result<Option<String>>> {
         let asked = json!(port::PushRefusal {
             argv: argv.to_vec()
         });
-        Box::pin(self.ask(hub::PUSH_REFUSAL, asked))
+        Box::pin(self.read(hub::PUSH_REFUSAL, asked))
     }
 
     fn project_names<'a>(&'a self, cwd: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
         let asked = json!(port::ProjectNames {
             cwd: cwd.to_path_buf()
         });
-        Box::pin(self.ask(hub::PROJECT_NAMES, asked))
+        Box::pin(self.read(hub::PROJECT_NAMES, asked))
     }
 
     fn setting<'a>(
@@ -133,7 +133,7 @@ impl Host for Inner {
         let asked = json!(port::LocalSendMode {
             at: at.to_path_buf()
         });
-        Box::pin(self.ask(hub::LOCAL_SEND_MODE, asked))
+        Box::pin(self.read(hub::LOCAL_SEND_MODE, asked))
     }
 
     fn set_send_mode<'a>(
@@ -160,15 +160,15 @@ impl Host for Inner {
     }
 
     fn checks_shown(&self) -> Boxed<'_, villa::Result<usize>> {
-        Box::pin(self.ask(hub::CHECKS_SHOWN, Value::Null))
+        Box::pin(self.read(hub::CHECKS_SHOWN, Value::Null))
     }
 
     fn container_caps(&self) -> Boxed<'_, villa::Result<jord::linux::podman::Caps>> {
-        Box::pin(self.ask(hub::CONTAINER_CAPS, Value::Null))
+        Box::pin(self.read(hub::CONTAINER_CAPS, Value::Null))
     }
 
     fn key_audit(&self) -> Boxed<'_, villa::Result<Vec<runstav::methods::runners::AuditRow>>> {
-        Box::pin(self.ask(hub::KEY_AUDIT, Value::Null))
+        Box::pin(self.read(hub::KEY_AUDIT, Value::Null))
     }
 
     fn teller(&self) -> Arc<dyn Tell> {
@@ -187,6 +187,6 @@ impl Host for Inner {
     }
 
     fn runners_cursor(&self) -> Boxed<'_, villa::Result<straumr::Cursor>> {
-        Box::pin(self.ask(hub::RUNNERS_CURSOR, Value::Null))
+        Box::pin(self.read(hub::RUNNERS_CURSOR, Value::Null))
     }
 }

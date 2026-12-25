@@ -524,11 +524,19 @@ impl Inner {
             summary: serde_json::to_value(&end.summary).ok(),
         };
         match w.ended(entity, said).await {
-            Err(e) if matches!(e.kind(), villa::Kind::Unavailable | villa::Kind::Timeout) => {
-                tracing::warn!("job {id}: its end is told again later, with no answer now: {e}");
+            // an answer that the graph will not take it is final; any other error is no answer
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    villa::Kind::NotFound | villa::Kind::Refused | villa::Kind::Invalid
+                ) =>
+            {
+                tracing::warn!("job {id}: end not recorded: {e}");
+            }
+            Err(e) => {
+                tracing::warn!("job {id}: its end is told again later: {e}");
                 return false;
             }
-            Err(e) => tracing::warn!("job {id}: end not recorded: {e}"),
             Ok(()) => {}
         }
         annall::done(self.queue.work_end_told(id).await, "the end told");

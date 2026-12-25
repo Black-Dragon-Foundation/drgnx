@@ -421,3 +421,63 @@ pub mod live {
         pub at: String,
     }
 }
+
+/// The field of a wire error's data that holds the kind.
+const KIND: &str = "villa";
+
+/// ERROR as it crosses the link: the hub's side and the service's keep its kind, so that "try again" is not read as a
+/// refusal.
+pub fn wire_of(error: villa::Error) -> runstav::wire::Error {
+    use runstav::wire::ErrorCode;
+    let code = match error.kind() {
+        villa::Kind::Invalid => ErrorCode::InvalidParams,
+        villa::Kind::Refused => ErrorCode::NotAllowed,
+        _ => ErrorCode::Internal,
+    };
+    let mut sent = runstav::wire::Error::new(code, error.message());
+    sent.data = Some(Box::new(serde_json::json!({ KIND: error.kind().wire() })));
+    sent
+}
+
+/// What [`wire_of`] sent; an error that carries no kind has that of its code.
+pub fn villa_of(error: runstav::wire::Error) -> villa::Error {
+    use runstav::wire::ErrorCode;
+    let said = error
+        .data
+        .as_ref()
+        .and_then(|data| data.get(KIND))
+        .and_then(serde_json::Value::as_str)
+        .and_then(villa::Kind::from_wire);
+    let kind = said.unwrap_or(match error.code {
+        ErrorCode::InvalidParams => villa::Kind::Invalid,
+        ErrorCode::NotAllowed => villa::Kind::Refused,
+        ErrorCode::Unavailable => villa::Kind::Unavailable,
+        _ => villa::Kind::Internal,
+    });
+    villa::Error::new(kind, error.message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{villa_of, wire_of};
+
+    #[test]
+    fn an_error_keeps_its_kind_across_the_link() {
+        for kind in [
+            villa::Kind::NotFound,
+            villa::Kind::Conflict,
+            villa::Kind::Unavailable,
+            villa::Kind::Refused,
+            villa::Kind::Io,
+            villa::Kind::Timeout,
+            villa::Kind::Invalid,
+            villa::Kind::Cancelled,
+            villa::Kind::Internal,
+        ] {
+            let sent = wire_of(villa::Error::new(kind, "why"));
+            let line = serde_json::to_value(&sent).unwrap();
+            let got = villa_of(serde_json::from_value(line).unwrap());
+            assert_eq!((got.kind(), got.message()), (kind, "why"));
+        }
+    }
+}

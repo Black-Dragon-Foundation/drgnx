@@ -13,6 +13,8 @@ const HANG: Duration = Duration::from_secs(20);
 #[derive(Default)]
 struct Graph {
     down: AtomicBool,
+    /// What it says while it is down: its store failed, in place of no answer.
+    store: AtomicBool,
     started: AtomicUsize,
     taken: Mutex<Vec<(String, String)>>,
     heard: tokio::sync::Notify,
@@ -49,7 +51,9 @@ impl Work for Graph {
                 saman::lock(&self.taken).push((entity, end.status));
             }
             self.heard.notify_one();
-            if down {
+            if down && self.store.load(Ordering::SeqCst) {
+                Err(villa::Error::internal("the store failed"))
+            } else if down {
                 Err(villa::Error::unavailable("no answer"))
             } else {
                 Ok(())
@@ -147,6 +151,33 @@ fn an_end_with_no_answer_is_told_again_after_one_that_is_answered() {
                 ]
             );
             all_told(&r).await;
+        });
+    })
+    .unwrap();
+}
+
+/// A store that failed is no refusal: the end stays to be told, as one that got no answer.
+#[test]
+fn an_end_that_the_graphs_store_failed_is_kept() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let graph = Arc::new(Graph::default());
+        graph.down.store(true, Ordering::SeqCst);
+        graph.store.store(true, Ordering::SeqCst);
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let r = open_with(b, d.path(), with(&graph));
+            let mut ends = r.subscribe();
+            let id = start(&r, d.path()).await;
+            // the end goes to the events after it was told to the graph
+            stund::real::timeout(HANG, async {
+                while !matches!(ends.recv().await, Ok(JobEvent::Done(_))) {}
+            })
+            .await
+            .expect("the job ended");
+            assert_eq!(
+                r.queue().unwrap().work_ends().await.unwrap(),
+                std::slice::from_ref(&id)
+            );
         });
     })
     .unwrap();

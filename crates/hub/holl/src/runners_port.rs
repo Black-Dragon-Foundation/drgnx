@@ -31,7 +31,8 @@ use tokio::sync::{mpsc, oneshot};
 pub mod keys;
 
 /// The bound of one call of the hub to the jobs service: a service that lives and does not answer is `unavailable`.
-/// The calls that install or look over a machine (`runners/add`, `check`, `upgrade`) have none.
+/// The calls that work on a machine (`runners/add`, `check`, `upgrade`, `probe-host`, `remove`) have none: the link's
+/// end and the caller's end them.
 pub const CALL_WITHIN: Duration = Duration::from_secs(60);
 
 /// The forwarded calls that are open on the link: the hub's own record of who made each, and the only source of a
@@ -209,7 +210,7 @@ fn records(front: &Front) -> UrdrStore {
 }
 
 fn failed(e: villa::Error) -> wire::Error {
-    wire::Error::new(ErrorCode::Internal, e.message().to_string())
+    leidangr::port::wire_of(e)
 }
 
 impl Hub {

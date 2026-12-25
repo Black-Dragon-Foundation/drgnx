@@ -12,6 +12,7 @@ mod log_push;
 mod prepare;
 mod rebuild;
 mod restart_faults;
+mod restarts;
 mod start_params;
 mod start_request;
 mod work_ends;

@@ -5,6 +5,7 @@
 //! only with an open queue. The store is the hub's `exec` folder: a hub with this service opens no runner of its own.
 
 use super::live::{self, Told};
+use super::settings::QueueSettings;
 use crate::front::index::linked::Line;
 use crate::link::Link;
 use crate::service_child::{Handler, Served};
@@ -35,6 +36,17 @@ pub const NEEDS: Needs = Needs {
     env_prefixes: &[],
     settings: &[
         "agents.job-memory",
+        "jobs.ended-days",
+        "jobs.manifests-per-key",
+        "jobs.quiet-minutes",
+        "jobs.sizing",
+        "jobs.wait-limit",
+        "retention.disk-evictions-days",
+        "retention.disk-evictions-rows",
+        "retention.graph-event-days",
+        "retention.job-check-days",
+        "retention.outbox-days",
+        "retention.req-days",
         "jobs.sizing",
         "runners.heavy",
         "runners.image",
@@ -53,16 +65,18 @@ pub const NEEDS: Needs = Needs {
 
 /// The handler of the jobs service whose log folder is DIR (`<hub>/service/runners`).
 pub fn composed(dir: &Path) -> Arc<dyn Handler> {
-    Arc::new(jobs(dir))
+    Arc::new(Jobs(compose(dir)))
 }
 
-pub(super) fn jobs(dir: &Path) -> Jobs {
+/// The jobs service over its folder DIR, before it is a handler.
+pub(super) fn compose(dir: &Path) -> Arc<Inner> {
     let hub_dir = dir.parent().and_then(Path::parent).unwrap_or(dir);
     let bus = straumr::Bus::new(straumr::Limits::default());
-    Jobs(Arc::new(Inner {
+    Arc::new(Inner {
         exec_root: hub_dir.join("exec"),
         link: OnceLock::new(),
         view: RwLock::new(None),
+        queue_settings: RwLock::new(None),
         generation: watch::channel(0).0,
         runner: Runner::with_bus(bus.clone()),
         keys: Arc::new(leidangr::runners::keys::Keys::leased()),
@@ -71,7 +85,7 @@ pub(super) fn jobs(dir: &Path) -> Jobs {
         #[cfg(all(unix, not(target_os = "android")))]
         registry: OnceLock::new(),
         told: Told::default(),
-    }))
+    })
 }
 
 pub(super) struct Inner {
@@ -79,6 +93,8 @@ pub(super) struct Inner {
     pub(super) link: OnceLock<Arc<Link>>,
     /// The hub's settings as they came last.
     view: RwLock<Option<Arc<View>>>,
+    /// What the queue reads of that view.
+    queue_settings: RwLock<Option<Arc<QueueSettings>>>,
     /// The generation of that view.
     generation: watch::Sender<u64>,
     pub(super) runner: Runner,
@@ -142,15 +158,35 @@ impl Inner {
         let answer = asked
             .await
             .map_err(|_| gone())?
-            .map_err(|e| villa::Error::refused(e.message))?;
+            .map_err(leidangr::port::villa_of)?;
         serde_json::from_value(answer.result).map_err(|e| villa::Error::internal(e.to_string()))
+    }
+
+    /// [`Inner::ask`] for a question that only reads: it has a bound.
+    pub(super) async fn read<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> villa::Result<T> {
+        // timer: deadline — a hub that lives and does not answer sends no event
+        let asked = self.ask(method, params);
+        let answer = match crate::clock::timeout(super::ANSWER_WITHIN, asked).await {
+            Ok(answered) => answered?,
+            Err(_elapsed) => return Err(villa::Error::timeout("the hub did not answer in time")),
+        };
+        Ok(answer)
     }
 
     /// The settings are DATA from now on.
     fn settings(&self, data: &Value) -> villa::Result<()> {
-        let view = View::new(data)?;
+        let view = Arc::new(View::new(data)?);
         let generation = view.generation();
-        *self.view.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(view));
+        let queue = Arc::new(QueueSettings::read(&Views(Some(view.clone())))?);
+        *self
+            .queue_settings
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(queue);
+        *self.view.write().unwrap_or_else(PoisonError::into_inner) = Some(view);
         self.generation.send_replace(generation);
         self.settings_changed();
         Ok(())
@@ -190,8 +226,12 @@ impl Inner {
         )
     }
 
-    fn setting(&self, name: &str) -> Option<Value> {
-        hattr::reads::Reads::read(&self.views(), name).ok()
+    /// The queue's settings as they came last; none before the first.
+    fn queue_settings(&self) -> Option<Arc<QueueSettings>> {
+        self.queue_settings
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Ends when the view is of generation GENERATION or later: a bound that passes is no answer.
@@ -215,6 +255,20 @@ impl Inner {
         if self.runner.is_open() {
             return Ok(());
         }
+        let set = self
+            .queue_settings()
+            .ok_or_else(|| villa::Error::unavailable("no settings have come from the hub yet"))?;
+        // this machine's pause and switches are its runner record's: they are in force before the queue opens, and a
+        // record that is not read leaves the machine closed
+        #[cfg(all(unix, not(target_os = "android")))]
+        let local = {
+            let link = self
+                .link
+                .get()
+                .cloned()
+                .ok_or_else(|| villa::Error::unavailable("the hub does not answer"))?;
+            leidangr::runners::registry::local_record_in(&super::Records(link)).await?
+        };
         let inner = self.clone();
         crate::clock::blocking(move |b| {
             let mut hooks = Hooks {
@@ -224,11 +278,25 @@ impl Inner {
                 bundles: Some(crate::runners::methods::bundles(b)),
                 keys: inner.keys.clone(),
                 log_watch: Some(Arc::new(crate::exec::log_watch::watch)),
+                memory: set.job_memory.clone(),
                 ..Hooks::new(b)
             };
-            if let Some(Value::String(memory)) = inner.setting("agents.job-memory") {
-                hooks.memory = memory;
+            #[cfg(all(unix, not(target_os = "android")))]
+            {
+                hooks.local = local;
             }
+            // each read takes the settings as they are then
+            let of = inner.clone();
+            let now = move || of.queue_settings().unwrap_or_else(|| set.clone());
+            let read = now.clone();
+            hooks.wait_limit = Some(Arc::new(move || read().wait_limit));
+            let read = now.clone();
+            hooks.quiet_minutes = Some(Arc::new(move || read().quiet_minutes));
+            let read = now.clone();
+            hooks.manifests_per_key = Some(Arc::new(move || read().manifests_per_key));
+            let read = now.clone();
+            hooks.retention = Some(Arc::new(move || read().retention));
+            hooks.sizing = Some(Arc::new(move || now().sizing.clone()));
             // test-hooks: admission by this many slots, as the hub's composition takes it
             #[cfg(feature = "test-hooks")]
             if let Some(n) = stig::var("DRGNX_TEST_JOB_SLOTS").and_then(|n| n.parse().ok()) {
@@ -238,6 +306,9 @@ impl Inner {
         })
         .await
         .map_err(|e| villa::Error::internal(e.to_string()))?;
+        if let Some(why) = self.runner.down() {
+            return Err(villa::Error::unavailable(why.to_string()));
+        }
         #[cfg(all(unix, not(target_os = "android")))]
         self.open_registry().await?;
         Ok(())
@@ -276,16 +347,15 @@ impl Inner {
                 bundle_foreign: crate::update::manifest::own_bundle_reason(b),
                 images: Arc::new(move || {
                     images
-                        .setting("runners.image")
-                        .and_then(|v| v.as_str().map(String::from))
-                        .filter(|s| !s.is_empty())
+                        .queue_settings()
+                        .and_then(|set| set.image.clone())
                         .into_iter()
                         .collect()
                 }),
                 toolchains: Arc::new(move || {
                     toolchains
-                        .setting("runners.mac-toolchains")
-                        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+                        .queue_settings()
+                        .map(|set| set.mac_toolchains.clone())
                         .unwrap_or_default()
                 }),
             }))
@@ -329,7 +399,7 @@ impl Events for Inner {
 
 impl SessionMachines for Inner {
     fn read(&self) -> Boxed<'_, villa::Result<Vec<(String, String)>>> {
-        Box::pin(self.ask(hub::SESSIONS_READ, Value::Null))
+        Box::pin(self.read(hub::SESSIONS_READ, Value::Null))
     }
 
     fn keep(&self, sid: &str, machine: &str) {
