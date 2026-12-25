@@ -1660,10 +1660,21 @@ impl Hub {
         view_fresh.lags.retain(|l| l.why != hrafn::LagWhy::Owed);
         // a hub whose grammars are not built has no definitions from those languages: the answer says so, never `exact`
         let set = self.parsers().current();
-        view_fresh.lags.extend(match lang {
-            None => hrafn::Lagging::no_grammar(&set),
-            Some(lang) => hrafn::Lagging::no_grammar_for(&set, lang),
-        });
+        if hrafn::Lagging::no_grammar(&set).is_some() {
+            let langs = match lang {
+                Some(lang) => [lang.to_owned()].into(),
+                // only the languages that the view has files of: a grammar that no file needs is no lag
+                None => {
+                    hrafn::held::held(p.store(), of.view, Vec::new())
+                        .await
+                        .map_err(internal)?
+                        .langs
+                }
+            };
+            view_fresh
+                .lags
+                .extend(hrafn::Lagging::no_grammar_for(&set, &langs));
+        }
         if !live.unread.is_empty() {
             view_fresh.lags.push(hrafn::Lagging::with_files(
                 hrafn::LagWhy::Owed,

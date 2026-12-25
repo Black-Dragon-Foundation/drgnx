@@ -90,12 +90,15 @@ impl Lagging {
         (!lag.files.is_empty()).then_some(lag)
     }
 
-    /// [`Lagging::no_grammar`] for an answer about one file of the language LANG: none when that grammar is built, or when
-    /// the language needs none.
-    pub fn no_grammar_for(set: &crate::chunk::ParserSet, lang: &str) -> Option<Lagging> {
+    /// [`Lagging::no_grammar`] for an answer from files of the languages LANGS: none when their grammars are built, or when
+    /// they need none.
+    pub fn no_grammar_for(
+        set: &crate::chunk::ParserSet,
+        langs: &std::collections::BTreeSet<String>,
+    ) -> Option<Lagging> {
         // a pack that the hub chunks with is named as its language
         let mut lag = Lagging::no_grammar(set)?;
-        lag.files.retain(|pack| pack == lang);
+        lag.files.retain(|pack| langs.contains(pack));
         (!lag.files.is_empty()).then_some(lag)
     }
 
@@ -162,12 +165,12 @@ mod tests {
         assert!(!f.exact());
     }
 
-    /// The answer about one file lags only when the grammar of its own language is not built.
+    /// The answer from some files lags only when a grammar of their own languages is not built.
     #[test]
     fn a_files_answer_lags_for_its_own_language_alone() {
         let none = crate::chunk::ParserSet::text_only();
-        let rust = Lagging::no_grammar_for(&none, "rust").expect("no rust grammar");
-        assert_eq!(rust.files, ["rust"]);
-        assert_eq!(Lagging::no_grammar_for(&none, "markdown"), None);
+        let of = |lang: &str| Lagging::no_grammar_for(&none, &[lang.to_owned()].into());
+        assert_eq!(of("rust").expect("no rust grammar").files, ["rust"]);
+        assert_eq!(of("markdown"), None);
     }
 }

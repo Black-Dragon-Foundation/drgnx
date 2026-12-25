@@ -552,7 +552,7 @@ pub fn render_at(a: &w::QueryAnswer, hashes: &Hashes) -> String {
 fn render_marked(a: &w::QueryAnswer, hashes: &Hashes, line_hashes: bool) -> String {
     let mut out = String::new();
     if a.hits.is_empty() && a.exact.is_empty() {
-        out.push_str("no results\n");
+        out.push_str(&nothing(&a.view, "no results"));
     }
     for e in a.exact.iter().take(EXACT_SHOWN) {
         let hash = if line_hashes {
@@ -741,10 +741,11 @@ pub fn fresh_line(f: &w::Fresh) -> String {
     }
 }
 
-/// The line of a structural answer that found nothing: PLAIN, or that it is not known and why (a language with no grammar
-/// here). A reader takes the first line of an empty answer as its result, so the reason stands there too.
-fn nothing(fresh: &w::Fresh, plain: &str) -> String {
-    match fresh.not_known() {
+/// The line of an answer that found nothing: PLAIN, or that it is not known and why (a language with no grammar here, an
+/// index that is not complete). A reader takes the first line of an empty answer as its result, so the reason stands there
+/// too.
+fn nothing(view: &w::QueryView, plain: &str) -> String {
+    match w::not_known(&view.lags) {
         None => format!("{plain}\n"),
         Some(why) => format!("not known: {why}\n"),
     }
@@ -771,7 +772,11 @@ pub fn render_symbols_at(a: &w::SymbolsAnswer, hashes: &Hashes) -> String {
         Some(groups) => {
             for g in groups {
                 if g.symbols.is_empty() {
-                    out.push_str(&format!("{}: {}", g.name, nothing(&a.fresh, "not found")));
+                    out.push_str(&format!(
+                        "{}: {}",
+                        g.name,
+                        nothing(&a.fresh.view, "not found")
+                    ));
                 } else {
                     out.push_str(&format!("{}:\n", g.name));
                     symbol_lines(&mut out, &g.symbols, hashes);
@@ -780,7 +785,7 @@ pub fn render_symbols_at(a: &w::SymbolsAnswer, hashes: &Hashes) -> String {
         }
         None => {
             if a.symbols.is_empty() {
-                out.push_str(&nothing(&a.fresh, "no definitions"));
+                out.push_str(&nothing(&a.fresh.view, "no definitions"));
             }
             symbol_lines(&mut out, &a.symbols, hashes);
         }
@@ -826,7 +831,7 @@ pub fn render_outline(a: &w::OutlineAnswer) -> String {
 pub fn render_outline_at(a: &w::OutlineAnswer, hashes: &Hashes) -> String {
     let mut out = format!("{} ({}){}\n", a.path, a.lang, source_mark(a.source));
     if a.entries.is_empty() {
-        out.push_str(&nothing(&a.fresh, "no definitions"));
+        out.push_str(&nothing(&a.fresh.view, "no definitions"));
     }
     for e in &a.entries {
         out.push_str(&format!(
@@ -1179,7 +1184,7 @@ fn usage_lines(
     };
     out.push_str(&format!("{name}: {defined}; usages by name only\n"));
     if usages.is_empty() {
-        out.push_str(&nothing(fresh, "no usages"));
+        out.push_str(&nothing(&fresh.view, "no usages"));
     }
     for u in usages {
         let lines: Vec<String> = u.lines.iter().map(u32::to_string).collect();

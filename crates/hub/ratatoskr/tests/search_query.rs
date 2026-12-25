@@ -165,7 +165,7 @@ fn session(c: &mut Client, id: u64, cwd: &Path) -> (String, PathBuf) {
 }
 
 /// Waits until the hub's index of the project at PROJ has its first pass (the base answers and nothing lags): a tool asked
-/// before that says "no results" and "the base's pass has not ended", which is the index's state, not the tool's answer.
+/// before that says "not known" and "the base's pass has not ended", which is the index's state, not the tool's answer.
 fn base_built(c: &mut Client, proj: &Path, text: &str) {
     let mut id = 500;
     skuld::wait_until(

@@ -168,10 +168,18 @@ store file also goes out on the change bus as `store-pressure/<folder>/<file>`; 
 
 **Grammars and the answer.** A hub whose built-in packs are not built (`ratatoskr packs sync --builtin`) reads their
 files as text, so `symbols`, `outline`, `map` and `usages` find no definitions in them. Such an answer is never `exact`:
-its lag carries `no-grammar` (`LagWhy::NoGrammar`) and names every pack whose grammar is missing; an outline names only the
-language of its file, and is exact when that one is built. An answer that found nothing does not say "no definitions" or
-"no usages" then: its first line says that it is not known, and why (`Fresh::not_known`). A `read` of a symbol that is
-not found says the same.
+its lag carries `no-grammar` (`LagWhy::NoGrammar`) and names each pack whose grammar is missing and that the view has files
+of; an outline names only the language of its file. A grammar that no file needs is no lag.
+
+**An answer that found nothing** says "no results", "no definitions" or "no usages" only when the index can know it. With a
+grammar missing or rows that are not complete, its first line is "not known: " and why (`runstav::methods::search::not_known`,
+the one owner of these words). A `read` of a symbol that is not found says the same.
+
+**Can the index answer?** `muninn::index::Index::can_answer` says whether a question would have a complete answer now, with
+the same words when not. It is for a caller that sends an agent here in place of the files, before each tool call, so it
+reads the state alone (`project/standing.rs`): the rows that are held (`hrafn::held`), the passes' state and the record of
+the checkout. It opens no project, lists nothing and waits for no pass. A user's pause is no reason for a "no": it holds the
+vectors, and the rows go on.
 
 **The editor's unsaved text and the answer.** A query asks the host for the texts that the editor holds and has not saved
 (`muninn::host::Host::unsaved_texts`; see [hub.md](hub.md), "Texts that are not on disk"). A read that fails, or that does

@@ -221,6 +221,23 @@ impl QueryView {
 }
 
 impl QueryViewLag {
+    /// Why this lag leaves the files' saved text unknown, in words; none when it does not.
+    fn not_known(&self) -> Option<String> {
+        Some(match self.why.as_str() {
+            // the saved text is all there
+            "editor-unread" => return None,
+            "no-grammar" => format!(
+                "this hub has no grammar for {}, so it did not look for definitions and uses in their files; \
+                 `ratatoskr packs install` builds the grammars",
+                self.files.join(", ")
+            ),
+            "base-pass" if self.files.is_empty() => {
+                "the index is not complete: the base's pass has not ended".into()
+            }
+            _ => format!("the index is not complete: {}", self.text()),
+        })
+    }
+
     /// The lag in words: why, then the paths it names and how many more.
     pub fn text(&self) -> String {
         let why = match self.why.as_str() {
@@ -1682,17 +1699,12 @@ pub struct Fresh {
     pub overlay_files: u32,
 }
 
-impl Fresh {
-    /// Why an empty answer does not mean that there is nothing: the hub has no grammar for some of the languages, so it
-    /// found no definition and no use in their files. None when every grammar that the answer needs is built.
-    pub fn not_known(&self) -> Option<String> {
-        let lag = self.view.lags.iter().find(|l| l.why == "no-grammar")?;
-        Some(format!(
-            "this hub has no grammar for {}, so it did not look for definitions and uses in their files; `ratatoskr \
-             packs install` builds the grammars",
-            lag.files.join(", ")
-        ))
-    }
+/// Why an index with LAGS cannot say that there is nothing: it has no grammar for some of the files, or its rows of them
+/// are not complete. None when it can. An answer that found nothing says this in place of "nothing", and a caller that
+/// asks whether the index can answer at all gets the same words.
+pub fn not_known(lags: &[QueryViewLag]) -> Option<String> {
+    let why: Vec<String> = lags.iter().filter_map(QueryViewLag::not_known).collect();
+    (!why.is_empty()).then(|| why.join("; "))
 }
 
 fn is_zero(n: &u32) -> bool {

@@ -1412,7 +1412,7 @@ fn a_hub_without_grammars_says_that_it_cannot_know() {
         let text =
             kvedja::mcp::render_symbols(&serde_json::from_value(a["result"].clone()).unwrap());
         assert!(!text.contains("no definitions"), "{text}");
-        assert!(text.contains("rust, shell, tsx, typescript,"), "{text}");
+        assert!(text.contains("no grammar for elisp, rust,"), "{text}");
         let a = call(
             &mut c,
             3,
