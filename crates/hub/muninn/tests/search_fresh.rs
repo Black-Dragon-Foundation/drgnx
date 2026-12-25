@@ -13,7 +13,9 @@
 use eykt::clock;
 use hrafn::{KeyKind, QuantRow, Query, Scope, WatchEvent};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
-use muninn::search::project::{Fault, FreshWhy, Project, ProjectSpec, Status, Tier2, Wait};
+use muninn::search::project::{
+    Fault, FreshWhy, GATE_WAIT, Project, ProjectSpec, Status, Tier2, Wait,
+};
 use muninn::search::sources::{Item, Source, SourceKind};
 use muninn::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use norn::deny::SharedDeny;
@@ -166,7 +168,18 @@ struct Feed {
     rx: Mutex<Option<Receiver<WatchEvent>>>,
     /// The stream's sender, for a watcher that proves its events: a cookie comes back at once, after every event sent.
     proof: Option<Sender<WatchEvent>>,
-    cookies: std::sync::atomic::AtomicU64,
+    cookies: Arc<Cookies>,
+}
+
+/// The cookies of a [`Feed`], for a test that loses them.
+#[derive(Default)]
+struct Cookies {
+    /// How many were asked for: the next one's id.
+    asked: std::sync::atomic::AtomicU64,
+    /// While set, a cookie's event does not come.
+    lost: std::sync::atomic::AtomicBool,
+    /// The ones that the project gave up.
+    forgotten: Mutex<Vec<u64>>,
 }
 
 impl hrafn::Watch for Feed {
@@ -183,13 +196,18 @@ impl hrafn::Watch for Feed {
     fn remove_tree(&self, _key: &str) {}
     fn cookie(&self, _b: &saman::Blocking, key: &str) -> Option<u64> {
         let tx = self.proof.as_ref()?;
-        let id = self.cookies.fetch_add(1, Ordering::SeqCst);
-        tx.send(WatchEvent::Cookie {
-            tree: key.into(),
-            id,
-        })
-        .ok()?;
+        let id = self.cookies.asked.fetch_add(1, Ordering::SeqCst);
+        if !self.cookies.lost.load(Ordering::SeqCst) {
+            tx.send(WatchEvent::Cookie {
+                tree: key.into(),
+                id,
+            })
+            .ok()?;
+        }
         Some(id)
+    }
+    fn forget_cookie(&self, _b: &saman::Blocking, _key: &str, id: u64) {
+        saman::lock(&self.cookies.forgotten).push(id);
     }
 }
 
@@ -296,7 +314,7 @@ async fn open_at(
     if let Err(broken) = deny.search() {
         assert!(deny.bypass(broken.mark()));
     }
-    Project::open(ProjectSpec {
+    let p = Project::open(ProjectSpec {
         door: Arc::new(norn::project::Door::in_dir(b, state)),
         root: home.join("src/p"),
         caches: muninn::search::caches::Caches::new(state),
@@ -312,7 +330,10 @@ async fn open_at(
     })
     .await
     .map(Arc::new)
-    .unwrap()
+    .unwrap();
+    // these tests judge a complete answer: a query waits for the passes and checks that it starts
+    p.set_gate_wait(BOUND);
+    p
 }
 
 /// FX's project ended as a killed hub ends it (nothing of it runs on) and opened again over the same state, with
@@ -711,6 +732,17 @@ fn watched_proved(b: &saman::Blocking, p: &Project) -> Sender<WatchEvent> {
 }
 
 fn watched_by(b: &saman::Blocking, p: &Project, proves: bool) -> Sender<WatchEvent> {
+    watched_with(b, p, proves, &Arc::default())
+}
+
+/// [`watched_by`], its cookies in COOKIES.
+fn watched_with(
+    b: &saman::Blocking,
+    p: &Project,
+    proves: bool,
+    cookies: &Arc<Cookies>,
+) -> Sender<WatchEvent> {
+    let cookies = cookies.clone();
     let (tx, rx) = channel();
     let slot = Mutex::new(Some(rx));
     let proof = proves.then(|| tx.clone());
@@ -718,7 +750,7 @@ fn watched_by(b: &saman::Blocking, p: &Project, proves: bool) -> Sender<WatchEve
         Ok(Arc::new(Feed {
             rx: Mutex::new(saman::lock(&slot).take()),
             proof: proof.clone(),
-            cookies: 0.into(),
+            cookies: cookies.clone(),
         }) as Arc<dyn hrafn::Watch>)
     }));
     w.add_tree(b, hrafn::TreeSpec::main(p.root())).unwrap();
@@ -950,6 +982,7 @@ fn a_branch_switch_goes_through_the_batch_path() {
 /// A project of one save (the suitcase in `core/alpha.el`) whose event has come in, under a watcher the gate trusts.
 async fn one_save(b: &saman::Blocking) -> (Arc<Fx>, Sender<WatchEvent>) {
     let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+    fx.p.set_gate_wait(GATE_WAIT);
     let tx = watched_proved(b, &fx.p);
     // the pass after the first commit has run and nothing is due: from here only the save can change an answer
     let first = fx.p.view_for(&fx.root, false).await.unwrap();
@@ -2108,4 +2141,441 @@ fn a_project_says_whether_its_rows_can_answer_a_question() {
         })
     })
     .unwrap()
+}
+
+/// One checkout is one tree, whatever its path is written like. Two names of one checkout would be two trees for the
+/// watcher, which gives each event to one of them: the other gets no proof, and each question about it waits for one.
+#[test]
+fn a_checkout_is_one_tree_however_its_path_is_written() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            let tree = fx.root.with_file_name("tree");
+            let named = tree.to_str().unwrap();
+            git(b, &fx.root, &["worktree", "add", "-q", "-b", "w", named]);
+            let link = fx.root.with_file_name("link");
+            eitri::fs::symlink(b, &tree, &link).unwrap();
+            let common = fx.root.join(".git");
+            let w = Arc::new(hrafn::ProjectWatch::new(move || {
+                let w = hrafn::HostWatch::new(&common)?;
+                Ok(Arc::new(w) as Arc<dyn hrafn::Watch>)
+            }));
+            w.add_tree(b, hrafn::TreeSpec::main(fx.p.root())).unwrap();
+            fx.p.watch(b, w);
+
+            let mut keys = std::collections::BTreeSet::new();
+            for path in [tree.join("."), tree.clone(), tree.join("core/.."), link] {
+                // a proof that never comes is waited for on the hub's clock, which stands still here
+                let what = format!("the question of {}", path.display());
+                let v = unheld(&what, fx.p.view_for(&path, false)).await.unwrap();
+                keys.insert(v.worktree.expect("a linked worktree has a key"));
+                unheld("the worktree's job", fx.p.settle_trees()).await;
+            }
+            assert_eq!(keys.len(), 1, "{keys:?}");
+            assert_eq!(fx.p.tree_status().await.unwrap().len(), 1);
+            // each proof came back: its file is taken away then
+            let own = eitri::fs::read_dir(b, fx.root.join(".git/worktrees/tree")).unwrap();
+            let left = own
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("hrafn.cookie"));
+            assert_eq!(left.collect::<Vec<_>>(), Vec::<String>::new());
+        })
+    })
+    .unwrap()
+}
+
+// ---- A question while the index works: what is ready answers, and no work of the index holds the answer ----
+
+/// The kinds of question.
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    Name,
+    Words,
+    Meaning,
+    Lag,
+}
+
+const KINDS: [Kind; 4] = [Kind::Name, Kind::Words, Kind::Meaning, Kind::Lag];
+
+/// The question of KIND about the checkout at ROOT, in the steps of the hub's methods: its view, then its reads.
+async fn asked(p: &Project, root: &Path, kind: Kind) -> hrafn::Freshness {
+    let v = p.view_for(root, false).await.unwrap();
+    match kind {
+        Kind::Name => {
+            let find = hrafn::symbols::Find {
+                name: "beta-run".into(),
+                mode: hrafn::symbols::Match::Exact,
+                kinds: Vec::new(),
+                glob: None,
+                scope: Scope::All,
+                k: 10,
+            };
+            let found = hrafn::symbols::find(p.store(), v.view, &find).await;
+            assert_eq!(found.unwrap().hits.len(), 1);
+        }
+        Kind::Words => {
+            let q = hrafn::exact::ExactQuery {
+                pattern: "beta-run".into(),
+                ..Default::default()
+            };
+            let read = p.store().snapshot_planned(v.view, hrafn::exact::need(&q));
+            assert!(!read.await.unwrap().snap.is_empty());
+        }
+        Kind::Meaning => {
+            let cache = p.cache(&ident()).await.unwrap();
+            p.embed_dirty(&cache, GATE_WAIT).await.unwrap();
+            ask(p).await;
+        }
+        Kind::Lag => {
+            let lag = p.lag_in(Some(&ident()), v.view).await.unwrap();
+            assert_eq!(lag.chunks_behind, lag.chunks_total, "no vector is made");
+        }
+    }
+    v.fresh
+}
+
+/// A linked worktree of FX, its rows made and its watch on.
+async fn worktree(b: &saman::Blocking, fx: &Fx) -> PathBuf {
+    let tree = fx.root.with_file_name("tree");
+    let named = tree.to_str().unwrap();
+    git(b, &fx.root, &["worktree", "add", "-q", "-b", "w", named]);
+    for _ in 0..2 {
+        fx.p.view_for(&tree, false).await.unwrap();
+        fx.p.settle_trees().await;
+    }
+    tree
+}
+
+/// A thread of a store that does nothing else until it is let go.
+struct Busy {
+    go: Sender<()>,
+    ended: saman::Task<()>,
+}
+
+impl Busy {
+    /// READ is given a closure that waits, and runs it on the thread.
+    async fn of<F>(read: impl FnOnce(Box<dyn FnOnce() + Send>) -> F) -> Busy
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let (here, is_here) = tokio::sync::oneshot::channel();
+        let (go, wait) = channel::<()>();
+        let ended = saman::spawn(
+            "test-busy",
+            read(Box::new(move || {
+                here.send(()).unwrap();
+                // the thread is no runtime's: it takes its own token. A test that failed lets it go too
+                let let_go = saman::entry(|b| saman::recv(b, &wait).is_ok());
+                assert!(let_go.is_ok(), "the thread takes the token");
+            })),
+        );
+        unheld("a read that needs a free thread", is_here)
+            .await
+            .unwrap();
+        Busy { go, ended }
+    }
+
+    /// The one thread that writes P's store.
+    async fn writer(p: &Project) -> Busy {
+        let thread = p.store().store_thread();
+        Busy::of(|wait| async move {
+            let held = thread.read(move |_| {
+                wait();
+                Ok(())
+            });
+            held.await.unwrap();
+        })
+        .await
+    }
+
+    async fn end(self) {
+        self.go.send(()).unwrap();
+        self.ended.await.unwrap();
+    }
+}
+
+/// F with the hub's clock standing still, so no limit passes: it ends only when nothing holds it.
+async fn unheld<F: std::future::Future>(what: &str, f: F) -> F::Output {
+    let got = real_bound(BOUND, f).await;
+    got.unwrap_or_else(|| panic!("{what} waits"))
+}
+
+/// The writer of the store is busy (a pass writes, a merge step, a checkpoint): each kind of question is answered, about
+/// the main checkout and about a worktree, and with no grammar too. (Every read but the text's plan was on the writer's
+/// thread: a question by name took 60 s in a first pass.)
+#[test]
+fn a_question_never_waits_for_the_writer() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+            let fx = fixture(b, vec![m], Path::new("/nonexistent"), 0).await;
+            let _tx = watched_proved(b, &fx.p);
+            joined(&fx.p).await;
+            let tree = worktree(b, &fx).await;
+            // the cache's file is made by its first use
+            fx.p.cache(&ident()).await.unwrap();
+            let writer = Busy::writer(&fx.p).await;
+            for root in [&fx.root, &tree, &fx.root, &tree] {
+                for kind in KINDS {
+                    let what = format!("{kind:?} of {}", root.display());
+                    let fresh = unheld(&what, asked(&fx.p, root, kind)).await;
+                    assert!(fresh.exact(), "{what}: {fresh:?}");
+                }
+            }
+            writer.end().await;
+            fx.p.settle_trees().await;
+
+            fx.p.store()
+                .parsers()
+                .replace(hrafn::chunk::ParserSet::text_only());
+            fx.p.refresh_now().await.unwrap();
+            for _ in 0..2 {
+                fx.p.view_for(&tree, false).await.unwrap();
+                fx.p.settle_trees().await;
+            }
+            let writer = Busy::writer(&fx.p).await;
+            for root in [&fx.root, &tree] {
+                let what = format!("words of {} with no grammar", root.display());
+                unheld(&what, asked(&fx.p, root, Kind::Words)).await;
+            }
+            writer.end().await;
+        })
+    })
+    .unwrap()
+}
+
+/// Four agents ask at one time while a pass runs, the index's own read takes its place, and one long question has a reader:
+/// each of the four is answered. The readers of a store are few, so the index has one place among them and no more.
+#[test]
+fn four_questions_at_once_are_answered_during_a_pass_and_a_long_question() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+            let fx = Arc::new(fixture(b, vec![m], Path::new("/nonexistent"), 0).await);
+            let _tx = watched_proved(b, &fx.p);
+            joined(&fx.p).await;
+            let tree = worktree(b, &fx).await;
+            let cache = fx.p.cache(&ident()).await.unwrap();
+            let hold = fx.p.hold_pass();
+            let running = pass(&fx);
+            unheld("the pass", hold.reached(1)).await;
+            let writer = Busy::writer(&fx.p).await;
+            let p = fx.p.clone();
+            let long = Busy::of(|wait| async move {
+                let read = p.store().handle().read(move |_| {
+                    wait();
+                    Ok(())
+                });
+                read.await.unwrap();
+            });
+            let long = long.await;
+            let p = fx.p.clone();
+            let own = Busy::of(|wait| async move {
+                let read = p.store().attach_cache(cache.path(), move |_| {
+                    wait();
+                    Ok(())
+                });
+                read.await.unwrap();
+            });
+            let own = own.await;
+            // a second read of the index's own waits for its place, not for a reader
+            let p = fx.p.clone();
+            let next = clock::spawn("test:own", async move { lacking(&p).await });
+
+            let four = async {
+                tokio::join!(
+                    asked(&fx.p, &fx.root, Kind::Name),
+                    asked(&fx.p, &tree, Kind::Words),
+                    asked(&fx.p, &tree, Kind::Meaning),
+                    asked(&fx.p, &fx.root, Kind::Lag),
+                )
+            };
+            unheld("one of four questions", four).await;
+            assert!(!next.is_finished(), "the index took a second reader");
+            for busy in [own, long, writer] {
+                busy.end().await;
+            }
+            hold.let_go();
+            unheld("the pass", running).await.unwrap();
+            unheld("the next read", next).await.unwrap();
+        })
+    })
+    .unwrap()
+}
+
+/// A question that comes while a long pass runs does not wait for it at all, and names the file that it knows to lack: a
+/// save that came during the pass and whose row waits for the store. The first question, when nobody can know yet that the
+/// pass is long, waits its short time.
+#[test]
+fn a_question_behind_a_long_pass_answers_at_once_and_names_the_saved_file() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = Arc::new(fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await);
+            fx.p.set_gate_wait(GATE_WAIT);
+            let tx = watched_proved(b, &fx.p);
+            joined(&fx.p).await;
+            let hold = fx.p.hold_pass();
+            let running = pass(&fx);
+            unheld("the pass", hold.reached(1)).await;
+            let writer = Busy::writer(&fx.p).await;
+            append(b, &fx.root, "core/alpha.el", SUITCASE);
+            heard(&fx.p, &tx, saved("core/alpha.el")).await;
+            let names = |fresh: &hrafn::Freshness| {
+                let lag = &fresh.lags[..];
+                assert_eq!(lag.len(), 1, "{fresh:?}");
+                assert_eq!(lag[0].why, hrafn::LagWhy::BasePass);
+                assert_eq!(lag[0].files, ["core/alpha.el"], "{fresh:?}");
+            };
+            let first = query(&fx);
+            for _ in 0..3 {
+                clock::advance(Duration::from_millis(10)).await;
+            }
+            assert!(!first.is_finished(), "a small edit is worth a short wait");
+            names(&limited(first).await);
+            for _ in 0..2 {
+                let next = fx.p.view_for(&fx.root, false);
+                names(&unheld("a question", next).await.unwrap().fresh);
+            }
+            writer.end().await;
+            hold.let_go();
+            unheld("the pass", running).await.unwrap();
+            answers_with_the_save(&fx).await;
+        })
+    })
+    .unwrap()
+}
+
+/// A file that the user's list denies is in no answer, and a lag is a part of the answer: its save during a long pass is
+/// not named, whether the save is still an event or marks the file for the next pass.
+#[test]
+fn a_lag_never_names_a_denied_file() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let none = Path::new("/nonexistent");
+            let fx = fixture(b, Vec::new(), none, 0).await;
+            let fx = reopen(b, fx, Vec::new(), none, 0, |root| {
+                let config = root.ancestors().nth(2).unwrap().join(".config/drgnx");
+                eitri::fs::create_dir_all(b, &config).unwrap();
+                let path = root.join("core/alpha.el");
+                let list = format!(
+                    r#"{{"version": 1, "entries": [{{"kind": "file", "path": "{}"}}]}}"#,
+                    path.display()
+                );
+                eitri::fs::write(b, config.join(norn::deny::DENY_FILE), list).unwrap();
+            });
+            let fx = Arc::new(fx.await);
+            fx.p.set_gate_wait(GATE_WAIT);
+            let tx = watched_proved(b, &fx.p);
+            joined(&fx.p).await;
+            for busy in [true, false] {
+                let hold = fx.p.hold_pass();
+                let running = pass(&fx);
+                unheld("the pass", hold.reached(1)).await;
+                let writer = match busy {
+                    true => Some(Busy::writer(&fx.p).await),
+                    false => None,
+                };
+                append(b, &fx.root, "core/alpha.el", SUITCASE);
+                heard(&fx.p, &tx, saved("core/alpha.el")).await;
+                let fresh = limited(query(&fx)).await;
+                assert!(!format!("{fresh:?}").contains("alpha"), "{fresh:?}");
+                if let Some(writer) = writer {
+                    writer.end().await;
+                }
+                hold.let_go();
+                unheld("the pass", running).await.unwrap();
+            }
+        })
+    })
+    .unwrap()
+}
+
+/// The first question about a worktree opens it and does not wait for that when the store is behind: the base answers and
+/// says that the worktree's rows are being made. The opening goes on, and a later question has them.
+#[test]
+fn a_question_does_not_wait_for_a_worktree_to_open() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = Arc::new(fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await);
+            fx.p.set_gate_wait(GATE_WAIT);
+            let _tx = watched_proved(b, &fx.p);
+            joined(&fx.p).await;
+            let tree = fx.root.with_file_name("tree");
+            let named = tree.to_str().unwrap();
+            git(b, &fx.root, &["worktree", "add", "-q", "-b", "w", named]);
+            let writer = Busy::writer(&fx.p).await;
+            let first = {
+                let (fx, tree) = (fx.clone(), tree.clone());
+                clock::spawn("test:query", async move {
+                    fx.p.view_for(&tree, false).await.unwrap()
+                })
+            };
+            until("the question answers", || first.is_finished()).await;
+            let v = first.await.unwrap();
+            assert_eq!(v.view, hrafn::View::Base);
+            assert!(v.worktree.is_some(), "it says which worktree it is about");
+            let whys: Vec<_> = v.fresh.lags.iter().map(|l| l.why).collect();
+            assert_eq!(whys, [hrafn::LagWhy::Seeding]);
+            assert!(fx.p.tree_status().await.unwrap().is_empty());
+
+            writer.end().await;
+            unheld("the opening", fx.p.settle_trees()).await;
+            assert_eq!(fx.p.tree_status().await.unwrap().len(), 1);
+            fx.p.set_gate_wait(BOUND);
+            let v = unheld("the next question", fx.p.view_for(&tree, false)).await;
+            let v = v.unwrap();
+            assert!(matches!(v.view, hrafn::View::Tree(_)), "{:?}", v.view);
+            assert!(v.fresh.exact(), "{:?}", v.fresh);
+        })
+    })
+    .unwrap()
+}
+
+/// The event of a proof that does not come costs one question its short wait, not every question: its file is taken away, and
+/// the next questions list the checkout instead. The event ends that when it comes after all.
+#[test]
+fn a_proof_that_does_not_come_is_waited_for_once() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = Arc::new(fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await);
+            fx.p.set_gate_wait(GATE_WAIT);
+            let cookies = Arc::new(Cookies::default());
+            let tx = watched_with(b, &fx.p, true, &cookies);
+            joined(&fx.p).await;
+            answered(&fx).await;
+            let asked = || cookies.asked.load(Ordering::SeqCst);
+            let lost = asked();
+            cookies.lost.store(true, Ordering::SeqCst);
+            limited(query(&fx)).await;
+            assert_eq!(asked(), lost + 1);
+            until("the file is taken away", || {
+                *saman::lock(&cookies.forgotten) == [lost]
+            })
+            .await;
+            for _ in 0..3 {
+                answered(&fx).await;
+            }
+            assert_eq!(asked(), lost + 1, "a second question waited for a proof");
+            append(b, &fx.root, "core/alpha.el", SUITCASE);
+            answers_with_the_save(&fx).await;
+
+            cookies.lost.store(false, Ordering::SeqCst);
+            let late = WatchEvent::Cookie {
+                tree: hrafn::MAIN_TREE.into(),
+                id: lost,
+            };
+            heard(&fx.p, &tx, late).await;
+            answered(&fx).await;
+            assert_eq!(asked(), lost + 2, "the watcher proves again");
+        })
+    })
+    .unwrap()
+}
+
+/// A question of the main checkout with the clock standing still: its answer is exact.
+async fn answered(fx: &Fx) {
+    let v = unheld("a question", fx.p.view_for(&fx.root, false)).await;
+    let fresh = v.unwrap().fresh;
+    assert!(fresh.exact(), "{fresh:?}");
 }

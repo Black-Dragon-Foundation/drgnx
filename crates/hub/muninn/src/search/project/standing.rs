@@ -69,13 +69,15 @@ impl Project {
             lags.push(Lagging::of(LagWhy::BasePass));
         }
         let (given, main) = (root.to_path_buf(), inner.base.clone());
-        let found = clock::blocking(move |b| tree_of(b, &given, &main))
-            .await
-            .map_err(io::Error::other)??;
-        let Some((root, git)) = found else {
+        let found = clock::blocking(move |b| {
+            tree_of(b, &given, &main)?
+                .map(|(root, git)| crate::search::key::checkout(b, &root, &git))
+                .transpose()
+        });
+        let Some(tree) = found.await.map_err(io::Error::other)?? else {
             return Ok((hrafn::View::Base, lags));
         };
-        let key = crate::search::key::worktree_key(&root, &git);
+        let key = tree.key;
         let row = inner
             .store
             .trees()

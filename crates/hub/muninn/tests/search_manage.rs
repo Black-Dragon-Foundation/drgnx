@@ -2066,8 +2066,8 @@ fn a_restart_after_a_stop_during_index_now_has_open_caches() {
     ]);
 }
 
-/// A project's store thread, held by a read until [`HeldStore::release`]: what is asked of the store meanwhile waits, in
-/// the order it was asked.
+/// A project's store thread, held until [`HeldStore::release`]: each write that is asked meanwhile waits, in the order it
+/// was asked. The questions' reads have threads of their own and do not wait.
 struct HeldStore {
     release: std::sync::mpsc::Sender<()>,
     done: saman::Task<urdr::Result<()>>,
@@ -2077,9 +2077,9 @@ impl HeldStore {
     async fn of(p: &Project) -> HeldStore {
         let (held_tx, held) = tokio::sync::oneshot::channel();
         let (release, release_rx) = std::sync::mpsc::channel::<()>();
-        let reader = p.store().handle().clone();
+        let writer = p.store().store_thread();
         let done = saman::spawn("test-hold-store", async move {
-            reader
+            writer
                 .read(move |_| {
                     held_tx.send(()).unwrap();
                     // the store thread is no runtime's: it takes its own token

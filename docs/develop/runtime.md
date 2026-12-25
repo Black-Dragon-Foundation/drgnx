@@ -1381,10 +1381,18 @@ small reads and one `stat`).
   it the gate asks the store again what waits: a file that changed under its pass, or a change that came meanwhile, is a
   lag (`base-pass`, with the files).
 - A tree: `seeding` is seeded; one whose stamp (`tree.head`, `tree.index_stat`) differs from the stamp now, or whose rows do
-  not have the need, is re-diffed. The gate waits for the tree's jobs (seed, re-diff, re-checks) at most `GATE_WAIT` (2 s)
-  in all. A seed that has not ended leaves the base answering (lag `seeding`); a check that has not ended leaves the stored
-  rows (lag `checking`). A job of the tree that failed is a doubt, so each query checks the tree again until a seed or a
-  check ends well.
+  not have the need, is re-diffed. A seed that has not ended leaves the base answering (lag `seeding`); a check that has not
+  ended leaves the stored rows (lag `checking`). A job of the tree that failed is a doubt, so each query checks the tree
+  again until a seed or a check ends well.
+- **A question does not wait for long work.** `GATE_WAIT` (150 ms) is the most that one question waits in all, for its
+  proofs and for small edits, and the event that they are written ends the wait. A pass runs as a job of its own: the
+  question that started it does not hold it, and a question that finds one at work waits for nothing. What is complete
+  answers, and the lag says what is not. When only files changed since the rows were current, the record knows which
+  (`Tracks::lacks`, up to 64), and the lag names them.
+- **A worktree opens in the background.** The first question about it starts the opening (its row, its watch, its seed). When
+  that does not end in the question's time, the base answers with the lag `seeding` and the name of the worktree.
+- **A proof that does not come** costs one question. Its cookie file is removed, the log says it once with the cause, and the
+  tree is listed for each question until the cookie's event comes after all or the tree joins the watcher again.
 - The watcher says the truth about itself. A directory gone before its watch was added (`ENOENT`) is skipped, not a
   loss. A real loss (`ENOSPC`, another error) sends `WatchEvent::Lost{tree, why}`: the watcher drops the tree from its
   router, and the record has the loss before the event is in the queue, so a full queue (one `Overflow`) cannot drop it.
@@ -1454,13 +1462,13 @@ so one vector serves every repo, clone, branch and worktree that has the text.
   quantizes; `put_quantized` writes rows already in the stored form (a vector pack's). `has` and `get` read by key.
 - **`last_used` is a logical clock**: one more than the largest in the file, set by a write and by a holder's taking
   or dropping the key (see the collection, below).
-- **Read through the repo store.** `CodeStore::attach_cache(path, f)` runs F on the store's connection with the cache
+- **Read through the repo store.** `CodeStore::attach_cache(path, f)` runs F on a reader's connection of the store with the cache
   attached read-only as `vc` (`file:…?mode=ro`; an attach is outside any transaction, so only reads attach), and
   `missing`, `lag` and the vector route attach the cache they are given themselves. The scan
   (`query::NEAREST_SQL`, `select key, vec from vc.chunk_vec`) reads the whole cache's sign bits and keeps the keys
   that are this store's own (`REPO_KEYS_SQL`), so another repo's vector is never a hit and never takes a place in
-  the best `SCAN`; a vector of other dims has another length and is left out. The query memo's generation includes
-  the attached file and its `data_version`, so a commit of the cache's writer ends what a query keeps (the reference
+  the best `SCAN`; a vector of other dims has another length and is left out. The query memo's key includes
+  the cache's version (`VectorCache::version`), so a commit of the cache's writer ends what a query keeps (the reference
   graphs, which read no vector, stay).
 - **In the hub** (`search::caches`), `Caches::shared(state)` is the state's one set of caches in the process: `get(id)`
   opens a fingerprint's writer on first use, and the projects' tier 2 fills it (`missing(store, &cache, n)`, then
@@ -2282,9 +2290,9 @@ hub's clock) without one, and started again, once, when it dies inside a request
   `chunk_embed`, name prefixes on `symbol_name_nc` (`like` ignores case, so the index has the same collation), path
   tokens on `file`, and the vector scan reads the cache's `chunk_vec` alone, looking a key's chunks up only for a
   vector that can enter the best 200. Each is a plan test in `hrafn/tests/query.rs`. The lag's counts and the vectors'
-  sign bits are kept between two changes of the store or the cache (`hrafn/src/memo.rs`: the store thread's own
-  changes, SQLite's `data_version` for another connection's commits, and the attached cache's file and
-  `data_version`), so a query between two index writes reads neither again: at 100,000 chunks they were 38 and
+  sign bits are kept between two changes of the store or the cache (`hrafn/src/memo.rs`: the key is the version
+  of each file, `urdr::Handle::version`, which the file's one writer raises with each commit; a query takes the versions
+  before its read begins, so a kept value is never older than its key), so a query between two index writes reads neither again: at 100,000 chunks they were 38 and
   28 ms of each query. `what_a_query_keeps_ends_at_the_next_write` pins that a write ends them. Store schema 2 adds the two indexes; schema 3 widens `chunk_embed` to `(embed, key, path, blob)` and the path list reads the base's `file` rows by primary key.
 - **The methods (`search/methods.rs`).** `Hub` (`Front::search`) opens a project on first use of its root and runs its
   driver (`Project::tick` when the watcher pushes an event, and when the quiet period of a save or git change taken is

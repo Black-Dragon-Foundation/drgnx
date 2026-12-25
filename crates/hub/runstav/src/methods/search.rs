@@ -241,7 +241,9 @@ impl QueryViewLag {
     /// The lag in words: why, then the paths it names and how many more.
     pub fn text(&self) -> String {
         let why = match self.why.as_str() {
-            "seeding" => "the worktree's first rows are being made, the base answers",
+            "seeding" => {
+                "the worktree is opened now and its first rows are being made, the base answers"
+            }
             "seed-base-moved" => {
                 "the worktree's seed gave up: the base kept moving under it; the base answers"
             }
