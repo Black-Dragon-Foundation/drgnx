@@ -85,3 +85,50 @@ fn a_jobs_service_killed_at_a_start_never_runs_the_command_two_times() {
     })
     .unwrap();
 }
+
+// J7 proof 2 at the record window itself: the launch is held just before and just after the job's process is kept in the
+// store, and the service is killed there. The command waits for that record. With no record the job still waits, and the
+// next service runs it, one time; with the record and no word to go, the job ends and the command never runs
+#[test]
+fn a_jobs_service_killed_at_the_record_of_a_launch_runs_the_command_at_most_once() {
+    saman::entry(|b| {
+        let mut root = Root::new(b);
+        let held = root.dir.path().join("held");
+        eitri::fs::create_dir_all(b, &held).unwrap();
+        let named = held.to_string_lossy().into_owned();
+        root.extra
+            .push(("DRGNX_TEST_LAUNCH_HELD".to_string(), named));
+        let socket = root.socket(b);
+        let mut hub = Hub::start(b, &root, 2);
+        hub.wait_ready(b, &socket);
+        let at = root.dir.path().join("h");
+        for (point, runs) in [("before-record", 1), ("after-record", 0)] {
+            let mark = at.join(format!("ran-{point}"));
+            let pid = service(b, &socket, 0).expect("the jobs service runs");
+            let window = held.join(point);
+            eitri::fs::write(b, &window, "").unwrap();
+            let script = format!("echo ran >> '{}'", mark.display());
+            let start = json!({"argv": ["sh", "-c", script], "cwd": at, "name": point});
+            let asked = send(b, &socket, "exec/start", start);
+            wait_with_hub(&hub, b, "the launch is at the window", 30, |_| {
+                (!eitri::fs::present(b, &window)).then_some(())
+            });
+            assert_eq!(lines(b, &mark), 0, "{point}: it ran before its record");
+            kill(pid);
+            drop(asked);
+            let what = "the service runs again and no job waits or runs";
+            wait_with_hub(&hub, b, what, 60, |last| {
+                let all = service(b, &socket, pid).and_then(|_| jobs(b, &socket));
+                *last = format!("{all:?}");
+                all.is_some_and(|all| {
+                    all.iter()
+                        .all(|j| j["status"] != "queued" && j["status"] != "running")
+                })
+                .then_some(())
+            });
+            assert_eq!(lines(b, &mark), runs, "{point}: the command's own count");
+        }
+        hub.end(b);
+    })
+    .unwrap();
+}
