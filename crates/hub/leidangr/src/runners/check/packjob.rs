@@ -3,6 +3,7 @@
 
 use forseti::caches::{CacheSpec, Sharing};
 use forseti::{ArtifactUse, Canon, Derived, Expect, JobSpec, Keep, Kind, Range, Role, Weight};
+use hofr::ManifestEntry;
 use serde::{Deserialize, Serialize};
 
 use crate::runners::queue::Suite;
@@ -71,6 +72,10 @@ pub struct PackJob {
     /// The stage's `may-build`: it may compile over its build's result.
     #[serde(default)]
     pub may_build: bool,
+    /// The script of the stage's preset that stops its tool at the first compile (the preset's `fresh-only`), for a stage that
+    /// starts from a build and may not compile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_only: Option<String>,
     /// The plain substrings of its preset's `[results] compile-errors` that the last line of a red job's output holds when
     /// the tree does not compile ([`forseti::classify::last_line_says`]).
     #[serde(default)]
@@ -305,6 +310,25 @@ pub(super) fn trace_spec(
     facts.sort();
     facts.dedup();
     Some(forseti::recorded::TraceSpec { facts, tables })
+}
+
+/// The key of the result that a job of STAGE_ID with DERIVED leaves over the tree FILES; empty for one with no pooled output.
+pub(super) fn result_key(
+    derived: &Derived,
+    stage_id: &forseti::stage::StageId,
+    files: &[ManifestEntry],
+) -> String {
+    match derived.outputs.is_empty() || derived.unpooled {
+        true => String::new(),
+        false => stage_id.whole_key(files),
+    }
+}
+
+/// The `fresh-only` script of E's preset, for a stage that starts from a build and may not compile.
+pub(super) fn stop_script(e: &vordr::jobs::Entry) -> Option<String> {
+    let may_not_compile = e.outputs_from.is_some() && !e.may_build;
+    let preset = e.preset.as_deref().filter(|_| may_not_compile)?;
+    vordr::preset::builtin(preset)?.fresh_only
 }
 
 #[cfg(test)]

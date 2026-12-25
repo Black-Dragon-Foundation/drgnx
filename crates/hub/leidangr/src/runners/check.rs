@@ -907,9 +907,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     // the blob ids of the lock files its outputs reuse by: the runner's admission and its launch key the pool folder from
     // the same ids ([`forseti::outputs::lock_blobs`])
     derived.lock_blobs = forseti::outputs::lock_blobs(&derived.outputs, cx.facts.listing);
-    if !derived.outputs.is_empty() && !derived.unpooled {
-        derived.result_key = stage_id.whole_key(cx.facts.files);
-    }
+    derived.result_key = packjob::result_key(&derived, &stage_id, cx.facts.files);
     // a traced stage: the recorder's settings, and the digest of the listing that its runner checks its slot against
     derived.trace = trace;
     if derived.trace.is_some() {
@@ -1009,6 +1007,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         compiles: e.compiles.clone(),
         outputs_from: e.outputs_from.clone(),
         may_build: e.may_build,
+        fresh_only: packjob::stop_script(e),
         compile_errors,
         // a timing run measures, so it never skips
         units: if timing || unrecorded {
