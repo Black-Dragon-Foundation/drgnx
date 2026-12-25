@@ -6219,7 +6219,8 @@ whole part against its sum (a bad sum removes the part); a file is tried `jobs.s
 `Registry::serve_cfg` reads them (through `Queue::machine_settings`) into `--reserve-mib` and `--reserve-threads` at every
 start; `runners/add` and `runners/set` (`reserve_mib`, `reserve_threads`) write them through the one `ReserveWriter` the
 hub gives the registry (the user's own `jobs.sizing` table, `machine.<NAME>` only; a new profile without a reserve takes
-both keys out). A record an older hub kept with a `reserve_mib` is moved by `Registry::move_reserves` at the first
+both keys out). The registry is in the jobs service, whose writer asks the hub (`jobs-port/reserve-write`) and returns
+when the service has the settings of that write. A record an older hub kept with a `reserve_mib` is moved by `Registry::move_reserves` at the first
 `connect_all`: copied into the setting when it has none, then cleared from the record; one that cannot be written stays in
 its record. A runner with a
 stale mark is given the bundle again by `Registry::retry_stale`, which `redial_lost` runs every `STALE_RETRY` (ten
@@ -6227,6 +6228,8 @@ minutes). `runners/upgrade` (`runner upgrade NAME`) stays as the override: it li
 again, and answers the copy's failure as its error. The old bundle goes at the runner's
 next cleanup (`serve::cleanup::plan`: older than its own and not in use). At the hub's start every record is linked in the background (`runners::methods::start`); one that can't be
 reached stays recorded and shows `not connected`, and `Registry::redial_lost` dials a lost link again on its backoff.
+The jobs service holds the links, so it runs that loop. In a test build, the service takes the folder of played runners
+that the hub would take; a release build has no such switch.
 Each change of a runner (`add`, `set`, `check`, `bench`, `pause`, `upgrade`, `remove`, a link at the start, a redial)
 runs as one turn of that runner's own owner (`Registry::turn`, one `registry::turns::Turns` per name). `pause`, `resume`,
 `set`, `bench` and `unbench` wait at most 45 s (`turns::TURN_WITHIN`, under the 60 s bound of their caller): then they

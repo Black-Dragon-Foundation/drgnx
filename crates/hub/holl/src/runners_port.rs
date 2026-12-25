@@ -271,6 +271,13 @@ impl Hub {
                     settings: *front.settings.view_changes().borrow(),
                 }))
             }
+            hub::RESERVE_WRITE => {
+                let p: port::ReserveWrite = params(data)?;
+                crate::runners::methods::write_reserve(front.settings.clone(), p.machine, p.edit)
+                    .await
+                    .map_err(failed)?;
+                answer(*front.settings.view_changes().borrow())
+            }
             hub::CHECKS_SHOWN => answer(Host::checks_shown(front).await.map_err(failed)?),
             hub::CONTAINER_CAPS => answer(Host::container_caps(front).await.map_err(failed)?),
             hub::KEY_AUDIT => answer(Host::key_audit(front).await.map_err(failed)?),
