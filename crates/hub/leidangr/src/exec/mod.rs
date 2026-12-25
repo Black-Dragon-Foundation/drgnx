@@ -789,6 +789,11 @@ pub struct Pending {
 }
 
 impl Pending {
+    /// The folder that the job runs in.
+    pub(crate) fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
     fn of(spec: &ExecSpec) -> Pending {
         Pending {
             session: spec.starter.session(),
@@ -2160,7 +2165,8 @@ impl Runner {
         at: u64,
         sink: feed::Sink,
     ) -> Result<feed::Subscribed, Error> {
-        let (Some(i), Some(row)) = (self.inner.get(), self.get(id).await) else {
+        let row = self.get(id).await.map_err(wire_of)?;
+        let (Some(i), Some(row)) = (self.inner.get(), row) else {
             return Err(no_job(id));
         };
         let path = i.dir(id).join("log");
@@ -2195,7 +2201,7 @@ impl Runner {
         }
         // the job may have ended between the row and the registration: its end was told to no one then
         if status.is_none()
-            && let Some(now) = self.get(id).await
+            && let Some(now) = self.get(id).await.map_err(wire_of)?
             && ended(now.status)
         {
             saman::lock(&i.log_watches).remove(id);

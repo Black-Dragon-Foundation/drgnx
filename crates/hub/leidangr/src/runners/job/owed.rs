@@ -35,7 +35,7 @@ impl OpenWork {
     pub fn is_in(&self, top: &Path) -> bool {
         let live = |e: &Entry| {
             e.job.phase.ended().is_none()
-                && (e.job.pending.as_ref()).is_some_and(|p| p.cwd.starts_with(top))
+                && (e.job.pending.as_ref()).is_some_and(|p| p.cwd().starts_with(top))
         };
         self.owed.values().any(|cwd| cwd.starts_with(top)) || self.live.values().any(live)
     }
@@ -68,7 +68,7 @@ impl Store {
         if self.verdict(&j.id).is_some() {
             return;
         }
-        let Some(cwd) = j.pending.as_ref().map(|p| p.cwd.clone()) else {
+        let Some(cwd) = j.pending.as_ref().map(|p| p.cwd().to_path_buf()) else {
             return;
         };
         let owed = Owed {

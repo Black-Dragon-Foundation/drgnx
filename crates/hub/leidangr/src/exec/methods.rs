@@ -292,6 +292,10 @@ async fn started(r: &Runner, id: String) -> Started {
         let why = r
             .get(&id)
             .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("job {id}: why it waits is not read: {e}");
+                None
+            })
             .and_then(|row| {
                 row.waiting
                     .or(row.machine.map(|m| format!("it runs on {m}")))
