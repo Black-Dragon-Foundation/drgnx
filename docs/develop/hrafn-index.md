@@ -260,7 +260,9 @@ stays for the next pass, also when it is due for everything. No clock takes part
 Size-tiered, in steps (`ngram::merge::step`), each one transaction: `begin` picks eight segments of one tier and makes a
 `building` segment; each chunk copies the next grams of the inputs, leaving out the ids of blobs no file names (and
 deleting those blobs' rows in the same transaction, so a blob that comes back is indexed afresh under a new id); the swap
-makes it `live` and the inputs `dropped`; later chunks delete the dropped rows. No epoch moves. A `building` segment a
+makes it `live` and the inputs `dropped`; later chunks delete the dropped rows. A step that copies or deletes ends after
+2 MiB, counted in pages, because each posting row is a page of the log: so no step holds the store's writer for long, and
+the log stays below its limit. No epoch moves. A `building` segment a
 kill left is deleted at open.
 
 **Who runs the merge.** Every write adds one segment: a pass, a save, and each job of a worktree's overlay (seed, re-diff,
