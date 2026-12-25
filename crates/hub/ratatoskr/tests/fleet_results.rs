@@ -86,7 +86,15 @@ fn until<T>(
     let mut last = String::new();
     let from = stund::real::instant();
     let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        skuld::wait_until(what, secs, || look(&mut last))
+        skuld::wait_until(what, secs, || {
+            let got = look(&mut last);
+            // a look over SSH takes as long as many steps of the window: here the wall clock counts
+            assert!(
+                got.is_some() || from.elapsed().as_secs() < secs,
+                "{what}: {secs} s"
+            );
+            got
+        })
     }));
     match waited {
         Ok(t) => {
@@ -94,8 +102,10 @@ fn until<T>(
             t
         }
         Err(_) => {
+            let root = &p.on.runner_root;
             annall::eline!(
-                "-- {what}: not within {secs} s\nthe last answer: {last}\n{}\n{}",
+                "-- {what}: not within {secs} s\nthe last answer: {last}\nthe register: {}\n{}\n{}",
+                on_r1(b, &format!("cat {root}/register.json | head -c 20000")),
                 hub_log(b, &p.on.root),
                 serve_log(b, &p.on.runner_root)
             );
