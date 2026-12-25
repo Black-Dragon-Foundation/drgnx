@@ -204,7 +204,7 @@ fn a_job_that_the_hub_holds_for_the_disk_has_the_free_space_check() {
 #[test]
 fn a_pass_makes_the_room_of_a_held_job_or_removes_nothing_for_it() {
     saman::entry(|b| {
-        for (free_gb, goes) in [(50, false), (299, true)] {
+        for (free_gb, goes) in [(95, false), (299, true)] {
             let d = tempfile::tempdir().unwrap();
             let (mut s, _out, calls, _) = serve(b, d.path());
             hello(b, &mut s);
