@@ -464,6 +464,12 @@ pub(in crate::runners) async fn records_in(
         .map_err(super::writer::of_store)
 }
 
+/// Test: the records of ended jobs that the lists asked for ([`crate::runners::queue::Queue::ended_records`]) in this process (a test is its
+/// own process).
+#[cfg(test)]
+pub(crate) static RECORDS_ASKED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// N rows of the store's memory read: one unit each of the control plane's work meter (prevention D, the scale check),
 /// so an owner turn that reads every job counts the jobs. The SQL reads run on the writer thread, in no owner turn.
 fn rows_read(n: usize) {
@@ -1049,13 +1055,18 @@ impl Store {
     }
 
     /// The ended jobs for a list: the records of those whose end is not committed yet (the owner's word, and no wait for
-    /// the writer), and the ids of the others, whose records the file holds.
-    pub(in crate::runners) fn ended_for_list(&self) -> (Vec<Arc<Job>>, Vec<String>) {
+    /// the writer), and the facts of the others, whose records the file holds.
+    pub(in crate::runners) fn ended_for_list(&self) -> (Vec<Arc<Job>>, Vec<super::EndedFacts>) {
         let acked = self.acked();
         let (mut here, mut in_file) = (Vec::new(), Vec::new());
         for (id, (seq, g)) in saman::lock(&self.ended).iter() {
             if *seq <= acked {
-                in_file.push(id.clone());
+                in_file.push(super::EndedFacts {
+                    id: id.clone(),
+                    submitted: g.submitted,
+                    session: g.session.clone(),
+                    listed: g.listed,
+                });
             } else if let Some(j) = g.job() {
                 here.push(Arc::new(j));
             }

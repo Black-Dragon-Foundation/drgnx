@@ -77,6 +77,47 @@ fn a_list_of_all_takes_no_ended_record_from_the_owner() {
     .unwrap();
 }
 
+/// A page of the list reads the records of its own jobs only, and one more that tells that jobs follow.
+#[test]
+fn a_page_of_the_list_reads_only_its_records() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let r = one_slot(b, d.path());
+            let mut newest_first = vec![];
+            for _ in 0..5 {
+                let id = r.start(agents(d.path(), "true")).await.unwrap();
+                ended(&r, &id).await;
+                newest_first.insert(0, id);
+            }
+            let mut page = runstav::page::Page {
+                limit: 2,
+                after: None,
+            };
+            let before = crate::runners::job::store::RECORDS_ASKED
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let (rows, info) = r.list_page(None, false, &page, "t").await.unwrap();
+            let read = crate::runners::job::store::RECORDS_ASKED
+                .load(std::sync::atomic::Ordering::Relaxed)
+                - before;
+            assert_eq!(read, 3, "records read for a page of two");
+            let ids: Vec<_> = rows.iter().map(|row| row.id.clone()).collect();
+            assert_eq!(ids, newest_first[..2]);
+            assert_eq!(info.remaining, Some(3));
+            let next = info.next.expect("jobs follow");
+            page = runstav::page::Page::resolve(Some(2), Some(&next), 2, 2, "t").unwrap();
+            let (rows, info) = r.list_page(None, false, &page, "t").await.unwrap();
+            let ids: Vec<_> = rows.iter().map(|row| row.id.clone()).collect();
+            assert_eq!(ids, newest_first[2..4]);
+            assert_eq!(info.remaining, Some(1));
+            r.stop_tasks().await;
+            blocking(b, move |b| r.shutdown_queue(b));
+        });
+    })
+    .unwrap();
+}
+
 /// The records of ended jobs come from a reader of the store's file, so a read of them does not stand in the writer's
 /// line: a writer that takes no batch (a slow disk) holds no list and no read of an ended job.
 #[test]

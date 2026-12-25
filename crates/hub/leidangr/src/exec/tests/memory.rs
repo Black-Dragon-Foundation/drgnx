@@ -110,7 +110,18 @@ fn many_ended_jobs_stay_within_their_memory() {
             let t = crate::clock::real_now();
             assert!(!r.list(None, false).await.unwrap().is_empty());
             let all = t.elapsed();
-            let times = format!("restart {restart:?}, jobs {jobs:?}, jobs why {why:?}, list of all {all:?}");
+            // what `exec/list` reads: the first page
+            let first = runstav::page::Page {
+                limit: 50,
+                after: None,
+            };
+            let t = crate::clock::real_now();
+            let (rows, _) = r.list_page(None, false, &first, "t").await.unwrap();
+            assert_eq!(rows.len(), 50);
+            let page = t.elapsed();
+            let times = format!(
+                "restart {restart:?}, jobs {jobs:?}, jobs why {why:?}, list of all {all:?}, its first page {page:?}"
+            );
             let held = (
                 Arc::downgrade(inner.queue.read_jobs().last().unwrap()),
                 Arc::downgrade(&inner.queue),

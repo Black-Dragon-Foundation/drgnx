@@ -700,7 +700,7 @@ impl Queue {
     /// The jobs of a listing and each live one's row and facts ([`Queue::listed`]): the store's own bodies, none copied.
     pub(super) fn listed_in(&self, st: &mut Core, live_only: bool, now: u64) -> JobList {
         // a canary is no job of the live list, and it is one of the list of all
-        let (jobs, ended): (Vec<Arc<jb::Job>>, Vec<String>) = if live_only {
+        let (jobs, ended): (Vec<Arc<jb::Job>>, Vec<jb::EndedFacts>) = if live_only {
             (st.store.live_arcs(), Vec::new())
         } else {
             let mut jobs = st.store.unended_arcs();

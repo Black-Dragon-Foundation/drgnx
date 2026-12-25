@@ -29,9 +29,28 @@ pub struct Gone {
     pub no_tree: Option<By>,
     /// [`Job::red_ends`].
     pub reds: Vec<RedEnd>,
+    /// When it entered the store: a list's order.
+    pub submitted: u64,
+    /// It is a row of the lists: a job with a start request, or an artifact's build.
+    pub listed: bool,
     /// The list of the artifacts it used, one list for every job that used the same.
     artifacts: Arc<Vec<forseti::ArtifactUse>>,
     record: Record,
+}
+
+/// Whether J is a row of the lists: a job with no start request is one only when it is an artifact's build.
+pub(crate) fn listed(j: &Job) -> bool {
+    j.pending.is_some() || j.kind == Kind::Build
+}
+
+/// What a list needs of an ended job whose record the file holds, so that only a page's records are read.
+#[derive(Clone, Debug)]
+pub struct EndedFacts {
+    pub id: String,
+    pub submitted: u64,
+    pub session: Option<String>,
+    /// [`Gone::listed`].
+    pub listed: bool,
 }
 
 #[derive(Debug)]
@@ -75,6 +94,8 @@ impl Gone {
             keys: j.place.keys.clone(),
             selects_rows,
             no_tree,
+            submitted: j.submitted,
+            listed: listed(&j),
             reds,
             artifacts,
             record: pack(j),
@@ -100,5 +121,135 @@ impl Gone {
         };
         j.spec.artifacts = self.artifacts.clone();
         Some(j)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runners::job::phase::{End, How, Stop};
+    use crate::runners::job::testkit::job;
+    use serde_json::json;
+
+    // [D] pure: the entry of an ended job gives its record back whole, but the pack that an ended job drops. Every field
+    // holds a value of its own, so a field that the entry loses changes the record; the pattern names every field, so a new
+    // one fails to compile here until it has its value
+    #[test]
+    fn the_entry_of_an_ended_job_gives_its_record_back_whole() {
+        let mut j = job("xa", &["xb"]);
+        let Job {
+            id: _,
+            kind,
+            session,
+            own,
+            submitted,
+            spec,
+            place,
+            pending,
+            input,
+            builds,
+            stage,
+            shared_why,
+            placed_why,
+            room,
+            proc,
+            exit,
+            oom_grants,
+            evictions,
+            stalls,
+            infra_requeues,
+            frozen_attempt,
+            freeze_reruns,
+            lends,
+            reds,
+            words,
+            attempt,
+            phase,
+        } = &mut j;
+        *kind = Kind::Build;
+        *session = Some("s1".into());
+        *own = forseti::Priority::P2;
+        *submitted = 7;
+        spec.artifacts = Arc::new(vec![
+            serde_json::from_value(json!({
+                "name": "art", "kind": "image", "use_": "image", "key": "0".repeat(64),
+            }))
+            .unwrap(),
+        ]);
+        place.keys = vec!["KEY".into()];
+        place.tag = Some("t1".into());
+        place.pack = Some(crate::runners::check::PackJob {
+            stage: "clippy".into(),
+            compiles: "w".into(),
+            ..Default::default()
+        });
+        *pending = Some(
+            serde_json::from_value(json!({
+                "session": "s1", "cwd": "/w", "worktree": "/w", "argv": ["make"], "timebox_s": 1.5,
+                "kind": "command", "container": null,
+            }))
+            .unwrap(),
+        );
+        *input = Some("in".into());
+        *builds = Some("art".into());
+        *stage = Some(StageRef {
+            digest: "d".into(),
+            tree: "t".into(),
+        });
+        *shared_why = Some("why".into());
+        *placed_why = Some("placed".into());
+        *room = Some(crate::runners::job::Room {
+            reserve_mib: 1,
+            cores: 2,
+            expected_s: 3.5,
+            since: 4,
+            priority: forseti::Priority::P2,
+        });
+        *proc = Some(
+            serde_json::from_value(json!({
+                "pid": 7, "start_time": 8, "pgid": 9, "boot_id": "b", "keyed": true, "at": 1.5,
+            }))
+            .unwrap(),
+        );
+        *exit = Some(3);
+        *oom_grants = vec![forseti::OomGrant {
+            cap_mib: 5,
+            jobs: 6,
+        }];
+        *evictions = 1;
+        *stalls = 2;
+        *infra_requeues = 3;
+        *frozen_attempt = Some(4);
+        *freeze_reruns = 5;
+        *lends = vec![(
+            1,
+            serde_json::from_value(json!({"outcome": "private", "reason": "io"})).unwrap(),
+        )];
+        *reds = vec![RedEnd {
+            input: Some("before".into()),
+            error: "boom".into(),
+        }];
+        // the pack's two words take its place at the end
+        *words = None;
+        *attempt = 2;
+        *phase = Phase::Ended(End {
+            verdict: forseti::Verdict::Red,
+            at: 11,
+            how: How::Cancelled(Stop {
+                by: "you".into(),
+                at: 11,
+            }),
+            failure: None,
+            cache: None,
+            phases: vec![],
+        });
+        let mut want = j.clone();
+        want.drop_work();
+        let gone = Gone::of(j, 9);
+        assert_eq!(gone.job(), Some(want.clone()));
+        assert_eq!(
+            (gone.rev, gone.attempt, gone.reds.clone()),
+            (9, 2, want.red_ends())
+        );
     }
 }

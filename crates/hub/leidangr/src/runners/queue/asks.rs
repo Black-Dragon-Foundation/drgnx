@@ -1066,6 +1066,8 @@ impl Queue {
 
     /// The records of the ended jobs IDS, whose ends are committed, from the file: the pages of a list of all.
     pub async fn ended_records(&self, ids: Vec<String>) -> villa::Result<Vec<QJob>> {
+        #[cfg(test)]
+        jb::store::RECORDS_ASKED.fetch_add(ids.len(), std::sync::atomic::Ordering::Relaxed);
         let reader = self
             .ask_owner(move |_, _, st| st.store.reader())
             .await?
