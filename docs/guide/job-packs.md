@@ -359,8 +359,10 @@ fills `{scope-features}` with the features of the packages in the scope. The rul
 **Stop at a compile error.** `compiles = "WORD"` on a stage says that it compiles the same code as each other stage with the
 same WORD. When one of them ends red because the tree does not compile, the others of the same check stop, or do not start:
 their result is the same. `jobs why` says `not run: the tree does not compile` with the stage and the job that found it. A
-stopped stage is not red and makes no pass record. Nothing stops for a lint, for a test that fails, or in a gate, which shows
-everything in one run; a job that another check waits for goes on. Give code for another platform another WORD.
+stopped stage is not red, makes no pass record and is no evidence for a task; the check as a whole is red (exit 1). A stage
+that needs the red one does not start and ends in the same way, in a gate too. Nothing else stops in a gate, which shows
+everything in one run, and nothing stops for a lint or for a test that fails; a job that another check waits for goes on.
+Give code for another platform another WORD.
 
 A preset says how a job shows this, in `[results]`: `compile-errors` is a list of plain words, and the last line of a red
 job must hold one. The `cargo` preset writes that line in `used-report`, so for a stage with `prune = true`; a stage without

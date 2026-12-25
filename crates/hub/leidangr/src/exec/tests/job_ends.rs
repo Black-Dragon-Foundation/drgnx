@@ -7,6 +7,49 @@ use super::*;
 use crate::runners::job::{Failure, Phase};
 use runstav::methods::runners::EndReason;
 
+/// A task's job that did not run because its tree does not compile is no evidence: it is no red of its own. A job that a
+/// person stopped is still the task's `red`.
+#[test]
+fn a_job_not_run_because_the_tree_does_not_compile_is_no_evidence() {
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            use crate::runners::job::phase::By;
+            let d = tempfile::tempdir().unwrap();
+            let w = d.path().join("w");
+            repo_with_a_commit(b2, &w);
+            let r = open(b2, d.path());
+            let first = spec(Starter::User, &w, "sleep 60", Duration::from_secs(60));
+            let first = r.start(first).await.unwrap();
+            let mut kinds = vec![];
+            for person in [true, false] {
+                // it waits for the first job, so its stop ends it at once
+                let mut s = spec(Starter::User, &w, "true", Duration::from_secs(30));
+                s.place.needs = vec![first.clone()];
+                let id = r.start(s).await.unwrap();
+                if person {
+                    r.stop(&id).await.unwrap();
+                } else {
+                    let inner = r.inner.get().unwrap();
+                    let by = By::DoesNotCompile {
+                        stage: "clippy".into(),
+                        job: "x1".into(),
+                    };
+                    let now = crate::clock::wall_secs() as u64;
+                    inner.queue.stop_by_hub_on_owner(&id, by, now).unwrap();
+                    // the owner's next pass gives the end to the job layer, which records it
+                    inner.pump();
+                }
+                assert_eq!(ended(&r, &id).await.status, ExecStatus::Stopped);
+                let ev = crate::exec::ends::of_job(&r, &id, "task:J#1").await;
+                kinds.push(ev.map(|e| e.kind));
+            }
+            assert_eq!(kinds, [Some("red".to_string()), None]);
+            r.stop(&first).await.unwrap();
+        })
+    })
+    .unwrap();
+}
+
 /// A job that runs `sleep` for the test, ended in the store with VERDICT and its record not written (the job layer's
 /// `finish` is held off): what a hub that stopped between the store's end and its record leaves.
 async fn ended_unrecorded(r: &Runner, d: &Path, verdict: forseti::Verdict) -> String {

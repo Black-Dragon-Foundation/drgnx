@@ -12,7 +12,7 @@ use super::super::attempts::Attempt;
 use super::super::fitness::Fitness;
 use super::super::sync::Frozen;
 use super::passes::Listed;
-use super::phase::{End, Held, How, Job, Kind, Phase};
+use super::phase::{End, Held, Job, Kind, Phase};
 use super::publish::{Cmd, Outcome, Request, STORE};
 use super::transition::{self, Ctx, Effect, Event};
 #[cfg(any(test, feature = "test-support"))]
@@ -1206,7 +1206,9 @@ impl Store {
             };
             match need.phase.ended() {
                 Some(e) if !transition::passed(&e.verdict) => {
-                    failed.get_or_insert((n.0.clone(), e.verdict.clone()));
+                    failed.get_or_insert_with(|| {
+                        transition::failed_need(&n.0, &e.verdict, need.no_tree().as_ref(), ctx.now)
+                    });
                 }
                 Some(_) => {}
                 None => left.push(n.0.clone()),
@@ -1224,16 +1226,12 @@ impl Store {
         job.submitted = ctx.now;
         job.input = inputs.map(|f| f.input_key.clone());
         let mut fx = vec![];
-        job.phase = if let Some((need, verdict)) = failed {
-            let text = format!("needed job {need} failed");
-            fx.push((
-                job.id.clone(),
-                Effect::Ended(forseti::Verdict::Infra(text.clone())),
-            ));
+        job.phase = if let Some((verdict, how)) = failed {
+            fx.push((job.id.clone(), Effect::Ended(verdict.clone())));
             Phase::Ended(End {
-                verdict: forseti::Verdict::Infra(text),
+                verdict,
                 at: ctx.now,
-                how: How::Need { job: need, verdict },
+                how,
                 failure: None,
                 cache: None,
                 phases: vec![],
@@ -1648,10 +1646,12 @@ impl Store {
             let ended_job = j.id.clone();
             staged.insert(j.id.clone(), j.clone());
             if let Some(End { verdict, .. }) = ended {
+                let no_tree = j.no_tree();
                 for c in self.waiting_for(&ended_job, &staged) {
                     let ev = Event::NeedEnded {
                         job: ended_job.clone(),
                         verdict: verdict.clone(),
+                        no_tree: no_tree.clone(),
                     };
                     todo.push_back((c, ev));
                 }

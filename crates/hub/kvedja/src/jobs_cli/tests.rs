@@ -772,6 +772,23 @@ fn the_summary_is_stage_rc_lines_and_the_exit_follows_the_worst() {
     );
 }
 
+/// [D] pure: a tree that does not compile is a red check (exit 1), also when the hub stopped its other stages for that, and
+/// each of them says that it did not run and why; a machine's fault or a person's stop beside it is still no result.
+#[test]
+fn a_stage_not_run_because_the_tree_does_not_compile_is_a_red_check() {
+    let not_run = "stopped: not run: the tree does not compile (stage `clippy`)";
+    let red = ("clippy", "fail", Some("1"));
+    let build = ("build", not_run, Some("no-result"));
+    let (text, code) = summary_of(&state(&[red, build]));
+    let want = "clippy rc=1\nbuild rc=no-result\n\
+                build: not run: the tree does not compile (stage `clippy`)\n";
+    assert_eq!((text.as_str(), code), (want, 1));
+    for other in ["infra: disk", "infra: needed job j-x failed", "stopped"] {
+        let (text, code) = summary_of(&state(&[red, build, ("deny", other, None)]));
+        assert_eq!(code, 75, "{other}: {text}");
+    }
+}
+
 /// `jobs/status` with nothing in it.
 fn no_jobs() -> JobsStatus {
     JobsStatus {

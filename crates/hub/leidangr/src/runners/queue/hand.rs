@@ -224,6 +224,13 @@ impl Queue {
         self.hand(move |b, q, st| q.stop_in(b, st, &id, &by, now))
     }
 
+    /// The hub's own stop of job ID for BY at NOW, whose end the job layer hears at the next tick ([`Queue::stop_early`]).
+    pub fn stop_by_hub_on_owner(&self, id: &str, by: jb::By, now: u64) -> villa::Result<Phase> {
+        self.sync_clock(now);
+        let id = id.to_string();
+        self.hand(move |b, q, st| q.stop_told(b, st, &id, by, None, now))
+    }
+
     pub fn cloud_gone_on_owner(&self, runner: &str, now: u64) -> Vec<Outcome> {
         self.sync_clock(now);
         let runner = runner.to_string();

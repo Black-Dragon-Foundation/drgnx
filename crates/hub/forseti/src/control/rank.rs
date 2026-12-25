@@ -7,11 +7,13 @@ use crate::model::{JobId, Priority};
 
 use super::{Facts, Knobs, Running};
 
-/// Whether J is within `near-end` of its median wall time.
+/// Whether J is near its end: past `near-end` of its median wall time, and not past its p95. After that its history does
+/// not say when it ends: a build that starts cold has the median of warm ones, so it may have most of its work left.
 fn near_end(j: &Running, k: &Knobs) -> bool {
-    j.est
-        .wall_p50_s
-        .is_some_and(|w| j.elapsed_s >= k.near_end * w)
+    j.est.wall_p50_s.is_some_and(|w| {
+        let past = j.est.wall_p95_s.is_some_and(|p| j.elapsed_s >= p.max(w));
+        j.elapsed_s >= k.near_end * w && !past
+    })
 }
 
 /// The jobs that may be acted on, in the order to act. SKIP names jobs to leave out; KILL leaves out the protected

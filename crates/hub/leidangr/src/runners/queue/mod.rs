@@ -279,7 +279,8 @@ pub struct Placement {
     /// The features it needs: for a Mac job, `xcode-clt` and a `brew:NAME` for each of its project's
     /// `runners.mac-tools`.
     pub features: Vec<String>,
-    /// The jobs it needs (`exec/start`'s `needs`): it starts once each passed, and ends as infra if one did not.
+    /// The jobs it needs (`exec/start`'s `needs`): it starts once each passed, and ends as infra if one did not, or as not
+    /// run if that one's tree does not compile.
     pub needs: Vec<String>,
     /// The lane (`exec/start`'s `lane` and `whole_machine`): work, or a timing run on the island or the whole machine.
     pub lane: forseti::Lane,

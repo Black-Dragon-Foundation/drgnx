@@ -710,9 +710,10 @@ fn held_free(f: &Facts, s: &SizingSettings) -> i64 {
 }
 
 fn near_end(r: &Running) -> bool {
-    r.est
-        .wall_p50_s
-        .is_some_and(|w| r.elapsed_s >= NEAR_END * w)
+    r.est.wall_p50_s.is_some_and(|w| {
+        let past = r.est.wall_p95_s.is_some_and(|p| r.elapsed_s >= p.max(w));
+        r.elapsed_s >= NEAR_END * w && !past
+    })
 }
 
 /// The jobs of F that a freeze for memory can help, on a machine with no user at it (the design, 5.3.5).

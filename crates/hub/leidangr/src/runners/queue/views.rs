@@ -219,7 +219,7 @@ impl Queue {
         check: &str,
         found: Option<jb::check::CheckView>,
     ) -> Option<runstav::methods::runners::CheckState> {
-        use runstav::methods::runners::{CheckState, StageState, Verdict};
+        use runstav::methods::runners::{CheckState, NOT_RUN, StageState, Verdict};
         let job = |id: &str| {
             jobs.0
                 .get(id)
@@ -227,12 +227,20 @@ impl Queue {
                 .or_else(|| saman::lock(&jobs.1).get(id).map(|(_, e)| (*e.job).clone()))
         };
         let live = |id: &str| job(id).filter(|j| j.phase.ended().is_none());
+        // a stage that did not run because its tree does not compile: who found that, while the store keeps its job
+        let not_run = |id: &str| {
+            let j = job(id)?;
+            let (stage, _) = j.phase.ended()?.not_run()?;
+            Some(format!(
+                "{NOT_RUN}: the tree does not compile (stage `{stage}`)"
+            ))
+        };
         // the stage's word: a red that was its time box running out says so
-        let state_of = |v: Verdict, why: Option<&forseti::Verdict>| match (v, why) {
+        let state_of = |id: &str, v: Verdict, why: Option<&forseti::Verdict>| match (v, why) {
             (Verdict::Pass, _) => "pass".to_string(),
             (Verdict::Fail, Some(forseti::Verdict::Timeout)) => "timeout".to_string(),
             (Verdict::Fail, _) => "fail".to_string(),
-            (Verdict::Stopped, _) => "stopped".to_string(),
+            (Verdict::Stopped, _) => not_run(id).unwrap_or_else(|| "stopped".to_string()),
             (Verdict::Infra, Some(w)) => format!("infra: {w}"),
             (Verdict::Infra, None) => "infra".to_string(),
         };
@@ -251,6 +259,7 @@ impl Queue {
                     job: s.job.clone(),
                     // how its job ended, while the store keeps it
                     state: state_of(
+                        &s.job,
                         s.verdict,
                         job(&s.job)
                             .and_then(|j| j.phase.ended().map(|e| e.verdict.clone()))
@@ -280,7 +289,7 @@ impl Queue {
                     return StageState {
                         stage: s.stage.clone(),
                         job: s.job.clone(),
-                        state: state_of(row.verdict, Some(&end.verdict)),
+                        state: state_of(&s.job, row.verdict, Some(&end.verdict)),
                         rc: Some(super::check::rc_text(row.verdict, None)),
                         // an ended stage's log is readable while the check goes on (`--out` copies it at once)
                         log: row.log,

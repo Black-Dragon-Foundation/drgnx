@@ -37,7 +37,7 @@ use std::time::Duration;
 
 use runstav::methods::runners::{
     Artifacts, CheckPriority, CheckRole, CheckStarted, CheckState, GreenAnswer, History,
-    JobsStatus, Peaks, Pins, RecordsForgotten, RecordsPruned, Verdict, Why,
+    JobsStatus, NOT_RUN, Peaks, Pins, RecordsForgotten, RecordsPruned, Verdict, Why,
 };
 use runstav::paths::Env;
 use serde_json::{Value, json};
@@ -1362,7 +1362,9 @@ fn state_verdict(state: &str) -> Verdict {
 }
 
 /// A check's `summary.txt` and exit code from its state: one `STAGE rc=N` line per stage; 0 when every stage passed, 1
-/// when one failed, 75 when one had no result.
+/// when one failed, 75 when one had no result. A stage that did not run because the tree does not compile ([`NOT_RUN`])
+/// has no result of its own, but the code is the cause and not a machine: it says so after its `rc=no-result`, and for the
+/// exit code it is a red.
 pub fn summary_of(state: &CheckState) -> (String, i32) {
     let mut rows = vec![];
     let mut verdicts = vec![];
@@ -1373,9 +1375,16 @@ pub fn summary_of(state: &CheckState) -> (String, i32) {
     }) {
         rows.push(("setup".to_string(), "1".to_string()));
     }
+    let mut not_run = String::new();
     for s in &state.stages {
         let v = state_verdict(&s.state);
-        verdicts.push(v);
+        if s.state.starts_with(NOT_RUN) {
+            verdicts.push(Verdict::Fail);
+            let words = s.state.trim_start_matches("stopped: ");
+            not_run.push_str(&format!("{}: {words}\n", s.stage));
+        } else {
+            verdicts.push(v);
+        }
         rows.push((
             s.stage.clone(),
             check::rc_text(v, s.rc.as_deref().and_then(|r| r.parse().ok())),
@@ -1391,6 +1400,7 @@ pub fn summary_of(state: &CheckState) -> (String, i32) {
     if state.stages.is_empty() {
         text.push_str("the check has no stage: nothing ran\n");
     }
+    text.push_str(&not_run);
     // what the hub says of a stage (its listing failed, no test matched its filter, nothing was recorded)
     for line in state.stages.iter().flat_map(|s| &s.warnings) {
         text.push_str(line);
