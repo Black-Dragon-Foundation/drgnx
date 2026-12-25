@@ -1390,7 +1390,8 @@ small reads and one `stat`).
   answers, and the lag says what is not. When only files changed since the rows were current, the record knows which
   (`Tracks::lacks`, up to 64), and the lag names them.
 - **A worktree opens in the background.** The first question about it starts the opening (its row, its watch, its seed). When
-  that does not end in the question's time, the base answers with the lag `seeding` and the name of the worktree.
+  that does not end in the question's time, the base answers with the lag `seeding` and the name of the worktree. The main
+  checkout proves its events during that wait, so such an answer does not say that the base lags too.
 - **A proof that does not come** costs one question. Its cookie file is removed, the log says it once with the cause, and the
   tree is listed for each question until the cookie's event comes after all or the tree joins the watcher again. The making
   and the removal of the file are jobs: a disk that makes it only after the question's time costs one question too, and once

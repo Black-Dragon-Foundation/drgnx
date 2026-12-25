@@ -2558,12 +2558,21 @@ fn a_question_does_not_wait_for_a_worktree_to_open() {
             let named = tree.to_str().unwrap();
             git(b, &fx.root, &["worktree", "add", "-q", "-b", "w", named]);
             let writer = Busy::writer(&fx.p).await;
+            let mut arrivals = fx.p.arrivals();
             let first = {
                 let (fx, tree) = (fx.clone(), tree.clone());
                 clock::spawn("test:query", async move {
                     fx.p.view_for(&tree, false).await.unwrap()
                 })
             };
+            // the main checkout proves its events while the opening waits, before the question's time has passed
+            unheld("the proof", arrivals.changed()).await.unwrap();
+            unheld("the proof is taken", async {
+                while fx.p.proofs_untaken() > 0 {
+                    stund::real::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await;
             until("the question answers", || first.is_finished()).await;
             let v = first.await.unwrap();
             assert_eq!(v.view, hrafn::View::Base);

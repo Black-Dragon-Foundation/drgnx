@@ -503,13 +503,20 @@ impl Project {
         // before the look at the store: from here on no drop takes the tree away
         inner.open_soon(spec.clone(), door, First::Seed);
         let mut registered = inner.registered(&spec, door).await?;
+        let mut main_proved = false;
         if registered.is_none() || !inner.tracks.known(&key) {
-            // its first use, since it was made or since the hub began: a small checkout opens in the query's time
-            inner.wait_opened(&key, patience).await;
+            // its first use, since it was made or since the hub began: a small checkout opens in the query's time. The main
+            // checkout proves its events in the same time: after an opening that takes all of it, none is left for a proof
+            inner.join_main_soon();
+            ((), main_proved) = tokio::join!(
+                inner.wait_opened(&key, patience),
+                inner.proof(hrafn::MAIN_TREE, patience)
+            );
             registered = inner.registered(&spec, door).await?;
         }
         let Some(t) = registered else {
-            let mut base = self.base_gate_within(patience).await?.1;
+            let need = inner.tracks.need(hrafn::MAIN_TREE, main_proved);
+            let mut base = self.base_gated(need, patience).await?.1;
             base.lags.push(hrafn::Lagging::of(hrafn::LagWhy::Seeding));
             return Ok(ViewOf {
                 view: hrafn::View::Base,
@@ -521,7 +528,7 @@ impl Project {
         };
         inner.join_main_soon();
         let (main_proved, tree_proved) = tokio::join!(
-            inner.proof(hrafn::MAIN_TREE, patience),
+            async { main_proved || inner.proof(hrafn::MAIN_TREE, patience).await },
             inner.proof(&key, patience)
         );
         let main_need = inner.tracks.need(hrafn::MAIN_TREE, main_proved);

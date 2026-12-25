@@ -1488,6 +1488,12 @@ impl Project {
         self.inner.end_waits.subscribe()
     }
 
+    /// Test-hooks: how many cookies came back that no gate has taken yet.
+    #[cfg(feature = "test-hooks")]
+    pub fn proofs_untaken(&self) -> usize {
+        saman::lock(&self.inner.cookies).len()
+    }
+
     /// Test-hooks: how many hold what the project is made of: this handle, and each task or job that has not ended.
     #[cfg(feature = "test-hooks")]
     pub fn holders(&self) -> usize {
