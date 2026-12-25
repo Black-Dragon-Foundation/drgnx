@@ -16,7 +16,7 @@ fn a_change_of_the_store_reads_no_ended_job() {
                 ended(&r, &id).await;
             }
             let running = r.start(agents(d.path(), "sleep 600")).await.unwrap();
-            let row = r.get(&running).await.unwrap();
+            let row = r.get(&running).await.unwrap().unwrap();
             assert_eq!(row.status, ExecStatus::Running, "{row:?}");
             let queue = r.inner.get().expect("the runner is open").queue.clone();
             let before = queue.records_given();

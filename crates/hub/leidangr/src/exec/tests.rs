@@ -466,7 +466,7 @@ fn exec_survives_a_hub_restart() {
                         (Some(p), Some(t)) => unit::same_process_async(p, t).await,
                         _ => false,
                     },
-                    i.end(&id).await.is_some()
+                    i.end(&id).await.unwrap().is_some()
                 ),
                 (Some("running"), true, false)
             );
@@ -1616,8 +1616,11 @@ fn a_queued_job_can_be_stopped_and_survives_a_restart() {
             let e = tempfile::tempdir().unwrap();
             let gone = plain(b, e.path(), 0);
             let late = gone.start(agents(e.path(), "echo late")).await.unwrap();
-            assert_eq!(gone.get(&late).await.unwrap().status, ExecStatus::Queued);
-            assert_eq!(gone.get(&late).await.unwrap().priority, Some(3));
+            assert_eq!(
+                gone.get(&late).await.unwrap().unwrap().status,
+                ExecStatus::Queued
+            );
+            assert_eq!(gone.get(&late).await.unwrap().unwrap().priority, Some(3));
             // one writer per file: the last hub's queue ends before the next one opens, as a hub's stop does
             gone.shutdown_queue(b);
             drop(gone);
@@ -1641,7 +1644,10 @@ fn a_shared_runners_result_is_labelled_and_never_counts_for_a_gate() {
             let r = plain(b2, d.path(), 0);
             let shared = r.start(agents(d.path(), "true")).await.unwrap();
             let mine = r.start(agents(d.path(), "true")).await.unwrap();
-            assert_eq!(r.get(&shared).await.unwrap().status, ExecStatus::Queued);
+            assert_eq!(
+                r.get(&shared).await.unwrap().unwrap().status,
+                ExecStatus::Queued
+            );
             let done = |id: &str, shared: Option<&str>| Outcome::Done {
                 id: id.into(),
                 attempt: 1,
@@ -1677,7 +1683,7 @@ fn a_shared_runners_result_is_labelled_and_never_counts_for_a_gate() {
                     .any(|l| l.contains("(shared)"))
             );
             assert!(r.counts_for_gates(&mine).await.unwrap());
-            assert!(!r.counts_for_gates("xunknown").await);
+            assert!(!r.counts_for_gates("xunknown").await.unwrap());
         })
     })
     .unwrap();
@@ -1941,6 +1947,7 @@ fn a_graceful_stop_ends_networked_jobs() {
                     .unwrap()
                     .meta(&networked)
                     .await
+                    .unwrap()
                     .and_then(|m| m.relay)
             })
             .await;
@@ -1950,6 +1957,7 @@ fn a_graceful_stop_ends_networked_jobs() {
                     .unwrap()
                     .meta(&plain)
                     .await
+                    .unwrap()
                     .and_then(|m| m.pid)
             })
             .await;
@@ -1959,6 +1967,7 @@ fn a_graceful_stop_ends_networked_jobs() {
                     .unwrap()
                     .meta(&plain)
                     .await
+                    .unwrap()
                     .unwrap()
                     .relay
                     .is_none()
@@ -1991,6 +2000,7 @@ fn a_graceful_stop_ends_networked_jobs() {
             assert_eq!(
                 within("the plain job's row", r.get(&plain))
                     .await
+                    .unwrap()
                     .unwrap()
                     .status,
                 ExecStatus::Running
@@ -2267,7 +2277,10 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
                 "{}",
                 end_text(&r, "xkeyed").await
             );
-            assert_eq!(r.get("xalive").await.unwrap().status, ExecStatus::Running);
+            assert_eq!(
+                r.get("xalive").await.unwrap().unwrap().status,
+                ExecStatus::Running
+            );
             // the adopted job's group is the job store's again: the hub's writer records it, and its row goes when it ends
             let mine = draugr::groups::live_of(b, draugr::groups::Owner::JobStore);
             assert!(
@@ -2329,7 +2342,10 @@ fn reattach_ends_a_networked_job() {
                 "{:?}",
                 ran(b, d.path())
             );
-            assert_eq!(r.get("xplain").await.unwrap().status, ExecStatus::Running);
+            assert_eq!(
+                r.get("xplain").await.unwrap().unwrap().status,
+                ExecStatus::Running
+            );
         });
         annall::done(adopted.kill(), "tests");
         annall::done(adopted.wait(), "tests");

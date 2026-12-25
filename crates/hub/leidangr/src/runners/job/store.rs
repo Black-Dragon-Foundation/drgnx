@@ -483,7 +483,7 @@ pub(crate) static FAILED_READS: std::sync::atomic::AtomicUsize =
 #[cfg(test)]
 fn read_fails() -> Result<(), urdr::Error> {
     use std::sync::atomic::Ordering::SeqCst;
-    match FAILED_READS.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)) {
+    match FAILED_READS.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)) {
         Ok(_) => Err(urdr::Error::Refused("the test fails this read".into())),
         Err(_) => Ok(()),
     }

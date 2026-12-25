@@ -395,7 +395,11 @@ fn an_input_job_is_readable_after_it_failed() {
                 Some(failure),
                 now() as u64,
             );
-            let row = r.get("xin1").await.expect("an input job has a row");
+            let row = r
+                .get("xin1")
+                .await
+                .unwrap()
+                .expect("an input job has a row");
             assert_eq!(row.kind, ExecKind::Input, "{row:?}");
             assert_eq!(row.artifact.as_deref(), Some("deny-data"), "{row:?}");
             assert!(
@@ -486,7 +490,7 @@ fn the_row_of_a_detached_job_carries_the_unreachable_mark() {
                 .unwrap();
             }
             let r = open(b, d.path());
-            let row = r.get("xin").await.expect("the job");
+            let row = r.get("xin").await.unwrap().expect("the job");
             assert_eq!(row.status, ExecStatus::Running, "{row:?}");
             assert_eq!(
                 row.unreachable,

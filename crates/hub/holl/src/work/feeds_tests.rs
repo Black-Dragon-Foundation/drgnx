@@ -434,7 +434,7 @@ async fn an_owed_end(f: &Arc<Front>, dir: &Path, repo: &Path) -> ExecDone {
         kind: CheckKind::Other,
         container: None,
         user: UserJob::default(),
-        place: crate::exec::Placement {
+        place: crate::runners::queue::Placement {
             local_only: true,
             ..Default::default()
         },
