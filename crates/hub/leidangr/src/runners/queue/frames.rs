@@ -1219,7 +1219,7 @@ impl Queue {
                         kept,
                         bytes: &bytes,
                     };
-                    if let Err(e) = self.returned_piece(b, &r, piece) {
+                    if let Err(e) = self.returned_piece(b, &mut st.returned_hashes, &r, piece) {
                         tracing::warn!("runners: {runner}: {} returned {what}: {e}", r.job);
                     }
                 }
@@ -1398,8 +1398,17 @@ impl Queue {
 
     /// A piece of what attempt R returned, written at its offset into the job's [`returned_file`]: the first piece
     /// starts it afresh (and writes what was left out, or that it was kept on the runner), the last is checked against
-    /// its size and sha256 before it becomes the whole. A piece that doesn't follow on is refused.
-    fn returned_piece(&self, b: &saman::Blocking, r: &JobRef, p: Piece<'_>) -> std::io::Result<()> {
+    /// its size and sha256 before it becomes the whole. A piece that doesn't follow on is refused. The hash is kept in
+    /// HASHES and grows with each piece; a part whose start this hub did not see has none and is refused (the runner sends
+    /// a file from its start, never from the middle).
+    fn returned_piece(
+        &self,
+        b: &saman::Blocking,
+        hashes: &mut BTreeMap<(String, String), sha2::Sha256>,
+        r: &JobRef,
+        p: Piece<'_>,
+    ) -> std::io::Result<()> {
+        use sha2::Digest;
         use std::io::{Error, ErrorKind};
         if !matches!(p.what, "patch" | "outputs") {
             return Err(Error::new(
@@ -1409,7 +1418,9 @@ impl Queue {
         }
         let dir = self.exec_root.join(&r.job);
         let file = |ext: &str| returned_file(&dir, p.what, ext);
+        let key = (r.job.clone(), p.what.to_string());
         if p.offset == 0 {
+            hashes.remove(&key);
             // the job's folder holds its log once a line came; a job that printed nothing has none yet
             eitri::fs::create_dir_all(b, &dir)?;
             forget_returned(b, &dir, p.what);
@@ -1436,14 +1447,23 @@ impl Queue {
                 ),
             ));
         }
+        if p.offset == 0 {
+            hashes.insert(key.clone(), sha2::Sha256::new());
+        }
+        let Some(hash) = hashes.get_mut(&key) else {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "a piece of a file whose start this hub did not see",
+            ));
+        };
         append_end(b, &part, p.bytes)?;
-        if p.offset + (p.bytes.len() as u64) < p.total {
+        hash.update(p.bytes);
+        let end = p.offset + p.bytes.len() as u64;
+        if end < p.total {
             return Ok(());
         }
-        let mut whole = eitri::fs::open(b, &part)?;
-        if whole.metadata()?.len() != p.total
-            || sleipnir::sync::returned::sha256_of(&mut whole)? != p.sha256.0
-        {
+        let found = hashes.remove(&key).map(|h| h.finalize());
+        if end != p.total || found.is_none_or(|h| h[..] != p.sha256.0[..]) {
             annall::done(eitri::fs::remove_file(b, &part), "std::fs::remove_file");
             return Err(Error::new(
                 ErrorKind::InvalidData,

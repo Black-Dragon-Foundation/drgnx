@@ -56,6 +56,17 @@ pub use extents::{Extents, tree_extents};
 /// The most bytes of a file that a part-wise copy holds at once.
 pub const PART: usize = 64 << 10;
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static PARTS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many bytes [`in_parts`] has read on this thread (a test counts the difference over a step).
+#[cfg(any(test, feature = "test-support"))]
+pub fn parts_read() -> u64 {
+    PARTS_READ.with(std::cell::Cell::get)
+}
+
 /// Every byte of FROM to EACH, in pieces of [`PART`] at most; how many. The one copy of a file of any size: no caller
 /// holds more of it than one piece.
 pub fn in_parts<E: From<io::Error>>(
@@ -70,6 +81,8 @@ pub fn in_parts<E: From<io::Error>>(
             Ok(got) => {
                 each(&part[..got])?;
                 n += got as u64;
+                #[cfg(any(test, feature = "test-support"))]
+                PARTS_READ.with(|c| c.set(c.get() + got as u64));
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e.into()),
