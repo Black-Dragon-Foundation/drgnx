@@ -1,0 +1,40 @@
+{"scenario": "workbench/change-in-a-worktree", "requires": ["v1"], "doc": "`change` and `tx` take `worktree` as `code` does: one overlay for each worktree; a path of another checkout is refused with the call that reaches it, and a handle of one checkout is refused in a call for another."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/src && cd $ROOT/p && git init -q && printf 'one\\ntwo\\nthree\\nfour\\nfive\\nsix\\n' > src/a.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b w .claude/worktrees/w"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "outside/bind", "params": {"kind": "codex", "root": "$ROOT/p", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": "$any"}}
+{"do": "install_bin", "to": "$ROOT/bin/ratatoskr"}
+{"do": "spawn_conn", "conn": "b", "argv": ["$ROOT/bin/ratatoskr", "mcp-bridge", "--outside", "--kind", "codex", "--cwd", "$ROOT/p"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"path": "src/a.rs", "lines": "1-1", "new": "ONE\n"}], "worktree": "$ROOT/p/.claude/worktrees/w"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["1. "]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "status", "args": {}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["overlay: empty"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "status", "args": {"worktree": "$ROOT/p/.claude/worktrees/w"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["src/a.rs"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {"worktree": "$ROOT/p/.claude/worktrees/w"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["token: "]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "discard", "args": {"worktree": "$ROOT/p/.claude/worktrees/w"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "result": {"content": [{"type": "text", "text": {"$text": ["discarded"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"path": ".claude/worktrees/w/src/a.rs", "lines": "1-1", "new": "ONE\n"}]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": {"$text": ["another checkout", "\"worktree\"", "src/a.rs"]}}], "isError": true}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"path": "$ROOT/p/.claude/worktrees/w/src/a.rs", "lines": "1-1", "new": "ONE\n"}]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 8, "result": {"content": [{"type": "text", "text": {"$text": ["another checkout", "\"worktree\"", "src/a.rs"]}}], "isError": true}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"path": "$ROOT/p/src/a.rs", "lines": "1-1", "new": "ONE\n"}], "worktree": "$ROOT/p/.claude/worktrees/w"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 9, "result": {"content": [{"type": "text", "text": {"$text": ["another checkout", "src/a.rs"]}}], "isError": true}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:src/a.rs:1-1@2c8b08da5ce6", "new": "X\n"}], "worktree": "$ROOT/p/.claude/worktrees/w"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 10, "result": {"content": [{"type": "text", "text": {"$text": ["of the base checkout"]}}], "isError": true}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:src/a.rs:1-1@2c8b08da5ce6~0123456789ab", "new": "X\n"}]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 11, "result": {"content": [{"type": "text", "text": {"$text": ["another worktree"]}}], "isError": true}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "read", "args": {"path": "src/a.rs", "worktree": "$ROOT/p/.claude/worktrees/w"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 12, "result": {"content": [{"type": "text", "text": {"$text": ["handle: H:src/a.rs:1-6@", "~"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"path": "src/a.rs", "lines": "1-1", "new": "ONE\n"}], "worktree": "$ROOT/nowhere"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 13, "result": {"content": [{"type": "text", "text": {"$text": ["git worktree list"]}}], "isError": true}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "status", "args": {}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 14, "result": {"content": [{"type": "text", "text": {"$text": ["overlay: empty"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "! grep -q ONE $ROOT/p/src/a.rs $ROOT/p/.claude/worktrees/w/src/a.rs"], "expect_code": 0}

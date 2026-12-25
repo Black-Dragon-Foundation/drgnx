@@ -220,6 +220,7 @@ fn serving(_s: &Sandbox, code: &Path) -> FakeHub {
             "search/why:src/local.rs",
             json!({"verdict": "ignored", "layer": "builtin", "list": "default", "rule": "git does not list it"}),
         )
+        .answering("agents/can-answer", json!({"answers": true}))
 }
 
 /// The sandbox's repository with its two files.
@@ -685,6 +686,69 @@ fn the_tier_flag_writes_the_tier_and_a_run_without_it_keeps_it() {
         assert_eq!(
             args(),
             json!([base[0], base[1], base[2], base[3], "--tier", "core"])
+        );
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_refusal_that_names_a_call_waits_for_the_hubs_word_that_the_call_answers() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let held = code.join("src/held.rs");
+        let grep = json!({"tool_name": "Bash", "session_id": "s1", "cwd": code,
+                          "tool_input": {"command": "grep -rn 'fn needle' src/held.rs"}});
+        let read = json!({"tool_name": "Read", "session_id": "s1", "cwd": code,
+                          "tool_input": {"file_path": held}});
+        let asks = [
+            (HookEvent::PreBash, grep, "symbols"),
+            (HookEvent::PreGrep, read, "read"),
+            (HookEvent::PreEdit, edit_of(&s, &held), "edit"),
+        ];
+        for (event, input, op) in asks {
+            let no = json!({"answers": false, "reason": "no grammar"});
+            for mut hub in [
+                serving(&s, &code).answering("agents/can-answer", no),
+                serving(&s, &code).failing("agents/can-answer"),
+            ] {
+                let d = run(b, &s, &mut hub, event, input.clone()).unwrap();
+                assert_eq!(d.out, None, "{op}: {:?}", d.fired);
+                assert!(d.fired.iter().any(|f| f == "unanswerable"), "{:?}", d.fired);
+                let asked = hub.of("agents/can-answer");
+                assert_eq!(asked.len(), 1, "{:?}", hub.calls);
+                assert_eq!(asked[0]["op"], op);
+                assert_eq!(asked[0]["kind"], "claude");
+                assert_eq!(asked[0]["paths"], json!([held]), "{op}");
+            }
+        }
+        // a command that is not refused asks nothing
+        let mut hub = serving(&s, &code);
+        let ls = json!({"tool_name": "Bash", "session_id": "s1", "cwd": code,
+                        "tool_input": {"command": "ls"}});
+        run(b, &s, &mut hub, HookEvent::PreBash, ls).unwrap();
+        assert!(hub.of("agents/can-answer").is_empty(), "{:?}", hub.calls);
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn an_edit_refusal_names_the_worktree_and_the_path_that_the_hub_gave() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let mut hub = serving(&s, &code).answering(
+            "agents/can-answer",
+            json!({"answers": true, "worktree": "/w/tree", "paths": ["sub/held.rs"]}),
+        );
+        let held = code.join("src/held.rs");
+        let d = run(b, &s, &mut hub, HookEvent::PreEdit, edit_of(&s, &held)).unwrap();
+        let out = d.out.unwrap();
+        assert!(
+            out.contains(r#"\"worktree\":\"/w/tree\""#) && out.contains(r#"\"sub/held.rs\""#),
+            "{out}"
         );
     })
     .unwrap();
