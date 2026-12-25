@@ -486,6 +486,35 @@ fn changed_scans_only_the_named_files() {
     .unwrap();
 }
 
+/// A store's record types are in its owner's crate, which a change need not touch: a `--changed` run finds them there,
+/// and refuses an untyped field in them all the same.
+#[test]
+fn changed_reads_a_stores_records_in_a_crate_it_does_not_touch() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let table = ws.path().join("standards.toml");
+        let mut text = get(b, &table).unwrap();
+        text.push_str(
+            "\n[[store]]\nname = \"s\"\nowner = \"owner\"\nclass = \"source\"\nwriters = []\nversion = \"v\"\n\
+             restart = \"r\"\nrecords = [\"Job\"]\n",
+        );
+        put(b, &table, text).unwrap();
+        let lib = ws.path().join("crates/owner/src/lib.rs");
+        let owned = get(b, &lib).unwrap();
+        // a changed file of another crate, with nothing to find in it
+        put(b, ws.path().join("crates/app/src/clean.rs"), "pub fn nothing() {}\n").unwrap();
+        let changed = ["--changed", "crates/app/src/clean.rs"];
+        put(b, &lib, format!("{owned}\npub struct Job {{\n    pub name: u32,\n}}\n")).unwrap();
+        let (code, out) = run(b, ws.path(), &changed);
+        assert_eq!(code, 0, "{out}");
+        put(b, &lib, format!("{owned}\npub struct Job {{\n    pub raw: serde_json::Value,\n}}\n")).unwrap();
+        let (code, out) = run(b, ws.path(), &changed);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("`Job.raw` is a `serde_json::Value`"), "{out}");
+    })
+    .unwrap();
+}
+
 #[test]
 fn commit_msg_freezes_a_crate_not_clean() {
     saman::entry(|b| {
