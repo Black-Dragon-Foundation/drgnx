@@ -257,6 +257,44 @@ fn a_build_runs_over_the_parts_of_the_closest_result_and_adds_its_own() {
     .unwrap();
 }
 
+// The most parts that one mount takes, with ids as long as the longest that a runner had (a build that ran again two times):
+// each path is an option value of its own, and with the runner's folder in front it stays under the kernel's 255 bytes. The
+// whole text fits in one page, which is what an older mount call takes.
+#[test]
+fn a_mount_of_the_most_parts_has_room_for_the_longest_paths() {
+    saman::entry(|b| {
+        let c = Case::new(b, stacking(8));
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        let long = |n: usize| format!("x1a2ad3f6e9331e{n}bb");
+        for n in 0..8 {
+            // each tree is one file away from the last one, and further from every other
+            let tree: Vec<(&str, &str)> = names
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (*f, if i < n { "new" } else { "old" }))
+                .collect();
+            c.built(&long(n), &tree, &[(names[n], "1")]);
+        }
+        let last: Vec<(&str, &str)> = names
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (*f, if i < 7 { "new" } else { "old" }))
+            .collect();
+        let s = c.over(&long(9), &long(7), &last).unwrap();
+        let mut m = s.mount().expect("a mount");
+        assert_eq!(m.lowers.len(), 8);
+        let runner = Path::new("/srv/a-user-with-a-long-name/a-folder-for-the-builds/runner");
+        let there = |p: &Path| runner.join(p.strip_prefix(c.root.path()).unwrap());
+        m.lowers = m.lowers.iter().map(|p| there(p)).collect();
+        m.upper = m.upper.as_deref().map(there);
+        m.work = there(&m.work);
+        let label = "system_u:object_r:container_file_t:s0:c1022,c1023";
+        let text = jord::linux::ownmount::options(&m, Some(label)).expect("each path fits");
+        assert!(text.len() < 4096, "{} bytes", text.len());
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_job_over_a_result_gets_that_one_or_the_reason() {
     saman::entry(|b| {

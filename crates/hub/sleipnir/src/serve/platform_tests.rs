@@ -206,7 +206,6 @@ mod copies;
 #[cfg(target_os = "linux")]
 mod disk_owners;
 mod disk_pass;
-mod give_back;
 mod gone_entries;
 mod hand;
 mod idle;

@@ -139,6 +139,37 @@ impl Queue {
         st.outbox.extend(out);
     }
 
+    /// For each runner that refused job ID for its disk: the results there that no pass may remove, and the jobs that need
+    /// them. Their ends free the disk.
+    pub(super) fn disk_of_results(st: &Core, id: &str) -> Vec<String> {
+        let low = |r: &&Remote| {
+            matches!(
+                r.busy_held.get(id),
+                Some(WaitReason::DiskFloorStop { .. } | WaitReason::DiskNeed { .. })
+            )
+        };
+        let jobs = st.store.live_arcs();
+        let mut lines = vec![];
+        for (name, r) in st.runners.iter().filter(|(_, r)| low(r)) {
+            let needs = |j: &&Arc<QJob>| {
+                j.phase.ended().is_none()
+                    && names_of(j)
+                        .iter()
+                        .any(|n| r.held.iter().any(|h| h.name == *n))
+            };
+            let users: Vec<&Arc<QJob>> = jobs.iter().filter(needs).collect();
+            let results: BTreeSet<Name> = users.iter().flat_map(|j| names_of(j)).collect();
+            if !results.is_empty() {
+                lines.push(format!(
+                    "no disk on {name}: the results of builds that jobs need stay ({} for {} jobs)",
+                    results.len(),
+                    users.len()
+                ));
+            }
+        }
+        lines
+    }
+
     /// Why runner NAME never takes JOB, its missing features included. A runner that no probe described is taken to have
     /// them.
     fn never_runs(&self, st: &Core, name: &str, job: &QJob) -> Option<WaitReason> {

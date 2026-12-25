@@ -63,13 +63,17 @@ fn disk(job: &Job, m: &MachineState, limits: &Limits) -> Result<(), WaitReason> 
         }
     }
     // the stop floor stays free after the job's need and the need of the jobs admitted before it that have not written
-    // yet; the floor is the runner's policy (`limits.disk_stop_gb`), a pass that runs holds nothing
+    // yet; the floor is the runner's policy (`limits.disk_stop_gb`), a pass that runs holds nothing. A job over the
+    // result of a build may use half of the floor: its end lets the result go, so where only needed results are left it is
+    // what frees the disk
     let mib = |gib: u64| gib.saturating_mul(1024);
+    let over_a_result = job.spec.derived.start_from.is_some();
+    let stop = mib(limits.disk_stop_gb) / if over_a_result { 2 } else { 1 };
     match disk_hold(
         mib(m.disk_free_gb),
         mib(u64::from(job.spec.disk_gib)),
         mib(m.disk_unused_gib),
-        mib(limits.disk_stop_gb),
+        stop,
     ) {
         Some(why) => Err(why),
         None => Ok(()),
@@ -184,6 +188,27 @@ mod tests {
                 stop_mib: 20 * 1024
             })
         );
+    }
+
+    // [D] pure: a disk full of results that jobs need: no build starts, and the jobs over the results do, or nothing ever
+    // frees the disk
+    #[test]
+    fn a_job_over_a_result_starts_under_the_floor_that_holds_a_build() {
+        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
+        let mut m = machine(MachineRole::Dedicated);
+        m.disk_total_gb = 224;
+        let build = job("b", Priority::P3, 0);
+        let mut tests = job("t", Priority::P3, 0);
+        tests.spec.derived.start_from = Some(crate::StartFrom {
+            job: "b1".into(),
+            key: "k".into(),
+            may_build: false,
+        });
+        m.disk_free_gb = 15;
+        assert!(machine_checks(&build, &m, &lim).is_err());
+        assert_eq!(machine_checks(&tests, &m, &lim), Ok(()));
+        m.disk_free_gb = 9;
+        assert!(machine_checks(&tests, &m, &lim).is_err());
     }
 
     #[test]

@@ -291,6 +291,35 @@ fn a_removed_runner_loses_its_results() {
     });
 }
 
+// [D] a disk with needed results alone: `jobs why` of the build that waits says how many stay and for how many jobs
+#[test]
+fn a_build_that_waits_for_the_disk_names_the_results_that_stay() {
+    with_runners(&["r1"], |_, q| {
+        q.submit_on_owner(build("b1"), 100);
+        built_on(q, "r1", "b1", 101);
+        let results = vec![HeldResult {
+            name: Name::new("b1", "target"),
+            key: KEY.into(),
+        }];
+        frame(q, "r1", Frame::Held { results }, 102);
+        q.submit_on_owner(build("b2"), 103);
+        place_on(q, "r1", "b2", 103);
+        // no room, so that the two jobs over the result wait
+        ready(q, "r1", 0, &[], &[], 104);
+        for id in ["x1", "x2"] {
+            q.submit_on_owner(dependent(id, "b1", Some("r1")), 104);
+        }
+        let full = WaitReason::DiskFloorStop {
+            free_mib: 1024,
+            stop_mib: 4096,
+        };
+        refused(q, "r1", "b2", full, 105);
+        let lines = q.wait_lines_on_owner("b2", 106);
+        let want = "no disk on r1: the results of builds that jobs need stay (1 for 2 jobs)";
+        assert!(lines.iter().any(|l| l == want), "{lines:#?}");
+    });
+}
+
 /// Job ID over the build FROM (on the runner ON), for a machine with the feature `lab`.
 fn lab_job(id: &str, from: &str, on: Option<&str>) -> Submit {
     let mut s = dependent(id, from, on);

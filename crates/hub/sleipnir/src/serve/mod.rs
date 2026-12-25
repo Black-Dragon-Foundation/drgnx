@@ -1849,7 +1849,7 @@ impl<W: Write + 'static> Serve<W> {
     /// The owed scratch of closed attempts removed, on the guard's class (the disk's one remover): the hub has the results,
     /// and no later job reads a scratch folder. The log, the result and the records stay for their `keep` (desktop: the
     /// private `target` folders of collected jobs held 75 GiB for a day, and later seven `tmp` folders held 16 GB each).
-    pub(super) fn scratch_go(&mut self) -> Next {
+    fn scratch_go(&mut self) -> Next {
         let owed = std::mem::take(&mut self.scratch_owed);
         if owed.is_empty() {
             return Next::Go;

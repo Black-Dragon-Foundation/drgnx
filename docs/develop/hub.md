@@ -5528,7 +5528,9 @@ what a check looks at before it uses an earlier build. A runner that refuses the
 makes the hub run the build again as one job for all the jobs that wait for the result (`queue/results.rs`); it is a new stage
 of each of their checks. A build is offered only to the runners that can take every job that waits for its result, when there
 is such a runner. A result on a runner that can never take its job (an earlier build that a check uses, a feature that was
-taken away) counts as lost when another runner can take both. `ResultOfOtherTree` ends the job as infra.
+taken away) counts as lost when another runner can take both. No pass removes a needed result: on a full disk new builds wait
+(`jobs why` says how many results stay and for how many jobs), and the jobs over the results start in half of the stop floor,
+because their ends free the disk. `ResultOfOtherTree` ends the job as infra.
 `net_hosts` is what a container job's network grant reaches (its cell over the caps' hosts, as its
 proxy here allows them): a runner's `start` frame carries it, and the runner's proxy allows those hosts (it pins no
 name, so `pins` stay empty). `exec/start` lost `check_machine` and the agents' semaphore:

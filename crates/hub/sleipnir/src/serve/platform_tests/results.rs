@@ -322,3 +322,142 @@ fn the_results_that_the_hub_names_are_kept() {
     })
     .unwrap();
 }
+
+/// The loop's events by hand (each followed by the pump and an owed settle, as a tick does) until DONE; ten seconds with no
+/// event, or 500 events, fail the test with WHAT.
+fn drive(
+    b: &saman::Blocking,
+    s: &mut Serve<Out>,
+    rx: &mpsc::Receiver<Event>,
+    what: &str,
+    done: impl Fn(&Serve<Out>) -> bool,
+) {
+    let mut events = 0;
+    while !done(s) {
+        events += 1;
+        assert!(events < 500, "500 events: {what}");
+        match saman::recv_timeout(b, rx, Duration::from_secs(10)) {
+            Ok(Event::Done(id, end)) => assert!(s.call_done(b, id, end) == Next::Go),
+            Ok(Event::Cleaned) => s.cleaned(b),
+            Ok(Event::OutputLet(id)) => s.output_let(&id),
+            Ok(_) => {}
+            Err(_) => panic!("no event for ten seconds: {what}"),
+        }
+        // a loop with no folder watch paces its passes by a clock: here each event is followed by one
+        s.last_pump = None;
+        assert!(s.pump(b, true) == Next::Go);
+        if s.settle_due {
+            assert!(s.settle_folders(b) == Next::Go);
+        }
+    }
+}
+
+/// [D] (the desktop, 2026-12-21 and 22: folders of 17 and 23 GB stayed after their jobs) At the end of the tests `job-exec`
+/// still holds their own part, so it stays. When that process goes, the kernel gives the lock and the part goes: no restart,
+/// no timer. The build's part stays.
+#[test]
+fn the_part_of_tests_goes_when_their_process_lets_go() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        c.start("b1", &build("k1"));
+        c.end("b1", "Pass", "");
+        c.start("t1", &tests("b1", "k1"));
+        let part = |job: &str| c.d.path().join(format!("root/parts/{job}.1.target"));
+        let (own, below) = (part("t1"), part("b1"));
+        let exec = hold_for_job(b, &c.dir("t1")).unwrap();
+        assert_eq!(exec.len(), 2, "its own part and the build's");
+        let (tx, rx) = mpsc::channel();
+        c.s.events = Some(tx);
+        let result = c.dir("t1").join(RESULT);
+        eitri::replace_file(b, &result, br#"{"verdict":"Pass"}"#).unwrap();
+        saman::lock(&c.up).clear();
+        c.s.handle(
+            b,
+            Frame::Attach {
+                r: job("t1"),
+                log_offset: 0,
+            },
+        );
+        let k = ("t1".to_string(), 1);
+        drive(b, &mut c.s, &rx, "the job's end", |s| {
+            !s.live.contains_key(&k) && !s.settle_due && !s.running("settle")
+        });
+        assert!(eitri::fs::present(b, &own), "its process holds it");
+        drop(exec);
+        drive(b, &mut c.s, &rx, "the part stays", |_| {
+            !eitri::fs::present(b, &own)
+        });
+        assert!(eitri::fs::present(b, &below));
+    })
+    .unwrap();
+}
+
+/// [D] The start call of an attempt that is given back does not remove its files (a checkout is thousands of them, and the
+/// call holds a thread of the starts): one rename frees the name, and the files go later, on the guard's class or at the
+/// runner's next start. An attempt that took the name again loses nothing.
+#[test]
+fn the_folder_of_a_given_back_attempt_moves_at_once_and_its_files_go_later() {
+    saman::entry(|b| {
+        for restarts in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut s, out, _calls, _) = serve(b, d.path());
+            let root = d.path().join("root");
+            let suite = spec_with_target();
+            hello(b, &mut s);
+            out.take();
+            s.handle(
+                b,
+                Frame::Job {
+                    r: jr(),
+                    spec: Box::new(suite.clone()),
+                    priority: forseti::Priority::P3,
+                    expected: None,
+                    input_key: String::new(),
+                    head: None,
+                    est: Default::default(),
+                },
+            );
+            let dir = attempts::dir(&root, "j1", 1);
+            let meta = s.live[&("j1".to_string(), 1)].meta.clone();
+            eitri::fs::create_dir_all(b, dir.join("tree")).unwrap();
+            eitri::fs::write(b, dir.join("tree/source.rs"), b"1").unwrap();
+            // the attempts' files that are in the trash
+            let trashed = || {
+                eitri::fs::read_dir(b, root.join("trash")).map_or(0, |all| {
+                    all.flatten()
+                        .filter(|t| eitri::fs::present(b, t.path().join("tree/source.rs")))
+                        .count()
+                })
+            };
+            let ctx = s.ctx();
+            ctx.drop_given_back(b, &dir, &meta);
+            assert!(!eitri::fs::present(b, &dir), "the name is free");
+            assert_eq!(trashed(), 1, "the start call removed no file");
+            // the job is offered again with the same attempt number
+            ctx.register_job(b, &dir, &suite).unwrap();
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            eitri::fs::write(b, dir.join("again"), b"1").unwrap();
+            if restarts {
+                crate::sync::guard::restart(b, &mut Register::open(b, &root).unwrap());
+                assert_eq!(trashed(), 1, "the start waits for no removal");
+            }
+            // a look's end, also the one that each hello starts
+            ctx.remove_gone(b);
+            assert_eq!(trashed(), 0, "the files went (a restart: {restarts})");
+            assert!(eitri::fs::present(b, dir.join("again")));
+            let jobs: Vec<String> = Register::open(b, &root)
+                .unwrap()
+                .items()
+                .into_iter()
+                .filter(|i| i.kind == ItemKind::JobFolder)
+                .map(|i| i.id)
+                .collect();
+            assert_eq!(
+                jobs,
+                ["jobs/j1.1"],
+                "the register holds the new folder only"
+            );
+        }
+    })
+    .unwrap();
+}
