@@ -683,3 +683,74 @@ fn a_late_admission_gets_no_start() {
     })
     .unwrap();
 }
+
+// [D] a restart does not leave a job on a dead attempt: the hub ends between the hello that does not list the attempt and
+// the file thread's read of its log, so the store holds the attempt `requeued` and the job on its runner. After the
+// restart the job goes back to the queue and is placed again
+#[test]
+fn a_restart_before_the_requeue_of_a_rows_job_places_it_again() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let after = tempfile::tempdir().unwrap();
+            {
+                let (q, _rx) = test_queue(b, dir.path(), None, true);
+                let (_first_link, _first_answer) = up_heard(&q, "r1", &[], 100);
+                q.submit_on_owner(rows_job(), 100);
+                assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+                lost(&q, "r1", 110);
+                // the file thread waits, so the log of the lost attempt is not read before the store is copied
+                let (go, wait) = std::sync::mpsc::channel::<()>();
+                q.files.run(Box::new(move |b| {
+                    saman::recv_timeout(b, &wait, std::time::Duration::from_secs(20))
+                        .expect("the test's word to the file thread");
+                }));
+                let (_heard, _answer) = add_heard(&q, "r1");
+                let hello = Frame::HelloOk {
+                    version: PROTO_VERSION,
+                    bundle: String::new(),
+                    hub_id: "h".into(),
+                    runner_id: String::new(),
+                    boot_id: String::new(),
+                    linger: true,
+                    attempts: vec![],
+                    missing: vec![],
+                    ceiling_mib: 0,
+                };
+                let link = link_of(&q, "r1");
+                q.sync_clock(120);
+                q.mail.tell(Msg::Link(Box::new(LinkEvent::Frame {
+                    runner: "r1".into(),
+                    link,
+                    frame: hello,
+                })));
+                q.hand(|b, _, st| {
+                    st.store
+                        .flush(b, forseti::sizing::StoreBounds::default().ask_bound())
+                });
+                for file in ["jobs.db", "jobs.db-wal"] {
+                    eitri::fs::copy(b, dir.path().join(file), after.path().join(file)).unwrap();
+                }
+                go.send(()).unwrap();
+            }
+            let (q, _rx) = test_queue_unrestored(b, after.path(), None, false);
+            q.restore_owned(Kept::default(), Default::default())
+                .await
+                .expect("the restore");
+            let (_link, _answer) = up_heard(&q, "r1", &[], 200);
+            q.settle(b);
+            let row = {
+                q.tick(201);
+                q.settle(b);
+                q.tick(202);
+                q.row_on_owner("x1").expect("the job is in the store")
+            };
+            assert_eq!(
+                (row.machine.as_deref(), row.attempt),
+                (Some("r1"), Some(2)),
+                "{row:?}"
+            );
+        })
+    })
+    .unwrap();
+}
