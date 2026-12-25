@@ -5,7 +5,7 @@
 
 use crate::disk::Disks;
 use crate::pressure::Limits;
-use crate::sync::Before;
+use crate::sync::{At, Before};
 use crate::thread::Opts;
 use crate::{Handle, Mode, Schema, Store, StoreSpec};
 use std::path::Path;
@@ -309,9 +309,17 @@ fn the_log_stays_small_in_a_long_run_of_background_writes_while_questions_read()
 
 /// A sync thread that stands still before its next checkpoint until the sender is used (or dropped).
 fn held() -> (Before, std::sync::mpsc::Sender<()>) {
+    held_at(At::Checkpoint)
+}
+
+/// [`held`] at PLACE.
+fn held_at(place: At) -> (Before, std::sync::mpsc::Sender<()>) {
     let (release, released) = std::sync::mpsc::channel::<()>();
     let released = Mutex::new(released);
-    let before: Before = Arc::new(move || {
+    let before: Before = Arc::new(move |at| {
+        if at != place {
+            return;
+        }
         // a dropped sender lets it go for good
         if saman::entry(|b| saman::recv(b, &saman::lock(&released))).is_err() {
             tracing::debug!("the test's hold has no token");
@@ -596,6 +604,79 @@ fn each_large_commit_is_cut() {
                 })
                 .await;
             }
+            shutdown(store).await;
+        });
+    })
+    .unwrap();
+}
+
+/// Catches: a commit that came after the log was cut, and before the store knew of it, asked for no cut (its ask was refused
+/// as "a cut runs", or its size was compared with the log that was gone). It was the last one, so the log stayed.
+#[test]
+fn a_commit_between_a_cut_and_its_report_is_cut_too() {
+    for place in [At::Ran, At::Noted] {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let (before, release) = held_at(place);
+            let (store, h) = open(b, dir.path(), 4 * MIB, Some(before));
+            saman::block_on_current(async {
+                write(&h, 5).await;
+                until("the log is cut", || async {
+                    log_size(dir.path()).await == 0
+                })
+                .await;
+                // the sync thread stands at PLACE
+                write(&h, 5).await;
+                assert!(log_size(dir.path()).await >= 4 * MIB);
+                drop(release);
+                until(
+                    &format!("held at {place:?}, the log is cut again"),
+                    || async { log_size(dir.path()).await == 0 },
+                )
+                .await;
+                shutdown(store).await;
+            });
+        })
+        .unwrap();
+    }
+}
+
+/// Catches: a cut whose tries were used up by questions of this process that followed each other, with writes between them,
+/// was not asked again at the end of the last question: with no more write the log stayed. The background work does not wait
+/// for that last question.
+#[test]
+fn a_log_that_questions_held_in_turn_is_cut_when_the_last_one_ends() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        // under the size that asks for a checkpoint of its own: only cuts are counted
+        let (store, h) = open(b, dir.path(), MIB, None);
+        saman::block_on_current(async {
+            write(&h, 0).await;
+            let mut holds = asks(&h, "select count(*) from t", None).await;
+            write(&h, 1).await;
+            let tries = 1 + u64::from(crate::sync::CUT_WAITS);
+            until("the first try", || async { h.checkpoints() == 1 }).await;
+            for done in 2..=tries {
+                let next = asks(&h, "select count(*) from t", None).await;
+                write(&h, 0).await;
+                let (question, release) = std::mem::replace(&mut holds, next);
+                drop(release);
+                question.await.unwrap();
+                until("the next try", || async { h.checkpoints() == done }).await;
+            }
+            write(&h.background(), 0).await;
+            assert!(
+                log_size(dir.path()).await >= MIB,
+                "a question holds the log"
+            );
+            let (question, release) = holds;
+            drop(release);
+            question.await.unwrap();
+            until(
+                "the log is cut when the last question has ended",
+                || async { log_size(dir.path()).await == 0 },
+            )
+            .await;
             shutdown(store).await;
         });
     })

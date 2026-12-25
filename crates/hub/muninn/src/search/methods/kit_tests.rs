@@ -17,7 +17,7 @@ use runstav::paths::{self, Env};
 use runstav::wire::Error;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub(crate) struct FakeHost {
@@ -30,6 +30,8 @@ pub(crate) struct FakeHost {
     pub editor: Mutex<Result<crate::host::EditorTexts, String>>,
     /// What the overlay of each session holds.
     pub overlay: Mutex<hrafn::aside::Overlaid>,
+    /// The one checkout that `editor` and `overlay` are about (none: each one).
+    pub held_in: Mutex<Option<PathBuf>>,
     /// The records' folder and the anchored files; none when no mirror gives that folder.
     pub anchors: Mutex<Option<Anchored>>,
     /// Each verdict that a look handed on, in order.
@@ -99,6 +101,22 @@ impl FakeHost {
     /// Ends what the host owns.
     pub async fn end(&self) {
         self.tree.stop(&saman::Cancel::new()).await;
+    }
+
+    /// Whether `editor` and `overlay` are about the checkout at ROOT.
+    fn holds_in(&self, root: &Path) -> bool {
+        saman::lock(&self.held_in)
+            .as_deref()
+            .is_none_or(|at| at == root)
+    }
+
+    /// What the overlay of each session holds in the checkout at ROOT.
+    fn overlay_in(&self, root: &Path) -> hrafn::aside::Overlaid {
+        if self.holds_in(root) {
+            saman::lock(&self.overlay).clone()
+        } else {
+            Vec::new()
+        }
     }
 
     /// ANSWER, with the path of each text that goes out with it noted.
@@ -203,27 +221,30 @@ impl Host for FakeHost {
     fn overlay_texts<'a>(
         &'a self,
         _session: &'a str,
-        _root: &'a Path,
+        root: &'a Path,
         known: Vec<TextHash>,
     ) -> Boxed<'a, villa::Result<Vec<HeldText>>> {
-        let held = saman::lock(&self.overlay).clone();
-        let told = self.sends(told(held, &known));
+        let told = self.sends(told(self.overlay_in(root), &known));
         self.round(async move { Ok(told) })
     }
     fn overlay_paths<'a>(
         &'a self,
         _session: &'a str,
-        _root: &'a Path,
+        root: &'a Path,
     ) -> Boxed<'a, villa::Result<Vec<String>>> {
-        let held = saman::lock(&self.overlay).clone();
+        let held = self.overlay_in(root);
         Box::pin(async move { Ok(held.into_iter().map(|(path, _)| path).collect()) })
     }
     fn unsaved_texts<'a>(
         &'a self,
-        _root: &'a Path,
+        root: &'a Path,
         known: Vec<TextHash>,
     ) -> Boxed<'a, villa::Result<EditorHeld>> {
-        let said = saman::lock(&self.editor).clone();
+        let said = if self.holds_in(root) {
+            saman::lock(&self.editor).clone()
+        } else {
+            Ok(EditorTexts::default())
+        };
         let said = said.map(|EditorTexts { texts, unplaced }| {
             let texts = texts.into_iter().map(|(p, t)| (p, Body::Text(t)));
             EditorHeld {
@@ -304,6 +325,7 @@ pub(crate) async fn host_in(dir: &Path) -> (Arc<FakeHost>, urdr::Store, urdr::Ha
         said: Mutex::default(),
         editor: Mutex::new(Ok(Default::default())),
         overlay: Mutex::default(),
+        held_in: Mutex::default(),
         anchors: Mutex::default(),
         settled: Mutex::default(),
         moves: Mutex::default(),

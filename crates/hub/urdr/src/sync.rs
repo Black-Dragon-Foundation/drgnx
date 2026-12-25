@@ -17,8 +17,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-/// What a test holds the sync thread with: it runs before each checkpoint.
-pub(crate) type Before = Arc<dyn Fn() + Send + Sync>;
+/// Where the sync thread is when it calls a test's hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum At {
+    /// Before a checkpoint.
+    Checkpoint,
+    /// The checkpoint ran, and nothing of its result is noted.
+    Ran,
+    /// Its result is noted, and the store is not told.
+    Noted,
+}
+
+/// What a test holds the sync thread with.
+pub(crate) type Before = Arc<dyn Fn(At) + Send + Sync>;
 
 /// Which checkpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,10 +220,13 @@ impl Syncer {
             }
             // the asked cuts, one after the other, that did not cut the log
             let mut failed = 0_u32;
-            while let Ok(msg) = saman::recv(b, &rx) {
+            let hold = |at: At| {
                 if let Some(before) = &before {
-                    before();
+                    before(at);
                 }
+            };
+            while let Ok(msg) = saman::recv(b, &rx) {
+                hold(At::Checkpoint);
                 // PASSIVE: a reader that holds the WAL never makes it wait; what it could not copy stays for the next one.
                 // TRUNCATE (asked): everything back, the log cut to nothing. The log's frames are -1 outside WAL mode.
                 let passive = matches!(msg, Msg::Passive);
@@ -221,6 +235,7 @@ impl Syncer {
                     Msg::Truncate(reply) => (checkpoint(&conn, Kind::Truncate), Some(reply)),
                     Msg::Cut { waits } => {
                         let ran = cut(&conn);
+                        hold(At::Ran);
                         match (&ran, waits.checked_sub(1)) {
                             // a cut log has no frame
                             (Ok(r), Some(waits)) if r.log != 0 => {
@@ -255,6 +270,7 @@ impl Syncer {
                         (ran, None)
                     }
                 };
+                hold(At::Noted);
                 report(match &ran {
                     Ok(Report { log, done, .. }) => {
                         u64::try_from(*log).ok().zip(u64::try_from(*done).ok())

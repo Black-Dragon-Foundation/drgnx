@@ -1,3 +1,5 @@
+#[cfg(feature = "test-hooks")]
+use super::super::engine::tests::git;
 use super::super::engine::tests::repo;
 use super::super::kit_tests::{FakeHost, rig};
 use super::super::{Hub, w};
@@ -62,6 +64,83 @@ fn an_answer_says_what_it_could_not_read_of_the_editor() {
             );
             for answer in [json!(unread).to_string(), json!(outline).to_string()] {
                 assert!(!answer.contains("kept-out"), "{answer}");
+            }
+            hub.close_projects().await;
+            host.end().await;
+        })
+    })
+    .unwrap();
+}
+
+/// Catches: while the index of a second worktree is made, its questions are answered from the main checkout's index, and they
+/// got the main checkout's unsaved text too (the editor's, and the asking session's). The texts are the ones of the checkout
+/// that is asked about, in each state of its index: not opened, held in its first pass, and ready.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_question_gets_the_unsaved_text_of_its_own_checkout_also_while_its_index_is_made() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (hub, host, _runtime, _kept) = rig(dir.path()).await;
+            let main = eitri::fs::canonicalize(b, repo(b, dir.path())).unwrap();
+            git(b, &main, &["worktree", "add", "-q", "-b", "wt", "../wt"]);
+            let tree = eitri::fs::canonicalize(b, main.join("../wt")).unwrap();
+            // the index of the main checkout is ready
+            asked(&hub, &host, &main).await;
+            let project = hub.project(&*host, &main).await.unwrap();
+            project.set_gate_wait(std::time::Duration::ZERO);
+            let hold = project.hold_tree_job();
+
+            // the texts that a question about AT with SESSION finds, for the user's text and the session's one
+            let found = async |at: &Path, session: Option<&str>| {
+                let mut out = Vec::new();
+                for text in ["typed_zulu", "agent_zulu"] {
+                    let mut q = json!({"root": at, "text": text, "mode": "text", "scope": "all"});
+                    if let Some(session) = session {
+                        q["session"] = json!(session);
+                    }
+                    let a = hub
+                        .query(&*host, &serde_json::from_value(q).unwrap())
+                        .await
+                        .unwrap();
+                    out.extend(a.exact.iter().map(|_| text));
+                }
+                out
+            };
+            let text = |s: &str| std::sync::Arc::<[u8]>::from(s.as_bytes());
+            *saman::lock(&host.editor) = Ok(EditorTexts {
+                texts: vec![("a.txt".into(), text("typed_zulu\n"))],
+                unplaced: Vec::new(),
+            });
+            *saman::lock(&host.overlay) = vec![(
+                "b.txt".into(),
+                hrafn::aside::Body::Text(text("agent_zulu\n")),
+            )];
+            for state in ["not opened", "held", "ready"] {
+                match state {
+                    "held" => hold.reached(1).await,
+                    "ready" => {
+                        hold.let_go();
+                        // the question waits for the index, however slow the machine is
+                        project.set_gate_wait(std::time::Duration::from_secs(60));
+                    }
+                    _ => {}
+                }
+                for (held, other) in [(&main, &tree), (&tree, &main)] {
+                    *saman::lock(&host.held_in) = Some(held.clone());
+                    for (at, own) in [(held, true), (other, false)] {
+                        let what = format!("{state}: held in {held:?}, asked about {at:?}");
+                        let want = |all: &[&'static str]| if own { all.to_vec() } else { vec![] };
+                        assert_eq!(found(at, None).await, want(&["typed_zulu"]), "{what}");
+                        assert_eq!(
+                            found(at, Some("s1")).await,
+                            want(&["typed_zulu", "agent_zulu"]),
+                            "{what}"
+                        );
+                    }
+                }
+                let (answer, _) = asked(&hub, &host, &tree).await;
+                assert_eq!(answer.view.state == "seeding", state != "ready", "{state}");
             }
             hub.close_projects().await;
             host.end().await;

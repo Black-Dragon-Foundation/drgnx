@@ -2042,7 +2042,7 @@ mod lane_tests {
             let (release, gate) = std::sync::mpsc::channel::<()>();
             // the first checkpoint takes the receiver out and waits on it; a later one finds none and goes on
             let gate = Arc::new(Mutex::new(Some(gate)));
-            let before: Before = Arc::new(move || {
+            let before: Before = Arc::new(move |_at| {
                 let Some(rx) = saman::lock(&gate).take() else {
                     return;
                 };

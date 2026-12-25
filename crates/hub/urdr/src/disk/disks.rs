@@ -86,11 +86,13 @@ impl Disks {
         before: Option<crate::sync::Before>,
     ) -> Option<crate::sync::Before> {
         let hold = Arc::clone(&self.0.sync_hold);
-        Some(Arc::new(move || {
+        Some(Arc::new(move |at| {
             if let Some(before) = &before {
-                before();
+                before(at);
             }
-            hold.wait_while_held();
+            if at == crate::sync::At::Checkpoint {
+                hold.wait_while_held();
+            }
         }))
     }
 
