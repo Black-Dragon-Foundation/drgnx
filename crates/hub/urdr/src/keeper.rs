@@ -88,8 +88,9 @@ impl Keeper {
         }
     }
 
-    /// Whether the log is being cut: background work waits for the report of its end. When a question held the log for
-    /// longer than the cut waits, the work goes on, and its next commit asks for a cut again.
+    /// Whether the log is being cut, or waits for the reads that hold it: background work waits for the report of its end.
+    /// When something that is no read of this process holds the log, the cut ends without success and the work goes on; its
+    /// next commit asks for a cut again.
     pub(crate) fn is_cutting(&self) -> bool {
         self.syncer.as_ref().is_some_and(Syncer::is_cutting)
     }

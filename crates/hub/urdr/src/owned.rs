@@ -85,7 +85,7 @@ pub fn open_owned(b: &saman::Blocking, spec: StoreSpec, disks: &Disks) -> Result
     }))?;
     let size: i64 = conn.query_row("pragma page_size", [], |r| r.get(0))?;
     let page = u64::try_from(size).unwrap_or(4096);
-    let readers = Readers::start(&spec.path, READERS)?;
+    let readers = Readers::start(&spec.path, READERS, disks.reads().clone())?;
     let (report_tx, reports) = std::sync::mpsc::channel::<(u64, u64)>();
     let checkpoints = Arc::new(AtomicU64::new(0));
     // the fault drill's hold of these disks' sync threads (test-hooks)
@@ -95,6 +95,8 @@ pub fn open_owned(b: &saman::Blocking, spec: StoreSpec, disks: &Disks) -> Result
     let before = None;
     let syncer = Syncer::start(
         &spec.path,
+        Limits::standard().wal_hard,
+        disks.reads().clone(),
         Arc::clone(&checkpoints),
         before,
         Box::new(move |ran| {

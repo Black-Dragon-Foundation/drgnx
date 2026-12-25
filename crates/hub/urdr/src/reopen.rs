@@ -50,6 +50,11 @@ impl Reopen {
         &self.path
     }
 
+    /// The disks that the lane's store joins.
+    pub(crate) fn disks(&self) -> &Disks {
+        &self.disks
+    }
+
     /// The reads in flight on the lane now (none while it is not open).
     pub fn in_use(&self) -> usize {
         match &*saman::lock(&self.state) {

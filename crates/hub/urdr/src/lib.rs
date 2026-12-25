@@ -22,6 +22,7 @@ pub mod pressure;
 pub mod readers;
 mod reopen;
 pub mod req;
+mod running;
 pub mod schema;
 mod serve;
 pub mod sql;

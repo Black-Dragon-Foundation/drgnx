@@ -10,7 +10,8 @@
 //! - **Owned, not global.** A [`Disks`] value maps a device id (`st_dev` of the store file's folder) to its [`Disk`]. The hub
 //!   makes one and passes it to every store open ([`crate::Store::spawn_on`]); a store opened without one gets a private
 //!   `Disks` of its own and is alone on its disks. Two hubs in one process share nothing. A device id is a mount's, so two
-//!   btrfs subvolumes of one physical disk have two ids and so two states: the one limit of this rule.
+//!   btrfs subvolumes of one physical disk have two ids and so two states: the one limit of this rule. The value also holds
+//!   the record of the reads that run on its stores (`running.rs`): a read of one store can hold the log of another.
 //! - **No time holds it.** The state is the highest level that its members show, and it moves with the event that moves
 //!   that level, up and down. What keeps a level from coming and going is in the store's own gauge: it ends a state at
 //!   another limit than it begins one ([`crate::pressure::Limits`]).

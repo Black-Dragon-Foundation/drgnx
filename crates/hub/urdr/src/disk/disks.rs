@@ -15,6 +15,8 @@ pub struct Disks(Arc<DisksInner>);
 #[derive(Default)]
 struct DisksInner {
     disks: Mutex<HashMap<u64, Known>>,
+    /// The reads that run on the stores of these disks.
+    reads: crate::running::Reads,
     /// The fault drill's hold of the sync threads of these disks' stores (test-hooks).
     #[cfg(feature = "test-hooks")]
     sync_hold: Arc<super::hold::SyncHold>,
@@ -96,6 +98,11 @@ impl Disks {
     #[cfg(feature = "test-hooks")]
     pub(crate) fn hold_asks(&self, asker: &super::hold::Asker) {
         self.0.sync_hold.register(asker);
+    }
+
+    /// The record of the reads that run on the stores of these disks.
+    pub(crate) fn reads(&self) -> &crate::running::Reads {
+        &self.0.reads
     }
 
     /// What each disk that has a store says now.

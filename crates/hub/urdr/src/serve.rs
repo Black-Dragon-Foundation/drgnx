@@ -310,6 +310,8 @@ pub(crate) struct Serve {
     pub(crate) acks: watch::Sender<Seq>,
     /// What the thread runs now (the handles' [`crate::Handle::running`]).
     pub(crate) running: crate::thread::Running,
+    /// The record of the reads that run on the stores of the same disks: a request counts as one.
+    pub(crate) reads: crate::running::Reads,
     /// The version of the file (the handles' [`crate::Handle::version`]): this thread is its one writer.
     pub(crate) version: Arc<AtomicU64>,
     /// The file's lease: dropped after the connection closes.
@@ -336,6 +338,7 @@ pub(crate) struct Parts {
     pub(crate) track: Track,
     pub(crate) acks: watch::Sender<Seq>,
     pub(crate) running: crate::thread::Running,
+    pub(crate) reads: crate::running::Reads,
     pub(crate) version: Arc<AtomicU64>,
     pub(crate) lease: Option<Lease>,
 }
@@ -355,6 +358,7 @@ impl Serve {
             track: p.track,
             acks: p.acks,
             running: p.running,
+            reads: p.reads,
             version: p.version,
             lease: p.lease,
             floor: 0,
@@ -398,7 +402,7 @@ impl Serve {
                 Some(req) => Some((Lane::Interactive, req)),
                 // asked of the sync thread, which flushes on a connection of its own: nothing here waits
                 None if keeper.ask_if_due() => continue,
-                // the log is at its limit: the report of its cut wakes the thread. At the stop all that waits is written
+                // the log is at its limit: the report of its cut wakes the thread. At a stop all that waits is written
                 None if keeper.is_cutting() && !waiting.stopping => None,
                 None => {
                     let depth = waiting.background.len();
@@ -422,6 +426,8 @@ impl Serve {
                 }
                 continue;
             };
+            // a request of the owner holds the file too, a read as well as a write
+            let _runs = self.reads.begin();
             match req.kind {
                 Kind::Read => self.read(req, &mut keeper, beat),
                 Kind::After(seq) if seq > self.floor => match self.refusal() {

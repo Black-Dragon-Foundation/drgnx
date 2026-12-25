@@ -8,6 +8,9 @@
 //! A `PASSIVE` checkpoint copies what there is, and SQLite begins the log again only when a write finds all of it copied
 //! and no question on an older state. In a long run of writes that moment does not come, and the log grew without an end. So a
 //! log at its limit is **cut** ([`Syncer::cut`]), and the store takes no background work until the cut has ended.
+//!
+//! The cut never waits inside SQLite, which would hold the store's writes for that time. When a question holds the log,
+//! the cut is tried again as soon as the reads that ran have ended ([`crate::running`]).
 
 use crate::{Connection, Error, Result};
 use std::sync::Arc;
@@ -59,23 +62,40 @@ enum Msg {
     Passive,
     /// A `TRUNCATE` checkpoint, whose answer (whether the log was cut to nothing) goes to the sender.
     Truncate(tokio::sync::oneshot::Sender<Result<bool>>),
-    /// The log is at its limit: everything copied back, then the log cut to nothing.
-    Cut,
+    /// The log is at its limit: everything copied back, then the log cut to nothing. When that fails, the reads that run are
+    /// waited for and it is tried again, WAITS times at most.
+    Cut { waits: u8 },
 }
 
-/// How long the cut of a log waits for the questions that read an older state, and for a write that runs. SQLite gives no
-/// event for the end of a lock, and the writes of the store wait meanwhile, so it is short. All is copied back before it, so
-/// a question that begins now does not hold the log: only the ones that run already are waited for.
-const CUT_WAIT: Duration = Duration::from_millis(200);
+/// How many times a cut waits for the reads that run. The first wait is for the reads of an older state, which keep the
+/// newest frames from being copied back. The second is for those that began before all was copied: from then on a read uses
+/// the database file alone. A cut that fails after both is held by a reader outside this process, whose end is no event, or by
+/// interactive writes that go on: the background work goes on too, and the next commit asks again.
+const CUT_WAITS: u8 = 2;
+
+/// How many `PASSIVE` checkpoints a cut runs at most, until one leaves nothing to copy: each copies what was committed while
+/// the one before ran.
+const CUT_COPIES: usize = 3;
 
 /// What the store is told of a checkpoint: the frames that the log held, and how many of them it copied back; none when it
 /// did not run (its thread is told all the same: work can wait for its end).
 pub(crate) type Ran = Option<(u64, u64)>;
 
-/// The log cut to nothing on CONN. A `PASSIVE` checkpoint does the long part first, with the store's writes going on.
+/// The log cut to nothing on CONN, if no reader holds it (the report says whether it is). `PASSIVE` checkpoints do the long
+/// part first, with the store's writes going on; `TRUNCATE` holds the writes, so it runs only when nothing is left to copy,
+/// and waits for nobody.
 fn cut(conn: &Connection) -> rusqlite::Result<Report> {
-    checkpoint(conn, Kind::Passive)?;
-    conn.busy_timeout(CUT_WAIT)?;
+    let mut copied = checkpoint(conn, Kind::Passive)?;
+    for _ in 1..CUT_COPIES {
+        if copied.done == copied.log {
+            break;
+        }
+        copied = checkpoint(conn, Kind::Passive)?;
+    }
+    if copied.done != copied.log {
+        return Ok(copied);
+    }
+    conn.busy_timeout(Duration::ZERO)?;
     let ran = checkpoint(conn, Kind::Truncate);
     conn.busy_timeout(crate::open::BUSY)?;
     ran
@@ -88,10 +108,17 @@ fn ask(pending: &AtomicBool, tx: &std::sync::mpsc::Sender<Msg>) {
     }
 }
 
+/// A cut of the log asked of the sync thread on TX, unless one is asked and has not ended (CUTTING): never waited for.
+fn ask_cut(cutting: &AtomicBool, tx: &std::sync::mpsc::Sender<Msg>) {
+    if !cutting.swap(true, Ordering::AcqRel) {
+        saman::delivered(tx.send(Msg::Cut { waits: CUT_WAITS }), "urdr cut ask");
+    }
+}
+
 /// The store's sync thread: it owns a connection of its own and runs the WAL's checkpoint, the one flush of a store in
 /// WAL mode with `synchronous=NORMAL`.
 pub(crate) struct Syncer {
-    tx: std::sync::mpsc::Sender<Msg>,
+    tx: Arc<std::sync::mpsc::Sender<Msg>>,
     /// A checkpoint is asked and not run yet: a second ask changes nothing.
     pending: Arc<AtomicBool>,
     /// A cut of the log is asked and has not ended.
@@ -105,21 +132,35 @@ pub(crate) struct Syncer {
 
 impl Syncer {
     /// The thread on PATH; COUNTED is how many checkpoints it has run; BEFORE runs ahead of each one. REPORT is told, after
-    /// each checkpoint and before it is counted, how many frames the log held and how many the checkpoint copied back.
+    /// each checkpoint and before it is counted, how many frames the log held and how many the checkpoint copied back. A log
+    /// that is at LIMIT bytes already (a program before this one left it) is cut at once. READS records the reads that can
+    /// hold the log.
     pub(crate) fn start(
         path: &std::path::Path,
+        limit: u64,
+        reads: crate::running::Reads,
         counted: Arc<AtomicU64>,
         before: Option<Before>,
         report: Box<dyn Fn(Ran) + Send>,
     ) -> Result<Syncer> {
         let conn = crate::open::open_maintenance(path)?;
         let (tx, rx) = std::sync::mpsc::channel::<Msg>();
+        let tx = Arc::new(tx);
         let pending = Arc::new(AtomicBool::new(false));
         let asked = pending.clone();
         let cutting = Arc::new(AtomicBool::new(false));
         let cuts = cutting.clone();
+        // weak: the thread ends when its owner drops the sender, also while a cut waits
+        let again = Arc::downgrade(&tx);
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
         let thread = saman::spawn_thread("urdr-sync", move |b| {
             crate::thread::mark_own_thread();
+            if eitri::fs::metadata(b, &wal).is_ok_and(|m| m.len() >= limit)
+                && let Some(tx) = again.upgrade()
+            {
+                ask_cut(&cuts, &tx);
+            }
             while let Ok(msg) = saman::recv(b, &rx) {
                 if let Some(before) = &before {
                     before();
@@ -130,10 +171,24 @@ impl Syncer {
                 let (ran, reply) = match msg {
                     Msg::Passive => (checkpoint(&conn, Kind::Passive), None),
                     Msg::Truncate(reply) => (checkpoint(&conn, Kind::Truncate), Some(reply)),
-                    Msg::Cut => {
+                    Msg::Cut { waits } => {
                         let ran = cut(&conn);
-                        // before the report: the store that it wakes finds the cut ended
-                        cuts.store(false, Ordering::Release);
+                        match (&ran, waits.checked_sub(1)) {
+                            // a cut log has no frame
+                            (Ok(r), Some(waits)) if r.log != 0 => {
+                                let again = again.clone();
+                                reads.after_these(Box::new(move || {
+                                    if let Some(tx) = again.upgrade() {
+                                        saman::delivered(
+                                            tx.send(Msg::Cut { waits }),
+                                            "urdr cut again",
+                                        );
+                                    }
+                                }));
+                            }
+                            // before the report: the store that it wakes finds the cut ended
+                            _ => cuts.store(false, Ordering::Release),
+                        }
                         (ran, None)
                     }
                 };
@@ -176,9 +231,7 @@ impl Syncer {
 
     /// The log is at its limit: a cut is asked, unless one is asked already. Never waited for here.
     pub(crate) fn cut(&self) {
-        if !self.cutting.swap(true, Ordering::AcqRel) {
-            saman::delivered(self.tx.send(Msg::Cut), "urdr cut ask");
-        }
+        ask_cut(&self.cutting, &self.tx);
     }
 
     /// Whether a cut is asked and has not ended.
