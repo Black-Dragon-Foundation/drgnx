@@ -57,6 +57,7 @@ mod pool;
 pub mod presence;
 mod pump;
 mod push;
+mod results;
 mod starting;
 mod sync_in;
 pub mod telemetry;
@@ -75,7 +76,6 @@ mod work;
 use crate::linux::jobexec;
 use crate::sync::bundle::Receiver;
 use crate::sync::capture::Entry;
-use crate::sync::outputs::again::Lent as PoolLent;
 use crate::sync::slot;
 use attempts::Meta;
 use forseti::{Limits, MachineRole, Verdict};
@@ -344,7 +344,7 @@ struct Live {
     slot_held: Option<slot::Held>,
     /// The output folders the pool lent it, from the start until its result. A `serve` that starts again takes them up
     /// from the attempt's folder ([`crate::sync::outputs::again`]).
-    pool: Option<PoolLent>,
+    pool: Option<results::Starts>,
     /// What the hub is told of its tests and its CPU life (taken out while a pump reads its log).
     tests: testfeed::Attempt,
     /// What the pump reads of this attempt's memory when the folder says nothing: the offset sent, the offset the hub
@@ -401,7 +401,7 @@ struct Prepared {
     /// The job's guard, MiB ([`Ctx::guard_mib`]).
     guard_mib: u64,
     pooled: Vec<crate::sync::outputs::Pooled>,
-    lent: Option<PoolLent>,
+    lent: Option<results::Starts>,
     slot_held: Option<slot::Held>,
     /// The view table of its run (phase B of an output-keyed stage); none until the hub's plan made one.
     view: Option<platform::ViewMount>,
@@ -624,6 +624,8 @@ pub struct Serve<W: Write + 'static> {
     /// The scratch of closed attempts still to remove: the names in each attempt's folder ([`attempts::scratch`]). A
     /// removal takes all of it ([`Serve::scratch_go`]), and one that the guard's class refused (full) puts it back.
     scratch_owed: BTreeMap<PathBuf, Vec<PathBuf>>,
+    /// What the hub said and heard of the results of builds.
+    results: results::Link,
     /// The settle scheduler's executor: its budget and the merge calls in flight (their one owner).
     merges: merges::Merges,
     /// An offer was refused for the work disk's health (read-only, btrfs with no space to allocate) and no offer was admitted
@@ -839,6 +841,7 @@ impl<W: Write + 'static> Serve<W> {
             settle_refused: false,
             look_again: None,
             scratch_owed: BTreeMap::new(),
+            results: results::Link::default(),
             merges: merges::Merges::new(),
             health_owed: false,
             dirty: BTreeSet::new(),
@@ -920,7 +923,7 @@ impl<W: Write + 'static> Serve<W> {
     fn take_running(
         &mut self,
         found: Vec<attempts::Found>,
-        mut lent: BTreeMap<calls::AttemptKey, PoolLent>,
+        mut lent: BTreeMap<calls::AttemptKey, results::Starts>,
     ) {
         for f in found {
             // a build that ended while no `serve` ran is taken up too: its end (the artifact's commit) is still owed
@@ -1173,6 +1176,7 @@ impl<W: Write + 'static> Serve<W> {
             Frame::Done { r } => self.done(&r),
             Frame::Key(k) => self.key(k),
             Frame::Pins { pins } => self.pins(pins),
+            Frame::Results { needed } => self.results_needed(needed),
             Frame::Evict { order, ids, why } => self.evict(order, ids, why),
             Frame::DiskPolicy { hash, policy } => self.disk_policy_frame(&hash, &policy),
             Frame::Reclaim { order, dry_run } => self.reclaim(order, dry_run),
@@ -1263,6 +1267,11 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Stop;
         }
         if self.inventory() == Next::Stop {
+            return Next::Stop;
+        }
+        // a new link hears every result that a job may start from here
+        self.results.told = None;
+        if self.results_held() == Next::Stop {
             return Next::Stop;
         }
         // a new link hears the settle scheduler's whole view: the hub's copy is this frame's, never an older link's

@@ -63,6 +63,9 @@ pub struct Layer {
     /// A read-only view stacked on a closed layer (P6 B): where its stack is mounted (`lK`'s upper over the folder's
     /// `data`, [`super::stack`]), the container's lower in place of `data`. None: the job's lower is `data`.
     pub lower: Option<PathBuf>,
+    /// The folders under the lower one, the top one first: the parts of a result ([`crate::sync::results`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub below: Vec<PathBuf>,
     dir: PathBuf,
 }
 
@@ -98,6 +101,33 @@ pub enum End {
     },
 }
 
+impl Pooled {
+    /// The output NAME of a job that starts from a result, as START shows it: its own part over the parts of the result, or
+    /// its own part alone.
+    pub fn of_start(start: &crate::sync::results::Start) -> Pooled {
+        let name = start.output.clone();
+        let Some(m) = start.mount() else {
+            return Pooled {
+                name,
+                path: start.files(),
+                layer: None,
+            };
+        };
+        let mut lowers = m.lowers.into_iter();
+        Pooled {
+            name,
+            path: lowers.next().unwrap_or_else(|| start.files()),
+            layer: Some(Layer {
+                upper: start.files(),
+                dir: m.work.parent().map(Path::to_path_buf).unwrap_or_default(),
+                work: m.work,
+                lower: None,
+                below: lowers.collect(),
+            }),
+        }
+    }
+}
+
 impl Layer {
     /// A layer at DIR that is not made (a test of a mount spec).
     #[cfg(test)]
@@ -106,6 +136,7 @@ impl Layer {
             upper: Path::new(dir).join("upper"),
             work: Path::new(dir).join("work"),
             lower: None,
+            below: vec![],
             dir: PathBuf::from(dir),
         }
     }
@@ -116,6 +147,7 @@ impl Layer {
             upper: dir.join("upper"),
             work: dir.join("work"),
             lower: None,
+            below: vec![],
             dir,
         }
     }
@@ -171,6 +203,7 @@ pub(super) fn make(b: &saman::Blocking, f: &Path) -> villa::Result<Layer> {
         upper: dir.join("upper"),
         work: dir.join("work"),
         lower: None,
+        below: vec![],
         dir,
     };
     for d in [&l.upper, &l.work] {

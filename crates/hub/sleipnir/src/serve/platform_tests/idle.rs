@@ -423,10 +423,9 @@ fn a_refused_end_gives_the_lent_pool_folders_back_to_its_attempt() {
         let mut s = running_j1(b, d.path()).0;
         let k = ("j1".to_string(), 1);
         let lent = || {
-            std::sync::Mutex::new(Some(crate::serve::PoolLent {
-                leases: vec![],
-                worktree: "w".into(),
-                tree: vec![],
+            std::sync::Mutex::new(Some(crate::serve::results::Starts {
+                starts: vec![],
+                tree: vec![("w".into(), "1".into())],
             }))
         };
         assert!(s.live[&k].pool.is_none(), "the attempt lent none yet");
@@ -438,7 +437,7 @@ fn a_refused_end_gives_the_lent_pool_folders_back_to_its_attempt() {
             .get_mut(&k)
             .and_then(|l| l.pool.take())
             .expect("the lent folders came back");
-        assert_eq!(back.worktree, "w");
+        assert_eq!(back.tree.len(), 1);
         // the work ran and took them: nothing comes back
         let taken = lent();
         saman::lock(&taken).take();

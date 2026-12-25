@@ -59,6 +59,21 @@ pub(super) fn lend_line(n: u32, lend: &Lend) -> String {
             "built in folders of its own (it started cold): {}",
             word(serde_json::to_value(reason))
         ),
+        Lend::Started { outputs } => outputs
+            .iter()
+            .map(|s| match (&s.from, s.distance) {
+                (Some(from), Some(0)) => {
+                    format!("{} starts from {from}, built from the same files", s.output)
+                }
+                (Some(from), d) => format!(
+                    "{} starts from {from}, {} files differ",
+                    s.output,
+                    d.map_or("an unknown number of".into(), |n| n.to_string())
+                ),
+                (None, _) => format!("{} started empty", s.output),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
     };
     format!("attempt {n} outputs: {text}")
 }

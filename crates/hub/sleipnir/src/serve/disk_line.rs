@@ -8,19 +8,18 @@ pub(super) struct LayerEnd {
     pub layer: String,
     /// The bytes its upper folder took at the close.
     pub bytes: u64,
-    /// It waits for a merge; else it is dropped (nothing good in it, or a view that never merges).
+    /// It stays, as a part of the job's result; else it is dropped.
     pub kept: bool,
 }
 
 impl LayerEnd {
-    /// The layer of lease L as it is before its close, as one that is dropped; none: the job ran in no layer.
-    pub fn of(b: &saman::Blocking, l: &crate::sync::outputs::Lease) -> Option<LayerEnd> {
-        let layer = l.layer.as_ref()?;
-        Some(LayerEnd {
-            layer: format!("{}/{}", l.id, layer.name()),
-            bytes: crate::sync::register::blocks_bytes(b, &layer.upper),
+    /// The part that START's job wrote, as it is before its end, as one that is dropped.
+    pub fn of(b: &saman::Blocking, start: &crate::sync::results::Start) -> LayerEnd {
+        LayerEnd {
+            layer: crate::sync::results::item_id(&start.own.0),
+            bytes: crate::sync::register::blocks_bytes(b, &start.files()),
             kept: false,
-        })
+        }
     }
 }
 
@@ -42,11 +41,7 @@ pub(super) fn line(
     for l in layers {
         let (mib, end) = (
             l.bytes.div_ceil(1024 * 1024),
-            if l.kept {
-                "kept for a merge"
-            } else {
-                "dropped"
-            },
+            if l.kept { "kept" } else { "dropped" },
         );
         out += &format!("; layer {}: {mib} MiB, {end}", l.layer);
     }
@@ -79,7 +74,7 @@ mod tests {
         assert_eq!(
             line("a3f.1", "suite", &result, &layers),
             "sleipnir serve: a3f.1 (suite): disk: read 120 MiB, wrote 3400 MiB; layer output:p/target/o2/l3: 2100 MiB, \
-             kept for a merge; layer output:p/objects/o1/l1: 1 MiB, dropped"
+             kept; layer output:p/objects/o1/l1: 1 MiB, dropped"
         );
     }
 

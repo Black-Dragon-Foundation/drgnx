@@ -469,9 +469,11 @@ impl Results {
         })
     }
 
-    /// The results that a job may start from, the oldest first: what the runner tells the hub.
+    /// The results that a job may start from, the oldest first: what the runner tells the hub. One with no key (its job came
+    /// from a hub that sent none) is left out: no job can name it.
     pub fn held(&self) -> Vec<HeldResult> {
-        let ready = |r: &&Record| matches!(r.state, State::Ready { passed: true, .. });
+        let ready =
+            |r: &&Record| matches!(r.state, State::Ready { passed: true, .. }) && !r.key.is_empty();
         let mut held: Vec<&Record> = self.records.iter().filter(ready).collect();
         held.sort_by_key(|r| r.seq);
         held.into_iter()

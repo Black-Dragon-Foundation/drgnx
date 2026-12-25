@@ -1,0 +1,407 @@
+//! The results of builds in `serve` (docs/develop/sleipnir.md, "The results of builds"): an attempt gets its start and gives
+//! its end ([`crate::sync::results`]), and the hub says which results its jobs need and hears which ones are here.
+//!
+//! The register is the one truth of a result. This module keeps only what the link said and heard ([`Link`]).
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use forseti::classify::infra;
+use forseti::results::{HeldResult, Name};
+use forseti::{JobSpec, WaitReason};
+use serde::{Deserialize, Serialize};
+
+use super::attempts::{self, Meta};
+use super::disk_line::LayerEnd;
+use super::work::Ctx;
+use super::{Next, Serve, calls, note};
+use crate::sync::outputs::{self, Lend, Pooled, StartFact};
+use crate::sync::register::Register;
+use crate::sync::results::{self as store, Ask, Ending, Start, StartError, Store, Want};
+use crate::sync::share;
+use hofr::Frame;
+
+/// The file in an attempt's folder that holds its starts: the `serve` that finds the attempt alive takes them up again.
+const STARTS_FILE: &str = "starts.json";
+/// The most bytes of [`STARTS_FILE`]: it names every file of the job's tree, some of them twice.
+const STARTS_MAX: u64 = 256 << 20;
+
+/// The last line of a stage that may not compile and whose tool compiled: this, then the unit and the tool's reason.
+const NOT_FRESH_LINE: &str = "drgnx: not fresh: ";
+/// How much of a log's end is read for its last line.
+const TAIL: u64 = 8 << 10;
+
+/// What an attempt works on: a start for each of its outputs, held until its end.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(super) struct Starts {
+    pub starts: Vec<Start>,
+    /// The files that the job read: path and blob id.
+    pub tree: Vec<(String, String)>,
+}
+
+impl Starts {
+    /// The outputs as the job's mounts show them.
+    pub fn pooled(&self) -> impl Iterator<Item = Pooled> + '_ {
+        self.starts.iter().map(Pooled::of_start)
+    }
+
+    /// The lock file of each part that the attempt holds.
+    pub fn locks(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.starts.iter().flat_map(Start::lock_paths)
+    }
+
+    /// In the attempt's folder DIR, before its job starts: the locks for its `job-exec`, and the starts for a restart.
+    fn write(&self, b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
+        outputs::write_locks(b, dir, self.locks())?;
+        let body = serde_json::to_vec(self)
+            .map_err(|e| villa::Error::internal(format!("{STARTS_FILE}: {e}")))?;
+        eitri::replace_file(b, &dir.join(STARTS_FILE), &body)
+            .map_err(|e| villa::Error::io(format!("{STARTS_FILE}: {e}")))
+    }
+
+    /// The starts of the running attempt whose folder is DIR, their locks taken again. One that the register does not show as
+    /// being made is left out: no result stays of it. None: the attempt has none.
+    pub fn again(b: &saman::Blocking, root: &Path, dir: &Path) -> Option<Starts> {
+        let text = match eitri::read_string(b, &dir.join(STARTS_FILE), STARTS_MAX) {
+            Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            r => r.map_err(|e| e.to_string()),
+        };
+        let read = text.and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()));
+        let Starts { starts, tree } = match read {
+            Ok(s) => s,
+            Err(e) => {
+                annall::eline!("sleipnir serve: {}: its starts: {e}", dir.display());
+                return None;
+            }
+        };
+        let starts = starts
+            .into_iter()
+            .filter_map(|s| {
+                s.again(b, root)
+                    .map_err(|e| annall::eline!("sleipnir serve: {}: {e}", dir.display()))
+                    .ok()
+            })
+            .collect();
+        Some(Starts { starts, tree })
+    }
+}
+
+/// Whether a job of SPEC starts from its build's result and is stopped at the first unit that is not fresh.
+pub(super) fn may_not_compile(spec: &JobSpec) -> bool {
+    spec.derived
+        .start_from
+        .as_ref()
+        .is_some_and(|f| !f.may_build)
+}
+
+/// The red RESULT of the attempt in DIR becomes `infra: not fresh` when its job was stopped at a unit that is not fresh: the
+/// last line of its log says so. Only for a job that ran with [`jord::ownvar::NO_COMPILE`]: any other can print the line.
+pub(super) fn not_fresh(
+    b: &saman::Blocking,
+    dir: &Path,
+    spec: &JobSpec,
+    result: &mut serde_json::Value,
+) {
+    if !may_not_compile(spec) || result["verdict"].as_str() != Some("Red") {
+        return;
+    }
+    let tail = match tail(b, &dir.join(attempts::LOG)) {
+        Ok(t) => t,
+        Err(e) => {
+            annall::eline!("sleipnir serve: {}: the end of its log: {e}", dir.display());
+            return;
+        }
+    };
+    let last = tail.lines().rev().find(|l| !l.trim().is_empty());
+    let Some(unit) = last.and_then(|l| l.trim().strip_prefix(NOT_FRESH_LINE)) else {
+        return;
+    };
+    annall::eline!(
+        "sleipnir serve: {}: its build's result is not fresh for it: {unit}",
+        dir.display()
+    );
+    if let Some(o) = result.as_object_mut() {
+        o.insert(
+            "verdict".into(),
+            serde_json::json!({ "Infra": infra::NOT_FRESH }),
+        );
+        o.insert(
+            "infra".into(),
+            serde_json::json!(format!("infra: {}: {unit}", infra::NOT_FRESH)),
+        );
+    }
+}
+
+/// The last [`TAIL`] bytes of the file AT, as text.
+fn tail(b: &saman::Blocking, at: &Path) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = eitri::fs::open(b, at)?;
+    let len = f.metadata()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(TAIL)))?;
+    let mut bytes = vec![];
+    f.read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+impl Ctx {
+    fn results(&self, b: &saman::Blocking) -> Store {
+        let copy_cap = self.disk_policy(b).share_copy_cap;
+        Store::new(&self.cfg.root, share::probe(b, &self.cfg.root), copy_cap)
+    }
+
+    /// The outputs of the attempt in DIR: a mountpoint in SRC for each one that the tool reaches through a mount, and a start
+    /// for each one, all or none. TREE: the files of SRC. A job that names a build's result gets that one, or it goes back
+    /// to the hub with the reason and nothing of it stays here. A build that gets no start for a file error builds in
+    /// folders of its own.
+    pub(super) fn start_results(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        meta: &Meta,
+        src: &Path,
+        tree: Vec<(String, String)>,
+    ) -> Result<Option<Starts>, WaitReason> {
+        let derived = &meta.spec.derived;
+        // a stage in its own layer gets its mountpoints there (the runtime makes them in the layer); only a private
+        // copy, mounted as it is, needs them in the source
+        if meta.spec.writes_tree {
+            for d in &derived.outputs {
+                let at = forseti::outputs::contract(&meta.spec.cwd, d).inside;
+                note(
+                    "an output's mountpoint",
+                    eitri::fs::create_dir_all(b, src.join(at.trim_start_matches("/work/"))),
+                );
+            }
+        }
+        if let Some(reason) = outputs::not_pooled(derived, meta.spec.trust) {
+            self.record_lend(b, dir, meta, &Lend::NotPooled { reason });
+            return Ok(None);
+        }
+        let results = self.results(b);
+        let mut lent = Starts {
+            starts: vec![],
+            tree,
+        };
+        for (slot, decl) in outputs::keys_of(&meta.spec) {
+            let (want, key) = match &derived.start_from {
+                Some(f) => (Want::Over(Name::new(&f.job, &decl.name)), Some(&f.key)),
+                None => (Want::Build, derived.result_key.as_ref()),
+            };
+            let ask = Ask {
+                job: &meta.r.job,
+                attempt: meta.r.attempt,
+                slot: &slot,
+                decl: &decl,
+                share: &derived.outputs_share,
+                key: key.map_or("", String::as_str),
+                src,
+                tree: &lent.tree,
+                want: &want,
+            };
+            match results.start(b, &ask) {
+                Ok(start) => lent.starts.push(start),
+                Err(e) => return self.no_start(b, (dir, meta), &results, lent, &want, e),
+            }
+        }
+        if let Err(e) = lent.write(b, dir) {
+            let want = Want::Build;
+            return self.no_start(b, (dir, meta), &results, lent, &want, e.into());
+        }
+        let outputs = lent.starts.iter().map(|s| StartFact {
+            output: s.output.clone(),
+            from: s.from.as_ref().map(|(n, _)| n.clone()),
+            distance: s.from.as_ref().map(|(_, d)| *d),
+            parts: s.below.len(),
+        });
+        let fact = Lend::Started {
+            outputs: outputs.collect(),
+        };
+        self.record_lend(b, dir, meta, &fact);
+        Ok(Some(lent))
+    }
+
+    /// The attempt (its folder and record) has no start for WANT, for E: what it GOT for its other outputs is given up.
+    fn no_start(
+        &self,
+        b: &saman::Blocking,
+        (dir, meta): (&Path, &Meta),
+        results: &Store,
+        got: Starts,
+        want: &Want,
+        e: StartError,
+    ) -> Result<Option<Starts>, WaitReason> {
+        for s in got.starts {
+            results.give_up(b, s);
+        }
+        let e = match e {
+            StartError::Refused { name, why } => {
+                return Err(match why.lost() {
+                    Some(why) => WaitReason::ResultGone { name, why },
+                    None => WaitReason::ResultOfOtherTree { name },
+                });
+            }
+            StartError::Io(e) => e,
+        };
+        annall::eline!("sleipnir serve: {}: no start: {e}", meta.r.job);
+        if let Want::Over(name) = want {
+            // the record goes with it, so the build runs again here or elsewhere and no job meets the same files
+            note("a result that cannot be read", results.lost(b, name));
+            return Err(WaitReason::ResultGone {
+                name: name.clone(),
+                why: forseti::results::Gone::Unreadable,
+            });
+        }
+        let reason = outputs::Private::Io;
+        self.record_lend(b, dir, meta, &Lend::Private { reason });
+        Ok(None)
+    }
+
+    /// The end of the attempt that worked on GOT, with RESULT: a build that ended by itself leaves its result. The parts that
+    /// its job wrote, for its disk line.
+    pub(super) fn end_results(
+        &self,
+        b: &saman::Blocking,
+        got: Starts,
+        result: &serde_json::Value,
+    ) -> Vec<LayerEnd> {
+        let ending = match result["verdict"].as_str() {
+            Some("Pass") => Ending::Passed,
+            Some("Red") => Ending::Red,
+            _ => Ending::Cut,
+        };
+        // an end asks nothing of the file system, so it is not probed
+        let results = Store::new(&self.cfg.root, share::Probed::default(), 0);
+        let mut parts = vec![];
+        for start in got.starts {
+            let mut part = LayerEnd::of(b, &start);
+            match results.end(b, start, ending, &got.tree) {
+                Ok(kept) => part.kept = kept,
+                Err(e) => annall::eline!("sleipnir serve: {}: {e}", part.layer),
+            }
+            parts.push(part);
+        }
+        parts
+    }
+
+    /// The books of the ended builds: their files on the disk, then one flat folder for each result of too many parts.
+    fn keep_results(&self, b: &saman::Blocking) -> villa::Result<()> {
+        store::sync(b, &self.cfg.root)?;
+        let reg = Register::open(b, &self.cfg.root)?;
+        // the probe runs a process: only where a result has parts to join
+        if reg.results().owed_flat(2).next().is_none() {
+            return Ok(());
+        }
+        let most = share::probe(b, &self.cfg.root).facts.stack_max as usize;
+        for flat in store::flatten(b, &self.cfg.root, most)? {
+            annall::eline!("sleipnir serve: the results of builds: {flat:?}");
+        }
+        Ok(())
+    }
+}
+
+/// What the link said and heard of the results.
+#[derive(Debug, Default)]
+pub(super) struct Link {
+    /// The hub's last whole set of needed results, until it is on record.
+    needed: Option<Vec<Name>>,
+    /// The last whole list that this link heard; none: it heard none.
+    pub told: Option<Vec<HeldResult>>,
+    /// Asked for again while a call ran.
+    held_again: bool,
+    keep_again: bool,
+}
+
+impl<W: Write + 'static> Serve<W> {
+    /// The hub's whole set of the results that its jobs NEED.
+    pub(super) fn results_needed(&mut self, needed: Vec<Name>) -> Next {
+        self.results.needed = Some(needed);
+        self.results_needed_go()
+    }
+
+    /// The hub's last set goes on record: one call at a time, and the newest set wins. One that failed waits for the next
+    /// settle's end.
+    pub(super) fn results_needed_go(&mut self) -> Next {
+        if self.running("results needed") {
+            return Next::Go;
+        }
+        let Some(needed) = self.results.needed.take() else {
+            return Next::Go;
+        };
+        let (ctx, names) = (self.ctx(), needed.iter().cloned().collect());
+        self.call(
+            &calls::CONTROL,
+            "results needed",
+            None,
+            move |b| {
+                Register::open(b, &ctx.cfg.root)?
+                    .results_step(b, |s| s.event(&forseti::results::Event::Needed { names }))
+            },
+            move |s, _, done| {
+                if let Err(e) = done.and_then(|r| r) {
+                    annall::eline!("sleipnir serve: the results that jobs need: {e}");
+                    s.results.needed.get_or_insert(needed);
+                    return Next::Go;
+                }
+                s.results_needed_go()
+            },
+        )
+    }
+
+    /// The hub hears the results that a job may start from here, whole, when the list changed.
+    pub(super) fn results_held(&mut self) -> Next {
+        if self.running("results held") {
+            self.results.held_again = true;
+            return Next::Go;
+        }
+        self.results.held_again = false;
+        let ctx = self.ctx();
+        self.call(
+            &calls::CONTROL,
+            "results held",
+            None,
+            move |b| Register::open(b, &ctx.cfg.root).map(|reg| reg.results().held()),
+            |s, _, done| {
+                match done.and_then(|r| r) {
+                    Ok(results) if s.results.told.as_ref() != Some(&results) => {
+                        s.results.told = Some(results.clone());
+                        if s.send(&Frame::Held { results }) == Next::Stop {
+                            return Next::Stop;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => annall::eline!("sleipnir serve: the results that are here: {e}"),
+                }
+                if s.results.held_again {
+                    return s.results_held();
+                }
+                Next::Go
+            },
+        )
+    }
+
+    /// The books of the ended builds, on the class of the syncs, one call at a time; then the files that no result has go.
+    pub(super) fn results_kept(&mut self) -> Next {
+        if self.running("results kept") {
+            self.results.keep_again = true;
+            return Next::Go;
+        }
+        self.results.keep_again = false;
+        let ctx = self.ctx();
+        self.call(
+            &calls::DURABLE,
+            "results kept",
+            None,
+            move |b| ctx.keep_results(b),
+            |s, _, done| {
+                if let Err(e) = done.and_then(|r| r) {
+                    // the results can be read; the next settle's end syncs them
+                    annall::eline!("sleipnir serve: the results of builds: {e}");
+                }
+                if s.results.keep_again && s.results_kept() == Next::Stop {
+                    return Next::Stop;
+                }
+                s.remove_gone()
+            },
+        )
+    }
+}

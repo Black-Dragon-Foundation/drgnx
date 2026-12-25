@@ -7,7 +7,8 @@ use super::attempts::{self, LOG, Meta};
 use super::calls::AttemptKey;
 use super::disk_line::LayerEnd;
 use super::platform::{self, Platform};
-use super::{BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, PoolLent, SyncIn, note, now_s};
+use super::results::Starts;
+use super::{BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, SyncIn, note, now_s};
 use crate::jobs::result::{ResultJson, StepEnd};
 use crate::linux::jobexec;
 use crate::sync::blobs::Store;
@@ -203,25 +204,19 @@ impl Ctx {
             .collect()
     }
 
-    /// The pool folders of the running attempts of FOUND, taken up again from their folders ([`outputs::again`]). An
-    /// attempt whose leases do not read runs on without them: its layers end as not good.
+    /// The starts of the running attempts of FOUND, taken up again from their folders ([`Starts::again`]). An attempt whose
+    /// starts do not read runs on without them, and no result stays of it.
     pub(super) fn lent_again(
         &self,
         b: &saman::Blocking,
         found: &[attempts::Found],
-    ) -> BTreeMap<AttemptKey, PoolLent> {
+    ) -> BTreeMap<AttemptKey, Starts> {
         found
             .iter()
             .filter(|f| f.state == hofr::AttemptState::Running)
             .filter_map(|f| {
-                let lent = outputs::again::take_up(b, &self.cfg.root, &f.dir);
-                match lent {
-                    Ok(lent) => Some(((f.meta.r.job.clone(), f.meta.r.attempt), lent?)),
-                    Err(e) => {
-                        annall::eline!("sleipnir serve: {}: its leases: {e}", f.meta.r.job);
-                        None
-                    }
-                }
+                let starts = Starts::again(b, &self.cfg.root, &f.dir)?;
+                Some(((f.meta.r.job.clone(), f.meta.r.attempt), starts))
             })
             .collect()
     }
@@ -362,86 +357,15 @@ impl Ctx {
         }
     }
 
-    /// The attempt's output folders: a mountpoint in SRC for each output the tool reaches through a mount, and, for
-    /// pooled outputs, a folder borrowed from the pool for each (all or none), named in DIR for its job-exec to hold.
-    /// None when nothing is pooled, or when the pool can not be read or written: the job then builds in folders of its own.
-    /// An error when the job waits for a folder ([`crate::sync::choice`]): nothing is lent and no fact is recorded, and
-    /// the job goes back to the hub's queue. WAITS_SINCE: when it was given back the first time (its fact says how long it
-    /// waited). With the folders comes the phase row of the pool's probe of the file system, when it made one.
-    pub(super) fn lend(
+    /// What the runner did for the attempt's outputs, kept in its folder (its restart story: the folder is the memory)
+    /// and logged with the attempt's folders, so a cold build always has its reason ([`outputs::Lend`]).
+    pub(super) fn record_lend(
         &self,
         b: &saman::Blocking,
         dir: &Path,
         meta: &Meta,
-        src: &Path,
-        tree: Vec<(String, String)>,
-        waits_since: Option<u64>,
-    ) -> Result<(Option<PoolLent>, Option<PhaseRow>), forseti::WaitReason> {
-        // a stage in its own layer gets its mountpoints there (the runtime makes them in the layer); only a private
-        // copy, mounted as it is, needs them in the source
-        for d in &meta.spec.derived.outputs {
-            if meta.spec.writes_tree {
-                let at = forseti::outputs::contract(&meta.spec.cwd, d).inside;
-                note(
-                    "an output's mountpoint",
-                    eitri::fs::create_dir_all(b, src.join(at.trim_start_matches("/work/"))),
-                );
-            }
-        }
-        if let Some(reason) = outputs::not_pooled(&meta.spec.derived, meta.spec.trust) {
-            self.record_lend(b, dir, meta, &outputs::Lend::NotPooled { reason });
-            return Ok((None, None));
-        }
-        let Some(mut pool) = self.pool(b) else {
-            let fact = outputs::Lend::Private {
-                reason: outputs::Private::PoolOpen,
-            };
-            self.record_lend(b, dir, meta, &fact);
-            return Ok((None, None));
-        };
-        let wants = outputs::keys_of(&meta.spec);
-        let worktree = meta.spec.tree.display().to_string();
-        let share = &meta.spec.derived.outputs_share;
-        let kind = outputs::LeaseKind::from(meta.spec.derived.outputs_mode);
-        match pool.borrow_all_as(
-            b,
-            &wants,
-            src,
-            (&worktree, &meta.spec.name, share),
-            kind,
-            &tree,
-        ) {
-            Ok(leases) => {
-                note("the pool's hold file", outputs::write_hold(b, dir, &leases));
-                let waited_s = waits_since.map(|at| now_s().saturating_sub(at));
-                self.record_lend(b, dir, meta, &outputs::Lend::of(&leases).waited(waited_s));
-                let lent = PoolLent {
-                    leases,
-                    worktree,
-                    tree,
-                };
-                note(
-                    "the pool's lease file",
-                    outputs::again::write(b, dir, &lent),
-                );
-                Ok((Some(lent), pool.take_probed()))
-            }
-            Err(outputs::BorrowError::Busy(reason)) => Err(reason),
-            Err(outputs::BorrowError::Io(e)) => {
-                annall::eline!(
-                    "sleipnir serve: {}: no pool folder ({e}): its outputs are folders of its own",
-                    meta.r.job
-                );
-                let reason = outputs::Private::Io;
-                self.record_lend(b, dir, meta, &outputs::Lend::Private { reason });
-                Ok((None, pool.take_probed()))
-            }
-        }
-    }
-
-    /// What the runner did for the attempt's outputs, kept in its folder (its restart story: the folder is the memory)
-    /// and logged with the attempt's folders, so a cold build always has its reason ([`outputs::Lend`]).
-    fn record_lend(&self, b: &saman::Blocking, dir: &Path, meta: &Meta, fact: &outputs::Lend) {
+        fact: &outputs::Lend,
+    ) {
         annall::eline!(
             "sleipnir serve: {}.{}: outputs: {}",
             meta.r.job,
@@ -456,103 +380,6 @@ impl Ctx {
                 AsRef::<[u8]>::as_ref(&serde_json::to_vec(fact).unwrap_or_default()),
             ),
         );
-    }
-
-    /// The attempt ended with RESULT: a pass or a red leaves its folders' manifests as built; any other end leaves them
-    /// unknown (the next borrow touches them whole). A pass also removes from each folder the units its job did not use
-    /// ([`outputs::Pool::prune_unused`]); the result is the bytes that freed, by output name. LAYERS gets each layer it ran
-    /// in, sized before its close, for the attempt's disk line.
-    pub(super) fn release_pool(
-        &self,
-        b: &saman::Blocking,
-        p: PoolLent,
-        result: &serde_json::Value,
-        layers: &mut Vec<LayerEnd>,
-    ) -> outputs::Released {
-        let Some(mut pool) = self.pool(b) else {
-            return outputs::Released::default();
-        };
-        // a scratch view goes at any end: nothing of it stays and no folder is counted used
-        let (views, leases): (Vec<_>, Vec<_>) = p
-            .leases
-            .into_iter()
-            .partition(|l| l.kind == outputs::LeaseKind::Scratch);
-        for l in views {
-            layers.extend(LayerEnd::of(b, &l));
-            note("the output pool's scratch", pool.release_scratch(b, l));
-        }
-        // any other end keeps the folder as the job left it, its manifest unknown, and counts it used by its stage
-        if !matches!(result["verdict"].as_str(), Some("Pass" | "Red")) {
-            let mut out = outputs::Released::default();
-            for l in leases {
-                if l.layer.is_some() {
-                    layers.extend(LayerEnd::of(b, &l));
-                    let output = l.output.clone();
-                    match pool.release_layer(b, l, &[], (false, None)) {
-                        Ok(end) => out.ends.push((output, end)),
-                        Err(e) => note("the output pool's layer", Err::<(), _>(&e)),
-                    }
-                    continue;
-                }
-                let id = l.id.clone();
-                note(
-                    "the output pool",
-                    pool.release_unfinished(b, l, &p.worktree),
-                );
-                // its walk is owed, and runs after the result is sent
-                note("the output pool's walk", pool.owe_writable(b, &id));
-            }
-            return out;
-        }
-        let cost = super::disk::job_cost(result);
-        let passed = result["verdict"].as_str() == Some("Pass");
-        let mut out = outputs::Released::default();
-        for l in leases {
-            // a job that ran in a layer over a folder: closed (the settle after the result merges it) or dropped, and the
-            // attempt's fact says which
-            if l.layer.is_some() {
-                let output = l.output.clone();
-                let size = LayerEnd::of(b, &l);
-                match pool.release_layer(b, l, &p.tree, (true, cost)) {
-                    Ok(end) => {
-                        let kept = end == outputs::End::Closed { good: true };
-                        layers.extend(size.map(|s| LayerEnd { kept, ..s }));
-                        out.ends.push((output, end));
-                    }
-                    Err(e) => note("the output pool's layer", Err::<(), _>(&e)),
-                }
-                continue;
-            }
-            let (output, id) = (l.output.clone(), l.id.clone());
-            // the folder is free in the register first; a pass then prunes it (a change of a free folder)
-            let released = if passed {
-                pool.release_pruned(b, l, &p.worktree, &p.tree, cost)
-            } else {
-                pool.release_with(b, l, &p.worktree, &p.tree, cost)
-                    .map(|built| (built, Ok(0)))
-            };
-            match released {
-                Ok((built, pruned)) => {
-                    note("the output pool's walk", pool.owe_writable(b, &id));
-                    match pruned {
-                        Ok(0) => {}
-                        Ok(bytes) => {
-                            annall::eline!(
-                                "sleipnir serve: {id}: freed {bytes} bytes of units the job did not use"
-                            );
-                            out.pruned.push((output.clone(), bytes));
-                        }
-                        Err(e) => note("the output pool's unused units", Err::<(), _>(&e)),
-                    }
-                    // the job wrote nothing in the folder: the fact says so, the next borrow is cold
-                    if !built {
-                        out.unbuilt.push(output);
-                    }
-                }
-                Err(e) => note("the output pool", Err::<(), _>(&e)),
-            }
-        }
-        out
     }
 
     /// One look of the settle (docs/develop/sleipnir.md, "The settle scheduler"): the walks the released folders owe
@@ -626,16 +453,18 @@ impl Ctx {
     }
 
     /// The files of what ended removed: the output pool's finished layers ([`outputs::Pool::remove_gone`]), the folders of
-    /// given-back attempts ([`crate::sync::guard::empty_aside`]) and the scratch folders that no job holds
-    /// ([`outputs::end_scratches`]). How many folders, and the scratch folders that someone still holds: the id and the lock
-    /// file of each.
+    /// given-back attempts ([`crate::sync::guard::empty_aside`]), the scratch folders that no job holds
+    /// ([`outputs::end_scratches`]) and the parts that no result has ([`crate::sync::results::sweep`]). How many folders, and
+    /// the ones that someone still holds: the id and the lock file of each.
     pub(super) fn remove_gone(&self, b: &saman::Blocking) -> (usize, Vec<(String, PathBuf)>) {
         let layers = self.pool(b).map_or(0, |mut pool| pool.remove_gone(b));
         match Register::open(b, &self.cfg.root) {
             Ok(mut reg) => {
                 let aside = crate::sync::guard::empty_aside(b, &mut reg);
-                let (scratches, held) = outputs::end_scratches(b, &mut reg);
-                (layers + aside + scratches, held)
+                let (scratches, mut held) = outputs::end_scratches(b, &mut reg);
+                let swept = crate::sync::results::sweep(b, &mut reg);
+                held.extend(swept.held);
+                (layers + aside + scratches + swept.gone, held)
             }
             Err(e) => {
                 annall::eline!("sleipnir serve: the ended folders stay: {e}");

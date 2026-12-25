@@ -26,6 +26,9 @@ pub const TABLES_DIR: &str = "drgnx-trace";
 pub struct Overlay {
     pub upper: PathBuf,
     pub work: PathBuf,
+    /// More read-only folders under the mount's own lower folder, the top one first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub below: Vec<PathBuf>,
 }
 
 /// Where the preset's report is on the host: REL as the preset names it (under the stage's folder), HOST the file.
@@ -43,6 +46,7 @@ pub fn at(dir: &Path, name: &str) -> Overlay {
     Overlay {
         upper: dir.join(format!("{name}.upper")),
         work: dir.join(format!("{name}.work")),
+        below: vec![],
     }
 }
 
@@ -380,6 +384,7 @@ mod tests {
         let lay = Overlay {
             upper: parent.join("l1/upper"),
             work: parent.join("l1/work"),
+            below: vec![],
         };
         let upper = lay.upper.clone();
         let mounts = vec![OutputMount {

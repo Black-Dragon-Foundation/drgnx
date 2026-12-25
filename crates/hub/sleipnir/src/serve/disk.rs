@@ -1092,6 +1092,14 @@ impl Ctx {
         pins.dead.extend(pool.dead);
         pins.roles.extend(pool.roles);
         pins.cache_roles.extend(pool.cache_roles);
+        // a part that a job needs or a build writes on is never taken: a new build waits before that
+        let spare = reg.results().spare();
+        pins.active.extend(
+            reg.results()
+                .parts()
+                .difference(&spare)
+                .map(|p| crate::sync::results::item_id(&p.0)),
+        );
         // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one, the
         // newest older one) is never taken, not even at the stop floor
         pins.active.extend(

@@ -999,6 +999,24 @@ pub enum Lend {
     Private {
         reason: Private,
     },
+    /// The job works on the results of builds: what each output starts from.
+    Started {
+        outputs: Vec<StartFact>,
+    },
+}
+
+/// What one output of an attempt started from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartFact {
+    pub output: String,
+    /// The result; none: it started empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<forseti::results::Name>,
+    /// How many files of the job's tree differ from the tree that the result was built from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance: Option<usize>,
+    /// The parts under the job's own.
+    pub parts: usize,
 }
 
 impl Lend {
@@ -1166,10 +1184,16 @@ pub fn hold_for_job(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<LockFi
 
 /// Writes DIR's [`POOL_HOLD`]: the `hold` files of LEASES.
 pub fn write_hold(b: &saman::Blocking, dir: &Path, leases: &[Lease]) -> villa::Result<()> {
-    let body: String = leases
-        .iter()
-        .map(|l| format!("{}\n", l.hold_path().display()))
-        .collect();
+    write_locks(b, dir, leases.iter().map(Lease::hold_path))
+}
+
+/// Writes DIR's [`POOL_HOLD`]: the lock files LOCKS, which the job's `job-exec` holds shared for the job's life.
+pub fn write_locks(
+    b: &saman::Blocking,
+    dir: &Path,
+    locks: impl Iterator<Item = PathBuf>,
+) -> villa::Result<()> {
+    let body: String = locks.map(|l| format!("{}\n", l.display())).collect();
     eitri::replace_file(
         b,
         std::path::Path::new(&dir.join(POOL_HOLD)),

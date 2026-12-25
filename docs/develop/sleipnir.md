@@ -1899,8 +1899,8 @@ attempt ends.
 
 ### The results of builds (`sync::results`)
 
-The folders of [`forseti::results`](forseti.md): what each build made, kept under the build's name. `serve` does not use it
-yet; the output pool above serves the jobs until then.
+The folders of [`forseti::results`](forseti.md): what each build made, kept under the build's name. Every attempt with
+pooled outputs works on them.
 
 - **On the disk.** A part is `<root>/parts/<job>.<attempt>.<output>/`: `files/` (what the job wrote), `work/` and `work.mnt/`
   (the overlay's work folder and mount point), `lock`, and `closed.json`. The names are short, because a mount option takes
@@ -1926,6 +1926,24 @@ yet; the output pool above serves the jobs until then.
   disk guard asks `results::let_go` before it removes a part: a needed result refuses.
 - **A restart** (`results::restart`, first in the guard's restart pass) finds the builds that live by their locks.
   `Start::again` takes the locks of such a build again from the record in the attempt's folder.
+
+**In `serve`** (`serve::results`):
+
+- **An attempt** gets a start for each output, all or none (`Ctx::start_results`). A job with `start_from` runs over the
+  result `<job>/<output>` that it names; any other job is a build. The starts go to `starts.json` and their lock files to
+  `pool-hold` in the attempt's folder, before the job starts. The fact `lend.json` says what each output started from.
+- **A named result that is not here** gives the job back to the hub (`refuse` with `result-gone`), and nothing of the attempt
+  stays. A result of other files is `result-of-other-tree`, a fault of the hub. A build that gets no start for a file error
+  builds in folders of its own.
+- **A stage that may not compile** (`start_from` without `may_build`) runs with `DRGNX_NO_COMPILE=1`. Its preset stops the tool at
+  the first unit that is not fresh, and the last line of the log is `drgnx: not fresh: UNIT: REASON`. The red result is then
+  `infra: not fresh`, and the hub runs the job one time as a build. The line counts only as the last one, and only for a
+  stage that ran with the variable: a job can print it too.
+- **The end** (`Ctx::end_results`) comes before `finished`. After it, the settle's end syncs the parts and makes the flat folders
+  (class `serve-durable`), then the parts that no result has go (class `serve-guard`).
+- **The hub's set** (`results`) goes on record as it comes, one call at a time, and the newest set wins. The disk plan never
+  takes a part of a needed result or of a build that runs. **The list for the hub** (`held`) goes after each hello and when it
+  changed.
 
 ### The disk register (`sync::register`)
 

@@ -6,10 +6,10 @@
 use super::attempts::{LOG, Meta};
 use super::calls::{self, AttemptKey};
 use super::outbox;
+use super::results::Starts;
 use super::work::{self, Ctx, Returned};
 use super::{
-    CHUNKS_PER_TICK, KEY_USE_SENT, Next, PoolLent, Serve, note, now_ms, platform, read_some,
-    testfeed,
+    CHUNKS_PER_TICK, KEY_USE_SENT, Next, Serve, note, now_ms, platform, read_some, testfeed,
 };
 use crate::jobs::result::RESULT;
 use crate::linux::jobexec::KEY_USE;
@@ -80,7 +80,6 @@ struct PumpOut {
 struct Committed {
     result: serde_json::Value,
     committed: Option<Frame>,
-    pruned: crate::sync::outputs::Released,
 }
 
 /// An attempt's end whose rows wait for the link's writer: the rows not yet sent, then `finished` with the result.
@@ -328,7 +327,6 @@ impl Ctx {
         dir: &Path,
         meta: &Meta,
         (mut result, parallel): (serde_json::Value, Option<serde_json::Value>),
-        pruned: crate::sync::outputs::Released,
     ) -> Finished {
         let who = format!("{}.{}", meta.r.job, meta.r.attempt);
         add_view_failures(b2, dir, &mut result);
@@ -360,14 +358,7 @@ impl Ctx {
         let lend: Option<serde_json::Value> =
             eitri::fs::read(b2, dir.join(crate::sync::outputs::LEND_FILE))
                 .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
-                .map(|mut l| {
-                    // what the removal of unused units freed at this end, so the job's record has its number
-                    crate::sync::outputs::note_pruned(&mut l, &pruned.pruned);
-                    crate::sync::outputs::note_layer(&mut l, &pruned.ends);
-                    crate::sync::outputs::note_unbuilt(&mut l, &pruned.unbuilt);
-                    l
-                });
+                .and_then(|b| serde_json::from_slice(&b).ok());
         if let Some(o) = result.as_object_mut() {
             if let Some(l) = lend {
                 o.insert("lend".into(), l);
@@ -387,7 +378,7 @@ impl Ctx {
         b2: &saman::Blocking,
         dir: &Path,
         meta: &Meta,
-        pool: Option<PoolLent>,
+        pool: Option<Starts>,
     ) -> Committed {
         let who = format!("{}.{}", meta.r.job, meta.r.attempt);
         let mut result: serde_json::Value = eitri::fs::read(b2, dir.join(RESULT))
@@ -412,12 +403,10 @@ impl Ctx {
                 ),
             );
         }
+        super::results::not_fresh(b2, dir, &meta.spec, &mut result);
         let (had_pool, lap) = (pool.is_some(), stund::Lap::start());
-        let mut layers = vec![];
-        let pruned = timed(&who, "release pool", || {
-            pool.map_or_else(Default::default, |p| {
-                self.release_pool(b2, p, &result, &mut layers)
-            })
+        let layers = timed(&who, "results", || {
+            pool.map_or_else(Vec::new, |p| self.end_results(b2, p, &result))
         });
         annall::eline!(
             "{}",
@@ -471,11 +460,7 @@ impl Ctx {
                 o.insert("net_refused".into(), serde_json::json!(why));
             }
         }
-        Committed {
-            result,
-            committed,
-            pruned,
-        }
+        Committed { result, committed }
     }
 }
 
@@ -785,7 +770,7 @@ impl<W: Write + 'static> Serve<W> {
     /// the call took are its own.
     pub(super) fn end_refused(
         &mut self,
-        lent: &std::sync::Mutex<Option<PoolLent>>,
+        lent: &std::sync::Mutex<Option<Starts>>,
         k: &AttemptKey,
         e: &villa::Error,
     ) -> Next {
@@ -818,12 +803,12 @@ impl<W: Write + 'static> Serve<W> {
         }
         let ctx = self.ctx();
         let k = key.clone();
-        let Committed { result, pruned, .. } = c;
+        let Committed { result, .. } = c;
         self.call(
             &calls::END,
             "finish",
             Some(key),
-            move |b| ctx.finish(b, &dir, &meta, (result, parallel), pruned),
+            move |b| ctx.finish(b, &dir, &meta, (result, parallel)),
             move |s, b, done| match done {
                 Ok(f) => s.finished(b, &k, f),
                 Err(e) => s.end_failed(&k, &e),
@@ -999,7 +984,7 @@ impl<W: Write + 'static> Serve<W> {
             .live
             .values()
             .filter_map(|l| l.pool.as_ref())
-            .flat_map(|p| p.leases.iter().map(crate::sync::outputs::Lease::hold_path))
+            .flat_map(Starts::locks)
             .collect();
         self.merges.errors_in(&mut look);
         // the first look that met no file error ends the deadline of the ones before it; a waiter below that cannot start sets
@@ -1032,14 +1017,17 @@ impl<W: Write + 'static> Serve<W> {
         if self.scratch_go() == Next::Stop {
             return Next::Stop;
         }
-        self.remove_gone()
+        if self.results_needed_go() == Next::Stop {
+            return Next::Stop;
+        }
+        self.results_kept()
     }
 
     /// The files of what ended removed ([`Ctx::remove_gone`]), on the guard's class (the disk's one remover, at the idle I/O
     /// class). One at a time: one asked while it runs starts at its end. One that the class refused owes a look again, after
     /// a call's end, and that look asks for it. A scratch folder whose job ended and that its `job-exec` still holds gets a
     /// waiter: the end of that process owes the next look.
-    fn remove_gone(&mut self) -> Next {
+    pub(super) fn remove_gone(&mut self) -> Next {
         if self.running("gone") {
             self.gone_again = true;
             return Next::Go;
@@ -1059,15 +1047,17 @@ impl<W: Write + 'static> Serve<W> {
                                 "sleipnir serve: outputs-gone: {gone} finished folders removed"
                             );
                         }
-                        // the scratch of a job that runs is held by its lease, whose end owes a look by itself
-                        let leased = |id: &str| {
-                            s.live
-                                .values()
-                                .filter_map(|l| l.pool.as_ref())
-                                .any(|p| p.leases.iter().any(|l| l.id == id))
-                        };
-                        let ended: Vec<_> =
-                            held.into_iter().filter(|(id, _)| !leased(id)).collect();
+                        // a part of a job that runs is held by its start, whose end owes a look by itself
+                        let running: Vec<PathBuf> = s
+                            .live
+                            .values()
+                            .filter_map(|l| l.pool.as_ref())
+                            .flat_map(Starts::locks)
+                            .collect();
+                        let ended: Vec<_> = held
+                            .into_iter()
+                            .filter(|(_, lock)| !running.contains(lock))
+                            .collect();
                         for (_, lock) in ended {
                             s.wait_output(lock);
                         }
@@ -1081,7 +1071,7 @@ impl<W: Write + 'static> Serve<W> {
                 if s.gone_again {
                     return s.remove_gone();
                 }
-                Next::Go
+                s.results_held()
             },
         )
     }
