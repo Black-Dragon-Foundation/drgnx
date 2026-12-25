@@ -32,10 +32,10 @@ pub const OWED_MAX: usize = 32;
 pub const OWED_BUDGET: Duration = Duration::from_millis(150);
 
 /// The owed rows of the view of tree ?1 (0: the base): its own row of a path, else the base's. A tombstone has no blob and is
-/// owed nothing.
-pub const OWED_SQL: &str = "select f.path, f.class from file f
-     where f.owed = 1 and f.blob is not null
-       and f.tree = (select max(o.tree) from file o where o.tree in (0, ?1) and o.path = f.path)
+/// owed nothing. The query names its index: by itself the planner takes the primary key, and reads every row of the tree.
+pub const OWED_SQL: &str = "select f.path, f.class from file f indexed by file_owed
+     where f.owed = 1 and f.tree in (0, ?1) and f.blob is not null
+       and f.tree =(select max(o.tree) from file o where o.tree in (0, ?1) and o.path = f.path)
      order by f.path";
 
 /// An owed file, read and parsed now.
