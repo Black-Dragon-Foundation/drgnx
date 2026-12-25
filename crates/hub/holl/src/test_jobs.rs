@@ -17,12 +17,17 @@ impl Jobs for crate::agent_core::Core {
     fn done<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecDone>>> {
         Box::pin(async move { Ok(self.exec.done(id).await) })
     }
-    fn list<'a>(
+    fn live(&self) -> Boxed<'_, Result<Vec<ExecRow>, Error>> {
+        Box::pin(self.exec.list(None, true))
+    }
+    fn ended<'a>(
         &'a self,
-        session: Option<&'a str>,
-        running: bool,
-    ) -> Boxed<'a, Result<Vec<ExecRow>, Error>> {
-        Box::pin(self.exec.list(session, running))
+        after: Option<&'a str>,
+    ) -> Boxed<'a, Result<(Vec<(String, String)>, bool), Error>> {
+        Box::pin(
+            self.exec
+                .ended_sessions(after, leidangr::port::calls::ENDED_PAGE),
+        )
     }
     fn stop<'a>(&'a self, id: &'a str) -> Boxed<'a, Result<ExecRow, Error>> {
         Box::pin(self.exec.stop(id))

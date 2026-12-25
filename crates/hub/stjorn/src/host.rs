@@ -454,12 +454,14 @@ pub trait Jobs: Send + Sync {
     fn get<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecRow>>>;
     /// Job ID's end, once it ended.
     fn done<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecDone>>>;
-    /// The jobs (of SESSION; RUNNING: only those that run), an error when the store cannot be read.
-    fn list<'a>(
+    /// The jobs that wait or run, an error when the store cannot be read.
+    fn live(&self) -> Boxed<'_, Result<Vec<ExecRow>, Error>>;
+    /// The ended jobs that a session started, as (id, session), by id, after the job AFTER, one page at most, and whether
+    /// more follow. No call gives every job: the store holds thousands.
+    fn ended<'a>(
         &'a self,
-        session: Option<&'a str>,
-        running: bool,
-    ) -> Boxed<'a, Result<Vec<ExecRow>, Error>>;
+        after: Option<&'a str>,
+    ) -> Boxed<'a, Result<(Vec<(String, String)>, bool), Error>>;
     /// Job ID ended (its group stopped), its row once it ended.
     fn stop<'a>(&'a self, id: &'a str) -> Boxed<'a, Result<ExecRow, Error>>;
     /// Job ID's process is gone.

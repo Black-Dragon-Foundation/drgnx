@@ -76,8 +76,8 @@ impl Inner {
     /// The jobs SESSION started that run or wait, with what each is, read straight from the job store with no ask (the
     /// session code reads them where it holds a lock and cannot wait): a job is one of them until the store ends it.
     /// The same set as [`Inner::list`] with RUNNING. Read from the job store's file by a connection of its own
-    /// ([`Queue::read_jobs`]): no ask, no cache, no lock of the queue's.
-    pub(super) fn live_of(&self, session: &str) -> Vec<(crate::runners::job::Job, Meta)> {
+    /// ([`Queue::read_live_jobs`]): no ask, no cache, no lock of the queue's.
+    pub(super) fn live_of(&self, session: &str) -> Vec<(Arc<crate::runners::job::Job>, Meta)> {
         self.live_all()
             .into_iter()
             .filter(|(of, ..)| of == session)
@@ -86,14 +86,14 @@ impl Inner {
     }
 
     /// [`Inner::live_of`] for every session, each job with the session that started it.
-    pub(super) fn live_all(&self) -> Vec<(String, crate::runners::job::Job, Meta)> {
+    pub(super) fn live_all(&self) -> Vec<(String, Arc<crate::runners::job::Job>, Meta)> {
         self.queue
-            .read_jobs()
+            .read_live_jobs()
             .into_iter()
             .filter_map(|j| {
                 let m = Self::meta_from(&j)?;
                 let session = m.session.clone()?;
-                j.phase.ended().is_none().then_some((session, j, m))
+                Some((session, j, m))
             })
             .collect()
     }
@@ -507,10 +507,9 @@ impl Inner {
                 // or a rebuild that kept it). It is then entered: its start, if it had one, goes to the queue's output
                 let q = self.queue.clone();
                 let jid = id.clone();
-                let kept =
-                    crate::clock::blocking(move |_b| q.read_jobs().iter().any(|j| j.id == jid))
-                        .await
-                        .unwrap_or(false);
+                let kept = crate::clock::blocking(move |_b| q.read_has(&jid))
+                    .await
+                    .unwrap_or(false);
                 if kept {
                     return Ok(id);
                 }

@@ -345,14 +345,10 @@ pub async fn history<H: Host>(f: &H, _: &Caller, p: HistoryParams) -> Result<His
 pub async fn peaks<H: Host>(f: &H, c: &Caller, p: PeaksParams) -> Result<Peaks, Error> {
     let ids: Vec<String> = match &p.job {
         Some(j) => vec![j.as_str().to_string()],
-        None => f
-            .exec()
-            .list(None, false)
-            .await?
-            .into_iter()
-            .filter(|r| !is_session(c) || r.session == c.sid)
-            .map(|r| r.id)
-            .collect(),
+        None => {
+            let session = is_session(c).then(|| c.sid.clone());
+            f.exec().job_ids(session).await?
+        }
     };
     let (lines, info) = pick_peaks(f.exec().peaks_of(ids).await, &p)?;
     Ok(Peaks {

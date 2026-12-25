@@ -1602,19 +1602,31 @@ impl Queue {
         }
     }
 
-    /// Every job the job store holds, read from the file as it was last committed, with no ask: for the readers that hold
-    /// a lock and cannot wait for the owner (a session's running jobs). The owner is not asked and holds no lock here.
-    pub fn read_jobs(&self) -> Vec<QJob> {
-        let slot = saman::lock(&self.views).clone();
-        let views = saman::lock(&slot);
-        views.jobs(false)
+    /// Every job the job store holds, ended or not, as the owner decided them, read with no ask: for the readers that hold
+    /// a lock and cannot wait for the owner. The owner is not asked and holds no lock here. No body is copied.
+    pub fn read_jobs(&self) -> Vec<Arc<QJob>> {
+        self.views_now(|v| v.jobs(false))
     }
 
     /// The jobs as the last acknowledged batch left them: what a restart reads and decides from (the file's state).
-    pub fn read_jobs_acked(&self) -> Vec<QJob> {
+    pub fn read_jobs_acked(&self) -> Vec<Arc<QJob>> {
+        self.views_now(|v| v.jobs(true))
+    }
+
+    /// [`Queue::read_jobs`] of the jobs that have not ended: a session's running jobs.
+    pub fn read_live_jobs(&self) -> Vec<Arc<QJob>> {
+        self.views_now(jb::store::Views::live_jobs)
+    }
+
+    /// Whether the job store holds job ID, read as [`Queue::read_jobs`] reads.
+    pub fn read_has(&self, id: &str) -> bool {
+        self.views_now(|v| v.has(id))
+    }
+
+    fn views_now<R>(&self, read: impl FnOnce(&jb::store::Views) -> R) -> R {
         let slot = saman::lock(&self.views).clone();
         let views = saman::lock(&slot);
-        views.jobs(true)
+        read(&views)
     }
 
     /// What the writer calls at each ack and at its failure: one `Acked` in the owner's mailbox, however many acks come

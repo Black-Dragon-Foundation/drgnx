@@ -936,6 +936,14 @@ const RETURNED: &str = "returned";
 /// The job folder's file with the runner's memory peaks by command and unit (the result's `peaks`, as JSON).
 const PEAKS: &str = "peaks";
 /// What the user reads when `jobs.db` was missing at the hub's start.
+/// The job store's owner did not answer a read.
+fn unread(e: villa::Error) -> Error {
+    error(
+        ErrorCode::Internal,
+        format!("the job store could not be read: {}", e.message()),
+    )
+}
+
 const STORE_MISSING: &str = "jobs.db was missing at this start, and the jobs service made an empty one: its jobs, pass records and allow-lists are not there. To get them back: `ratatoskr stop`, `ratatoskr store restore jobs.db FILE` with your last backup, then `ratatoskr ensure`. If you removed the file yourself, do nothing: this line goes with the next start of the jobs service";
 
 /// The jobs the hub runs.
@@ -1889,16 +1897,44 @@ impl Runner {
     /// nothing runs, so the list is empty and true; when the runners are down ([`Runner::down`]) or the job store
     /// cannot be read it is an error, never an empty list that says "no jobs".
     pub async fn list(&self, session: Option<&str>, running: bool) -> Result<Vec<ExecRow>, Error> {
+        match self.open_inner()? {
+            Some(i) => i.list(session, running).await,
+            None => Ok(vec![]),
+        }
+    }
+
+    /// The ended jobs that a session started ([`crate::runners::job::Store::ended_sessions`]), with no row built.
+    pub async fn ended_sessions(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<(String, String)>, bool), Error> {
+        let Some(i) = self.open_inner()? else {
+            return Ok((vec![], false));
+        };
+        i.queue
+            .ended_sessions(after.map(str::to_owned), limit)
+            .await
+            .map_err(unread)
+    }
+
+    /// Every job's id, or the ids of SESSION's jobs ([`crate::runners::job::Store::job_ids`]), with no row built.
+    pub async fn job_ids(&self, session: Option<Option<String>>) -> Result<Vec<String>, Error> {
+        let Some(i) = self.open_inner()? else {
+            return Ok(vec![]);
+        };
+        i.queue.job_ids(session).await.map_err(unread)
+    }
+
+    /// The open runner, none before the runners ever opened; an error when they are down.
+    fn open_inner(&self) -> Result<Option<&Arc<Inner>>, Error> {
         if let Some(why) = self.down() {
             return Err(error(
                 ErrorCode::Internal,
                 format!("the jobs are down: {why}"),
             ));
         }
-        match self.inner.get() {
-            Some(i) => i.list(session, running).await,
-            None => Ok(vec![]),
-        }
+        Ok(self.inner.get())
     }
 
     /// End a running job (its group gets SIGTERM, then SIGKILL) and answer its row once it ended.

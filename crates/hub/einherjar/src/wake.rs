@@ -3,7 +3,7 @@
 //! and its end spends no model request; one idle past `agents-close-idle-after` is closed and resumed here.
 
 use crate::host::Host;
-use runstav::methods::exec::{ExecDone, ExecStatus};
+use runstav::methods::exec::ExecDone;
 use std::sync::Arc;
 use stjorn::host::{EndsGap, JobEnds};
 
@@ -118,45 +118,49 @@ pub async fn recover(front: &dyn Host) -> bool {
         deliver(front, &done).await;
     }
     // a job that ended with no row on file: the hub died between its result and the row
-    let listed = match front.jobs().list(None, false).await {
-        Ok(rows) => rows,
-        Err(e) => {
-            // the jobs cannot be read: the sweep is not done, and the log says so (the next end or gap sweeps again)
-            tracing::warn!(
-                "wake: the ended jobs with no row on file are not swept: {}",
-                e.message
-            );
-            return false;
-        }
-    };
-    for r in listed {
-        let Some(sid) = r.session.clone() else {
-            continue;
-        };
-        if matches!(r.status, ExecStatus::Running | ExecStatus::Queued) || known.contains(&r.id) {
-            continue;
-        }
-        let held = match front.agent_hub().find_cell(&sid) {
-            Ok(cell) => {
-                cell.holds_key(&wake_key(&r.id))
-                    || (cell.process().is_none() && transcript_holds(front, &sid, &r.id).await)
-            }
-            Err(_) => true,
-        };
-        let done = match front.jobs().done(&r.id).await {
-            Ok(Some(done)) => done,
-            Ok(None) => continue,
+    let mut after: Option<String> = None;
+    loop {
+        let (listed, more) = match front.jobs().ended(after.as_deref()).await {
+            Ok(page) => page,
             Err(e) => {
-                tracing::warn!("wake: job {} cannot be read: {}", r.id, e.message());
-                complete = false;
+                // the jobs cannot be read: the sweep is not done, and the log says so (the next end or gap sweeps again)
+                tracing::warn!(
+                    "wake: the ended jobs with no row on file are not swept: {}",
+                    e.message
+                );
+                return false;
+            }
+        };
+        after = listed.last().map(|(id, _)| id.clone());
+        for (id, sid) in listed {
+            if known.contains(&id) {
                 continue;
             }
-        };
-        if held {
-            continue;
+            let held = match front.agent_hub().find_cell(&sid) {
+                Ok(cell) => {
+                    cell.holds_key(&wake_key(&id))
+                        || (cell.process().is_none() && transcript_holds(front, &sid, &id).await)
+                }
+                Err(_) => true,
+            };
+            if held {
+                continue;
+            }
+            let done = match front.jobs().done(&id).await {
+                Ok(Some(done)) => done,
+                Ok(None) => continue,
+                Err(e) => {
+                    tracing::warn!("wake: job {id} cannot be read: {}", e.message());
+                    complete = false;
+                    continue;
+                }
+            };
+            record(front, &done).await;
+            deliver(front, &done).await;
         }
-        record(front, &done).await;
-        deliver(front, &done).await;
+        if !more || after.is_none() {
+            break;
+        }
     }
     complete
 }
@@ -194,7 +198,7 @@ pub async fn watch(front: Arc<dyn Host>, mut changes: tokio::sync::watch::Receiv
         front.writer().signals.deliver.notify_one();
         // the jobs are read from the job store's owner, which is the truth; the first read is at once
         let mut now: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-        let running = match front.jobs().list(None, true).await {
+        let running = match front.jobs().live().await {
             Ok(rows) => rows,
             Err(e) => {
                 // an unreadable store is no "no jobs": what was told stays told until a read succeeds

@@ -673,7 +673,7 @@ impl Inner {
                     && Self::meta_from(j).is_some()
                     && self.end_from(b, j).is_none()
             })
-            .map(|j| j.id)
+            .map(|j| j.id.clone())
             .collect()
     }
 
@@ -710,7 +710,7 @@ impl Inner {
         // the jobs that ended with the last hub, or while none ran: this start only records their end
         let mut ending: HashSet<String> = HashSet::new();
         // before the queue's restore the owner answers no ask: the store is read as acknowledged (it acts on what it reads)
-        let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
+        let jobs: std::collections::HashMap<String, Arc<crate::runners::job::Job>> = self
             .queue
             .read_jobs_acked()
             .into_iter()
@@ -924,7 +924,7 @@ impl Inner {
                     let live = || {
                         let jobs = queue.read_jobs_acked().into_iter();
                         jobs.filter(|j| j.phase.here() && !ending.contains(&j.id))
-                            .map(|j| (j.id, j.attempt))
+                            .map(|j| (j.id.clone(), j.attempt))
                             .collect()
                     };
                     let current = px_dir.and_then(|d| net::px_image_ref(b, &d));

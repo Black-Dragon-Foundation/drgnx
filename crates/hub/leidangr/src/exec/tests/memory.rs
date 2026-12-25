@@ -75,7 +75,7 @@ fn many_ended_jobs_stay_within_their_memory() {
         let at = exec.clone();
         on_thread(b, move |b| fill(b, &at, &id));
         let before = held_mib(b);
-        let (rest, peak) = rt.block_on(async {
+        let (rest, open_trimmed, peak) = rt.block_on(async {
             let r = open(b, d.path());
             // the reads of a start and of a running service: the restore, the live set the hub follows, the lists
             assert!(r.list(None, true).await.unwrap().is_empty());
@@ -83,16 +83,20 @@ fn many_ended_jobs_stay_within_their_memory() {
             assert!(r.list(None, true).await.unwrap().is_empty());
             let rest = held_mib(b).saturating_sub(before);
             let peak = status_mib(b, "VmHWM:").saturating_sub(before);
+            // how much of it the allocator holds with nothing in it, while the store is still open
+            // SAFETY: it only gives the allocator's free pages back.
+            unsafe { libc::malloc_trim(0) };
+            let open_trimmed = held_mib(b).saturating_sub(before);
             r.stop_tasks().await;
             blocking(b, move |b| r.shutdown_queue(b));
-            (rest, peak)
+            (rest, open_trimmed, peak)
         });
-        // how much of what is held the allocator holds with nothing in it
         // SAFETY: it only gives the allocator's free pages back.
         unsafe { libc::malloc_trim(0) };
         let trimmed = held_mib(b).saturating_sub(before);
         let figures = format!(
-            "MiB over {before} before the open: {rest} at rest, {peak} at the peak, {trimmed} after the stop and a trim"
+            "MiB over {before} before the open: {rest} at rest, {open_trimmed} after a trim with the store open, {peak} at \
+             the peak, {trimmed} after the stop and a trim"
         );
         assert!(rest <= REST_MIB && peak <= PEAK_MIB, "{figures}");
     })
