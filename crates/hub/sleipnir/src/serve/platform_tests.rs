@@ -1717,6 +1717,11 @@ fn serve_start_resumes_what_was_paused() {
 
 /// Item REL of KIND, last used at LAST_USED (epoch seconds), made under the runner folder of D and registered.
 fn put(b: &saman::Blocking, d: &Path, rel: &str, kind: ItemKind, last_used: u64) {
+    put_of(b, d, rel, kind, last_used, GB);
+}
+
+/// [`put`], of BYTES.
+fn put_of(b: &saman::Blocking, d: &Path, rel: &str, kind: ItemKind, last_used: u64, bytes: u64) {
     let root = d.join("root");
     eitri::fs::create_dir_all(b, root.join(rel)).unwrap();
     eitri::replace_file(b, std::path::Path::new(&root.join(rel).join("f")), b"bytes").unwrap();
@@ -1725,7 +1730,7 @@ fn put(b: &saman::Blocking, d: &Path, rel: &str, kind: ItemKind, last_used: u64)
         kind,
         owner: "p".into(),
         machine: String::new(),
-        bytes: GB,
+        bytes,
         last_used,
         created: last_used,
         name: None,

@@ -181,19 +181,19 @@ fn a_job_that_the_hub_holds_for_the_disk_has_the_free_space_check() {
         s.handle(b, held(Some(40 << 10)));
         assert!(!s.disk_check_due(), "it looked now");
         out.take();
-        clock.advance(Duration::from_secs(61));
+        s.disk.last_pass = s.disk.last_pass - Duration::from_secs(61);
         assert!(s.disk_check_due());
         // something outside drgnx went away
         saman::lock(&calls).disk_free = [90 * GB].into();
         assert!(s.tick(b) == Next::Go);
         let frames = out.take();
-        let rooms = frames.iter().filter_map(|f| match f {
+        let mut rooms = frames.iter().rev().filter_map(|f| match f {
             Frame::State { disk, .. } => disk.map(|d| d.free_mib),
             _ => None,
         });
-        assert_eq!(rooms.last(), Some((90 * GB) >> 20), "{frames:?}");
+        assert_eq!(rooms.next(), Some((90 * GB) >> 20), "{frames:?}");
         s.handle(b, held(None));
-        clock.advance(Duration::from_secs(24 * 3600));
+        s.disk.last_pass = s.disk.last_pass - Duration::from_secs(24 * 3600);
         assert!(!s.disk_check_due(), "nothing waits");
     })
     .unwrap();
@@ -204,12 +204,12 @@ fn a_job_that_the_hub_holds_for_the_disk_has_the_free_space_check() {
 #[test]
 fn a_pass_makes_the_room_of_a_held_job_or_removes_nothing_for_it() {
     saman::entry(|b| {
-        for (free_gb, goes) in [(100, false), (299, true)] {
+        for (free_gb, goes) in [(50, false), (299, true)] {
             let d = tempfile::tempdir().unwrap();
             let (mut s, _out, calls, _) = serve(b, d.path());
             hello(b, &mut s);
             for n in ["artifacts/a", "artifacts/b", "artifacts/c"] {
-                put(b, d.path(), n, ItemKind::Artifact, 0);
+                put_of(b, d.path(), n, ItemKind::Artifact, 0, 100 * GB);
             }
             saman::lock(&calls).disk_free = [free_gb * GB].into();
             let there = || {
