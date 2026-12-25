@@ -300,22 +300,6 @@ fn a_handle_is_judged_as_its_caller_until_its_call_ends() {
     })
 }
 
-// a lease of a name that the hub does not hold is refused
-#[test]
-fn a_lease_of_a_key_that_is_not_held_is_refused() {
-    saman::block_on_current(async {
-        let dir = tempfile::tempdir().unwrap();
-        let front = Arc::new(crate::runner::graph_plan_tests::front(dir.path()).await);
-        let hub = crate::runners_port::handler(front.clone(), Default::default());
-        let ask = json!({"job": "x1", "name": "NO_SUCH_KEY"});
-        let answer = hub
-            .call(leidangr::port::hub::SECRET_LEASE.into(), ask, None)
-            .await;
-        assert!(answer.is_err(), "a lease of a name that is not held");
-        front.end_now().await;
-    })
-}
-
 /// A jobs service that says hello and answers no call.
 struct Hangs;
 
@@ -418,6 +402,31 @@ fn a_call_that_the_jobs_service_does_not_answer_ends_at_its_bound() {
             e.data.as_deref().map(|d| d["sent"].clone()),
             Some(json!(true))
         );
+        // a call that works on a machine has no bound
+        for method in [
+            "runners/add",
+            "runners/check",
+            "runners/upgrade",
+            "runners/probe-host",
+            "runners/remove",
+        ] {
+            let mut asked =
+                std::pin::pin!(services.call(Service::Runners, method, json!({}), None));
+            tokio::select! {
+                biased;
+                _ = &mut asked => panic!("{method}: answered with no time gone"),
+                () = std::future::ready(()) => {}
+            }
+            crate::clock::advance(
+                crate::runners_port::CALL_WITHIN + std::time::Duration::from_secs(1),
+            )
+            .await;
+            tokio::select! {
+                biased;
+                _ = &mut asked => panic!("{method}: ended at a bound"),
+                () = std::future::ready(()) => {}
+            }
+        }
         services.stop().await;
         tree.stop(&saman::Cancel::new()).await;
     })

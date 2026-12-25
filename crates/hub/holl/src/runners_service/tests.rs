@@ -2,9 +2,12 @@
 //! of a record that is larger than a line, and no answer.
 
 use super::compose::Inner;
+use super::history::History;
 use super::*;
 use crate::link::Incoming;
 use crate::service_child::Handler;
+use leidangr::exec::ReturnedHistory as _;
+use leidangr::host::Host as _;
 use leidangr::port::{HistoryPart, HistoryRecord, SendModeSet, hub};
 use runstav::line::MAX_HUB_LINE;
 use runstav::service::LinkAnswer;
@@ -16,12 +19,6 @@ use tokio::net::UnixStream;
 
 /// What the fake hub was asked: the method and the params of each call.
 type Asked = Arc<Mutex<Vec<(String, Value)>>>;
-
-/// A port whose hub answers each call with `answer(method)`.
-fn port(answer: fn(&str) -> Value) -> (Arc<Port>, Arc<Link>, Asked) {
-    let (service_end, hub_end, asked) = linked(answer);
-    (Arc::new(Port::new(service_end)), hub_end, asked)
-}
 
 /// The two ends of a link whose hub answers each call with `answer(method)`: the service's end first.
 fn linked(answer: fn(&str) -> Value) -> (Arc<Link>, Arc<Link>, Asked) {
@@ -58,31 +55,45 @@ fn linked(answer: fn(&str) -> Value) -> (Arc<Link>, Arc<Link>, Asked) {
 
 fn set_at_five(method: &str) -> Value {
     if method == hub::SET_SEND_MODE {
-        json!(SendModeSet {
+        json!(Ok::<_, wire::Error>(SendModeSet {
             by: "user".into(),
             settings: 5,
-        })
+        }))
     } else {
         Value::Null
     }
+}
+
+/// The composed service linked to a hub that answers `answer`, with no settings and no open queue.
+fn unopened(answer: fn(&str) -> Value) -> (Arc<Inner>, Arc<Link>) {
+    let inner = compose(&std::env::temp_dir().join("never-made").join("service"));
+    let (service_end, hub_end, _) = linked(answer);
+    assert!(inner.link.set(service_end).is_ok());
+    (inner, hub_end)
+}
+
+/// A send mode that the call 7 sets through INNER, on its own task.
+fn setting(inner: &Arc<Inner>) -> saman::Task<villa::Result<Result<String, wire::Error>>> {
+    let inner = inner.clone();
+    saman::spawn("test:set", async move {
+        inner.set_send_mode(&7, Vec::new(), "all".into()).await
+    })
 }
 
 // an answer can overtake the settings that it speaks of: it is taken when they have arrived
 #[test]
 fn a_send_mode_is_set_when_its_settings_have_arrived() {
     crate::clock::on_virtual(async {
-        let (port, _hub, _) = port(set_at_five);
-        port.settings_arrived(4);
-        let theirs = port.clone();
-        let set = saman::spawn("test:set", async move {
-            theirs.set_send_mode(7, Vec::new(), "all".into()).await
-        });
-        port.settings_arrived(5);
+        let (inner, _hub) = unopened(set_at_five);
+        inner.generation.send_replace(4);
+        let set = setting(&inner);
+        inner.generation.send_replace(5);
         let within = std::time::Duration::from_secs(10);
         let by = crate::clock::real_timeout(within, set)
             .await
             .expect("in time")
             .expect("the task")
+            .expect("asked")
             .expect("set");
         assert_eq!(by, "user");
     })
@@ -91,19 +102,34 @@ fn a_send_mode_is_set_when_its_settings_have_arrived() {
 #[test]
 fn settings_that_do_not_arrive_are_no_answer() {
     crate::clock::on_virtual(async {
-        let (port, _hub, _) = port(set_at_five);
-        port.settings_arrived(4);
-        let theirs = port.clone();
-        let set = saman::spawn("test:set", async move {
-            theirs.set_send_mode(7, Vec::new(), "all".into()).await
-        });
+        let (inner, _hub) = unopened(set_at_five);
+        inner.generation.send_replace(4);
+        let set = setting(&inner);
+        // the bound is from the start of the wait
+        while inner.generation.receiver_count() == 0 {
+            tokio::task::yield_now().await;
+        }
         crate::clock::advance(GENERATION_WITHIN + std::time::Duration::from_secs(1)).await;
         let within = std::time::Duration::from_secs(10);
         let got = crate::clock::real_timeout(within, set)
             .await
             .expect("in time")
             .expect("the task");
-        assert!(got.is_err(), "set with no settings: {got:?}");
+        assert!(!matches!(got, Ok(Ok(_))), "set with no settings: {got:?}");
+    })
+}
+
+// with no answer a patch counts as held by a revert, so it is kept and nothing is written
+#[test]
+fn a_patch_is_held_while_the_hub_does_not_answer() {
+    saman::block_on_current(async {
+        let (service_end, hub_end, _) = linked(|_| json!(false));
+        hub_end.close();
+        let history = History::new(service_end);
+        let held = crate::clock::blocking(move |b| history.patch_returned(b, "s", "x1"))
+            .await
+            .expect("a blocking thread");
+        assert!(held);
     })
 }
 
@@ -111,12 +137,16 @@ fn settings_that_do_not_arrive_are_no_answer() {
 #[test]
 fn a_record_larger_than_a_line_goes_in_parts() {
     saman::block_on_current(async {
-        let (port, _hub, asked) = port(|_| Value::Null);
+        let (service_end, _hub, asked) = linked(|_| Value::Null);
         let big: Vec<u8> = (0..MAX_HUB_LINE + 4096).map(|i| (i % 251) as u8).collect();
         let writes = vec![("big".into(), Some(big.clone())), ("gone".into(), None)];
-        port.record_history(Path::new("/tree"), writes, None, "local", 1.0)
-            .await
-            .expect("recorded");
+        let history = History::new(service_end);
+        crate::clock::blocking(move |b| {
+            history.record(b, Path::new("/tree"), &writes, None, "local", 1.0)
+        })
+        .await
+        .expect("a blocking thread")
+        .expect("recorded");
         let asked = saman::lock(&asked);
         let mut got = Vec::new();
         for (method, params) in asked.iter() {
@@ -141,15 +171,6 @@ fn a_record_larger_than_a_line_goes_in_parts() {
         let record: HistoryRecord = serde_json::from_value(params.clone()).unwrap();
         let sizes: Vec<_> = record.files.iter().map(|f| f.size).collect();
         assert_eq!(sizes, [Some(big.len() as u64), None]);
-    })
-}
-
-#[test]
-fn a_thing_of_the_disk_is_in_use_while_the_hub_does_not_answer() {
-    saman::block_on_current(async {
-        let (port, hub_end, _) = port(|_| Value::Null);
-        hub_end.close();
-        assert!(port.disk_live("streams/a").await);
     })
 }
 
@@ -523,6 +544,31 @@ fn a_sealed_start_that_is_asked_again_makes_no_second_job() {
         assert_eq!(first["id"], second["id"]);
         let jobs = inner.runner.list(None, false).await.expect("the jobs");
         assert_eq!(jobs.len(), 1, "{jobs:?}");
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}
+
+// each `disk.*` key reaches the service, the user's and a project's, so no default stands in for one
+#[test]
+fn the_service_declares_each_disk_setting() {
+    assert!(NEEDS.settings.contains(&"disk.*"));
+}
+
+// a job's proxy knows the addresses of this machine
+#[test]
+fn the_composed_service_watches_the_addresses_of_this_machine() {
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let (front, inner, service, answered, _hub) = started(hub_dir.path(), nothing).await;
+        answered.expect("the settings are taken");
+        let mut moved = inner.nevers.host_addrs.subscribe();
+        let within = std::time::Duration::from_secs(10);
+        let seen = moved.wait_for(|changes| *changes > 0);
+        crate::clock::real_timeout(within, seen)
+            .await
+            .expect("the addresses are read")
+            .expect("the watch");
         service.prepare_stop().await;
         front.end_now().await;
     })

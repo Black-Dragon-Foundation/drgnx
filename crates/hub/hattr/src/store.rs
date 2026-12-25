@@ -1174,6 +1174,16 @@ impl Settings {
             .collect()
     }
 
+    /// NAME's value in effect for each project that is served: what tells a reader of all of them that one changed.
+    pub fn values_served(&self, name: &str) -> std::collections::BTreeMap<String, Value> {
+        let projects: Vec<String> = saman::lock(&self.served).keys().cloned().collect();
+        projects
+            .into_iter()
+            .filter_map(|p| Some((self.effective(name, Some(&p))?.0, p)))
+            .map(|(value, p)| (p, value))
+            .collect()
+    }
+
     /// The global set of overrides now (empty when the editor never sent one).
     pub fn global_overrides(&self) -> Vec<Override> {
         saman::lock(&self.overrides)

@@ -297,13 +297,7 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
             hooks.admission = crate::runners::local::Admission::Fixed(n);
         }
         // the job keys are the hub's: their events go to the user's connections, their audit to the graph
-        let editors = f.editors.clone();
-        f.core
-            .job_keys
-            .set_tell(move |event, data| editors.broadcast(event, data));
-        f.core
-            .job_keys
-            .set_sink(crate::runners::keys::graph_sink(f.writer.db.clone()));
+        crate::runners_port::keys::wire(f);
         hooks.keys = f.core.job_keys.clone();
         // the open's restore asks the kernel about each job's process in jobs.db: it adopts or ends each (store batch 6d)
         r.open(b, dirs.hub.join("exec"), hooks);

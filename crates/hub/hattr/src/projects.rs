@@ -193,6 +193,34 @@ fn the_view_holds_only_what_the_service_declares() {
     .unwrap();
 }
 
+// a service that declares a group of settings gets each key under it, and no other
+#[test]
+fn a_declared_group_holds_each_key_under_it() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = h.dir.path().join("p");
+        repo(b, &work);
+        project_file(b, &work, "[disk.kinds.output]\nmax-age = \"2d\"\n");
+        h.s.serve(b, &work).unwrap();
+        on(&h.s, h.s.refresh());
+        let data = h.s.view_data(&["disk.*"]);
+        let view = crate::View::new(&data).unwrap();
+        let keys: Vec<String> = view
+            .stack()
+            .entries()
+            .iter()
+            .filter_map(|e| e["key"].as_str().map(String::from))
+            .collect();
+        assert!(
+            keys.iter().any(|k| k == "disk.kinds.output.max-age"),
+            "{keys:?}"
+        );
+        assert!(keys.iter().all(|k| k.starts_with("disk.")), "{keys:?}");
+        assert!(view.effective("search.off", None).is_err());
+    })
+    .unwrap();
+}
+
 #[test]
 fn two_worktrees_of_one_repository_share_the_project_local_file() {
     saman::entry(|b| {

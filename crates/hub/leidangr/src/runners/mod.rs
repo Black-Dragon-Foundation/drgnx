@@ -43,6 +43,7 @@ pub mod job;
 pub mod jobpack;
 pub mod jobs;
 pub mod keys;
+pub mod leases;
 pub mod link;
 pub mod local;
 pub mod methods;

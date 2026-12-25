@@ -289,6 +289,7 @@ impl Front {
                 // the job store publishes on the hub's bus
                 exec: crate::exec::Runner::with_bus(bus.bus().clone()),
                 job_keys: Default::default(),
+                job_key_names: Default::default(),
                 plugins: {
                     let plugins = crate::plugins::Plugins::default();
                     plugins.publish_to(bus.bus(), urdr::new_instance());

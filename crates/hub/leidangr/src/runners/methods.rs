@@ -684,14 +684,22 @@ pub async fn telemetry_range<H: Host>(
 }
 
 /// `runners/keys`: job keys to the hub's memory, nowhere else (refused, taking nothing, while the hub can't keep other
-/// processes out of its memory); the started attempts waiting for one get it now.
+/// processes out of its memory); the started attempts waiting for one get it now. The jobs service hears of them by their
+/// names, so the queue is told only where it is this process's own.
 pub async fn keys<H: Host>(f: &H, _: &Caller, p: KeysParams) -> Result<bool, Error> {
     f.keys_protected().await.map_err(unanswered)??;
-    let q = crate::exec::queue(f)?;
+    if f.job_keys().is_leased() {
+        return Err(error(
+            ErrorCode::Internal,
+            "the jobs service holds no key: the hub takes them",
+        ));
+    }
     f.job_keys().take(p.keys.into_pairs());
-    q.keys_came(crate::clock::wall_secs() as u64)
-        .await
-        .map_err(super::jobs::owner_error)?;
+    if let Ok(q) = crate::exec::queue(f) {
+        q.keys_came(crate::clock::wall_secs() as u64)
+            .await
+            .map_err(super::jobs::owner_error)?;
+    }
     Ok(true)
 }
 
@@ -700,7 +708,7 @@ pub async fn keys_held<H: Host>(f: &H, _: &Caller, _: Empty) -> Result<KeyNames,
     Ok(f.job_keys().held())
 }
 
-/// `runners/audit`: the graph's `key_sent` and `key_use` rows (the hub's memory of them when the graph can't be read),
+/// `runners/audit`: the graph's `key_sent`, `key_use` and `key_lease` rows (the hub's memory of them when the graph can't be read),
 /// of one job or one key when asked.
 pub async fn audit<H: Host>(f: &H, _: &Caller, p: AuditParams) -> Result<Audit, Error> {
     let job = p.job.as_ref().map(|j| j.as_str());

@@ -183,6 +183,8 @@ impl Queue {
         st.keyed.remove(&key);
         st.on.remove(id);
         self.redactors().remove(&key);
+        // what was leased for the job goes with its attempt; the next one asks again
+        self.keys.leases(|l| l.release(id));
     }
 
     /// The result the job layer is told of END, an end the store gave (a runner's verdict is told with its own

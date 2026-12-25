@@ -12,6 +12,7 @@ use crate::host::{Facts, Verdict};
 use norn::write::exec::{ExecEnd, ExecNew};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 /// The call that the hub forwarded and that is still open.
@@ -230,18 +231,51 @@ pub struct CardJob {
 
 pub type CardChanged = CardJob;
 
-#[derive(Debug, Serialize, Deserialize)]
+/// One key for one job.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SecretLease {
     pub job: String,
     pub name: String,
+    pub purpose: runstav::methods::runners::KeyPurpose,
 }
 
-/// The value that the hub holds for the name; a name that it does not hold is refused. It has no `Debug`, and a link
-/// line never shows it.
+/// What [`hub::SECRET_LEASE`] asks. The job and its project are what the service says: the jobs are the service's, so the
+/// hub checks neither.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaseAsk {
+    pub lease: SecretLease,
+    /// None: the job's tree is in no registered project.
+    pub project: Option<String>,
+}
+
+/// The hub's answer to a [`LeaseAsk`], made from the key names of `generation` ([`KeyNames`]). It has no `Debug`, and
+/// a link line never shows it.
 #[derive(Serialize, Deserialize)]
 pub struct Leased {
-    pub value: String,
+    pub generation: u64,
+    pub answer: Lease,
 }
+
+/// The value, or why the hub does not give it.
+#[derive(Serialize, Deserialize)]
+pub enum Lease {
+    Value(String),
+    Refused(String),
+}
+
+/// The names of the job keys, never a value ([`KEY_NAMES`]). A new `generation` also says that a value can be another
+/// one: what was leased before it is no longer good.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyNames {
+    pub generation: u64,
+    /// The keys that the hub holds.
+    pub held: BTreeSet<String>,
+    /// `runners.job-keys`.
+    pub listed: BTreeSet<String>,
+}
+
+/// The feed of [`KeyNames`]: a line before the service runs, and an event at each change.
+pub const KEY_NAMES: &str = "jobs-port/key-names";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Tell {
