@@ -13,7 +13,7 @@
 {"do": "expect", "conn": "probe", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
 {"do": "expect", "conn": "probe", "json": {"t": "probe"}, "within_ms": 10000}
 {"do": "send", "conn": "probe", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
-{"do": "send", "conn": "probe", "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 32768, "disk_free_gb": 100}, "missing": [], "features": [], "mem_available_mib": 16384}}
+{"do": "send", "conn": "probe", "eof": true, "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 32768, "disk_free_gb": 100}, "missing": [], "features": [], "mem_available_mib": 16384}}
 {"do": "runner_accept", "runner": "r1", "conn": "r1", "within_ms": 15000}
 {"do": "expect_next", "conn": "r1", "json": {"t": "machine", "role": "shared", "sizing": {"reserve_mib": 6144}}, "within_ms": 10000}
 {"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
