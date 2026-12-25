@@ -269,19 +269,19 @@ check() {
 
 # host BIN [FILTER...]: a runner-host test binary (`#[ignore = "runner-host"]` rows), run with --ignored in every
 # runner as `runner`; the `sleipnir` and `drgnx-key` binaries next to BIN go along, and the tests find them as
-# SLEIPNIR_TEST_BIN and its sibling
+# SLEIPNIR_TEST_BIN and its sibling, and the relay sidecar in the folder DRGNX_TEST_PX_DIR
 host_tests() {
   local bin=$1 rc=0 c; shift
   cp "$bin" "$STATE/share/runner_host"
   local b
-  for b in sleipnir drgnx-key drgnx-term; do
+  for b in sleipnir drgnx-key drgnx-term "drgnx-px-$(uname -m)-linux-musl"; do
     [ ! -x "$(dirname "$bin")/../$b" ] || cp "$(dirname "$bin")/../$b" "$STATE/share/$b"
   done
   for c in $(mine | grep -- '-r[0-9]*$'); do
     echo "== $c"
     podman exec -i "$c" runuser -u runner -- env XDG_RUNTIME_DIR=/run/user/1000 \
       DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus SLEIPNIR_TEST_BIN=/fleet/share/sleipnir DRGNX_TERM_BIN=/fleet/share/drgnx-term \
-      /fleet/share/runner_host --ignored --test-threads=1 "$@" || rc=1
+      DRGNX_TEST_PX_DIR=/fleet/share /fleet/share/runner_host --ignored --test-threads=1 "$@" || rc=1
   done
   return $rc
 }
