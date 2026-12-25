@@ -353,6 +353,27 @@ deadline; run twice it gives the same.
 `Version` is `(epoch, counter)`: the epoch is the runner's start and never goes back (`epoch(now, stored)`), so a
 restarted runner's `state` and `pull` are newer than any of its last life. The hub takes a `state` or a `pull` only if its
 version is not older than the last (`Remote::version`). `DiskRoom` is what a runner's disk has for jobs, and
+**A full disk.** `S` is the stop floor. One rule, `disk::hold`, for the hub's placement, the runner's admission and the disk
+watch; the test `a_full_disk_goes_by_its_table` reads this table:
+
+| free space | a build (any job not named on the right) | a job over a result, a health canary |
+|---|---|---|
+| its need fits over `S` | starts; runs | starts; runs |
+| `S` or more, its need does not fit | waits; one that runs goes on | starts when its need fits over half of `S`; runs |
+| half of `S` up to `S` | waits; those that run are stopped, one at each reading (10 s), the one that wrote most first | the same |
+| under half of `S` | waits; stopped | waits; stopped when no build is left |
+
+What comes after:
+
+- A stopped job loses what it wrote and waits (`jobs why`: "waits for space"), at most `infra-setup-max` (2) times; the next
+  stop ends it `infra: disk` with the numbers. Its need is then at least what it had written, so it does not start at the
+  first free byte.
+- Each wait for a machine has an end: the job's time box or `jobs.wait-limit`, the shorter. A job that alone fills the disk
+  is stopped, waits, and ends there with the numbers when no space comes.
+- Three events give space: a result that no job needs any more (the hub's `results`), a job's end, and a pass for the room that the
+  hub names (`disk_mib` in `job-waiting`: the need of the first job that it holds, over its floor). Space from outside drgnx
+  gives no event: while a job waits, the runner reads the disk each 60 s and says the room.
+
 `DiskRoom::hold(need_mib)` is the hub's hint that a job does not fit it (above the stop floor). `props.rs`' sibling
 `attempt_props.rs` runs random sequences of admissions, launches, ends, link loss, runner and hub restarts with the hub's
 frames in any order: the runner holds no more than it has, no phase goes back, a sweep twice is a sweep once, and a hub

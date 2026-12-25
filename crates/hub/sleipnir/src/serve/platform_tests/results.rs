@@ -334,6 +334,26 @@ fn the_results_that_the_hub_names_are_kept() {
     .unwrap();
 }
 
+/// [D] (the fleet's full-disk row, 2026-12-25: the pass at the end of the last tests found the result still needed, and no
+/// other pass came) The hub's word that no job needs a result any more starts the pass of a full disk.
+#[test]
+fn a_full_disk_is_freed_when_the_last_need_of_a_result_ends() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        c.start("b1", &build("b1"));
+        c.end("b1", "Pass", "");
+        let needed = vec![Name::new("b1", "target")];
+        c.s.handle(b, Frame::Results { needed });
+        saman::lock(&c.calls).disk_free = [15 * GB].into();
+        assert!(c.s.disk_event() == Next::Go);
+        assert!(matches!(c.state("b1"), Some(State::Ready { .. })), "needed");
+        c.s.handle(b, Frame::Results { needed: vec![] });
+        let state = c.state("b1");
+        assert!(!matches!(state, Some(State::Ready { .. })), "{state:?}");
+    })
+    .unwrap();
+}
+
 /// [D] A disk pass that removes a result tells the hub so by itself: no job is started from it, and no job's end or new link
 /// has to come first.
 #[test]

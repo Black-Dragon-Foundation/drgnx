@@ -97,6 +97,7 @@ fn a_job_refused_for_pressure_makes_the_runner_read_until_the_figure_is_under_it
             Frame::JobWaiting {
                 yes: true,
                 head: None,
+                disk_mib: None,
             },
         );
         s.ready(b);

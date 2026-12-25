@@ -3,6 +3,7 @@
 //!
 //! The register is the one truth of a result. This module keeps only what the link said and heard ([`Link`]).
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -326,6 +327,8 @@ impl Ctx {
 pub(super) struct Link {
     /// The hub's last whole set of needed results, until it is on record.
     needed: Option<Vec<Name>>,
+    /// The set on record, as this `serve` wrote it last; none: it wrote none.
+    on_record: Option<BTreeSet<Name>>,
     /// The last whole list that this link heard; none: it heard none.
     pub told: Option<Vec<HeldResult>>,
     /// Asked for again while a call ran.
@@ -349,7 +352,8 @@ impl<W: Write + 'static> Serve<W> {
         let Some(needed) = self.results.needed.take() else {
             return Next::Go;
         };
-        let (ctx, names) = (self.ctx(), needed.iter().cloned().collect());
+        let names: BTreeSet<Name> = needed.iter().cloned().collect();
+        let (ctx, now) = (self.ctx(), names.clone());
         self.call(
             &calls::CONTROL,
             "results needed",
@@ -363,6 +367,12 @@ impl<W: Write + 'static> Serve<W> {
                     annall::eline!("sleipnir serve: the results that jobs need: {e}");
                     s.results.needed.get_or_insert(needed);
                     return Next::Go;
+                }
+                let was = s.results.on_record.replace(now.clone());
+                let let_go = was.is_none_or(|was| !was.is_subset(&now));
+                // the pass at the job's end came before the hub's word: on a full disk this is the event that frees it
+                if let_go && s.disk_event() == Next::Stop {
+                    return Next::Stop;
                 }
                 s.results_needed_go()
             },

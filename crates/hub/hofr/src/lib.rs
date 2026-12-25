@@ -79,7 +79,8 @@ pub use testprogress::{RunningTest, TestProgress};
 /// priorities may start beside a paused job (`above`) and how much of a job a pause can move to swap (`pause_swap_mib`),
 /// the `job` frame's estimate carries `mem_usual_mib`, and the `machine` frame's targets carry `disk_freeze`.
 /// 28: the results of builds: the frames `results` (hub → runner: the results that jobs need) and `held` (runner → hub:
-/// the results that it has), `derived.start_from` and `derived.result_key` in the `job` frame's spec, and
+/// the results that it has), `derived.start_from` and `derived.result_key` in the `job` frame's spec, `disk_mib` in
+/// `job-waiting`, and
 /// `build_again_max` in the `machine` frame's sizing.
 pub const PROTO_VERSION: u32 = 28;
 
@@ -482,6 +483,7 @@ mod tests {
                     prio: Priority::P1,
                     need_mib: 15_000,
                 }),
+                disk_mib: Some(52_000),
             },
             Frame::Admit { r: r(), grant },
             Frame::Refuse {

@@ -1646,7 +1646,7 @@ const SHAPES: &[(u32, &[(&str, u64)])] = &[
             ("results", 0x09ebae52463a094b),
             ("held", 0xa148ccc2ced48a6b),
             ("refuse", 0xfb97ab060a4e04bc),
-            ("job-waiting", 0xe049186cccd52757),
+            ("job-waiting", 0x9b87af1439e22c83),
             ("admit", 0x3d709a2e27f5baed),
             ("refuse#1", 0x715686ed618377f8),
             ("refuse#2", 0x713ad1ec96690f3b),

@@ -2525,7 +2525,8 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   (`eitri::tree_extents`: `FS_IOC_FIEMAP`, bounded by `ITEM_EXTENTS` and `ITEM_BUDGET`; a read that reaches a bound is
   `Unreadable`, it never stays `Measuring`). No clock reads sizes.
 - **The free-space check has a timer only while something waits for disk.** It exists for writers outside drgnx, which send
-  no event; a runner with no refused offer waiting has no disk timer (`Serve::disk_check_due`).
+  no event; a runner with no refused offer waiting, and with no job that the hub holds for its disk (`disk_mib` in
+  `job-waiting`), has no disk timer (`Serve::disk_check_due`).
 - **The machine read has one bounded deadline while a job waits, even with a pressure trigger.** A process outside
   drgnx's jobs that frees memory sends no event (the trigger fires when pressure rises, never when it falls), so the
   `state` that lets the hub offer the job again would never be sent (proof run ipf8b: a job waited hours for memory that was

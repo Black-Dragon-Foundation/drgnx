@@ -1262,11 +1262,12 @@ mod drill {
                     (row.attempt == Some(2) && row.waiting.is_none()).then_some(())
                 })
                 .await;
-                skuld::wait_until("its container is up", WAIT, || {
-                    let name = format!("name=^{}-xdisk_2", d.prefix);
-                    let up = sh(b, "r1", &format!("podman ps -q --filter '{name}'"));
-                    (!up.trim().is_empty()).then_some(())
-                });
+                // the queue goes on meanwhile: it is what answers the runner's admit
+                let ps = format!("podman ps -q --filter 'name=^{}-xdisk_2'", d.prefix);
+                d.drive("its container is up", |_, _, _| {
+                    (!sh(b, "r1", &ps).trim().is_empty()).then_some(())
+                })
+                .await;
                 d.release(b, "xdisk");
                 let (attempt, result) = d.done("xdisk").await;
                 assert_eq!(

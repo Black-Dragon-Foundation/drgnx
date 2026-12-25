@@ -184,7 +184,7 @@ fn a_runner_whose_processes_all_die_keeps_the_results() {
 #[ignore = "fleet"]
 fn a_full_disk_lets_the_tests_end_and_free_their_result() {
     saman::entry(|b| {
-        let p = slow(b, 30, 30);
+        let p = slow(b, 25, 20);
         // one more stage over the same result, which starts when the disk is full
         edit(
             b,
@@ -203,9 +203,11 @@ fn a_full_disk_lets_the_tests_end_and_free_their_result() {
         };
         disk(500);
         // the policy is made for the disk of the test's machine: this row says its floor itself
-        let set = ["settings", "set", "disk.stop-floor", "20GB", "--level", "user"];
-        let (rc, said) = p.cli(b, &set);
-        assert_eq!(rc, 0, "{said}");
+        // and reads the disk each 10 s: its end is space that no event tells
+        for (key, value) in [("disk.stop-floor", "20GB"), ("disk.check", "10s")] {
+            let (rc, said) = p.cli(b, &["settings", "set", key, value, "--level", "user"]);
+            assert_eq!(rc, 0, "{said}");
+        }
         let jobs = p.started_at(b, &p.wt, "full");
         let of = |stage: &str| jobs.iter().find(|(s, _)| s == stage).unwrap().1.clone();
         let (build, tests, late) = (of("build"), of("test"), of("late"));

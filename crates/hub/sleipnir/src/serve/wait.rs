@@ -112,7 +112,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
             wait = wait.min(TICK);
         }
         if let Some(every) = self.disk.next_check
-            && self.link.disk_waiting()
+            && self.disk_waited()
         {
             wait = wait.min(left(every, self.disk.last_pass));
         }

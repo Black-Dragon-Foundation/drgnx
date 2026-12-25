@@ -526,6 +526,11 @@ pub enum Frame {
         yes: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         head: Option<forseti::control::RoomHead>,
+        /// The free disk, MiB, at which the first of the jobs that the hub holds off this runner for its disk starts
+        /// (its need over its floor); none: no job waits for the disk here. The runner has no offer of such a job, so
+        /// this is its reason to look at the disk again and to make that room.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disk_mib: Option<u64>,
     },
     /// hub → runner, on change and after each `hello-ok`: the demand for its pool folders (the settle scheduler's rule
     /// 1): per folder that a job's `merge-waiting` refusal names, the highest effective priority of the jobs that wait,

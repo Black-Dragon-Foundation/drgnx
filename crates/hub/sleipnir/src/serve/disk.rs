@@ -133,6 +133,13 @@ pub(super) struct DiskState {
     pub pending: Vec<(u64, Vec<fplan::Evict>)>,
     /// When the next free-space check is due after the last pass ([`check_interval`]); none: `check = "events"`.
     pub next_check: Option<Duration>,
+    /// The time to the first free-space check (`disk.first-check`).
+    first_check: Duration,
+    /// The free disk, MiB, at which the first of the jobs that the hub holds off this runner for its disk starts
+    /// (`job-waiting`); none: the hub holds none.
+    pub wanted_mib: Option<u64>,
+    /// An event came while a pass or the reads of another event ran: what it changed is looked at after them.
+    event_owed: bool,
     /// The free bytes at the last check, and when: the fill rate is read from two checks.
     pub last_free: Option<(Instant, u64)>,
     /// The artifact copies this runner sends or takes ([`super::copies`]): what they hold of the disk.
@@ -146,6 +153,13 @@ pub(super) struct DiskState {
 }
 
 impl DiskState {
+    /// A job begins to wait for the disk: the next free-space check is no later than the first one is after a start. The
+    /// interval of a quiet disk (up to 30 minutes) is not for it.
+    pub fn check_soon(&mut self) {
+        let soon = self.first_check;
+        self.next_check = self.next_check.map(|at| at.min(soon));
+    }
+
     /// The state at `serve`'s start in ROOT: the pins the hub sent last, read back. STEP hears each step and says whether
     /// the start goes on: after a no, what is left is the next start's.
     pub fn load(
@@ -209,6 +223,9 @@ impl DiskState {
             pass: fpass::PassState::Idle,
             pending: vec![],
             next_check: Some(first_check),
+            first_check,
+            wanted_mib: None,
+            event_owed: false,
             last_free: None,
             copies: super::copies::Copies::default(),
             short: None,
@@ -558,6 +575,18 @@ impl Ctx {
         self.disk_policy_for(b, total)
     }
 
+    /// [`Self::disk_policy_for`] a pass: while a job waits for the disk, the pass makes the room that the job needs, not only
+    /// the policy's.
+    fn pass_policy(&self, b: &saman::Blocking, total: u64) -> DiskPolicy {
+        let mut p = self.disk_policy_for(b, total);
+        if let Some(mib) = self.disk_wanted_mib {
+            let room = mib << 20;
+            p.clean_below = p.clean_below.max(room);
+            p.clean_to = p.clean_to.max(room);
+        }
+        p
+    }
+
     /// [`Self::disk_policy`] for a disk of TOTAL bytes: a pass that has read `df` takes its size from that reading, so
     /// one decision costs one `statvfs`.
     pub(super) fn disk_policy_for(&self, b: &saman::Blocking, total: u64) -> DiskPolicy {
@@ -710,7 +739,7 @@ impl Ctx {
         let (Ok(mut reg), Ok(df)) = (Register::open(b, root), self.platform.df(b, root)) else {
             return (None, 0);
         };
-        let policy = self.disk_policy_for(b, df.total);
+        let policy = self.pass_policy(b, df.total);
         let measured = reg.measure(b, Duration::from_secs(policy.measure_budget_s));
         let why = fpass::why_due(&reg.items(), &policy, df, 0);
         (why, measured)
@@ -913,7 +942,7 @@ impl Ctx {
             }
             // the folders that vanished leave the register in `reconcile`; the sizes still unread are read now, within the
             // policy's `disk.measure-budget` (the built-in policy's when `df` failed)
-            let policy = self.disk_policy_for(b, df.as_ref().map_or(0, |d| d.total));
+            let policy = self.pass_policy(b, df.as_ref().map_or(0, |d| d.total));
             reg.measure(b, Duration::from_secs(policy.measure_budget_s));
             if let Some(df) = df {
                 why = fpass::why_due(&reg.items(), &policy, df, 0);
@@ -1037,7 +1066,7 @@ impl Ctx {
         // there may go for its bytes
         reg.forget_gone(b2);
         let df = self.platform.df(b2, root).ok()?;
-        let mut policy = self.disk_policy_for(b2, df.total);
+        let mut policy = self.pass_policy(b2, df.total);
         if clock {
             policy.quota = None;
         }
@@ -1108,7 +1137,15 @@ impl Ctx {
                 .filter(|b| !old.contains(&b.name))
                 .map(|b| format!("version:{}", b.name)),
         );
-        let (mut plan, short) = sg::plan_pass_noted(&reg, &policy, &pass, &pins);
+        let (mut plan, mut short) = sg::plan_pass_noted(&reg, &policy, &pass, &pins);
+        // room for a waiting job that no removal can make costs nothing: the pass then goes by the policy alone
+        let room = self.disk_wanted_mib.map_or(0, |mib| mib << 20);
+        if pass.df.avail + freeing_of(&plan, &items).1 < room {
+            let own = self.disk_policy_for(b2, df.total);
+            policy.clean_below = own.clean_below;
+            policy.clean_to = own.clean_to;
+            (plan, short) = sg::plan_pass_noted(&reg, &policy, &pass, &pins);
+        }
         name_folder_rules(b2, root, &mut plan);
         plan.extend(old.iter().map(|name| fplan::Evict {
             id: format!("version:{name}"),
@@ -1272,13 +1309,32 @@ impl<W: Write + 'static> Serve<W> {
         )
     }
 
+    /// A job waits for this runner's disk: an offer that it refused, or one that the hub holds and does not offer.
+    pub(super) fn disk_waited(&self) -> bool {
+        self.link.disk_waiting() || self.disk.wanted_mib.is_some()
+    }
+
+    /// The hub holds jobs off this runner for its disk, and the first of them starts at FREE_MIB free (none: it holds none).
+    /// The hub reads the room that this runner said last, so the runner looks at the disk for it: now and at each check.
+    pub(super) fn disk_wanted(&mut self, free_mib: Option<u64>) -> Next {
+        if self.disk.wanted_mib == free_mib {
+            return Next::Go;
+        }
+        self.disk.wanted_mib = free_mib;
+        if free_mib.is_none() {
+            return Next::Go;
+        }
+        self.disk.check_soon();
+        self.disk_event()
+    }
+
     /// The free-space check is due (spec §6.3): a job or an offer waits for disk, no pass runs, and the interval the last
     /// check set has passed since the last pass. A runner with no disk wait has no disk timer: free space changed by a writer
     /// outside drgnx is read at the next offer, which asks the disk afresh.
     pub(super) fn disk_check_due(&self) -> bool {
         // timer: peer-may-vanish: a writer outside drgnx fills the disk with no notice, no event says it, and only a job or
         // an offer that waits for disk has a reason to look; with none waiting there is no timer
-        self.link.disk_waiting()
+        self.disk_waited()
             && !self.disk.pass.running()
             && self
                 .disk
@@ -1298,8 +1354,10 @@ impl<W: Write + 'static> Serve<W> {
     /// is not known are read (their own event), then a pass runs when [`fpass::why_due`] gives a reason.
     pub(super) fn disk_event(&mut self) -> Next {
         if self.disk.pass.running() || self.running("disk-event") {
+            self.disk.event_owed = true;
             return Next::Go;
         }
+        self.disk.event_owed = false;
         let ctx = self.ctx();
         self.call(
             &calls::GUARD,
@@ -1310,10 +1368,14 @@ impl<W: Write + 'static> Serve<W> {
                 Ok((why, measured)) => {
                     // a size that was read is a change the hub hears whole, with or without a pass
                     let sized = measured > 0 && !s.disk.pass.running();
-                    match why {
+                    let next = match why {
                         Some(why) if !s.disk.pass.running() => s.guard_pass(None, why),
                         _ if sized || s.health_owed => s.disk_report(),
                         _ => Next::Go,
+                    };
+                    match next {
+                        Next::Go => s.owed_event(),
+                        stop => stop,
                     }
                 }
                 Err(e) => {
@@ -1322,6 +1384,14 @@ impl<W: Write + 'static> Serve<W> {
                 }
             },
         )
+    }
+
+    /// The event that came while a pass or another event's reads ran, when neither runs now.
+    fn owed_event(&mut self) -> Next {
+        match self.disk.event_owed && !self.disk.pass.running() {
+            true => self.disk_event(),
+            false => Next::Go,
+        }
     }
 
     /// The free-space check (for writers outside drgnx), while a job or an offer waits for disk: the register reconciled
@@ -1339,7 +1409,7 @@ impl<W: Write + 'static> Serve<W> {
             None,
             move |b| {
                 let read = ctx.guard_read(b);
-                let policy = read.df.map(|df| ctx.disk_policy_for(b, df.total));
+                let policy = read.df.map(|df| ctx.pass_policy(b, df.total));
                 (read, policy)
             },
             |s, _b, done| match done {
@@ -1356,6 +1426,8 @@ impl<W: Write + 'static> Serve<W> {
     /// pass when the read gives a reason (the owner's quota is no reason for a clock: only an event that changes drgnx's own
     /// bytes starts a pass for it), and a report.
     fn guard_timed(&mut self, read: TimerRead, policy: Option<DiskPolicy>) -> Next {
+        // a job that the hub holds goes by the room that the hub heard: it hears the one of this read
+        self.ready_due = true;
         if let (Some(df), Some(policy)) = (read.df, policy) {
             let rate = self.disk.last_free.and_then(|(at, free)| {
                 let s = at.elapsed().as_secs_f64();
@@ -1520,7 +1592,7 @@ impl<W: Write + 'static> Serve<W> {
             fpass::PassState::Idle => {}
         }
         if self.disk.pending.is_empty() {
-            return Next::Go;
+            return self.owed_event();
         }
         let next = self.disk.pending.remove(0);
         let number = next.0;
@@ -1533,6 +1605,8 @@ impl<W: Write + 'static> Serve<W> {
         self.disk.looks = None;
         self.pass_step(fpass::Event::Ended);
         self.disk.last_pass = Instant::now();
+        // the room that the removals made ends the hub's hold of a job
+        self.ready_due |= !done.is_empty();
         for e in done.iter().filter(|e| e.refused.is_none()) {
             self.mark(&e.id, "evicted", &e.why.text());
         }

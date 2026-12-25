@@ -893,6 +893,7 @@ impl<W: Write + 'static> Serve<W> {
             limits: self.limits,
             sizing: self.sizing.clone(),
             bundle: self.bundle.clone(),
+            disk_wanted_mib: self.disk.wanted_mib,
         }
     }
 
@@ -1079,7 +1080,14 @@ impl<W: Write + 'static> Serve<W> {
             }
             // the hub has no job for the pull: the pull stands; the frame only tells the head
             Frame::NoJob { head } => self.head_told_step(head),
-            Frame::JobWaiting { yes, head } => self.job_waiting(yes, head),
+            Frame::JobWaiting {
+                yes,
+                head,
+                disk_mib,
+            } => match self.disk_wanted(disk_mib) {
+                Next::Go => self.job_waiting(yes, head),
+                stop => stop,
+            },
             Frame::Demand { folders } => self.demand_told(b2, folders),
             Frame::SyncHave {
                 r,

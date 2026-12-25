@@ -542,6 +542,7 @@ mod serve {
             a.send(&Frame::JobWaiting {
                 yes: true,
                 head: None,
+                disk_mib: None,
             });
             let frozen = a.next("the pause", |f| match f {
                 Frame::Froze { r, signal, .. } => Some((r.clone(), *signal)),

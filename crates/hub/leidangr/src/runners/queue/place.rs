@@ -466,7 +466,8 @@ impl Queue {
     ///
     /// - `job-waiting`: a runner hears `yes` when a waiting job passes the placement filter for it (it could take the job
     ///   if it pulled), `no` when none does; sent when that changes, and after each `hello-ok` (`waiting_told` is reset by
-    ///   the link).
+    ///   the link). It names the free disk that the first job held for the runner's disk needs: the runner has no offer of
+    ///   that job, so without it nothing there would look at the disk again.
     /// - the head: the first waiting job of the highest effective priority. When it has waited `head-wait` with no job
     ///   given to it, the hub chooses ONE runner that can take it, the one where it finishes earliest
     ///   (`forseti::finish_with`), and only that runner hears `no-job` with `drain_here`; every other runner keeps its
@@ -493,10 +494,13 @@ impl Queue {
         let mut can: BTreeSet<String> = BTreeSet::new();
         // each runner's room head: the first waiting job of the highest priority that it could take, with its need there
         let mut room: BTreeMap<String, forseti::control::RoomHead> = BTreeMap::new();
+        // the free disk at which the first of the jobs that a runner's disk holds starts there
+        let mut disk: BTreeMap<String, u64> = BTreeMap::new();
         let mut finish: Vec<(String, f64)> = vec![];
         for (job, prio) in waiting {
             let Some(q) = st.job(&job.id.0) else { continue };
             let (cands, off) = self.candidates(st, job, &q, None);
+            let (need, low) = (q.disk_need_mib(), forseti::disk::hold::low(&job.spec));
             let send = q.place.send.forseti(self.local_takes_jobs(st));
             let ahead = st
                 .frozen(&q)
@@ -512,6 +516,14 @@ impl Queue {
                     continue;
                 }
                 can.insert(c.name.clone());
+                let ready = st.runners.get(&c.name).and_then(|r| r.ready.as_ref());
+                if let Some(d) = ready.and_then(|r| r.disk)
+                    && d.hold(need, low).is_some()
+                {
+                    let at = need + forseti::disk::hold::floor_of(d.stop_mib, low);
+                    let least = disk.entry(c.name.clone()).or_insert(at);
+                    *least = at.min(*least);
+                }
                 if room.get(&c.name).is_none_or(|h| *prio > h.prio) {
                     let est = st.estimate_on(
                         &job.spec,
@@ -579,11 +591,12 @@ impl Queue {
                 });
                 rr.demand_told = Some(demand);
             }
-            let told_room = (yes, room.get(&name).copied());
+            let told_room = (yes, room.get(&name).copied(), disk.get(&name).copied());
             if rr.waiting_told != Some(told_room) {
                 rr.session.send(Frame::JobWaiting {
                     yes,
                     head: told_room.1,
+                    disk_mib: told_room.2,
                 });
                 rr.waiting_told = Some(told_room);
             }

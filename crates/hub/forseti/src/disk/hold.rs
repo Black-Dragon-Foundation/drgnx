@@ -78,6 +78,43 @@ pub fn disk_hold(
 mod tests {
     use super::*;
 
+    /// The table of docs/develop/forseti.md, "A full disk", for a stop floor of 20: the free space, whether a build that
+    /// needs 5 starts there, whether one that runs is stopped, and the same two for a job over a result that needs nothing.
+    const TABLE: [(u64, [bool; 2], [bool; 2]); 8] = [
+        // free, build (starts, is stopped), over a result (starts, is stopped)
+        (100, [true, false], [true, false]),
+        (25, [true, false], [true, false]),
+        // over the floor, and the need does not fit: it waits, one that runs goes on
+        (24, [false, false], [true, false]),
+        (20, [false, false], [true, false]),
+        // under the floor: no build starts or runs; the jobs whose ends free the disk do both
+        (19, [false, true], [true, false]),
+        (10, [false, true], [true, false]),
+        // under half of it: nothing starts, and what runs is stopped, a job over a result after the last build
+        (9, [false, true], [false, true]),
+        (0, [false, true], [false, true]),
+    ];
+
+    // [D] pure: every row of the table, by the rules that the placement, the admission and the disk watch use
+    #[test]
+    fn a_full_disk_goes_by_its_table() {
+        const STOP: u64 = 20;
+        for (free, build, over) in TABLE {
+            for (low, need, [starts, stopped]) in [(false, 5, build), (true, 0, over)] {
+                let hold = disk_hold(free, need, 0, floor_of(STOP, low));
+                assert_eq!(hold.is_none(), starts, "{free} free, low {low}: starts");
+                let one = [Grown { by: 1, low }];
+                let is = to_stop(free, STOP, &one).is_some();
+                assert_eq!(is, stopped, "{free} free, low {low}: stopped");
+                assert!(!(starts && stopped), "no job starts where it is stopped");
+            }
+            // the two together: the build goes first, whatever each wrote
+            let both = [Grown { by: 9, low: true }, Grown { by: 1, low: false }];
+            let first = to_stop(free, STOP, &both);
+            assert_eq!(first, build[1].then_some(1), "{free} free: the first to go");
+        }
+    }
+
     // [D] pure: a job over a result starts between half of the floor and the floor, and the stop leaves it there: it ends
     // and lets the result go. A build there is stopped, and under half everything is, builds first
     #[test]

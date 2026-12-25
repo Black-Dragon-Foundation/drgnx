@@ -32,6 +32,8 @@ pub(super) struct Ctx {
     /// The machine's sizing settings at the call (the allocator's keys among them).
     pub sizing: forseti::SizingSettings,
     pub bundle: String,
+    /// The free disk that the first job held for the disk here needs ([`super::disk::DiskState::wanted_mib`]).
+    pub disk_wanted_mib: Option<u64>,
 }
 
 /// Our running attempts METAS as `forseti` counts them (an admitted attempt that has not launched yet counts from its
