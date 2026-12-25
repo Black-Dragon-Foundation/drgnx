@@ -19,6 +19,10 @@ to the paused runner (you fixed it to another machine, for example) does not wai
 list` shows `paused by user: no new job (ratatoskr runner resume NAME)` under the runner. For this machine,
 `runner pause local` is the same as `runner switch --jobs off` ([jobs](jobs.md), "This machine's switches").
 
+`pause`, `resume`, `set`, `bench` and `unbench` change one runner, and one change of a runner runs at a time. When a long
+change runs (an upgrade, for example), they wait 45 s for it, then say that nothing was changed and name it. Run the
+command again when that change has ended.
+
 The pause is kept in the runner's record with who paused it, so a hub restart keeps it. `runner unbench` is a different
 command: it clears the strikes of a runner that its failed health checks benched.
 

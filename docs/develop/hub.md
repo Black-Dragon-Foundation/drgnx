@@ -6228,7 +6228,10 @@ again, and answers the copy's failure as its error. The old bundle goes at the r
 next cleanup (`serve::cleanup::plan`: older than its own and not in use). At the hub's start every record is linked in the background (`runners::methods::start`); one that can't be
 reached stays recorded and shows `not connected`, and `Registry::redial_lost` dials a lost link again on its backoff.
 Each change of a runner (`add`, `set`, `check`, `bench`, `pause`, `upgrade`, `remove`, a link at the start, a redial)
-runs as one turn of that runner's own owner (`Registry::turn`, one `saman::ordered::Ordered` per name): changes of one
+runs as one turn of that runner's own owner (`Registry::turn`, one `registry::turns::Turns` per name). `pause`, `resume`,
+`set`, `bench` and `unbench` wait at most 45 s (`turns::TURN_WITHIN`, under the 60 s bound of their caller): then they
+change nothing, and name the change that holds the turn. So a caller that has given up never sees its change applied
+later. Changes of one
 runner never interleave, and a change of one runner never waits for another (audit M2: one turn for all let the dial
 of a host that did not answer hold a `pause` of every other runner). The links at the start and the dials of one
 redial round run at the same time, each in its runner's turn; this machine's switches and opt-ins are the turn of

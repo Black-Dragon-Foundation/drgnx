@@ -103,7 +103,7 @@ impl Registry {
     pub async fn pause(self: &Arc<Self>, name: &str, by: &str) -> Result<wire::Runner, RegError> {
         let (name, by) = (name.to_string(), by.to_string());
         let at = crate::clock::wall_secs() as u64;
-        self.turn(&name.clone(), move |me| async move {
+        self.turn_bounded(&name.clone(), move |me| async move {
             me.paused_to(&name, Some(Paused { by, at })).await
         })
         .await
@@ -112,7 +112,7 @@ impl Registry {
     /// NAME takes jobs again, and its health check is due at once.
     pub async fn resume(self: &Arc<Self>, name: &str) -> Result<wire::Runner, RegError> {
         let name = name.to_string();
-        self.turn(&name.clone(), move |me| async move {
+        self.turn_bounded(&name.clone(), move |me| async move {
             me.paused_to(&name, None).await
         })
         .await
