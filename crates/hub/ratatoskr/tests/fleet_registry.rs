@@ -77,7 +77,7 @@ struct Hub {
 
 /// A registry over the real transport, a queue and records in memory; its bundle folder holds the shared `sleipnir`
 /// (a `test-hooks` build) for this machine's architecture. HUB_BOOT is the boot id the hub says is its machine's.
-fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
+async fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
     let share =
         stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     let dir = tempfile::tempdir().unwrap();
@@ -104,6 +104,12 @@ fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
             disks: urdr::disk::Disks::default(),
         },
     );
+    // as the hub's start does: a queue that has not run its restore holds every ask, and `add` then ends as "the job store
+    // is too slow"
+    queue
+        .restore_owned(Default::default(), Default::default())
+        .await
+        .unwrap();
     let run = dir.path().join("run");
     eitri::fs::create_dir_all(b, &run).unwrap();
     let store = Arc::new(MemStore::default());
@@ -162,7 +168,7 @@ mod registry {
             saman::block_on_current(async move {
                 let img = image(b, "r1");
                 let root = format!("{}/reg-add", home(b));
-                let mut h = hub(b, "not-this-machine", vec![img.clone()]);
+                let mut h = hub(b, "not-this-machine", vec![img.clone()]).await;
                 let added = h.reg.add(add_params("rone", &root)).await.expect("add");
                 assert_eq!(added.name, "rone");
                 assert_eq!(added.arch, std::env::consts::ARCH);
@@ -232,7 +238,7 @@ mod registry {
                 ),
             );
             let root = format!("{}/reg-refuse", home(b));
-            let h = hub(b, "not-this-machine", vec![]);
+            let h = hub(b, "not-this-machine", vec![]).await;
             let refused = h.reg.add(add_params("rone", &root)).await;
             sh(b, "r1",&format!("rm -f {conf}"));
             let Err(RegError::Refused(text)) = refused else {
@@ -255,7 +261,7 @@ mod registry {
             saman::block_on_current(async move {
                 let boot = sh(b, "r1", "cat /proc/sys/kernel/random/boot_id");
                 let root = format!("{}/reg-own", home(b));
-                let h = hub(b, &boot, vec![]);
+                let h = hub(b, &boot, vec![]).await;
                 let refused = h.reg.add(add_params("rone", &root)).await;
                 let Err(RegError::Refused(text)) = refused else {
                     panic!("expected a refusal, got {refused:?}");
@@ -279,15 +285,15 @@ mod registry {
         saman::entry(|b| saman::block_on_current(async move {
             let img = image(b, "r1");
             let root = format!("{}/reg-remove", home(b));
-            let h = hub(b, "not-this-machine", vec![]);
+            let h = hub(b, "not-this-machine", vec![]).await;
             h.reg.add(add_params("rone", &root)).await.expect("add");
             // something of ours (our prefix, our label, our unit) is running, and something that isn't
             sh(
                 b,
                 "r1",
                 &format!(
-                    "podman run -d --pull=never --name drgnx-leftover --label drgnx.runner=hub {img} sleep 600 >/dev/null 2>&1 </dev/null; \
-                 podman run -d --pull=never --name keep-other {img} sleep 600 >/dev/null 2>&1 </dev/null; \
+                    "podman run -d --network=none --pull=never --name drgnx-leftover --label drgnx.runner=hub {img} sleep 600 >/dev/null 2>&1 </dev/null; \
+                 podman run -d --network=none --pull=never --name keep-other {img} sleep 600 >/dev/null 2>&1 </dev/null; \
                  systemd-run --user --quiet --unit drgnx-leftover-unit sleep 600 >/dev/null 2>&1 </dev/null"
                 ),
             );
