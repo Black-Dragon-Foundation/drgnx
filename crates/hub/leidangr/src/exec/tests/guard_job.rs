@@ -285,7 +285,10 @@ fn an_adopted_job_keeps_its_guard() {
                 },
             );
             r.restored().await;
-            assert_eq!(r.get("xadopted").await.unwrap().status, ExecStatus::Running);
+            assert_eq!(
+                r.get("xadopted").await.unwrap().unwrap().status,
+                ExecStatus::Running
+            );
             // a guard reads each second
             assert!(
                 stund::real::timeout(Duration::from_secs(10), read.recv())

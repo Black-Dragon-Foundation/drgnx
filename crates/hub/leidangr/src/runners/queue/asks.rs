@@ -930,6 +930,28 @@ impl Queue {
             .await?
     }
 
+    /// The hub takes the jobs' ends from now on ([`jb::Store::owe_ends`]). Before the restore this runs at once.
+    pub fn owe_ends(&self) {
+        self.setup_tell(|_, _, st| st.store.owe_ends());
+    }
+
+    /// The live jobs and the ends that the hub has not taken, in one look.
+    pub async fn open_work(&self) -> villa::Result<jb::owed::OpenWork> {
+        self.ask_owner(|_, _, st| st.store.open_work()).await
+    }
+
+    /// The jobs whose end the hub has not taken.
+    pub async fn owed_ends(&self) -> villa::Result<Vec<String>> {
+        self.ask_owner(|_, _, st| st.store.owed_ends()).await
+    }
+
+    /// The hub took the end of job ID.
+    pub async fn end_taken(&self, id: &str) -> villa::Result<()> {
+        let id = id.to_string();
+        self.ask_owner(move |_, _, st| st.store.end_taken(&id))
+            .await?
+    }
+
     /// Job ID's process started here (P: what the hub finds it by after a restart, and stops it by).
     pub async fn launched(&self, id: &str, p: jb::Proc) -> villa::Result<()> {
         let id = id.to_string();
@@ -1063,9 +1085,8 @@ impl Queue {
         match at {
             jb::store::RecordAt::Here(job) => Ok(job.map(|j| *j)),
             jb::store::RecordAt::InFile(reader) => {
-                Ok(jb::store::records_in(reader, vec![id.to_string()])
-                    .await?
-                    .pop())
+                let mut read = jb::store::records_in(reader, vec![id.to_string()]).await?;
+                read.pop().unwrap_or(Ok(None))
             }
         }
     }
@@ -1078,7 +1099,13 @@ impl Queue {
             .ask_owner(move |_, _, st| st.store.reader())
             .await?
             .ok_or_else(|| villa::Error::unavailable("the job store has no reader"))?;
-        jb::store::records_in(reader, ids).await
+        let read = jb::store::records_in(reader, ids).await?;
+        // one row that cannot be read hides no other job of the list
+        let said = |e: &villa::Error| tracing::warn!("a job is left out of the list: {e}");
+        Ok(read
+            .into_iter()
+            .filter_map(|job| job.inspect_err(said).ok().flatten())
+            .collect())
     }
 
     /// Job ID's row as the job store has it, while it is live.

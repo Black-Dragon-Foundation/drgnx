@@ -713,7 +713,7 @@ impl Inner {
         self.tasks.spawn("exec:progress", async move {
             // a job's progress file is another program's: nothing announces a write to it
             let mut due = stund::Schedule::every("a job's progress file", progress::EVERY);
-            while me.end(&id).await.is_none() && me.look_progress(&id, false).await {
+            while matches!(me.end(&id).await, Ok(None)) && me.look_progress(&id, false).await {
                 due.next().await;
             }
             // a job that left the table without its end (lost) takes its watch with it

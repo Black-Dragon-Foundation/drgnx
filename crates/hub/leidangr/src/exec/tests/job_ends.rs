@@ -40,7 +40,9 @@ fn a_job_not_run_because_the_tree_does_not_compile_is_no_evidence() {
                     inner.pump();
                 }
                 assert_eq!(ended(&r, &id).await.status, ExecStatus::Stopped);
-                let ev = crate::exec::ends::of_job(&r, &id, "task:J#1").await;
+                let ev = crate::exec::ends::of_job(&r, &id, "task:J#1")
+                    .await
+                    .unwrap();
                 kinds.push(ev.map(|e| e.kind));
             }
             assert_eq!(kinds, [Some("red".to_string()), None]);
@@ -86,7 +88,7 @@ fn ghost_rows_do_not_survive_a_hub_restart() {
                 running.iter().all(|row| row.id != id),
                 "the ended job is no running row: {running:?}"
             );
-            let row = r.get(&id).await.expect("the job");
+            let row = r.get(&id).await.unwrap().expect("the job");
             assert!(
                 !matches!(row.status, ExecStatus::Running | ExecStatus::Queued),
                 "{row:?}"
@@ -285,7 +287,7 @@ fn ended_jobs_never_list_as_running_after_a_restart() {
                 "the job layer recorded the end"
             );
             assert_eq!(inner.finish_unrecorded().await, 0, "a second call");
-            let row = r.get(&id).await.expect("the job");
+            let row = r.get(&id).await.unwrap().expect("the job");
             assert_eq!(row.status, ExecStatus::Done, "{row:?}");
             assert!(row.summary.is_some(), "the record gave its summary");
         })
@@ -312,13 +314,19 @@ fn a_job_whose_end_is_being_recorded_is_not_a_dead_wait() {
                 .await
                 .unwrap();
             let inner = r.inner.get().unwrap().clone();
-            let pid = inner.meta(&id).await.unwrap().pid.expect("a process");
-            assert!(!r.process_gone(&id).await, "its process runs");
+            let pid = inner
+                .meta(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .pid
+                .expect("a process");
+            assert!(!r.process_gone(&id).await.unwrap(), "its process runs");
             // the end is being recorded (the job layer's `finish` holds the id), then the process ends
             saman::lock(&inner.finishing).insert(id.clone());
             draugr::kill_group(pid, Duration::from_secs(5), &draugr::RealSignaller).await;
             assert!(
-                !r.process_gone(&id).await,
+                !r.process_gone(&id).await.unwrap(),
                 "its end is being recorded: the process is gone, the job is not lost"
             );
             // the job's own watch sees the process end and returns (its record is held off by the mark): the order is the
@@ -328,7 +336,10 @@ fn a_job_whose_end_is_being_recorded_is_not_a_dead_wait() {
                 .expect("the watch returned");
             // nothing records it and nothing watches it: lost
             saman::lock(&inner.finishing).remove(&id);
-            assert!(r.process_gone(&id).await, "nothing records its end");
+            assert!(
+                r.process_gone(&id).await.unwrap(),
+                "nothing records its end"
+            );
         })
     })
     .unwrap();
@@ -384,7 +395,11 @@ fn an_input_job_is_readable_after_it_failed() {
                 Some(failure),
                 now() as u64,
             );
-            let row = r.get("xin1").await.expect("an input job has a row");
+            let row = r
+                .get("xin1")
+                .await
+                .unwrap()
+                .expect("an input job has a row");
             assert_eq!(row.kind, ExecKind::Input, "{row:?}");
             assert_eq!(row.artifact.as_deref(), Some("deny-data"), "{row:?}");
             assert!(
@@ -475,7 +490,7 @@ fn the_row_of_a_detached_job_carries_the_unreachable_mark() {
                 .unwrap();
             }
             let r = open(b, d.path());
-            let row = r.get("xin").await.expect("the job");
+            let row = r.get("xin").await.unwrap().expect("the job");
             assert_eq!(row.status, ExecStatus::Running, "{row:?}");
             assert_eq!(
                 row.unreachable,

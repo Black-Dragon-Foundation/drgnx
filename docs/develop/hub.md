@@ -252,7 +252,15 @@ The names of the calls and events, and the type of each line, are once in `leida
   old. An answer of the service carries the generation of the set that it saw, and the hub gives the answer on when it
   has that generation, so an answer never speaks of a job that the hub does not know.
 - **What must not be lost** stays in the outbox of `jobs.db` until the hub has answered for it: the end of a job's
-  record in the work graph, and [the end of a check](#runners-keys). The hub takes the same end two times with one effect.
+  record in the work graph, the end of a job as evidence (`job::owed`, below), and [the end of a check](#runners-keys).
+  The hub takes the same end two times with one effect.
+- **An owed end.** The batch that ends a job also writes that its end is owed (`end-owed` in the outbox), and the hub's word
+  (`jobs-port/job-settled`) removes it. The question if a tree is busy reads the live jobs and the owed ends in one look at the
+  store, so there is no moment, and no restart, in which a job neither runs nor is owed. A reader that may have missed an end
+  asks which ends are owed (`jobs-port/owed-ends`).
+- **A read that fails is no answer.** "The store cannot be read" is an error to the caller, never "no such job". A job whose
+  end met such an error is tried again at the next end of a job or the next question about a tree; until then `status` has a
+  `job-end` row that names it (unit tests `exec::tests::owed_ends`).
 - **The hub's files** are the hub's to remove. The disk engine in the service plans over them by four questions
   (`runners_port::disk`). A question with no answer is "not known": nothing of the hub's is removed, and the disk row says
   so.

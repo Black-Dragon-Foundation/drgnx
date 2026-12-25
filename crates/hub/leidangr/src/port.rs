@@ -368,7 +368,7 @@ pub mod calls {
     pub const PROCESS_GONE: &str = "jobs-port/job-process-gone";
     pub const BUSY_IN_TREE: &str = "jobs-port/busy-in-tree";
     pub const SETTLED: &str = "jobs-port/job-settled";
-    pub const SETTLED_ALL: &str = "jobs-port/jobs-settled-all";
+    pub const OWED_ENDS: &str = "jobs-port/owed-ends";
     pub const SLOTS: &str = "jobs-port/slots";
     pub const LOG_HEAD: &str = "jobs-port/job-log-head";
     pub const MOVED: &str = "jobs-port/job-moved";

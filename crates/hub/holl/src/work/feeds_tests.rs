@@ -1,14 +1,16 @@
 //! The flake register's feeds through a real front (work tracking §5.6): a recorded run's failures where its lane's
 //! branch touched nothing (`stjorn::orch::evidence::record` → `stjorn::flakes::on_evidence`), and the rows the groups
 //! gate holds as flaky (`stjorn::orch::groups::gate` → `stjorn::flakes::on_hold`); the edit hook's report; and the
-//! records follower's pass.  Each test has its own hub folder and a git repository; no job runs.
+//! records follower's pass; and the end of a gate's run that its reader missed.  Each test has its own hub folder and a
+//! git repository; a job runs only in the last.
 
 use crate::front::Front;
 use crate::runner::effects::tests::graph_front_in;
+use runstav::methods::exec::ExecDone;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use stjorn::host::Host as _;
+use stjorn::host::{EndsGap, Host as _, JobEnds};
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta};
 use vordr::evidence::Evidence;
@@ -393,6 +395,104 @@ fn a_row_the_groups_gate_holds_as_flaky_is_a_flake() {
             "{g:?}"
         );
         assert_eq!(w.flakes().await, [("norn::x::y".to_owned(), key)]);
+        w.f.end_now().await;
+    })
+}
+
+/// The ends as a test tells them.
+struct Told(tokio::sync::mpsc::UnboundedReceiver<Result<ExecDone, EndsGap>>);
+
+impl JobEnds for Told {
+    fn next(&mut self) -> hattr::host::Boxed<'_, Result<ExecDone, EndsGap>> {
+        Box::pin(async move { self.0.recv().await.unwrap_or(Err(EndsGap::Closed)) })
+    }
+}
+
+/// A job ran in REPO and ended, and the runner of F owes its end: its end as the runner tells it.
+async fn an_owed_end(f: &Arc<Front>, dir: &Path, repo: &Path) -> ExecDone {
+    use crate::exec::{CheckKind, ExecSpec, Hooks, JobEvent, Starter, UserJob};
+    f.in_process_jobs
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let (front, dir) = (f.clone(), dir.join("exec"));
+    crate::clock::blocking(move |b| {
+        let hooks = Hooks {
+            systemd: false,
+            ..Hooks::new(b)
+        };
+        front.core.exec.settling();
+        front.core.exec.open(b, dir, hooks);
+    })
+    .await
+    .unwrap();
+    let mut events = f.core.exec.subscribe();
+    let spec = ExecSpec {
+        starter: Starter::User,
+        cwd: repo.to_owned(),
+        worktree: None,
+        argv: vec!["false".into()],
+        timebox: std::time::Duration::from_secs(60),
+        kind: CheckKind::Other,
+        container: None,
+        user: UserJob::default(),
+        place: crate::runners::queue::Placement {
+            local_only: true,
+            ..Default::default()
+        },
+    };
+    let id = f.core.exec.start(spec).await.unwrap();
+    loop {
+        match events.recv().await.unwrap() {
+            JobEvent::Done(done) if done.id == id => return done,
+            _ => {}
+        }
+    }
+}
+
+/// An end that the evidence reader missed is still evidence: after a gap the reader asks the runner which ends are owed.
+/// Told once more, it is the same evidence and no second record.
+#[test]
+fn an_end_that_the_reader_missed_is_evidence_once() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world().await;
+        let done = an_owed_end(&w.f, w._dir.path(), &w.repo).await;
+        let run = || stjorn::orch::gates::Run {
+            task: "task:/p#1".into(),
+            key: ("t".into(), "s".into()),
+            worktree: None,
+        };
+        let busy = async || w.f.jobs().busy_in_tree(&w.repo).await.unwrap();
+        assert!(busy().await, "owed");
+        let gone = stjorn::supervisor::job_gone(w.f.jobs(), &done.id).await;
+        assert!(
+            !gone,
+            "a job that ended is not lost to the session that waits for it"
+        );
+        w.f.orch().keep(&done.id, run());
+        let (tell, ends) = tokio::sync::mpsc::unbounded_channel();
+        let host: Arc<dyn stjorn::host::Host> = w.f.clone();
+        let reader = crate::clock::spawn(
+            "test:evidence",
+            stjorn::orch::evidence::run(host, Box::new(Told(ends))),
+        );
+        tell.send(Err(EndsGap::Lagged(0))).unwrap();
+        crate::clock::real_timeout(std::time::Duration::from_secs(20), async {
+            while busy().await {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the end is taken");
+        // the same end again, for the same task
+        w.f.orch().keep(&done.id, run());
+        tell.send(Ok(done.clone())).unwrap();
+        drop(tell);
+        reader.await.unwrap();
+        let of = (w.f.writer.db)
+            .read(|c| norn::read::evidence::of_task(c, "task:/p#1"))
+            .await
+            .unwrap();
+        let of: Vec<_> = of.iter().map(|e| (e.kind.as_str(), &e.job)).collect();
+        assert_eq!(of, [("red", &done.id)]);
         w.f.end_now().await;
     })
 }

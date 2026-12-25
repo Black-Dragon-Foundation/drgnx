@@ -472,9 +472,9 @@ pub trait Jobs: Send + Sync {
     /// busy, and shows it.
     fn busy_in_tree<'a>(&'a self, top: &'a Path) -> Boxed<'a, villa::Result<bool>>;
     /// Job ID's end was taken (its evidence recorded): it is no longer busy in its tree.
-    fn settled(&self, id: &str);
-    /// Every end was taken (after a reader fell behind).
-    fn settled_all(&self);
+    fn settled<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<()>>;
+    /// The ends that were not taken yet, for a reader that may have missed some.
+    fn owed_ends(&self) -> Boxed<'_, villa::Result<Vec<ExecDone>>>;
     /// The local pool's slots: (all, free); none when the runner is not open.
     fn slot_counts(&self) -> Boxed<'_, villa::Result<Option<SlotCounts>>>;
     /// The first 3 lines of job ID's log, joined with ` / `, or why it could not be read: words for a person.
