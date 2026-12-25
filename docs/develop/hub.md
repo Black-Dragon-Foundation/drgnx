@@ -237,6 +237,9 @@ The names of the calls and events, and the type of each line, are once in `leida
   and the job store holds thousands of ended jobs. So no call gives every job. The hub asks for the jobs that wait or run
   (`jobs-port/job-live`), and the sweep that looks for an ended job with no wake asks for ids and sessions in pages
   (`jobs-port/job-ended`), then reads one job by its id.
+- **The record of an ended job comes from `jobs.db`.** A list of all reads the ended jobs' records in pages of 200, and a
+  read of one job reads its record, both on the store's writer after the open batch's commit. An end that is not
+  committed yet comes from the owner's memory, so no reader waits for the writer for it.
 - **A hub that refuses the runner records** (its `work.db` is one that it does not take) is no end of the jobs service:
   the service answers, keeps its queue closed and runs no job. Its calls are refused with the reason, `status` shows it
   as `runners`/`down`, and each next call of the hub tries to open the queue again, with no timer.
