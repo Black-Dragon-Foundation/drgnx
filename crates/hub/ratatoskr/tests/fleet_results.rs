@@ -7,8 +7,7 @@
 //! waits read the CLI, as a person does.
 
 use crate::fleet_fixtures::{Project, edit, project};
-use crate::fleet_real_path::{git, on_r1};
-use crate::support::wait_with_hub;
+use crate::fleet_real_path::{git, hub_log, on_r1, serve_log};
 use std::path::{Path, PathBuf};
 
 /// The words that a stage prints when its cargo work is done.
@@ -75,9 +74,31 @@ fn log(b: &saman::Blocking, p: &Project, job: &str) -> String {
     p.cli(b, &["jobs", "log", job]).1
 }
 
+/// `skuld::wait_until` for P's hub: LOOK notes the last thing that it saw, and a wait that is not met fails with it and with
+/// the logs of the hub and of `serve`.
+fn until<T>(
+    b: &saman::Blocking,
+    p: &Project,
+    what: &str,
+    secs: u64,
+    mut look: impl FnMut(&mut String) -> Option<T>,
+) -> T {
+    let mut last = String::new();
+    let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        skuld::wait_until(what, secs, || look(&mut last))
+    }));
+    waited.unwrap_or_else(|_| {
+        panic!(
+            "{what}: not within {secs} s\nthe last answer: {last}\n{}\n{}",
+            hub_log(b, &p.on.root),
+            serve_log(b, &p.on.runner_root)
+        )
+    })
+}
+
 /// Waits until JOB's log has WORD.
 fn says(b: &saman::Blocking, p: &Project, job: &str, word: &str) {
-    wait_with_hub(&p.on.hub, b, &format!("{job} says {word}"), 120, |last| {
+    until(b, p, &format!("{job} says {word}"), 120, |last| {
         *last = format!("{}\n{}", log(b, p, job), why(b, p, job));
         log(b, p, job).contains(word).then_some(())
     });
@@ -85,7 +106,7 @@ fn says(b: &saman::Blocking, p: &Project, job: &str, word: &str) {
 
 /// Waits until JOB ended with a pass.
 fn passes(b: &saman::Blocking, p: &Project, job: &str) {
-    let end = wait_with_hub(&p.on.hub, b, &format!("{job} ends"), 200, |last| {
+    let end = until(b, p, &format!("{job} ends"), 200, |last| {
         *last = why(b, p, job);
         last.starts_with("ended").then(|| last.clone())
     });
@@ -195,7 +216,7 @@ fn a_full_disk_lets_the_tests_end_and_free_their_result() {
         says(b, &p, &again, BUILT);
         // under the stop floor (20 GB), over half of it
         disk(15);
-        let stopped = wait_with_hub(&p.on.hub, b, "the build waits", 60, |last| {
+        let stopped = until(b, &p, "the build waits", 60, |last| {
             *last = why(b, &p, &again);
             last.contains("disk").then(|| last.clone())
         });
@@ -204,7 +225,7 @@ fn a_full_disk_lets_the_tests_end_and_free_their_result() {
         tested_the_build(b, &p, &tests, &build);
         assert!(!log(b, &p, &late).contains("Compiling"), "{}", log(b, &p, &late));
         // no job needs the result now, and the disk is under its floor: the parts go
-        wait_with_hub(&p.on.hub, b, "the result is freed", 60, |last| {
+        until(b, &p, "the result is freed", 60, |last| {
             *last = parts(b, &p);
             (!last.contains(&build)).then_some(())
         });
