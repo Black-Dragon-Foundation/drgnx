@@ -31,6 +31,13 @@ pub const OWED_MAX: usize = 32;
 /// The parse time one answer spends at most, on `stund`'s clock.
 pub const OWED_BUDGET: Duration = Duration::from_millis(150);
 
+/// The owed rows of the view of tree ?1 (0: the base): its own row of a path, else the base's. A tombstone has no blob and is
+/// owed nothing.
+pub const OWED_SQL: &str = "select f.path, f.class from file f
+     where f.owed = 1 and f.blob is not null
+       and f.tree = (select max(o.tree) from file o where o.tree in (0, ?1) and o.path = f.path)
+     order by f.path";
+
 /// An owed file, read and parsed now.
 #[derive(Clone, Debug)]
 pub struct LiveFile {
@@ -105,18 +112,12 @@ pub async fn read_asides(
     budget: Duration,
 ) -> Result<Live, StoreError> {
     let v = view.tree();
-    // the view's owed rows: its own row of a path, else the base's (a tombstone has no blob and is owed nothing)
     let owed: Vec<(String, String)> = store
         .handle()
         .read(move |c| {
-            Ok(c.prepare(
-                "select f.path, f.class from file f
-                 where f.owed = 1 and f.blob is not null
-                   and f.tree = (select max(o.tree) from file o where o.tree in (0, ?1) and o.path = f.path)
-                 order by f.path",
-            )?
-            .query_map([v], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?)
+            Ok(c.prepare(OWED_SQL)?
+                .query_map([v], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?)
         })
         .await?;
     let asides = asides.cloned().unwrap_or_default();

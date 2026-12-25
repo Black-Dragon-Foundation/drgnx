@@ -532,5 +532,11 @@ fn overlay_predicates_use_indexes() {
                 .all(|l| l.contains("chunk_fts VIRTUAL TABLE")),
             "{plan}"
         );
+        // each question reads which files wait for their parse: from the few rows that do, never from every row of the tree
+        for sql in [hrafn::snapshot::OWED_PATHS_SQL, hrafn::live::OWED_SQL] {
+            let plan = plan_of(&s, sql, 0).await;
+            assert!(plan.contains("INDEX file_owed (tree="), "{plan}\n{sql}");
+            assert!(!plan.contains("SCAN "), "{plan}\n{sql}");
+        }
     })
 }

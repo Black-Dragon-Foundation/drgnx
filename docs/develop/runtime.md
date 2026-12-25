@@ -1753,8 +1753,9 @@ One engine for every mode, over one snapshot:
   is the view's `path → blob` map at one epoch, and `symbols`, `outline` and the exact scan name the epoch and blob
   they read. The meta row `instance` is a UUID made with the store and again by a reset: a reader's cursor is
   `(store, instance, epoch)`.
-- **No migrations before the launch.** The schema (`hrafn::schema`) changes in place and `SCHEMA_VERSION` moves up;
-  `CodeStore::open` removes a store of another version and the next pass rebuilds it from the tree.
+- **A change of the schema** (`hrafn::schema`) moves `SCHEMA_VERSION` up. A small one is a step of `SCHEMA_CHAIN`, so the store
+  stays. A store that no step reaches, or that a newer program made, is made again empty, and the next pass fills it from the
+  tree; the vectors are in a file of their own and stay.
 - **The one admission** (`Rules::admit`, `files::visible_name`). The listing keeps a row for every readable file the
   rules do not leave out, parsed or not: a dot path, a secret-looking name, a file `.gitattributes` marks generated
   or vendored, a binary one (a NUL in its first 8000 bytes) and one over 1 MiB are listed by their blob alone
