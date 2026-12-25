@@ -46,6 +46,8 @@ pub struct MachineDisk {
     /// The items the runner refused to remove, with its reason, until the runner reports the item changed or gone
     /// ([`DiskRegister::report`]); the same refusal again adds no `disk_evictions` row.
     pub refused: BTreeMap<String, String>,
+    /// The hub's sources that did not answer the last pass: what they hold is not known, which is not 0.
+    pub unknown: Vec<String>,
 }
 
 /// One machine's disk as `runners/disk` and `runner disk` show it.
@@ -70,6 +72,8 @@ pub struct DiskView {
     pub items: Vec<(DiskItem, ItemState)>,
     /// The items the runner refused to remove, with its reason ([`MachineDisk::refused`]).
     pub refused: BTreeMap<String, String>,
+    /// The hub's own sources that did not answer at the last pass: what they hold is not known, and not 0.
+    pub unknown: Vec<String>,
     /// The policy the hub resolves for this machine's disk (the floors, the total and each kind's rules); none when the
     /// hub has no source of policies.
     pub policy: Option<forseti::disk::policy::DiskPolicy>,
@@ -669,7 +673,10 @@ impl DiskRegister {
 
     /// What a [`SourcesPass`] did, into the register: the hub machine's items and disk as its report, and each eviction.
     pub fn sources_done(&mut self, ran: SourcesRan) {
-        self.report_hub(&ran.owned, ran.df, ran.now);
+        self.report_hub(&ran.owned, ran.df, ran.now, !ran.unknown.is_empty());
+        if let Some(hub) = self.machines.get_mut(HUB_MACHINE) {
+            hub.unknown = ran.unknown;
+        }
         if !ran.done.is_empty() {
             self.evicted(HUB_MACHINE, None, &ran.done);
         }
@@ -733,6 +740,8 @@ pub struct SourcesRan {
     pub df: Df,
     pub owned: Vec<(DiskItem, usize)>,
     pub done: Vec<Evicted>,
+    /// The sources whose items are not known.
+    pub unknown: Vec<String>,
     pub now: u64,
 }
 
@@ -765,10 +774,14 @@ impl SourcesPass {
             active: active.clone(),
             ..Default::default()
         };
+        let mut unknown = Vec::new();
         for (n, s) in self.sources.iter().enumerate() {
             match s.items(b, now) {
                 Ok(items) => owned.extend(items.into_iter().map(|i| (i, n))),
-                Err(e) => tracing::warn!("runners: the disk source {}: {e}", s.name()),
+                Err(e) => {
+                    tracing::warn!("runners: the disk source {}: {e}", s.name());
+                    unknown.push(s.name().to_string());
+                }
             }
             pins.active.extend(s.active(b));
         }
@@ -822,6 +835,7 @@ impl SourcesPass {
             df,
             owned,
             done,
+            unknown,
             now,
         }
     }
@@ -830,9 +844,9 @@ impl SourcesPass {
 impl DiskRegister {
     /// The hub's own items ITEMS and its disk DF as the hub machine's report at NOW (round 0: the hub is the one
     /// writer of it, a report is never dropped as late).
-    fn report_hub(&mut self, items: &[(DiskItem, usize)], df: Df, now: u64) {
-        // a hub with nothing of its own to list is not a machine of the register
-        if items.is_empty() && !self.machines.contains_key(HUB_MACHINE) {
+    fn report_hub(&mut self, items: &[(DiskItem, usize)], df: Df, now: u64, unknown: bool) {
+        // a hub with nothing of its own to list, and nothing unknown, is not a machine of the register
+        if items.is_empty() && !unknown && !self.machines.contains_key(HUB_MACHINE) {
             return;
         }
         let report = DiskReport {
@@ -855,6 +869,7 @@ impl DiskRegister {
                 let policy = policy_of(self.policy.as_ref(), name, rep.total, rep.role);
                 let items: Vec<DiskItem> = m.items.values().cloned().collect();
                 Some(DiskView {
+                    unknown: m.unknown.clone(),
                     machine: name.clone(),
                     free: rep.free,
                     total: rep.total,
@@ -904,6 +919,9 @@ pub fn pool_lines(view: &DiskView, now: u64) -> Vec<String> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod source_tests;
 
 #[cfg(test)]
 mod tests {

@@ -131,6 +131,8 @@ pub struct Front {
     /// Whether [`Front::end`] ran: a front dropped before it is a leak ([`Drop for Front`](Front)).
     ended: AtomicBool,
     refusals: Mutex<Refusals>,
+    /// The hub's own producers of disk items: the jobs service asks for them ([`crate::runners_port`]).
+    pub(crate) disk_sources: Mutex<Vec<Arc<dyn forseti::disk::DiskSource>>>,
     /// work.db's `meta.schema` at the last look (0: none).
     schema: AtomicU32,
     /// work.db's `meta.instance` and `meta.reset` at the last look (`status.store`).
@@ -311,6 +313,7 @@ impl Front {
             tree,
             ended: AtomicBool::new(false),
             refusals: Mutex::new(Refusals::default()),
+            disk_sources: Mutex::default(),
             schema: AtomicU32::new(0),
             store_marks: Mutex::new((None, None)),
             stop: Arc::new(vaka::control::Stop::new()),
@@ -496,11 +499,8 @@ impl Front {
         self.core.terms.gone(conn);
         self.extensions.gone(conn);
         self.notebooks.gone(conn);
-        // the job logs and test progress it followed (no queue yet: none was followed)
-        if let Some(q) = self.core.exec.queue() {
-            q.feed().closed(conn);
-            q.tests_feed().closed(conn);
-        }
+        // the job logs, the test progress and the samples it followed (no queue yet: none was followed)
+        self.core.exec.conn_closed(conn);
     }
 
     /// EVENT with DATA to every subscribed connection: queued for each before any is written (a queue never waits),

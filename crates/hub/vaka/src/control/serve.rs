@@ -440,6 +440,7 @@ impl Server {
         let p = &self.published;
         let up = p.started.elapsed();
         let at = p.published_ms.load(Ordering::Relaxed);
+        let queue = crate::stacks::queue().map(|q| q.owner_report());
         json!({
             "pid": p.pid,
             "build": p.build,
@@ -447,14 +448,12 @@ impl Server {
             "ready": p.ready.load(Ordering::Relaxed),
             "stopping": p.stopping.load(Ordering::Relaxed),
             "beats": rows,
-            "runners_queue": p.queue.load(Ordering::Relaxed),
+            // the messages that wait for the queue's owner, read now (atomics); null: this process has no queue
+            "runners_queue": queue.map(|r| r.depth),
             "sessions": p.sessions.load(Ordering::Relaxed),
             // jobs.db's writer behind the queue's owner: the batches that wait for it, and the oldest one's age
-            "jobs_writer": {
-                "depth": p.writer_depth.load(Ordering::Relaxed),
-                "age_ms": p.writer_age_ms.load(Ordering::Relaxed),
-            },
-            // how old the queue and session numbers are: they come from the runtime, once a second
+            "jobs_writer": queue.map(|r| json!({"depth": r.behind_depth, "age_ms": r.behind_age_ms})),
+            // how old the session number is: it comes from the runtime, once a second
             "published_ago_ms": if at == 0 { Value::Null } else { json!((up.as_millis() as u64).saturating_sub(at)) },
             "fds": p.fds.load(Ordering::Relaxed),
             "fd_limit": p.fd_limit.load(Ordering::Relaxed),

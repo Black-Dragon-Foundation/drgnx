@@ -17,7 +17,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod cards;
+mod check_ends;
 mod compose;
+mod conns;
+mod disk;
 #[cfg(all(unix, not(target_os = "android")))]
 mod history;
 mod host;

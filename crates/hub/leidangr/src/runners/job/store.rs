@@ -13,7 +13,7 @@ use super::super::fitness::Fitness;
 use super::super::sync::Frozen;
 use super::passes::Listed;
 use super::phase::{End, Held, How, Job, Kind, Phase};
-use super::publish::{Cmd, Outcome, STORE};
+use super::publish::{Cmd, Outcome, Request, STORE};
 use super::transition::{self, Ctx, Effect, Event};
 #[cfg(any(test, feature = "test-support"))]
 use super::writer::Pause;
@@ -1108,11 +1108,47 @@ impl Store {
         self.enter(job, None, ctx)
     }
 
+    /// The job that REQUEST made before, when it did: none for a new one, an error when its name was used for something
+    /// else. It holds after the job ended, for as long as the retention keeps the request.
+    pub fn made_by(&mut self, request: &Request) -> Option<villa::Result<String>> {
+        let kept = self
+            .cmds
+            .get(&(super::publish::HUB.to_string(), request.req.clone()))?;
+        let answer = match &kept.outcome {
+            Ok(Outcome {
+                made: Some(made), ..
+            }) if made.what == request.what => Ok(made.job.clone()),
+            Ok(_) => Err(villa::Error::refused(format!(
+                "the request {} was made before for something else: it is not made again",
+                request.req
+            ))),
+            Err(why) => Err(villa::Error::refused(format!(
+                "the request {} was made before, and its answer cannot be read ({why}): it is not made again",
+                request.req
+            ))),
+        };
+        // the answer waits for the batch of the first
+        self.touched += 1;
+        Some(answer)
+    }
+
     /// [`Store::submit`] with the inputs frozen for it (kept in `job_input` in the same transaction).
     pub fn enter(
         &mut self,
+        job: Job,
+        inputs: Option<&Frozen>,
+        ctx: &Ctx,
+    ) -> villa::Result<Vec<(String, Effect)>> {
+        self.enter_once(job, inputs, None, ctx)
+    }
+
+    /// [`Store::enter`] as REQUEST: its record goes in the transaction of the job's row, so a crash leaves both or
+    /// neither.
+    pub fn enter_once(
+        &mut self,
         mut job: Job,
         inputs: Option<&Frozen>,
+        request: Option<&Request>,
         ctx: &Ctx,
     ) -> villa::Result<Vec<(String, Effect)>> {
         if self.jobs.contains_key(&job.id) {
@@ -1238,8 +1274,44 @@ impl Store {
             self.units.insert(id.clone(), files.clone());
         }
         self.keep(job, Due::Set(due));
+        if let Some(request) = request {
+            let outcome = Outcome {
+                effects: fx.clone(),
+                version: self.batch_version(),
+                made: Some(super::publish::Made {
+                    job: id,
+                    what: request.what.clone(),
+                }),
+            };
+            self.remember(super::publish::HUB, &request.req, &outcome, ctx.now);
+        }
         self.done();
         Ok(fx)
+    }
+
+    /// Stages the outcome of the command `(ACTOR, REQ)` in this batch, and keeps it for a duplicate.
+    fn remember(&mut self, actor: &str, req: &str, outcome: &Outcome, at: u64) {
+        let (kept, actor, req) = (outcome.clone(), actor.to_string(), req.to_string());
+        let key = (actor.clone(), req.clone());
+        self.stage(row_op(move |tx| {
+            super::publish::keep_outcome(
+                tx,
+                &Cmd {
+                    actor: &actor,
+                    req: &req,
+                },
+                &kept,
+                at,
+            )
+        }));
+        self.cmds.insert(
+            key,
+            Kept {
+                outcome: Ok(outcome.clone()),
+                batch: self.seq + 1,
+                at,
+            },
+        );
     }
 
     /// Server JOB enters running here at once, as a [`Kind::Server`]: never placed, it takes no room and waits on no
@@ -1571,6 +1643,7 @@ impl Store {
         let outcome = Outcome {
             effects: out,
             version,
+            made: None,
         };
         for op in ops {
             self.stage(op);
@@ -1586,28 +1659,7 @@ impl Store {
             self.keep(j, Due::Set(due));
         }
         if let Some(c) = cmd {
-            let (kept, c2) = (outcome.clone(), (c.actor.to_string(), c.req.to_string()));
-            let (cmd_actor, cmd_req) = (c2.0.clone(), c2.1.clone());
-            let at = ctx.now;
-            self.stage(row_op(move |tx| {
-                super::publish::keep_outcome(
-                    tx,
-                    &Cmd {
-                        actor: &cmd_actor,
-                        req: &cmd_req,
-                    },
-                    &kept,
-                    at,
-                )
-            }));
-            self.cmds.insert(
-                c2,
-                Kept {
-                    outcome: Ok(outcome.clone()),
-                    batch: self.seq + 1,
-                    at,
-                },
-            );
+            self.remember(c.actor, c.req, &outcome, ctx.now);
         }
         self.done();
         Ok(outcome)

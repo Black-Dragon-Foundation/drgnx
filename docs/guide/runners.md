@@ -338,6 +338,20 @@ runner looks at its jobs' folders every 100 ms, which costs CPU. A line says so:
 pump falls back to a 100 ms look`, and the hub's log gets one warning. Raise `fs.inotify.max_user_watches` or
 `fs.inotify.max_user_instances` on that machine.
 
+## A proxy
+
+drgnx does not put the proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, in either spelling) into the
+environment of the process that keeps your runners: their address can hold a password. Your jobs, the calls to a cloud and
+your cloud credential command get them from your shell's environment. `ssh` does not get them. When your `ProxyCommand`
+needs a proxy, name the proxy in the command itself, in `~/.ssh/config`:
+
+```
+Host build-box
+    ProxyCommand nc -X connect -x proxy.example.com:3128 %h %p
+```
+
+A runner that does not connect, while your environment has a proxy, says so in its message.
+
 ## When the jobs service does not answer
 
 The queue of jobs and the links to the runners are in a process of their own, the jobs service, which the hub starts and

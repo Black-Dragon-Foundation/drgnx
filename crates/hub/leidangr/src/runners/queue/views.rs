@@ -132,6 +132,16 @@ impl Queue {
         ends
     }
 
+    /// The checks that ended and whose end is not told yet ([`Queue::told`]), as the job store holds them.
+    pub async fn check_ends(&self) -> villa::Result<Vec<runstav::methods::runners::CheckEnded>> {
+        self.ask_owner(|b, q, st| {
+            let mut ends = st.store.untold();
+            q.name_logs(b, &mut ends);
+            ends
+        })
+        .await
+    }
+
     /// ENDS told to every callback of [`Queue::on_check_ended`].
     pub fn fire_check_ends(&self, ends: &[runstav::methods::runners::CheckEnded]) {
         if ends.is_empty() {
@@ -1237,17 +1247,16 @@ impl Queue {
     pub(super) fn telemetry_watch_in(
         &self,
         st: &mut Core,
+        conn: u64,
         runner: &str,
-        level: hofr::telemetry::Level,
-        ids: Vec<String>,
-        every_ms: u64,
+        (level, ids, every_ms): (hofr::telemetry::Level, Vec<String>, u64),
         sink: super::telemetry::Sink,
     ) -> villa::Result<u64> {
         let Some(r) = st.runners.get(runner) else {
             return Err(villa::Error::not_found(format!("no runner {runner}")));
         };
         let session = r.session.clone();
-        let id = st.telemetry.watch(runner, sink);
+        let id = st.telemetry.watch(conn, runner, sink);
         if !session.send(Frame::TelemetryWatch {
             id,
             level,
@@ -1260,6 +1269,19 @@ impl Queue {
             )));
         }
         Ok(id)
+    }
+
+    /// Connection CONN has closed: the job logs, the test progress and the runners' samples that it followed end.
+    pub fn conn_closed(&self, conn: u64) {
+        self.feed().closed(conn);
+        self.tests_feed().closed(conn);
+        self.tell_owner(move |_, _, st| {
+            for (id, runner) in st.telemetry.closed(conn) {
+                if let Some(r) = st.runners.get(&runner) {
+                    r.session.send(Frame::TelemetryUnwatch { id });
+                }
+            }
+        });
     }
 
     /// The viewer under ID is done: its runner stops sending.

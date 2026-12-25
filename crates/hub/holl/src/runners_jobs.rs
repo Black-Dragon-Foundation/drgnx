@@ -1,6 +1,7 @@
 //! The hub's jobs port ([`stjorn::host::Jobs`]) by calls into the jobs service. Each call has the link's bound, and no
 //! answer is `unavailable`: never "no job".
 
+use crate::live_jobs::Told;
 use crate::services::Services;
 use hattr::host::Boxed;
 use leidangr::port::{self, calls};
@@ -12,6 +13,7 @@ use serde::de::DeserializeOwned;
 use std::path::Path;
 use std::sync::Arc;
 use stjorn::host::{JobMeta, JobMoved, JobPlace, Jobs, MovedTree, RunningJob, Sealed, SlotCounts};
+use tokio::sync::broadcast::{self, error::RecvError};
 use vordr::evidence::Evidence;
 
 /// Why a call into the service that is not there was not answered, in the words a person reads.
@@ -20,9 +22,9 @@ const AWAY: &str = "the jobs service is away";
 /// What a task or a person is told of a call that failed: no answer is named, not taken for an answer.
 fn failed(e: Error) -> villa::Error {
     if e.code == ErrorCode::Unavailable {
-        villa::Error::unavailable(AWAY)
+        villa::Error::unavailable(format!("{AWAY}: {}", e.message))
     } else {
-        villa::Error::invalid(e.message)
+        port::villa_of(e)
     }
 }
 
@@ -97,14 +99,38 @@ impl RunnerJobs {
             job: user.job,
             conn_id: user.conn_id,
         };
+        // before the first ask: the gap of the next link is not missed
+        let ends = self.services.live().ends();
         match self
             .send(calls::START_SEALED, &ask, Some(caller.clone()))
             .await
         {
-            Err(e) if outcome_unknown(&e) => {
-                self.send(calls::START_SEALED, &ask, Some(caller)).await
+            Err(lost) if outcome_unknown(&lost) => {
+                match crate::clock::timeout(crate::runners_port::CALL_WITHIN, self.next_link(ends))
+                    .await
+                {
+                    Ok(()) => match self.send(calls::START_SEALED, &ask, Some(caller)).await {
+                        // a refusal that says nothing was done speaks of the second ask only
+                        Err(again)
+                            if again.code == ErrorCode::Unavailable && !outcome_unknown(&again) =>
+                        {
+                            Err(lost)
+                        }
+                        answer => answer,
+                    },
+                    Err(_elapsed) => Err(lost),
+                }
             }
             answer => answer,
+        }
+    }
+
+    /// Ends when the service takes calls, waiting for its next link when this one ended: ENDS tells its gap.
+    async fn next_link(&self, mut ends: broadcast::Receiver<Told>) {
+        while !self.services.takes_calls(Service::Runners) {
+            if matches!(ends.recv().await, Err(RecvError::Closed)) {
+                return;
+            }
         }
     }
 }

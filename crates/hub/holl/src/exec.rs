@@ -309,17 +309,6 @@ pub use stjorn::host::Sealed;
 
 /// `exec/start` of the sealed job S, made by the hub (P names no priority, keys or network).
 pub async fn start_sealed(f: &Front, s: &Sealed, mut p: StartParams) -> Result<Started, Error> {
-    if s.label.is_empty()
-        || !s
-            .label
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return Err(crate::agents::session::invalid(
-            "label",
-            "a sealed job's label: letters, digits, - and _",
-        ));
-    }
     // a runner elsewhere would not run it in this sandbox
     p.local_only = Some(true);
     let user = crate::runner::user();
@@ -327,6 +316,8 @@ pub async fn start_sealed(f: &Front, s: &Sealed, mut p: StartParams) -> Result<S
     let gate = SealedRun {
         tree: s.tree.clone(),
         label: s.label.clone(),
+        // a call in this process: its answer is not lost, so nothing asks it again
+        request: None,
     };
     start_as(f, &call, &user, p, Some(&gate)).await
 }

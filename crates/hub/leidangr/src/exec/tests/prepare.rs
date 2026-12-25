@@ -81,3 +81,48 @@ fn after_prepare_stop_no_job_starts_and_the_store_is_closed() {
     })
     .unwrap();
 }
+
+#[test]
+fn status_names_the_job_that_a_restart_would_cut() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let r = open_with(b, d.path(), hooks());
+            let id = r
+                .start(spec(
+                    Starter::User,
+                    d.path(),
+                    "sleep 30",
+                    Duration::from_secs(60),
+                ))
+                .await
+                .unwrap();
+            let status = answer(&r, calls::STATUS, Value::Null).await;
+            assert_eq!(status["busy"], json!([format!("job:{id}")]), "{status}");
+            r.stop(&id).await.unwrap();
+            let status = answer(&r, calls::STATUS, Value::Null).await;
+            assert_eq!(status["busy"], json!([]), "{status}");
+            assert_eq!(status["degraded"], json!([]), "{status}");
+        });
+    })
+    .unwrap();
+}
+
+// an error of the runner's store keeps its kind on the way to the hub: a wrong id is not an internal fault
+#[test]
+fn an_error_of_a_call_of_the_hub_keeps_its_kind() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let r = open_with(b, d.path(), hooks());
+            let params = json!({"id": "999", "machine": "local", "by": "user"});
+            let e = serve(&r, calls::MOVE, params)
+                .await
+                .expect("a call of the hub")
+                .expect_err("no such job");
+            let kind = crate::port::villa_of(e).kind();
+            assert_eq!(kind, villa::Kind::Invalid);
+        });
+    })
+    .unwrap();
+}

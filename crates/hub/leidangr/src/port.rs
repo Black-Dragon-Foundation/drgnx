@@ -20,6 +20,15 @@ pub type Handle = u64;
 
 /// The calls of the service into the hub.
 pub mod hub {
+    /// The items of one of the hub's disk sources ([`super::DiskAsk`]), a part at a time ([`super::DiskPart`]).
+    pub const DISK_ITEMS: &str = "jobs-port/disk-items";
+    /// The ids of its items that are in use now.
+    pub const DISK_ACTIVE: &str = "jobs-port/disk-active";
+    /// Which of these items the source keeps ([`super::DiskIds`]).
+    pub const DISK_LIVE: &str = "jobs-port/disk-live";
+    /// Removes these items, at most [`super::DISK_GROUP`]: the hub looks again at each before it goes
+    /// ([`super::DiskRemoved`]).
+    pub const DISK_REMOVE: &str = "jobs-port/disk-remove";
     pub const WORKTREE: &str = "jobs-port/worktree";
     pub const JUDGE: &str = "jobs-port/judge";
     pub const KEYS_PROTECTED: &str = "jobs-port/keys-protected";
@@ -62,6 +71,10 @@ pub mod hub {
     pub const RUNNER_REMOVE: &str = "jobs-port/runner-remove";
     /// A key was sent or used: its row in the graph's audit ([`runstav::methods::runners::AuditRow`]).
     pub const KEY_AUDIT_WRITE: &str = "jobs-port/key-audit-write";
+    /// A check ended ([`runstav::methods::runners::CheckEnded`]). The answer says that the hub has recorded it; until
+    /// then the service keeps the end in its outbox, and asks again when it starts. The hub takes the same end a second
+    /// time with no second record.
+    pub const CHECK_ENDED: &str = "jobs-port/check-ended";
 }
 
 /// The calls of the hub into the service, beside the client rows that it forwards.
@@ -82,6 +95,14 @@ pub mod service_events {
 pub mod hub_events {
     /// A card of job [`super::CardChanged::job`] has a new answer.
     pub const CARD_CHANGED: &str = "jobs-port/card-changed";
+    /// A client's connection has closed ([`super::ConnClosed`]): what it followed ends.
+    pub const CONN_CLOSED: &str = "jobs-port/conn-closed";
+}
+
+/// The connection that closed ([`hub_events::CONN_CLOSED`]). The hub gives an id once in its life.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ConnClosed {
+    pub conn: u64,
 }
 
 /// Whether a job runs in the folder `top` ([`service::BUSY_IN`]).
@@ -345,6 +366,16 @@ pub mod calls {
     /// The hub's own start of a sealed job, made with a call of the hub so that the gate can be asked.
     pub const START_SEALED: &str = "jobs-port/start-sealed";
 
+    /// What `status` says of the jobs ([`Status`]).
+    pub const STATUS: &str = "jobs-port/status";
+
+    /// The jobs that a restart would cut short (`job:ID`), and the parts of the runners that are reduced.
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct Status {
+        pub busy: Vec<String>,
+        pub degraded: Vec<runstav::methods::hub::Degraded>,
+    }
+
     /// The request of a job by its id.
     #[derive(Debug, Serialize, Deserialize)]
     pub struct Id {
@@ -456,6 +487,56 @@ pub mod live {
         /// `queued`, `on RUNNER` or `here`.
         pub at: String,
     }
+}
+
+/// The disk sources of the hub that the service's disk engine plans over: each by its name, and whether it only
+/// reports the size of what its owner removes.
+pub const HUB_SOURCES: [(&str, bool); 7] = [
+    ("models", false),
+    ("debug-runs", false),
+    ("shadow-repos", true),
+    ("vector-caches", true),
+    ("records", true),
+    ("recordings", false),
+    ("streams", false),
+];
+
+/// The most items in one [`hub::DISK_REMOVE`] and in one [`DiskPart`].
+pub const DISK_GROUP: usize = 32;
+pub const DISK_PART: usize = 1000;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DiskAsk {
+    pub source: String,
+    pub now: u64,
+    /// The first item asked for.
+    pub from: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DiskPart {
+    pub items: Vec<forseti::disk::DiskItem>,
+    /// Where the next part starts; none: that was the last.
+    pub next: Option<usize>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DiskIds {
+    pub source: String,
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DiskRemoved {
+    pub id: String,
+    pub outcome: DiskOutcome,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub enum DiskOutcome {
+    Removed { bytes: u64 },
+    InUse,
+    Failed { why: String },
 }
 
 /// The field of a wire error's data that holds the kind.

@@ -13,6 +13,7 @@ use super::artifact::store as astore;
 use super::attempts::{self, Effect, Event as AEvent, Listed, Rows};
 use super::fitness::{self, FitEffect, FitEvent, LinkFacts};
 use super::health::{self, Facts, Health, Judged};
+use super::job::publish::Request;
 use super::job::{self as jb, Class, End, Held, How, Job as QJob, Phase, Refusal, Site, Why};
 use super::keys::{self, Keys};
 use super::link::{LinkEvent, Route, Session};
@@ -69,7 +70,7 @@ mod wake;
 mod watch;
 mod words;
 
-pub use self::core::Alive;
+pub use self::core::{Alive, Submitted};
 use self::core::{Core, Msg};
 use self::refusals::{class_of, refusal, requeue_of, state_refusal, wait_name};
 use self::routes::{QRoute, Routes};
@@ -81,7 +82,7 @@ pub use handle::QueueOwner;
 pub use handle::TestQueue;
 pub use inputs::build_id as artifact_build_id;
 pub use live::{Activity, LiveRow, quiet_since};
-pub use owner::Out;
+pub use owner::{FORCED_EXIT, Out};
 pub use slot::Slot;
 #[cfg(test)]
 use slot::{OWNER_THREADS, OwnerCount};
@@ -2786,11 +2787,17 @@ impl Queue {
     /// [`submit`](Self::submit) without waking the tick: a caller that ticks at once itself (`exec`'s start, so a job
     /// admitted at once is its own to launch, never the background tick's) wakes it after that tick.
     /// Whether the job entered the store (a refusal is logged, and the job is not there).
-    pub(super) fn enter_in(
+    pub(super) fn enter_in(&self, b: &saman::Blocking, st: &mut Core, s: Submit, now: u64) -> bool {
+        self.enter_once_in(b, st, s, None, now)
+    }
+
+    /// [`enter_in`](Self::enter_in) of a REQUEST that may come again ([`Store::enter_once`]).
+    pub(super) fn enter_once_in(
         &self,
         b: &saman::Blocking,
         st: &mut Core,
         mut s: Submit,
+        request: Option<&Request>,
         now: u64,
     ) -> bool {
         // the session's preference, the user's move: its job goes there when it names no machine and may go there
@@ -2816,7 +2823,7 @@ impl Queue {
         let j = new_job(b, &s, now);
         Self::ensure_rows(st, &j, now);
         let ctx = st.ctx_local(now);
-        let fx = st.store.enter(j, s.inputs.as_ref(), &ctx);
+        let fx = st.store.enter_once(j, s.inputs.as_ref(), request, &ctx);
         let mut out = vec![];
         let entered = match fx {
             Ok(fx) => {

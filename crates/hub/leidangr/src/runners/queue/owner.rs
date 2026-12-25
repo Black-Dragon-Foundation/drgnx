@@ -365,23 +365,41 @@ fn run(
                 }
                 q.announce_link(lost);
             }
-            Msg::Submit { s, reply } => match Queue::check_kind(&s.spec)
-                .and_then(|()| q.check_needs_in(b, core, &s.spec))
-            {
-                Err(e) => {
-                    saman::delivered(reply.send(Err(e.message().to_string())), "submit refusal");
-                }
-                Ok(()) => {
-                    let id = s.id.clone();
-                    q.enter_in(b, core, *s, now);
-                    #[cfg(test)]
-                    if q.panic_after_submit.swap(false, Ordering::SeqCst) {
-                        panic!("a test panic after a submit entered the store");
+            Msg::Submit { s, request, reply } => {
+                if let Some(first) = request.as_ref().and_then(|r| core.store.made_by(r)) {
+                    let first = first
+                        .map(Submitted::Before)
+                        .map_err(|e| e.message().to_string());
+                    // it waits for the batch of the first, as every answer does
+                    core.gate.push(Box::new(move |_, _, _| {
+                        saman::delivered(
+                            reply.send(first),
+                            "submit answer of a request made before",
+                        );
+                    }));
+                } else {
+                    match Queue::check_kind(&s.spec)
+                        .and_then(|()| q.check_needs_in(b, core, &s.spec))
+                    {
+                        Err(e) => {
+                            saman::delivered(
+                                reply.send(Err(e.message().to_string())),
+                                "submit refusal",
+                            );
+                        }
+                        Ok(()) => {
+                            let id = s.id.clone();
+                            q.enter_once_in(b, core, *s, request.as_ref(), now);
+                            #[cfg(test)]
+                            if q.panic_after_submit.swap(false, Ordering::SeqCst) {
+                                panic!("a test panic after a submit entered the store");
+                            }
+                            waiting.push((id, reply));
+                            core.wake = core.wake.or(Wake::BOTH);
+                        }
                     }
-                    waiting.push((id, reply));
-                    core.wake = core.wake.or(Wake::BOTH);
                 }
-            },
+            }
             // an ask that changed what placement reads asks for a pass; one that only read does not
             Msg::Ask(f) | Msg::Setup(f) => core.around(|core| f(b, q, core)),
             Msg::FileDone { what, then } => {
@@ -472,7 +490,8 @@ fn run(
         for (_, reply) in waiting.drain(..) {
             // the store holds it as far as the owner decided: the answer waits for the ack like any other
             core.gate.push(Box::new(move |_, _, _| {
-                saman::delivered(reply.send(Ok(None)), "submit answer at the stop");
+                let waits = Ok(Submitted::New(None));
+                saman::delivered(reply.send(waits), "submit answer at the stop");
             }));
         }
     }
@@ -503,10 +522,10 @@ fn run(
             }
         }
         let out = out.clone();
-        core.gate
-            .push(Box::new(move |_, q, _| match reply.send(Ok(slot)) {
+        core.gate.push(Box::new(move |_, q, _| {
+            match reply.send(Ok(Submitted::New(slot))) {
                 Ok(()) => {}
-                Err(Ok(Some(slot))) => {
+                Err(Ok(Submitted::New(Some(slot)))) => {
                     slot.disarm();
                     let made = Out {
                         fx: Ticked {
@@ -524,7 +543,8 @@ fn run(
                     }));
                 }
                 Err(_) => {}
-            }));
+            }
+        }));
     }
     if !(fx.starts.is_empty() && fx.outcomes.is_empty() && fx.evict.is_empty() && ends.is_empty())
         || !holds.is_empty()
@@ -760,16 +780,38 @@ impl Queue {
         self: &Arc<Self>,
         s: Submit,
     ) -> villa::Result<Result<Option<Slot>, String>> {
+        Ok(match self.submit_once(s, None).await? {
+            Ok(Submitted::New(slot)) => Ok(slot),
+            Ok(Submitted::Before(id)) => Err(format!("job {id} answered a job with no request")),
+            Err(why) => Err(why),
+        })
+    }
+
+    /// [`Queue::submit_owned`] of a REQUEST that may come again: the job that it made before is the answer then.
+    pub async fn submit_once(
+        self: &Arc<Self>,
+        s: Submit,
+        request: Option<Request>,
+    ) -> villa::Result<Result<Submitted, String>> {
         let answer = acked_within(
             &self.kinds,
             self.local.store_bounds().ask_bound(),
             self.mail.ask(|reply| Msg::Submit {
                 s: Box::new(s),
+                request,
                 reply,
             }),
         )
         .await;
         self.or_down(answer)
+    }
+
+    /// The job that REQUEST made before, when it did ([`Store::made_by`]).
+    pub async fn made(&self, request: &Request) -> villa::Result<Option<String>> {
+        let request = request.clone();
+        self.ask_owner(move |_, _, st| st.store.made_by(&request))
+            .await?
+            .transpose()
     }
 
     /// The restart story: KEPT put back, and the store's restart with the kernel's word on each job's process here. Until

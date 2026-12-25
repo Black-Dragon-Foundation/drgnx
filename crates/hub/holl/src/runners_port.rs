@@ -15,7 +15,7 @@ use leidangr::host::Host;
 use leidangr::port::{self, hub, hub_events, service, service_events};
 #[cfg(all(unix, not(target_os = "android")))]
 use leidangr::runners::registry::{Store, UrdrStore};
-use runstav::methods::runners::{AuditKind, AuditRow};
+use runstav::methods::runners::{AuditKind, AuditRow, CheckEnded};
 use runstav::service::{LinkCaller, Service};
 use runstav::wire::{self, ErrorCode};
 use serde::Serialize;
@@ -30,6 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 
 pub mod keys;
 pub mod shell;
+mod stacks;
 
 /// The bound of one call of the hub to the jobs service: a service that lives and does not answer is `unavailable`.
 /// The calls that work on a machine (`runners/add`, `check`, `upgrade`, `probe-host`, `remove`) have none: the link's
@@ -93,6 +94,7 @@ impl Drop for Open {
 /// The handler of the calls that the jobs service makes into FRONT's hub, for the calls of CALLS.
 pub fn handler(front: Arc<Front>, calls: Arc<Calls>) -> Arc<dyn Handler> {
     keys::wire(&front);
+    stacks::wire(&front.socket);
     Arc::new(Hub {
         front,
         calls,
@@ -228,6 +230,9 @@ impl Hub {
     async fn serve(&self, method: &str, data: Value) -> Result<Value, wire::Error> {
         let front = &*self.front;
         match method {
+            hub::DISK_ITEMS | hub::DISK_ACTIVE | hub::DISK_LIVE | hub::DISK_REMOVE => {
+                disk::serve(front, method, data).await
+            }
             hub::WORKTREE => {
                 let call = self.calls.call(params::<port::Of>(data)?.call)?;
                 answer(Host::worktree(front, &call).await.map_err(failed)?)
@@ -390,6 +395,16 @@ impl Hub {
                 saman::lock(&self.cards).remove(&p.job);
                 Ok(Value::Null)
             }
+            hub::CHECK_ENDED => {
+                let end: CheckEnded = params(data)?;
+                // the answer says that it is recorded, so the record comes first
+                let db = &front.writer.db;
+                stjorn::records::runs::take_end(db, &end)
+                    .await
+                    .map_err(failed)?;
+                front.editors.broadcast("runners/check-ended", answer(end)?);
+                Ok(Value::Null)
+            }
             hub::SECRET_LEASE => {
                 let p: port::LeaseAsk = params(data)?;
                 answer(keys::lease(front, &p))
@@ -508,5 +523,6 @@ impl Hub {
     }
 }
 
+mod disk;
 #[cfg(test)]
 mod tests;

@@ -623,7 +623,8 @@ impl Queue {
         sink: super::telemetry::Sink,
     ) -> villa::Result<u64> {
         let runner = runner.to_string();
-        self.hand(move |_, q, st| q.telemetry_watch_in(st, &runner, level, ids, every_ms, sink))
+        let what = (level, ids, every_ms);
+        self.hand(move |_, q, st| q.telemetry_watch_in(st, 0, &runner, what, sink))
     }
 
     pub fn telemetry_range_on_owner(

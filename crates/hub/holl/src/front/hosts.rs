@@ -121,6 +121,7 @@ impl Host for Front {
         self.mcp.outside_refresh();
     }
     fn add_disk_source(&self, s: Arc<dyn forseti::disk::DiskSource>) -> Result<(), Error> {
+        saman::lock(&self.disk_sources).push(s.clone());
         crate::exec::queue(self).map(|q| q.add_disk_source(s))
     }
     fn on_check_ended(&self, cb: stjorn::host::CheckEndedCb) -> Result<(), Error> {

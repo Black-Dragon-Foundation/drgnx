@@ -6,16 +6,19 @@
 
 use super::live::{self, Told};
 use super::settings::QueueSettings;
+use crate::front::DumpedQueue;
 use crate::front::index::linked::Line;
 use crate::link::Link;
 use crate::service_child::{Handler, Served};
 use crate::services::{Boxed, Needs};
+use bifrost::upstream::CERT_VARS;
 use forseti::disk::policy::OwnerCaps;
 use hattr::View;
 #[cfg(all(unix, not(target_os = "android")))]
 use leidangr::exec::ReturnedHistory;
+use leidangr::exec::methods::{SealedRun, start_as};
 use leidangr::exec::{Events, Hooks, Runner, SessionMachines, Work};
-use leidangr::port::{self, hub, service, service_events};
+use leidangr::port::{self, calls, hub, hub_events, service, service_events};
 use leidangr::runners::disk_policy::policy_for;
 use leidangr::runners::leases::Leases;
 use leidangr::runners::queue::SendMode;
@@ -34,13 +37,32 @@ use tokio::sync::watch;
 /// What the jobs service declares: the settings that its rows and its queue read, and the variables of the builds that
 /// tests make.
 pub const NEEDS: Needs = Needs {
+    // no variable that names a proxy: it can hold a password, and the job environment brings it (`composed`)
     env: &[
         "DRGNX_RUNNER_BUNDLES",
+        // what ssh, podman and the user's session need
+        "SSH_AUTH_SOCK",
+        "KRB5CCNAME",
+        "USER",
+        "LOGNAME",
+        "DBUS_SESSION_BUS_ADDRESS",
+        CERT_VARS[0],
+        CERT_VARS[1],
+        #[cfg(feature = "test-hooks")]
         "DRGNX_TEST_HUB_BOOT_ID",
+        #[cfg(feature = "test-hooks")]
         "DRGNX_TEST_JOB_SLOTS",
+        #[cfg(feature = "test-hooks")]
         "DRGNX_TEST_RUNNER_LINK",
+        #[cfg(feature = "test-hooks")]
+        "DRGNX_TEST_PLAIN_JOBS",
+        #[cfg(feature = "test-hooks")]
+        "RATATOSKR_TEST_EXEC_START_HELD",
     ],
-    env_prefixes: &[],
+    env_prefixes: &[
+        #[cfg(feature = "test-hooks")]
+        "DRGNX_TEST_CLOUD_ENDPOINT_",
+    ],
     settings: &[
         "agents.job-memory",
         "disk.*",
@@ -72,7 +94,11 @@ pub const NEEDS: Needs = Needs {
 
 /// The handler of the jobs service whose log folder is DIR (`<hub>/service/runners`).
 pub fn composed(dir: &Path) -> Arc<dyn Handler> {
-    Arc::new(Jobs(compose(dir)))
+    let inner = compose(dir);
+    // the cloud client and the credential command take their proxy from the job environment, as it is at each use
+    let shell = inner.shell.clone();
+    bifrost::upstream::use_proxies(move |name| shell.var_os(name)?.into_string().ok());
+    Arc::new(Jobs(inner))
 }
 
 /// The jobs service over its folder DIR, before it is a handler.
@@ -96,6 +122,7 @@ pub(super) fn compose(dir: &Path) -> Arc<Inner> {
         shell: Default::default(),
         key_envs: Arc::default(),
         shell_here: AtomicBool::new(false),
+        conns: super::conns::Conns::default(),
         nevers: Default::default(),
     })
 }
@@ -129,6 +156,8 @@ pub(super) struct Inner {
     shell_here: AtomicBool,
     /// What the hub was told of the live jobs.
     pub(super) told: Told,
+    /// The clients' connections that have calls open here.
+    pub(super) conns: super::conns::Conns,
 }
 
 /// The settings by name, as the view holds them now.
@@ -348,7 +377,8 @@ impl Inner {
 
     /// Opens the runner over the hooks, once.
     async fn open(self: &Arc<Self>) -> villa::Result<()> {
-        if self.runner.is_open() {
+        // a runner that is down stays down: its rows say why, and the service stays up to answer them
+        if self.runner.is_open() || self.runner.down().is_some() {
             return Ok(());
         }
         let set = self
@@ -365,16 +395,39 @@ impl Inner {
                 .ok_or_else(|| villa::Error::unavailable("the hub does not answer"))?;
             leidangr::runners::registry::local_record_in(&super::Records(link)).await?
         };
+        // `debug stacks` and `status` of this process read its queue from here on
+        let of = Arc::downgrade(self);
+        vaka::stacks::set_queue(Arc::new(move || {
+            Some(Arc::new(DumpedQueue(of.upgrade()?.runner.queue()?)))
+        }));
         let inner = self.clone();
+        let confirm_ends = super::check_ends::confirm(self);
         crate::clock::blocking(move |b| {
+            // each read takes the settings as they are then
+            let of = inner.clone();
+            let memory = set.job_memory.clone();
+            let now = move || of.queue_settings().unwrap_or_else(|| set.clone());
+            let wait_limit = now.clone();
+            let quiet_minutes = now.clone();
+            let manifests_per_key = now.clone();
+            let retention = now.clone();
+            let base = Hooks::new(b);
+            #[cfg(all(unix, not(target_os = "android")))]
+            let history = inner.link.get().cloned().map(|link| {
+                Arc::new(super::history::History::new(link)) as Arc<dyn ReturnedHistory>
+            });
+            #[cfg(not(all(unix, not(target_os = "android"))))]
+            let history = None;
+            // every field is named: a new hook does not build before this process has said what it is here
             let mut hooks = Hooks {
+                confirm_ends: Some(confirm_ends),
                 work: Some(inner.clone() as Arc<dyn Work>),
                 events: Some(inner.clone() as Arc<dyn Events>),
                 sessions: Some(inner.clone() as Arc<dyn SessionMachines>),
                 bundles: Some(crate::runners::methods::bundles(b)),
                 keys: inner.keys.clone(),
                 log_watch: Some(Arc::new(crate::exec::log_watch::watch)),
-                memory: set.job_memory.clone(),
+                memory,
                 nevers: Some(inner.nevers.clone()),
                 shell_env: inner.shell.clone(),
                 key_envs: {
@@ -388,31 +441,32 @@ impl Inner {
                 },
                 projects: Some(Arc::new(super::projects::HubProjects(inner.clone()))),
                 cards: Some(Arc::new(super::cards::HubCards(inner.clone()))),
-                ..Hooks::new(b)
+                #[cfg(all(unix, not(target_os = "android")))]
+                local,
+                wait_limit: Some(Arc::new(move || wait_limit().wait_limit)),
+                quiet_minutes: Some(Arc::new(move || quiet_minutes().quiet_minutes)),
+                manifests_per_key: Some(Arc::new(move || manifests_per_key().manifests_per_key)),
+                retention: Some(Arc::new(move || retention().retention)),
+                sizing: Some(Arc::new(move || now().sizing.clone())),
+                history,
+                // the queue's own end: the process exits with `FORCED_EXIT`, the hub starts it again and says why
+                forced_end: None,
+                // the disks of this process's own stores
+                disks: base.disks,
+                systemd: base.systemd,
+                podman: base.podman,
+                px_dir: base.px_dir,
+                key_bin: base.key_bin,
+                admission: base.admission,
+                guard_slice: base.guard_slice,
+                guard_read: base.guard_read,
+                scope_of: base.scope_of,
+                platform: base.platform,
+                runner_probe: base.runner_probe,
+                plain_sessions: base.plain_sessions,
+                freezer: base.freezer,
+                launched_hold: base.launched_hold,
             };
-            #[cfg(all(unix, not(target_os = "android")))]
-            {
-                hooks.local = local;
-            }
-            // each read takes the settings as they are then
-            let of = inner.clone();
-            let now = move || of.queue_settings().unwrap_or_else(|| set.clone());
-            let read = now.clone();
-            hooks.wait_limit = Some(Arc::new(move || read().wait_limit));
-            let read = now.clone();
-            hooks.quiet_minutes = Some(Arc::new(move || read().quiet_minutes));
-            let read = now.clone();
-            hooks.manifests_per_key = Some(Arc::new(move || read().manifests_per_key));
-            let read = now.clone();
-            hooks.retention = Some(Arc::new(move || read().retention));
-            hooks.sizing = Some(Arc::new(move || now().sizing.clone()));
-            #[cfg(all(unix, not(target_os = "android")))]
-            {
-                let link = inner.link.get().cloned();
-                hooks.history = link.map(|link| {
-                    Arc::new(super::history::History::new(link)) as Arc<dyn ReturnedHistory>
-                });
-            }
             // test-hooks: admission by this many slots, as the hub's composition takes it
             #[cfg(feature = "test-hooks")]
             if let Some(n) = stig::var("DRGNX_TEST_JOB_SLOTS").and_then(|n| n.parse().ok()) {
@@ -422,13 +476,15 @@ impl Inner {
         })
         .await
         .map_err(|e| villa::Error::internal(e.to_string()))?;
-        if let Some(why) = self.runner.down() {
-            return Err(villa::Error::unavailable(why.to_string()));
+        // a store that did not open is a state of the runner, not a failed start: no registry and no disk sources
+        if self.runner.down().is_some() {
+            return Ok(());
         }
         // before the registry: a queue with no policy source takes the defaults
         if let Some(queue) = self.runner.queue() {
             queue.set_disk_policy(self.disk_policy());
         }
+        self.add_hub_sources();
         // what a networked job's proxy treats as this machine: the hub binds no TCP listener, so these watches are
         // the whole of it
         let inner = self.clone();
@@ -438,6 +494,17 @@ impl Inner {
         #[cfg(all(unix, not(target_os = "android")))]
         self.open_registry().await?;
         Ok(())
+    }
+
+    /// The hub's disk sources join the service's disk engine, each one asking the hub.
+    fn add_hub_sources(self: &Arc<Self>) {
+        let Some(queue) = self.runner.queue() else {
+            return;
+        };
+        let runtime = tokio::runtime::Handle::current();
+        for source in super::disk::HubSource::all(self, &runtime) {
+            queue.add_disk_source(Arc::new(source));
+        }
     }
 
     /// The registry over the hub's records, and its links to the runners, in the background: an unreachable runner
@@ -547,6 +614,36 @@ impl SessionMachines for Inner {
 }
 
 impl Inner {
+    /// The hub's sealed start ([`calls::START_SEALED`]), made by CALLER as its call HANDLE: one job for one request.
+    async fn sealed_start(
+        &self,
+        handle: port::Handle,
+        params: Value,
+        caller: LinkCaller,
+    ) -> Result<Served, wire::Error> {
+        let asked: calls::SealedStart = serde_json::from_value(params)
+            .map_err(|e| wire::Error::new(ErrorCode::InvalidParams, e.to_string()))?;
+        let gate = SealedRun {
+            tree: asked.tree,
+            label: asked.label,
+            request: Some(asked.req),
+        };
+        // boxed: the start holds a whole job across its awaits
+        let started = Box::pin(start_as(
+            self,
+            &handle,
+            &caller_of(caller),
+            asked.params,
+            Some(&gate),
+        ))
+        .await?;
+        Ok(Served {
+            result: serde_json::to_value(started).map_err(internal)?,
+            ignored: Vec::new(),
+            generation: self.generation(),
+        })
+    }
+
     /// A row that the hub forwarded as its call HANDLE, made by CALLER.
     async fn row(
         &self,
@@ -563,12 +660,7 @@ impl Inner {
         };
         let row = runstav::registry::find(method).ok_or_else(no_row)?;
         let (params, ignored) = (row.decode)(params)?;
-        let caller = stofn::caller::Caller {
-            class: caller.class,
-            sid: caller.sid,
-            job: caller.job,
-            conn_id: caller.conn_id,
-        };
+        let caller = caller_of(caller);
         let result = leidangr::rows::serve(self, &handle, &caller, params)
             .await
             .ok_or_else(no_row)??;
@@ -577,6 +669,15 @@ impl Inner {
             ignored,
             generation: self.generation(),
         })
+    }
+}
+
+fn caller_of(caller: LinkCaller) -> stofn::caller::Caller {
+    stofn::caller::Caller {
+        class: caller.class,
+        sid: caller.sid,
+        job: caller.job,
+        conn_id: caller.conn_id,
     }
 }
 
@@ -598,7 +699,16 @@ impl Handler for Jobs {
         caller: Option<LinkCaller>,
     ) -> Boxed<'static, Result<Served, wire::Error>> {
         let inner = self.0.clone();
+        // taken here, in the order of the lines, so a close that comes next finds it
+        let open = caller.as_ref().map(|c| inner.call_of(c.conn_id));
         Box::pin(async move {
+            let _open = open;
+            // the hub's own start of a sealed job has its caller, and is no row of a client
+            if method == calls::START_SEALED
+                && let Some(caller) = caller.clone()
+            {
+                return inner.sealed_start(id, params, caller).await;
+            }
             if let Some(caller) = caller {
                 return inner.row(id, &method, &params, caller).await;
             }
@@ -674,6 +784,9 @@ impl Handler for Jobs {
             port::KEY_NAMES => self.0.key_names(&data),
             port::SHELL_ENV => self.0.shell_env(&data),
             port::hub_events::CARD_CHANGED => self.0.card_changed(&data),
+            hub_events::CONN_CLOSED => serde_json::from_value(data)
+                .map(|closed: port::ConnClosed| self.0.conn_closed(closed.conn))
+                .map_err(|e| villa::Error::invalid(e.to_string())),
             _ => return,
         };
         if let Err(e) = taken {

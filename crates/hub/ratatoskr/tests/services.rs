@@ -139,26 +139,36 @@ fn a_service_has_a_control_socket_and_logs_its_stop() {
         with_probe(b, None, |root, socket, c, ids, first| {
             // its own watchdog and forced end answer beside the hub's
             let ctl = paths::ctl_path(&socket.with_extension("index.sock"));
-            let line = saman::block_on_current(async {
-                let mut stream = tokio::net::UnixStream::connect(&ctl)
+            let ask = |method: &str| -> Value {
+                let line = saman::block_on_current(async {
+                    let mut stream = tokio::net::UnixStream::connect(&ctl)
+                        .await
+                        .unwrap_or_else(|e| panic!("{}: {e}", ctl.display()));
+                    let asked = format!("{{\"id\":1,\"method\":\"{method}\"}}\n");
+                    stream.write_all(asked.as_bytes()).await.expect("asked");
+                    let mut line = String::new();
+                    stund::real::timeout(
+                        std::time::Duration::from_secs(10),
+                        BufReader::new(stream).read_line(&mut line),
+                    )
                     .await
-                    .unwrap_or_else(|e| panic!("{}: {e}", ctl.display()));
-                stream
-                    .write_all(b"{\"id\":1,\"method\":\"status\"}\n")
-                    .await
-                    .expect("asked");
-                let mut line = String::new();
-                stund::real::timeout(
-                    std::time::Duration::from_secs(10),
-                    BufReader::new(stream).read_line(&mut line),
-                )
-                .await
-                .expect("in time")
-                .expect("answered");
-                line
-            });
-            let answer: Value = serde_json::from_str(&line).expect("json");
+                    .expect("in time")
+                    .expect("answered");
+                    line
+                });
+                serde_json::from_str(&line).expect("json")
+            };
+            let answer = ask("status");
             assert!(answer["result"].is_object(), "{answer}");
+            // it writes a dump of itself, in its own folder
+            let answer = ask("stacks");
+            let dump = answer["result"]["path"].as_str().unwrap_or_default();
+            assert!(dump.contains("/service/index/"), "{answer}");
+            skuld::wait_until("the dump is written", 15, || {
+                eitri::fs::read_to_string(b, dump)
+                    .ok()
+                    .filter(|text| text.contains("ratatoskr stacks dump"))
+            });
 
             let pid = i32::try_from(first["pid"].as_u64().expect("a pid")).expect("a pid");
             // SAFETY: a signal to the process the hub named as its service; no memory is touched

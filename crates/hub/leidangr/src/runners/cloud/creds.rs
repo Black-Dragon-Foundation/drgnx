@@ -112,6 +112,10 @@ pub async fn run_command(
     // a session of its own has no controlling terminal, so the command cannot open `/dev/tty` to ask the user anything;
     // past the deadline its whole group is ended
     cmd.args(args).new_session().deadline(timeout);
+    // a process that was handed its proxies has none for its children to take over
+    for (name, value) in bifrost::upstream::handed_vars() {
+        cmd.env(name, value);
+    }
     let out = match cmd.output_async().await {
         Ok(out) => out,
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return Err(CredError::TimedOut),
@@ -320,6 +324,19 @@ mod tests {
                 ]),
                 "aws configure export-credentials 'a b'"
             );
+        })
+    }
+
+    // a service that was handed its proxies hands them to the command that asks the cloud
+    #[test]
+    fn a_credential_command_gets_the_handed_proxy() {
+        bifrost::upstream::use_proxies(|name| {
+            (name == "https_proxy").then(|| "http://user:s3cretword@proxy.test:3128".into())
+        });
+        saman::block_on_current(async {
+            let argv = ["sh", "-c", "printf %s \"$https_proxy\""].map(String::from);
+            let out = run_command(&argv, COMMAND_TIMEOUT).await.unwrap();
+            assert_eq!(&out[..], b"http://user:s3cretword@proxy.test:3128");
         })
     }
 }

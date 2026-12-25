@@ -48,12 +48,17 @@ impl LiveJobs {
         self.changed.send_modify(|n| *n += 1);
     }
 
-    /// A link to a new process of the service starts: its generations count from none, and ends may be missing.
+    /// A link to a new process of the service starts: its generations count from none, and what is held is old until
+    /// its whole set.
     pub fn linked(&self) {
         self.change(|s| {
             s.whole = false;
             s.generation = 0;
         });
+    }
+
+    /// The new process takes calls: ends may be missing since the last link.
+    pub fn gap(&self) {
         saman::delivered(self.ends.send(Told::Gap), "live: a gap in the ends");
     }
 

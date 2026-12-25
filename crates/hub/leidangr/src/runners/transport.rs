@@ -455,6 +455,10 @@ mod openssh_impl {
     use tokio::io::ReadBuf;
     use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
+    /// What a lost link says as well, where the job environment has a proxy.
+    pub(super) const NO_PROXY_FOR_SSH: &str =
+        "ssh does not get the proxy variables: a ProxyCommand must name its proxy itself.";
+
     /// The prefix of the folder the `openssh` crate makes for a master (its socket `master` and its log `log`).
     const MASTER_DIR_PREFIX: &str = ".ssh-connection";
 
@@ -499,11 +503,20 @@ mod openssh_impl {
         }
 
         pub(super) fn words(&self) -> Option<String> {
-            saman::lock(&self.last).clone()
+            let said = saman::lock(&self.last).clone()?;
+            // the master's start has no call that sets its environment (`docs/guide/runners.md`, "A proxy")
+            let proxy = bifrost::upstream::handed_vars()
+                .iter()
+                .any(|(name, _)| !name.eq_ignore_ascii_case("NO_PROXY"));
+            Some(if proxy {
+                format!("{said} {NO_PROXY_FOR_SSH}")
+            } else {
+                said
+            })
         }
 
         /// The link is lost: KIND of error, in WORDS.
-        fn lost(&self, kind: &str, words: &str) -> LinkError {
+        pub(super) fn lost(&self, kind: &str, words: &str) -> LinkError {
             tracing::info!(kind, "runners: {}: ssh lost the link: {words}", self.name);
             *saman::lock(&self.last) = Some(words.to_string());
             LinkError::Lost
@@ -1681,5 +1694,23 @@ mod tests {
             said.words().as_deref(),
             Some("Connection closed by 10.0.0.7 port 22")
         );
+    }
+
+    // ssh has no proxy variables of the job environment: a lost link says so, and names no value
+    #[cfg(all(unix, not(target_os = "android")))]
+    #[test]
+    fn a_lost_link_says_that_ssh_has_no_proxy_variables() {
+        bifrost::upstream::use_proxies(|name| {
+            (name == "HTTPS_PROXY").then(|| "http://user:s3cretword@proxy.test:3128".into())
+        });
+        let said = super::openssh_impl::Said::new("box");
+        said.lost("Connect", "Connection refused");
+        let words = said.words().expect("words");
+        assert!(words.starts_with("Connection refused "), "{words}");
+        assert!(
+            words.ends_with(super::openssh_impl::NO_PROXY_FOR_SSH),
+            "{words}"
+        );
+        assert!(!words.contains("s3cretword"), "{words}");
     }
 }

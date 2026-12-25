@@ -312,6 +312,15 @@ pub fn run(name: &str, dir: &Path, socket: &Path) -> villa::Result<()> {
         let threshold =
             crate::stall::threshold(stig::var("DRGNX_RATATOSKR_STALL_MS").as_deref(), false);
         let watchdog = threshold.map(|t| crate::stall::start(t, WORKERS, None));
+        // the dump of this process, which its control socket is asked for; a service without it still serves
+        let dumps = saman::Handle::current()
+            .map_err(|e| villa::Error::internal(e.to_string()))
+            .and_then(|runtime| {
+                vaka::stacks::install(dir.clone(), runtime, crate::version::commit())
+            });
+        if let Err(e) = dumps {
+            tracing::warn!("the service makes no dump of itself: {e}");
+        }
         let stop = Arc::new(vaka::control::Stop::new());
         let published = vaka::control::Published::new(crate::version::commit());
         let asked = stop.clone();

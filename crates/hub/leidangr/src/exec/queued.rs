@@ -1,4 +1,21 @@
 use super::*;
+use crate::runners::job::publish::Request;
+use crate::runners::queue::Submitted;
+
+impl Runner {
+    /// The job that REQUEST made before, when it did.
+    pub async fn made(&self, request: &Request) -> Result<Option<String>, Refusal> {
+        self.open_queue()?
+            .made(request)
+            .await
+            .map_err(|e| refusal(e.message()))
+    }
+
+    /// [`Runner::start`] of a request that may come again: one job for one request, also after a restart.
+    pub async fn start_once(&self, spec: ExecSpec, request: Request) -> Result<String, Refusal> {
+        self.taking()?.clone().start_once(spec, request).await
+    }
+}
 
 impl Inner {
     pub(super) fn dir(&self, id: &str) -> PathBuf {
@@ -326,6 +343,16 @@ impl Inner {
         })
     }
 
+    /// [`Inner::start`] of a request that may come again: the job that it made the first time is the answer then.
+    pub(super) async fn start_once(
+        self: Arc<Self>,
+        spec: ExecSpec,
+        request: Request,
+    ) -> Result<String, Refusal> {
+        let facts = facts_of(&spec).await;
+        Box::pin(self.start_body(spec, facts, Some(request), |_| {})).await
+    }
+
     pub(super) async fn start(self: Arc<Self>, spec: ExecSpec) -> Result<String, Refusal> {
         let facts = if spec.starter == Starter::User && spec.user.no_timebox {
             None
@@ -350,6 +377,17 @@ impl Inner {
         self: Arc<Self>,
         spec: ExecSpec,
         facts: Option<(vordr::facts::Facts, Snap)>,
+        gap: impl FnOnce(&Arc<Self>),
+    ) -> Result<String, Refusal> {
+        // boxed: the body holds a whole job across its awaits, over the dispatch arm's bound (`stofn::arm::ARM_MAX`)
+        Box::pin(self.start_body(spec, facts, None, gap)).await
+    }
+
+    async fn start_body(
+        self: Arc<Self>,
+        spec: ExecSpec,
+        facts: Option<(vordr::facts::Facts, Snap)>,
+        request: Option<Request>,
         gap: impl FnOnce(&Arc<Self>),
     ) -> Result<String, Refusal> {
         if spec.argv.is_empty() || spec.argv[0].is_empty() {
@@ -454,8 +492,12 @@ impl Inner {
         // the queue's owner takes the job (its needs checked there) and ticks with its batch: the reply carries this
         // job's own start when it was admitted at once, so a refused launch is the start's answer (one that waits is the
         // queue's). A reply nobody awaits leaves the start to the queue's output task, which launches it once.
-        let entered = match self.queue.submit_owned(submit).await {
-            Ok(Ok(slot)) => slot,
+        let entered = match self.queue.submit_once(submit, request).await {
+            Ok(Ok(Submitted::New(slot))) => slot,
+            Ok(Ok(Submitted::Before(first))) => {
+                annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
+                return Ok(first);
+            }
             Ok(Err(why)) => {
                 annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
                 return Err(refusal(why));
@@ -686,8 +728,12 @@ impl Inner {
         }
         if !ends.is_empty() {
             self.queue.fire_check_ends(&ends);
-            self.queue
-                .told(ends.iter().map(|e| e.check.clone()).collect());
+            match &self.hooks.confirm_ends {
+                Some(ended) => ended(),
+                None => self
+                    .queue
+                    .told(ends.iter().map(|e| e.check.clone()).collect()),
+            }
         }
         for id in fx.starts {
             let start = pending.remove(&id);

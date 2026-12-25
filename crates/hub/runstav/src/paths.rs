@@ -253,6 +253,11 @@ pub fn ctl_path(socket: &Path) -> PathBuf {
     socket.with_extension("ctl.sock")
 }
 
+/// `hub-HASH.NAME.sock` beside SOCKET: the path of the service NAME, whose control socket is beside it ([`ctl_path`]).
+pub fn service_socket(socket: &Path, name: &str) -> PathBuf {
+    socket.with_extension(format!("{name}.sock"))
+}
+
 /// `hub-HASH.sock.lock` beside SOCKET.
 pub fn lock_path(socket: &Path) -> PathBuf {
     let mut p = socket.as_os_str().to_owned();
