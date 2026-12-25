@@ -454,7 +454,7 @@ fn job(id: &str, script: &str, frozen: Frozen, image: &str) -> Submit {
             image: Some(image.into()),
             ..Placement::default()
         },
-        pending: serde_json::Value::Null,
+        pending: None,
         inputs: Some(frozen),
     }
 }

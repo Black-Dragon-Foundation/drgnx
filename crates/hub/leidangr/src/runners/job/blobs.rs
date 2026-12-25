@@ -240,7 +240,7 @@ mod tests {
             artifacts: j.spec.artifacts.clone(),
             ..Default::default()
         });
-        j.pending = json!({"place": {"pack": {"artifacts": j.spec.artifacts}}, "argv": [id]});
+        j.shared_why = Some(id.to_string());
         j
     }
 

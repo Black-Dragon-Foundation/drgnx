@@ -4,7 +4,6 @@
 use super::super::queue::Placement;
 use forseti::{JobSpec, Priority, Verdict, WaitReason};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::path::PathBuf;
 
 /// Where an attempt runs: this machine, or a runner.
@@ -590,6 +589,18 @@ pub struct Room {
 }
 
 /// A job as the store holds it: what it is, and its phase.
+/// [`Job::lends`] as a file holds them: a fact of a shape this build does not know is left out, so that it never makes
+/// its job unreadable.
+fn known_lends<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<(u32, sleipnir::sync::outputs::Lend)>, D::Error> {
+    let kept = Vec::<(u32, serde_json::Value)>::deserialize(d)?;
+    Ok(kept
+        .into_iter()
+        .filter_map(|(attempt, fact)| Some((attempt, serde_json::from_value(fact).ok()?)))
+        .collect())
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Job {
     pub id: String,
@@ -600,7 +611,7 @@ pub struct Job {
     pub spec: JobSpec,
     pub place: Placement,
     /// What the job layer starts it from.
-    pub pending: Value,
+    pub(crate) pending: Option<crate::exec::Pending>,
     /// The key of its frozen inputs (kept whole in `job_input`, [`super::Store::input`]); none: it runs here, in its
     /// worktree as it is.
     pub input: Option<String>,
@@ -653,8 +664,8 @@ pub struct Job {
     pub freeze_reruns: u32,
     /// What each attempt's runner said it did for the job's outputs, by attempt number ([`Event::Lent`]): the fact `jobs why`
     /// shows. Kept with the job, in the transaction of the attempt's end, so it outlives the attempt's own record.
-    #[serde(default)]
-    pub lends: Vec<(u32, serde_json::Value)>,
+    #[serde(default, deserialize_with = "known_lends")]
+    pub lends: Vec<(u32, sleipnir::sync::outputs::Lend)>,
     /// The red ends of a [`Kind::Build`] before its last start, one for each tree, oldest first ([`Job::red_ends`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reds: Vec<RedEnd>,

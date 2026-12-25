@@ -901,10 +901,13 @@ impl Inner {
             "crate::clock::blocking",
         );
         // guarded as under the hub that started it: the limits are those of its start request
-        let guard = self.queue.job(&c.id).await.ok().flatten().and_then(|j| {
-            let p = serde_json::from_value::<Pending>(j.pending.clone()).ok()?;
-            guard_of(&p.into_spec(j.place.clone()))
-        });
+        let guard = self
+            .queue
+            .job(&c.id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|j| guard_of(&j.pending.clone()?.into_spec(j.place.clone())));
         let me = self.clone();
         self.tasks.spawn("exec:watch", async move {
             crate::clock::real_long(me.watch(&c.id, None, None, None, guard)).await;

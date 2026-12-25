@@ -298,7 +298,7 @@ mod rows {
                     own: Priority::P3,
                     spec: spec(JobTrust::Private, &[]),
                     place: Placement::default(),
-                    pending: serde_json::Value::Null,
+                    pending: None,
                     inputs: None,
                 },
                 1_000_000,

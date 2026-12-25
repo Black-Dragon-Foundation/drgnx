@@ -117,7 +117,7 @@ pub struct ExecSpec {
 }
 
 /// A user's job's own name, environment and limits (`exec/start`'s `name`, `env`, `memory_max`, `nice`).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UserJob {
     pub name: Option<String>,
     /// Added to the base environment, replacing a variable of the same name.
@@ -154,7 +154,7 @@ impl Meta {
 }
 
 /// What makes a job a container job: the allow-list name, the caps from settings, the network the matrix granted.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ContainerJob {
     pub image: String,
     pub caps: container::Caps,
@@ -771,8 +771,8 @@ async fn write_infra(dir: &Path, reason: &str) {
 /// What a queued job is started from, kept with it in the job store (its `job` row's `pending`; an older hub wrote it as
 /// `<dir>/pending.json`, read into the queue once). Its placement is the job's own (`Job.place`, the store's one copy,
 /// given to [`Pending::into_spec`]): a copy here held the job's lists a second time.
-#[derive(Serialize, Deserialize)]
-struct Pending {
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pending {
     session: Option<String>,
     /// A sealed job's label ([`Starter::Sealed`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1681,7 +1681,6 @@ impl Runner {
             .queue
             .pending(id)
             .await?
-            .and_then(|v| serde_json::from_value::<Pending>(v).ok())
             .ok_or_else(gone)?
             .into_spec(place);
         spec.place.machine = to;

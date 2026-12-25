@@ -73,7 +73,7 @@ impl Queue {
                     own: Priority::P1,
                     spec: spec.clone(),
                     place: Placement::default(),
-                    pending: Value::Null,
+                    pending: None,
                     inputs: None,
                 },
                 now,
@@ -2719,8 +2719,15 @@ impl Queue {
                     }
                     // what its runner did for its outputs is the job's, kept before the attempt's own record is forgotten
                     // (the attempt ends, or goes back to the queue, and `jobs why` still names the folders it got)
-                    if let Some(fact) = result.get("lend").cloned() {
-                        drop(st.apply(&job, jb::Event::Lent { attempt, fact }, now));
+                    if let Some(fact) = result.get("lend") {
+                        match sleipnir::sync::outputs::Lend::deserialize(fact) {
+                            Ok(fact) => {
+                                drop(st.apply(&job, jb::Event::Lent { attempt, fact }, now));
+                            }
+                            Err(e) => tracing::warn!(
+                                "runners: job {job}: the runner's word of its outputs does not read: {e}"
+                            ),
+                        }
                     }
                     steps.step("failure and lend");
                     let back = self.back_of(st, &job, attempt, runner.as_deref());

@@ -312,7 +312,7 @@ impl Queue {
             own,
             spec: blank_spec(id),
             place: Placement::default(),
-            pending: Value::Null,
+            pending: None,
             inputs: None,
         };
         let ctx = st.ctx_local(now);
@@ -648,8 +648,8 @@ impl Queue {
     }
 
     /// What job ID starts from (its `Pending`).
-    pub(super) fn pending_in(&self, st: &mut Core, id: &str) -> Option<Value> {
-        st.job(id).map(|j| j.pending).filter(|v| !v.is_null())
+    pub(super) fn pending_in(&self, st: &mut Core, id: &str) -> Option<crate::exec::Pending> {
+        st.job(id).and_then(|j| j.pending)
     }
 
     /// Every job the job store holds, ended or not (LIVE: only those that have not ended, a canary left out), by id.

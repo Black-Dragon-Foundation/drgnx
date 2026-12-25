@@ -344,7 +344,7 @@ fn job(id: &str, script: &str, keys: &[&str], image: &str) -> Submit {
             keys,
             ..Placement::default()
         },
-        pending: serde_json::Value::Null,
+        pending: None,
         inputs: None,
     }
 }

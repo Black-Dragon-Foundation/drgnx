@@ -2107,7 +2107,7 @@ fn left_starting_as(
                 keys: s.place.keys.clone(),
                 ..Placement::default()
             },
-            pending: serde_json::to_value(Pending::of(s)).unwrap(),
+            pending: Some(Pending::of(s)),
             inputs: None,
         },
         now() as u64,

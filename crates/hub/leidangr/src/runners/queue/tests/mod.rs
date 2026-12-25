@@ -453,7 +453,7 @@ fn job(id: &str, own: Priority, mem_min: u64) -> Submit {
             image: Some(IMG.into()),
             ..Placement::default()
         },
-        pending: Value::Null,
+        pending: None,
         inputs: None,
     }
 }

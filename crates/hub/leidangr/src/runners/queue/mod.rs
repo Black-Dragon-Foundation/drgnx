@@ -301,7 +301,7 @@ pub struct Placement {
     /// The project's own `jobs.sizing` table, when its settings set one (job-sizing design §5.9): the queue lets it make
     /// the rules safer, never looser ([`forseti::SizingSettings::only_safer`]).
     #[serde(default)]
-    pub sizing: Option<Value>,
+    pub sizing: Option<crate::runners::sizing_table::ProjectSizing>,
     /// The worktree and the tag of the check a stage's job belongs to (`jobs check WORKTREE tag=TAG`): what `jobs --once`
     /// shows next to the job. None: the job is no stage of a check.
     #[serde(default)]
@@ -462,7 +462,7 @@ pub struct Submit {
     pub spec: JobSpec,
     pub place: Placement,
     /// What the job layer starts it from (its `Pending`), kept with it.
-    pub pending: Value,
+    pub pending: Option<crate::exec::Pending>,
     /// Its inputs, frozen at submit: what a runner syncs. None: it can only run here, in its worktree as it is.
     pub inputs: Option<Frozen>,
 }
@@ -2775,7 +2775,7 @@ impl Queue {
             own: Priority::P3,
             spec: spec.clone(),
             place: Placement::default(),
-            pending: Value::Null,
+            pending: None,
             inputs: None,
         };
         jobs.push(Self::forseti_job(&new_job(b, &new, 0)));

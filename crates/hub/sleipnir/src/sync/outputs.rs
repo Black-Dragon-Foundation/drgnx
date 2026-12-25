@@ -959,6 +959,18 @@ pub struct LentFolder {
     /// How many files of the job's tree differ from what the build it started from was built from; none: a cold start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distance: Option<usize>,
+    /// The bytes the removal of unused units freed in it ([`note_pruned`]); none: none went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pruned_bytes: Option<u64>,
+    /// How its layer ended, `closed` or `discarded` ([`note_layer`]); none: the job ran in no layer of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_end: Option<String>,
+    /// Why its layer was discarded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_why: Option<String>,
+    /// `false`: the job left nothing it built in it ([`note_unbuilt`]); none: it did, or nobody looked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built: Option<bool>,
 }
 
 /// What the runner did for an attempt's outputs: its fact, kept in the attempt's folder (`lend.json`) and returned in its
@@ -1003,6 +1015,10 @@ impl Lend {
                     seeded_from: l.seeded_from.clone(),
                     layered_over: l.layer.as_ref().map(|_| format!("o{}", l.n)),
                     distance: l.distance,
+                    pruned_bytes: None,
+                    layer_end: None,
+                    layer_why: None,
+                    built: None,
                 })
                 .collect(),
         }
@@ -1692,6 +1708,10 @@ mod tests {
                     seeded_from: None,
                     layered_over: None,
                     distance: None,
+                    pruned_bytes: None,
+                    layer_end: None,
+                    layer_why: None,
+                    built: None,
                 }]
             );
             // a job that waited for its folder says how long; one that did not says nothing of it
@@ -2644,6 +2664,10 @@ mod tests {
             seeded_from: None,
             layered_over: None,
             distance: Some(0),
+            pruned_bytes: None,
+            layer_end: None,
+            layer_why: None,
+            built: None,
         };
         let mut lend = serde_json::to_value(Lend::Lent {
             waited_s: None,

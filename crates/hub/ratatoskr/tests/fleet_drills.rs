@@ -569,7 +569,7 @@ impl Drill {
                 keys,
                 ..Placement::default()
             },
-            pending: Value::Null,
+            pending: None,
             inputs: None,
         }
     }

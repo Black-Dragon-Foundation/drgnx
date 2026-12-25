@@ -99,7 +99,7 @@ fn queue_with(
     q.core(|st| st.runners.get_mut("r1").unwrap().next_check = 0);
     q.read_sizing(Arc::new(move || table.clone()));
     let mut s = job("x1", Priority::P3, 64);
-    s.place.sizing = project;
+    s.place.sizing = project.map(|v| crate::runners::sizing_table::ProjectSizing::of(&v));
     q.submit_on_owner(s, 100);
     q
 }

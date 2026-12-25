@@ -1,4 +1,5 @@
 use super::*;
+use crate::runners::sizing_table::ProjectSizing;
 
 /// [D] pure (allocator design 5.3.7): the ceiling of an `oom` re-run is the job's own `mem.max`, and no more than the ceiling
 /// the runner said in its `hello-ok` or in its last `ceiling` frame; free memory never moves it. With no figure it is
@@ -281,8 +282,8 @@ fn a_projects_sizing_table_reaches_the_basis_only_when_safer() {
             let (q, _rx) = test_queue(b, dir.path(), None, false);
             q.read_sizing(Arc::new(|| json!({"owed-share": 1.4})));
             let spec = blank_spec("x1");
-            let safer = json!({"owed-share": 1.6});
-            let looser = json!({"owed-share": 1.1});
+            let safer = ProjectSizing::of(&json!({"owed-share": 1.6}));
+            let looser = ProjectSizing::of(&json!({"owed-share": 1.1}));
             let margins = q.core(move |st| {
                 (
                     st.basis_on(&spec, None, LOCAL, 0).settings.owed_share,

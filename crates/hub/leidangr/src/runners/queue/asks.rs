@@ -984,7 +984,7 @@ impl Queue {
     }
 
     /// What job ID starts from (its `Pending`).
-    pub async fn pending(&self, id: &str) -> villa::Result<Option<Value>> {
+    pub(crate) async fn pending(&self, id: &str) -> villa::Result<Option<crate::exec::Pending>> {
         let id = id.to_string();
         self.ask_owner(move |_, q, st| q.pending_in(st, &id)).await
     }

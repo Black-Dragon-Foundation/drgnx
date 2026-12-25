@@ -927,7 +927,7 @@ impl Queue {
                 by_user: false,
                 ..q.place.clone()
             },
-            pending: Value::Null,
+            pending: None,
             inputs,
         })
     }

@@ -41,7 +41,7 @@ pub fn job(id: &str, needs: &[&str]) -> Job {
         submitted: 100,
         spec,
         place: Placement::default(),
-        pending: serde_json::Value::Null,
+        pending: None,
         input: None,
         builds: None,
         stage: None,

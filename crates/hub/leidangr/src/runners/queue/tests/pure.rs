@@ -258,7 +258,7 @@ async fn a_rows_job_on_r1(
                 }),
                 ..Placement::default()
             },
-            pending: Value::Null,
+            pending: None,
             inputs: None,
         },
         100,

@@ -415,7 +415,7 @@ fn job(id: &str, script: &str, frozen: Frozen, mem_mib: u64) -> Submit {
             send: SendMode::All,
             ..Placement::default()
         },
-        pending: serde_json::Value::Null,
+        pending: None,
         inputs: Some(frozen),
     }
 }
