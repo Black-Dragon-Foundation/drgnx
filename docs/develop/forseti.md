@@ -374,6 +374,9 @@ What comes after:
   hub names (`disk_mib` in `job-waiting`: the need of the first job that it holds, over its floor). Space from outside drgnx
   gives no event: while a job waits, the runner reads the disk each 60 s and says the room.
 
+A pass plans its removals and carries them out by the same reading (`Platform::df`). When it planned removals and its floor
+was met before the first one, the runner's log says so.
+
 `DiskRoom::hold(need_mib)` is the hub's hint that a job does not fit it (above the stop floor). `props.rs`' sibling
 `attempt_props.rs` runs random sequences of admissions, launches, ends, link loss, runner and hub restarts with the hub's
 frames in any order: the runner holds no more than it has, no phase goes back, a sweep twice is a sweep once, and a hub

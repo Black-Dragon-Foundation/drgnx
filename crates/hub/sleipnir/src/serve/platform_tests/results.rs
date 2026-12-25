@@ -354,6 +354,35 @@ fn a_full_disk_is_freed_when_the_last_need_of_a_result_ends() {
     .unwrap();
 }
 
+/// [D] A pass on the loop's thread goes by the free space that it was planned by: under the floor, the result goes. The
+/// floor is 1 GB, which the disk under the test has and the platform's disk has not.
+#[test]
+fn a_pass_beside_the_loop_reads_the_disk_that_it_was_planned_by() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        c.start("b1", &build("b1"));
+        c.end("b1", "Pass", "");
+        let role = forseti::MachineRole::Dedicated;
+        let own = Default::default();
+        let mut policy =
+            forseti::disk::policy::resolve(1000 * GB, role, &own, Default::default()).0;
+        policy.stop_floor = GB;
+        let root = c.d.path().join("root");
+        let mut reg = Register::open(b, &root).unwrap();
+        reg.set_policy(b, &policy).unwrap();
+        drop(reg);
+        saman::lock(&c.calls).disk_free = [0].into();
+        let (tx, rx) = mpsc::channel();
+        c.s.events = Some(tx);
+        assert!(c.s.disk_event() == Next::Go);
+        let part = root.join("parts/b1.1.target");
+        drive(b, &mut c.s, &rx, "the result stays", |_| {
+            !eitri::fs::present(b, &part)
+        });
+    })
+    .unwrap();
+}
+
 /// [D] A disk pass that removes a result tells the hub so by itself: no job is started from it, and no job's end or new link
 /// has to come first.
 #[test]

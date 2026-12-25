@@ -1017,7 +1017,7 @@ impl Ctx {
                     &mut evicting,
                     &mut sg::Means {
                         b,
-                        df: &mut || sg::df(b, &root).map_err(statvfs_error),
+                        df: &mut || self.platform.df(b, &root).map_err(statvfs_error),
                         look: &mut look,
                         policy: &policy,
                         log: &mut log_outcome,
@@ -1039,6 +1039,12 @@ impl Ctx {
                 },
             ),
         };
+        if done.is_empty() && !plan.is_empty() {
+            annall::eline!(
+                "sleipnir serve: a disk pass planned {} removal(s) and made none: its floor or the quota was met before",
+                plan.len()
+            );
+        }
         Some(GuardOut {
             number,
             done,
