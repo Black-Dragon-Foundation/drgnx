@@ -136,16 +136,41 @@ fn step(at: Duration, line: String) {
 }
 
 #[test]
-fn what_one_projects_search_holds_at_20000_vectors() {
-    measure(4000);
+fn what_one_projects_search_holds_at_20000_vectors_as_now() {
+    measure(4000, None);
 }
 
 #[test]
-fn what_one_projects_search_holds_at_5000_vectors() {
-    measure(1000);
+fn what_one_projects_search_holds_at_20000_vectors_2_arenas() {
+    measure(4000, Some(2));
 }
 
-fn measure(files: usize) {
+#[test]
+fn what_one_projects_search_holds_at_20000_vectors_4_arenas() {
+    measure(4000, Some(4));
+}
+
+#[test]
+fn what_one_projects_search_holds_at_5000_vectors_as_now() {
+    measure(1000, None);
+}
+
+#[test]
+fn what_one_projects_search_holds_at_5000_vectors_2_arenas() {
+    measure(1000, Some(2));
+}
+
+#[test]
+fn what_one_projects_search_holds_at_5000_vectors_4_arenas() {
+    measure(1000, Some(4));
+}
+
+fn measure(files: usize, arenas: Option<i32>) {
+    // before the first thread of the hub's runtime, as a process would at its start
+    if let Some(n) = arenas {
+        // SAFETY: it only sets how many arenas the allocator makes from now on.
+        assert_eq!(unsafe { libc::mallopt(libc::M_ARENA_MAX, n) }, 1);
+    }
     saman::entry(|b| {
         on_hub_runtime(async {
             let since = stund::real::instant();
