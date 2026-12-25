@@ -172,7 +172,7 @@ fn the_log_is_cut_while_interactive_writes_and_questions_go_on() {
         let (store, h) = open(b, dir.path(), 4 * MIB, None);
         saman::block_on_current(async {
             let seen = load(&h, dir.path(), 40, Duration::from_millis(1)).await;
-            // the usual size is 5 MiB; the bound leaves room for a machine that stands still for some cuts
+            // the usual size is 4.2 MiB (5 on a busy disk); the bound leaves room for a machine that stands still for some cuts
             assert!(
                 seen.largest <= 20 * MIB,
                 "40 MiB written, the log's limit is 4 MiB, and it had {} bytes",
@@ -534,6 +534,7 @@ fn a_reader_of_another_program_does_not_stop_the_background_work() {
 /// holds the writes for a moment, and the background work almost never had its turn.
 #[test]
 fn a_cut_that_failed_is_not_asked_again_by_each_commit() {
+    let log = annall::daily::capture_all();
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         // under the size that asks for a checkpoint of its own: only cuts are counted
@@ -553,12 +554,70 @@ fn a_cut_that_failed_is_not_asked_again_by_each_commit() {
             // it has its turn only when no cut runs
             write(&h.background(), 0).await;
             assert_eq!(h.checkpoints(), tries, "small commits ask for no cut");
+            let named = "the log was not cut two times";
+            let said = || String::from_utf8_lossy(&saman::lock(&log)).contains(named);
+            assert!(!said(), "one cut that failed is no condition yet");
             write(&h, 1).await;
             until("a log that has grown is cut again", || async {
                 h.checkpoints() == 2 * tries
             })
             .await;
+            assert!(said(), "the second one names the condition");
             drop(tx);
+            shutdown(store).await;
+        });
+    })
+    .unwrap();
+}
+
+/// Each commit that is larger than the limit is cut, also when it is no larger than the one before the last cut.
+#[test]
+fn each_large_commit_is_cut() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, h) = open(b, dir.path(), 4 * MIB, None);
+        saman::block_on_current(async {
+            for _ in 0..3 {
+                write(&h, 5).await;
+                until("the log is cut", || async {
+                    log_size(dir.path()).await == 0
+                })
+                .await;
+            }
+            shutdown(store).await;
+        });
+    })
+    .unwrap();
+}
+
+/// A question that began while an older one held the log can be on an older state too: the cut waits for its end as well,
+/// and no new write is needed.
+#[test]
+fn a_cut_waits_also_for_the_questions_that_began_meanwhile() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        // under the size that asks for a checkpoint of its own: only cuts are counted
+        let (store, h) = open(b, dir.path(), MIB, None);
+        saman::block_on_current(async {
+            write(&h, 0).await;
+            let (first, end_first) = asks(&h, "select count(*) from t", None).await;
+            write(&h, 1).await;
+            until("the first try", || async { h.checkpoints() == 1 }).await;
+            let (second, end_second) = asks(&h, "select count(*) from t", None).await;
+            write(&h, 0).await;
+            drop(end_first);
+            first.await.unwrap();
+            until("the second try", || async { h.checkpoints() == 2 }).await;
+            assert!(
+                log_size(dir.path()).await >= MIB,
+                "a question holds the log"
+            );
+            drop(end_second);
+            second.await.unwrap();
+            until("the log is cut", || async {
+                log_size(dir.path()).await == 0
+            })
+            .await;
             shutdown(store).await;
         });
     })
