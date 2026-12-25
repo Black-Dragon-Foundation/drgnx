@@ -1,9 +1,9 @@
 //! The runner's disk register (editing-model design §4.8): one entry per item drgnx made under the runner folder, so the
 //! guard reads what it may remove from here, never from path patterns (docs/develop/sleipnir.md, "Disk and caches").
 //!
-//! `<root>/register.json` holds `{"version": 6, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
+//! `<root>/register.json` holds `{"version": 7, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
 //! …]}` with the hub's last policy, each pool partition's borrow costs, the next trash number and the boot id of the last
-//! restart pass (`boot`, the reboot rule).
+//! restart pass (`boot`, the reboot rule), and the results of the builds (`results`, [`forseti::results`]).
 //! Every change is made under `<root>/register.lock` (an `flock`, so `serve` and other processes of the runner take
 //! turns): the file is read again, changed, and written whole as a new file renamed over the old one, so a crash
 //! mid-write leaves the old register. A register that does not parse is an error, never an empty register; a version 1
@@ -22,6 +22,7 @@ use forseti::disk::policy::{DiskPolicy, defaults_kind};
 use forseti::disk::state::{self, Event, ItemState, KeptWhy};
 use forseti::disk::value::{self, Borrow, PartitionCost};
 use forseti::disk::{DiskItem, ItemKind, Measure, Sizing};
+use forseti::results::{self as record, Results};
 use rustix::fs::FlockOperation;
 use serde::{Deserialize, Serialize};
 
@@ -89,12 +90,14 @@ const LOCK: &str = "register.lock";
 pub const TRASH: &str = "trash";
 /// The folder under the runner folder that holds the job folders (`jobs/<job>.<attempt>`): every child is one.
 const JOBS: &str = "jobs";
-const VERSION: u32 = 6;
+/// The folder under the runner folder that holds the parts of the results ([`super::results`]).
+pub(super) const PARTS: &str = "parts";
+const VERSION: u32 = 7;
 
 /// The folders under the runner folder whose children are items, with the depth of the items below each: a cache is
 /// `cache/<project>/<trust>/<role>/<name>`, a pool folder `pool/<project>/<trust>/<role>/<toolchain>/<path>/<n>`. A
 /// child that the register does not know is `unknown`, except under `jobs/`, where it is a job folder.
-const ITEM_PARENTS: [(&str, usize); 13] = [
+const ITEM_PARENTS: [(&str, usize); 14] = [
     (JOBS, 1),
     ("artifacts", 1),
     ("exports", 1),
@@ -107,6 +110,7 @@ const ITEM_PARENTS: [(&str, usize); 13] = [
     ("bin", 1),
     ("cache", 4),
     ("pool", 6),
+    (PARTS, 1),
     ("telemetry", 1),
 ];
 /// The folders whose items are files (a telemetry day file), not folders.
@@ -181,6 +185,19 @@ struct OnDisk {
     /// is a reboot, and the reboot rule runs (docs/develop/sleipnir.md, "Known durable"). Empty: none seen yet.
     #[serde(default)]
     boot: String,
+    /// What each build made ([`forseti::results`]).
+    #[serde(default, deserialize_with = "results_of_this_shape")]
+    results: Results,
+}
+
+/// The results, or none when they do not fit this build's shape: their folders have no record then, so they go, and what
+/// still needs one builds it again.
+fn results_of_this_shape<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Results, D::Error> {
+    let raw = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(raw).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "the disk register: the results of the builds are of another shape and are dropped");
+        Results::default()
+    }))
 }
 
 /// The partition costs that fit this build's shape; the others are dropped with a warning.
@@ -227,6 +244,7 @@ pub struct Register {
     trash_next: u64,
     use_seq: u64,
     boot: String,
+    results: Results,
     /// The version the file had when it was read, when a newer build wrote it (a downgrade): written back as it was,
     /// so the newer build still reads its own file.
     seen: u32,
@@ -256,6 +274,7 @@ impl Register {
             trash_next: 0,
             use_seq: 0,
             boot: String::new(),
+            results: Results::default(),
             seen: VERSION,
             foreign: Vec::new(),
         };
@@ -285,6 +304,7 @@ impl Register {
                 self.trash_next = d.trash_next;
                 self.use_seq = d.use_seq;
                 self.boot = d.boot;
+                self.results = d.results;
                 self.seen = VERSION;
                 self.foreign.clear();
                 return Ok(false);
@@ -315,6 +335,7 @@ impl Register {
         self.trash_next = d.trash_next;
         self.use_seq = d.use_seq;
         self.boot = d.boot;
+        self.results = d.results;
         self.entries.clear();
         self.foreign.clear();
         for raw in d.items {
@@ -437,6 +458,7 @@ impl Register {
             trash_next: self.trash_next,
             use_seq: self.use_seq,
             boot: self.boot.clone(),
+            results: self.results.clone(),
         };
         let text = serde_json::to_vec_pretty(&d)
             .map_err(|e| villa::Error::internal(format!("the disk register: {e}")))?;
@@ -540,6 +562,25 @@ impl Register {
         })
     }
 
+    /// What each build made, as the register was read.
+    pub fn results(&self) -> &Results {
+        &self.results
+    }
+
+    /// F's changes of the results and of their parts' items, all in one write under the register's lock. When F fails,
+    /// nothing changes.
+    pub(super) fn results_step<T>(
+        &mut self,
+        b: &saman::Blocking,
+        f: impl FnOnce(&mut ResultsStep<'_>) -> villa::Result<T>,
+    ) -> villa::Result<T> {
+        let out = self.change(b, |r| f(&mut ResultsStep { reg: r }));
+        if out.is_err() {
+            self.load(b)?;
+        }
+        out
+    }
+
     /// Removes the source records no entry names, as the register stands under its lock: what a crash between a record's
     /// file and the transition that names it left. A record is looked for as unnamed in the register as read; only when
     /// one is, the lock is taken and the register read again, so a record its writer is about to name is never taken.
@@ -563,6 +604,10 @@ impl Register {
                         .collect::<Vec<_>>(),
                     None => vec![],
                 })
+                .chain(r.results.records().iter().filter_map(|x| match &x.state {
+                    record::State::Ready { source, .. } => Some(source.clone()),
+                    _ => None,
+                }))
                 .collect()
         };
         let present = |b: &saman::Blocking, r: &Register| -> std::collections::BTreeSet<String> {
@@ -1107,6 +1152,11 @@ impl Register {
                     rel.file_name()
                         .and_then(|n| n.to_str())
                         .map(|n| (ItemKind::Mirror, format!("mirror:{n}")))
+                } else if rel.starts_with(PARTS) {
+                    // a start that did not reach the register left it: no result names it, so the next sweep takes it
+                    rel.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| (ItemKind::Output, super::results::item_id(n)))
                 } else {
                     None
                 };
@@ -1178,6 +1228,32 @@ impl Register {
                 vec![]
             }
         }
+    }
+}
+
+/// The register inside one [`Register::results_step`].
+pub(super) struct ResultsStep<'a> {
+    reg: &'a mut Register,
+}
+
+impl ResultsStep<'_> {
+    pub fn results(&self) -> &Results {
+        &self.reg.results
+    }
+
+    /// E to the results ([`Results::transition`]).
+    pub fn event(&mut self, e: &record::Event) -> villa::Result<()> {
+        self.reg.results.transition(e)
+    }
+
+    /// C to the item ID.
+    pub fn item(&mut self, id: &str, c: Change) -> villa::Result<()> {
+        self.reg.apply(id, c, epoch_s()).map(|_| ())
+    }
+
+    /// The digest of the source record S, written before a result names it.
+    pub fn source(&self, b: &saman::Blocking, s: &super::sources::Source) -> villa::Result<String> {
+        super::sources::put(b, &self.reg.root, s)
     }
 }
 
@@ -2081,6 +2157,72 @@ mod tests {
                 "file.items",
                 "file.partitions",
                 "file.policy",
+                "file.round",
+                "file.trash_next",
+                "file.use_seq",
+                "file.version",
+                "entry.cost_s",
+                "entry.decayed_at",
+                "entry.digest",
+                "entry.folder",
+                "entry.image",
+                "entry.item",
+                "entry.measured",
+                "entry.rel",
+                "entry.state",
+                "entry.used_seq",
+                "entry.uses",
+                "item.budget_bytes",
+                "item.bytes",
+                "item.created",
+                "item.family",
+                "item.id",
+                "item.kind",
+                "item.last_used",
+                "item.machine",
+                "item.name",
+                "item.owner",
+                "item.shared",
+                "item.sizing",
+                "item.trust",
+                "policy.check",
+                "policy.clean_below",
+                "policy.clean_to",
+                "policy.first_check_s",
+                "policy.foreign_budget_s",
+                "policy.hash",
+                "policy.idle_delay_s",
+                "policy.keep_uncollected_s",
+                "policy.kinds",
+                "policy.max_folders",
+                "policy.max_pass_s",
+                "policy.max_removals",
+                "policy.measure_budget_s",
+                "policy.notices",
+                "policy.pace_io_pct",
+                "policy.pace_max_s",
+                "policy.projects",
+                "policy.quota",
+                "policy.report_paths",
+                "policy.reserve",
+                "policy.share_copy_cap",
+                "policy.slice_bytes",
+                "policy.stop_floor",
+                "policy.total",
+                "policy.unset_floor",
+                "cost.cold",
+                "cost.warm",
+            ],
+        ),
+        // 7 (2026-12-25): the file has the results of the builds (`results`)
+        (
+            7,
+            &[
+                "file.boot",
+                "file.items",
+                "file.partitions",
+                "file.policy",
+                "file.results",
                 "file.round",
                 "file.trash_next",
                 "file.use_seq",

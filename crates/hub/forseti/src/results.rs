@@ -115,6 +115,18 @@ pub enum State {
     },
 }
 
+impl State {
+    /// The parts that this state has, top first.
+    fn parts(&self) -> impl Iterator<Item = &Part> {
+        let (own, parts): (Option<&Part>, &[Part]) = match self {
+            State::Making { own, below } => (Some(own), below),
+            State::Ready { parts, .. } => (None, parts),
+            State::Gone { .. } => (None, &[]),
+        };
+        own.into_iter().chain(parts)
+    }
+}
+
 /// The record of one result. KEY is the whole input key of the job: its stage and each file of its tree.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
@@ -231,9 +243,12 @@ impl Results {
                 own,
                 from,
             } => {
-                if self.get(name).is_some() || self.parts().contains(own) {
+                let runs = self
+                    .get(name)
+                    .is_some_and(|r| matches!(r.state, State::Making { .. }));
+                if runs || self.parts().contains(own) {
                     return Err(villa::Error::refused(format!(
-                        "{name} or its folder {} is on record already",
+                        "{name} is being made, or its folder {} is on record already",
                         own.0
                     )));
                 }
@@ -241,6 +256,8 @@ impl Results {
                     None => vec![],
                     Some(from) => self.start_parts(from, place)?,
                 };
+                // the next attempt of a job takes the place of what the last one left
+                self.records.retain(|r| r.name != *name);
                 self.seq += 1;
                 self.records.push(Record {
                     name: name.clone(),
@@ -375,14 +392,7 @@ impl Results {
 
     /// Every part that a record names. A folder of the pool that is not here, and whose lock is free, is removed.
     pub fn parts(&self) -> BTreeSet<&Part> {
-        self.records
-            .iter()
-            .flat_map(|r| match &r.state {
-                State::Making { own, below } => std::iter::once(own).chain(below).collect(),
-                State::Ready { parts, .. } => parts.iter().collect(),
-                State::Gone { .. } => vec![],
-            })
-            .collect()
+        self.records.iter().flat_map(|r| r.state.parts()).collect()
     }
 
     /// The parts of ended builds that no sync covered.
@@ -405,6 +415,35 @@ impl Results {
             .filter(|r| matches!(r.state, State::Ready { .. }) && !self.needed.contains(&r.name))
     }
 
+    /// The results that have PART: a build that runs over it too.
+    pub fn users<'a>(&'a self, part: &'a Part) -> impl Iterator<Item = &'a Record> {
+        self.records
+            .iter()
+            .filter(move |r| r.state.parts().any(|p| p == part))
+    }
+
+    /// The parts that the disk plan may take: each result that has one is ended, and no job needs it.
+    pub fn spare(&self) -> BTreeSet<&Part> {
+        let free: BTreeSet<&Name> = self.evictable().map(|r| &r.name).collect();
+        let kept: BTreeSet<&Part> = self
+            .records
+            .iter()
+            .filter(|r| !free.contains(&r.name))
+            .flat_map(|r| r.state.parts())
+            .collect();
+        self.parts().difference(&kept).copied().collect()
+    }
+
+    /// The results of STACK_MAX parts and more, all of them on the disk: each is owed a flat folder.
+    pub fn owed_flat(&self, stack_max: usize) -> impl Iterator<Item = &Record> {
+        // one part is flat already
+        let most = stack_max.max(2);
+        self.records.iter().filter(move |r| {
+            matches!(&r.state, State::Ready { parts, .. }
+                if parts.len() >= most && parts.iter().all(|p| self.durable.contains(p)))
+        })
+    }
+
     /// The parts to mount for READER, a job that names NAME: top first.
     pub fn mount(&self, name: &Name, reader: Reader<'_>) -> Result<&[Part], Refused> {
         let r = self.get(name).ok_or(Refused::Gone(Gone::NoRecord))?;
@@ -423,17 +462,19 @@ impl Results {
     }
 
     /// The result that the first stage of a check starts from: of PLACE, the closest by DISTANCE (of a source record; none:
-    /// it cannot be read), then the one with fewer parts, then the newest.
+    /// it cannot be read), then the one with fewer parts, then the newest. MOST: a result of more parts leaves no room in
+    /// the mount for the new build's own part.
     pub fn closest(
         &self,
         place: &Place,
+        most: usize,
         distance: impl Fn(&str) -> Option<usize>,
     ) -> Option<&Record> {
         self.records
             .iter()
             .filter(|r| r.place == *place)
             .filter_map(|r| match &r.state {
-                State::Ready { parts, source, .. } => {
+                State::Ready { parts, source, .. } if parts.len() <= most => {
                     Some((distance(source)?, parts.len(), std::cmp::Reverse(r.seq), r))
                 }
                 _ => None,

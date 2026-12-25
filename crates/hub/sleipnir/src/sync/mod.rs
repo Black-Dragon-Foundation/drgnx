@@ -34,6 +34,7 @@ pub mod mirror;
 pub(crate) mod mtimes;
 pub mod outputs;
 pub mod register;
+pub mod results;
 pub mod returned;
 pub mod share;
 pub mod slot;

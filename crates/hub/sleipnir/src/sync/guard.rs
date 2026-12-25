@@ -434,6 +434,11 @@ pub fn remove_one_sliced(
             format!("{id} is not in the disk register"),
         ));
     };
+    // a part of a result: a job that needs the result keeps it
+    if let Err(e) = super::results::let_go(b, reg, id) {
+        refuse(b, reg, id, evict, &e.to_string());
+        return Err(io::Error::other(e));
+    }
     if item.kind != ItemKind::Image {
         let Some((_, rel)) = reg.get(id) else {
             return Err(io::Error::new(
@@ -520,6 +525,8 @@ fn drop_image(
 pub(crate) fn claim_path(item: &DiskItem, rel: &Path) -> Option<PathBuf> {
     if item.id.starts_with(super::outputs::ID_PREFIX) {
         Some(rel.join("hold"))
+    } else if super::results::part_of(&item.id).is_some() {
+        Some(rel.join(super::results::LOCK))
     } else if item.id.starts_with("import:") || item.id.starts_with("export:") {
         Some(rel.join("claim"))
     } else if item.id.starts_with("artifact:") {
@@ -889,6 +896,9 @@ pub fn restart_while(
     boot: &str,
     step: &mut dyn FnMut(&str) -> bool,
 ) -> Option<usize> {
+    if let Err(e) = super::results::restart(b, reg, boot) {
+        tracing::warn!(error = %e, "the disk guard: the results of the builds could not be restarted");
+    }
     let rebooted = !reg.boot().is_empty() && reg.boot() != boot;
     let acted = restart_pass(b, reg, rebooted, step)?;
     if reg.boot() != boot

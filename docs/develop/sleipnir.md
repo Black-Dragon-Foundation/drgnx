@@ -1897,6 +1897,36 @@ attempt ends.
 
 `runner disk` lists a folder as `pool <output>/oK`.
 
+### The results of builds (`sync::results`)
+
+The folders of [`forseti::results`](forseti.md): what each build made, kept under the build's name. `serve` does not use it
+yet; the output pool above serves the jobs until then.
+
+- **On the disk.** A part is `<root>/parts/<job>.<attempt>.<output>/`: `files/` (what the job wrote), `work/` and `work.mnt/`
+  (the overlay's work folder and mount point), `lock`, and `closed.json`. The names are short, because a mount option takes
+  255 bytes. The record is `results` in `register.json` (version 7), and each part is one item `part:<name>` there.
+- **A start** (`Store::start`) is one step under the register's lock: the name is checked, the locks of all parts are taken,
+  the record begins and the new folder is made. No removal comes between them, and no start waits. A build (`Want::Build`)
+  starts from the closest result that leaves room for one more part. A job over a result (`Want::Over`) gets the result that
+  it names, or `StartError::Refused` with the reason. Its folder has no record and goes after its process ends.
+- **The way** follows the file system: an overlay over the parts where it stacks (`Start::mount`), else a clone, else a copy.
+  A build copies at most `share-copy-cap`; a job over a result has no limit, because it never starts empty.
+- **An end** (`Store::end`) closes the part first (`closed.json`), then writes the source record, then the event. A build that
+  passed always leaves a result. A red build leaves one when it wrote something: the next build is warm from it.
+- **Nothing writes in a closed part except through a mount.** A flat folder shares its files with the parts it was made from,
+  so a write past the mount changes both. `closed.json` keeps a stamp of each path with its kind, mode, time and size. The
+  sync and the flat folder compare it; a result with a changed part is lost (`Gone{unreadable}`), and the log names the part.
+- **The sync** (`results::sync`) covers the parts that owe one, never the whole file system, and logs its parts, bytes and
+  seconds. No job waits for it. A part whose files the runner cannot read (`closed.json` has no stamp) never becomes durable.
+- **The flat folder** (`results::flatten`) takes the place of a result's parts when it has `stack-max` of them, all durable. It
+  is made of hard links by one thread, follows whiteouts and opaque folders, and leaves out the units that the passed job did
+  not use. Its names are on the disk before the record changes.
+- **What goes** (`results::sweep`): each part that no record names and no process holds. A held one is returned with its lock
+  file, so that the caller waits for the kernel's event. A build on record as running that no process holds is cut first. The
+  disk guard asks `results::let_go` before it removes a part: a needed result refuses.
+- **A restart** (`results::restart`, first in the guard's restart pass) finds the builds that live by their locks.
+  `Start::again` takes the locks of such a build again from the record in the attempt's folder.
+
 ### The disk register (`sync::register`)
 
 The guard removes only what the register holds, never by path pattern. `<root>/register.json` is one entry per item
@@ -1911,7 +1941,7 @@ drgnx made under the runner folder:
 
 `item` is `forseti::disk::DiskItem` (times in epoch seconds); `rel` is its path under the runner folder, empty for an
 image (it lives in podman's store); `measured` is the `measure` round that last sized it. An artifact's entry also
-keeps its content `digest`, and an image artifact's its podman `image` (version 3); a pool folder's entry carries its record (`folder`, version 4). Every change takes
+keeps its content `digest`, and an image artifact's its podman `image` (version 3); a pool folder's entry carries its record (`folder`, version 4); `results` is the record of the builds' results (version 7). Every change takes
 `<root>/register.lock` (an `flock`), reads the file again, and writes it whole as a new file renamed over the old one,
 so a crash mid-write leaves the old register; a register that does not parse is an error, never an empty one.
 

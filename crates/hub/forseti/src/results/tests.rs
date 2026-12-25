@@ -310,7 +310,10 @@ fn the_first_stage_takes_the_closest_then_the_flattest_then_the_newest_result() 
         "source-lost" => None,
         _ => Some(1),
     };
-    let pick = |r: &Results| r.closest(&place("author"), far).map(|x| x.name.job.clone());
+    let pick = |r: &Results| {
+        r.closest(&place("author"), usize::MAX, far)
+            .map(|x| x.name.job.clone())
+    };
     assert_eq!(
         pick(&r).as_deref(),
         Some("new"),
@@ -320,8 +323,95 @@ fn the_first_stage_takes_the_closest_then_the_flattest_then_the_newest_result() 
     assert_eq!(pick(&r).as_deref(), Some("old"));
     r.transition(&Event::Evict { name: n("old") }).unwrap();
     assert_eq!(pick(&r).as_deref(), Some("deep"));
-    assert!(r.closest(&place("gate"), far).is_none());
-    assert!(r.closest(&place("author"), |_| None).is_none());
+    assert!(r.closest(&place("gate"), usize::MAX, far).is_none());
+    assert!(r.closest(&place("author"), usize::MAX, |_| None).is_none());
+}
+
+/// The results after the chain a, b on a, c on b, all ended.
+fn chain() -> Vec<Event> {
+    vec![
+        begin("a", None),
+        end("a", true),
+        begin("b", Some("a")),
+        end("b", true),
+        begin("c", Some("b")),
+        end("c", true),
+    ]
+}
+
+#[test]
+fn a_result_with_no_room_for_one_more_part_is_no_start() {
+    let r = after(&chain());
+    let far = |s: &str| Some(if s == "source-c" { 0 } else { 5 });
+    let pick = |most| {
+        r.closest(&place("author"), most, far)
+            .map(|x| x.name.job.clone())
+    };
+    assert_eq!(pick(3).as_deref(), Some("c"));
+    assert_eq!(pick(2).as_deref(), Some("a"), "the flattest of the two");
+    assert_eq!(pick(0), None);
+}
+
+// a job that the runner tries again keeps its name
+#[test]
+fn the_next_attempt_of_a_job_makes_the_result_that_the_last_one_did_not() {
+    let mut r = after(&[need(&["a"]), begin("a", None), Event::Cut { name: n("a") }]);
+    let again = Event::Begin {
+        name: n("a"),
+        place: place("author"),
+        key: "key-a".into(),
+        own: part("a-2"),
+        from: None,
+    };
+    r.transition(&again).unwrap();
+    r.transition(&end("a", true)).unwrap();
+    assert_eq!(
+        r.mount(&n("a"), reader("author", "key-a")),
+        Ok(&[part("a-2")][..])
+    );
+    assert_eq!(r.records().len(), 1, "one record for one name");
+}
+
+#[test]
+fn the_disk_plan_may_take_a_part_that_no_needed_result_and_no_running_build_has() {
+    let mut events = chain();
+    events.extend([begin("other", None), end("other", true), need(&["b"])]);
+    let r = after(&events);
+    let users = |p: &str| {
+        r.users(&part(p))
+            .map(|x| x.name.job.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(users("b"), ["b", "c"]);
+    assert_eq!(
+        r.spare(),
+        BTreeSet::from([&part("c"), &part("other")]),
+        "a and b are parts of a needed result"
+    );
+    let mut events = chain();
+    events.push(begin("runs", Some("a")));
+    assert_eq!(
+        after(&events).spare(),
+        BTreeSet::from([&part("b"), &part("c")]),
+        "a build runs over a"
+    );
+}
+
+#[test]
+fn a_flat_folder_is_owed_to_a_deep_result_when_all_of_it_is_on_the_disk() {
+    let mut r = after(&chain());
+    let owed = |r: &Results, max| {
+        r.owed_flat(max)
+            .map(|x| x.name.job.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(owed(&r, 2), Vec::<String>::new());
+    r.transition(&Event::Synced {
+        parts: vec![part("a"), part("b")],
+    })
+    .unwrap();
+    assert_eq!(owed(&r, 2), ["b"], "c has a part that is not on the disk");
+    assert_eq!(owed(&r, 3), Vec::<String>::new());
 }
 
 #[test]

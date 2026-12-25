@@ -203,7 +203,7 @@ pub fn removal_class(
 /// cargo's per-unit layout, `build/<package>/<hash>/`) that USED does not name. A folder with no key of its own is searched
 /// down to two levels (the package folders of that layout). SEEN counts the entries that carried a unit key, used or not:
 /// zero in a folder that has files means the rule does not fit the tool's layout.
-pub(super) fn unused_units(
+pub(in crate::sync) fn unused_units(
     b: &saman::Blocking,
     dir: &Path,
     (key, used): (&regex::Regex, &BTreeSet<&str>),

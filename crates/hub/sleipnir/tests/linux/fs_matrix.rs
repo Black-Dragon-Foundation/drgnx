@@ -7,8 +7,11 @@
 #![cfg(target_os = "linux")]
 
 use forseti::outputs::{Point, Reuse};
+use forseti::results::Name;
 use forseti::{JobTrust, OutputDecl, Role, TrimDecl};
 use sleipnir::sync::outputs::{End, Pick, Pool, PoolSlot};
+use sleipnir::sync::register::Register;
+use sleipnir::sync::results::{self, Ask, Ending, Store, Want};
 use sleipnir::sync::share;
 use std::path::{Path, PathBuf};
 
@@ -202,4 +205,167 @@ fn a_stacked_view_mounts_on_xfs() {
 #[test]
 fn a_stacked_view_mounts_on_btrfs() {
     stack("btrfs");
+}
+
+/// The shell of a job over the mount of S: RUN runs in the folder that the kernel shows, in a user and mount namespace of
+/// its own. What it printed, or why it failed.
+fn try_in_mount(b: &saman::Blocking, s: &results::Start, run: &str) -> Result<String, String> {
+    let m = s.mount().expect("a mount");
+    let opts = jord::linux::ownmount::options(&m, None).unwrap();
+    let at = jord::linux::ownmount::point(&m.work);
+    eitri::fs::create_dir_all(b, &at).unwrap();
+    let script = format!(
+        "set -e; mount -t overlay overlay -o \"$1\" \"$2\"; cd \"$2\"; {run}; cd /; umount \"$2\""
+    );
+    let out = jord::tool::limited(
+        b,
+        Path::new("unshare"),
+        &[
+            "-Urm",
+            "sh",
+            "-c",
+            &script,
+            "sh",
+            &opts,
+            at.to_str().unwrap(),
+        ],
+        &[],
+        std::time::Duration::from_secs(60),
+    )
+    .expect("unshare runs");
+    let text = |x: &[u8]| String::from_utf8_lossy(x).into_owned();
+    if out.status.success() {
+        Ok(text(&out.stdout))
+    } else {
+        Err(format!("{opts}: {}", text(&out.stderr)))
+    }
+}
+
+/// [`try_in_mount`] of a job that must not fail.
+fn in_mount(b: &saman::Blocking, s: &results::Start, run: &str) -> String {
+    try_in_mount(b, s, run).unwrap()
+}
+
+/// Every entry of the current folder with its kind, mode and time, and the text of each file.
+const LIST: &str =
+    "find . -mindepth 1 -printf '%P %y %m %T@\\n' | sort; find . -type f | sort | xargs cat";
+
+/// A build, a build over it, and jobs over that one, on file system KIND with real mounts: what each job sees, before and
+/// after the flat folder, also for a job that runs while the flat folder is made and its parts go.
+fn results_of_builds(kind: &str) {
+    saman::entry(|b| {
+        let root = tempfile::Builder::new()
+            .prefix("results-")
+            .tempdir_in(mount(b, kind))
+            .unwrap();
+        let store = Store::new(root.path(), share::probe(b, root.path()), 0);
+        let src = tempfile::tempdir().unwrap();
+        put(b, src.path(), "a.rs", "1");
+        let tree = vec![("a.rs".to_string(), "blob-1".to_string())];
+        let (slot, decl) = (slot(), target());
+        let start = |job: &str, want: &Want| {
+            store
+                .start(
+                    b,
+                    &Ask {
+                        job,
+                        attempt: 1,
+                        slot: &slot,
+                        decl: &decl,
+                        share: "objects",
+                        key: "key",
+                        src: src.path(),
+                        tree: &tree,
+                        want,
+                    },
+                )
+                .unwrap()
+        };
+        let one = start("one", &Want::Build);
+        for (rel, body) in [("d/keep", "k"), ("d/new", "1"), ("gone", "g"), ("again/old", "o")] {
+            put(b, &one.files(), rel, body);
+        }
+        store.end(b, one, Ending::Passed, &tree).unwrap();
+        // the second build writes, removes a file, makes a folder new and links, all through its mount
+        let two = start("two", &Want::Build);
+        in_mount(
+            b,
+            &two,
+            "printf 2 > d/new; rm gone; rm -r again; mkdir again; printf n > again/new; ln -s d/keep link",
+        );
+        store.end(b, two, Ending::Passed, &tree).unwrap();
+        let over = Want::Over(Name::new("two", "target"));
+        let before = in_mount(b, &start("before", &over), LIST);
+        assert!(before.contains("again/new f"), "{kind}: {before}");
+        for hidden in ["gone", "again/old"] {
+            assert!(!before.contains(hidden), "{kind}: {hidden}: {before}");
+        }
+        // a job over the two parts runs while they become one folder and its housekeeping runs
+        let runs = start("runs", &over);
+        let [ready, step] = ["ready", "step"].map(|n| {
+            let at = root.path().join(n);
+            let fifo = rustix::fs::FileType::Fifo;
+            rustix::fs::mknodat(rustix::fs::CWD, &at, fifo, rustix::fs::Mode::RWXU, 0).unwrap();
+            at
+        });
+        let script = format!(
+            "echo in > '{}'; read x < '{}'; {LIST}; printf own > d/keep; chmod 700 d/new; rm link",
+            ready.display(),
+            step.display()
+        );
+        // the start goes to the job's thread and comes back with what the job saw
+        let failed = ready.clone();
+        let job = saman::spawn_thread("job-over-a-result", move |b| {
+            let seen = try_in_mount(b, &runs, &script).unwrap_or_else(|e| {
+                // the test waits for this pipe: it hears of the failure, and does not wait on
+                eitri::fs::write_pipe(b, &failed, &e).unwrap();
+                e
+            });
+            (runs, seen)
+        })
+        .unwrap();
+        // the job has its mount open before the parts change: it opens the first pipe from inside of it
+        assert_eq!(eitri::fs::read_to_string(b, &ready).unwrap(), "in\n");
+        results::sync(b, root.path()).unwrap();
+        assert_eq!(results::flatten(b, root.path(), 2).unwrap().len(), 1, "{kind}");
+        let swept = results::sweep(b, &mut Register::open(b, root.path()).unwrap());
+        assert_eq!(swept.gone, 1, "{kind}: the part of the first job over the result");
+        eitri::fs::write_pipe(b, &step, b"go\n").unwrap();
+        let (runs, seen) = job.join().unwrap();
+        assert_eq!(seen, before, "{kind}: the job that ran beside the flat folder");
+        store.end(b, runs, Ending::Passed, &tree).unwrap();
+        let after = start("after", &over);
+        assert_eq!(after.below.len(), 1, "{kind}: one folder");
+        assert_eq!(in_mount(b, &after, LIST), before, "{kind}: the flat folder");
+        // the writes of the job that ran are in no part that others read: the next sync and flat folder find them so
+        let three = start("three", &Want::Build);
+        in_mount(b, &three, "printf 3 > three");
+        store.end(b, three, Ending::Passed, &tree).unwrap();
+        results::sync(b, root.path()).unwrap();
+        assert_eq!(results::flatten(b, root.path(), 2).unwrap().len(), 1, "{kind}");
+        // the kernel makes `work/work` with mode 0: opened, so that the folder can be removed
+        for p in eitri::fs::read_dir(b, root.path().join("parts")).unwrap() {
+            use std::os::unix::fs::PermissionsExt;
+            let w = p.unwrap().path().join("work/work");
+            if eitri::fs::present(b, &w) {
+                eitri::fs::set_permissions(b, &w, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_results_of_builds_on_ext4() {
+    results_of_builds("ext4");
+}
+
+#[test]
+fn the_results_of_builds_on_xfs() {
+    results_of_builds("xfs");
+}
+
+#[test]
+fn the_results_of_builds_on_btrfs() {
+    results_of_builds("btrfs");
 }

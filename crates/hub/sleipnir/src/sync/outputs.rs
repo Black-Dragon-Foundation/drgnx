@@ -84,6 +84,24 @@ pub struct PoolSlot {
     pub lock: Option<String>,
 }
 
+impl PoolSlot {
+    /// The partition in words: `<project>/<trust>/<role>/<toolchain>[~<lock hash>]/<output>`.
+    pub fn partition(&self) -> String {
+        let toolchain = match &self.lock {
+            Some(l) => format!("{}~{}", component(&self.toolchain), component(l)),
+            None => component(&self.toolchain),
+        };
+        [
+            component(&self.project).as_str(),
+            trust_word(self.trust),
+            self.role.name(),
+            &toolchain,
+            &component(&self.output),
+        ]
+        .join("/")
+    }
+}
+
 /// Which rule of [`Pool::borrow_all`] chose a folder (an attempt's fact: `lend` in its result).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -227,7 +245,7 @@ fn number(dir: &Path) -> Option<u32> {
 /// link. A tool that copies a read-only input (a vendored crate's file) keeps its mode, and the container has no right to
 /// write over a file whose write bit it lacks, so the next build in this folder would end "Permission denied". One that
 /// this user can't change is left as it is, and so is what is no file and no folder (an overlay's record of a removal).
-fn make_writable(b: &saman::Blocking, dir: &Path) {
+pub(in crate::sync) fn make_writable(b: &saman::Blocking, dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
@@ -369,6 +387,7 @@ mod writers;
 #[cfg(test)]
 mod writers_tests;
 
+pub(in crate::sync) use folders::unused_units;
 pub use folders::*;
 pub use layer::{End, Ended, Finish, Layer, Pooled, Why, live_layers, sweep_layers, trash_whole};
 #[cfg(test)]
@@ -456,17 +475,7 @@ impl Pool {
     }
 
     fn partition(&self, k: &PoolSlot) -> PathBuf {
-        let toolchain = match &k.lock {
-            Some(l) => format!("{}~{}", component(&k.toolchain), component(l)),
-            None => component(&k.toolchain),
-        };
-        self.root
-            .join(POOL)
-            .join(component(&k.project))
-            .join(trust_word(k.trust))
-            .join(k.role.name())
-            .join(toolchain)
-            .join(component(&k.output))
+        self.root.join(POOL).join(k.partition())
     }
 
     /// The folder of pool item ID.

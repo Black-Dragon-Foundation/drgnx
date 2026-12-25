@@ -48,7 +48,10 @@ impl Told {
         self.jobs += 1;
         let name = Name::new(&format!("j{}", self.jobs), "target");
         let far = |s: &str| s.parse::<usize>().ok().map(|at| at.abs_diff(tree.1));
-        let from = self.results.closest(&Told::place(), far).cloned();
+        let from = self
+            .results
+            .closest(&Told::place(), usize::MAX, far)
+            .cloned();
         let start = match from.as_ref().map(|r| &r.state) {
             Some(State::Ready { source, .. }) => Start::From(far(source).unwrap()),
             _ => Start::Empty,

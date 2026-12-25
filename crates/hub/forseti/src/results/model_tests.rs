@@ -395,7 +395,7 @@ impl World {
             return;
         }
         let far = |s: &str| s.parse::<usize>().ok().map(|t| t.abs_diff(b.tree));
-        let from = self.results.closest(&place(b.partition), far);
+        let from = self.results.closest(&place(b.partition), usize::MAX, far);
         let from = from.map(|r| r.name.clone());
         let own = Part(b.name.job.clone());
         self.event(
