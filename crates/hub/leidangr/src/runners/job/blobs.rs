@@ -454,7 +454,7 @@ mod tests {
                 saman::lock(&views)
                     .jobs(acked)
                     .into_iter()
-                    .map(|j| j.id)
+                    .map(|j| j.id.clone())
                     .collect()
             };
             assert_eq!(ids(true), ["xa", "xb"]);
