@@ -82,17 +82,17 @@ pub fn overlay_probe(b: &saman::Blocking, tmp: &Path) -> villa::Result<Option<u3
 }
 
 /// The option of the probe's overlay, its folders named from the probe's `o1`: the one of a job's layer, built by the same
-/// code ([`crate::linux::ownmount::options`]), so the probe finds what a job's layer gets. It is `volatile`: the unmount of a
+/// code ([`jord::linux::ownmount::options`]), so the probe finds what a job's layer gets. It is `volatile`: the unmount of a
 /// writable overlay without it first writes every waiting page of the whole file system, those of the jobs that run too, and
 /// the probe ends with one (desktop, 2026-12-24: borrows of 144 s while a build wrote).
 fn layer_option() -> villa::Result<String> {
-    let layer = crate::linux::ownmount::OwnMount {
+    let layer = jord::linux::ownmount::OwnMount {
         lowers: vec!["../lower".into()],
         upper: Some("../upper".into()),
         work: "../work".into(),
         file: None,
     };
-    crate::linux::ownmount::options(&layer, None)
+    jord::linux::ownmount::options(&layer, None)
 }
 
 /// What the overlay probe's process says, from how it ended (OUT): the deepest stack that mounts, or none where the
