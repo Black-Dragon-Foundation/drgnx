@@ -221,17 +221,23 @@ impl Queue {
         found: Option<jb::check::CheckView>,
     ) -> Option<runstav::methods::runners::CheckState> {
         use runstav::methods::runners::{CheckState, NOT_RUN, StageState, Verdict};
-        let job = |id: &str| {
+        // where a job stands, from what the store keeps of it: no record of an ended job is unpacked
+        let phase_of = |id: &str| {
             jobs.0
                 .get(id)
-                .map(|e| (*e.job).clone())
-                .or_else(|| saman::lock(&jobs.1).get(id).map(|(_, e)| (*e.job).clone()))
+                .map(|e| e.job.phase.clone())
+                .or_else(|| saman::lock(&jobs.1).get(id).map(|(_, g)| g.phase.clone()))
         };
-        let live = |id: &str| job(id).filter(|j| j.phase.ended().is_none());
+        let live = |id: &str| {
+            jobs.0
+                .get(id)
+                .map(|e| e.job.clone())
+                .filter(|j| j.phase.ended().is_none())
+        };
         // a stage that did not run because its tree does not compile: who found that, while the store keeps its job
         let not_run = |id: &str| {
-            let j = job(id)?;
-            let (stage, _) = j.phase.ended()?.not_run()?;
+            let phase = phase_of(id)?;
+            let (stage, _) = phase.ended()?.not_run()?;
             Some(format!(
                 "{NOT_RUN}: the tree does not compile (stage `{stage}`)"
             ))
@@ -262,8 +268,8 @@ impl Queue {
                     state: state_of(
                         &s.job,
                         s.verdict,
-                        job(&s.job)
-                            .and_then(|j| j.phase.ended().map(|e| e.verdict.clone()))
+                        phase_of(&s.job)
+                            .and_then(|p| p.ended().map(|e| e.verdict.clone()))
                             .as_ref(),
                     ),
                     rc: Some(super::check::rc_text(s.verdict, None)),

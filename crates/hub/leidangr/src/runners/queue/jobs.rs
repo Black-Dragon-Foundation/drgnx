@@ -690,7 +690,9 @@ impl Queue {
         }
     }
 
-    /// Job ID as the job store holds it, ended or not.
+    /// Job ID as the job store holds it, ended or not, for the tests: a product reader reads the record off the owner
+    /// ([`Queue::job`]).
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn job_in(&self, st: &mut Core, id: &str) -> Option<QJob> {
         st.store.record(id)
     }

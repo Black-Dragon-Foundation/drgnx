@@ -9,6 +9,7 @@ pub mod check;
 pub mod checks_list;
 pub(crate) mod columns;
 pub mod due;
+pub mod gone;
 pub mod load;
 pub mod passes;
 pub mod phase;

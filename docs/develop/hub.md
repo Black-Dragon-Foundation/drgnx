@@ -5264,6 +5264,10 @@ and only a run needs it. Two of its words stay, the stage name and the compile w
 
 The store's map of jobs holds the jobs that have not ended; an ended job is in a second map (`Store::ended`, shared with the
 readers that cannot ask the owner, each entry with the number of the batch that ended it) until `prune` drops it (`jobs.ended-days`).
+An entry there is not the record (`job/gone.rs`, `Gone`): it is the facts that the owner asks for (its end, attempt, kind,
+session, stage, keys, red ends), the shared list of its artifacts, and the record packed with zstd. A reader that needs one
+fact takes a `Store` accessor for it; only `Store::record`, the writes to an ended job and the restart reads of
+`exec/finish.rs` unpack. So 7,500 ended jobs hold about 20 MiB (291 with whole records; `exec/tests/memory.rs`).
 The map that every owner turn changes, and that each batch's snapshot shares, so does not grow with the days the store keeps
 ended jobs, and `next_due`, `run_due` and the per-frame looks (`thaw_frozen`, `move_frozen`, `review_held_on`) read the live jobs
 only. `get`, `rev` and `jobs` read both maps.

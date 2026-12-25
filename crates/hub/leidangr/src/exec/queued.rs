@@ -54,6 +54,12 @@ impl Inner {
         Self::end_of(j, &text)
     }
 
+    /// Whether the folder of job ID holds a record of its end that reads ([`Inner::end_from`]).
+    pub(super) fn end_recorded(&self, b: &saman::Blocking, id: &str) -> bool {
+        eitri::fs::read_to_string(b, self.dir(id).join(RECORDED))
+            .is_ok_and(|text| serde_json::from_str::<Recorded>(&text).is_ok())
+    }
+
     /// [`Inner::end_from`] for an async caller.
     pub(super) async fn end_from_async(&self, j: &crate::runners::job::Job) -> Option<End> {
         let text = eitri::fs::read_to_string_async(self.dir(&j.id).join(RECORDED))

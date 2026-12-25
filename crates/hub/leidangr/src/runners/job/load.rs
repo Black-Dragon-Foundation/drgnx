@@ -8,6 +8,7 @@
 use super::super::attempts::Attempt;
 use super::super::fitness::Fitness;
 use super::super::sync::Frozen;
+use super::gone::Gone;
 use super::passes::Listed;
 use super::phase::Phase;
 use super::publish::{Outcome, STORE};
@@ -22,7 +23,10 @@ pub(super) struct Loaded {
     /// The last owner start the file knows (the store's epoch is one more).
     pub epoch: u64,
     pub version: u64,
+    /// The jobs that have not ended.
     pub jobs: BTreeMap<String, Entry>,
+    /// What stays of the ended jobs: each is packed as it is read, so a start holds no more than the hub does later.
+    pub ended: BTreeMap<String, Arc<Gone>>,
     /// The jobs set aside, each with why: a row of it cannot be read.
     pub unread: BTreeMap<String, String>,
     pub cmds: HashMap<(String, String), Kept>,
@@ -85,25 +89,28 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
         sql: "select id, body, rev, due_at from job order by id",
         then: ASIDE,
     };
-    let mut jobs: BTreeMap<String, Entry> = read(c, &q, &[], &mut aside, |r| {
-        let mut job = super::blobs::decode_job(c, &r.col::<String>(1)?, &mut lists)?;
-        // a row that a hub before wrote holds the pack of its ended job: the memory does not keep it
-        if job.phase.ended().is_some() {
-            job.drop_work();
-        }
-        let entry = Entry {
-            job: Arc::new(job),
-            rev: r.col::<i64>(2)?.max(0) as u64,
-            due: r.col(3)?,
+    let rows = read(c, &q, &[], &mut aside, |r| {
+        let job = super::blobs::decode_job(c, &r.col::<String>(1)?, &mut lists)?;
+        let (id, rev) = (job.id.clone(), r.col::<i64>(2)?.max(0) as u64);
+        let row = if job.phase.ended().is_some() {
+            Err(Gone::of(job, rev))
+        } else {
+            Ok(Entry {
+                job: Arc::new(job),
+                rev,
+                due: r.col(3)?,
+            })
         };
-        Ok((entry.job.id.clone(), entry))
-    })?
-    .into_iter()
-    .collect();
-    let live = |id: &str| {
-        jobs.get(id)
-            .is_some_and(|e: &Entry| e.job.phase.ended().is_none())
-    };
+        Ok((id, row))
+    })?;
+    let (mut jobs, mut ended) = (BTreeMap::new(), BTreeMap::new());
+    for (id, row) in rows {
+        match row {
+            Ok(entry) => drop(jobs.insert(id, entry)),
+            Err(gone) => drop(ended.insert(id, gone)),
+        }
+    }
+    let live = |id: &str| jobs.contains_key(id);
     let q = Rows {
         table: "req",
         keys: 2,
@@ -180,6 +187,7 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
             "runners: job {id} is set aside: {why}; its rows stay in jobs.db as they are, and the other jobs go on"
         );
         jobs.remove(id);
+        ended.remove(id);
         units.remove(id);
         plans.remove(id);
         frozen.remove(id);
@@ -216,6 +224,7 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
         epoch,
         version,
         jobs,
+        ended,
         unread,
         cmds,
         waiting_on,

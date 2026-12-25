@@ -1618,6 +1618,12 @@ impl Queue {
         self.views_now(|v| v.jobs(true))
     }
 
+    /// [`Queue::read_jobs_acked`] of the jobs that KEEP takes ([`jb::store::Views::jobs_where`]): the views are copied out
+    /// (their maps' pointers), so KEEP may read files and no lock is held meanwhile.
+    pub fn read_jobs_acked_where(&self, keep: impl Fn(&str, bool) -> bool) -> Vec<Arc<QJob>> {
+        self.views_now(Clone::clone).jobs_where(true, keep)
+    }
+
     /// [`Queue::read_jobs`] of the jobs that have not ended: a session's running jobs.
     pub fn read_live_jobs(&self) -> Vec<Arc<QJob>> {
         self.views_now(jb::store::Views::live_jobs)
