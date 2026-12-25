@@ -236,6 +236,50 @@ fn fleet_fixture_project_end_to_end_zig() {
     end_to_end("zig", "src/main.zig", "//");
 }
 
+/// [D] (the desktop, 2026-12-24: test stages compiled the workspace again, beside their build) A test stage starts from the
+/// result of its own build and compiles nothing: with the real hub, a real `serve`, podman's mounts and cargo. The second
+/// check has one changed crate, so its build is a second part over the first, and the tests run over both.
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_a_test_stage_starts_from_its_build_and_compiles_nothing() {
+    saman::entry(|b| {
+        let p = project(b, "rust");
+        let mut builds = vec![];
+        for (tag, parts) in [("from1", "1 part"), ("from2", "2 parts")] {
+            let jobs = p.started(b, tag);
+            let (rc, results, all) = p.check(b, &format!("{tag}-end"));
+            assert_eq!(rc, 0, "{results:?}\n{all}");
+            let job = |stage: &str| &jobs.iter().find(|(s, _)| s == stage).unwrap().1;
+            let build = job("build").clone();
+            let (_, why) = p.cli(b, &["jobs", "why", job("test")]);
+            assert!(
+                why.contains(&format!(
+                    "target starts from {build}/target, built from the same files ({parts})"
+                )),
+                "{tag}: {why}\n{all}"
+            );
+            let (_, log) = p.cli(b, &["jobs", "log", job("test")]);
+            assert!(log.contains("test run"), "{tag}: the tests ran: {log}");
+            for word in ["Compiling", "Dirty", "drgnx: not fresh"] {
+                assert!(!log.contains(word), "{tag}: the test stage compiled: {log}");
+            }
+            builds.push(build);
+            edit(b, &p.wt, "crates/a/src/lib.rs", "\n", "\n// changed\n");
+        }
+        // the second build is warm from the first
+        let (_, why) = p.cli(b, &["jobs", "why", &builds[1]]);
+        assert!(
+            why.contains(&format!(
+                "target starts from {}/target, 1 file differs (1 part)",
+                builds[0]
+            )),
+            "{why}"
+        );
+        p.on.end(b);
+    })
+    .unwrap();
+}
+
 /// Task 37: `FIXTURE_RED=1` in the test stage's `env` makes the fixture's own red test fail: the check exits 1 with
 /// the test stage not `rc=0` while the build passes, and `jobs green` says the tree is not green.
 #[test]

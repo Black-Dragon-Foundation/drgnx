@@ -1,6 +1,6 @@
 use super::*;
 use crate::runners::artifact::store::USER_PIN;
-use sleipnir::sync::outputs::{Lend, Pick};
+use sleipnir::sync::outputs::{Lend, Pick, StartFact};
 
 /// The phase histories of jobs, by job ID, as the writer read them ([`jb::Store::histories_later`]).
 pub(super) type Histories = BTreeMap<String, Vec<crate::runners::job::store::JobEvent>>;
@@ -59,21 +59,26 @@ pub(super) fn lend_line(n: u32, lend: &Lend) -> String {
             "built in folders of its own (it started cold): {}",
             word(serde_json::to_value(reason))
         ),
-        Lend::Started { outputs } => outputs
-            .iter()
-            .map(|s| match (&s.from, s.distance) {
-                (Some(from), Some(0)) => {
-                    format!("{} starts from {from}, built from the same files", s.output)
-                }
-                (Some(from), d) => format!(
-                    "{} starts from {from}, {} files differ",
-                    s.output,
-                    d.map_or("an unknown number of".into(), |n| n.to_string())
-                ),
-                (None, _) => format!("{} started empty", s.output),
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
+        Lend::Started { outputs } => {
+            let line = |s: &StartFact| {
+                let Some(from) = &s.from else {
+                    return format!("{} started empty", s.output);
+                };
+                let differ = match s.distance {
+                    Some(0) => "built from the same files".to_string(),
+                    Some(1) => "1 file differs".to_string(),
+                    Some(n) => format!("{n} files differ"),
+                    None => "how many files differ is not known".to_string(),
+                };
+                let parts = match s.parts {
+                    0 => "a copy".to_string(),
+                    1 => "1 part".to_string(),
+                    n => format!("{n} parts"),
+                };
+                format!("{} starts from {from}, {differ} ({parts})", s.output)
+            };
+            outputs.iter().map(line).collect::<Vec<_>>().join(", ")
+        }
     };
     format!("attempt {n} outputs: {text}")
 }
@@ -1464,6 +1469,16 @@ mod lend_tests {
                 &read(serde_json::json!({"outcome": "not-pooled", "reason": "network"}))
             ),
             "attempt 3 outputs: not pooled: network"
+        );
+        let started = serde_json::json!({"outcome": "started", "outputs": [
+            {"output": "target", "from": {"job": "b1", "output": "target"}, "distance": 0, "parts": 2},
+            {"output": "deps", "from": {"job": "b0", "output": "deps"}, "distance": 1, "parts": 0},
+            {"output": "doc", "parts": 0},
+        ]});
+        assert_eq!(
+            lend_line(1, &read(started)),
+            "attempt 1 outputs: target starts from b1/target, built from the same files (2 parts), \
+             deps starts from b0/deps, 1 file differs (a copy), doc started empty"
         );
     }
 }

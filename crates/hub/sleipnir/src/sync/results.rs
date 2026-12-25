@@ -47,7 +47,7 @@ mod stories_tests;
 #[cfg(test)]
 mod tests;
 
-pub use clean::{Swept, let_go, restart, sweep};
+pub use clean::{Swept, empty_old_pool, let_go, restart, sweep};
 pub use durable::{Synced, sync};
 pub use flat::{Flat, flatten};
 

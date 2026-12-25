@@ -1303,6 +1303,11 @@ fn remove_gone_dir(b: &saman::Blocking, root: &Path, dir: &Path) {
     }
 }
 
+/// The lock file of the layer L of the pool folder DIR.
+pub fn layer_lock(dir: &Path, l: &str) -> PathBuf {
+    dir.join(LAYERS).join(l).join("lock")
+}
+
 /// The layers of folder F (record REC, folder ID) whose job is alive: an open layer whose `lock` some process holds (the
 /// serve of the lease, or the job's `job-exec`). The restart reads this and nothing else of the files (10.3).
 pub fn live_layers(
@@ -1312,14 +1317,12 @@ pub fn live_layers(
     rec: &forseti::disk::folder::Folder,
 ) -> Vec<String> {
     use forseti::disk::folder::LayerState;
-    let dir = root
-        .join(super::POOL)
-        .join(id.strip_prefix(super::ID_PREFIX).unwrap_or(id));
+    let dir = super::folder_of(root, id);
     rec.layers
         .iter()
         .filter(|l| matches!(l.state, LayerState::Open { .. }))
         .filter(|l| {
-            let lock = dir.join(LAYERS).join(&l.id).join("lock");
+            let lock = layer_lock(&dir, &l.id);
             eitri::fs::present(b, &lock)
                 && eitri::open_lock(b, &lock, 0o600).ok().is_some_and(|f| {
                     !super::try_lock(b, &f, FlockOperation::NonBlockingLockExclusive)

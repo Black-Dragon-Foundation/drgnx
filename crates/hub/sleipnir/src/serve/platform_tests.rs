@@ -210,7 +210,6 @@ mod give_back;
 mod gone_entries;
 mod hand;
 mod idle;
-mod lease_again;
 mod net_watch;
 mod no_inputs;
 mod one_writer;
@@ -227,6 +226,7 @@ mod ready;
 mod record;
 mod refused_starts;
 mod reread;
+mod results;
 mod returned;
 mod stop_sync;
 mod trigger;
@@ -764,10 +764,21 @@ fn spec_with_target() -> forseti::JobSpec {
 
 /// Offers SPEC's attempt to S and starts it; the frames the start gives.
 fn offer_and_start(b: &saman::Blocking, s: &mut Serve<Out>, out: &Out, spec: &forseti::JobSpec) {
+    offer_and_start_as(b, s, out, spec, &jr());
+}
+
+/// [`offer_and_start`] for the attempt R.
+fn offer_and_start_as(
+    b: &saman::Blocking,
+    s: &mut Serve<Out>,
+    out: &Out,
+    spec: &forseti::JobSpec,
+    r: &JobRef,
+) {
     s.handle(
         b,
         Frame::Job {
-            r: jr(),
+            r: r.clone(),
             spec: Box::new(spec.clone()),
             priority: forseti::Priority::P3,
             expected: None,
@@ -784,7 +795,7 @@ fn offer_and_start(b: &saman::Blocking, s: &mut Serve<Out>, out: &Out, spec: &fo
     s.handle(
         b,
         Frame::Start {
-            r: jr(),
+            r: r.clone(),
             image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
@@ -822,39 +833,6 @@ fn ended_lend(
         .clone()
 }
 
-/// [D] (the proof run of 2026-12-13: nothing said which folder a cold build got) An attempt's outputs are lent, the
-/// runner keeps what it did in the attempt's folder (`lend.json`), and its result returns it as `lend`: each folder, warm or
-/// cold, and the rule that chose it.
-#[test]
-fn an_attempt_records_the_folders_it_was_lent_and_returns_them_in_its_result() {
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, out, _calls, up) = serve(b, d.path());
-        hello(b, &mut s);
-        out.take();
-        offer_and_start(b, &mut s, &out, &spec_with_target());
-        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
-        let kept = eitri::read_string(
-            b,
-            std::path::Path::new(&dir.join(crate::sync::outputs::LEND_FILE)),
-            eitri::SMALL_FILE,
-        )
-        .unwrap();
-        let fact: crate::sync::outputs::Lend = serde_json::from_str(&kept).unwrap();
-        let crate::sync::outputs::Lend::Lent { folders, .. } = fact else {
-            panic!("a pooled stage is lent a folder: {kept}");
-        };
-        assert_eq!(folders.len(), 1);
-        assert_eq!(folders[0].folder, "o1");
-        assert!(!folders[0].warm, "the first folder is new");
-        assert_eq!(folders[0].pick, crate::sync::outputs::Pick::New);
-        let lend = ended_lend(b, &mut s, &out, &up, &dir);
-        assert_eq!(lend["outcome"], "lent", "{lend}");
-        assert_eq!(lend["folders"][0]["folder"], "o1");
-    })
-    .unwrap();
-}
-
 /// [D] (desktop, 2026-12-24: a borrow of 144 s, and no row said which part of it) The probe of the file system inside a
 /// borrow has a phase row of its own, before the row of the whole borrow.
 #[test]
@@ -876,24 +854,15 @@ fn the_probe_inside_a_borrow_has_its_own_phase_row() {
     .unwrap();
 }
 
-/// The partition of SPEC's output under ROOT, broken: its lock file is a directory, so no choice can be made in it.
-fn break_partition(b: &saman::Blocking, root: &Path, src: &Path, spec: &forseti::JobSpec) {
-    use crate::sync::outputs::{Pool, key_of};
-    let decl = spec.derived.outputs[0].clone();
-    let mut pool = Pool::open(b, root, 1).unwrap();
-    let k = key_of(spec, &decl, &[]);
-    let l = pool.borrow(b, &k, &decl, src, "w", &[]).unwrap();
-    let part = l.path.parent().unwrap().parent().unwrap().to_path_buf();
-    drop(l);
-    let lock = part.join("lock");
-    eitri::fs::remove_file(b, &lock).unwrap();
-    eitri::fs::create_dir_all(b, &lock).unwrap();
+/// The folder of the parts under ROOT, broken: it is a file, so no start can be made.
+fn break_parts(b: &saman::Blocking, root: &Path) {
+    eitri::fs::write(b, root.join("parts"), b"").unwrap();
 }
 
-/// [D] An attempt whose pool fails on a file at its start builds in folders of its own, and its result says so with the
+/// [D] A build that gets no start for a file error builds in folders of its own, and its result says so with the
 /// typed reason, not only the runner's log.
 #[test]
-fn a_pool_that_fails_at_the_start_is_a_private_outputs_fact_in_the_result() {
+fn a_build_with_no_start_has_a_private_outputs_fact_in_its_result() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, _calls, up) = serve(b, d.path());
@@ -901,7 +870,7 @@ fn a_pool_that_fails_at_the_start_is_a_private_outputs_fact_in_the_result() {
         let spec = spec_with_target();
         hello(b, &mut s);
         out.take();
-        break_partition(b, &root, d.path(), &spec);
+        break_parts(b, &root);
         offer_and_start(b, &mut s, &out, &spec);
         let dir = attempts::dir(&root, "j1", 1);
         let lend = ended_lend(b, &mut s, &out, &up, &dir);
@@ -925,8 +894,8 @@ fn a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records() 
         let spec = spec_with_target();
         hello(b, &mut s);
         out.take();
-        // the pool fails on a file: this attempt builds in a folder of its own
-        break_partition(b, &root, d.path(), &spec);
+        // no start can be made: this attempt builds in a folder of its own
+        break_parts(b, &root);
         offer_and_start(b, &mut s, &out, &spec);
         let dir = attempts::dir(&root, "j1", 1);
         let own = dir.join("outputs").join("target");
@@ -2457,62 +2426,6 @@ fn the_runner_conf_sets_the_output_pool() {
     )
     .0;
     assert_eq!(set.share_copy_cap, GB);
-}
-
-/// [D] A job whose stage declares an output waits, naming it (`OutputBusy`), while every folder of the output's pool
-/// is held: its start gives it back, and nothing of it stays here. Once one is free again its next offer starts.
-#[test]
-fn a_job_waits_with_output_busy_while_every_pool_folder_is_held() {
-    saman::entry(|b| {
-        use crate::sync::outputs::{Pool, key_of};
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, out, calls, _) = serve(b, d.path());
-        let root = d.path().join("root");
-        // one folder a partition: the policy's `max-folders`
-        let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
-        let mut one = reg.policy_or_builtin(1000 * GB, forseti::MachineRole::Dedicated);
-        one.max_folders = 1;
-        reg.set_policy(b, &one).unwrap();
-        drop(reg);
-        let mut spec = super::tests_spec();
-        spec.derived.outputs = vec![forseti::OutputDecl {
-            name: "target".into(),
-            path: "target".into(),
-            point: forseti::Point::Env("OUT_DIR".into()),
-            mtime: true,
-            reuse: forseti::Reuse::Always,
-            trim: forseti::TrimDecl::default(),
-        }];
-        let decl = spec.derived.outputs[0].clone();
-        let mut pool = Pool::open(b, &root, 1).unwrap();
-        // (a job of the same stage: a stage holds at most `max-folders` folders, and takes no other stage's)
-        let held = pool
-            .borrow_all(
-                b,
-                &[(key_of(&spec, &decl, &[]), decl.clone())],
-                d.path(),
-                ("other", &spec.name, ""),
-                &[],
-            )
-            .unwrap();
-        hello(b, &mut s);
-        out.take();
-        offer_and_start(b, &mut s, &out, &spec);
-        let frames = out.take();
-        assert!(
-            matches!(
-                frames.first(),
-                Some(Frame::Refuse { reason: Some(forseti::WaitReason::OutputBusy { output }), .. })
-                    if output == "target"
-            ),
-            "{frames:?}"
-        );
-        assert!(s.live.is_empty() && saman::lock(&calls).launched.is_empty());
-        drop(held);
-        offer_and_start(b, &mut s, &out, &spec);
-        assert_eq!(saman::lock(&calls).launched.len(), 1);
-    })
-    .unwrap();
 }
 
 /// [D] A guard pass registers what slots left under `slots-target/` as idle build dirs and removes them: build output

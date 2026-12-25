@@ -8,6 +8,7 @@ use forseti::disk::state::ItemState;
 use forseti::results::{Event, Name, State};
 
 use super::{LOCK, WORK, dir_of, part_of};
+use crate::sync::outputs;
 use crate::sync::register::Register;
 
 /// Before the disk plan removes the item ID: each result that has this part gives it up. Refused when a job needs one of them
@@ -77,6 +78,43 @@ pub fn sweep(b: &saman::Blocking, reg: &mut Register) -> Swept {
         match crate::sync::guard::remove_one(b, reg, &id, &evict, &|_| Ok(())) {
             Ok(()) => out.gone += 1,
             Err(e) => annall::eline!("the results of builds: {id} stays: {e}"),
+        }
+    }
+    out
+}
+
+/// Every folder of the output pool that this runner had before the results, removed: no job starts from one any more. One
+/// that a process of an earlier `serve` still holds stays until that process ends. A second pass finds nothing.
+pub fn empty_old_pool(b: &saman::Blocking, reg: &mut Register) -> Swept {
+    let mut out = Swept::default();
+    let old = reg.states().into_iter().map(|(id, _)| id);
+    let old: Vec<String> = old
+        .filter(|id| id.starts_with(outputs::ID_PREFIX))
+        .collect();
+    for id in old {
+        let dir = outputs::folder_of(reg.root(), &id);
+        // a job in a layer of the folder holds that layer's lock, any other job the folder's own
+        let layers = reg
+            .folder(&id)
+            .map_or_else(Vec::new, |f| outputs::live_layers(b, reg.root(), &id, &f));
+        let held = layers
+            .first()
+            .map(|l| outputs::layer_lock(&dir, l))
+            .or_else(|| crate::sync::guard::claim_live(b, reg, &id).then(|| dir.join("hold")));
+        if let Some(lock) = held {
+            out.held.push((id, lock));
+            continue;
+        }
+        let evict = fplan::Evict {
+            id: id.clone(),
+            step: 0,
+            why: fplan::Why::Ordered("the results of builds took its place".into()),
+            score: None,
+            rule: "outputs".into(),
+        };
+        match crate::sync::guard::remove_one(b, reg, &id, &evict, &|_| Ok(())) {
+            Ok(()) => out.gone += 1,
+            Err(e) => annall::eline!("the results of builds: the old folder {id} stays: {e}"),
         }
     }
     out

@@ -1,0 +1,304 @@
+//! Attempts on the results of builds (`serve::results`): a build leaves its result, and a job that names it runs over it or
+//! goes back to the hub.
+//!
+//! test-pattern: [D] `serve` driven by hand over the fake platform, with the real register, locks and folders; no container
+//! starts, so what a mount shows is not a matter here.
+
+use super::*;
+use crate::sync::outputs::{Lend, hold_for_job};
+use crate::sync::register::Register;
+use forseti::results::{Gone, HeldResult, Name, State};
+
+fn job(id: &str) -> JobRef {
+    JobRef {
+        job: id.into(),
+        ..jr()
+    }
+}
+
+/// The build of the tree that has the key KEY.
+fn build(key: &str) -> forseti::JobSpec {
+    let mut spec = spec_with_target();
+    spec.derived.result_key = Some(key.into());
+    spec
+}
+
+/// The tests that start from the result of BUILD, on the tree that has the key KEY.
+fn tests(build: &str, key: &str) -> forseti::JobSpec {
+    let mut spec = spec_with_target();
+    spec.name = "test".into();
+    spec.derived.start_from = Some(forseti::StartFrom {
+        job: build.into(),
+        key: key.into(),
+        may_build: false,
+    });
+    spec
+}
+
+/// A `serve` with its hub, and the folder of its runner.
+struct Case<'a> {
+    b: &'a saman::Blocking,
+    d: tempfile::TempDir,
+    s: Serve<Out>,
+    out: Out,
+    calls: Shared<Calls>,
+    up: Up,
+}
+
+impl<'a> Case<'a> {
+    fn new(b: &'a saman::Blocking) -> Case<'a> {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, up) = serve(b, d.path());
+        hello(b, &mut s);
+        Case {
+            b,
+            d,
+            s,
+            out,
+            calls,
+            up,
+        }
+    }
+
+    fn root(&self) -> std::path::PathBuf {
+        self.d.path().join("root")
+    }
+
+    fn dir(&self, id: &str) -> std::path::PathBuf {
+        attempts::dir(&self.root(), id, 1)
+    }
+
+    /// The attempt of SPEC as the job ID starts: the frames that its start gives.
+    fn start(&mut self, id: &str, spec: &forseti::JobSpec) -> Vec<Frame> {
+        self.out.take();
+        offer_and_start_as(self.b, &mut self.s, &self.out, spec, &job(id));
+        self.out.take()
+    }
+
+    /// The job ID ends with VERDICT and the last lines LOG: its `finished` result and every other frame.
+    fn end(&mut self, id: &str, verdict: &str, log: &str) -> (serde_json::Value, Vec<Frame>) {
+        let dir = self.dir(id);
+        eitri::fs::write(self.b, dir.join(attempts::LOG), log).unwrap();
+        let result = format!(r#"{{"verdict":"{verdict}"}}"#);
+        eitri::replace_file(self.b, &dir.join(RESULT), result.as_bytes()).unwrap();
+        self.s.handle(
+            self.b,
+            Frame::Attach {
+                r: job(id),
+                log_offset: 0,
+            },
+        );
+        saman::lock(&self.up).clear();
+        assert!(self.s.pump(self.b, true) == Next::Go);
+        assert!(self.s.tick(self.b) == Next::Go);
+        let frames = self.out.take();
+        let result = frames.iter().find_map(|f| match f {
+            Frame::Finished { r, result } if r.job == id => Some(result.clone()),
+            _ => None,
+        });
+        (result.expect("a finished frame"), frames)
+    }
+
+    fn fact(&self, id: &str) -> Lend {
+        let at = self.dir(id).join(crate::sync::outputs::LEND_FILE);
+        let text = eitri::read_string(self.b, &at, eitri::SMALL_FILE).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// What the output of the job ID started from.
+    fn from(&self, id: &str) -> Option<Name> {
+        match self.fact(id) {
+            Lend::Started { outputs } => outputs[0].from.clone(),
+            other => panic!("{id} has no start: {other:?}"),
+        }
+    }
+
+    fn state(&self, build: &str) -> Option<State> {
+        let reg = Register::open(self.b, &self.root()).unwrap();
+        reg.results()
+            .get(&Name::new(build, "target"))
+            .map(|r| r.state.clone())
+    }
+}
+
+/// The last list of results that FRAMES told the hub.
+fn held(frames: &[Frame]) -> Option<Vec<HeldResult>> {
+    frames.iter().rev().find_map(|f| match f {
+        Frame::Held { results } => Some(results.clone()),
+        _ => None,
+    })
+}
+
+fn refused(frames: &[Frame]) -> Option<forseti::WaitReason> {
+    frames.iter().find_map(|f| match f {
+        Frame::Refuse { reason, .. } => reason.clone(),
+        _ => None,
+    })
+}
+
+/// [D] (check `h-gate-zero-1`, 2026-12-25: the tests of one check ran in the folder of another check's build) A build that
+/// passed leaves its result and the hub hears of it. The tests start from that one, not from the newest, and leave none.
+#[test]
+fn tests_start_from_the_result_that_they_name_and_leave_none() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        c.start("b1", &build("k1"));
+        assert_eq!(c.from("b1"), None, "the first build starts empty");
+        let (_, frames) = c.end("b1", "Pass", "");
+        let one = HeldResult {
+            name: Name::new("b1", "target"),
+            key: "k1".into(),
+        };
+        assert_eq!(held(&frames), Some(vec![one]));
+        c.start("b2", &build("k2"));
+        c.end("b2", "Pass", "");
+        c.start("t1", &tests("b1", "k1"));
+        assert_eq!(c.from("t1"), Some(Name::new("b1", "target")));
+        let (result, frames) = c.end("t1", "Pass", "");
+        assert_eq!(result["lend"]["outcome"], "started", "{result}");
+        assert_eq!(held(&frames), None, "the list did not change");
+        assert_eq!(c.state("t1"), None);
+    })
+    .unwrap();
+}
+
+/// [D] A job whose named result is not here goes back to the hub with the reason, and nothing of it stays: it never starts
+/// empty. A result of other files is another reason, which starts no new build.
+#[test]
+fn a_job_whose_named_result_is_not_here_goes_back_to_the_hub() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        let name = Name::new("b1", "target");
+        let frames = c.start("t1", &tests("b1", "k1"));
+        assert_eq!(
+            refused(&frames),
+            Some(forseti::WaitReason::ResultGone {
+                name: name.clone(),
+                why: Gone::NoRecord
+            }),
+            "{frames:?}"
+        );
+        assert!(!eitri::fs::present(b, c.dir("t1")));
+        c.start("b1", &build("k1"));
+        c.end("b1", "Pass", "");
+        let frames = c.start("t2", &tests("b1", "k2"));
+        assert_eq!(
+            refused(&frames),
+            Some(forseti::WaitReason::ResultOfOtherTree { name })
+        );
+        assert!(
+            saman::lock(&c.calls)
+                .launched
+                .iter()
+                .all(|(j, _)| j == "b1")
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (tests that compiled the workspace again in a test's memory, 2026-12-24) A stage that may not compile gets the
+/// variable that stops its tool, and the stop is `infra: not fresh`. The same line from a stage without the variable, or
+/// before another line, is the job's own text: red stays red.
+#[test]
+fn a_stop_at_a_unit_that_is_not_fresh_is_no_red() {
+    saman::entry(|b| {
+        let line = "drgnx: not fresh: huginn v0.1.0: the file `src/lib.rs` has changed\n";
+        let mut c = Case::new(b);
+        c.start("b1", &build("k1"));
+        let (result, _) = c.end("b1", "Red", line);
+        assert_eq!(result["verdict"], "Red", "a build may print it: {result}");
+        c.start("b2", &build("k1"));
+        c.end("b2", "Pass", "");
+        let mut may = tests("b2", "k1");
+        if let Some(f) = &mut may.derived.start_from {
+            f.may_build = true;
+        }
+        for (id, spec, log, stopped) in [
+            ("t1", tests("b2", "k1"), line.to_string(), true),
+            (
+                "t2",
+                tests("b2", "k1"),
+                format!("{line}test x ... FAILED\n"),
+                false,
+            ),
+            ("t3", may, line.to_string(), false),
+        ] {
+            c.start(id, &spec);
+            let set = saman::lock(&c.calls).envs.last().is_some_and(|env| {
+                env.contains(&("DRGNX_NO_COMPILE".to_string(), "1".to_string()))
+            });
+            assert_eq!(set, id != "t3", "{id}: the variable");
+            let (result, _) = c.end(id, "Red", &log);
+            if stopped {
+                assert_eq!(result["verdict"]["Infra"], "not fresh", "{id}: {result}");
+                let why = result["infra"].as_str().unwrap_or_default();
+                assert!(why.contains("huginn v0.1.0"), "{id}: {result}");
+            } else {
+                assert_eq!(result["verdict"], "Red", "{id}: {result}");
+            }
+        }
+    })
+    .unwrap();
+}
+
+/// [D] (a runner that was installed while jobs ran: a build that passed was lost) A `serve` that starts again beside a
+/// running build takes its start up again, and the build's pass leaves the result. A new link hears the whole list.
+#[test]
+fn a_build_that_passes_after_a_restart_leaves_its_result() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        c.start("b1", &build("k1"));
+        // a running attempt has no result yet, and its job-exec holds the parts
+        eitri::fs::remove_file(b, c.dir("b1").join(RESULT)).unwrap();
+        let exec = hold_for_job(b, &c.dir("b1")).unwrap();
+        assert_eq!(exec.len(), 1, "the lock of its own part");
+        let Case { d, s, up, .. } = c;
+        drop(s);
+        let role = MachineRole::Dedicated;
+        let (mut s, out, calls, up) =
+            serve_up(b, d.path(), role, Shared::default(), None, None, up);
+        hello(b, &mut s);
+        assert_eq!(held(&out.take()), Some(vec![]), "the build runs");
+        let mut c = Case {
+            b,
+            d,
+            s,
+            out,
+            calls,
+            up,
+        };
+        drop(exec);
+        let (_, frames) = c.end("b1", "Pass", "");
+        assert_eq!(held(&frames).map(|h| h.len()), Some(1));
+        assert!(matches!(c.state("b1"), Some(State::Ready { .. })));
+    })
+    .unwrap();
+}
+
+/// [D] The hub's set of needed results goes on record, whole, and the newest one wins: the disk plan reads it there.
+#[test]
+fn the_results_that_the_hub_names_are_kept() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        for id in ["b1", "b2"] {
+            c.start(id, &build(id));
+            c.end(id, "Pass", "");
+        }
+        let spare = |c: &Case<'_>| {
+            let reg = Register::open(b, &c.root()).unwrap();
+            let names: Vec<String> = reg
+                .results()
+                .evictable()
+                .map(|r| r.name.to_string())
+                .collect();
+            names
+        };
+        assert_eq!(spare(&c), ["b1/target", "b2/target"]);
+        for (needed, left) in [("b1", "b2/target"), ("b2", "b1/target")] {
+            let needed = vec![Name::new(needed, "target")];
+            c.s.handle(b, Frame::Results { needed });
+            assert_eq!(spare(&c), [left]);
+        }
+    })
+    .unwrap();
+}

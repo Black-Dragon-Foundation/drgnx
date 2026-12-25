@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use forseti::classify::infra;
+use forseti::phase_row::name;
 use forseti::results::{HeldResult, Name};
 use forseti::{JobSpec, WaitReason};
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ use super::attempts::{self, Meta};
 use super::disk_line::LayerEnd;
 use super::work::Ctx;
 use super::{Next, Serve, calls, note};
+use crate::jobs::phases;
 use crate::sync::outputs::{self, Lend, Pooled, StartFact};
 use crate::sync::register::Register;
 use crate::sync::results::{self as store, Ask, Ending, Start, StartError, Store, Want};
@@ -144,9 +146,15 @@ fn tail(b: &saman::Blocking, at: &Path) -> std::io::Result<String> {
 }
 
 impl Ctx {
-    fn results(&self, b: &saman::Blocking) -> Store {
+    /// The results of this runner, for a start of the attempt in DIR.
+    fn results(&self, b: &saman::Blocking, dir: &Path) -> Store {
         let copy_cap = self.disk_policy(b).share_copy_cap;
-        Store::new(&self.cfg.root, share::probe(b, &self.cfg.root), copy_cap)
+        // the probe runs a process: its time has a row of its own in the attempt's phases
+        let lap = stund::Lap::start();
+        let store = Store::new(&self.cfg.root, share::probe(b, &self.cfg.root), copy_cap);
+        let row = phases::row(name::OUTPUTS_PROBE, &lap);
+        note("the phase of the probe", phases::note_all(b, dir, [row]));
+        store
     }
 
     /// The outputs of the attempt in DIR: a mountpoint in SRC for each one that the tool reaches through a mount, and a start
@@ -177,7 +185,7 @@ impl Ctx {
             self.record_lend(b, dir, meta, &Lend::NotPooled { reason });
             return Ok(None);
         }
-        let results = self.results(b);
+        let results = self.results(b, dir);
         let mut lent = Starts {
             starts: vec![],
             tree,

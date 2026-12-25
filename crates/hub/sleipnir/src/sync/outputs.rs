@@ -215,11 +215,15 @@ fn copy_free(b: &saman::Blocking, dir: &Path) -> villa::Result<bool> {
     Ok(lock_unread(b, dir)?.is_some())
 }
 
-/// The `hold` lock of the pool folder with register id ID, under the runner folder ROOT.
-pub fn hold_of(root: &Path, id: &str) -> PathBuf {
+/// The pool folder with register id ID, under the runner folder ROOT.
+pub(in crate::sync) fn folder_of(root: &Path, id: &str) -> PathBuf {
     root.join(POOL)
         .join(id.strip_prefix(ID_PREFIX).unwrap_or(id))
-        .join("hold")
+}
+
+/// The `hold` lock of the pool folder with register id ID, under the runner folder ROOT.
+pub fn hold_of(root: &Path, id: &str) -> PathBuf {
+    folder_of(root, id).join("hold")
 }
 
 /// The folders under DIR, by name.
@@ -389,7 +393,9 @@ mod writers_tests;
 
 pub(in crate::sync) use folders::unused_units;
 pub use folders::*;
-pub use layer::{End, Ended, Finish, Layer, Pooled, Why, live_layers, sweep_layers, trash_whole};
+pub use layer::{
+    End, Ended, Finish, Layer, Pooled, Why, layer_lock, live_layers, sweep_layers, trash_whole,
+};
 #[cfg(test)]
 pub use scratch::MARK;
 pub use scratch::{LeaseKind, end_scratches, trash_unfinished};

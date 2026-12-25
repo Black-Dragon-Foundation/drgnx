@@ -676,3 +676,45 @@ fn a_result_whose_folder_is_gone_is_lost_and_the_next_closest_is_the_start() {
     })
     .unwrap();
 }
+
+// [D] The folders of the pool before the results: each one goes, except one that a process of an earlier `serve` holds. That
+// one goes after the process ended, and a further pass finds nothing. The results stay.
+#[test]
+fn the_folders_of_the_old_pool_go_when_nobody_holds_them() {
+    saman::entry(|b| {
+        let c = Case::new(b, stacking(8));
+        c.built("b1", TREE, &[("one", "1")]);
+        let src = tempfile::tempdir().unwrap();
+        let mut old = crate::sync::outputs::Pool::open(b, c.root.path(), 4).unwrap();
+        let mut lend = |output: &str| {
+            let slot = PoolSlot {
+                project: "p".into(),
+                trust: JobTrust::Private,
+                role: Role::Author,
+                toolchain: "tc1".into(),
+                output: output.into(),
+                lock: None,
+            };
+            let decl = OutputDecl {
+                name: output.into(),
+                path: output.into(),
+                point: Point::Env("OUT_DIR".into()),
+                mtime: false,
+                reuse: Reuse::Always,
+                trim: TrimDecl::default(),
+            };
+            old.borrow(b, &slot, &decl, src.path(), "w", &[]).unwrap()
+        };
+        let (held, ended) = (lend("held"), lend("ended"));
+        let (held_at, ended_at) = (held.path.clone(), ended.path.clone());
+        drop(ended);
+        let first = empty_old_pool(b, &mut c.reg());
+        assert_eq!((first.gone, first.held.len()), (1, 1), "{first:?}");
+        assert!(eitri::fs::present(b, &held_at) && !eitri::fs::present(b, &ended_at));
+        drop(held);
+        assert_eq!(empty_old_pool(b, &mut c.reg()).gone, 1);
+        assert_eq!(empty_old_pool(b, &mut c.reg()), Swept::default());
+        assert!(matches!(c.state("b1"), Some(State::Ready { .. })));
+    })
+    .unwrap();
+}
