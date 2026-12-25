@@ -7,7 +7,7 @@ use super::attempts::{LOG, Meta};
 use super::calls::{self, AttemptKey};
 use super::outbox;
 use super::results::Starts;
-use super::work::{self, Ctx, Returned};
+use super::work::{Ctx, Returned};
 use super::{
     CHUNKS_PER_TICK, KEY_USE_SENT, Next, Serve, note, now_ms, platform, read_some, testfeed,
 };
@@ -18,6 +18,7 @@ use forseti::classify::infra;
 use hofr::{Frame, JobRef, MAX_CHUNK};
 use jord::linux::unit::UnitState;
 use std::io::{self, Seek, SeekFrom, Write};
+use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
 /// Whether a pump pass may start, SINCE_LAST after the last one started (none: it has not run): once a `TICK` at most.
@@ -81,9 +82,46 @@ struct Committed {
     committed: Option<Frame>,
 }
 
+/// What waits for the link's writer at an end.
+enum Waiting {
+    Frame(Frame),
+    /// A `returned` frame whose LEN bytes are read from FILE only when the link takes it: an archive of any size waits as
+    /// its places, not its bytes.
+    Part {
+        frame: Frame,
+        file: PathBuf,
+        len: usize,
+    },
+}
+
+impl Waiting {
+    /// The frame to send; none when its bytes cannot be read (said: the hub drops a part that does not come whole).
+    fn frame(self, b: &saman::Blocking) -> Option<Frame> {
+        match self {
+            Waiting::Frame(f) => Some(f),
+            Waiting::Part {
+                mut frame,
+                file,
+                len,
+            } => {
+                if let Frame::Returned { offset, bytes, .. } = &mut frame {
+                    bytes.resize(len, 0);
+                    let read =
+                        eitri::fs::open(b, &file).and_then(|f| f.read_exact_at(bytes, *offset));
+                    if let Err(e) = read {
+                        annall::eline!("sleipnir serve: {}: {e}", file.display());
+                        return None;
+                    }
+                }
+                Some(frame)
+            }
+        }
+    }
+}
+
 /// An attempt's end whose rows wait for the link's writer: the rows not yet sent, then `finished` with the result.
 pub(super) struct Ending {
-    rows: std::collections::VecDeque<Frame>,
+    rows: std::collections::VecDeque<Waiting>,
     r: JobRef,
     result: serde_json::Value,
 }
@@ -897,16 +935,38 @@ impl<W: Write + 'static> Serve<W> {
         key: &AttemptKey,
         chunks: usize,
     ) -> Next {
+        let file = self.cfg.root.join("returned-for-test");
+        let bytes = vec![7u8; chunks * MAX_CHUNK];
+        eitri::replace_file(b, &file, &bytes).unwrap();
         let f = Finished {
             result: serde_json::json!({}),
             returned: vec![Returned {
                 what: "outputs",
-                bytes: vec![7u8; chunks * MAX_CHUNK],
+                file,
+                total: bytes.len() as u64,
+                sha256: hofr::Sha256(crate::sync::sha256(&bytes)),
                 left: vec![],
                 kept: false,
             }],
         };
         self.finished(b, key, f)
+    }
+
+    /// The bytes of returned files that the waiting ends hold in memory (a test reads it).
+    #[cfg(test)]
+    pub(super) fn ending_bytes_for_test(&self) -> usize {
+        self.ending
+            .values()
+            .flat_map(|e| &e.rows)
+            .map(|f| match f {
+                Waiting::Frame(Frame::Returned { bytes, .. })
+                | Waiting::Part {
+                    frame: Frame::Returned { bytes, .. },
+                    ..
+                } => bytes.len(),
+                _ => 0,
+            })
+            .sum()
     }
 
     /// The ends that wait for the link's writer (a test reads how many).
@@ -926,10 +986,12 @@ impl<W: Write + 'static> Serve<W> {
                 if self.backlog.as_ref().is_some_and(|q| q.above_mark()) {
                     return Next::Go;
                 }
-                let Some(frame) = self.ending.get_mut(&key).and_then(|e| e.rows.pop_front()) else {
+                let Some(next) = self.ending.get_mut(&key).and_then(|e| e.rows.pop_front()) else {
                     break;
                 };
-                if self.send(&frame) == Next::Stop {
+                if let Some(frame) = next.frame(b)
+                    && self.send(&frame) == Next::Stop
+                {
                     return Next::Stop;
                 }
             }
@@ -954,10 +1016,12 @@ impl<W: Write + 'static> Serve<W> {
         let mut queue = returned_frames(&r, f.returned);
         let result = f.result;
         let rows = result["rows"].as_array().cloned().unwrap_or_default();
-        queue.extend(rows.into_iter().map(|row| Frame::Row {
-            r: r.clone(),
-            name: row["name"].as_str().unwrap_or_default().to_string(),
-            verdict: row["verdict"].as_str().unwrap_or_default().to_string(),
+        queue.extend(rows.into_iter().map(|row| {
+            Waiting::Frame(Frame::Row {
+                r: r.clone(),
+                name: row["name"].as_str().unwrap_or_default().to_string(),
+                verdict: row["verdict"].as_str().unwrap_or_default().to_string(),
+            })
         }));
         self.ending.insert(
             key.clone(),
@@ -1014,37 +1078,40 @@ impl<W: Write + 'static> Serve<W> {
 
 /// What attempt R gives back, in `returned` frames of at most a chunk each; a part over its limit is only named. The
 /// frames wait in the end's queue ([`Ending`]), so they go as the link's writer takes them.
-fn returned_frames(r: &JobRef, parts: Vec<Returned>) -> std::collections::VecDeque<Frame> {
+fn returned_frames(r: &JobRef, parts: Vec<Returned>) -> std::collections::VecDeque<Waiting> {
     let mut frames = std::collections::VecDeque::new();
     for p in parts {
-        let total = p.bytes.len() as u64;
-        let sha256 = work::sha_of(&p.bytes);
-        let mut offset = 0usize;
+        let total = p.total;
+        let mut offset = 0u64;
         let mut left = Some(p.left);
         loop {
-            let end = if p.kept {
+            let len = if p.kept {
                 0
             } else {
-                (offset + MAX_CHUNK).min(p.bytes.len())
+                (total - offset).min(MAX_CHUNK as u64) as usize
             };
-            frames.push_back(Frame::Returned {
+            let frame = Frame::Returned {
                 r: r.clone(),
                 what: p.what.into(),
-                offset: offset as u64,
+                offset,
                 total,
-                sha256,
+                sha256: p.sha256,
                 left: left.take().unwrap_or_default(),
                 kept: p.kept,
-                bytes: if p.kept {
-                    Vec::new()
-                } else {
-                    p.bytes[offset..end].to_vec()
+                bytes: Vec::new(),
+            };
+            frames.push_back(match len {
+                0 => Waiting::Frame(frame),
+                len => Waiting::Part {
+                    frame,
+                    file: p.file.clone(),
+                    len,
                 },
             });
-            if p.kept || end >= p.bytes.len() {
+            offset += len as u64;
+            if p.kept || offset >= total {
                 break;
             }
-            offset = end;
         }
     }
     frames

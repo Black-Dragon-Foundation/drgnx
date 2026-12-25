@@ -1558,7 +1558,7 @@ does not parse.
 | `start` / `started` | hub → runner / back | the image, plain variables, the allowed hosts, the pinned names (`pins`, `[[name, address]]`, none from an older hub), the row parser; the unit |
 | `units-ask` / `units` / `units-plan` | hub → runner / back / hub → runner | a stage that keeps pass records per unit: before `start` the hub sends the stage's units command (empty: nothing to list); at the start of the job the runner runs it in the job's container and answers its output as `NAME DIR DEP…` lines (or an `err`); the hub keys the units, asks its records, and answers the command to run in its place, `skip` (every unit has a record: nothing runs, the attempt passes without its row expectations), or none (run the job as it is). A runner that does not know `units-ask` runs the job whole |
 | `log` | runner → hub | the offset, `at_ms` (the runner's clock when it first read the bytes: a chunk sent again after a redial keeps the time of its first read, `outbox::Stamps`; 0 from an older runner, which the hub reads as its own clock), then the bytes, read from the attempt's log file, never from a pipe |
-| `returned` | runner → hub | what the attempt gives back (`what`: `patch` or `outputs`), a chunk at its offset of its total, with the whole's sha256; the first chunk lists what was left out (`left`, `[[path, why]]`); `kept`: over its limit, no bytes, it stays on the runner |
+| `returned` | runner → hub | what the attempt gives back (`what`: `patch` or `outputs`), a chunk at its offset of its total, with the whole's sha256; the first chunk lists what was left out (`left`, `[[path, why]]`); `kept`: over its limit (outputs: `hofr::OUTPUTS_MAX`, 512 MiB, one constant for both sides), no bytes, it stays on the runner, and the stage's lines in the check's result say so; neither side holds the archive: the runner writes it to `returned.tar` and reads each piece when the link takes it, the hub writes the pieces to a file and hashes and unpacks that file, a part at a time (`eitri::in_parts`) |
 | `row` | runner → hub | a test row's name and verdict |
 | `key` | hub → runner | a key's name and value (below) |
 | `key-use` | runner → hub | the key a job asked for, and when |
@@ -2047,7 +2047,19 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   5 s, registers the bundles and the telemetry days, pins the job folders not yet collected and the bundles in use,
   adds the old bundles past `keep-newest`, plans, carries out, then sends a `disk` report of what changed.
 - **At a job's end.** The pass runs only when it is needed (`needs_pass`: free space below `clean_below` and the next
-  job's need, ours over `total`, or a kind over its budget).
+  job's need, ours over `total`, or a kind over its budget). A budget is a reason only when an item of its class may go
+  (`pass::may_go`: not in use, not kept, and idle, past its `keep` or `max-age`, or of a kind with a `max`): a share of
+  which nothing may go would start a pass at each job's end. The report of a job's end goes once: at the end of the pass
+  when one starts, else at the end of the reads.
+- **What no job's event takes** goes by a pass of its own (`Serve::upkeep_pass`): at `serve`'s start (an upgrade starts
+  it again, so its old bundle goes then, and the build folders from before the output pool), and when the telemetry
+  thread opens a new day's file (the days past `max-age` go, also while jobs run). This pass takes nothing else: at a
+  start the hub's pins are not heard yet, so the quota and the floor wait for a job's event, and an event that comes
+  while it runs stays owed. Tests: `a_start_takes_what_no_event_of_a_job_does`,
+  `a_new_telemetry_day_takes_the_old_days`, `a_disk_event_that_meets_an_upkeep_pass_runs_again_after_it`.
+- **A disk event that the guard's class refuses stays owed** (`event_owed`): the end of the guard's next call serves it
+  (test: `a_refused_disk_event_is_served_by_the_guards_next_turn`).
+- **Every pass ends with a `disk` report** (`Serve::guard_idle`), also one that planned nothing.
 - **On an order.** `evict` from the hub (only the user's `runner reclaim`) is planned again on the runner: each item
   goes through `apply`, which re-checks it (in use, not in the register, unknown) and answers in `evicted` with the
   order's number.
@@ -2070,7 +2082,9 @@ Its log, its result, its records and what it gives back (`returned.*`) stay for 
 outputs of collected jobs held 75 GiB for a day; 2026-12-25: seven `tmp` folders held 16 GB each.) The closed record is the
 memory: a `serve` that starts owes the scratch of every closed attempt, and its first look removes it. A removal that
 the guard's class refuses is owed (`Serve::scratch_owed`) to the look after the next call's end; one that fails on a file is
-logged, and a look tries again after 60 s. Tests: `a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records`,
+logged, and a look tries again after 60 s. The job's end read the folder's size with its scratch there, so the register
+reads it again when the scratch goes and the runner reports it (test: `a_job_folder_is_sized_again_when_its_scratch_goes`).
+Tests: `a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records`,
 `the_scratch_of_an_attempt_goes_when_the_hub_collects_it`, `the_scratch_of_a_closed_attempt_goes_after_a_restart`,
 `the_scratch_of_an_attempt_that_the_hub_dropped_goes`, `a_refused_removal_is_owed_and_runs_when_a_call_ends`.
 An admitted attempt joins the register as a job folder; a checkout as its slot and build dir. The admission writes the

@@ -191,6 +191,11 @@ fn run_with<R: Read + Send + 'static>(
                     return (0, "the hub did not read a call's answer");
                 }
             }
+            Ok(Event::TelemetryDay) => {
+                if s.telemetry_day() == Next::Stop {
+                    return (0, "the hub did not read a frame");
+                }
+            }
             Ok(Event::Telemetry(f)) => {
                 // an item's waiter is done when its `item-free` goes up
                 if let hofr::Frame::ItemFree { item } = &f {

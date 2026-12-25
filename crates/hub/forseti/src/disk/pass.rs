@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use super::plan::Df;
 use super::policy::{DiskPolicy, class_of};
-use super::{DiskItem, ItemKind};
+use super::{DiskItem, ItemKind, ItemState};
+use std::collections::BTreeSet;
 
 /// Why a pass runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +27,8 @@ pub enum Why {
     Budget { class: ItemKind },
     /// The hub ordered removals (its order number).
     Order { number: u64 },
+    /// What no job's event takes: at `serve`'s start, and at a new telemetry day.
+    Upkeep,
 }
 
 /// The pass.
@@ -93,10 +96,41 @@ pub fn step(s: &PassState, e: &Event) -> villa::Result<PassState> {
     })
 }
 
+/// Whether a pass can take I for its class's share at NOW: I is not in use (ACTIVE) or kept (PINNED), and it is idle,
+/// past its kind's `keep` or `max-age`, or of a kind with a hard `max`.
+pub fn may_go(
+    i: &DiskItem,
+    now: u64,
+    active: &BTreeSet<String>,
+    pinned: &BTreeSet<String>,
+    p: &DiskPolicy,
+) -> bool {
+    let age = now.saturating_sub(i.last_used);
+    let k = p.kind(i.kind);
+    match super::state_of(i, now, active, pinned, p) {
+        ItemState::Active => false,
+        _ if super::names(pinned, &i.id) || i.kind == ItemKind::Unknown => false,
+        state => {
+            state == ItemState::Evictable
+                || k.max.is_some()
+                || [k.keep_s, k.max_age_s]
+                    .into_iter()
+                    .flatten()
+                    .any(|limit| age >= limit)
+        }
+    }
+}
+
 /// Why a pass is due over ITEMS under POLICY with DF, for an admission that needs NEED more bytes: free space under the
 /// stop floor, or under `clean-below` (plus NEED); drgnx over `total` or the owner's quota; a class over its budget.
 /// None: nothing asks for one. Events call it (a job's end, a commit, a pull, a new slot, a new policy).
-pub fn why_due(items: &[DiskItem], policy: &DiskPolicy, df: Df, need: u64) -> Option<Why> {
+pub fn why_due(
+    items: &[DiskItem],
+    policy: &DiskPolicy,
+    df: Df,
+    need: u64,
+    may_go: &dyn Fn(&DiskItem) -> bool,
+) -> Option<Why> {
     if df.avail < policy.stop_floor {
         return Some(Why::Floor {
             free: df.avail,
@@ -132,6 +166,8 @@ pub fn why_due(items: &[DiskItem], policy: &DiskPolicy, df: Df, need: u64) -> Op
     // a class with no share has no budget to be over
     per_class.into_iter().find_map(|(class, bytes)| {
         let budget = policy.budget(class);
-        (budget > 0 && bytes > budget).then_some(Why::Budget { class })
+        // a class over its share of which no pass can take anything starts none: it would run again at each event
+        let takes = || items.iter().any(|i| class_of(i.kind) == class && may_go(i));
+        (budget > 0 && bytes > budget && takes()).then_some(Why::Budget { class })
     })
 }

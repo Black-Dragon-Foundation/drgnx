@@ -53,6 +53,29 @@ mod write;
 
 pub use commit::{Commit, commit_way, fast_commit_of};
 pub use extents::{Extents, tree_extents};
+/// The most bytes of a file that a part-wise copy holds at once.
+pub const PART: usize = 64 << 10;
+
+/// Every byte of FROM to EACH, in pieces of [`PART`] at most; how many. The one copy of a file of any size: no caller
+/// holds more of it than one piece.
+pub fn in_parts<E: From<io::Error>>(
+    from: &mut dyn io::Read,
+    mut each: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<u64, E> {
+    let mut part = vec![0; PART];
+    let mut n = 0;
+    loop {
+        match from.read(&mut part) {
+            Ok(0) => return Ok(n),
+            Ok(got) => {
+                each(&part[..got])?;
+                n += got as u64;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
 pub use lock::LockFile;
 pub use open::{Kind, Meta, Pinned};
 pub use token::{
@@ -349,6 +372,17 @@ pub fn write_regular(
     mode: u32,
 ) -> Result<(), FsError> {
     write::write_regular(dir, rel, bytes, mode)
+}
+
+/// [`write_regular`] of every byte of FROM, a part at a time ([`in_parts`]).
+pub fn write_regular_from(
+    _b: &Blocking,
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    from: &mut dyn io::Read,
+    mode: u32,
+) -> Result<(), FsError> {
+    write::write_regular_from(dir, rel, from, mode)
 }
 
 /// The temporary files of [`write_regular`] and its kin that a process left in the directory DIR when it was ended in a write

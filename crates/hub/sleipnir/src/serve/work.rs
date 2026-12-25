@@ -7,7 +7,7 @@ use super::attempts::{self, LOG, Meta};
 use super::calls::AttemptKey;
 use super::platform::Platform;
 use super::results::Starts;
-use super::{BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, SyncIn, note, now_s};
+use super::{BASE, CheckedOut, Config, PATCH_MAX, SyncIn, note, now_s};
 use crate::jobs::result::{ResultJson, StepEnd};
 use crate::linux::jobexec;
 use crate::sync::blobs::Store;
@@ -15,10 +15,11 @@ use crate::sync::mirror::Mirror;
 use crate::sync::outputs;
 use crate::sync::slot::{self, Overlay, SlotFamily};
 use forseti::{JobId, Kind, Limits, RunningJob, Verdict};
+use hofr::OUTPUTS_MAX;
 use hofr::{JobRef, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// A copy of what a call of `serve` reads of it: its config, the machine, the limits at the call and
@@ -73,7 +74,10 @@ pub(super) fn running_of(metas: &[Meta], current: impl Fn(&str) -> Option<u64>) 
 /// beside the attempt; KEPT when it is over its limit (then only named).
 pub(super) struct Returned {
     pub what: &'static str,
-    pub bytes: Vec<u8>,
+    /// Where it is, how long, and its hash: its bytes are read as the link takes them.
+    pub file: PathBuf,
+    pub total: u64,
+    pub sha256: Sha256,
     pub left: Vec<(String, String)>,
     pub kept: bool,
 }
@@ -473,41 +477,54 @@ impl Ctx {
         let copy = dir.join("tree");
         let unread = |e: io::Error| {
             (
-                Vec::new(),
+                Vec::<u8>::new(),
                 vec![(String::new(), format!("could not be read: {e}"))],
             )
         };
         let mut parts = Vec::new();
+        let told = |file: &Path, e: io::Error| {
+            annall::eline!("sleipnir serve: {}: {e}", file.display());
+        };
         if !spec.writes.is_empty() {
-            let c = returned::changes(b, &dir.join(BASE), &copy, &spec.writes)
+            let (bytes, left) = returned::changes(b, &dir.join(BASE), &copy, &spec.writes)
                 .map_or_else(unread, |c| (c.patch, c.left));
-            parts.push(("patch", "returned.patch", PATCH_MAX, c));
+            let file = dir.join("returned.patch");
+            if let Err(e) = eitri::replace_file(b, &file, &bytes) {
+                annall::eline!("sleipnir serve: {}: {e}", file.display());
+            }
+            parts.push(("patch", file, PATCH_MAX, left));
         }
-        let o = returned::outputs(b, &copy, &spec.outputs).map_or_else(unread, |o| (o.tar, o.left));
-        parts.push(("outputs", "returned.tar", OUTPUTS_MAX, o));
+        let file = dir.join("returned.tar");
+        let left = match returned::outputs(b, &copy, &spec.outputs, &file) {
+            Ok(o) => o.left,
+            Err(e) => {
+                // a part of an archive is no archive
+                annall::done(eitri::fs::remove_file(b, &file), "std::fs::remove_file");
+                unread(e).1
+            }
+        };
+        parts.push(("outputs", file, OUTPUTS_MAX, left));
         parts
             .into_iter()
-            .map(|(what, file, max, (bytes, left))| {
-                if let Err(e) = eitri::replace_file(
-                    b,
-                    std::path::Path::new(&dir.join(file)),
-                    AsRef::<[u8]>::as_ref(&bytes),
-                ) {
-                    annall::eline!("sleipnir serve: {}: {e}", dir.join(file).display());
-                }
-                let kept = bytes.len() as u64 > max;
+            .map(|(what, file, max, left)| {
+                let (total, sha256) = match eitri::fs::open(b, &file)
+                    .and_then(|mut f| Ok((f.metadata()?.len(), returned::sha256_of(&mut f)?)))
+                {
+                    Ok((total, sha)) => (total, Sha256(sha)),
+                    Err(e) => {
+                        told(&file, e);
+                        (0, Sha256(crate::sync::sha256(&[])))
+                    }
+                };
                 Returned {
                     what,
-                    bytes,
+                    file,
+                    total,
+                    sha256,
                     left,
-                    kept,
+                    kept: total > max,
                 }
             })
             .collect()
     }
-}
-
-/// The sha256 of a returned part, as its frames name it.
-pub(super) fn sha_of(bytes: &[u8]) -> Sha256 {
-    Sha256(crate::sync::sha256(bytes))
 }

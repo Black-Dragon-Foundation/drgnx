@@ -2639,3 +2639,216 @@ fn the_credit_window_stops_log_frames_while_pings_and_events_pass() {
     })
     .unwrap();
 }
+
+/// The disk reports among FRAMES.
+fn reports(frames: Vec<Frame>) -> Vec<forseti::disk::DiskReport> {
+    frames
+        .into_iter()
+        .filter_map(|f| match f {
+            Frame::Disk(r) => Some(*r),
+            _ => None,
+        })
+        .collect()
+}
+
+/// [D] (spec §6.3) A job's end reads the new sizes and the hub hears them, also when a class is over its budget and the
+/// pass that starts for it may remove nothing: the pass ends with a report too.
+#[test]
+fn a_pass_that_frees_nothing_still_reports_the_disk() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        let mut policy = forseti::disk::policy::builtin(1000 * GB, MachineRole::Dedicated);
+        policy.stop_floor = 1;
+        policy.clean_below = 1;
+        policy.quota = None;
+        policy.hash = "feed".into();
+        // a budget of 1000 bytes: any job folder is over it
+        policy.kinds.get_mut(&ItemKind::JobFolder).unwrap().share = 1e-9;
+        s.handle(
+            b,
+            Frame::DiskPolicy {
+                hash: "feed".into(),
+                policy: Box::new(policy),
+            },
+        );
+        // the folder is in use: no pass may remove it
+        s.handle(
+            b,
+            Frame::Pins {
+                pins: forseti::disk::Pins {
+                    active: ["jobs/x.1".to_string()].into(),
+                    ..Default::default()
+                },
+            },
+        );
+        put_of(b, d.path(), "jobs/x.1", ItemKind::JobFolder, 0, 0);
+        out.take();
+        assert!(s.disk_event() == Next::Go);
+        let sent = reports(out.take());
+        assert_eq!(sent.len(), 1, "a job's end reports once");
+        let last = sent.last().expect("a disk frame");
+        assert!(
+            last.items.iter().any(|i| i.id == "jobs/x.1" && i.bytes > 0),
+            "{:?}",
+            last.items
+        );
+        // a pass that starts all the same and plans nothing ends with a report too
+        assert!(s.guard_pass_now() == Next::Go);
+        assert_eq!(reports(out.take()).len(), 1, "the end of a pass");
+        assert!(
+            eitri::fs::is_dir(b, d.path().join("root/jobs/x.1")),
+            "nothing went"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] A job folder's size is read again when its scratch goes: it was read at the job's end, with the scratch there,
+/// and the hub hears the size that stays.
+#[test]
+fn a_job_folder_is_sized_again_when_its_scratch_goes() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        let folder = d.path().join("root/jobs/y.1");
+        put_of(b, d.path(), "jobs/y.1", ItemKind::JobFolder, 0, 0);
+        eitri::fs::create_dir_all(b, folder.join("tmp")).unwrap();
+        let big = vec![7u8; 4 << 20];
+        eitri::replace_file(b, &folder.join("tmp/big"), &big).unwrap();
+        assert!(s.disk_event() == Next::Go);
+        let size = |sent: Vec<forseti::disk::DiskReport>| {
+            sent.last()
+                .and_then(|r| r.items.iter().find(|i| i.id == "jobs/y.1"))
+                .map(|i| i.bytes)
+        };
+        let before = size(reports(out.take())).expect("the folder is reported");
+        assert!(before >= 4 << 20, "{before}");
+        s.scratch_owed.insert(folder, vec!["tmp".into()]);
+        assert!(s.remove_gone() == Next::Go);
+        let after = size(reports(out.take())).expect("the folder is reported again");
+        assert!(after < 1 << 20, "{after}");
+    })
+    .unwrap();
+}
+
+/// [D] What no job's event takes is taken at `serve`'s start: an old runner bundle and a build folder from before the
+/// output pool.
+#[test]
+fn a_start_takes_what_no_event_of_a_job_does() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        let legacy = d.path().join("root/slots-target/from-before");
+        eitri::fs::create_dir_all(b, &legacy).unwrap();
+        eitri::replace_file(b, &legacy.join("f"), b"bytes").unwrap();
+        // the running bundle and two older ones: the newest older one stays
+        s.bundle = "v3".into();
+        let bundle = |name: &str| d.path().join("root/bin").join(name);
+        for (name, mtime) in [("v1", Some(1)), ("v2", Some(2)), ("v3", None)] {
+            eitri::fs::create_dir_all(b, bundle(name)).unwrap();
+            eitri::replace_file(b, &bundle(name).join("sleipnir"), b"bytes").unwrap();
+            let Some(secs) = mtime else { continue };
+            let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            let dir = eitri::fs::open(b, bundle(name)).unwrap();
+            dir.set_times(std::fs::FileTimes::new().set_modified(when))
+                .unwrap();
+        }
+        hello(b, &mut s);
+        assert!(!eitri::fs::present(b, bundle("v1")), "the old bundle goes");
+        assert!(eitri::fs::present(b, bundle("v2")), "the one before stays");
+        assert!(!eitri::fs::present(b, &legacy), "the start's pass");
+        assert!(!reports(out.take()).is_empty());
+    })
+    .unwrap();
+}
+
+/// [D] A new telemetry day takes the days past `max-age`, also while a job runs.
+#[test]
+fn a_new_telemetry_day_takes_the_old_days() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        offer(b, &mut s);
+        assert!(!s.live.is_empty(), "a job runs: {:?}", out.take());
+        let old = d.path().join("root/telemetry/2020-01-01.bin");
+        eitri::fs::create_dir_all(b, old.parent().unwrap()).unwrap();
+        eitri::replace_file(b, &old, b"records").unwrap();
+        assert!(s.telemetry_day() == Next::Go);
+        assert!(!eitri::fs::present(b, &old), "the old day is gone");
+    })
+    .unwrap();
+}
+
+/// [D] A disk event that reads while an upkeep pass starts is not lost: that pass does not enforce the quota.
+#[test]
+fn a_disk_event_that_meets_an_upkeep_pass_runs_again_after_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        put_of(b, d.path(), "artifacts/a", ItemKind::Artifact, 0, 4 << 30);
+        put_of(b, d.path(), "artifacts/b", ItemKind::Artifact, 1, 4 << 30);
+        let (mut s, out, calls, _) = serve(b, d.path());
+        {
+            let mut calls = saman::lock(&calls);
+            (calls.quota_gb, calls.disk_used) = (Some(5), Some(7 << 30));
+        }
+        hello(b, &mut s);
+        out.take();
+        s.calls.defer();
+        let pending = |s: &Serve<Out>, label: &str| {
+            s.calls
+                .pending()
+                .into_iter()
+                .find_map(|(id, l, _)| (l == label).then_some(id))
+        };
+        assert!(s.disk_event() == Next::Go);
+        assert!(s.telemetry_day() == Next::Go);
+        let run = |s: &mut Serve<Out>, label: &str| {
+            let id = pending(s, label).expect("the call");
+            let (_, work) = s.calls.take_deferred(id, true).unwrap();
+            let done = work(b);
+            assert!(s.call_done(b, id, Ok(done)) == Next::Go);
+        };
+        run(&mut s, "disk-event");
+        run(&mut s, "guard");
+        assert!(
+            pending(&s, "disk-event").is_some(),
+            "the quota's event runs"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] A disk event that the guard's class refuses is not lost: the end of the guard's next call serves it.
+#[test]
+fn a_refused_disk_event_is_served_by_the_guards_next_turn() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        s.calls.defer();
+        let pending = |s: &Serve<Out>, label: &str| {
+            s.calls
+                .pending()
+                .into_iter()
+                .find_map(|(id, l, _)| (l == label).then_some(id))
+        };
+        assert!(s.disk_event() == Next::Go);
+        let refused = pending(&s, "disk-event").expect("the event's call");
+        drop(s.calls.take_deferred(refused, false).unwrap());
+        let full = villa::Error::refused("the class is full");
+        assert!(s.call_done(b, refused, Err(full)) == Next::Go);
+        assert_eq!(pending(&s, "disk-event"), None, "no spin while it is full");
+        assert!(s.guard_timer() == Next::Go);
+        let timer = pending(&s, "guard-timer").expect("the check's call");
+        let (_, work) = s.calls.take_deferred(timer, true).unwrap();
+        let done = work(b);
+        assert!(s.call_done(b, timer, Ok(done)) == Next::Go);
+        assert!(pending(&s, "disk-event").is_some(), "the owed event runs");
+    })
+    .unwrap();
+}

@@ -1400,7 +1400,6 @@ impl Queue {
     /// starts it afresh (and writes what was left out, or that it was kept on the runner), the last is checked against
     /// its size and sha256 before it becomes the whole. A piece that doesn't follow on is refused.
     fn returned_piece(&self, b: &saman::Blocking, r: &JobRef, p: Piece<'_>) -> std::io::Result<()> {
-        use sha2::Digest;
         use std::io::{Error, ErrorKind};
         if !matches!(p.what, "patch" | "outputs") {
             return Err(Error::new(
@@ -1441,8 +1440,10 @@ impl Queue {
         if p.offset + (p.bytes.len() as u64) < p.total {
             return Ok(());
         }
-        let whole = eitri::fs::read(b, &part)?;
-        if whole.len() as u64 != p.total || sha2::Sha256::digest(&whole)[..] != p.sha256.0[..] {
+        let mut whole = eitri::fs::open(b, &part)?;
+        if whole.metadata()?.len() != p.total
+            || sleipnir::sync::returned::sha256_of(&mut whole)? != p.sha256.0
+        {
             annall::done(eitri::fs::remove_file(b, &part), "std::fs::remove_file");
             return Err(Error::new(
                 ErrorKind::InvalidData,

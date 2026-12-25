@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::results::Starts;
 use super::work::Ctx;
 use super::{Next, Serve, calls};
-use crate::sync::register::Register;
+use crate::sync::register::{Change, Register, epoch_s};
 use crate::sync::{guard, results as store};
 
 /// The scratch of closed attempts: the names in each attempt's folder ([`super::attempts::scratch`]).
@@ -22,6 +22,8 @@ pub(super) struct Gone {
     folders: usize,
     /// The lock file of each folder that a process still holds.
     held: Vec<PathBuf>,
+    /// The attempt folders that lost scratch: their size is read again.
+    emptied: usize,
     /// The scratch that a file error kept.
     kept: Scratch,
     /// A file error kept a folder: no event says that it is over.
@@ -33,7 +35,9 @@ impl Ctx {
     /// no result has ([`store::sweep`]) and the folders of the old output pool ([`store::empty_old_pool`]).
     pub(super) fn remove_gone(&self, b: &saman::Blocking, scratch: Scratch) -> Gone {
         let mut out = Gone::default();
+        let mut emptied = Vec::new();
         for (dir, names) in scratch {
+            emptied.push(dir.clone());
             let stays = |name: &PathBuf| match guard::remove_beneath(b, &dir, name) {
                 Ok(()) => false,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => false,
@@ -70,7 +74,30 @@ impl Ctx {
                 out.failed = true;
             }
         }
+        out.emptied = emptied.len();
+        self.size_again(b, &emptied);
         out
+    }
+
+    /// The register reads the sizes of the job folders DIRS again: they were read at the job's end, with the scratch there.
+    /// A `serve` that ends before this owes the same scratch at its next start, and marks them then.
+    fn size_again(&self, b: &saman::Blocking, dirs: &[PathBuf]) {
+        if dirs.is_empty() {
+            return;
+        }
+        let marked = Register::open(b, &self.cfg.root).and_then(|mut reg| {
+            for dir in dirs {
+                let Ok(rel) = dir.strip_prefix(&self.cfg.root) else {
+                    continue;
+                };
+                let id = rel.display().to_string();
+                if reg.get(&id).is_some() {
+                    reg.transition(b, &id, Change::Measuring, epoch_s())?;
+                }
+            }
+            Ok(())
+        });
+        super::note("the disk register", marked);
     }
 }
 
@@ -125,8 +152,10 @@ impl<W: io::Write + 'static> Serve<W> {
 
     /// The end DONE of a removal that had the scratch OWED.
     pub(super) fn gone(&mut self, owed: Scratch, done: villa::Result<Gone>) -> Next {
+        let (mut emptied, mut ran) = (0, false);
         match done {
             Ok(gone) => {
+                (emptied, ran) = (gone.emptied, true);
                 if gone.folders > 0 {
                     annall::eline!(
                         "sleipnir serve: outputs-gone: {} finished folders removed",
@@ -150,6 +179,15 @@ impl<W: io::Write + 'static> Serve<W> {
                 self.look_due = true;
                 self.look_refused = true;
             }
+        }
+        // the folders that lost scratch are sized now and the hub hears it: a disk event
+        let event = match (emptied, ran) {
+            (0, true) => self.owed_event(),
+            (0, false) => Next::Go,
+            _ => self.disk_event(),
+        };
+        if event == Next::Stop {
+            return Next::Stop;
         }
         if self.gone_again {
             return self.remove_gone();
