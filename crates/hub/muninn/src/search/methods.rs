@@ -18,6 +18,7 @@
 //!   import, is refused.
 
 mod anchors;
+mod can_answer;
 mod commits;
 mod denied;
 mod embedder;

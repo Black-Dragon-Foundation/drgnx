@@ -968,3 +968,43 @@ fn an_empty_answer_without_a_grammar_says_that_it_is_not_known() {
     );
     assert!(usages.contains("\nno usages\n"), "{usages}");
 }
+
+/// Nothing found in an index that is not complete is not a "no" either: the first line says so, for a structural answer and
+/// for a search. What only the editor's unsaved text lacks does not take the saved files' answer back.
+#[test]
+fn an_empty_answer_from_an_index_that_is_not_complete_says_so() {
+    let answers = |why: &str, files: Value| {
+        let mut view = view();
+        view["lags"] = json!([{"why": why, "files": files, "more": 0}]);
+        let symbols = json!({"matched": "exact", "symbols": [],
+            "fresh": {"files_pending": 0, "view": view}});
+        let found = json!({
+            "hits": [], "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0,
+                "built_from": ""},
+            "lag_line": "", "view": view, "epoch": 0, "complete": true, "exact": [], "moved": [],
+        });
+        [
+            render_symbols(&serde_json::from_value(symbols).unwrap()),
+            super::render(&serde_json::from_value(found).unwrap()),
+        ]
+    };
+    for text in answers("base-pass", json!([])) {
+        assert!(
+            text.starts_with(
+                "not known: the index is not complete: the base's pass has not ended\n"
+            ),
+            "{text}"
+        );
+    }
+    for text in answers("owed", json!(["a.rs"])) {
+        assert!(
+            text.starts_with(
+                "not known: the index is not complete: saved files not parsed yet: a.rs\n"
+            ),
+            "{text}"
+        );
+    }
+    let [symbols, found] = answers("editor-unread", json!([]));
+    assert!(symbols.starts_with("no definitions\n"), "{symbols}");
+    assert!(found.starts_with("no results\n"), "{found}");
+}

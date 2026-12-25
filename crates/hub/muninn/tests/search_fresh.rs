@@ -2007,3 +2007,105 @@ fn new_settings_take_rows_and_vectors_out_at_the_open() {
     })
     .unwrap()
 }
+
+// ---- Whether a question can be answered now ----
+
+/// A project says yes only for what its rows hold now, and why not in words: the grammar of the files' language is there,
+/// the base's passes and the checkout's checks are through, the files are in the view, and none of them waits for a pass.
+/// It reads the state alone: each "no" stays a "no" until something else brings the rows up.
+#[test]
+fn a_project_says_whether_its_rows_can_answer_a_question() {
+    use muninn::index::{AnswerOp, CanAnswer};
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            eitri::fs::write(b, fx.root.join("notes.txt"), "words\n").unwrap();
+            git(b, &fx.root, &["add", "-A"]);
+            git(b, &fx.root, &["commit", "-q", "-m", "words"]);
+            let of = async |root: &Path, op, path: &str| {
+                let q = CanAnswer {
+                    root: root.to_path_buf(),
+                    op,
+                    paths: if path.is_empty() {
+                        vec![]
+                    } else {
+                        vec![path.into()]
+                    },
+                    names: Vec::new(),
+                };
+                fx.p.can_answer(&q).await.unwrap()
+            };
+            let ask = async |op, path: &str| of(&fx.root, op, path).await;
+            let no = async |op, path: &str, why: &str| {
+                let said = ask(op, path).await.expect_err(why);
+                assert!(said.contains(why), "{why}: {said}");
+            };
+            let alpha = "core/alpha.el";
+
+            // nobody watches the files: the rows can be older than they are
+            no(AnswerOp::Search, alpha, "not complete").await;
+            let tx = watched_proved(b, &fx.p);
+            no(AnswerOp::Search, alpha, "not complete").await;
+            joined(&fx.p).await;
+            for (op, path) in [
+                (AnswerOp::Search, ""),
+                (AnswerOp::Search, "notes.txt"),
+                (AnswerOp::Read, alpha),
+                (AnswerOp::Outline, alpha),
+                (AnswerOp::Symbols, "core/"),
+                (AnswerOp::Usages, ""),
+            ] {
+                assert_eq!(ask(op, path).await, Ok(()), "{op:?} {path}");
+            }
+            no(AnswerOp::Outline, "notes.txt", "no definitions").await;
+            no(AnswerOp::Search, "core/none.el", "core/none.el").await;
+            // a name that begins as the folder does is not in it
+            no(AnswerOp::Search, "cor", "cor").await;
+
+            // a save that came in and is in no row yet, then one that waits for its pass
+            append(b, &fx.root, alpha, SUITCASE);
+            heard(&fx.p, &tx, saved(alpha)).await;
+            no(AnswerOp::Outline, alpha, "not complete").await;
+            fx.p.view_for(&fx.root, false).await.unwrap();
+            assert_eq!(ask(AnswerOp::Outline, alpha).await, Ok(()));
+            let waits = [alpha.to_owned()];
+            hrafn::state::mark_dirty(fx.p.store(), &waits, hrafn::state::Cause::Edit, 1)
+                .await
+                .unwrap();
+            no(AnswerOp::Outline, alpha, alpha).await;
+            no(AnswerOp::Symbols, "", alpha).await;
+            assert_eq!(ask(AnswerOp::Outline, "core/beta.el").await, Ok(()));
+            assert_eq!(dirty(&fx.p).await, [alpha], "the question ran no pass");
+            fx.p.refresh_now().await.unwrap();
+
+            // a worktree has rows of its own, and the first question about it makes them
+            let tree = fx.root.with_file_name("tree");
+            let named = tree.to_str().unwrap();
+            git(b, &fx.root, &["worktree", "add", "-q", "-b", "w", named]);
+            let said = of(&tree, AnswerOp::Outline, alpha).await;
+            assert!(said.is_err_and(|e| e.contains("not complete")));
+            assert!(fx.p.tree_status().await.unwrap().is_empty());
+            fx.p.view_for(&tree, false).await.unwrap();
+            fx.p.settle_trees().await;
+            fx.p.view_for(&tree, false).await.unwrap();
+            assert_eq!(of(&tree, AnswerOp::Outline, alpha).await, Ok(()));
+
+            // no grammar: the words answer, the definitions do not
+            let none = hrafn::chunk::ParserSet::text_only();
+            fx.p.store().parsers().replace(none);
+            no(AnswerOp::Search, alpha, "not complete").await;
+            fx.p.refresh_now().await.unwrap();
+            for op in [AnswerOp::Search, AnswerOp::Read] {
+                assert_eq!(ask(op, alpha).await, Ok(()), "{op:?}");
+            }
+            for (op, path) in [
+                (AnswerOp::Outline, alpha),
+                (AnswerOp::Symbols, "core"),
+                (AnswerOp::Usages, ""),
+            ] {
+                no(op, path, "no grammar for elisp,").await;
+            }
+        })
+    })
+    .unwrap()
+}

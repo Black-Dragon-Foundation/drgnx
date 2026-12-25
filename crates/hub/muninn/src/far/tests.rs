@@ -11,7 +11,9 @@ use crate::host::{
     Anchored, Host, OpenFail, ProjectIs, ProjectMove, Providers, Reopen, Unknown, VectorsProvider,
     WhichProject,
 };
-use crate::index::{Asked, EmbedAsk, EmbedTexts, Index, IndexState, LocalModel, LocalModels};
+use crate::index::{
+    AnswerOp, Asked, CanAnswer, EmbedAsk, EmbedTexts, Index, IndexState, LocalModel, LocalModels,
+};
 use crate::search::history::graph::CommitLinks;
 use bifrost::engine::SpendRow;
 use hattr::host::Reader;
@@ -951,6 +953,13 @@ impl Index for ScriptedIndex {
         self.note(("add_tree", id, epoch, tree));
         ready(self.script.yes)
     }
+    fn can_answer(&self, q: CanAnswer) -> Boxed<'_, Result<(), String>> {
+        self.note(("can_answer", q));
+        ready(match self.script.yes {
+            true => Ok(()),
+            false => Err(self.script.text.clone()),
+        })
+    }
     fn local_models(&self) -> Boxed<'_, LocalModels> {
         self.note("local_models");
         ready(LocalModels {
@@ -1041,6 +1050,13 @@ async fn each_index_answer(index: &dyn Index, s: &Script) -> Vec<String> {
     let p = json!({"root": "/projects/a", "names": s.names, "match": "exact"});
     let p = serde_json::from_value(p).unwrap();
     out.push(format!("{:?}", index.definitions(p).await));
+    let q = CanAnswer {
+        root: at.to_owned(),
+        op: AnswerOp::Outline,
+        paths: s.names.clone(),
+        names: vec![text.clone()],
+    };
+    out.push(format!("{:?}", index.can_answer(q).await));
     out.push(format!("{:?}", index.state().await));
     out.push(format!("{:?}", index.open(at).await));
     out.push(format!("{:?}", index.events(&text, epoch).await.is_some()));
