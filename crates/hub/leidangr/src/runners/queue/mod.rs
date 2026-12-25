@@ -1041,11 +1041,10 @@ fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<H
             // a start that found its slot and images in place reused a folder; the epoch is the slot's key. A job that
             // borrows no kept output folder reused nothing, so its run is cold (held-inputs findings, P3: one run makes
             // its key known, and it is sized by its use, not as a probe). A start on its build's result is always warm
-            reuse: if forseti::named_start(spec) {
-                forseti::history::Reuse::SameEpoch
-            } else if in_place
-                && !spec.derived.outputs.is_empty()
-                && spec.derived.outputs_mode != forseti::OutputsMode::Scratch
+            reuse: if forseti::named_start(spec)
+                || (in_place
+                    && !spec.derived.outputs.is_empty()
+                    && spec.derived.outputs_mode != forseti::OutputsMode::Scratch)
             {
                 forseti::history::Reuse::SameEpoch
             } else {
