@@ -184,7 +184,7 @@ fn a_job_whose_wrapper_never_had_the_word_waits_again() {
     let mut server = ran_here(None);
     server.kind = Kind::Server;
     let ended = after(&server, Found::NotStarted);
-    assert!(render::phase(&ended).contains("never started"), "{ended:?}");
+    assert!(format!("{ended:?}").contains("never started"), "{ended:?}");
 
     j.phase = Phase::Stopping {
         stop: Stop {

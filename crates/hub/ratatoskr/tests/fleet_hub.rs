@@ -85,7 +85,7 @@ fn a_scope_ends_a_job_past_its_time_box_with_no_hub() {
 }
 
 /// What `services/list` says of the jobs service, once it runs as another process than NOT.
-fn jobs_service(b: &saman::Blocking, socket: &Path, not: u64) -> u64 {
+pub(crate) fn jobs_service(b: &saman::Blocking, socket: &Path, not: u64) -> u64 {
     skuld::wait_until("the jobs service runs", 60, || {
         let listed = ask(b, socket, "services/list", json!({}))?;
         let all = listed["result"]["services"].as_array()?;
@@ -107,7 +107,7 @@ fn sleeper(b: &saman::Blocking, seconds: &str) -> Option<i32> {
         })
 }
 
-fn read_of(b: &saman::Blocking, pid: i32, file: &str) -> String {
+pub(crate) fn read_of(b: &saman::Blocking, pid: i32, file: &str) -> String {
     eitri::fs::read_to_string(b, format!("/proc/{pid}/{file}")).unwrap_or_default()
 }
 
@@ -118,7 +118,10 @@ fn read_of(b: &saman::Blocking, pid: i32, file: &str) -> String {
 fn a_job_goes_on_when_its_jobs_service_is_killed_two_times() {
     saman::entry(|b| {
         assert!(unit::systemd_user(b), "a user systemd (the fake runner's)");
-        let root = Root::new(b);
+        let mut root = Root::new(b);
+        // the runner's own runtime folder, where its user systemd answers: a hub without it starts its jobs in no scope
+        let runtime = stig::var(stig::SYSTEM_RUNTIME_VAR).expect("a user systemd's runtime folder");
+        root.extra.push((stig::SYSTEM_RUNTIME_VAR.into(), runtime));
         let socket = root.socket(b);
         let mut hub = Hub::start_from(b, Path::new(HUB), &root, 1, &[]);
         hub.wait_ready(b, &socket);
@@ -157,59 +160,6 @@ fn a_job_goes_on_when_its_jobs_service_is_killed_two_times() {
             sleeper(b, "86123").is_none().then_some(())
         });
         hub.end(b);
-    })
-    .unwrap();
-}
-
-/// J7 item 7: the jobs service is killed two times, and then ends as the kernel ends a process when memory runs out,
-/// which takes the service and nothing of a job; the check of a project goes through all three and ends green, its job
-/// run one time on its runner.
-#[test]
-#[ignore = "fleet"]
-fn a_check_ends_green_over_three_ends_of_the_jobs_service() {
-    saman::entry(|b| {
-        let on = crate::fleet_real_path::on_a_runner_in(b, Root::new(b));
-        let pack = format!(
-            "jobs = 1\nproject = \"kills\"\ndefault-pipeline = \"all\"\n\n[toolchains.base]\nimage = \"{}\"\n\n\
-             [[stage]]\nname = \"ok\"\ntoolchain = \"base\"\nrun = [\"sleep\", \"90\"]\ninputs = [\"README\"]\n\n\
-             [pipelines]\nall = [\"ok\"]\n",
-            on.image
-        );
-        let files = [("README", "kills\n"), (".drgnx/jobs.toml", pack.as_str())];
-        let wt = on.project(b, "kills", &files);
-        let socket = on.root.socket(b);
-        let words = ["jobs", "check", wt.to_str().unwrap(), "tag=kills"];
-        let (rc, text) = crate::fleet_real_path::cli(b, &on.root, &on.bin, &wt, &words);
-        assert_eq!(rc, 0, "{text}");
-        let runs = |b: &saman::Blocking| {
-            let listed = ask(b, &socket, "exec/list", json!({}))?;
-            let all = listed["result"]["jobs"].as_array()?;
-            all.iter()
-                .any(|j| j["tag"] == "kills" && j["status"] == "running")
-                .then_some(())
-        };
-        skuld::wait_until("the check's job runs", 300, || runs(b));
-        let mut pid = jobs_service(b, &socket, 0);
-        for end in 1..=3 {
-            // the service is the one that the kernel picks when memory runs out: its value is above the hub's
-            let score = |pid: u64| {
-                let pid = i32::try_from(pid).expect("a pid");
-                let text = read_of(b, pid, "oom_score_adj");
-                text.trim().parse::<i32>().expect("a value")
-            };
-            assert!(score(pid) > score(u64::from(on.hub.pid())), "end {end}");
-            let gone = i32::try_from(pid).expect("a pid");
-            // SAFETY: a signal to the process that the hub names as its jobs service; no memory is touched
-            assert_eq!(unsafe { libc::kill(gone, libc::SIGKILL) }, 0);
-            pid = jobs_service(b, &socket, pid);
-            skuld::wait_until("the job runs on", 120, || runs(b));
-        }
-        let (_out, results) = on.check(b, &wt, "kills", &[]);
-        assert_eq!(results, ["ok rc=0"]);
-        let (_root, store, ran) = on.end(b);
-        assert_eq!(ran.len(), 1, "one job ran on rone: {:?}", store.jobs());
-        let job = store.jobs().into_iter().find(|j| j.id == ran[0]).unwrap();
-        assert_eq!(job.attempt, 1, "{:?}", job.phase);
     })
     .unwrap();
 }

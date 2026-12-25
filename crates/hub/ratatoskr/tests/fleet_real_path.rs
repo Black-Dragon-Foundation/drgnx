@@ -14,8 +14,9 @@
 //! build made. A missing share, hub binary or image fails the row: never a skip.
 #![cfg(target_os = "linux")]
 
-use crate::support::{BIN, Hub, Root};
+use crate::support::{BIN, Hub, Root, ask};
 use holl::runners::job::{Kind, Phase, Site, Store};
+use serde_json::json;
 use std::path::{Path, PathBuf};
 
 /// `ssh -F <harness config> r1 SCRIPT`'s stdout; panics when it fails.
@@ -118,9 +119,9 @@ pub(crate) fn hub_log(b: &saman::Blocking, root: &Root) -> String {
 pub(crate) struct OnR1 {
     pub(crate) root: Root,
     pub(crate) bin: PathBuf,
-    pub(crate) hub: Hub,
+    hub: Hub,
     /// The runner's base image by digest, and that digest.
-    pub(crate) image: String,
+    image: String,
     digest: String,
     /// The runner's folder on r1.
     runner_root: String,
@@ -230,12 +231,7 @@ pub(crate) fn on_a_runner_in(b: &saman::Blocking, mut root: Root) -> OnR1 {
 
 impl OnR1 {
     /// A git project NAME of FILES (path, text), linted, added to the hub and with the base image allowed; its folder.
-    pub(crate) fn project(
-        &self,
-        b: &saman::Blocking,
-        name: &str,
-        files: &[(&str, &str)],
-    ) -> PathBuf {
+    fn project(&self, b: &saman::Blocking, name: &str, files: &[(&str, &str)]) -> PathBuf {
         let wt = self.root.dir.path().join(name);
         for (path, text) in files {
             let path = wt.join(path);
@@ -268,7 +264,7 @@ impl OnR1 {
 
     /// `jobs check` of WT with STAGES under TAG, which must pass: the folder of its logs and its summary's lines of results
     /// (they come first, then the lines of the phases' times).
-    pub(crate) fn check(
+    fn check(
         &self,
         b: &saman::Blocking,
         wt: &Path,
@@ -329,6 +325,64 @@ impl OnR1 {
         ran.sort();
         (self.root, store, ran)
     }
+}
+
+/// J7 item 7: the jobs service is killed two times, and then ends as the kernel ends a process when memory runs out,
+/// which takes the service and nothing of a job; the check of a project goes through all three and ends green, its job
+/// run one time on its runner.
+#[test]
+#[ignore = "fleet"]
+fn a_check_ends_green_over_three_ends_of_the_jobs_service() {
+    saman::entry(|b| {
+        let mut root = Root::new(b);
+        // a runner is added, and a check of a slow stage goes through three ends of the service
+        root.hung_after = std::time::Duration::from_secs(900);
+        let on = on_a_runner_in(b, root);
+        let pack = format!(
+            "jobs = 1\nproject = \"kills\"\ndefault-pipeline = \"all\"\n\n[toolchains.base]\nimage = \"{}\"\n\n\
+             [[stage]]\nname = \"ok\"\ntoolchain = \"base\"\nrun = [\"sleep\", \"90\"]\ninputs = [\"README\"]\n\n\
+             [pipelines]\nall = [\"ok\"]\n",
+            on.image
+        );
+        let files = [("README", "kills\n"), (".drgnx/jobs.toml", pack.as_str())];
+        let wt = on.project(b, "kills", &files);
+        let socket = on.root.socket(b);
+        let w = wt.to_str().unwrap();
+        // the CLI follows a check to its end unless it is told to start it and return
+        let words = ["jobs", "check", w, "tag=kills", "--detach"];
+        let (rc, text) = cli(b, &on.root, &on.bin, &wt, &words);
+        assert_eq!(rc, 0, "{text}");
+        let runs = |b: &saman::Blocking| {
+            let listed = ask(b, &socket, "exec/list", json!({}))?;
+            let all = listed["result"]["jobs"].as_array()?;
+            all.iter()
+                .any(|j| j["tag"] == "kills" && j["status"] == "running")
+                .then_some(())
+        };
+        skuld::wait_until("the check's job runs", 300, || runs(b));
+        let mut pid = crate::fleet_hub::jobs_service(b, &socket, 0);
+        for end in 1..=3 {
+            // the service is the one that the kernel picks when memory runs out: its value is above the hub's
+            let score = |pid: u64| {
+                let pid = i32::try_from(pid).expect("a pid");
+                let text = crate::fleet_hub::read_of(b, pid, "oom_score_adj");
+                text.trim().parse::<i32>().expect("a value")
+            };
+            assert!(score(pid) > score(u64::from(on.hub.pid())), "end {end}");
+            let gone = i32::try_from(pid).expect("a pid");
+            // SAFETY: a signal to the process that the hub names as its jobs service; no memory is touched
+            assert_eq!(unsafe { libc::kill(gone, libc::SIGKILL) }, 0);
+            pid = crate::fleet_hub::jobs_service(b, &socket, pid);
+            skuld::wait_until("the job runs on", 120, || runs(b));
+        }
+        let (_out, results) = on.check(b, &wt, "kills", &[]);
+        assert_eq!(results, ["ok rc=0"]);
+        let (_root, store, ran) = on.end(b);
+        assert_eq!(ran.len(), 1, "one job ran on rone: {:?}", store.jobs());
+        let job = store.jobs().into_iter().find(|j| j.id == ran[0]).unwrap();
+        assert_eq!(job.attempt, 1, "{:?}", job.phase);
+    })
+    .unwrap();
 }
 
 /// What the row's stage prints on the runner.
