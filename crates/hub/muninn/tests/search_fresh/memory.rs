@@ -1,0 +1,210 @@
+//! MEASUREMENT (2026-12-25, not to be kept as it is): what one project's search holds: after the index, after its
+//! vectors, at rest, what a trim gives back, after the close; and the first question after the memory was pushed out.
+
+use super::*;
+
+const FILES: usize = 400;
+const FUNCTIONS: usize = 50;
+const WIDE: usize = 1024;
+
+/// A vector of WIDE numbers from the text, so no two texts share one.
+fn wide(text: &str) -> Vec<f32> {
+    let mut x = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let mut v: Vec<f32> = (0..WIDE)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % 2001) as f32 / 1000.0 - 1.0
+        })
+        .collect();
+    let norm = v.iter().map(|n| n * n).sum::<f32>().sqrt();
+    v.iter_mut().for_each(|n| *n /= norm);
+    v
+}
+
+fn wide_ident() -> Identity {
+    let mut r = builtin_record(&TEST_TINY, EMBED_TEXT_VERSION);
+    r.model_id = "wide".into();
+    r.dims = WIDE as u32;
+    Identity::new(r, "wide")
+}
+
+struct Wide(Identity);
+
+impl Source for Wide {
+    fn id(&self) -> &str {
+        "wide"
+    }
+    fn kind(&self) -> SourceKind {
+        SourceKind::Own
+    }
+    fn identity(&self) -> Option<Identity> {
+        Some(self.0.clone())
+    }
+    fn may_send_text(&self) -> bool {
+        true
+    }
+    fn max_batch(&self) -> usize {
+        256
+    }
+    fn lookup<'a>(
+        &'a self,
+        _kind: KeyKind,
+        keys: &'a [[u8; 32]],
+    ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
+        Box::pin(async move { Ok(vec![None; keys.len()]) })
+    }
+    fn embed<'a>(
+        &'a self,
+        items: &'a [Item],
+        _overriding: bool,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        Box::pin(async move { Ok(items.iter().map(|(_, _, t)| wide(t)).collect()) })
+    }
+    fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {
+        Box::pin(async move { Ok(self.0.clone()) })
+    }
+}
+
+fn proc_file(b: &saman::Blocking, name: &str) -> String {
+    let path = format!("/proc/{}/{name}", std::process::id());
+    eitri::read_string(b, Path::new(&path), eitri::SMALL_FILE).unwrap()
+}
+
+/// A field of this process's status, in MiB.
+fn status_mib(b: &saman::Blocking, field: &str) -> u64 {
+    let text = proc_file(b, "status");
+    let line = text.lines().find(|l| l.starts_with(field)).unwrap();
+    line.split_whitespace()
+        .nth(1)
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap()
+        / 1024
+}
+
+/// `RssAnon` and `VmSwap`, in MiB.
+fn held(b: &saman::Blocking) -> (u64, u64) {
+    (status_mib(b, "RssAnon:"), status_mib(b, "VmSwap:"))
+}
+
+fn trim() {
+    // SAFETY: it only gives the allocator's free pages back.
+    unsafe { libc::malloc_trim(0) };
+}
+
+/// Asks the kernel to push every private writable mapping with no file behind it out to swap.
+fn push_out(b: &saman::Blocking) {
+    for line in proc_file(b, "maps").lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(range), Some(perms)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let name = parts.nth(3).unwrap_or("");
+        if !perms.starts_with("rw")
+            || !perms.ends_with('p')
+            || !(name.is_empty() || name == "[heap]")
+        {
+            continue;
+        }
+        let Some((from, to)) = range.split_once('-') else {
+            continue;
+        };
+        let (Ok(from), Ok(to)) = (
+            usize::from_str_radix(from, 16),
+            usize::from_str_radix(to, 16),
+        ) else {
+            continue;
+        };
+        // SAFETY: MADV_PAGEOUT changes no byte: the pages come back as they were at the next touch.
+        unsafe { libc::madvise(from as *mut libc::c_void, to - from, libc::MADV_PAGEOUT) };
+    }
+}
+
+async fn timed_ask(p: &Project, id: &Identity) -> (Duration, usize) {
+    let cache = p.cache(id).await.unwrap();
+    let q = Query {
+        text: "where is the luggage packed".into(),
+        scope: Scope::Code,
+        k: 10,
+        path_weight: hrafn::query::PATH_WEIGHT,
+        dir_weight: hrafn::query::DIR_WEIGHT,
+    };
+    let vector = wide("where is the luggage packed");
+    let from = stund::real::instant();
+    let answer = hrafn::search(
+        p.store(),
+        &q,
+        hrafn::View::Base,
+        Some((&cache, vector.as_slice())),
+        &hrafn::now_with(|_, _| None),
+    )
+    .await
+    .unwrap();
+    (from.elapsed(), answer.hits.len())
+}
+
+#[test]
+fn what_one_projects_search_holds() {
+    saman::entry(|b| {
+        let said = on_hub_runtime(async {
+            let mut said = String::new();
+            let sysfs = power(b, true);
+            let start = held(b);
+            let never = Some(urdr::pressure::Limits::never_moved());
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = home.path().join("src/p");
+            eitri::fs::create_dir_all_async(root.join("core")).await.unwrap();
+            git(b, &root, &["init", "-q", "-b", "main"]);
+            for f in 0..FILES {
+                let text: String = (0..FUNCTIONS)
+                    .map(|n| {
+                        format!(
+                            "(defun module{f}-step{n} (input)\n  \"Handle step {n} of module {f} for INPUT.\"\n  (let ((value (+ input {n})))\n    (message \"module {f} step {n}: %s\" value)\n    value))\n\n"
+                        )
+                    })
+                    .collect();
+                eitri::fs::write_async(root.join(format!("core/m{f}.el")), text)
+                    .await
+                    .unwrap();
+            }
+            git(b, &root, &["add", "-A"]);
+            git(b, &root, &["commit", "-q", "-m", "many files"]);
+            let p = open_at(b, (home.path(), state.path()), (sysfs.path(), 1), never, hrafn::Config::default()).await;
+            p.refresh_now().await.unwrap();
+            said += &format!("start {start:?}; after the index {:?}", held(b));
+            let id = wide_ident();
+            p.add_sources(vec![Arc::new(Wide(id.clone()))]);
+            let from = stund::real::instant();
+            loop {
+                let s = p.status().borrow().clone();
+                if s.embedded > 0 && s.tier2 == Tier2::Idle {
+                    said += &format!("; {} chunk vectors in {:?}: {:?}", s.embedded, from.elapsed(), held(b));
+                    break;
+                }
+                assert!(from.elapsed() < Duration::from_secs(600), "tier 2 never ended: {s:?}");
+                clock::advance(Duration::from_millis(100)).await;
+                stund::real::sleep(Duration::from_millis(20)).await;
+            }
+            let (first, hits) = timed_ask(&p, &id).await;
+            let (second, _) = timed_ask(&p, &id).await;
+            said += &format!("; first question {first:?} ({hits} hits), second {second:?}: {:?}", held(b));
+            trim();
+            said += &format!("; after a trim {:?}", held(b));
+            push_out(b);
+            let out = held(b);
+            let (cold, _) = timed_ask(&p, &id).await;
+            let (warm, _) = timed_ask(&p, &id).await;
+            said += &format!("; pushed out {out:?}, then a question {cold:?}, the next {warm:?}: {:?}", held(b));
+            p.close().await;
+            drop(p);
+            trim();
+            said += &format!("; after the close and a trim {:?}; peak {}", held(b), status_mib(b, "VmHWM:"));
+            said
+        });
+        panic!("MEASURED (RssAnon, VmSwap) MiB: {said}");
+    })
+    .unwrap();
+}
