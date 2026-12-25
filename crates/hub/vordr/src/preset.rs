@@ -96,6 +96,10 @@ pub struct Preset {
     /// report of every unit it used, fresh ones too, ends in that file ([`crate::used`]). Scheduling only: not in the key
     /// of its own (the wrapped `run` is).
     pub used_report: Option<String>,
+    /// `fresh-only`: the shell script for a stage that starts from a build and may not compile (`bash -c SCRIPT bash
+    /// RUN…` with `DRGNX_NO_COMPILE=1`): it stops the tool at the first unit that is not fresh, and its last line names
+    /// that unit and why. Without the variable it only runs the command. Scheduling only: not in the key.
+    pub fresh_only: Option<String>,
     /// The `[fetch]` table: how a stage with `deps` gets this ecosystem's packages offline (none: no `deps`).
     pub fetch: Option<FetchDecl>,
     /// The `[trace]` table: how a recording maps to units (recorded keys). None: a stage of this preset is not traced.
@@ -205,6 +209,7 @@ const TOP: &[&str] = &[
     "unit-from-argv",
     "jobserver",
     "used-report",
+    "fresh-only",
     "fetch",
     "trace",
     "unit-keys",
@@ -326,6 +331,7 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
         unit_from_argv: word(&mut cx, root, "unit-from-argv"),
         jobserver,
         used_report: word(&mut cx, root, "used-report"),
+        fresh_only: word(&mut cx, root, "fresh-only"),
         fetch: None,
         trace: None,
         unit_keys: None,
@@ -466,8 +472,10 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
 /// Refuses, in each command of the preset ROOT, the placeholders that the runner would refuse. A bare `{art}` is the
 /// fetch artifact's folder in `prepare` only: `deps` replaces it with `{art:deps-PRESET}` in the stage.
 fn commands_placeholders(cx: &mut Cx, root: &toml_edit::Table) {
-    if let Some(i) = root.get("used-report") {
-        command_placeholders(cx, i, false);
+    for script in ["used-report", "fresh-only"] {
+        if let Some(i) = root.get(script) {
+            command_placeholders(cx, i, false);
+        }
     }
     for (table, key) in [
         ("units", "command"),
@@ -979,6 +987,8 @@ fn canon(p: &Preset) -> Canon {
         // scheduling, and what the pack reader puts into the stage's own entry
         jobserver: _,
         used_report: _,
+        // put around the command where the job runs
+        fresh_only: _,
         fetch: _,
         // the recorder's tables have a digest of their own in the stage's identity
         trace: _,

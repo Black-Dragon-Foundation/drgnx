@@ -234,9 +234,10 @@ tests can't run in this stage, and it says so, never `ok`:
 
 | Test | Why not here |
 |---|---|
-| `fleet::fleet_fixtures::` | the `fleet-fixtures` stage runs it: it has the image of the fixtures' tools |
+| `fleet::fleet_fixtures::`, `fleet::fleet_results::` | the `fleet-fixtures` stage runs it: it has the image of the fixtures' tools |
 | `fleet::fleet_hub::` | its hub runs inside a fake runner, not in the harness: `hub:fleet::fleet_hub::` runs it here |
 | the drills' `a_set_spreads_…` | a timing test: `drills.sh --timing`, on a quiet machine |
+| `fleet_link::transport::needs_login_from_a_forcecommand_banner` | its runner answers each session with a login banner: it runs here when it is the only row named |
 
 A row of `fleet_cloud` or `fleet::fleet_runners::` brings the mock cloud up too ("Cloud machines" above; the stage builds
 `ratatoskr-mock`): `fleet=fleet_cloud::` runs its five rows. A failed row prints the mock's words and each machine's.
@@ -282,6 +283,9 @@ drgnx (`test/fixtures/projects/`: rust, node, go, python, cmake, zig) through th
 stages `build`, `test` and `lint` pass, a second check of the same tree runs nothing, `jobs green` is 0, and it is 1 after
 an edit. One more row makes a test of the go project fail and reads the red. Run them by name:
 `ratatoskr jobs check WORKTREE fleet-fixtures` (one row: `fleet-fixtures=fleet::fleet_fixtures::NAME`).
+
+The rows `fleet::fleet_results::` (`fleet_results.rs`) use the rust project for the results of builds: two checks whose
+builds end together, a runner whose processes are all killed, and a disk that is full of needed results.
 
 The stage is the `fleet` stage with one more artifact, `fixture-tools`: one image with the tools of all six languages
 (`fixture-tools/Containerfile`, from the base of `images.pin`). The script loads it into `r1`'s podman before the rows. The

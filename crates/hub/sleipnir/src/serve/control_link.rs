@@ -328,7 +328,7 @@ impl Link {
         self.ctl.as_ref().and_then(|c| c.sent.clone())
     }
 
-    /// A job waits for disk: the disk check has a reason to read the free space again.
+    /// An offer waits for disk: the disk check has a reason to read the free space again.
     pub(super) fn disk_waiting(&self) -> bool {
         !self.disk_waits.is_empty()
     }

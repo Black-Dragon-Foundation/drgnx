@@ -23,6 +23,7 @@ fn traced_req(argv: &[&str]) -> ContainerReq {
             overlay: Some(crate::linux::overlay::Overlay {
                 upper: "/r/jobs/x1a.1/tree.upper".into(),
                 work: "/r/jobs/x1a.1/tree.work".into(),
+                below: vec![],
             }),
             outputs: vec![OutputMount {
                 layer: None,

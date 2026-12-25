@@ -618,7 +618,7 @@ mod cloud {
                 image: Some(img.into()),
                 ..Placement::default()
             },
-            pending: serde_json::Value::Null,
+            pending: None,
             inputs: None,
         }
     }

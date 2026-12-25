@@ -1156,6 +1156,27 @@ pub async fn lag(
         .await?)
 }
 
+/// What lags in VIEW's rows, for an answer that asked for no vectors: the changed files that wait and how many files
+/// differ. It counts no chunks (`chunks_total` is 0): that is a pass over an index of the whole store after each write, and
+/// with a cold disk it was seconds of a question that has no use for the number.
+pub async fn rows_lag(store: &CodeStore, view: View) -> Result<Lag, StoreError> {
+    Ok(store
+        .handle()
+        .read(move |c| {
+            let differing = "select count(*) from file where tree = ?1";
+            Ok(Lag {
+                dirty_files: count(c, "select count(*) from dirty")?,
+                built_from: urdr::meta(c, META_BUILT_FROM)?.unwrap_or_default(),
+                differing_files: match view {
+                    View::Base => None,
+                    View::Tree(t) => Some(c.query_row(differing, [t.0], |r| r.get(0))?),
+                },
+                ..Lag::default()
+            })
+        })
+        .await?)
+}
+
 /// The count SQL answers, as a `u32`.
 fn count(c: &Connection, sql: &str) -> urdr::Result<u32> {
     let n: i64 = c.query_row(sql, [], |r| r.get(0))?;

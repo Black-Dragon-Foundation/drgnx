@@ -21,7 +21,8 @@ pub async fn serve(r: &Runner, method: &str, params: Value) -> Option<Result<Val
     let ours = [
         calls::GET,
         calls::DONE,
-        calls::LIST,
+        calls::LIVE,
+        calls::ENDED,
         calls::STOP,
         calls::PROCESS_GONE,
         calls::BUSY_IN_TREE,
@@ -96,9 +97,13 @@ async fn answer_of(r: &Runner, method: &str, data: Value) -> Result<Value, Error
         }
         calls::GET => answer(r.get(&id(data)?).await),
         calls::DONE => answer(r.done(&id(data)?).await),
-        calls::LIST => {
-            let p: calls::ListOf = params(data)?;
-            answer(r.list(p.session.as_deref(), p.running).await?)
+        calls::LIVE => answer(r.list(None, true).await?),
+        calls::ENDED => {
+            let p: calls::After = params(data)?;
+            answer(
+                r.ended_sessions(p.after.as_deref(), calls::ENDED_PAGE)
+                    .await?,
+            )
         }
         calls::STOP => answer(r.stop(&id(data)?).await?),
         calls::PROCESS_GONE => answer(r.process_gone(&id(data)?).await),

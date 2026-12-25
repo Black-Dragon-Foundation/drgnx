@@ -778,6 +778,7 @@ fn runner_argv_mounts_exactly_the_set() {
     r.runner.as_mut().unwrap().overlay = Some(Overlay {
         upper: "/r/jobs/x1a.1/tree.upper".into(),
         work: "/r/jobs/x1a.1/tree.work".into(),
+        below: vec![],
     });
     let a = on_runner(&r, &rcaps()).unwrap();
     assert_eq!(mounts(&a)[0], "/r/jobs/x1a.1/tree.work.mnt:/work:rw");

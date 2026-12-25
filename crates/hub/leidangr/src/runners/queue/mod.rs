@@ -58,8 +58,10 @@ mod keyed;
 mod kinds;
 mod live;
 mod owner;
+mod pins;
 mod place;
 mod refusals;
+mod results;
 mod routes;
 mod slot;
 mod stored;
@@ -83,6 +85,7 @@ pub use handle::TestQueue;
 pub use inputs::build_id as artifact_build_id;
 pub use live::{Activity, LiveRow, quiet_since};
 pub use owner::{FORCED_EXIT, Out};
+pub use results::Built;
 pub use slot::Slot;
 #[cfg(test)]
 use slot::{OWNER_THREADS, OwnerCount};
@@ -301,7 +304,7 @@ pub struct Placement {
     /// The project's own `jobs.sizing` table, when its settings set one (job-sizing design §5.9): the queue lets it make
     /// the rules safer, never looser ([`forseti::SizingSettings::only_safer`]).
     #[serde(default)]
-    pub sizing: Option<Value>,
+    pub sizing: Option<crate::runners::sizing_table::ProjectSizing>,
     /// The worktree and the tag of the check a stage's job belongs to (`jobs check WORKTREE tag=TAG`): what `jobs --once`
     /// shows next to the job. None: the job is no stage of a check.
     #[serde(default)]
@@ -311,6 +314,33 @@ pub struct Placement {
     /// The runner the next attempt tries first (a frozen job's move): no pin, no word of the user's.
     #[serde(default)]
     pub try_first: Option<frozen::TryFirst>,
+    /// Where the result is that the job starts from (its name is in the spec, [`forseti::StartFrom`]), and what builds it
+    /// again; none: the job names no result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_on: Option<StartOn>,
+}
+
+/// The build that a job starts from, as the hub needs it until the job starts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StartOn {
+    /// The runner that has the result; none: the build did not end.
+    #[serde(default)]
+    pub on: Option<String>,
+    /// Why each result that the job waited for was lost, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lost: Vec<forseti::results::Gone>,
+    /// The build, to run it again: its own job leaves its work at its end. The jobs of one check share it.
+    pub build: Arc<BuildJob>,
+}
+
+/// A build as its check submitted it, without its id and its inputs: those are the ones of the job that needs it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BuildJob {
+    pub session: Option<String>,
+    pub own: Priority,
+    pub spec: JobSpec,
+    pub place: Placement,
+    pub pending: Option<crate::exec::Pending>,
 }
 
 /// The argv item that stands for the selector of the rows an attempt runs: the whole item is replaced by the dialect's
@@ -392,6 +422,7 @@ impl Default for Placement {
             worktree: None,
             tag: None,
             try_first: None,
+            start_on: None,
         }
     }
 }
@@ -462,7 +493,7 @@ pub struct Submit {
     pub spec: JobSpec,
     pub place: Placement,
     /// What the job layer starts it from (its `Pending`), kept with it.
-    pub pending: Value,
+    pub pending: Option<crate::exec::Pending>,
     /// Its inputs, frozen at submit: what a runner syncs. None: it can only run here, in its worktree as it is.
     pub inputs: Option<Frozen>,
 }
@@ -549,6 +580,8 @@ pub struct RunnerRow {
     pub last: Option<String>,
     /// When its last health check passed (wall seconds; none since the hub started).
     pub checked: Option<u64>,
+    /// Its disk is under the stop floor: the line that says so ([`super::disk::low_line`]).
+    pub low_disk: Option<String>,
 }
 
 /// What the queue tells the job layer.
@@ -652,10 +685,12 @@ fn new_job(b2: &saman::Blocking, s: &Submit, now: u64) -> QJob {
         evictions: 0,
         stalls: 0,
         infra_requeues: 0,
+        disk_full: None,
         frozen_attempt: None,
         freeze_reruns: 0,
         lends: vec![],
         reds: vec![],
+        words: None,
         attempt: 0,
         phase: Phase::Held(Held::Needs(vec![])),
     }
@@ -710,19 +745,20 @@ struct Remote {
     /// ends it. The hub gives a job only to a runner that pulls; the runner is the one that decides it can start one.
     pull: Option<i64>,
     /// What the runner was last told of waiting jobs (`job-waiting`: whether one waits that it could take, and its room
-    /// head): sent again only when it changes, and after each `hello-ok`.
-    waiting_told: Option<(bool, Option<forseti::control::RoomHead>)>,
+    /// head, and the free disk that the first job held for its disk needs): sent again only when it changes, and after each
+    /// `hello-ok`.
+    waiting_told: Option<(bool, Option<forseti::control::RoomHead>, Option<u64>)>,
     /// The head the runner was last told (`no-job` or `job`): sent again only when it changes.
     head_told: Option<forseti::control::Head>,
-    /// The demand for its pool folders the runner was last told (`demand`, read from `busy_held`): sent again only when it
-    /// changes. None: nothing told on this link (the runner's demand is empty).
-    demand_told: Option<Vec<forseti::settle::Demand>>,
     /// The priority that the runner was last told for each job it has, with the attempt it was told for (its offer, or a
     /// `priority` frame): sent again only when it changes, and once for each open attempt on a new link.
     prio_told: BTreeMap<String, (u32, Priority)>,
-    /// The runner's settle scheduler's view (`settle` frame), whole: each frame replaces it, and the link's loss drops it,
-    /// so `jobs why` never says a decision of a link that is gone.
-    settle: Vec<forseti::settle::Why>,
+    /// The results that it has for jobs to start from (`held` frame), whole, the oldest first: each frame replaces it, and
+    /// the link's loss drops it, so no check uses a build that nobody can say is there.
+    held: Vec<forseti::results::HeldResult>,
+    /// The needed results the runner was last told (`results` frame): sent again only when they change. None: nothing told
+    /// on this link.
+    needed_told: Option<BTreeSet<forseti::results::Name>>,
     /// The input keys its attempts synced, newest last (at most [`SYNCED_KEPT`]): their bytes are there.
     synced: Vec<String>,
     /// The features its last probe offered (`probe-result`): what it has as a candidate (none before its first probe).
@@ -743,10 +779,9 @@ struct Remote {
     /// `Registry::connect`): a link lost meanwhile is no strike and no loss of the day. Set and ended only by
     /// [`Queue::restart_planned`] and [`Queue::restart_done`].
     restarting: bool,
-    /// The jobs it refused after it started one for a reason that no pull can know (an output folder, its slot family, its
+    /// The jobs it refused after it started one for a reason that no pull can know (its slot family, its
     /// threads, its island, its lock, its disk, its admission), each with its reason: none is given to it again until an
-    /// attempt finishes there, its link is new, or it says a newer state that fills again ([`Queue::busy_may_end`]); a job
-    /// that waits for a named folder: until its link is new or an `outputs-free` names it ([`Queue::outputs_may_end`]).
+    /// attempt finishes there, its link is new, or it says a newer state that fills again ([`Queue::busy_may_end`]).
     /// Event-driven: no timer retries it, and no loop of jobs and refusals (the concurrency audit, C3).
     busy_held: BTreeMap<String, WaitReason>,
     /// The jobs it refused for a reason that does not end by itself ([`Class::Never`]: its light-only mode, a mode, an
@@ -1002,10 +1037,11 @@ fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<H
             jobs: result["jobs"].as_u64().unwrap_or(0) as u32,
             // a start that found its slot and images in place reused a folder; the epoch is the slot's key. A job that
             // borrows no kept output folder reused nothing, so its run is cold (held-inputs findings, P3: one run makes
-            // its key known, and it is sized by its use, not as a probe)
-            reuse: if in_place
-                && !spec.derived.outputs.is_empty()
-                && spec.derived.outputs_mode != forseti::OutputsMode::Scratch
+            // its key known, and it is sized by its use, not as a probe). A start on its build's result is always warm
+            reuse: if forseti::named_start(spec)
+                || (in_place
+                    && !spec.derived.outputs.is_empty()
+                    && spec.derived.outputs_mode != forseti::OutputsMode::Scratch)
             {
                 forseti::history::Reuse::SameEpoch
             } else {
@@ -1326,7 +1362,11 @@ pub const QUIET_MINUTES: u64 = 10;
 
 /// The jobs of a listing and, for each that has not ended, its row and live facts ([`Queue::listed`]).
 pub struct JobList {
+    /// The jobs that have not ended, and those whose end is not committed yet (in a list of all).
     pub jobs: Vec<Arc<jb::Job>>,
+    /// The facts of the other ended ones (none in a listing of the live jobs): the caller reads the records of the jobs it
+    /// shows ([`Queue::ended_records`]).
+    pub ended: Vec<jb::EndedFacts>,
     pub rows: HashMap<String, (Option<Row>, LiveRow)>,
 }
 
@@ -1602,19 +1642,43 @@ impl Queue {
         }
     }
 
-    /// Every job the job store holds, read from the file as it was last committed, with no ask: for the readers that hold
-    /// a lock and cannot wait for the owner (a session's running jobs). The owner is not asked and holds no lock here.
-    pub fn read_jobs(&self) -> Vec<QJob> {
-        let slot = saman::lock(&self.views).clone();
-        let views = saman::lock(&slot);
-        views.jobs(false)
+    /// Every job the job store holds, ended or not, as the owner decided them, read with no ask: for the readers that hold
+    /// a lock and cannot wait for the owner. The owner is not asked and holds no lock here. No body is copied.
+    pub fn read_jobs(&self) -> Vec<Arc<QJob>> {
+        self.views_now(|v| v.jobs(false))
     }
 
     /// The jobs as the last acknowledged batch left them: what a restart reads and decides from (the file's state).
-    pub fn read_jobs_acked(&self) -> Vec<QJob> {
+    pub fn read_jobs_acked(&self) -> Vec<Arc<QJob>> {
+        self.views_now(|v| v.jobs(true))
+    }
+
+    /// [`Queue::read_jobs_acked`] of the jobs that KEEP takes ([`jb::store::Views::jobs_where`]): the views are copied out
+    /// (their maps' pointers), so KEEP may read files and no lock is held meanwhile.
+    pub fn read_jobs_acked_where(&self, keep: impl Fn(&str, bool) -> bool) -> Vec<Arc<QJob>> {
+        self.views_now(Clone::clone).jobs_where(true, keep)
+    }
+
+    /// [`Queue::read_jobs`] of the jobs that have not ended: a session's running jobs.
+    pub fn read_live_jobs(&self) -> Vec<Arc<QJob>> {
+        self.views_now(jb::store::Views::live_jobs)
+    }
+
+    /// How many records the views have given to their readers.
+    #[cfg(test)]
+    pub(crate) fn records_given(&self) -> usize {
+        self.views_now(|v| v.given.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Whether the job store holds job ID, read as [`Queue::read_jobs`] reads.
+    pub fn read_has(&self, id: &str) -> bool {
+        self.views_now(|v| v.has(id))
+    }
+
+    fn views_now<R>(&self, read: impl FnOnce(&jb::store::Views) -> R) -> R {
         let slot = saman::lock(&self.views).clone();
         let views = saman::lock(&slot);
-        views.jobs(true)
+        read(&views)
     }
 
     /// What the writer calls at each ack and at its failure: one `Acked` in the owner's mailbox, however many acks come
@@ -1757,6 +1821,7 @@ impl Queue {
                 Health::Healthy { at } => Some(*at),
                 _ => None,
             },
+            low_disk: Self::low_disk(st, name, crate::clock::wall_secs() as u64),
         })
     }
 
@@ -1966,9 +2031,9 @@ impl Queue {
                 pull: None,
                 waiting_told: None,
                 head_told: None,
-                demand_told: None,
                 prio_told: BTreeMap::new(),
-                settle: vec![],
+                held: vec![],
+                needed_told: None,
                 busy_held: BTreeMap::new(),
                 never_held: BTreeMap::new(),
                 hello_link: 0,
@@ -2382,6 +2447,7 @@ impl Queue {
         // its copies are gone with it; a copy from or to it ends
         let now = crate::clock::wall_secs() as u64;
         self.copies_removed(b, st, name, now);
+        self.results_removed(b, st, name, now);
         self.relays_lost(b, st, name, now);
         Ok(())
     }
@@ -2750,7 +2816,7 @@ impl Queue {
         if spec.needs.is_empty() {
             return Ok(());
         }
-        if let Some(n) = spec.needs.iter().find(|n| st.store.get(&n.0).is_none()) {
+        if let Some(n) = spec.needs.iter().find(|n| !st.store.holds(&n.0)) {
             return Err(villa::Error::invalid(format!(
                 "it needs job {n}, which the queue doesn't know"
             )));
@@ -2763,7 +2829,7 @@ impl Queue {
             own: Priority::P3,
             spec: spec.clone(),
             place: Placement::default(),
-            pending: Value::Null,
+            pending: None,
             inputs: None,
         };
         jobs.push(Self::forseti_job(&new_job(b, &new, 0)));
@@ -2831,10 +2897,6 @@ impl Queue {
         let mut out = vec![];
         let entered = match fx {
             Ok(fx) => {
-                // its inputs are in the store with it: kept by their key from now on
-                if let Some(f) = &s.inputs {
-                    st.keep_inputs(f);
-                }
                 self.carry(b, st, fx, None, now, &mut out);
                 true
             }

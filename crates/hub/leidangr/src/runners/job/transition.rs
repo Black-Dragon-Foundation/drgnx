@@ -29,6 +29,10 @@ pub fn stall_retry(job: &Job, verdict: &Verdict, max: u32) -> bool {
 /// the same count: a build makes the same files on each run, so a kill says nothing of it (the runner faults of
 /// 2026-12-20: a `hub-grammars` build killed under load failed the check that waited on it). A killed command still
 /// ends: its tests may be what made the kill.
+///
+/// A job that its runner stopped because the disk was under its stop floor (`disk`) goes back too, of any kind: the disk was
+/// full of what other jobs need. It is offered when there is space, and the count ends one that fills the disk each time. A
+/// job that wrote more than its own `disk_gib` says so in its reason, and ends.
 pub fn infra_retry(job: &Job, verdict: &Verdict, max: u32) -> bool {
     use forseti::classify::infra;
     let Verdict::Infra(why) = verdict else {
@@ -39,7 +43,14 @@ pub fn infra_retry(job: &Job, verdict: &Verdict, max: u32) -> bool {
     job.spec.restartable
         && !matches!(job.kind, Kind::Server | Kind::Canary)
         && job.infra_requeues < max
-        && (why == infra::SETUP || (killed && job.kind == Kind::Build))
+        && (why == infra::SETUP || why == infra::DISK || (killed && job.kind == Kind::Build))
+}
+
+/// Whether VERDICT is the end of an attempt of JOB that its runner stopped because the tool compiled, although the job
+/// starts from its build's result: it runs one time more, as a build. The job then may compile, so it is one time at most.
+pub fn as_build(job: &Job, verdict: &Verdict) -> bool {
+    forseti::named_start(&job.spec)
+        && matches!(verdict, Verdict::Infra(why) if why == forseti::classify::infra::NOT_FRESH)
 }
 
 /// Whether VERDICT is the end of an attempt of JOB that runs once more because the runner's controller froze that attempt
@@ -149,7 +160,17 @@ pub enum Event {
         job: String,
         verdict: Verdict,
         no_tree: Option<By>,
+        /// The runner that it ran on, when it passed on one: a build's result is there.
+        ran_on: Option<String>,
     },
+    /// The result that it starts from, of job LOST, is lost for WHY: job AGAIN builds it again, and it waits for that one.
+    BuildAgain {
+        lost: String,
+        again: String,
+        why: forseti::results::Gone,
+    },
+    /// The result that it starts from was lost too often: it ends `infra`, with each reason in WHY.
+    BuildLost { why: String },
     /// A path it holds exclusively is held by HOLDER: it waits, holding nothing, until the holder lets go.
     Holds {
         path: std::path::PathBuf,
@@ -227,8 +248,11 @@ pub enum Event {
     /// doesn't change.
     Lent {
         attempt: u32,
-        fact: serde_json::Value,
+        fact: sleipnir::sync::outputs::Lend,
     },
+    /// What its runner read when it stopped the attempt for a full disk (its result's `disk_full`): kept as
+    /// [`Job::disk_full`] before the verdict that sends the job back or ends it. Its phase doesn't change.
+    DiskFull(forseti::disk::hold::Full),
     /// Placement chose MACHINE for it, and the artifacts it uses named in WAITS are made present there first: it is held
     /// there ([`Held::Inputs`]); held already, WAITS is what is left.
     HoldInputs { machine: String, waits: Vec<String> },
@@ -339,6 +363,14 @@ pub fn failed_need(
     }
 }
 
+/// NEEDS with AGAIN, the job that builds again what LOST built, in the place of LOST.
+fn with_again(needs: &[String], lost: &str, again: &str) -> Vec<String> {
+    let mut left: Vec<String> = needs.to_vec();
+    left.retain(|n| n != lost && n != again);
+    left.push(again.to_string());
+    left
+}
+
 fn refused(why: impl Into<String>) -> villa::Error {
     villa::Error::invalid(why.into())
 }
@@ -364,9 +396,13 @@ fn failure_of_end(
                 .next()
                 .filter(|c| !c.is_empty())
                 .unwrap_or("infra");
+            let detail = match (&job.disk_full, class) {
+                (Some(f), "disk") => disk_full_words(f, job.infra_requeues),
+                _ => text.clone(),
+            };
             Failure::Infra {
                 class: class.into(),
-                detail: text.clone(),
+                detail,
             }
         }
         _ => Failure::Step {
@@ -377,6 +413,17 @@ fn failure_of_end(
             tail: vec![],
         },
     })
+}
+
+/// The end of a job that its runner stopped for a full disk (F) after it was sent back SENT times.
+fn disk_full_words(f: &forseti::disk::hold::Full, sent: u32) -> String {
+    let gb = |mib: u64| mib as f64 / 1024.0;
+    format!(
+        "disk: its runner stopped it because the disk was full, after it ran again {sent} times: {:.1} GB was free, the floor is {:.1} GB, and it had written {:.1} GB",
+        gb(f.free_mib),
+        gb(f.stop_mib),
+        gb(f.wrote_mib)
+    )
 }
 
 /// JOB's next phase after EV at CTX, and what to carry out; an error for an event its phase can't take (the job is then
@@ -552,6 +599,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 job: need,
                 verdict,
                 no_tree,
+                ..
             },
         ) if needs.contains(need) => {
             if !passed(verdict) {
@@ -573,6 +621,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 job: need,
                 verdict,
                 no_tree,
+                ..
             },
         ) => {
             if !passed(verdict) {
@@ -587,6 +636,32 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             }
         }
         (_, Event::NeedEnded { .. }) => same(),
+        // the result that it starts from is lost before it started: it waits for the build that runs again, a paused job
+        // stays paused
+        (Phase::Held(Held::Paused { by, at, needs }), Event::BuildAgain { lost, again, .. }) => {
+            Ok((
+                Phase::Held(Held::Paused {
+                    by: by.clone(),
+                    at: *at,
+                    needs: with_again(needs, lost, again),
+                }),
+                vec![],
+            ))
+        }
+        (Phase::Held(h), Event::BuildAgain { lost, again, .. }) => Ok((
+            Phase::Held(Held::Needs(with_again(h.needs(), lost, again))),
+            vec![],
+        )),
+        (Phase::Ready { .. }, Event::BuildAgain { again, .. }) => {
+            Ok((Phase::Held(Held::Needs(vec![again.clone()])), vec![]))
+        }
+        // a job that started has its files, and an ended one needs none
+        (_, Event::BuildAgain { .. }) => same(),
+        (Phase::Ready { .. } | Phase::Held(_), Event::BuildLost { why }) => Ok(end(
+            Verdict::Infra(why.clone()),
+            How::BuildLost { why: why.clone() },
+        )),
+        (_, Event::BuildLost { .. }) => same(),
         (
             Phase::Ready { .. } | Phase::Held(Held::StatePath { .. }),
             Event::Holds { path, holder },
@@ -1041,6 +1116,20 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             | Phase::Detached { .. },
             Event::Verdict { verdict, .. },
         ) if stall_retry(job, verdict, ctx.stall_max) => Ok(requeue(Requeue::Stalled)),
+        // a stage whose tool compiled over its build's result: it runs one time more, as a build
+        (
+            Phase::Running {
+                site: Site::Runner(_),
+                ..
+            }
+            | Phase::Starting {
+                site: Site::Runner(_),
+                ..
+            }
+            | Phase::Offered { .. }
+            | Phase::Detached { .. },
+            Event::Verdict { verdict, .. },
+        ) if as_build(job, verdict) => Ok(requeue(Requeue::AsBuild)),
         // an attempt that could not start on its runner (`infra: setup`): the machine was slow, which says nothing of the
         // job. It goes back to the queue with its reason and no end, so the jobs that need it keep waiting for it; the end
         // after `infra-setup-max` sends is the job's
@@ -1057,6 +1146,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             | Phase::Detached { .. },
             Event::Verdict { verdict, .. },
         ) if infra_retry(job, verdict, ctx.infra_setup_max) => Ok(requeue(match verdict {
+            Verdict::Infra(why) if why == forseti::classify::infra::DISK => Requeue::DiskFull,
             Verdict::Infra(why) if why != forseti::classify::infra::SETUP => {
                 Requeue::Killed(why.clone())
             }
@@ -1228,7 +1318,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         ) if now >= *grace_until => Ok(lost(runner)),
         (_, Event::Clock) => same(),
         // a runner's word of the attempt's outputs is data of the job, from any phase
-        (_, Event::Lent { .. }) => same(),
+        (_, Event::Lent { .. } | Event::DiskFull(_)) => same(),
 
         // a start here is out once its process is: the process that runs it is the store's, in this one transition
         (

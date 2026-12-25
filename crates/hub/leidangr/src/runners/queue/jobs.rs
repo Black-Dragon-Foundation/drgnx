@@ -65,14 +65,16 @@ impl Queue {
                 if told == Some(id) {
                     return;
                 }
-                let Some(j) = st.store.get(id) else { return };
-                let result = j
-                    .phase
+                let (Some(attempt), Some(phase)) = (st.store.attempt(id), st.store.phase(id))
+                else {
+                    return;
+                };
+                let result = phase
                     .ended()
                     .map_or_else(|| json!({"verdict": v}), Self::end_result);
                 out.push(Outcome::Done {
                     id: id.to_string(),
-                    attempt: j.attempt,
+                    attempt,
                     result,
                     shared: None,
                     machine: None,
@@ -149,7 +151,7 @@ impl Queue {
     pub(super) fn started_in(&self, b: &saman::Blocking, st: &mut Core, id: &str, site: &jb::Site) {
         let starting = st
             .store
-            .get(id)
+            .live_job(id)
             .is_some_and(|j| matches!(&j.phase, Phase::Starting { site: s, .. } if s == site));
         if starting {
             let now = crate::clock::wall_secs() as u64;
@@ -164,8 +166,10 @@ impl Queue {
     /// The start of job ID's current attempt was carried out (launched here, offered to a runner): acknowledged in the
     /// store's outbox, so a restart finds no start it must call lost.
     pub(super) fn started_ack(st: &mut Core, id: &str, site: &jb::Site) {
-        let Some(j) = st.store.get(id) else { return };
-        if let Err(e) = st.store.settle_start(id, j.attempt, site) {
+        let Some(attempt) = st.store.attempt(id) else {
+            return;
+        };
+        if let Err(e) = st.store.settle_start(id, attempt, site) {
             tracing::warn!(
                 "runners: job {id}: its start is not acknowledged: {}",
                 e.message()
@@ -237,6 +241,7 @@ impl Queue {
             Ok(fx) => self.carry(b, st, fx, None, now, &mut out),
             Err(e) => tracing::warn!("runners: the job store's restart: {}", e.message()),
         }
+        self.requeue_unmade(b, st, now, &mut out);
         self.rebuild_on(st, now);
         // the artifact copies' restart story follows their jobs' (spec §12)
         self.copies_restart(b, st, now);
@@ -253,6 +258,34 @@ impl Queue {
         }
         st.ask_place();
         out
+    }
+
+    /// A job still on a runner whose current attempt is `requeued`: the hub ended between that decision and the job's
+    /// requeue (a job that selects rows is requeued after the file thread has read the lost attempt's log). No event
+    /// moves such an attempt again, so the requeue is carried out here, and its rows are read from the log as before.
+    fn requeue_unmade(&self, b: &saman::Blocking, st: &mut Core, now: u64, out: &mut Vec<Outcome>) {
+        let unmade: Vec<(String, u32)> = st
+            .attempts
+            .attempts()
+            .filter(|(_, a)| a.state == attempts::AttemptState::Requeued)
+            .map(|(key, _)| key.clone())
+            .collect();
+        let effects = unmade
+            .into_iter()
+            .filter(|(job, n)| {
+                st.job(job).is_some_and(|j| {
+                    j.attempt == *n
+                        && j.phase.runner().is_some()
+                        && j.phase.ended().is_none()
+                        && !j.phase.queued()
+                })
+            })
+            .map(|(job, _)| Effect::Requeue {
+                job,
+                reason: attempts::RUNNER_LOST.to_string(),
+            })
+            .collect();
+        self.apply(b, st, effects, now, out);
     }
 
     /// The jobs on runners as backfill and the machine lines count them, read again from the store after a restart (F16): an
@@ -310,7 +343,7 @@ impl Queue {
             own,
             spec: blank_spec(id),
             place: Placement::default(),
-            pending: Value::Null,
+            pending: None,
             inputs: None,
         };
         let ctx = st.ctx_local(now);
@@ -394,7 +427,7 @@ impl Queue {
                 self.record_run(st, &j.spec, LOCAL, &result, now);
             }
         }
-        st.store.get(id)?.phase.ended().cloned()
+        st.store.phase(id)?.ended().cloned()
     }
 
     /// Tests of the job layer: job ID ended on RUNNER with VERDICT at NOW, as the store has it when a runner's `finished`
@@ -492,14 +525,14 @@ impl Queue {
         told: Option<&str>,
         now: u64,
     ) -> villa::Result<Phase> {
-        let j = st
+        let was = st
             .store
-            .get(id)
+            .phase(id)
             .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))?;
-        if j.phase.ended().is_some() {
+        if was.ended().is_some() {
             return Err(villa::Error::invalid(format!(
                 "job {id} has ended: {}",
-                jb::render::phase(&j.phase)
+                jb::render::phase(&was)
             )));
         }
         let stop = jb::Stop { by, at: now };
@@ -510,8 +543,7 @@ impl Queue {
         st.outbox.extend(out);
         let phase = st
             .store
-            .get(id)
-            .map(|j| j.phase)
+            .phase(id)
             .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))?;
         st.ask_place();
         Ok(phase)
@@ -587,7 +619,7 @@ impl Queue {
         ev: jb::Event,
         now: u64,
     ) -> villa::Result<Phase> {
-        if st.store.get(id).is_none() {
+        if !st.store.holds(id) {
             return Err(villa::Error::not_found(format!("no job {id} in the queue")));
         }
         let ctx = st.ctx_for(now, id);
@@ -597,8 +629,7 @@ impl Queue {
         st.outbox.extend(out);
         st.ask_place();
         st.store
-            .get(id)
-            .map(|j| j.phase)
+            .phase(id)
             .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))
     }
 
@@ -646,8 +677,8 @@ impl Queue {
     }
 
     /// What job ID starts from (its `Pending`).
-    pub(super) fn pending_in(&self, st: &mut Core, id: &str) -> Option<Value> {
-        st.job(id).map(|j| j.pending).filter(|v| !v.is_null())
+    pub(super) fn pending_in(&self, st: &mut Core, id: &str) -> Option<crate::exec::Pending> {
+        st.job(id).and_then(|j| j.pending)
     }
 
     /// Every job the job store holds, ended or not (LIVE: only those that have not ended, a canary left out), by id.
@@ -659,17 +690,23 @@ impl Queue {
         }
     }
 
-    /// Job ID as the job store holds it, ended or not.
+    /// Job ID as the job store holds it, ended or not, for the tests: a product reader reads the record off the owner
+    /// ([`Queue::job`]).
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn job_in(&self, st: &mut Core, id: &str) -> Option<QJob> {
-        st.store.get(id)
+        st.store.record(id)
     }
 
     /// The jobs of a listing and each live one's row and facts ([`Queue::listed`]): the store's own bodies, none copied.
     pub(super) fn listed_in(&self, st: &mut Core, live_only: bool, now: u64) -> JobList {
-        let jobs: Vec<Arc<jb::Job>> = if live_only {
-            st.store.live_arcs()
+        // a canary is no job of the live list, and it is one of the list of all
+        let (jobs, ended): (Vec<Arc<jb::Job>>, Vec<jb::EndedFacts>) = if live_only {
+            (st.store.live_arcs(), Vec::new())
         } else {
-            st.store.all_arcs()
+            let mut jobs = st.store.unended_arcs();
+            let (here, in_file) = st.store.ended_for_list();
+            jobs.extend(here);
+            (jobs, in_file)
         };
         let minutes = st.quiet_minutes.as_ref().map_or(QUIET_MINUTES, |r| r());
         let mut rows = HashMap::new();
@@ -682,7 +719,7 @@ impl Queue {
             };
             rows.insert(j.id.clone(), (row, live));
         }
-        JobList { jobs, rows }
+        JobList { jobs, ended, rows }
     }
 
     /// Job ID's row as the job store has it, while it is live: where its attempt is (none while it waits), the

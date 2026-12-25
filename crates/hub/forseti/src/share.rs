@@ -13,7 +13,7 @@ pub struct ShareFacts {
     /// A rootless overlay mount over a pool folder works (kernel overlay in a user namespace).
     pub overlay: bool,
     /// The deepest read-only stack of lower folders (with paths as long as a pool layer's) that mounts there, as the
-    /// probe found it by real mounts of growing depth (the settle scheduler's stack bound). 0: no stack mounts.
+    /// probe found it by real mounts of growing depth. 0: no stack mounts.
     pub stack_max: u32,
 }
 

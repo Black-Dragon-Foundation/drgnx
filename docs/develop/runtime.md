@@ -1390,9 +1390,21 @@ small reads and one `stat`).
   answers, and the lag says what is not. When only files changed since the rows were current, the record knows which
   (`Tracks::lacks`, up to 64), and the lag names them.
 - **A worktree opens in the background.** The first question about it starts the opening (its row, its watch, its seed). When
-  that does not end in the question's time, the base answers with the lag `seeding` and the name of the worktree.
+  that does not end in the question's time, the base answers with the lag `seeding` and the name of the worktree. The main
+  checkout proves its events during that wait, so such an answer does not say that the base lags too.
+- **A project that opens for long** (after an update its index is changed to the new form and checked whole) answers a
+  question after 1 s (`OPEN_WAIT`) with an error that says so and for how long the opening has run. The open goes on; a
+  later question finds the project open.
 - **A proof that does not come** costs one question. Its cookie file is removed, the log says it once with the cause, and the
-  tree is listed for each question until the cookie's event comes after all or the tree joins the watcher again.
+  tree is listed for each question until the cookie's event comes after all or the tree joins the watcher again. The making
+  and the removal of the file are jobs: a disk that makes it only after the question's time costs one question too, and once
+  the file is there it is removed and the next question asks for a proof again.
+- **An answer that asked for no vectors counts no chunks** (`hrafn::rows_lag`; `lag.chunks_total` is 0): the count goes over
+  the whole store after each write, which was seconds of a question on a cold disk.
+- **A question that took 1 s or more is in the log** (`search/parts.rs`), with its kind and the time of each part from 10 ms
+  up: the folder, the settings and the sandbox's record, the gate (`view`, with `checkout`, `events`, `proof-file`, `proof`,
+  `opening`, `pass` and `owed` in it), the exact matches, the lag, the engine, the newer vectors and the lists. Some parts are
+  inside others or run at the same time, so they do not add up. The line has no word of the question and no path.
 - The watcher says the truth about itself. A directory gone before its watch was added (`ENOENT`) is skipped, not a
   loss. A real loss (`ENOSPC`, another error) sends `WatchEvent::Lost{tree, why}`: the watcher drops the tree from its
   router, and the record has the loss before the event is in the queue, so a full queue (one `Overflow`) cannot drop it.
@@ -1748,8 +1760,9 @@ One engine for every mode, over one snapshot:
   is the view's `path → blob` map at one epoch, and `symbols`, `outline` and the exact scan name the epoch and blob
   they read. The meta row `instance` is a UUID made with the store and again by a reset: a reader's cursor is
   `(store, instance, epoch)`.
-- **No migrations before the launch.** The schema (`hrafn::schema`) changes in place and `SCHEMA_VERSION` moves up;
-  `CodeStore::open` removes a store of another version and the next pass rebuilds it from the tree.
+- **A change of the schema** (`hrafn::schema`) moves `SCHEMA_VERSION` up. A small one is a step of `SCHEMA_CHAIN`, so the store
+  stays. A store that no step reaches, or that a newer program made, is made again empty, and the next pass fills it from the
+  tree; the vectors are in a file of their own and stay.
 - **The one admission** (`Rules::admit`, `files::visible_name`). The listing keeps a row for every readable file the
   rules do not leave out, parsed or not: a dot path, a secret-looking name, a file `.gitattributes` marks generated
   or vendored, a binary one (a NUL in its first 8000 bytes) and one over 1 MiB are listed by their blob alone
@@ -2161,7 +2174,9 @@ hub's clock) without one, and started again, once, when it dies inside a request
   `on-demand` ends it after five idle minutes. On battery `always` is the same as `on-demand`, in each mode of
   `search.battery-gpu`: the engine's owner says `Effect::Rest` when a pool is ready on battery or the power goes to
   battery (`LocalEngine::rest`), and `Effect::Warm` when the charger comes. `doctor` prints which.
-- **The query's sign bits (`hrafn/src/memo.rs`).** Read whole once per store; after that a change is followed: a store
+- **The query's sign bits (`hrafn/src/memo.rs`).** Read whole once per store, in the background when tier 2 first knows
+  the project's model (`query::read_signs`), so that the first question by meaning after a start does not read every
+  vector; after that a change is followed: a store
   write reads the key index again (keys that went are dropped, keys that came are looked up one probe each), a cache
   commit appends the vectors past the highest `last_used` read (`NEWER_SQL`, by the `last_used` index). A vector the
   cache collected stays until the next whole read; the re-rank finds no row and skips it.

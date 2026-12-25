@@ -1,4 +1,4 @@
-{"scenario": "runners/a-refusal-after-the-admission-gives-the-job-back", "requires": ["v1", "test-hooks"], "doc": "[B] The output pool's one choice on the wire: a runner that admitted a job and then met the merge of its folder refuses it (`MergeWaiting` with the folder's register id) before `started`. The hub takes that refusal as it takes one with no admission: the job waits in its queue, the runner is told the demand, and the `outputs-free` that names the folder gives the job to it again with the same attempt number (an attempt that never started takes none)."}
+{"scenario": "runners/a-refusal-after-the-admission-gives-the-job-back", "requires": ["v1", "test-hooks"], "doc": "[B] A runner that admitted a job and then found that it cannot start it (here: no room for its memory) refuses it before `started`. The hub takes that refusal as it takes one with no admission: the job waits in its queue, and the state that says enough room gives the job to the runner again with the same attempt number (an attempt that never started takes none)."}
 {"do": "root"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && echo a > a && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m first"], "expect_code": 0}
 {"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
@@ -25,9 +25,7 @@
 {"do": "send", "conn": "r1", "json": {"t": "pull", "version": {"epoch": 1, "counter": 2}, "free_for_jobs_mib": 6000}}
 {"do": "expect", "conn": "r1", "json": {"t": "job", "r": {"job": "$capture:j", "attempt": "$capture:a", "nonce": "$capture:n"}}, "within_ms": 10000}
 {"do": "send", "conn": "r1", "json": {"t": "admit", "r": {"job": "$j", "attempt": "$a", "nonce": "$n"}, "grant": {"cores": 1, "mem_cap_mib": 512, "reserve_mib": 512}}}
-{"do": "send", "conn": "r1", "json": {"t": "refuse", "r": {"job": "$j", "attempt": "$a", "nonce": "$n"}, "why": "a pool folder waits for its merge", "reason": {"MergeWaiting": {"output": "target", "folders": ["output:fx/private/author/t/target/o1"]}}}}
-{"do": "expect", "conn": "r1", "json": {"t": "demand", "folders": [{"folder": "output:fx/private/author/t/target/o1", "priority": "$string", "dependents": 0, "waiting": 1}]}, "within_ms": 10000}
-{"do": "send", "conn": "r1", "json": {"t": "outputs-free", "folders": ["output:fx/private/author/t/target/o2"]}}
-{"do": "send", "conn": "r1", "json": {"t": "outputs-free", "folders": ["output:fx/private/author/t/target/o1"]}}
-{"do": "send", "conn": "r1", "json": {"t": "pull", "version": {"epoch": 1, "counter": 2}, "free_for_jobs_mib": 6000}}
+{"do": "send", "conn": "r1", "json": {"t": "refuse", "r": {"job": "$j", "attempt": "$a", "nonce": "$n"}, "why": "no room for its memory", "reason": {"NoRoom": {"need_mib": 6200, "free_mib": 6000}}}}
+{"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 3}, "frame": {"state": "fill", "free_for_jobs_mib": 6500, "mode": "away", "role": "dedicated", "ceiling_mib": 0, "need_mib": 0, "terms": {"avail_mib": 7000, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}}}}
+{"do": "send", "conn": "r1", "json": {"t": "pull", "version": {"epoch": 1, "counter": 3}, "free_for_jobs_mib": 6500}}
 {"do": "expect", "conn": "r1", "json": {"t": "job", "r": {"job": "$j", "attempt": "$a"}}, "within_ms": 10000}

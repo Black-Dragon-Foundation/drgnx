@@ -32,11 +32,13 @@ use crate::sync::slot::{self, SlotFamily};
 use forseti::disk::pass as fpass;
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
 use forseti::disk::policy::{Check, DiskPolicy};
+use forseti::disk::real::Rates;
 use forseti::disk::{DiskItem, DiskReport, ItemKind, classes, owners_quota};
 use hofr::Frame;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use stund::Instant;
 
@@ -129,10 +131,19 @@ pub(super) struct DiskState {
     /// The pass: idle, planning or freeing, with its reason ([`fpass::step`] is the one writer). No pass holds a job: an
     /// offer reads the free space only.
     pub pass: fpass::PassState,
+    /// What the disk still counts of the last passes' removals.
+    pub settling: Arc<super::real::Settling>,
     /// The hub's orders that came while a pass ran.
     pub pending: Vec<(u64, Vec<fplan::Evict>)>,
     /// When the next free-space check is due after the last pass ([`check_interval`]); none: `check = "events"`.
     pub next_check: Option<Duration>,
+    /// The time to the first free-space check (`disk.first-check`).
+    first_check: Duration,
+    /// The free disk, MiB, at which the first of the jobs that the hub holds off this runner for its disk starts
+    /// (`job-waiting`); none: the hub holds none.
+    pub wanted_mib: Option<u64>,
+    /// An event came while a pass or the reads of another event ran: what it changed is looked at after them.
+    event_owed: bool,
     /// The free bytes at the last check, and when: the fill rate is read from two checks.
     pub last_free: Option<(Instant, u64)>,
     /// The artifact copies this runner sends or takes ([`super::copies`]): what they hold of the disk.
@@ -146,6 +157,13 @@ pub(super) struct DiskState {
 }
 
 impl DiskState {
+    /// A job begins to wait for the disk: the next free-space check is no later than the first one is after a start. The
+    /// interval of a quiet disk (up to 30 minutes) is not for it.
+    pub fn check_soon(&mut self) {
+        let soon = self.first_check;
+        self.next_check = self.next_check.map(|at| at.min(soon));
+    }
+
     /// The state at `serve`'s start in ROOT: the pins the hub sent last, read back. STEP hears each step and says whether
     /// the start goes on: after a no, what is left is the next start's.
     pub fn load(
@@ -207,8 +225,12 @@ impl DiskState {
             pins,
             last_pass: now,
             pass: fpass::PassState::Idle,
+            settling: Default::default(),
             pending: vec![],
             next_check: Some(first_check),
+            first_check,
+            wanted_mib: None,
+            event_owed: false,
             last_free: None,
             copies: super::copies::Copies::default(),
             short: None,
@@ -302,7 +324,7 @@ pub fn reclaim_plan(
                 && k.style != forseti::disk::policy::Style::Never
                 && idle >= k.min_age_s
                 && k.max_age_s.is_some_and(|max| idle >= max)
-                && ![&pins.active, &pins.queued, &pins.newest, &pins.user]
+                && ![&pins.active, &pins.queued, &pins.user]
                     .iter()
                     .any(|set| forseti::disk::names(set, &e.item.id))
         })
@@ -530,6 +552,8 @@ pub const PX_NAME: &str = "localhost/drgnx-px";
 /// What a `disk` report reads of the folder and the machine ([`Ctx::disk_read`]); the owner makes the report of it.
 pub(super) struct DiskRead {
     items: Vec<DiskItem>,
+    /// [`DiskReport::counted`].
+    counted: Option<u64>,
     df: Df,
     quota: Option<u64>,
     btrfs_unallocated: Option<u64>,
@@ -556,6 +580,18 @@ impl Ctx {
     pub(super) fn disk_policy(&self, b: &saman::Blocking) -> DiskPolicy {
         let total = self.platform.df(b, &self.cfg.root).map_or(0, |d| d.total);
         self.disk_policy_for(b, total)
+    }
+
+    /// [`Self::disk_policy_for`] a pass: while a job waits for the disk, the pass makes the room that the job needs, not only
+    /// the policy's.
+    fn pass_policy(&self, b: &saman::Blocking, total: u64) -> DiskPolicy {
+        let mut p = self.disk_policy_for(b, total);
+        if let Some(mib) = self.disk_wanted_mib {
+            let room = mib << 20;
+            p.clean_below = p.clean_below.max(room);
+            p.clean_to = p.clean_to.max(room);
+        }
+        p
     }
 
     /// [`Self::disk_policy`] for a disk of TOTAL bytes: a pass that has read `df` takes its size from that reading, so
@@ -631,7 +667,11 @@ impl Ctx {
                 return None;
             }
         };
-        let items = reg.items();
+        let rates = self.rates(b, &reg);
+        let items = rates.items(reg.items());
+        let counted = rates
+            .estimate()
+            .then(|| forseti::disk::freed::ours(&reg.items()));
         let ours = forseti::disk::freed::ours(&items);
         // what other programs hold is read within a time budget and never planned
         let start = stund::now();
@@ -648,12 +688,13 @@ impl Ctx {
         Some(DiskRead {
             // valued as the plan values them: by the hub's measured cost where it names one
             values: forseti::disk::value::item_values(
-                &forseti::disk::value::with_costs(&reg.kept(), costs),
+                &forseti::disk::value::with_costs(&rates.entries(reg.kept()), costs),
                 epoch_s(),
                 &policy,
             ),
             states: reg.states().into_iter().collect(),
             items,
+            counted,
             df,
             quota: policy.quota,
             btrfs_unallocated: self.platform.btrfs_unallocated(b, root),
@@ -696,7 +737,7 @@ impl Ctx {
         let live = live_ids(b, root, &hub_pins, held);
         let pins = plan_pins(b, root, &hub_pins, live);
         reclaim_plan(
-            &reg.kept(),
+            &self.rates(b, &reg).entries(reg.kept()),
             &pins,
             &self.disk_policy_for(b, df.total),
             epoch_s(),
@@ -710,9 +751,9 @@ impl Ctx {
         let (Ok(mut reg), Ok(df)) = (Register::open(b, root), self.platform.df(b, root)) else {
             return (None, 0);
         };
-        let policy = self.disk_policy_for(b, df.total);
+        let policy = self.pass_policy(b, df.total);
         let measured = reg.measure(b, Duration::from_secs(policy.measure_budget_s));
-        let why = fpass::why_due(&reg.items(), &policy, df, 0);
+        let why = fpass::why_due(&self.real_items(b, &reg), &policy, df, 0);
         (why, measured)
     }
 
@@ -913,10 +954,10 @@ impl Ctx {
             }
             // the folders that vanished leave the register in `reconcile`; the sizes still unread are read now, within the
             // policy's `disk.measure-budget` (the built-in policy's when `df` failed)
-            let policy = self.disk_policy_for(b, df.as_ref().map_or(0, |d| d.total));
+            let policy = self.pass_policy(b, df.as_ref().map_or(0, |d| d.total));
             reg.measure(b, Duration::from_secs(policy.measure_budget_s));
             if let Some(df) = df {
-                why = fpass::why_due(&reg.items(), &policy, df, 0);
+                why = fpass::why_due(&self.real_items(b, &reg), &policy, df, 0);
             }
         }
         TimerRead { df, why }
@@ -937,10 +978,18 @@ impl Ctx {
         } = g;
         let root = self.cfg.root.clone();
         let live = live_ids(b, &root, &hub_pins, held);
+        // the rates stay for the whole pass: the disk shows a removal late
+        let before = Register::open(b, &root)
+            .ok()
+            .map(|r| (self.volumes(b, &r), r.items(), r.folders()));
+        let (volumes, counts, paths) = before.unwrap_or_default();
+        let rates = Rates::of(&counts, &self.settling.settled(volumes.clone()));
+        let items = rates.items(counts);
         let (number, plan, policy, short) = match order {
             Some((n, p)) => (Some(n), p, self.disk_policy(b), None),
             None => {
-                let (plan, policy, short) = self.plan(b, &hub_pins, &live, idle, clock)?;
+                let (plan, policy, short) =
+                    self.plan(b, &hub_pins, &live, (idle, clock), &rates)?;
                 (None, plan, policy, short)
             }
         };
@@ -964,9 +1013,6 @@ impl Ctx {
         let done = match events {
             Some(tx) => {
                 // the loop learns what the pass frees before the first removal: an offer that waits names it
-                let items = Register::open(b, &root)
-                    .map(|r| r.items())
-                    .unwrap_or_default();
                 let (step, bytes) = freeing_of(&plan, &items);
                 if tx.send(Event::Freeing { step, bytes }).is_err() {
                     tracing::debug!("the disk guard's plan came after serve ended");
@@ -988,9 +1034,10 @@ impl Ctx {
                     &mut evicting,
                     &mut sg::Means {
                         b,
-                        df: &mut || sg::df(b, &root).map_err(statvfs_error),
+                        df: &mut || self.platform.df(b, &root).map_err(statvfs_error),
                         look: &mut look,
                         policy: &policy,
+                        rates: &rates,
                         log: &mut log_outcome,
                     },
                 )
@@ -1006,10 +1053,26 @@ impl Ctx {
                     df: &mut || self.platform.df(b, &root).map_err(statvfs_error),
                     look: &mut look,
                     policy: &policy,
+                    rates: &rates,
                     log: &mut log_outcome,
                 },
             ),
         };
+        let gone: BTreeSet<&str> = done
+            .iter()
+            .filter(|e| e.refused.is_none())
+            .map(|e| e.id.as_str())
+            .collect();
+        if !gone.is_empty() {
+            let after = self.platform.volumes(b, &root, &paths);
+            self.settling.removed(&volumes, &after, &items, &gone);
+        }
+        if done.is_empty() && !plan.is_empty() {
+            annall::eline!(
+                "sleipnir serve: a disk pass planned {} removal(s) and made none: its floor or the quota was met before",
+                plan.len()
+            );
+        }
         Some(GuardOut {
             number,
             done,
@@ -1019,17 +1082,17 @@ impl Ctx {
         })
     }
 
-    /// The plan for the register now, with the policy it was made under and the quota it could not meet (LIVE: what is
-    /// in use now; IDLE: nothing runs here; CLOCK: the free-space check's timer started the pass, so the quota is not
-    /// planned: it counts drgnx's own bytes only, which change by events, and an event starts its pass). None when the
-    /// register or the disk can't be read.
+    /// The plan for the register now with the real sizes by RATES, the policy it was made under and the quota it could not
+    /// meet (LIVE: what is in use now; IDLE: nothing runs here; CLOCK: the free-space check's timer started the pass, so the
+    /// quota is not planned: it counts drgnx's own bytes only, which change by events, and an event starts its pass). None
+    /// when the register or the disk can't be read.
     fn plan(
         &self,
         b2: &saman::Blocking,
         hub_pins: &Pins,
         live: &BTreeSet<String>,
-        idle: bool,
-        clock: bool,
+        (idle, clock): (bool, bool),
+        rates: &Rates,
     ) -> Option<(Vec<fplan::Evict>, DiskPolicy, Option<fplan::Shortfall>)> {
         let root = &self.cfg.root;
         let mut reg = Register::open(b2, root).ok()?;
@@ -1037,7 +1100,7 @@ impl Ctx {
         // there may go for its bytes
         reg.forget_gone(b2);
         let df = self.platform.df(b2, root).ok()?;
-        let mut policy = self.disk_policy_for(b2, df.total);
+        let mut policy = self.pass_policy(b2, df.total);
         if clock {
             policy.quota = None;
         }
@@ -1081,17 +1144,23 @@ impl Ctx {
         let mut pins = plan_pins(b2, root, hub_pins, live.clone());
         pins.active.extend(running);
         pins.queued.extend(uncollected);
-        // the newest pool folder of each stage is what a queued job of the stage borrows: kept until the stop floor
-        // (the quota and the budgets take every other folder first)
-        // (only a folder of a live toolchain, which a running or queued job names or its output's pool used last: the
-        // folders of an image that was superseded are dead, no job borrows them again, and every step takes them before
-        // any other item)
-        let items = reg.items();
-        let pool = outputs::pool_folders(root, &reg, items.iter().map(|i| i.id.as_str()), &pins);
-        pins.newest.extend(pool.kept);
-        pins.dead.extend(pool.dead);
-        pins.roles.extend(pool.roles);
-        pins.cache_roles.extend(pool.cache_roles);
+        let items = rates.items(reg.items());
+        // the parts of a superseded toolchain go before any other item, and a job keeps the caches of its role
+        let parts = crate::sync::results::worth(reg.results(), &pins);
+        pins.dead.extend(parts.dead);
+        pins.latest.extend(parts.latest);
+        pins.roles.extend(parts.roles);
+        pins.cache_roles.extend(items.iter().filter_map(|i| {
+            crate::sync::cache::role_of_id(&i.id).map(|role| (i.id.clone(), role))
+        }));
+        // a part that a job needs or a build writes on is never taken: a new build waits before that
+        let spare = reg.results().spare();
+        pins.active.extend(
+            reg.results()
+                .parts()
+                .difference(&spare)
+                .map(|p| crate::sync::results::item_id(&p.0)),
+        );
         // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one, the
         // newest older one) is never taken, not even at the stop floor
         pins.active.extend(
@@ -1100,8 +1169,15 @@ impl Ctx {
                 .filter(|b| !old.contains(&b.name))
                 .map(|b| format!("version:{}", b.name)),
         );
-        let (mut plan, short) = sg::plan_pass_noted(&reg, &policy, &pass, &pins);
-        name_folder_rules(b2, root, &mut plan);
+        let (mut plan, mut short) = sg::plan_pass_noted(&reg, &policy, &pass, &pins, rates);
+        // room for a waiting job that no removal can make costs nothing: the pass then goes by the policy alone
+        let room = self.disk_wanted_mib.map_or(0, |mib| mib << 20);
+        if pass.df.avail + freeing_of(&plan, &items).1 < room {
+            let own = self.disk_policy_for(b2, df.total);
+            policy.clean_below = own.clean_below;
+            policy.clean_to = own.clean_to;
+            (plan, short) = sg::plan_pass_noted(&reg, &policy, &pass, &pins, rates);
+        }
         plan.extend(old.iter().map(|name| fplan::Evict {
             id: format!("version:{name}"),
             step: 0,
@@ -1264,13 +1340,32 @@ impl<W: Write + 'static> Serve<W> {
         )
     }
 
+    /// A job waits for this runner's disk: an offer that it refused, or one that the hub holds and does not offer.
+    pub(super) fn disk_waited(&self) -> bool {
+        self.link.disk_waiting() || self.disk.wanted_mib.is_some()
+    }
+
+    /// The hub holds jobs off this runner for its disk, and the first of them starts at FREE_MIB free (none: it holds none).
+    /// The hub reads the room that this runner said last, so the runner looks at the disk for it: now and at each check.
+    pub(super) fn disk_wanted(&mut self, free_mib: Option<u64>) -> Next {
+        if self.disk.wanted_mib == free_mib {
+            return Next::Go;
+        }
+        self.disk.wanted_mib = free_mib;
+        if free_mib.is_none() {
+            return Next::Go;
+        }
+        self.disk.check_soon();
+        self.disk_event()
+    }
+
     /// The free-space check is due (spec §6.3): a job or an offer waits for disk, no pass runs, and the interval the last
     /// check set has passed since the last pass. A runner with no disk wait has no disk timer: free space changed by a writer
     /// outside drgnx is read at the next offer, which asks the disk afresh.
     pub(super) fn disk_check_due(&self) -> bool {
         // timer: peer-may-vanish: a writer outside drgnx fills the disk with no notice, no event says it, and only a job or
         // an offer that waits for disk has a reason to look; with none waiting there is no timer
-        self.link.disk_waiting()
+        self.disk_waited()
             && !self.disk.pass.running()
             && self
                 .disk
@@ -1290,8 +1385,10 @@ impl<W: Write + 'static> Serve<W> {
     /// is not known are read (their own event), then a pass runs when [`fpass::why_due`] gives a reason.
     pub(super) fn disk_event(&mut self) -> Next {
         if self.disk.pass.running() || self.running("disk-event") {
+            self.disk.event_owed = true;
             return Next::Go;
         }
+        self.disk.event_owed = false;
         let ctx = self.ctx();
         self.call(
             &calls::GUARD,
@@ -1302,10 +1399,14 @@ impl<W: Write + 'static> Serve<W> {
                 Ok((why, measured)) => {
                     // a size that was read is a change the hub hears whole, with or without a pass
                     let sized = measured > 0 && !s.disk.pass.running();
-                    match why {
+                    let next = match why {
                         Some(why) if !s.disk.pass.running() => s.guard_pass(None, why),
                         _ if sized || s.health_owed => s.disk_report(),
                         _ => Next::Go,
+                    };
+                    match next {
+                        Next::Go => s.owed_event(),
+                        stop => stop,
                     }
                 }
                 Err(e) => {
@@ -1314,6 +1415,14 @@ impl<W: Write + 'static> Serve<W> {
                 }
             },
         )
+    }
+
+    /// The event that came while a pass or another event's reads ran, when neither runs now.
+    fn owed_event(&mut self) -> Next {
+        match self.disk.event_owed && !self.disk.pass.running() {
+            true => self.disk_event(),
+            false => Next::Go,
+        }
     }
 
     /// The free-space check (for writers outside drgnx), while a job or an offer waits for disk: the register reconciled
@@ -1331,7 +1440,7 @@ impl<W: Write + 'static> Serve<W> {
             None,
             move |b| {
                 let read = ctx.guard_read(b);
-                let policy = read.df.map(|df| ctx.disk_policy_for(b, df.total));
+                let policy = read.df.map(|df| ctx.pass_policy(b, df.total));
                 (read, policy)
             },
             |s, _b, done| match done {
@@ -1348,6 +1457,8 @@ impl<W: Write + 'static> Serve<W> {
     /// pass when the read gives a reason (the owner's quota is no reason for a clock: only an event that changes drgnx's own
     /// bytes starts a pass for it), and a report.
     fn guard_timed(&mut self, read: TimerRead, policy: Option<DiskPolicy>) -> Next {
+        // a job that the hub holds goes by the room that the hub heard: it hears the one of this read
+        self.ready_due = true;
         if let (Some(df), Some(policy)) = (read.df, policy) {
             let rate = self.disk.last_free.and_then(|(at, free)| {
                 let s = at.elapsed().as_secs_f64();
@@ -1423,7 +1534,11 @@ impl<W: Write + 'static> Serve<W> {
                     {
                         return Next::Stop;
                     }
-                    s.guarded(g.number, g.done)
+                    if s.guarded(g.number, g.done) == Next::Stop {
+                        return Next::Stop;
+                    }
+                    // a part that went takes its results with it: the hub starts no job from them
+                    s.results_held()
                 }
                 Ok(None) => s.guard_idle(),
                 Err(e) => {
@@ -1463,7 +1578,7 @@ impl<W: Write + 'static> Serve<W> {
                 .map_or(String::new(), |f| format!(", of the clone family {f}"));
             let pool = s.pool.as_ref().map_or(String::new(), |f| {
                 format!(
-                    " The biggest pool folder is {} ({:.1} GB).",
+                    " The biggest part of a build result is {} ({:.1} GB).",
                     f.id,
                     f.bytes as f64 / 1e9
                 )
@@ -1477,6 +1592,17 @@ impl<W: Write + 'static> Serve<W> {
             );
         }
         self.disk.short = short;
+    }
+
+    /// The IO full share of the controller's last look, percent; none where no pressure file was read.
+    pub(super) fn io_pct(&self) -> Option<f64> {
+        self.link.last.as_ref().filter(|l| l.psi).map(|l| {
+            l.pressure
+                .pct
+                .get(&forseti::control::Signal::IoFullSystem)
+                .copied()
+                .unwrap_or(0.0)
+        })
     }
 
     /// The look closed a window (FRESH): a running pass hears its IO full share, the event its pace waits for (R3).
@@ -1508,7 +1634,7 @@ impl<W: Write + 'static> Serve<W> {
             fpass::PassState::Idle => {}
         }
         if self.disk.pending.is_empty() {
-            return Next::Go;
+            return self.owed_event();
         }
         let next = self.disk.pending.remove(0);
         let number = next.0;
@@ -1521,6 +1647,8 @@ impl<W: Write + 'static> Serve<W> {
         self.disk.looks = None;
         self.pass_step(fpass::Event::Ended);
         self.disk.last_pass = Instant::now();
+        // the room that the removals made ends the hub's hold of a job
+        self.ready_due |= !done.is_empty();
         for e in done.iter().filter(|e| e.refused.is_none()) {
             self.mark(&e.id, "evicted", &e.why.text());
         }
@@ -1589,6 +1717,7 @@ impl<W: Write + 'static> Serve<W> {
     fn disk_now(&self, read: DiskRead) -> DiskReport {
         let DiskRead {
             items,
+            counted,
             df,
             quota,
             btrfs_unallocated,
@@ -1607,6 +1736,7 @@ impl<W: Write + 'static> Serve<W> {
             free: df.avail,
             total: df.total,
             ours,
+            counted,
             quota,
             btrfs_unallocated,
             classes: classes(&items, epoch_s(), &self.disk.pins, &policy),
@@ -1631,26 +1761,6 @@ impl<W: Write + 'static> Serve<W> {
                 family: s.holder.as_ref().and_then(|h| h.family.clone()),
             }),
         }
-    }
-}
-
-/// Each pool folder of PLAN (in ROOT) goes for its reason and the rule of the folder order that chose it
-/// ([`fplan::Why::Folder`]): the record and the log say which rule took it, never only the kind of reason.
-pub(super) fn name_folder_rules(b: &saman::Blocking, root: &Path, plan: &mut [fplan::Evict]) {
-    let Ok(reg) = crate::sync::register::Register::open(b, root) else {
-        return;
-    };
-    for e in plan.iter_mut() {
-        let Some(rule) = outputs::removal_class(b, &reg, &e.id) else {
-            continue;
-        };
-        e.why = fplan::Why::Folder(rule, Box::new(e.why.clone()));
-        annall::eline!(
-            "sleipnir serve: the disk guard plans {} (step {}): {}",
-            e.id,
-            e.step,
-            e.why.text()
-        );
     }
 }
 
@@ -1897,7 +2007,7 @@ mod tests {
         .unwrap();
     }
 
-    // [D] pure (`runner pin` on a pool folder, fault 4): the hub's `user` pins reach the plan as the user's, and what a queued
+    // [D] pure (`runner pin` on a part of a result, fault 4): the hub's `user` pins reach the plan as the user's, and what a queued
     // job needs stays a queued pin; over the quota neither goes
     #[test]
     fn the_runner_plans_the_users_pin_apart_from_a_queued_one() {

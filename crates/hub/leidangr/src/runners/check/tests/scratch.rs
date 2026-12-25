@@ -1,4 +1,4 @@
-//! The output pool's scratch lease in a planned check (docs/develop/ci.md, "Scratch followers"; cache design P3 and P5).
+//! The old key `outputs-mode = "scratch"` in a planned check (docs/develop/ci.md): the stage leaves no result.
 
 use super::*;
 use forseti::OutputsMode::{Keep, Scratch};

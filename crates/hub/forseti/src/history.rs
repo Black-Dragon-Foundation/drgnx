@@ -186,12 +186,23 @@ pub struct HistRow {
     pub sz: RowSizing,
 }
 
+/// The second part of the key of a stage that starts from its build's result and may not compile.
+pub const NAMED: &str = "suite-named";
+
+/// Whether SPEC is a start on its build's result that compiles nothing: its reservation comes from such runs only.
+pub fn named_start(spec: &JobSpec) -> bool {
+    let from = spec.derived.start_from.as_ref();
+    from.is_some_and(|f| !f.may_build)
+}
+
 /// The key runs of the same work share: the kind, then the suite (a check's stage), the class of the rows selected
 /// (the selector dialect and the class it gives the selection, [`crate::dialect::class_of`]) and the tree's size bucket
 /// (`Derived::tree_bucket`), or else the command with paths normalised (the job's tree and any
 /// `.claude/worktrees/<name>` path become `{tree}`, a `.claude/tmp` path `{tmp}`), so a command run from two worktrees
 /// has one history. The project is last in both: one project's runs never size another's (two fixtures' `test` stages
-/// are two histories), and the suite's name stays the third part (`jobs history NAME`).
+/// are two histories), and the suite's name stays the third part (`jobs history NAME`). The second part is the kind of
+/// start: a stage that starts from its build's result ([`NAMED`]) compiles nothing, so a run that compiled says nothing of
+/// what it needs, and the other way round.
 pub fn history_key(spec: &JobSpec) -> String {
     const SEP: char = '\u{1f}';
     let kind = spec.kind.name();
@@ -204,8 +215,9 @@ pub fn history_key(spec: &JobSpec) -> String {
             .tree_bucket
             .map_or(String::new(), |b| b.to_string());
         let dialect = dialect.unwrap_or("");
+        let start = if named_start(spec) { NAMED } else { "suite" };
         return format!(
-            "{kind}{SEP}suite{SEP}{suite}{SEP}{dialect}{SEP}{class}{SEP}{bucket}{SEP}{project}"
+            "{kind}{SEP}{start}{SEP}{suite}{SEP}{dialect}{SEP}{class}{SEP}{bucket}{SEP}{project}"
         );
     }
     let tree = spec.tree.to_string_lossy();
@@ -223,7 +235,7 @@ pub fn history_key(spec: &JobSpec) -> String {
 pub fn sibling_keys<'a>(key: &str, all: impl Iterator<Item = &'a String>) -> Vec<(u8, &'a String)> {
     const SEP: char = '\u{1f}';
     let own: Vec<&str> = key.split(SEP).collect();
-    if own.len() != 7 || own[1] != "suite" {
+    if own.len() != 7 || !matches!(own[1], "suite" | NAMED) {
         return vec![];
     }
     let own_bucket: i32 = own[5].parse().unwrap_or(0);
@@ -498,6 +510,38 @@ pub fn disk_need_gib(rows: &[HistRow], declared: u32, c: &Counts) -> u64 {
 mod tests {
     use super::*;
     use crate::testkit::spec;
+
+    /// [D] pure: a stage that starts from its build's result and may not compile has its own history. The runs that
+    /// compiled (tens of GiB) say nothing of it, neither under its own key nor as a sibling's; with `may-build` it is a
+    /// build and keeps the key of those runs.
+    #[test]
+    fn a_start_on_a_builds_result_has_its_own_history() {
+        let mut s = spec("make");
+        s.suite = Some("nextest".into());
+        s.derived.tree_bucket = Some(3);
+        let plain = history_key(&s);
+        let from = |may_build| crate::StartFrom {
+            job: "b1".into(),
+            key: "k1".into(),
+            may_build,
+            fresh_only: None,
+        };
+        s.derived.start_from = Some(from(false));
+        let named = history_key(&s);
+        assert_ne!(named, plain);
+        assert!(named.contains(NAMED), "{named:?}");
+        s.derived.tree_bucket = Some(4);
+        let other_tree = history_key(&s);
+        let all = [plain.clone(), named];
+        let near: Vec<&String> = sibling_keys(&other_tree, all.iter())
+            .into_iter()
+            .map(|(_, k)| k)
+            .collect();
+        assert_eq!(near, [&all[1]], "nor as a sibling's");
+        s.derived.tree_bucket = Some(3);
+        s.derived.start_from = Some(from(true));
+        assert_eq!(history_key(&s), plain, "a build as before");
+    }
 
     /// [D] pure (old Task 48): the p95 of what the job left on the disk replaces the pack's need once measured.
     #[test]

@@ -664,17 +664,27 @@ impl Inner {
     /// acts outside on what it reads): no ask, so it never waits for the owner, which holds every ask until its restore
     /// has run.
     pub(super) fn unrecorded_ends(&self, b: &saman::Blocking) -> Vec<String> {
+        // only the ended jobs with a folder and no record of their end are read whole
         self.queue
-            .read_jobs_acked()
-            .into_iter()
-            .filter(|j| {
-                j.phase.ended().is_some()
-                    && eitri::fs::is_dir(b, self.dir(&j.id))
-                    && Self::meta_from(j).is_some()
-                    && self.end_from(b, j).is_none()
+            .read_jobs_acked_where(|id, ended| {
+                ended && eitri::fs::is_dir(b, self.dir(id)) && !self.end_recorded(b, id)
             })
-            .map(|j| j.id)
+            .into_iter()
+            .filter(|j| Self::meta_from(j).is_some() && self.end_from(b, j).is_none())
+            .map(|j| j.id.clone())
             .collect()
+    }
+
+    /// [`Inner::unrecorded_ends`] on a blocking thread, which the stop of the tasks waits for.
+    pub(super) async fn unrecorded_ends_off(self: &Arc<Self>) -> villa::Result<Vec<String>> {
+        let (me, held) = (self.clone(), self.reads.subscribe());
+        crate::clock::blocking(move |b| {
+            let ids = me.unrecorded_ends(b);
+            drop(me);
+            drop(held);
+            ids
+        })
+        .await
     }
 
     /// Records the end of every job the store ended whose folder has no record: the one place that settles what a hub
@@ -682,13 +692,10 @@ impl Inner {
     /// nothing left, returns 0.
     pub(super) async fn finish_unrecorded(self: &Arc<Self>) -> usize {
         let mut recorded = 0;
-        let me = self.clone();
-        let ids = crate::clock::blocking(move |b| me.unrecorded_ends(b))
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!("exec: the ended jobs' folders were not read: {e}");
-                vec![]
-            });
+        let ids = self.unrecorded_ends_off().await.unwrap_or_else(|e| {
+            tracing::warn!("exec: the ended jobs' folders were not read: {e}");
+            vec![]
+        });
         for id in ids {
             self.finish(&id).await;
             if self.end(&id).await.is_some() {
@@ -710,9 +717,10 @@ impl Inner {
         // the jobs that ended with the last hub, or while none ran: this start only records their end
         let mut ending: HashSet<String> = HashSet::new();
         // before the queue's restore the owner answers no ask: the store is read as acknowledged (it acts on what it reads)
-        let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
+        // an ended job whose end is recorded has nothing left to do here, so its record is not read
+        let jobs: std::collections::HashMap<String, Arc<crate::runners::job::Job>> = self
             .queue
-            .read_jobs_acked()
+            .read_jobs_acked_where(|id, ended| !(ended && self.end_recorded(b2, id)))
             .into_iter()
             .map(|j| (j.id.clone(), j))
             .collect();
@@ -892,10 +900,13 @@ impl Inner {
             "crate::clock::blocking",
         );
         // guarded as under the hub that started it: the limits are those of its start request
-        let guard = self.queue.job(&c.id).await.ok().flatten().and_then(|j| {
-            let p = serde_json::from_value::<Pending>(j.pending.clone()).ok()?;
-            guard_of(&p.into_spec(j.place.clone()))
-        });
+        let guard = self
+            .queue
+            .job(&c.id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|j| guard_of(&j.pending.clone()?.into_spec(j.place.clone())));
         let me = self.clone();
         self.tasks.spawn("exec:watch", async move {
             crate::clock::real_long(me.watch(&c.id, None, None, None, guard)).await;
@@ -922,9 +933,10 @@ impl Inner {
             annall::done(
                 crate::clock::blocking(move |b| {
                     let live = || {
-                        let jobs = queue.read_jobs_acked().into_iter();
+                        // a job that ended runs nothing here
+                        let jobs = queue.read_jobs_acked_where(|_, ended| !ended).into_iter();
                         jobs.filter(|j| j.phase.here() && !ending.contains(&j.id))
-                            .map(|j| (j.id, j.attempt))
+                            .map(|j| (j.id.clone(), j.attempt))
                             .collect()
                     };
                     let current = px_dir.and_then(|d| net::px_image_ref(b, &d));

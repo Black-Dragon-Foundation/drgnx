@@ -12,6 +12,8 @@ mod fleet_keys;
 mod fleet_real_path;
 #[path = "../fleet_registry.rs"]
 mod fleet_registry;
+#[path = "../fleet_results.rs"]
+mod fleet_results;
 #[path = "../support/fleet_root.rs"]
 mod fleet_root;
 #[path = "../fleet_runners.rs"]

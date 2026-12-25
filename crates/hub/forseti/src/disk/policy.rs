@@ -238,7 +238,7 @@ pub struct RawPolicy {
     pub total: Option<Size>,
     /// None: `auto`.
     pub reserve: Option<Size>,
-    /// The most bytes a plain copy of a pool folder may take where the file system neither clones nor overlays.
+    /// The most bytes a plain copy of a build result may take where the file system neither clones nor overlays.
     pub share_copy_cap: Option<Size>,
     pub max_removals: Option<u32>,
     pub max_pass_s: Option<u64>,
@@ -251,7 +251,6 @@ pub struct RawPolicy {
     pub measure_budget_s: Option<u64>,
     pub foreign_budget_s: Option<u64>,
     pub keep_uncollected_s: Option<u64>,
-    pub max_folders: Option<u32>,
     /// The part of a kind's budget kept for projects that set no share (0 to 1).
     pub unset_floor: Option<f64>,
     /// `disk.report-paths`.
@@ -391,7 +390,7 @@ pub struct DiskPolicy {
     pub total: u64,
     /// Steps 3 and 5 never take drgnx below this.
     pub reserve: u64,
-    /// A plain copy of a pool folder is made only up to this many bytes, where the file system neither clones nor
+    /// A plain copy of a build result is made only up to this many bytes, where the file system neither clones nor
     /// overlays ([`crate::share`]). A policy of an older hub has none: the default (audit C8).
     #[serde(default = "default_share_copy_cap")]
     pub share_copy_cap: u64,
@@ -421,8 +420,6 @@ pub struct DiskPolicy {
     /// A job folder its hub has not collected stays this long; after it, only the stop floor may take it first
     /// (`keep-uncollected`).
     pub keep_uncollected_s: u64,
-    /// The most folders one pool partition may have (`max-folders`).
-    pub max_folders: u32,
     pub kinds: BTreeMap<ItemKind, KindPolicy>,
     pub projects: BTreeMap<String, ChildPolicy>,
     /// The part of a kind's budget kept for projects that set no share (`disk.unset-floor`, 0 to 1).
@@ -641,7 +638,6 @@ pub fn resolve(
         measure_budget_s: parent.measure_budget_s.unwrap_or(MEASURE_BUDGET_S),
         foreign_budget_s: parent.foreign_budget_s.unwrap_or(FOREIGN_BUDGET_S),
         keep_uncollected_s: parent.keep_uncollected_s.unwrap_or(3 * DAY_S),
-        max_folders: parent.max_folders.unwrap_or(6),
         kinds,
         projects: BTreeMap::new(),
         unset_floor: parent.unset_floor.unwrap_or(0.2),

@@ -13,7 +13,13 @@ pub enum OwnVar {
     /// The preset's hook that puts the view's wrapper in front of each test process (output keys): off until after v1, so
     /// each platform refuses it ([`carried`]).
     ViewHook { name: String, wrapper: String },
+    /// The job starts from its build's result and may not compile: the preset's script stops the tool at the first unit that
+    /// is not fresh, and its last line says which one.
+    NoCompile,
 }
+
+/// The variable of [`OwnVar::NoCompile`].
+pub const NO_COMPILE: &str = "DRGNX_NO_COMPILE";
 
 impl OwnVar {
     /// Its name and its value.
@@ -21,6 +27,7 @@ impl OwnVar {
         match self {
             OwnVar::Island(cpus) => (ISLAND, cpus),
             OwnVar::ViewHook { name, wrapper } => (name, wrapper),
+            OwnVar::NoCompile => (NO_COMPILE, "1"),
         }
     }
 }
@@ -29,7 +36,7 @@ impl OwnVar {
 pub fn island(own: &[OwnVar]) -> Option<&str> {
     own.iter().find_map(|v| match v {
         OwnVar::Island(cpus) => Some(cpus.as_str()),
-        OwnVar::ViewHook { .. } => None,
+        OwnVar::ViewHook { .. } | OwnVar::NoCompile => None,
     })
 }
 
@@ -54,7 +61,8 @@ mod tests {
         let on = OwnVar::Island("0-5".into());
         assert_eq!(on.pair(), ("DRGNX_PERF_ISLAND", "0-5"));
         assert_eq!(island(std::slice::from_ref(&on)), Some("0-5"));
-        assert!(carried(std::slice::from_ref(&on)).is_ok());
+        assert!(carried(&[on.clone(), OwnVar::NoCompile]).is_ok());
+        assert_eq!(OwnVar::NoCompile.pair(), ("DRGNX_NO_COMPILE", "1"));
         let hook = OwnVar::ViewHook {
             name: "HOOK".into(),
             wrapper: "/w".into(),

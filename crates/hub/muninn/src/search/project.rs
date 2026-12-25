@@ -1375,6 +1375,8 @@ impl Project {
             crate::clock::blocking(move |_b| closer.close()).await,
             "project",
         );
+        // what the project held is freed now: it goes back to the system
+        tier1::give_back_free_pages().await;
     }
 
     /// The root's state as the user sees it: the user's pause or stop first, then what tier 2's one state says.
@@ -1488,6 +1490,12 @@ impl Project {
         self.inner.end_waits.subscribe()
     }
 
+    /// Test-hooks: how many cookies came back that no gate has taken yet.
+    #[cfg(feature = "test-hooks")]
+    pub fn proofs_untaken(&self) -> usize {
+        saman::lock(&self.inner.cookies).len()
+    }
+
     /// Test-hooks: how many hold what the project is made of: this handle, and each task or job that has not ended.
     #[cfg(feature = "test-hooks")]
     pub fn holders(&self) -> usize {
@@ -1501,20 +1509,16 @@ impl Project {
 
     /// The lag of the base against MODEL's vectors (none: no model, nothing behind on vectors).
     pub async fn lag(&self, model: Option<&Identity>) -> Result<Lag, ProjectError> {
-        self.lag_in(model, hrafn::View::Base).await
-    }
-
-    /// The lag of VIEW.
-    pub async fn lag_in(
-        &self,
-        model: Option<&Identity>,
-        view: hrafn::View,
-    ) -> Result<Lag, ProjectError> {
         let cache = match model {
             Some(id) => Some(self.cache(id).await?),
             None => None,
         };
-        Ok(hrafn::lag(&self.inner.store, cache.as_deref(), view).await?)
+        Ok(hrafn::lag(&self.inner.store, cache.as_deref(), hrafn::View::Base).await?)
+    }
+
+    /// The lag of VIEW's rows, for an answer that asked for no vectors.
+    pub async fn rows_lag(&self, view: hrafn::View) -> Result<Lag, ProjectError> {
+        Ok(hrafn::rows_lag(&self.inner.store, view).await?)
     }
 
     /// ID's vector cache (the state's, shared by every project).

@@ -542,6 +542,7 @@ mod serve {
             a.send(&Frame::JobWaiting {
                 yes: true,
                 head: None,
+                disk_mib: None,
             });
             let frozen = a.next("the pause", |f| match f {
                 Frame::Froze { r, signal, .. } => Some((r.clone(), *signal)),
@@ -665,7 +666,7 @@ mod serve {
                 "the tree's layer is mounted: {up}"
             );
             assert!(
-                up.lines().any(|m| m.contains("/layers/")),
+                up.lines().any(|m| m.contains("/parts/m2.1.target/")),
                 "the output's layer is mounted: {up}"
             );
             assert_eq!(files("built-two"), "1", "the job wrote in its layer");

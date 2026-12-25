@@ -215,8 +215,6 @@ pub(crate) struct Core {
     pub(super) stops: Vec<super::checks::Notice>,
     /// The guard's line of each local job under it (job id to line), as of its last reading.
     pub(super) guards: BTreeMap<String, String>,
-    /// The frozen inputs of the live jobs, by their input key.
-    pub(super) inputs: HashMap<String, Arc<Frozen>>,
     /// The log routes of the attempts ([`Routes`]): this state is their one writer.
     pub(super) routes: Arc<Routes>,
     /// The restart story has run (a restore). Until it has, the owner runs only setups and the writer's acks, and holds
@@ -344,7 +342,6 @@ impl Core {
             graph_disk_at: 0,
             stops: vec![],
             guards: Default::default(),
-            inputs: Default::default(),
             routes: Default::default(),
             restored: false,
             wake: Wake::BOTH,
@@ -424,44 +421,20 @@ impl Core {
         self.local_running(&Queue::effective_in(self, &all))
     }
 
-    /// The frozen inputs of job Q: by the key it names, kept here ([`Core::sync_inputs`]); else read from the store.
+    /// The frozen inputs of the live job Q.
     pub(super) fn frozen(&self, q: &QJob) -> Option<Arc<Frozen>> {
-        let key = q.input.as_ref()?;
-        match self.inputs.get(key) {
-            Some(f) => Some(f.clone()),
-            None => self.store.input(&q.id),
-        }
+        self.frozen_of(&q.id)
     }
 
-    /// [`Core::frozen`] of job ID, live or not.
+    /// The frozen inputs of job ID, while it is live: its own, as the store holds them. Two jobs with one input key may come
+    /// from two worktrees, or from before and after a push, so the key names no job's inputs.
     pub(super) fn frozen_of(&self, id: &str) -> Option<Arc<Frozen>> {
-        self.frozen(&self.store.get(id)?)
-    }
-
-    /// F entered the store with its job (write-through: the one place its row is written, `Store::enter`).
-    pub(super) fn keep_inputs(&mut self, f: &Frozen) {
-        self.inputs.insert(f.input_key.clone(), Arc::new(f.clone()));
-    }
-
-    /// The start of a tick: the entry of a key that no live job uses goes (a job id submitted again may carry other
-    /// inputs, and a job past its end needs none), and a live job's inputs that are not here yet are read, once.
-    pub(super) fn sync_inputs(&mut self) {
-        let live = self.store.live_all_arcs();
-        let used: BTreeSet<&String> = live.iter().filter_map(|j| j.input.as_ref()).collect();
-        self.inputs.retain(|k, _| used.contains(k));
-        for j in &live {
-            if let Some(k) = &j.input
-                && !self.inputs.contains_key(k)
-                && let Some(f) = self.store.input(&j.id)
-            {
-                self.inputs.insert(k.clone(), f);
-            }
-        }
+        self.store.input(id)
     }
 
     /// Job ID, while it is live (not ended).
     pub(super) fn job(&self, id: &str) -> Option<QJob> {
-        self.store.get(id).filter(|j| j.phase.ended().is_none())
+        self.store.live_job(id)
     }
 
     /// Runner NAME's state now: its link facts and its fitness in jobs.db, read at this call ([`fitness::runner_state`];
@@ -754,7 +727,7 @@ impl Core {
     pub(super) fn settings_of(
         &self,
         machine: &str,
-        project: Option<&Value>,
+        project: Option<&crate::runners::sizing_table::ProjectSizing>,
     ) -> forseti::SizingSettings {
         use crate::runners::sizing_table as table;
         let user = self.sizing.as_ref().map_or(Value::Null, |read| read());
@@ -765,10 +738,10 @@ impl Core {
                 return forseti::SizingSettings::default();
             }
         };
-        let Some(project) = project.filter(|p| !p.is_null()) else {
+        let Some(project) = project.map(table::ProjectSizing::table) else {
             return base;
         };
-        match table::with_project(&base, project) {
+        match table::with_project(&base, &project) {
             Ok((s, refused)) => {
                 if !refused.is_empty() {
                     self.say_once(format!(
@@ -800,7 +773,7 @@ impl Core {
     pub(super) fn basis_on(
         &self,
         spec: &JobSpec,
-        project: Option<&Value>,
+        project: Option<&crate::runners::sizing_table::ProjectSizing>,
         machine: &str,
         evictions: u32,
     ) -> forseti::Basis {
@@ -854,7 +827,7 @@ impl Core {
     pub(super) fn estimate_on(
         &self,
         spec: &JobSpec,
-        project: Option<&Value>,
+        project: Option<&crate::runners::sizing_table::ProjectSizing>,
         machine: &str,
         evictions: u32,
         oomed: bool,

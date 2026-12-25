@@ -6,9 +6,10 @@ use super::attempts::{self, Meta};
 use super::calls::{self, AttemptKey};
 use super::phase::{Act, Command, Event, Phase};
 use super::platform::{LaunchReq, ViewMount};
+use super::results::{Starts, may_not_compile};
 use super::units::Hashed;
 use super::work::Ctx;
-use super::{Next, Pins, PoolLent, Prepared, Serve, SyncIn, UNITS_WAIT_S, listing, now_s, slot};
+use super::{Next, Pins, Prepared, Serve, SyncIn, UNITS_WAIT_S, listing, now_s, slot};
 use crate::jobs::phases;
 use forseti::Verdict;
 use forseti::classify::infra;
@@ -90,10 +91,10 @@ fn note_phase(b: &saman::Blocking, dir: &std::path::Path, n: &str, lap: &stund::
 }
 
 /// What a `start` made of an attempt: parked for the hub's units plan (with the `units` frame), given back to the hub
-/// because it waits for an output folder (its slot and its folder are gone), or launched.
+/// because the result it starts from is not here (its slot and its folder are gone), or launched.
 enum Started {
     Parked(Box<Prepared>, Box<Frame>, Option<OutputSpec>),
-    GivenBack(forseti::WaitReason, Option<u64>),
+    GivenBack(forseti::WaitReason),
     Launched(Launched),
 }
 
@@ -105,7 +106,7 @@ enum Launched {
         meta: Box<Meta>,
         ran_in: Option<String>,
         slot_held: Option<slot::Held>,
-        lent: Option<PoolLent>,
+        lent: Option<Starts>,
     },
     /// It couldn't start: its result says why (`infra: setup`, or the pack's refusal).
     Failed,
@@ -153,8 +154,6 @@ struct StartIn {
     island: Option<Option<String>>,
     /// The units command the hub sent for it (`units-ask`).
     units: Option<UnitsAsked>,
-    /// When the job was given back for an output folder the first time, seconds; none: it did not wait for one.
-    waits_since: Option<u64>,
 }
 
 /// What a `units-ask` says: the listing's command, and the output keys' spec of a stage that has them.
@@ -162,8 +161,8 @@ pub(super) type UnitsAsked = (Vec<String>, Option<OutputSpec>);
 
 impl Ctx {
     /// The work of a `start`: the checkout (synced inputs: the slot or a private copy of it; none: an empty source),
-    /// the island, the output folders (mountpoints in the source, and the pool's folders for the pooled outputs), then the
-    /// units listing (the attempt parks for the hub's plan) or the launch. The pool's choice needs the checkout's file
+    /// the island, the output folders (mountpoints in the source, and the results that they start from), then the
+    /// units listing (the attempt parks for the hub's plan) or the launch. The choice of a result needs the checkout's file
     /// list. When it says that the job waits, nothing of the attempt stays here ([`Started::GivenBack`]).
     fn start(&self, b: &saman::Blocking, s: StartIn) -> Started {
         let StartIn {
@@ -175,7 +174,6 @@ impl Ctx {
             jobserver,
             island,
             units,
-            waits_since,
         } = s;
         let mut slot_held = None;
         let mut git_ro = None;
@@ -214,26 +212,24 @@ impl Ctx {
             annall::eline!("sleipnir serve: the timing island: {e}");
         }
         let borrow = stund::Lap::start();
-        let (lent, probed) = match src.as_ref() {
-            Ok(s) => match self.lend(b, &dir, &meta, s, tree, waits_since) {
-                Ok(done) => done,
+        let lent = match src.as_ref() {
+            Ok(s) => match self.start_results(b, &dir, &meta, s, tree) {
+                Ok(lent) => lent,
                 Err(reason) => {
                     // the slot first: the attempt's folder holds the note of it
                     drop(slot_held);
                     self.drop_given_back(b, &dir, &meta);
-                    return Started::GivenBack(reason, waits_since);
+                    return Started::GivenBack(reason);
                 }
             },
-            Err(_) => (None, None),
+            Err(_) => None,
         };
         let borrow = phases::row(name::OUTPUTS_BORROW, &borrow);
-        if let Err(e) = phases::note_all(b, &dir, probed.into_iter().chain([borrow])) {
+        if let Err(e) = phases::note_all(b, &dir, [borrow]) {
             annall::eline!("sleipnir serve: the phase of the output folders: {e}");
         }
-        let pooled: Vec<crate::sync::outputs::Pooled> = lent
-            .iter()
-            .flat_map(|p| p.leases.iter().map(crate::sync::outputs::Lease::pooled))
-            .collect();
+        let pooled: Vec<crate::sync::outputs::Pooled> =
+            lent.iter().flat_map(Starts::pooled).collect();
         let guard_mib = self.guard_mib(b, meta.grant.mem_cap_mib);
         // what the frames may not ask: a variable (the runner sets its own; the job's are in its spec), and output or
         // recorded keys (a job that an older hub queued)
@@ -364,6 +360,8 @@ impl Ctx {
                 role: self.limits.role,
                 view,
             };
+            // the record keeps the stage's own words (a units plan has put its own in there by now)
+            req.meta.spec.command = super::results::command(&meta.spec);
             if let Some(v) = &vplan {
                 self.attach_view(b, &mut req, v)?;
             }
@@ -484,6 +482,7 @@ impl<W: Write + 'static> Serve<W> {
             .filter(|_| timing)
             .map(OwnVar::Island)
             .into_iter()
+            .chain(may_not_compile(&meta.spec).then_some(OwnVar::NoCompile))
             .collect();
         // the island goes on for a timing job before it starts (set here as asked: the call sets it)
         let island = if timing { self.island_change() } else { None };
@@ -499,23 +498,19 @@ impl<W: Write + 'static> Serve<W> {
             jobserver,
             island,
             units,
-            waits_since: self.folder_waits.starts(&r.job),
         };
-        // before the call reads the pool: an end that comes after this may have let go of a folder the choice saw held
-        let ends = self.ends;
         let r = r.clone();
         self.call(
             &calls::ATTEMPT,
             "start",
             Some(key.clone()),
             move |b| ctx.start(b, job),
-            move |s, _b, done| s.start_ended(&r, ends, done),
+            move |s, _b, done| s.start_ended(&r, done),
         )
     }
 
-    /// What attempt R's start call DONE made of it: parked for the units plan, given back to the hub, or launched. ENDS:
-    /// how many attempts had ended when the call went ([`Serve::give_back`]).
-    fn start_ended(&mut self, r: &JobRef, ends: u64, done: villa::Result<Started>) -> Next {
+    /// What attempt R's start call DONE made of it: parked for the units plan, given back to the hub, or launched.
+    fn start_ended(&mut self, r: &JobRef, done: villa::Result<Started>) -> Next {
         let key: AttemptKey = (r.job.clone(), r.attempt);
         match done {
             Ok(Started::Parked(mut prep, frame, output)) => {
@@ -535,7 +530,7 @@ impl<W: Write + 'static> Serve<W> {
                 );
                 self.send(&frame)
             }
-            Ok(Started::GivenBack(reason, since)) => self.give_back(r, reason, since, ends),
+            Ok(Started::GivenBack(reason)) => self.give_back(r, reason),
             Ok(Started::Launched(l)) => self.launched(r, l),
             Err(e) => self.refused_start(r, &e),
         }

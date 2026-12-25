@@ -313,6 +313,7 @@ pub struct Lag {
     /// The fingerprint (64 hex characters) of the model these vectors belong to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The chunks that get a vector at all. An answer that asked for no vectors does not count them: 0.
     pub chunks_total: u32,
     pub chunks_behind: u32,
     pub files_behind: u32,

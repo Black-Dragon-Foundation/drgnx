@@ -526,20 +526,25 @@ pub enum Frame {
         yes: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         head: Option<forseti::control::RoomHead>,
+        /// The free disk, MiB, at which the first of the jobs that the hub holds off this runner for its disk starts
+        /// (its need over its floor); none: no job waits for the disk here. The runner has no offer of such a job, so
+        /// this is its reason to look at the disk again and to make that room.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disk_mib: Option<u64>,
     },
-    /// hub → runner, on change and after each `hello-ok`: the demand for its pool folders (the settle scheduler's rule
-    /// 1): per folder that a job's `merge-waiting` refusal names, the highest effective priority of the jobs that wait,
-    /// the most dependents of one of them and how many wait. Empty: no job waits for a merge there.
-    Demand {
+    /// hub → runner, after each `hello-ok` and at every change, always before the offer that needs it: the whole set of the
+    /// results that the jobs which did not end start from, also of builds that did not start. The runner keeps the last
+    /// set, over a lost link too, and evicts nothing that is in it (docs/develop/forseti.md, "Results of builds").
+    Results {
         #[serde(default)]
-        folders: Vec<forseti::settle::Demand>,
+        needed: Vec<forseti::results::Name>,
     },
-    /// runner → hub, on change and after each `hello-ok`: the settle scheduler's view (standard rule 5), the last
-    /// decision for each pool folder that has layers or jobs that wait for it, whole. The hub replaces its copy with
-    /// each frame and drops it with the link; `jobs why` says it for a job that waits for one of those folders.
-    Settle {
+    /// runner → hub, after each `hello-ok` and at every change: the results that a job may start from there, whole, the
+    /// oldest first. The hub replaces its copy with each frame and drops it with the link. A copy that is behind costs one
+    /// refusal ([`WaitReason::ResultGone`]), never a wrong start.
+    Held {
         #[serde(default)]
-        folders: Vec<forseti::settle::Why>,
+        results: Vec<forseti::results::HeldResult>,
     },
     /// runner → hub: the attempt is in (its folder and record are made), with the grant its job holds.
     Admit { r: JobRef, grant: Grant },
@@ -575,11 +580,6 @@ pub enum Frame {
     /// runner → hub: the machine's ceiling changed (a new `machine` frame): MIB is the one figure of
     /// [`forseti::ceiling::machine`]; the `hello-ok`'s `ceiling_mib` is the first one.
     Ceiling { mib: u64 },
-    /// runner → hub: FOLDERS (their register ids) of the output pool can be used again, or are gone: the merge, the prune
-    /// and the walk that a job waited for ended. The hub gives back the jobs whose `merge-waiting` names one of them, and
-    /// no other job. With no folder: the attempt's end that the jobs refused `output-busy` wait for came before their refusal,
-    /// so they are given back. Sent at that end only, never on an interval.
-    OutputsFree { folders: Vec<String> },
 
     // ---- sync
     /// hub → runner: what the attempt's inputs are: the commit of repository REPO (its mirror's id) and the overlay

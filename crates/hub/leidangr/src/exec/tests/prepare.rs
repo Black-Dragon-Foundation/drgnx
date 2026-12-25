@@ -44,8 +44,10 @@ fn the_hubs_calls_answer_from_the_runners_store() {
             // an ended job is not one that lost its process
             assert_eq!(answer(&r, calls::PROCESS_GONE, of.clone()).await, false);
             assert_eq!(answer(&r, calls::META, of.clone()).await["argv"][0], "sh");
-            let list = json!({"session": null, "running": false});
-            assert_eq!(answer(&r, calls::LIST, list).await[0]["id"], id.as_str());
+            // a job that ended waits for no one, and the user started it: it is in neither answer
+            assert_eq!(answer(&r, calls::LIVE, Value::Null).await, json!([]));
+            let first = json!({"after": null});
+            assert_eq!(answer(&r, calls::ENDED, first).await, json!([[], false]));
             assert!(answer(&r, calls::SLOTS, Value::Null).await["total"].as_u64() > Some(0));
             let top = json!({"top": d.path()});
             assert_eq!(answer(&r, calls::BUSY_IN_TREE, top).await, false);

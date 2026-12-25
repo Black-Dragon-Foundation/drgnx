@@ -74,6 +74,8 @@ pub struct Calls {
     /// The runner folder whose artifact store a finished build commits into, as the real platform does (none: the fake
     /// only says it committed).
     pub commit_root: Option<PathBuf>,
+    /// The used bytes of the one file system under its runner folder (none: it does not say).
+    pub disk_used: Option<u64>,
     /// Its `runner.conf`'s disk cap, GB.
     pub quota_gb: Option<u64>,
     /// A `quota_gb` line of its `runner.conf` that is no number (its value).
@@ -689,6 +691,18 @@ impl Platform for Fake {
             total: 1000 * GB,
             avail: avail.unwrap_or(500 * GB),
         })
+    }
+    fn volumes(
+        &self,
+        _b: &saman::Blocking,
+        _root: &Path,
+        items: &[(String, PathBuf)],
+    ) -> Vec<forseti::disk::real::Volume> {
+        vec![forseti::disk::real::Volume {
+            key: "fake".into(),
+            used: saman::lock(&self.calls).disk_used,
+            ids: items.iter().map(|(id, _)| id.clone()).collect(),
+        }]
     }
     fn btrfs_unallocated(&self, _b: &saman::Blocking, _root: &Path) -> Option<u64> {
         Some(3 * GB)

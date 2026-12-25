@@ -159,7 +159,7 @@ fn the_wait_text_names_the_numbers() {
         reserved_mib: 30 * 1024,
         stop_mib: 20 * 1024,
     });
-    assert!(need.contains("needs 15.0 GB of disk"), "{need}");
+    assert!(need.contains("needs 15.0 GB over the floor"), "{need}");
     assert!(need.contains("30.0 GB of it reserved"), "{need}");
     assert!(!need.contains("pass"), "{need}");
 }

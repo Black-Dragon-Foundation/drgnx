@@ -1244,6 +1244,9 @@ fn a_git_scope_narrows_a_worktree_query() {
         json!({"root": wt, "text": "make_widget", "mode": "text"}),
     );
     assert!(paths(&all).len() > 1, "{all}");
+    // a text question has no use for the number of chunks, so it does not go over the store for it
+    assert_eq!(all["result"]["lag"]["chunks_total"], 0, "{all}");
+    assert!(all["result"]["view"]["differing_files"].as_u64() > Some(0), "{all}");
     // the ranked hits: a keyword hit of a file outside the scope is left out
     let ranked = call(
         &mut c,

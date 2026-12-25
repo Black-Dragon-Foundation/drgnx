@@ -43,6 +43,8 @@ pub const SCHEDULING_ONLY: &[&str] = &[
     "stats",
     "outputs-share",
     "outputs-mode",
+    "outputs-from",
+    "may-build",
     "after",
     "priority",
     "compiles",
@@ -101,6 +103,8 @@ pub const FIELDS: &[&str] = &[
     "outputs-pool",
     "outputs-share",
     "outputs-mode",
+    "outputs-from",
+    "may-build",
     "after",
     "split",
     "split-select",
@@ -647,16 +651,23 @@ mod tests {
 
     #[test]
     fn scheduling_only_fields_keep_the_key() {
-        // [D] pure: each of the 25 changed (or added) at the top and inside a cache: the same key (the two that the output
+        // [D] pure: each of the 27 changed (or added) at the top and inside a cache: the same key (the two that the output
         // pool's scratch lease and the artifact's order added: `outputs-mode` and `after`; `net-errors`, which only says
         // why a fetch failed; `compiles`, which the pack reader takes out of the entry; `unit-mib` went with the one
         // estimator, which reads the stage's measured rows)
-        for f in ["outputs-mode", "after", "net-errors", "compiles"] {
+        for f in [
+            "outputs-mode",
+            "outputs-from",
+            "may-build",
+            "after",
+            "net-errors",
+            "compiles",
+        ] {
             assert!(SCHEDULING_ONLY.contains(&f), "{f} is not scheduling-only");
             assert!(FIELDS.contains(&f), "{f} is not in FIELDS");
         }
         assert!(!FIELDS.contains(&"unit-mib"), "unit-mib is no field");
-        assert_eq!(SCHEDULING_ONLY.len(), 25);
+        assert_eq!(SCHEDULING_ONLY.len(), 27);
         let entry = |extra: Option<(&str, Canon)>| {
             let mut kv = vec![("steps".to_string(), Canon::List(vec![s("make")]))];
             let mut cache = vec![("env".to_string(), s("A=1"))];

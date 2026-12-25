@@ -59,6 +59,70 @@ chmod +x "$shim/cargo"
 PATH="$shim:$PATH" REAL_CARGO="$real" USED_UNITS="$t/used-units" CARGO_SAID="$shim/said" UNIT_RE="[-/]$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x" exec "$@"
 '''
 
+# What a stage that starts from a build and may not compile runs through: the stage's own command is the script's
+# arguments, and the runner sets `DRGNX_NO_COMPILE=1` (without it the script only runs the command). cargo starts a rustc
+# only for a unit that is not fresh, so the script puts its own program in rustc's place (`RUSTC_WRAPPER`, before the one
+# that was set): the first compile is refused before it starts, and no word of cargo's decides it. A build that a program
+# of the target folder makes (a test that builds) is that program's own and passes. The last line of the job then names the
+# unit and, from cargo's `Dirty` line (`CARGO_TERM_VERBOSE`), why.
+fresh-only = '''
+[ "${DRGNX_NO_COMPILE:-}" = 1 ] || exec "$@"
+set -u -o pipefail
+d=$(mktemp -d)
+cat > "$d/rustc" <<'EOF'
+#!/bin/bash
+# cargo starts this in the place of rustc: a unit that is fresh gets no call, so a compile here is a unit that is not
+name= out= kind=lib prev=
+for a in "$@"; do
+  case $prev in
+    --crate-name) name=$a ;;
+    --out-dir) out=$a ;;
+    --crate-type) kind=$a ;;
+  esac
+  case $a in
+    --print | --print=*) name= && break ;;
+    --test) kind=test ;;
+  esac
+  prev=$a
+done
+# a build that a test of this stage makes is the test's own: it has a program of the target folder above it
+under_a_built_program() {
+  local p=$PPID exe stat
+  while [ "$p" -gt 1 ]; do
+    exe=$(readlink "/proc/$p/exe" 2> /dev/null) || return 1
+    case $exe in "$FRESH_TARGET"/*) return 0 ;; esac
+    read -r stat < "/proc/$p/stat" || return 1
+    stat=${stat##*) }
+    stat=${stat#? }
+    p=${stat%% *}
+  done
+  return 1
+}
+if [ -n "$name" ] && [ -n "$out" ] && ! under_a_built_program; then
+  (set -C && printf '%s\t%s\t%s\n' "${CARGO_PKG_NAME:-$name}" "${CARGO_PKG_VERSION:-}" "$kind" > "$FRESH_SAID/first") 2> /dev/null
+  exit 1
+fi
+exec ${FRESH_WRAPPER:+"$FRESH_WRAPPER"} "$@"
+EOF
+chmod +x "$d/rustc"
+t=${CARGO_TARGET_DIR:-$PWD/target}
+mkdir -p "$t"
+FRESH_TARGET=$(cd "$t" && pwd -P)
+export FRESH_TARGET FRESH_SAID="$d" FRESH_WRAPPER="${RUSTC_WRAPPER:-}"
+export RUSTC_WRAPPER="$d/rustc" CARGO_TERM_VERBOSE=true CARGO_TERM_COLOR=never
+rc=0
+{ "$@" 2>&1 1>&3 | tee "$d/log" | { grep --line-buffered -E -v '^ +Fresh ' || true; } >&2; } 3>&1 || rc=$?
+if [ -s "$d/first" ]; then
+  IFS=$'\t' read -r name version kind < "$d/first"
+  why=$(grep -m1 -E "^ +Dirty $name v$version( \([^)]*\))?: " "$d/log" | sed 's/^[^:]*: //') || why=
+  [ -n "$why" ] || why='no earlier build of this unit'
+  echo "drgnx: not fresh: $name v$version ($kind): $why" >&2
+  [ "$rc" != 0 ] || rc=101
+fi
+rm -rf "$d"
+exit "$rc"
+'''
+
 [outputs.target]
 path = "target"
 point = { env = "CARGO_TARGET_DIR" }

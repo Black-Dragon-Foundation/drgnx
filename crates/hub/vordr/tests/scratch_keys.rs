@@ -1,5 +1,5 @@
-//! test-pattern: pure (D): pack texts are values the test gives. The pack keys `outputs-mode` and `after` (the output pool's
-//! scratch lease and the artifact's order; docs/guide/job-packs.md) parse, are refused when they are wrong, expand into the
+//! test-pattern: pure (D): pack texts are values the test gives. The pack keys `outputs-mode` and `after` (the old key of
+//! a stage that leaves no result, and the artifact's order; docs/guide/job-packs.md) parse, are refused when they are wrong, expand into the
 //! stages that use the artifact, and are scheduling-only. The last test is the pack's own rule for a scratch follower, on a
 //! small pack. (drgnx's own pack is checked against it in `xtask/tests/drgnx_scratch.rs`.)
 
@@ -97,7 +97,25 @@ fn outputs_mode_and_after_parse() {
     );
 }
 
-// [D] A scratch with no share has nothing to view; a word that is no mode, an `after` that names no stage and an `after` on
+// [D] `outputs-mode` works for one more install, and each entry that has it gets one line that names its key, its line and what
+// to write in its place; a pack without it gets none.
+#[test]
+fn the_old_outputs_mode_works_and_says_what_replaces_it() {
+    let text = scratch_pack();
+    let p = loaded(&text);
+    let said: Vec<String> = p.notes.iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 2, "one line for each entry: {said:?}");
+    for (name, note) in ["suite", "bin"].iter().zip(&p.notes) {
+        let line = text.lines().nth(note.line as usize - 1).unwrap();
+        assert!(line.starts_with("outputs-mode"), "{note}: {line}");
+        assert!(note.msg.contains(&format!("`{name}`")), "{note}");
+        assert!(note.msg.contains("outputs-from"), "{note}");
+    }
+    let new = pack("\"true\"", "\"true\"", "", "");
+    assert!(loaded(&new).notes.is_empty(), "{:?}", loaded(&new).notes);
+}
+
+// [D] A scratch with no share has nothing to start from; a word that is no mode, an `after` that names no stage and an `after` on
 // a stage are refused.
 #[test]
 fn a_wrong_scratch_or_after_is_refused() {

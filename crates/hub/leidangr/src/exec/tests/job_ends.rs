@@ -360,7 +360,7 @@ fn an_input_job_is_readable_after_it_failed() {
                     own: forseti::Priority::P3,
                     spec,
                     place: Default::default(),
-                    pending: serde_json::Value::Null,
+                    pending: None,
                     inputs: None,
                 },
                 now() as u64,

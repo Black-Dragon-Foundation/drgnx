@@ -83,7 +83,7 @@ disk they are about the values of §4.8:
 | rule | where |
 |---|---|
 | a machine cleans below this much free | `DiskPolicy::clean_below` (`FsReading::level` warns under it; about 80 GB on a large disk) |
-| running jobs stop below it (`infra: disk`, the job that grew most first); admission keeps it free after a job's need | `DiskPolicy::stop_floor` (`FsReading::level` alarms under it; about 20 GB on a large disk) |
+| running jobs stop below it (`infra: disk`, the job that grew most first); admission keeps it free after a job's need. A job over the result of a build may use half of it, for its start and for its stop (`disk::hold::low`, `floor_of`, `to_stop`), because its end frees the result; so may a health check's canary | `DiskPolicy::stop_floor` (`FsReading::level` alarms under it; about 20 GB on a large disk) |
 | an item reads as evictable once unused this long | `KindPolicy::idle_s`: build output 24 h, a recording 30 days, every other kind 3 days, none for a kind that never ages |
 | the newest images per name are kept | `KindPolicy::keep_newest` (2 for images) |
 | the owner's cap on what drgnx keeps on the machine | `DiskPolicy::quota` |
@@ -282,14 +282,15 @@ a timer or a count of runs.
   (`rerun::machine_end`). The job store carries it out (`Event::Oom`, `Requeue::Oom`, `Job::oom_grants`): its own
   counter, apart from `Job::attempt`.
 - **The settings** are `sizing::SizingSettings` (`jobs.sizing.*`), with `only_safer` for a repository's file. The
-  controller's targets are `control::Targets` (`jobs.sizing.control`), and the output pool's settle scheduler's are
-  `settle::Table` (`jobs.sizing.merge`, [sleipnir.md](sleipnir.md), "The settle scheduler"). The hub reads the user's table (and the machine's keys under it) and puts the
+  controller's targets are `control::Targets` (`jobs.sizing.control`). The hub reads the user's table (and the machine's keys under it) and puts the
   project's own table, kept in the job's `Placement::sizing`, over it through `only_safer`: fewer retries, a higher
   `owed-share`, a larger `cache-margin-mib` and a shorter `freeze-max` hold; any other change is refused by name in the hub's log
   (`leidangr::runners::sizing_table::resolve`). The keys of the old admission (`cap-margin`, `reserve-margin`,
   `warm-reserve`, `hold-margin`, `hold-floor`, `probe-start`, `unit-mib`, `light-cap`, `oom-bump`, `free-share`,
   `settle`, `danger-settle`) are refused by name (`sizing_table::DEAD_KEYS`; the allocator design, step 9): the
-  machine's controller replaced them, and `SizingSettings` has no field of them (the design's §5.7). The fixed figure
+  machine's controller replaced them, and `SizingSettings` has no field of them (the design's §5.7). The table `merge` is
+  an old key too (`OLD_SIZING_KEYS`), but it is passed over for one more install and the rest of the table holds: the
+  settings layer gives one problem that names it (`hattr::load::old_keys`). The fixed figure
   that remains is a constant: `estimate::OOM_BUMP`. The keys of the second estimator's prune (`cold-runs`,
   `heavy-units`, `keep-warm`, `keep-for`) went with it (2026-12-21): the settings layer refuses them as unknown keys.
 - **A frozen job keeps its freeze when a `serve` starts**: the attempt's `control` record says the freeze stands, and
@@ -353,6 +354,30 @@ deadline; run twice it gives the same.
 `Version` is `(epoch, counter)`: the epoch is the runner's start and never goes back (`epoch(now, stored)`), so a
 restarted runner's `state` and `pull` are newer than any of its last life. The hub takes a `state` or a `pull` only if its
 version is not older than the last (`Remote::version`). `DiskRoom` is what a runner's disk has for jobs, and
+**A full disk.** `S` is the stop floor. One rule, `disk::hold`, for the hub's placement, the runner's admission and the disk
+watch; the test `a_full_disk_goes_by_its_table` reads this table:
+
+| free space | a build (any job not named on the right) | a job over a result, a health canary |
+|---|---|---|
+| its need fits over `S` | starts; runs | starts; runs |
+| `S` or more, its need does not fit | waits; one that runs goes on | starts when its need fits over half of `S`; runs |
+| half of `S` up to `S` | waits; those that run are stopped, one at each reading (10 s), the one that wrote most first | the same |
+| under half of `S` | waits; stopped | waits; stopped when no build is left |
+
+What comes after:
+
+- A stopped job loses what it wrote and waits (`jobs why`: "waits for space"), at most `infra-setup-max` (2) times; the next
+  stop ends it `infra: disk` with the numbers. Its need is then at least what it had written, so it does not start at the
+  first free byte.
+- Each wait for a machine has an end: the job's time box or `jobs.wait-limit`, the shorter. A job that alone fills the disk
+  is stopped, waits, and ends there with the numbers when no space comes.
+- Three events give space: a result that no job needs any more (the hub's `results`), a job's end, and a pass for the room that the
+  hub names (`disk_mib` in `job-waiting`: the need of the first job that it holds, over its floor). Space from outside drgnx
+  gives no event: while a job waits, the runner reads the disk each 60 s and says the room.
+
+A pass plans its removals and carries them out by the same reading (`Platform::df`). When it planned removals and its floor
+was met before the first one, the runner's log says so.
+
 `DiskRoom::hold(need_mib)` is the hub's hint that a job does not fit it (above the stop floor). `props.rs`' sibling
 `attempt_props.rs` runs random sequences of admissions, launches, ends, link loss, runner and hub restarts with the hub's
 frames in any order: the runner holds no more than it has, no phase goes back, a sweep twice is a sweep once, and a hub
@@ -690,6 +715,38 @@ whatever the stage writes (a stage that declares `outputs` or `writes` gets the 
 variable of an `Env` point set to that path, so a script that ignores the variable and a tool that reads it both write in
 the folder. The path is the same for every job, so package ids and compiler-cache keys agree across worktrees. A stage
 that declares none gets no build folder. `inside_of` (`/outputs/NAME`) remains for the artifact builds only.
+
+## Results of builds (`results`, `needs`)
+
+What a build made has a name, `JOB/OUTPUT`, and the name stands for that one build. `Results` is the runner's record of
+them; `Results::transition` is its one writer, and it takes no file, clock or thread.
+
+- **States.** `Making` (the job writes in its own part, over the parts of the result it started from), `Ready` (the parts,
+  top first; the source record; whether the job passed) and `Gone` with a typed reason. No event of one result changes
+  another one. A part is a folder that nobody writes in after its job ended; it stays while a record names it. The next
+  attempt of a job keeps the job's name, so its record takes the place of the one that the last attempt left.
+- **Needs.** The hub sends the whole set of the results that a job needs (`needs::needed`), also of builds that did not
+  start. The runner keeps the last set. A result in the set is never evicted. It can go only when its files are lost
+  (a power cut, files that cannot be read) or when the user removes it. `spare` names the parts that the disk plan may
+  take: those that no needed result and no running build has.
+- **Mount.** A job names its result. It gets that result's parts, or a typed refusal: not ready, red, gone, another
+  partition, another tree. There is no other result for it and no empty start.
+- **The first stage** of a check has no name to ask for: `closest` gives the result with the fewest different files, then
+  the one with fewer parts, then the newest. A result with so many parts that one more does not fit in a mount is no
+  start.
+- **Restart.** A build with no process is `Gone{crashed}`. After another boot a result stays only if a sync covered each of
+  its parts. The same restart twice changes nothing.
+- **Durable.** A result can be used from its `Ready` event, and no job waits for a sync. A part is durable after the event
+  `Synced`; `owed_sync` names the parts that owe one. A result with a part that is not durable is lost in a power cut.
+- **The flat folder** takes the place of a result's parts in one event. The host makes it from durable parts only, and
+  writes its names to the disk before that event; `owed_flat` names the results that owe one. A cut before the event leaves the result on its parts.
+- **The hub's rules** (`needs`). A check uses an earlier build only if the whole input key is the same (`built_whole`), and
+  only after the runner said that it holds the result. A build that is lost runs again under a new job (`again_id`); after
+  the limit (`jobs.sizing.build-again-max`) the job ends as infra with every reason (`after_loss`).
+- **The name on a job.** `derived.start_from` holds the build's job, its whole key and whether the job may compile
+  (`may-build`); `derived.result_key` is the whole key of the job's own outputs (`StageId::whole_key`: each file with its
+  path, mode and content). A job that may not compile has its own history key (`history::NAMED`), so the memory of runs
+  that compiled does not size it.
 
 ## Rows (`row`)
 

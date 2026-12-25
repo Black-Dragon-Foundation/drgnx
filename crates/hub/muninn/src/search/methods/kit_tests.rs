@@ -50,6 +50,8 @@ pub(crate) struct FakeHost {
     pub sent: Mutex<Vec<String>>,
     /// The rounds that the search made to the host.
     pub rounds: Mutex<Rounds>,
+    /// How long the answer about a sandboxed job takes, on the test's clock.
+    pub touched_after: Mutex<std::time::Duration>,
     /// The owner of the settings' turns.
     tree: saman::tree::Tree,
 }
@@ -164,7 +166,13 @@ impl Host for FakeHost {
         })
     }
     fn is_touched<'a>(&'a self, _root: &'a Path) -> Boxed<'a, bool> {
-        self.round(async { false })
+        let took = *saman::lock(&self.touched_after);
+        self.round(async move {
+            if !took.is_zero() {
+                crate::clock::advance(took).await;
+            }
+            false
+        })
     }
     fn commit_links(
         &self,
@@ -247,7 +255,7 @@ impl Host for FakeHost {
 
 /// The real search hub with its folders under DIR, bound to a host with its settings. The stores stay open as long as
 /// the caller holds them.
-pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, urdr::Store) {
+pub(crate) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, urdr::Store) {
     let (home, config) = (dir.join("home"), paths::config_dir(&env_of(dir)));
     let deny = crate::clock::blocking(move |b| {
         eitri::fs::create_dir_all(b, &home).unwrap();
@@ -306,6 +314,7 @@ pub(crate) async fn host_in(dir: &Path) -> (Arc<FakeHost>, urdr::Store, urdr::Ha
         asked_providers: Mutex::default(),
         sent: Mutex::default(),
         rounds: Mutex::default(),
+        touched_after: Mutex::default(),
         tree,
     });
     (host, runtime_store, db)
@@ -321,6 +330,11 @@ pub(super) async fn rig_under(
         .await
         .unwrap();
     let hub = Hub::new(&host.tree);
+    // a query waits for the first pass, however slow the machine is: its test judges the answer, not the time
+    annall::done(
+        hub.gate_wait.set(std::time::Duration::from_secs(60)),
+        "methods",
+    );
     hub.bind(Arc::<FakeHost>::downgrade(&host));
     hub.configure(
         &env_of(dir),

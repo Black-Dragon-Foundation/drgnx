@@ -49,7 +49,8 @@ use crate::port::live::LiveJob;
 use crate::runners::local::{Admission, LocalRunner};
 use crate::runners::projects::Projects;
 use crate::runners::queue::{
-    self, Machine, Origin, Outcome, Placement, Queue, QueueCfg, Submit, priority_of,
+    self, BuildJob, Machine, Origin, Outcome, Placement, Queue, QueueCfg, StartOn, Submit,
+    priority_of,
 };
 use crate::runners::sync;
 use crate::sandbox::SessionShape;
@@ -117,7 +118,7 @@ pub struct ExecSpec {
 }
 
 /// A user's job's own name, environment and limits (`exec/start`'s `name`, `env`, `memory_max`, `nice`).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UserJob {
     pub name: Option<String>,
     /// Added to the base environment, replacing a variable of the same name.
@@ -154,7 +155,7 @@ impl Meta {
 }
 
 /// What makes a job a container job: the allow-list name, the caps from settings, the network the matrix granted.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ContainerJob {
     pub image: String,
     pub caps: container::Caps,
@@ -657,6 +658,9 @@ pub struct Inner {
     /// Every task the open runner starts (the queue's tick, links and output, a job's watch and progress, the ends and
     /// restores): ended by [`Runner::stop_tasks`], the first step of the hub's stop of the runners; none starts after it.
     tasks: crate::clock::Shots,
+    /// Held by each read of every job that runs on a blocking thread ([`Inner::unrecorded_ends_off`]): the stop of the
+    /// tasks cannot end such a thread, so it waits until none holds this.
+    reads: tokio::sync::watch::Sender<()>,
     /// The queue's one owner handle: taken, and consumed, by [`Runner::shutdown_queue`] (the hub's stop). `queue` is the
     /// shared handle every other use goes through.
     owner: Mutex<Option<crate::runners::queue::QueueOwner>>,
@@ -768,8 +772,8 @@ async fn write_infra(dir: &Path, reason: &str) {
 /// What a queued job is started from, kept with it in the job store (its `job` row's `pending`; an older hub wrote it as
 /// `<dir>/pending.json`, read into the queue once). Its placement is the job's own (`Job.place`, the store's one copy,
 /// given to [`Pending::into_spec`]): a copy here held the job's lists a second time.
-#[derive(Serialize, Deserialize)]
-struct Pending {
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pending {
     session: Option<String>,
     /// A sealed job's label ([`Starter::Sealed`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -936,6 +940,14 @@ const RETURNED: &str = "returned";
 /// The job folder's file with the runner's memory peaks by command and unit (the result's `peaks`, as JSON).
 const PEAKS: &str = "peaks";
 /// What the user reads when `jobs.db` was missing at the hub's start.
+/// The job store's owner did not answer a read.
+fn unread(e: villa::Error) -> Error {
+    error(
+        ErrorCode::Internal,
+        format!("the job store could not be read: {}", e.message()),
+    )
+}
+
 const STORE_MISSING: &str = "jobs.db was missing at this start, and the jobs service made an empty one: its jobs, pass records and allow-lists are not there. To get them back: `ratatoskr stop`, `ratatoskr store restore jobs.db FILE` with your last backup, then `ratatoskr ensure`. If you removed the file yourself, do nothing: this line goes with the next start of the jobs service";
 
 /// The jobs the hub runs.
@@ -1286,6 +1298,7 @@ impl Runner {
                 freezing: saman::ordered::Ordered::new("exec-freeze"),
                 restored: tokio::sync::watch::channel(false).0,
                 tasks: crate::clock::Shots::unowned(),
+                reads: tokio::sync::watch::Sender::default(),
                 owner: Mutex::new(Some(owner)),
             });
             inner.freezing.start(&self.owners);
@@ -1356,6 +1369,8 @@ impl Runner {
         if !end.is_clean() {
             tracing::warn!("runners: a task did not end cleanly: {end}");
         }
+        // a task's end leaves its blocking read running, with every job in its hands: no job outlives the stop
+        inner.reads.closed().await;
         for session in inner.queue.sessions().await.unwrap_or_default() {
             // cut, not closed: the stop waits for no runner, and the next start's `serve` waits there for the old one
             session.cut().await;
@@ -1501,6 +1516,12 @@ impl Runner {
             return Err(refusal("a pack job carries its plan"));
         }
         self.taking()?.clone().start(spec).await
+    }
+
+    /// The build that a stage of a check submits as SPEC, as the jobs that start from its result keep it: what the hub
+    /// submits when that result is lost.
+    pub async fn build_job(&self, spec: ExecSpec) -> Result<Arc<BuildJob>, Refusal> {
+        self.taking()?.build_job(spec).await.map(Arc::new)
     }
 
     /// The open runner, when it still takes new jobs.
@@ -1667,7 +1688,6 @@ impl Runner {
             .queue
             .pending(id)
             .await?
-            .and_then(|v| serde_json::from_value::<Pending>(v).ok())
             .ok_or_else(gone)?
             .into_spec(place);
         spec.place.machine = to;
@@ -1889,16 +1909,58 @@ impl Runner {
     /// nothing runs, so the list is empty and true; when the runners are down ([`Runner::down`]) or the job store
     /// cannot be read it is an error, never an empty list that says "no jobs".
     pub async fn list(&self, session: Option<&str>, running: bool) -> Result<Vec<ExecRow>, Error> {
+        match self.open_inner()? {
+            Some(i) => i.list(session, running).await,
+            None => Ok(vec![]),
+        }
+    }
+
+    /// One page of [`Runner::list`], in its order: `exec/list`.
+    pub async fn list_page(
+        &self,
+        session: Option<&str>,
+        running: bool,
+        page: &runstav::page::Page,
+        scope: &str,
+    ) -> Result<(Vec<ExecRow>, runstav::page::PageInfo), Error> {
+        match self.open_inner()? {
+            Some(i) => i.list_page(session, running, page, scope).await,
+            None => runstav::page::page_vec(vec![], page, scope, |j: &ExecRow| j.id.clone()),
+        }
+    }
+
+    /// The ended jobs that a session started ([`crate::runners::job::Store::ended_sessions`]), with no row built.
+    pub async fn ended_sessions(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<crate::runners::job::store::EndedPage, Error> {
+        let Some(i) = self.open_inner()? else {
+            return Ok((vec![], false));
+        };
+        i.queue
+            .ended_sessions(after.map(str::to_owned), limit)
+            .await
+            .map_err(unread)
+    }
+
+    /// Every job's id, or the ids of SESSION's jobs ([`crate::runners::job::Store::job_ids`]), with no row built.
+    pub async fn job_ids(&self, session: Option<Option<String>>) -> Result<Vec<String>, Error> {
+        let Some(i) = self.open_inner()? else {
+            return Ok(vec![]);
+        };
+        i.queue.job_ids(session).await.map_err(unread)
+    }
+
+    /// The open runner, none before the runners ever opened; an error when they are down.
+    fn open_inner(&self) -> Result<Option<&Arc<Inner>>, Error> {
         if let Some(why) = self.down() {
             return Err(error(
                 ErrorCode::Internal,
                 format!("the jobs are down: {why}"),
             ));
         }
-        match self.inner.get() {
-            Some(i) => i.list(session, running).await,
-            None => Ok(vec![]),
-        }
+        Ok(self.inner.get())
     }
 
     /// End a running job (its group gets SIGTERM, then SIGKILL) and answer its row once it ended.

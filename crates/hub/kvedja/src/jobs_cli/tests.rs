@@ -300,16 +300,22 @@ fn why_lines_indent_each_step_and_say_the_time() {
         ],
         end: None,
         quiet_since: None,
+        lines: vec![
+            "need: 512 MiB".into(),
+            "phase queued start=1 secs=2.0".into(),
+        ],
     };
     assert_eq!(
         render_why(&w),
-        "c: waits for job b (about 2 min)\n  b: joined job a (started by you at 13:46 UTC)\n"
+        "c: waits for job b (about 2 min)\n  b: joined job a (started by you at 13:46 UTC)\n\
+         need: 512 MiB\nphase queued start=1 secs=2.0\n"
     );
     assert_eq!(
         render_why(&Why {
             steps: vec![],
             end: None,
             quiet_since: None,
+            lines: vec![],
         }),
         "no such job, or it has ended\n"
     );
@@ -367,6 +373,7 @@ fn render_why_prints_an_ended_jobs_reason_and_tail() {
             cache: None,
         }),
         quiet_since: None,
+        lines: vec![],
     };
     let text = render_why(&w);
     assert!(
@@ -395,6 +402,7 @@ fn why_prints_the_cache_hits_of_an_ended_stage() {
             }),
         }),
         quiet_since: None,
+        lines: vec![],
     };
     let text = render_why(&w);
     assert!(
@@ -577,6 +585,7 @@ fn the_frame_shows_quiet_minutes() {
         }],
         end: None,
         quiet_since: Some(3600),
+        lines: vec![],
     };
     let text = render_why(&w);
     assert!(text.contains("quiet since 01:00Z"), "{text}");

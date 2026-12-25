@@ -178,6 +178,10 @@ struct Cookies {
     asked: std::sync::atomic::AtomicU64,
     /// While set, a cookie's event does not come.
     lost: std::sync::atomic::AtomicBool,
+    /// The next cookie's file is made only when this has a word, or its sender is gone (a slow disk).
+    slow: Mutex<Option<Receiver<()>>>,
+    /// The next cookie's file is not made at all.
+    fails: std::sync::atomic::AtomicBool,
     /// The ones that the project gave up.
     forgotten: Mutex<Vec<u64>>,
 }
@@ -194,9 +198,16 @@ impl hrafn::Watch for Feed {
         Ok(())
     }
     fn remove_tree(&self, _key: &str) {}
-    fn cookie(&self, _b: &saman::Blocking, key: &str) -> Option<u64> {
+    fn cookie(&self, b: &saman::Blocking, key: &str) -> Option<u64> {
         let tx = self.proof.as_ref()?;
         let id = self.cookies.asked.fetch_add(1, Ordering::SeqCst);
+        let slow = saman::lock(&self.cookies.slow).take();
+        if let Some(slow) = slow {
+            annall::done(saman::recv(b, &slow), "a slow disk");
+        }
+        if self.cookies.fails.swap(false, Ordering::SeqCst) {
+            return None;
+        }
         if !self.cookies.lost.load(Ordering::SeqCst) {
             tx.send(WatchEvent::Cookie {
                 tree: key.into(),
@@ -1847,6 +1858,39 @@ fn f4_new_sources_keep_the_project_and_tier2() {
     .unwrap()
 }
 
+/// Pattern D. A project that opens reads its vectors' sign bits before a question comes: the first question by meaning
+/// after a start does not read every vector.
+#[test]
+fn a_project_that_opens_reads_its_vectors_before_the_first_question() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+            let nowhere = Path::new("/nonexistent");
+            let fx = fixture(b, vec![m.clone()], nowhere, 1000).await;
+            fx.p.start_tier2();
+            status_until(&fx.p, "idle after the first fill", |s| {
+                s.tier2 == Tier2::Idle
+            })
+            .await;
+            let fx = reopen(b, fx, vec![m.clone()], nowhere, 1000, |_| {}).await;
+            assert_eq!(hrafn::query::sign_loads(fx.p.store()), 0);
+            fx.p.start_tier2();
+            until("the vectors are read before a question", || {
+                hrafn::query::sign_loads(fx.p.store()) == 1
+            })
+            .await;
+            let a = ask(&fx.p).await;
+            assert!(!a.hits.is_empty());
+            assert_eq!(
+                hrafn::query::sign_loads(fx.p.store()),
+                1,
+                "the question read every vector again"
+            );
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern B. F5: a pass that failed says why, typed, and when it is tried again; at that time tier 2 tries again by
 /// itself (a failure waited for the next change, with a reason in words only).
 #[test]
@@ -2274,7 +2318,8 @@ async fn asked(p: &Project, root: &Path, kind: Kind) -> hrafn::Freshness {
             ask(p).await;
         }
         Kind::Lag => {
-            let lag = p.lag_in(Some(&ident()), v.view).await.unwrap();
+            let cache = p.cache(&ident()).await.unwrap();
+            let lag = hrafn::lag(p.store(), Some(&cache), v.view).await.unwrap();
             assert_eq!(lag.chunks_behind, lag.chunks_total, "no vector is made");
         }
     }
@@ -2551,12 +2596,21 @@ fn a_question_does_not_wait_for_a_worktree_to_open() {
             let named = tree.to_str().unwrap();
             git(b, &fx.root, &["worktree", "add", "-q", "-b", "w", named]);
             let writer = Busy::writer(&fx.p).await;
+            let mut arrivals = fx.p.arrivals();
             let first = {
                 let (fx, tree) = (fx.clone(), tree.clone());
                 clock::spawn("test:query", async move {
                     fx.p.view_for(&tree, false).await.unwrap()
                 })
             };
+            // the main checkout proves its events while the opening waits, before the question's time has passed
+            unheld("the proof", arrivals.changed()).await.unwrap();
+            unheld("the proof is taken", async {
+                while fx.p.proofs_untaken() > 0 {
+                    stund::real::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await;
             until("the question answers", || first.is_finished()).await;
             let v = first.await.unwrap();
             assert_eq!(v.view, hrafn::View::Base);
@@ -2614,6 +2668,54 @@ fn a_proof_that_does_not_come_is_waited_for_once() {
             heard(&fx.p, &tx, late).await;
             answered(&fx).await;
             assert_eq!(asked(), lost + 2, "the watcher proves again");
+        })
+    })
+    .unwrap()
+}
+
+/// A disk that is slow to make the file of a proof costs one question its short wait: the next ones list the checkout. When
+/// the file is there after all it is taken away, and the questions ask for proofs again.
+#[test]
+fn a_question_does_not_wait_for_a_disk_that_makes_the_file_of_a_proof_slowly() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = Arc::new(fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await);
+            fx.p.set_gate_wait(GATE_WAIT);
+            let cookies = Arc::new(Cookies::default());
+            let _tx = watched_with(b, &fx.p, true, &cookies);
+            joined(&fx.p).await;
+            answered(&fx).await;
+            let asked = || cookies.asked.load(Ordering::SeqCst);
+            let slow = asked();
+            let (made, disk) = channel();
+            *saman::lock(&cookies.slow) = Some(disk);
+            limited(query(&fx)).await;
+            answered(&fx).await;
+            assert_eq!(asked(), slow + 1, "a second question waited for the disk");
+            assert!(saman::lock(&cookies.forgotten).is_empty());
+
+            drop(made);
+            until("the file is taken away", || {
+                *saman::lock(&cookies.forgotten) == [slow]
+            })
+            .await;
+            answered(&fx).await;
+            assert_eq!(asked(), slow + 2, "the questions ask for proofs again");
+
+            // a disk that says no after a long time: no event can tell that, and the questions ask again as well
+            let failed = asked();
+            let (refused, disk) = channel();
+            *saman::lock(&cookies.slow) = Some(disk);
+            cookies.fails.store(true, Ordering::SeqCst);
+            limited(query(&fx)).await;
+            assert_eq!(asked(), failed + 1);
+            drop(refused);
+            unheld("the next proof", async {
+                while asked() == failed + 1 {
+                    answered(&fx).await;
+                }
+            })
+            .await;
         })
     })
     .unwrap()

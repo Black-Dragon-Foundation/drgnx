@@ -4,7 +4,6 @@
 //! - The use count decays by half each half-life; a use adds one ([`used`]). A read decays to `now` without a write
 //!   ([`decay`]). A `decayed_at` after `now` (a restored register, a clock step back) counts as `now`.
 //! - Until a cost is measured, the kind's prior stands in for it and the value is marked `prior`.
-//! - A pool folder's cost is what a cold borrow cost over a warm one ([`PartitionCost`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -134,60 +133,4 @@ pub fn value(e: &Entry, now: u64, k: &KindPolicy) -> Value {
             prior: true,
         },
     }
-}
-
-/// How a pool folder was borrowed (spec §5.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Borrow {
-    /// A new or emptied folder: the job paid for everything.
-    Cold,
-    /// A folder with its earlier work in it.
-    Warm,
-    /// A clone of another folder: counted as neither.
-    Cloned,
-}
-
-/// The cost of the jobs on one pool partition: the last five of each kind of borrow.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PartitionCost {
-    pub cold: Vec<f64>,
-    pub warm: Vec<f64>,
-}
-
-impl PartitionCost {
-    /// A job that borrowed a folder BORROW cost COST_S.
-    pub fn record(&mut self, borrow: Borrow, cost_s: f64) {
-        let list = match borrow {
-            Borrow::Cold => &mut self.cold,
-            Borrow::Warm => &mut self.warm,
-            Borrow::Cloned => return,
-        };
-        list.push(cost_s);
-        if list.len() > SAMPLES {
-            list.remove(0);
-        }
-    }
-}
-
-/// How many of each kind of borrow a partition remembers.
-const SAMPLES: usize = 5;
-
-fn median(list: &[f64]) -> Option<f64> {
-    if list.is_empty() {
-        return None;
-    }
-    let mut sorted = list.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    let mid = sorted.len() / 2;
-    Some(if sorted.len() % 2 == 1 {
-        sorted[mid]
-    } else {
-        (sorted[mid - 1] + sorted[mid]) / 2.0
-    })
-}
-
-/// What a warm folder saves over a cold one: the median cold cost less the median warm cost, never below zero; none
-/// while either list is empty.
-pub fn saving(c: &PartitionCost) -> Option<f64> {
-    Some((median(&c.cold)? - median(&c.warm)?).max(0.0))
 }

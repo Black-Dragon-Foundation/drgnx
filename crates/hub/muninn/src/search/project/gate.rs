@@ -33,6 +33,7 @@
 use super::flight::Served;
 use super::track::{Lacks, Need};
 use super::*;
+use crate::search::parts;
 use hrafn::{Freshness, LagWhy, Lagging};
 
 /// How long one query may still wait. The time is counted once, from the query's start, and each of its waits takes from
@@ -85,7 +86,7 @@ impl Project {
         let until = inner.waits_until(patience);
         // a pass is needed; it is for more than files that are known; and one of these did not end in time
         let (mut pass, mut whole, mut unlisted) = (false, false, false);
-        if let Ok(Err(e)) = before(until, inner.take_events()).await {
+        if let Ok(Err(e)) = parts::part("events", before(until, inner.take_events())).await {
             tracing::warn!(
                 "search: the events of {} before a query: {e}",
                 inner.root.display()
@@ -120,7 +121,7 @@ impl Project {
             }
         }
         if pass {
-            match before(until, inner.listed_pass()).await {
+            match parts::part("pass", before(until, inner.listed_pass())).await {
                 Ok(Some(Ok(r))) => ran = r,
                 Ok(Some(Err(e))) => {
                     tracing::warn!(
@@ -133,7 +134,7 @@ impl Project {
                 Ok(None) | Err(stund::Elapsed) => unlisted = whole,
             }
         }
-        let owed = inner.store.owed_paths().await?;
+        let owed = parts::part("owed", inner.store.owed_paths()).await?;
         if lags.is_empty() {
             // what the rows lack now: the events that no step has written, and what still waits for a pass (one that did not
             // end in time, a file that changed under its pass, a change that came meanwhile). A file whose parse is owed has
@@ -338,19 +339,43 @@ impl Inner {
     /// Whether the watcher proves it has sent every event of the tree KEY up to now (Watchman's cookie: a file made in the
     /// tree's gitdir, whose own event comes back after every earlier one). False: no watcher, no proof to give, or the
     /// cookie did not come back within PATIENCE; the caller checks the tree itself. A cookie that did not come back is said
-    /// in the log one time, and no query asks for the next one before it comes ([`track::Tracks::proves`]).
-    pub(super) async fn proof(&self, key: &str, patience: Patience) -> bool {
+    /// in the log one time, and no query asks for the next one before it comes ([`track::Tracks::proves`]). The file's own
+    /// making and its removal wait for the disk, so each is a job that a query does not wait for past its time.
+    pub(super) async fn proof(self: &Arc<Self>, key: &str, patience: Patience) -> bool {
         let Some(w) = self.watcher() else {
             return false;
         };
         if !self.tracks.proves(key) {
             return false;
         }
-        let watcher = w.clone();
-        let k = key.to_string();
-        let id = match clock::blocking(move |b| w.cookie(b, &k)).await {
-            Ok(Some(id)) => id,
-            _ => return false,
+        let (made, mut id) = tokio::sync::oneshot::channel();
+        let (me, watcher, k) = (self.clone(), w.clone(), key.to_string());
+        self.job(clock::spawn("search:proof", async move {
+            let of = (watcher.clone(), k.clone());
+            let file = clock::blocking(move |b| of.0.cookie(b, &of.1)).await;
+            if let Err(file) = made.send(file) {
+                // the disk answers again: the next query asks for a proof
+                me.tracks.proof_came(&k);
+                if let Ok(Some(id)) = file {
+                    me.forget(watcher, k, id);
+                }
+            }
+        }));
+        let id = match parts::part("proof-file", before(patience.until, &mut id)).await {
+            Ok(Ok(Ok(Some(id)))) => id,
+            Ok(_) => return false,
+            Err(stund::Elapsed) => {
+                // first the record, then the end of the wait: the job that finds nobody waiting takes the word back
+                self.proof_is_late(key);
+                id.close();
+                if let Ok(file) = id.try_recv() {
+                    self.tracks.proof_came(key);
+                    if let Ok(Some(id)) = file {
+                        self.forget(w, key.to_string(), id);
+                    }
+                }
+                return false;
+            }
         };
         let want = (key.to_string(), id);
         let mut arrived = self.arrived.subscribe();
@@ -364,25 +389,36 @@ impl Inner {
                 }
             }
         };
-        if let Ok(back) = before(patience.until, back).await {
+        if let Ok(back) = parts::part("proof", before(patience.until, back)).await {
             return back;
         }
         // it can have come at this moment
         if saman::lock(&self.cookies).remove(&want) {
             return true;
         }
+        self.proof_is_late(key);
+        self.forget(w, want.0, want.1);
+        false
+    }
+
+    /// No query asks for a proof of the tree KEY before the late one comes; said in the log one time.
+    fn proof_is_late(&self, key: &str) {
         if self.tracks.proof_late(key) {
             tracing::warn!(
                 "search: the watcher did not tell in time of the file that a query made in the git folder of {key}: each \
                  query checks that checkout itself until it does"
             );
         }
-        let (key, id) = want;
-        annall::done(
-            clock::blocking(move |b| hrafn::Watch::forget_cookie(&*watcher, b, &key, id)).await,
-            "clock::blocking",
-        );
-        false
+    }
+
+    /// The file of the proof ID of the tree KEY goes: nobody waits for its event.
+    fn forget(&self, w: Arc<hrafn::ProjectWatch>, key: String, id: u64) {
+        self.job(clock::spawn("search:proof", async move {
+            annall::done(
+                clock::blocking(move |b| hrafn::Watch::forget_cookie(&*w, b, &key, id)).await,
+                "clock::blocking",
+            );
+        }));
     }
 
     /// Waits until the tree T has no job in flight, or until UNTIL: then a job may still run, and the record says what the

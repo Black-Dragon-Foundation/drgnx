@@ -350,7 +350,7 @@ fn a_lease_names_the_project_of_its_job() {
                 own: forseti::Priority::P3,
                 spec,
                 place,
-                pending: Value::Null,
+                pending: None,
                 inputs: None,
             },
             crate::clock::wall_secs() as u64,

@@ -77,6 +77,7 @@ const APART: &[&str] = &[
     "fleet_link",
     "fleet_real_path",
     "fleet_registry",
+    "fleet_results",
     "fleet_runners",
     "fleet_sync",
     "term_scope",

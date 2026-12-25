@@ -57,6 +57,8 @@ pub struct DiskView {
     pub free: u64,
     pub total: u64,
     pub ours: u64,
+    /// The runner's count before compression, where its disk holds less ([`DiskReport::counted`]).
+    pub counted: Option<u64>,
     pub quota: Option<u64>,
     pub btrfs_unallocated: Option<u64>,
     /// The quota its last pass could not meet (nothing was removed for it), with the biggest item that stays.
@@ -849,11 +851,12 @@ impl DiskRegister {
         if items.is_empty() && !unknown && !self.machines.contains_key(HUB_MACHINE) {
             return;
         }
+        let own: Vec<DiskItem> = items.iter().map(|(i, _)| i.clone()).collect();
         let report = DiskReport {
             free: df.avail,
             total: df.total,
-            ours: items.iter().map(|(i, _)| i.bytes).sum(),
-            items: items.iter().map(|(i, _)| i.clone()).collect(),
+            ours: forseti::disk::freed::ours(&own),
+            items: own,
             ..Default::default()
         };
         self.report(HUB_MACHINE, &report, now);
@@ -874,6 +877,7 @@ impl DiskRegister {
                     free: rep.free,
                     total: rep.total,
                     ours: rep.ours,
+                    counted: rep.counted,
                     quota: rep.quota,
                     btrfs_unallocated: rep.btrfs_unallocated,
                     quota_short: rep.quota_short.clone(),
@@ -902,7 +906,38 @@ impl DiskRegister {
     }
 }
 
-/// The output pool's lines under a machine in `jobs --once` (Task 27's folders, Task 33's view): one per output item
+/// The line of a machine whose disk ROOM is under its stop floor, for `runner list` and `jobs`: the numbers, the largest
+/// items of VIEW (its last report) and whether one of its items may go. None: the disk is over its floor.
+pub fn low_line(room: forseti::attempt::DiskRoom, view: Option<&DiskView>) -> Option<String> {
+    if room.free_mib >= room.stop_mib {
+        return None;
+    }
+    let gb = |mib: u64| mib as f64 / 1024.0;
+    let mut line = format!(
+        "low disk: {:.1} GB free, under its stop floor of {:.1} GB: new builds wait",
+        gb(room.free_mib),
+        gb(room.stop_mib)
+    );
+    let mut items: Vec<&(DiskItem, ItemState)> =
+        view.map_or_else(Vec::new, |v| v.items.iter().collect());
+    items.sort_by_key(|(i, _)| std::cmp::Reverse(i.bytes));
+    let largest: Vec<String> = items
+        .iter()
+        .take(3)
+        .map(|(i, _)| format!("{} {:.1} GB", i.id, gb(i.bytes >> 20)))
+        .collect();
+    if !largest.is_empty() {
+        line.push_str(&format!("; the largest there: {}", largest.join(", ")));
+    }
+    // the runner's floor pass takes what no job uses, of any age
+    let may_go = |s: &ItemState| matches!(s, ItemState::Idle | ItemState::Evictable);
+    if view.is_some() && !items.iter().any(|(_, s)| may_go(s)) {
+        line.push_str("; nothing there may go now");
+    }
+    Some(line)
+}
+
+/// The lines of the parts of build results under a machine in `jobs --once` (Task 33's view): one per output item
 /// of VIEW, its id, size and how long it has been idle at NOW.
 pub fn pool_lines(view: &DiskView, now: u64) -> Vec<String> {
     view.items
@@ -966,6 +1001,37 @@ mod tests {
             hosted: false,
             ..Default::default()
         }
+    }
+
+    /// [D] pure: a disk under its stop floor is never silent: the numbers, the largest items first, and that none may go
+    #[test]
+    fn a_disk_under_its_floor_names_its_largest_items() {
+        let room = |free_gib: u64| forseti::attempt::DiskRoom {
+            free_mib: free_gib * 1024,
+            stop_mib: 20 * 1024,
+        };
+        assert_eq!(low_line(room(20), None), None);
+        let sized = |id: &str, gib: u64| DiskItem {
+            bytes: gib << 30,
+            ..item(id, ItemKind::Output, 0)
+        };
+        let items = vec![sized("a", 1), sized("b", 9), sized("c", 5), sized("d", 7)];
+        let mut reg = DiskRegister::new();
+        reg.report("r1", &report(15, items), NOW);
+        let mut view = reg.view(Some("r1"), NOW).remove(0);
+        for (_, s) in &mut view.items {
+            *s = ItemState::Active;
+        }
+        let line = low_line(room(15), Some(&view)).unwrap();
+        assert!(
+            line.contains("15.0 GB free, under its stop floor of 20.0 GB"),
+            "{line}"
+        );
+        assert!(
+            line.contains("the largest there: b 9.0 GB, d 7.0 GB, c 5.0 GB;"),
+            "{line}"
+        );
+        assert!(line.ends_with("nothing there may go now"), "{line}");
     }
 
     /// [D] pure (spec §6.2): a report with an older `round` than the last one kept is dropped, whole: a late report
@@ -1166,29 +1232,25 @@ mod tests {
         saman::lock(c).query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
-    // [D] a fresh runtime.db (Task 33): `jobs --once` lists each output folder of the pool with its size and idle time,
+    // [D] a fresh runtime.db (Task 33): `jobs --once` lists each part of a result with its size and idle time,
     // and nothing else of the machine's items
     #[test]
-    fn the_output_pool_lists_each_output_with_its_idle_time() {
+    fn the_parts_of_results_are_listed_with_their_idle_time() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let (mut reg, _c) = on_db(b, d.path());
-            let mut out = item(
-                "pool/p/private/author/tc/target/o1",
-                ItemKind::Output,
-                3 * DAY,
-            );
+            let mut out = item("part:a3f.1.target", ItemKind::Output, 3 * DAY);
             out.bytes = 5120 << 20;
             let build = item("build:x", ItemKind::BuildDir, 3600);
-            let mut second = item("pool/p/q/r/s/t/o2", ItemKind::Output, 7200);
+            let mut second = item("part:b7c.2.build", ItemKind::Output, 7200);
             second.bytes = 1024 << 20;
             reg.report("desk", &report(500, vec![out, build, second]), NOW);
             let view = reg.view(Some("desk"), NOW).remove(0);
             assert_eq!(
                 pool_lines(&view, NOW),
                 [
-                    "output pool/p/private/author/tc/target/o1: 5120 MiB, idle 3d",
-                    "output pool/p/q/r/s/t/o2: 1024 MiB, idle 2h",
+                    "output part:a3f.1.target: 5120 MiB, idle 3d",
+                    "output part:b7c.2.build: 1024 MiB, idle 2h",
                 ]
             );
         })
@@ -1363,7 +1425,7 @@ mod tests {
         assert!(reg.user_pin("elsewhere", "cache:c", true).is_err());
     }
 
-    // [D] pure (`runner pin` on a pool folder): the runner hears the user's pin as the user's, apart from what a queued job
+    // [D] pure (`runner pin` on a part of a result): the runner hears the user's pin as the user's, apart from what a queued job
     // needs, so the plan keeps it over the owner's quota; `off` takes it back out of both sets
     #[test]
     fn the_runner_hears_the_users_pin_apart_from_a_queued_one() {

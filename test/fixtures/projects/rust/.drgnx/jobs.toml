@@ -17,7 +17,8 @@ inputs = [".drgnx/Containerfile"]
 name = "build"
 preset = "cargo"
 toolchain = "rust"
-run = ["cargo", "build", "--workspace"]
+# the test programs too: the `test` stage starts from this result and compiles nothing
+run = ["cargo", "build", "--workspace", "--all-targets"]
 inputs = ["Cargo.toml", "Cargo.lock", "crates/**"]
 
 [[stage]]
@@ -27,6 +28,7 @@ toolchain = "rust"
 run = ["cargo", "nextest", "run", "--workspace"]
 inputs = ["Cargo.toml", "Cargo.lock", "crates/**"]
 needs = ["build"]
+outputs-from = "build"
 split = "units"
 
 [[stage]]

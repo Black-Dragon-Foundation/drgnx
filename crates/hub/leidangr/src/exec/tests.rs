@@ -9,7 +9,10 @@ mod down;
 mod freeze;
 mod guard_job;
 mod job_ends;
+mod live_reads;
 mod log_push;
+#[cfg(target_os = "linux")]
+mod memory;
 mod once;
 mod prepare;
 mod rebuild;
@@ -2105,7 +2108,7 @@ fn left_starting_as(
                 keys: s.place.keys.clone(),
                 ..Placement::default()
             },
-            pending: serde_json::to_value(Pending::of(s)).unwrap(),
+            pending: Some(Pending::of(s)),
             inputs: None,
         },
         now() as u64,

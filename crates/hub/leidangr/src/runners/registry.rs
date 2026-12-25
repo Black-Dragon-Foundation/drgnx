@@ -1543,6 +1543,7 @@ impl Registry {
     /// The runner as the list shows it.
     async fn view(&self, r: &Record) -> Result<wire::Runner, RegError> {
         let row = self.cfg.queue.runner(&r.name).await.map_err(owner)?;
+        let low_disk = row.as_ref().and_then(|row| row.low_disk.clone());
         let (state, strikes, last_strike, passed) = match row {
             Some(row) => (row.state, row.strikes, row.last, row.checked),
             None => (wire::RunnerStatus::NotConnected, 0, None, None),
@@ -1605,6 +1606,7 @@ impl Registry {
             no_room: terms
                 .filter(|_| jobs == 0)
                 .and_then(|t| no_room(&r.name, r.role, t)),
+            low_disk,
             stale_bundle: self.stale_bundle(&r.name),
             paused_by: r.paused.as_ref().map(|p| p.by.clone()),
             // the queue knows the link, not the registry: the `runners/list` handler fills it in
