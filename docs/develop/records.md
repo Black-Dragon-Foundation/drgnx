@@ -505,9 +505,16 @@ A merge-gate check that ended and a recording that finished each become one `run
 
 ### Evidence and gates
 
-A test stage of a run keeps its rows: each test's `name` and `verdict` (`pass`, `fail`, `skip` or `crash`), the stage's
-`command`, its `filter` (a filtered red run) and a `test_set` (a hash of the sorted names). The run keeps the check's
-`tag` (`mut:m34` tells the run of a mutation). A stage with no rows keeps none.
+A test stage of a run keeps the rows of its failed tests (`name` and `verdict`: `fail` or `crash`) in its data, the
+stage's `command`, its `filter` (a filtered red run) and a `test_set` (a hash of the sorted names). The run keeps the check's
+`tag` (`mut:m34` tells the run of a mutation). A stage with no rows keeps none. `RunData` is the typed form of a run's
+data.
+
+The names of the tests that passed or were skipped are kept apart: each name once in `test_name`, and a row of `run_test`
+for each test of a stage (`urdr::graph::passed`). A run keeps them only while a task that it is linked to is open (not
+`done`, `accepted`, `dropped`, `parked` or `superseded`). They go in the transaction that ends the last such task, and in
+the nightly pass for a run with no open task. After that nobody can say that a given test passed in that run; the counts
+and `test_set` stay.
 
 The process gates of a task are the hub's facts, read by `records/process_gates.rs` from the runs linked to the task, with
 the pure rules in `vordr::process`. A report (`work op=report_test`) never meets a gate: with no `run` it is stored as a claim,
@@ -598,7 +605,9 @@ imports a decision's mirror.
 
 A memory and a research (`docs/research/<repo>/<file>.md`) are records (`norn::write::memory`,
 `norn::write::research`). A research file is a mirror (`stjorn::records::memories`, rendered through `saga::research`,
-so a render of an unchanged record is byte-equal to its file). **A memory has no file** (the user, 2026-12-16: the
+so a render of an unchanged record is byte-equal to its file). A research's title is its entity's title only. The title
+of a memory's entity is text for the search, `NAME. DESCRIPTION`, so that full text and the vectors find a memory by its
+description; a person sees `name`, and `data` (`MemoryData`) keeps `name` and `description`. **A memory has no file** (the user, 2026-12-16: the
 records replace Claude's auto-memory; they are the one store, and a file in context costs tokens): no mirror, no
 `MEMORY.md`, no hub write into `kb/memory/`. A mirror an older hub made of a memory file ends at the next pass
 (`detached`, `record-only`); the file stays as it is, and the hub deletes none.

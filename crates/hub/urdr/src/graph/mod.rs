@@ -25,6 +25,7 @@ pub mod export;
 pub mod guard;
 pub mod hist;
 pub mod link;
+pub mod passed;
 pub mod pool;
 pub mod publish;
 pub mod schema;

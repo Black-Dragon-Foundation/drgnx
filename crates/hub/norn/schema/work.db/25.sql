@@ -62,6 +62,11 @@ CREATE TABLE excise_log (tx integer primary key, target text not null, fields te
 CREATE TABLE entity_vec_skip (
   n integer not null, model text not null, ver integer not null, reason text not null,
   primary key (n, model)) without rowid;
+CREATE TABLE test_name (id integer primary key, name text not null unique);
+CREATE TABLE run_test (
+  run integer not null, stage integer not null, name integer not null, skipped integer not null,
+  unique (run, stage, name));
+CREATE INDEX run_test_name on run_test(name);
 CREATE TABLE agent (id text primary key, kind text, name text, cwd text, worktree text, branch text,
   base text, plan text, task text, pid integer, started real, seen real, tx integer);
 CREATE TABLE card (id integer primary key, job text, task text, kind text, title text,

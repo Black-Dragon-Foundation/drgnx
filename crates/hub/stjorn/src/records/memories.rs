@@ -14,7 +14,6 @@ use norn::write::research::{
 };
 use saga::memory::Front;
 use saga::record::ParseProblem;
-use serde_json::{Value, json};
 
 use super::mirror::MirrorLane;
 use super::structure::villa_of;
@@ -84,36 +83,6 @@ pub fn parse_iso(s: &str) -> Option<f64> {
     Some(days as f64 * 86_400.0 + h * 3600.0 + mi * 60.0 + sec)
 }
 
-fn front_json(front: &[Front]) -> Value {
-    Value::Array(
-        front
-            .iter()
-            .map(|l| match l {
-                Front::Name => json!({"k": "name"}),
-                Front::Description(raw) => json!({"k": "description", "raw": raw}),
-                Front::Type => json!({"k": "type"}),
-                Front::Raw(t) => json!({"k": "raw", "text": t}),
-            })
-            .collect(),
-    )
-}
-
-fn front_of(v: &Value) -> Vec<Front> {
-    v.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|l| {
-            Some(match l["k"].as_str()? {
-                "name" => Front::Name,
-                "description" => Front::Description(l["raw"].as_str()?.to_owned()),
-                "type" => Front::Type,
-                "raw" => Front::Raw(l["text"].as_str()?.to_owned()),
-                _ => return None,
-            })
-        })
-        .collect()
-}
-
 /// The `modified` time a memory file's front matter says.
 fn modified_in(front: &[Front]) -> Option<f64> {
     front.iter().find_map(|l| match l {
@@ -170,14 +139,12 @@ pub(crate) fn memory_fields(f: &saga::memory::MemoryFields) -> Result<MemoryFiel
         anchors: Vec::new(),
         do_not_recall: false,
         derived_from: Vec::new(),
-        mirror: Some(front_json(&f.front)),
     })
 }
 
 /// A memory record as a file's text.
 pub(super) fn memory_text(m: &Memory) -> String {
     let f = &m.fields;
-    let front = f.mirror.as_ref().map(front_of).unwrap_or_default();
     let extra = f
         .source
         .session
@@ -189,7 +156,7 @@ pub(super) fn memory_text(m: &Memory) -> String {
         description: f.description.clone(),
         mem_type: f.mem_type.as_str().to_owned(),
         body: f.body.clone(),
-        front,
+        front: Vec::new(),
         extra_metadata: extra,
     })
 }
@@ -262,9 +229,7 @@ pub(super) async fn adopt_file(
         let parsed = saga::memory::parse_memory(text, &shown).map_err(|p| {
             villa::Error::invalid(p.first().map(ToString::to_string).unwrap_or_default())
         })?;
-        let mut fields = memory_fields(&parsed).map_err(villa::Error::invalid)?;
-        // the record is the memory: no file mirror (the records are the one store; a file is only an export)
-        fields.mirror = None;
+        let fields = memory_fields(&parsed).map_err(villa::Error::invalid)?;
         let confirmed = file_time(path, &parsed.front).await;
         let id = db
             .write(meta, move |tx| {

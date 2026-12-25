@@ -115,7 +115,6 @@ impl CoordTool for MemoryWrite {
                         anchors,
                         do_not_recall: a.do_not_recall.unwrap_or(false),
                         derived_from: Vec::new(),
-                        mirror: None,
                     };
                     // one fact, one record: a write under a new name that says what an active memory says is refused
                     // with that memory's name (write that name to update it, or `new` to keep both)

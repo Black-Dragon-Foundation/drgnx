@@ -375,7 +375,7 @@ pub fn research_write(
         .map(|(l, s)| json!({"n": l.n, "rest": l.rest, "locator": l.locator, "source": s}))
         .collect();
     let data = json!({
-        "title": f.title, "question": f.question, "method": f.method, "tail": f.tail,
+        "question": f.question, "method": f.method, "tail": f.tail,
         "no_final_newline": f.no_final_newline,
         "scope": f.scope.as_text(), "path": f.path, "for": f.for_ids, "asked_words": f.asked_words,
         "sources": sources_json, "read_how": f.read_how.as_str(), "actor": caller.actor,
@@ -390,6 +390,7 @@ pub fn research_write(
                 e.n,
                 None,
                 Changes {
+                    title: Some(Some(f.title.clone())),
                     body: Some(Some(f.head.clone())),
                     data_patch: Some(data),
                     ..Changes::default()
@@ -475,7 +476,7 @@ fn research_of(e: &Ent) -> Result<Research, Refused> {
     Ok(Research {
         id: e.id.clone(),
         fields: ResearchFields {
-            title: s("title").ok_or_else(|| corrupt("no `title`"))?,
+            title: e.title.clone().ok_or_else(|| corrupt("no title"))?,
             question: s("question"),
             method: s("method"),
             head: e.body.clone().unwrap_or_default(),
@@ -514,7 +515,7 @@ pub fn research_read(conn: &Connection, id: &str) -> Result<Option<Research>, Re
 pub fn research_list(conn: &Connection) -> Result<Vec<Research>, Refused> {
     let mut st = conn.prepare(
         "select id from entity where kind = 'research' and retired_tx is null \
-         order by json_extract(data, '$.title'), id",
+         order by title, id",
     )?;
     let ids: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
     let mut out = Vec::new();

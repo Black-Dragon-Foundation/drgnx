@@ -13,10 +13,11 @@
 
 use std::collections::BTreeSet;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use urdr::Connection;
-use urdr::graph::Tx;
 use urdr::graph::entity::{self, Changes, Ent, EntityNew, Home, Origin};
+use urdr::graph::{Tx, WriteError};
 
 use super::selfcontained::self_contained;
 use crate::lifecycle::validity::{self, CandidateWhy, Event, InvalidWhy, State};
@@ -111,7 +112,7 @@ impl Scope {
 }
 
 /// Where a memory came from: the session, the actor, and the user's own words.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Source {
     pub session: Option<String>,
     pub actor: String,
@@ -227,8 +228,6 @@ pub struct MemoryFields {
     pub do_not_recall: bool,
     /// The memories this one is derived from (the weekly check's candidates).
     pub derived_from: Vec<String>,
-    /// What the mirror's front matter keeps for a byte-stable render; only adoption sets it.
-    pub mirror: Option<Value>,
 }
 
 /// A memory as the store holds it.
@@ -343,16 +342,41 @@ pub fn anchors_from_text(text: &str) -> Vec<Anchor> {
     out
 }
 
+/// The `data` of a memory's entity, as a write makes it (its body is the entity's body).  `wanted` and `modified`
+/// change later by themselves.
+#[derive(Serialize)]
+pub struct MemoryData {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub mem_type: String,
+    pub description: String,
+    pub why: Option<String>,
+    pub how: Option<String>,
+    pub source: Source,
+    pub scope: String,
+    pub authority: String,
+    pub anchors: Vec<String>,
+    pub do_not_recall: bool,
+    pub derived_from: Vec<String>,
+    pub wanted: Vec<String>,
+}
+
 fn data_of(f: &MemoryFields, wanted: &[String]) -> Value {
-    json!({
-        "name": f.name, "type": f.mem_type.as_str(), "description": f.description,
-        "why": f.why, "how": f.how,
-        "source": {"session": f.source.session, "actor": f.source.actor, "words": f.source.words},
-        "scope": f.scope.as_text(), "authority": f.authority.as_str(),
-        "anchors": f.anchors.iter().map(Anchor::as_text).collect::<Vec<_>>(),
-        "do_not_recall": f.do_not_recall, "derived_from": f.derived_from,
-        "mirror": f.mirror, "wanted": wanted,
-    })
+    let data = MemoryData {
+        name: f.name.clone(),
+        mem_type: f.mem_type.as_str().to_owned(),
+        description: f.description.clone(),
+        why: f.why.clone(),
+        how: f.how.clone(),
+        source: f.source.clone(),
+        scope: f.scope.as_text(),
+        authority: f.authority.as_str().to_owned(),
+        anchors: f.anchors.iter().map(Anchor::as_text).collect(),
+        do_not_recall: f.do_not_recall,
+        derived_from: f.derived_from.clone(),
+        wanted: wanted.to_vec(),
+    };
+    serde_json::to_value(data).expect("strings, booleans and lists")
 }
 
 /// E as a memory; [`Refused::Corrupt`] when its state cannot be read.
@@ -402,7 +426,6 @@ pub fn of(e: &Ent) -> Result<Memory, Refused> {
             .collect(),
         do_not_recall: d["do_not_recall"].as_bool().unwrap_or(false),
         derived_from: list("derived_from"),
-        mirror: d.get("mirror").filter(|m| !m.is_null()).cloned(),
     };
     Ok(Memory {
         id: e.id.clone(),
@@ -667,9 +690,6 @@ fn put(
                 });
             }
             f.source.words = f.source.words.or(cur.fields.source.words.clone());
-            if f.mirror.is_none() {
-                f.mirror = cur.fields.mirror.clone();
-            }
             let e = live_row(tx, &cur.id)?;
             let data = data_of(&f, &cur.wanted);
             entity::update(
@@ -732,7 +752,8 @@ fn put(
     Ok(Written { id, created })
 }
 
-/// The title of a memory's entity: its name and its description. The entity embedder makes the memory's vector from the
+/// The title of a memory's entity: its name and its description. It is derived text for the search; a person sees
+/// `name`. The entity embedder makes the memory's vector from the
 /// title and the body, so the meaning route (`stjorn::recall`) finds a memory by what its description says too.
 pub fn title_of(name: &str, description: &str) -> String {
     if description.trim().is_empty() {
@@ -740,6 +761,34 @@ pub fn title_of(name: &str, description: &str) -> String {
     } else {
         format!("{name}. {}", description.trim())
     }
+}
+
+/// Give each memory the title its name and description make ([`title_of`]): a row from before the title held the
+/// description is not found by its words. The schema step's pass calls it ([`crate::backfill`]).
+pub(crate) fn retitle(tx: &mut Tx<'_>) -> Result<(), WriteError> {
+    let rows: Vec<(i64, Option<String>, String, String)> = tx
+        .sql()
+        .prepare(
+            "select n, title, coalesce(json_extract(data, '$.name'), ''), \
+             coalesce(json_extract(data, '$.description'), '') from entity where kind = 'memory' order by n",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    for (n, title, name, description) in rows {
+        let made = title_of(&name, &description);
+        if !name.is_empty() && title.as_deref() != Some(made.as_str()) {
+            entity::update(
+                tx,
+                n,
+                None,
+                Changes {
+                    title: Some(Some(made)),
+                    ..Changes::default()
+                },
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn with_modified(mut data: Value, now: f64) -> Value {

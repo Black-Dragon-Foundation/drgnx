@@ -10,7 +10,8 @@ caller's); drgnx's policy, the migration and the tracker are in `norn`.
 ## Tables (Task 2)
 
 `urdr::graph::schema::GRAPH_DDL` creates the graph tables in one `execute_batch`: `tx`, `entity`, `entity_hist`,
-`link`, `link_stat`, `entity_fts`, `entity_vec`, `project_alias`, `excise_log`, with their indexes. There are no
+`link`, `link_stat`, `entity_fts`, `entity_vec`, `project_alias`, `excise_log`, `test_name` and `run_test` (the names of
+the passed tests of the runs, `records.md`, "Run records"), with their indexes. There are no
 triggers and no foreign keys; the primitives write versions, FTS rows and stats in the caller's tx, and a test
 (`urdr/tests/one_write_path.rs`) fails when other Rust code writes these tables.
 

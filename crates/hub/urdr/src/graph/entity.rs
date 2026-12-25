@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::guard::{self, Target};
+use super::passed;
 use super::search::fts_put;
 use super::tx::{Class, Tx};
 use super::writer::WriteError;
@@ -611,6 +612,9 @@ pub fn update(
     if changed.contains(&"title") || changed.contains(&"body") {
         fts_put(tx, n, new.title.as_deref(), new.body.as_deref())?;
     }
+    if changed.contains(&"status") {
+        passed::task_moved(tx.sql(), n, &cur.kind, new.status.as_deref(), false)?;
+    }
     Ok(Update::Done { ver: new.ver })
 }
 
@@ -628,6 +632,7 @@ pub fn retire(tx: &mut Tx<'_>, n: i64) -> Result<(), WriteError> {
         "update entity set retired_tx = ?2, updated_tx = ?2, ver = ver + 1 where n = ?1",
         params![n, id],
     )?;
+    passed::task_moved(tx.sql(), n, &cur.kind, cur.status.as_deref(), true)?;
     Ok(())
 }
 
@@ -741,6 +746,15 @@ pub(crate) fn set_version(
     )?;
     if changed.contains(&"title") || changed.contains(&"body") {
         fts_put(tx, cur.n, snap.title.as_deref(), snap.body.as_deref())?;
+    }
+    if changed.contains(&"status") || new_retired != cur.retired_tx {
+        passed::task_moved(
+            tx.sql(),
+            cur.n,
+            &cur.kind,
+            snap.status.as_deref(),
+            new_retired.is_some(),
+        )?;
     }
     Ok(true)
 }

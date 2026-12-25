@@ -531,7 +531,7 @@ name = "graph"
 owner = "urdr"
 class = "source"
 db = "work.db"
-tables = ["entity", "entity_hist", "entity_fts", "entity_vec", "entity_vec_skip", "link", "link_stat", "tx", "excise_log", "project_alias", "meta"]
+tables = ["entity", "entity_hist", "entity_fts", "entity_vec", "entity_vec_skip", "link", "link_stat", "tx", "excise_log", "project_alias", "test_name", "run_test", "meta"]
 writers = ["crates/hub/urdr/src/graph/", "crates/hub/urdr/src/open.rs", "crates/hub/urdr/src/migrate.rs", "crates/hub/urdr/src/schema.rs", "crates/hub/urdr/src/schema/", "crates/hub/norn/src/write/meta.rs"]
 migrations = ["crates/hub/urdr/src/graph/schema.rs", "crates/hub/norn/src/schema.rs"]
 retired = ["kv"]
@@ -757,6 +757,27 @@ owner = "norn"
 class = "source"
 kinds = ["merge"]
 writers = ["crates/hub/norn/src/lifecycle/merge.rs"]
+version = "the graph's tx.id"
+restart = "read from the graph"
+
+# the typed `data` of the graph's records (docs/develop/standards/store.md, "Records"); the others get a type later
+[[store]]
+name = "memory-record"
+owner = "norn"
+class = "source"
+kinds = ["memory"]
+writers = ["crates/hub/norn/src/write/memory.rs", "crates/hub/norn/src/lifecycle/"]
+records = ["MemoryData"]
+version = "the graph's tx.id"
+restart = "read from the graph"
+
+[[store]]
+name = "run-record"
+owner = "stjorn"
+class = "source"
+kinds = ["run"]
+writers = ["crates/hub/stjorn/src/records/runs.rs"]
+records = ["RunData"]
 version = "the graph's tx.id"
 restart = "read from the graph"
 

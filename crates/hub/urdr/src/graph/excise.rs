@@ -13,6 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::passed;
 use super::search::{fts_optimize, fts_put};
 use super::tx::{Class, Tx, TxMeta};
 use super::writer::{ScrubReport, WriteError, WriterHandle};
@@ -377,6 +378,10 @@ fn run(
         fts_put(tx, n, title.as_deref(), body.as_deref())?;
         tx.sql()
             .execute("delete from entity_vec where n = ?1", [n])?;
+        // a run's test names are its data too
+        if fields.iter().any(|f| f == "data") {
+            passed::forget(tx.sql(), n)?;
+        }
     }
     if !entities.is_empty() {
         fts_optimize(tx)?;

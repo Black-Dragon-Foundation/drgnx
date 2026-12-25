@@ -55,7 +55,6 @@ fn fields(name: &str, body: &str, authority: Authority) -> MemoryFields {
         anchors: Vec::new(),
         do_not_recall: false,
         derived_from: Vec::new(),
-        mirror: None,
     }
 }
 

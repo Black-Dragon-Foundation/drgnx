@@ -1977,6 +1977,8 @@ pub(crate) mod tests {
                 // a file of schema 21: the keys in `kv` (`meta` a view over it) and the `imported` flag
                 c.execute_batch(
                     "alter table entity drop column hub;
+                     drop table run_test;
+                     drop table test_name;
                      create table kv (key text primary key, value text);
                      insert into kv (key, value) select key, value from meta;
                      drop table meta;

@@ -11,7 +11,8 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use urdr::graph::entity::Home;
-use urdr::graph::entity::{self, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::passed;
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Class, ReadPool, TxMeta};
 use verk::{Coord, GraphStore, Hub, SessionRow};
@@ -100,6 +101,57 @@ impl W {
             .await
             .unwrap();
         serde_json::from_str(&text).unwrap()
+    }
+
+    /// The passed tests the run ID still keeps: their stage, name and whether it was skipped.
+    async fn passed(&self, id: &str) -> Vec<(i64, String, bool)> {
+        let id = id.to_owned();
+        self.db
+            .read(move |c| {
+                let e = entity::by_id(c, &id)?.expect("the run");
+                Ok(passed::of(c, e.n)?
+                    .into_iter()
+                    .map(|p| (p.stage, p.name, p.skipped))
+                    .collect())
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The run ID as a process gate reads it.
+    async fn view(&self, id: &str) -> vordr::process::RunView {
+        let data = self.data(id).await;
+        let key = id.to_owned();
+        let kept = self
+            .db
+            .read(move |c| {
+                let e = entity::by_id(c, &key)?.expect("the run");
+                Ok(passed::of(c, e.n)?)
+            })
+            .await
+            .unwrap();
+        run_view_of(id, &data, &kept).expect("a run with rows reads back")
+    }
+
+    /// The task ID gets the status STATUS.
+    async fn set_status(&self, id: &str, status: &str) {
+        let (id, status) = (id.to_owned(), status.to_owned());
+        self.db
+            .write(TxMeta::new("hub", Class::System, "test"), move |tx| {
+                let e = entity::by_id(tx.sql(), &id)?.expect("the task");
+                entity::update(
+                    tx,
+                    e.n,
+                    None,
+                    Changes {
+                        status: Some(Some(status)),
+                        ..Changes::default()
+                    },
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 
     async fn live_links(&self, kind: &'static str, src: &str, dst: &str) -> i64 {
@@ -445,8 +497,12 @@ fn a_complete_recording_is_a_run_with_its_replay() {
                 r.replay.as_deref(),
                 Some("DRGNX_REPLAY=/org/recordings/drgnx/2026-11-01-smoke ratatoskr serve")
             );
-            assert_eq!(r.meta["provenance"], "live");
-            assert_eq!(r.meta["providers"], json!(["anthropic"]));
+            let meta = r
+                .meta
+                .clone()
+                .expect("a recording has its manifest's words");
+            assert_eq!(meta.provenance.as_deref(), Some("live"));
+            assert_eq!(meta.providers, Some(vec!["anthropic".to_owned()]));
             let id = record_run(&w.db, &r).await.unwrap();
             let d = w.data(&id).await;
             assert_eq!(d["replay"], r.replay.clone().unwrap());
@@ -679,11 +735,12 @@ fn a_gate_run_records_each_tests_name_and_verdict() {
             let d = w.data(&id).await;
             assert_eq!(
                 d["stages"][1]["rows"],
-                json!([
-                    {"name": "a::passes", "verdict": "pass"},
-                    {"name": "c::fails", "verdict": "fail"}
-                ])
+                json!([{"name": "c::fails", "verdict": "fail"}]),
+                "the run's data keeps the failed tests only"
             );
+            assert_eq!(w.passed(&id).await, [(1, "a::passes".to_owned(), false)]);
+            let view = w.view(&id).await;
+            assert_eq!(view.stages[1].rows.len(), 2);
             assert_eq!(d["stages"][1]["command"], "cargo nextest run");
             // a stage with no rows keeps none
             assert!(d["stages"][0].get("rows").is_none(), "{d}");
@@ -709,7 +766,7 @@ fn a_filtered_red_run_keeps_its_filter_and_test_set() {
             assert_eq!(d["stages"][1]["filter"], "test(fails)");
             assert_eq!(d["stages"][1]["test_set"], "abc123");
             // and the run reads back as the record it was
-            let back = run_view_of(&id, &w.data(&id).await).expect("a run with rows reads back");
+            let back = w.view(&id).await;
             assert_eq!(back.stages[1].rows.len(), 2);
             assert_eq!(back.stages[1].filter.as_deref(), Some("test(fails)"));
         })
@@ -930,10 +987,7 @@ fn compaction_keeps_the_rows_an_open_task_needs() {
             assert_eq!(w.live_links("ran_for", &kept_id, "task:needs").await, 1);
             assert_eq!(compact_runs(&w.db, 90).await.unwrap(), 1);
             assert_eq!(
-                w.data(&kept_id).await["stages"][1]["rows"]
-                    .as_array()
-                    .unwrap()
-                    .len(),
+                w.view(&kept_id).await.stages[1].rows.len(),
                 2,
                 "the open task's run keeps its rows"
             );
@@ -1148,6 +1202,53 @@ fn the_review_package_is_built_from_the_red_tree_to_the_head() {
                 "only the test file: {data}"
             );
             assert_eq!(w.live_links("package_of", &id, "task:pk").await, 1);
+        })
+    })
+    .unwrap();
+}
+
+// [D] a temp work.db
+#[test]
+fn the_names_of_passed_tests_go_when_the_last_open_task_of_the_run_ends() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = W::new(b).await;
+            open_task(&w, "task:one", "/wt/two-tasks").await;
+            open_task(&w, "task:two", "/wt/two-tasks").await;
+            let mut r = sent(|f| f(&end_with_rows())).remove(0);
+            r.worktree = Some("/wt/two-tasks".into());
+            let id = record_run(&w.db, &r).await.unwrap();
+            let kept = [(1, "a::passes".to_owned(), false)];
+            assert_eq!(w.passed(&id).await, kept);
+            w.set_status("task:one", "done").await;
+            assert_eq!(w.passed(&id).await, kept, "one task is still open");
+            w.set_status("task:two", "dropped").await;
+            assert_eq!(w.passed(&id).await, []);
+            assert_eq!(
+                w.view(&id).await.stages[1].rows.len(),
+                1,
+                "the failed test stays"
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] a temp work.db
+#[test]
+fn the_nightly_pass_drops_the_names_of_a_run_with_no_open_task() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = W::new(b).await;
+            let now = crate::clock::wall_secs() as u64;
+            let mut r = sent(|f| f(&end_with_rows())).remove(0);
+            r.worktree = Some("/wt/nobody".into());
+            r.started = now - 60;
+            r.ended = Some(now);
+            let id = record_run(&w.db, &r).await.unwrap();
+            assert_eq!(w.passed(&id).await.len(), 1);
+            assert_eq!(compact_runs(&w.db, 90).await.unwrap(), 0);
+            assert_eq!(w.passed(&id).await, []);
         })
     })
     .unwrap();

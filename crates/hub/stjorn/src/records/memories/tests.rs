@@ -5,6 +5,7 @@ use super::*;
 use crate::records::adopt::tests::{one, put};
 use crate::records::fixture::{Fix, fixed};
 use crate::records::{adopt::adopt, adopt::mirror_refusal};
+use serde_json::json;
 
 const RULE: &str = "---\nname: merge-after-green\ndescription: \"Fast-forward main after every green check, without asking\"\nmetadata:\n  node_type: memory\n  type: feedback\n  originSessionId: 00000000-0000-4000-8000-000000000001\n  modified: 2026-11-23T14:02:48.826Z\n---\n\nThe user said: \"merge things into main\".\n\nRelated: [[no-ci-yet]].\n";
 const FACT: &str = "---\nname: desktop-builder\ndescription: The desktop builds and tests; the laptop never does\nmetadata:\n  node_type: memory\n  type: reference\n---\nThe desktop is reached over a slow link. Checks run there through the slot queue.\n";

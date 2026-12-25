@@ -603,7 +603,6 @@ pub async fn propose_derived(db: &CoordDb) -> villa::Result<Vec<String>> {
                             anchors: Vec::new(),
                             do_not_recall: false,
                             derived_from: vec![a.id.clone(), b.id.clone()],
-                            mirror: None,
                         },
                         Some(CandidateWhy::Derived {
                             sources: vec![a.id.clone(), b.id.clone()],

@@ -173,8 +173,9 @@ where l.tx_to = 4611686018427387904 and s.retired_tx is null and d.retired_tx is
 const RUNNER_ROLE: &str = urdr::graph::schema::RUNNER_ROLE_STEP;
 
 /// 24 to 25: the hub's own entities are told apart from the unplaced, and the unplaced are placed
-/// ([`crate::backfill`]): placing asks git and writes through the graph, so the step only leaves the mark.
-const PROJECT_HOME: &str = urdr::graph::schema::PROJECT_HOME_STEP;
+/// ([`crate::backfill`]): placing asks git and writes through the graph, so the step only leaves the mark. And the
+/// records keep each fact once ([`urdr::graph::schema::SCHEMA_25_STEP`]).
+const SCHEMA_25: &str = urdr::graph::schema::SCHEMA_25_STEP;
 
 /// 21 to 22 (no migration-era data is left to keep): the `imported` flag of `tx` (txs synthesized at a migration) goes,
 /// and so does the `ledger-of` kept as `relates` with `data.was`, which the view `edge` read.
@@ -309,7 +310,7 @@ pub static CHAIN: urdr::Schema = urdr::Schema {
         },
         urdr::schema::Step {
             to: 25,
-            up: urdr::schema::Up::Sql(PROJECT_HOME),
+            up: urdr::schema::Up::Sql(SCHEMA_25),
             foreign_keys_off: false,
         },
     ],
@@ -494,8 +495,9 @@ mod tests {
 
     /// The keys of a fresh file as schema 22 kept them: a table `kv`, and `meta` a read-only view over it. A test puts a
     /// fresh file back in the shape of an older schema with this and the older shape's other changes. No file before 25
-    /// has `entity.hub`.
-    const KEYS_IN_KV: &str = "alter table entity drop column hub;
+    /// has `entity.hub` or the passed tests' tables.
+    const KEYS_IN_KV: &str =
+        "alter table entity drop column hub; drop table run_test; drop table test_name;
          create table kv (key text primary key, value text);
          insert into kv (key, value) select key, value from meta;
          drop table meta;
@@ -619,9 +621,10 @@ mod tests {
                 None,
             );
             c.execute_batch(
-                "alter table entity drop column hub; update meta set value = '24' where key = 'schema';",
+                "alter table entity drop column hub; drop table run_test; drop table test_name; \
+                 update meta set value = '24' where key = 'schema';",
             )
-                .unwrap();
+            .unwrap();
             drop(c);
             let rule = open_rule(b, &file);
             let mut conn = urdr::open_fixture(&file).unwrap();
@@ -646,6 +649,76 @@ mod tests {
                 r#"{"memory":1,"note":1,"plan":1}"#
             );
             assert_eq!(urdr::meta(&conn, "backfill").unwrap(), None);
+        })
+        .unwrap();
+    }
+
+    /// The step to 25 keeps each fact once: the passed tests of a run go to their own table while a task of the run is
+    /// open and are lost otherwise; a research's title is the entity's title only; a memory loses the unused `mirror`.
+    #[test]
+    fn a_file_of_schema_24_keeps_each_fact_once() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("work.db");
+            make_file(b, &file).unwrap();
+            let c = urdr::open_fixture(&file).unwrap();
+            let stages = r#"{"stages":[{"stage":"fmt"},{"stage":"nextest","rows":[{"name":"a","verdict":"pass"},{"name":"s","verdict":"skip"},{"name":"f","verdict":"fail"}]}]}"#;
+            c.execute_batch(&format!(
+                "insert into entity (n, id, kind, title, status, data, origin, ver, created_tx, updated_tx) values
+                   (1, 'run:held', 'run', 'r', 'done', '{stages}', 'recorded', 1, 1, 1),
+                   (2, 'run:free', 'run', 'r', 'done', '{stages}', 'recorded', 1, 1, 1),
+                   (3, 'task:open', 'task', 't', 'open', '{{}}', 'recorded', 1, 1, 1),
+                   (4, 'task:done', 'task', 't', 'done', '{{}}', 'recorded', 1, 1, 1),
+                   (5, 'memory:m', 'memory', 'm', 'active', '{{\"name\":\"m\",\"description\":\"zebrafish\",\"mirror\":null}}', 'recorded', 1, 1, 1),
+                   (6, 'research:r', 'research', 'R', null, '{{\"title\":\"R\"}}', 'recorded', 1, 1, 1);
+                 insert into link (src, kind, dst, origin, tx_from) values
+                   (1, 'ran_for', 3, 'recorded', 1), (2, 'ran_for', 4, 'recorded', 1);
+                 insert into entity_vec (n, model, bits, vec, scale) values (5, 'm', x'00', x'00', 1.0);
+                 drop table run_test; drop table test_name; alter table entity drop column hub;
+                 update meta set value = '24' where key = 'schema';"
+            ))
+            .unwrap();
+            drop(c);
+            let rule = open_rule(b, &file);
+            let mut conn = urdr::open_fixture(&file).unwrap();
+            assert_eq!(
+                rule(b, &mut conn, &file),
+                OpenOutcome::Ready { schema: SCHEMA }
+            );
+            let text = |sql: &str| -> String { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+            for run in [1, 2] {
+                assert_eq!(
+                    text(&format!(
+                        "select json_extract(data, '$.stages[1].rows') from entity where n = {run}"
+                    )),
+                    r#"[{"name":"f","verdict":"fail"}]"#
+                );
+            }
+            assert_eq!(
+                text(
+                    "select group_concat(t.run || ':' || t.stage || ':' || n.name || ':' || t.skipped, ' ' \
+                     order by n.name) from run_test t join test_name n on n.id = t.name"
+                ),
+                "1:1:a:0 1:1:s:1"
+            );
+            // the memory's title gets its description: found by a word of it, and embedded again
+            assert_eq!(
+                text("select title || ' ' || data from entity where n = 5"),
+                r#"m. zebrafish {"name":"m","description":"zebrafish"}"#
+            );
+            assert_eq!(
+                text("select group_concat(rowid) from entity_fts where entity_fts match 'zebrafish'"),
+                "5"
+            );
+            assert!(
+                urdr::graph::search::vec_stale(&conn, "m", 10)
+                    .unwrap()
+                    .contains(&5)
+            );
+            assert_eq!(
+                text("select title || ' ' || data from entity where n = 6"),
+                "R {}"
+            );
         })
         .unwrap();
     }

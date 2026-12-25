@@ -17,6 +17,20 @@ create table if not exists entity_vec_skip (
     };
 }
 
+/// The tables of the passed tests' names ([`super::passed`]). Not `without rowid`: SQLite's update hook passes over
+/// such a table.
+macro_rules! run_test_ddl {
+    () => {
+        "
+create table test_name (id integer primary key, name text not null unique);
+create table run_test (
+  run integer not null, stage integer not null, name integer not null, skipped integer not null,
+  unique (run, stage, name));
+create index run_test_name on run_test(name);
+"
+    };
+}
+
 /// The DDL of `entity_vec_skip` alone, for the schema step that adds it.
 pub const ENTITY_VEC_SKIP_DDL: &str = entity_vec_skip_ddl!();
 
@@ -96,7 +110,8 @@ create table entity_vec (
 create table project_alias (slug text primary key, project integer not null, tx integer not null);
 create table excise_log (tx integer primary key, target text not null, fields text, reason text);
 ",
-    entity_vec_skip_ddl!()
+    entity_vec_skip_ddl!(),
+    run_test_ddl!()
 );
 
 /// A current link's `tx_to`: 2^62.
@@ -114,17 +129,93 @@ update entity set data = json_remove(
 where kind = 'runner' and json_extract(data, '$.profile') is not null;
 ";
 
-/// The `work.db` step of schema 25 (run by norn's schema chain): an entity may be the hub's own, which is not the
-/// same as one whose project no fact says; and the records made without a project are to be placed, which the mark
-/// asks of the writer's opening rule.
-pub const PROJECT_HOME_STEP: &str = "
+/// The first part of schema 25: an entity may be the hub's own, which is not the same as one whose project no fact
+/// says; and the records made without a project are to be placed, which the mark asks of the writer's opening rule.
+macro_rules! project_home_step {
+    () => {
+        "
 alter table entity add column hub integer not null default 0 check (hub = 0 or (hub = 1 and project is null));
 update entity set hub = 1 where project is null and (
     kind in ('project', 'grant', 'binding', 'flake', 'runner', 'cloud_spend', 'key_sent', 'key_use', 'key_lease',
              'source', 'entity', 'agent', 'anchor')
     or (kind in ('memory', 'research', 'finding') and json_extract(data, '$.scope') = 'org'));
 insert into meta (key, value) values ('backfill', 'project');
-";
+"
+    };
+}
+
+/// The names of the passed and skipped tests of each run that an open task holds go to [`super::passed`]'s tables.
+macro_rules! keep_held_names {
+    () => {
+        "
+insert or ignore into test_name (name)
+select json_extract(r.value, '$.name')
+from entity e, json_each(e.data, '$.stages') s, json_each(s.value, '$.rows') r
+where e.kind = 'run' and e.retired_tx is null and json_extract(r.value, '$.verdict') in ('pass', 'skip')
+  and exists (select 1 from link l join entity t on t.n = l.dst
+    where l.src = e.n and l.kind = 'ran_for' and l.tx_to = 4611686018427387904 and t.kind = 'task'
+      and t.retired_tx is null and coalesce(t.status, '') not in ('done', 'accepted', 'dropped', 'parked', 'superseded'));
+insert or ignore into run_test (run, stage, name, skipped)
+select e.n, s.key, n.id, json_extract(r.value, '$.verdict') = 'skip'
+from entity e, json_each(e.data, '$.stages') s, json_each(s.value, '$.rows') r
+  join test_name n on n.name = json_extract(r.value, '$.name')
+where e.kind = 'run' and e.retired_tx is null and json_extract(r.value, '$.verdict') in ('pass', 'skip')
+  and exists (select 1 from link l join entity t on t.n = l.dst
+    where l.src = e.n and l.kind = 'ran_for' and l.tx_to = 4611686018427387904 and t.kind = 'task'
+      and t.retired_tx is null and coalesce(t.status, '') not in ('done', 'accepted', 'dropped', 'parked', 'superseded'));
+"
+    };
+}
+
+/// The data of every run of TABLE keeps the rows of its failed tests only.
+macro_rules! strip_passed {
+    ($table:literal) => {
+        concat!(
+            "update ",
+            $table,
+            " set data = json_set(data, '$.stages', json((
+  select json_group_array(json(case
+    when not exists (select 1 from json_each(s.value, '$.rows') r
+                     where json_extract(r.value, '$.verdict') in ('pass', 'skip')) then s.value
+    when not exists (select 1 from json_each(s.value, '$.rows') r
+                     where json_extract(r.value, '$.verdict') not in ('pass', 'skip'))
+      then json_remove(s.value, '$.rows')
+    else json_set(s.value, '$.rows', json((select json_group_array(json(r.value)) from json_each(s.value, '$.rows') r
+                                           where json_extract(r.value, '$.verdict') not in ('pass', 'skip'))))
+  end))
+  from json_each(data, '$.stages') s)))
+where kind = 'run' and json_type(data, '$.stages') = 'array';
+"
+        )
+    };
+}
+
+/// A research's title is the entity's title only, in every version of TABLE; a memory's `mirror` was never written.
+macro_rules! title_once {
+    ($table:literal) => {
+        concat!(
+            "update ",
+            $table,
+            " set title = coalesce(json_extract(data, '$.title'), title), data = json_remove(data, '$.title')
+where kind = 'research';
+update ",
+            $table,
+            " set data = json_remove(data, '$.mirror') where kind = 'memory';
+"
+        )
+    };
+}
+
+/// The `work.db` step of schema 25 (run by norn's schema chain): the project of each entity, and each fact kept once.
+pub const SCHEMA_25_STEP: &str = concat!(
+    project_home_step!(),
+    run_test_ddl!(),
+    keep_held_names!(),
+    strip_passed!("entity"),
+    strip_passed!("entity_hist"),
+    title_once!("entity"),
+    title_once!("entity_hist")
+);
 
 #[cfg(test)]
 mod tests {

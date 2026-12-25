@@ -1,7 +1,8 @@
 //! Schema 25: an entity that was made without a project gets the one its own facts name (its scope, the record it
 //! was made from, the file it was read from, its worktree, else its session), and one that no fact places stays without
 //! and is counted ([`unplaced`]).  It never guesses.  The step itself marks the hub's own records (`hub`) and leaves
-//! `meta.backfill`; the writer's opening rule runs this once, before the first request.
+//! `meta.backfill`; the writer's opening rule runs this once, before the first request.  The pass also makes each
+//! memory's title from its name and description, through the memory writer.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -117,6 +118,8 @@ fn place(b: &saman::Blocking, conn: &mut Connection) -> villa::Result<()> {
     for (kind, count) in unplaced(tx.sql()).map_err(sql)? {
         tracing::info!("work.db: {count} {kind} record(s) stay without a project");
     }
+    // the same pass gives each memory the title of before the title held the description
+    crate::write::memory::retitle(&mut tx).map_err(write)?;
     meta::delete(&tx, PENDING).map_err(sql)?;
     bind_again(tx.sql()).map_err(sql)?;
     tx.release_in_rule().map_err(sql)
