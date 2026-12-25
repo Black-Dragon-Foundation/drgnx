@@ -337,8 +337,30 @@ impl Link {
         })
     }
 
-    /// Starts the admitted R in IMAGE; returns at `started`.
+    /// Offers R (SPEC) and starts it in IMAGE; returns at `started`. A start that is given back, as its output folder still
+    /// merges the build before, is offered again when the runner says `outputs-free`, as the hub does.
+    fn run_when_free(&mut self, r: &JobRef, image: &str, spec: &JobSpec) {
+        let mut last = String::new();
+        for _ in 0..5 {
+            self.offer_when_free(r, spec);
+            match self.begun(r, image) {
+                Ok(()) => return,
+                Err(why) => last = why,
+            }
+            self.next("outputs-free after the give-back", |f| {
+                matches!(f, Frame::OutputsFree { .. }).then_some(())
+            });
+        }
+        panic!("{r:?} is given back every time: {last}");
+    }
+
+    /// Starts the admitted R in IMAGE; returns at `started`. One that is given back fails the row.
     fn start(&mut self, r: &JobRef, image: &str) {
+        assert_eq!(self.begun(r, image), Ok(()), "{r:?} is given back");
+    }
+
+    /// The runner's answer to the start of the admitted R in IMAGE: started, or why it was given back.
+    fn begun(&mut self, r: &JobRef, image: &str) -> Result<(), String> {
         self.send(&Frame::Start {
             r: r.clone(),
             image: Some(image.into()),
@@ -349,12 +371,13 @@ impl Link {
             parser: "exit".into(),
         });
         self.next("started", |f| match f {
-            Frame::Started { r: a, .. } if a == r => Some(()),
+            Frame::Started { r: a, .. } if a == r => Some(Ok(())),
+            Frame::Refuse { r: a, why, .. } if a == r => Some(Err(why.clone())),
             Frame::Finished { r: a, result } if a == r => {
                 panic!("{r:?} finished instead of starting: {result}")
             }
             _ => None,
-        });
+        })
     }
 
     /// R's `finished` result.
@@ -652,13 +675,13 @@ mod serve {
             assert_eq!(verdict(&a.finished(&j1)), "Pass");
             a.send(&Frame::Done { r: j1 });
             let j2 = jr("m2", 9);
-            a.offer_when_free(
+            a.run_when_free(
                 &j2,
+                &img,
                 &builds(&format!(
                     "test -e $OUT_DIR/built-one && echo two > $OUT_DIR/built-two && {PARKED}"
                 )),
             );
-            a.start(&j2, &img);
             a.log_until("m2", "started\n");
             let up = mounts();
             assert!(

@@ -4957,7 +4957,9 @@ escape lane's `--ignored` run never picks it up. They need sshd set two ways, th
 `10-fleet.conf`): agent forwarding allowed with `--max-sessions 3`, and a `ForceCommand` that prints Tailscale's
 banner. One row (`an_ssh_login_prompt_reads_as_needs_login`) needs no sshd: its fake `ssh` prints the check and waits.
 Each row first shows the user's own ssh doing what the hub must not (forwarding the agent, running the user's
-`RemoteCommand` on a terminal and their `LocalCommand`, opening their `LocalForward`). The dead-link row stops the
+`RemoteCommand` on a terminal and their `LocalCommand`, opening their `LocalForward`), and that ssh reads the setting
+through the hub's `Include ~/.ssh/config` (ssh expands that `~` by `$HOME`). The jump-host row needs two runners: the link
+comes from `r2`'s address, and a probe through a jump host that does not answer gets no key. The dead-link row stops the
 runner's sshd for the master's connection (`kill -STOP` over a second connection), which a network cut would do too.
 
 ## Runners: cloud machines
