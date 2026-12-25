@@ -82,6 +82,7 @@ fn a_job_whose_commit_is_not_pushed_says_so_of_a_shared_runner() {
             let mut inputs = frozen("K", 0);
             inputs.visibility = sync::Visibility::Public;
             inputs.not_on_origin = 1;
+            inputs.manifest.clear();
             let mut s = job("x1", Priority::P3, 64);
             s.inputs = Some(inputs);
             q.submit_on_owner(s, 100);
