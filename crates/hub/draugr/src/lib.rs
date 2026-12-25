@@ -10,6 +10,7 @@
 //!   reused one.
 //! - [`reap`]: the orphan reaper, which kills the process groups a crashed hub left behind, and nothing else.
 //! - [`groups`]: the live process groups of the async children, which the hub's forced end kills.
+//! - [`heap`]: what this process's allocator keeps of freed memory: a limit of arenas at a start, a trim at an event.
 //! - [`ioclass`]: a thread at the idle I/O class for background disk work, so the jobs' I/O goes first.
 //! - [`cores`]: no core dumps from a test process and its children, for tests that crash a worker on purpose.
 //! - [`git`]: git from a root-owned path, with overrides no repository can undo, and the trusted-repository check.
@@ -20,6 +21,7 @@ pub mod env;
 pub mod exit;
 pub mod git;
 pub mod groups;
+pub mod heap;
 pub mod ioclass;
 mod native;
 pub mod oom;

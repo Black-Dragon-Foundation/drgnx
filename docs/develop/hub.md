@@ -283,6 +283,12 @@ never named. The service has an `oom_score_adj` of 500; a job gets the hub's val
 
 ## Processes
 
+**Freed memory.** The hub and its services live long and have many threads, and glibc keeps freed memory in an arena
+for each thread group. `draugr::heap` holds the two answers: a process of `serve` or `service` takes at most two arenas
+from its start, and the search gives the free pages back (`malloc_trim`, about 10 ms) at two events: the index's merge
+after a pass ended, and a project closed. No timer. Measured with 20,001 vectors (2026-12-25): 147 MiB at rest before,
+96 with two arenas, 40 after a trim; the index and a question took the same time. Another system says `unavailable`.
+
 - **The clients** (the editor, the `ratatoskr` CLI, the MCP bridge): everything they need to talk to a hub is the
   wire's types and proofs in `runstav` ([The client](#the-client)). The hub is the Rust binary; no client runs any of it.
 - **The hub's environment.** One hub runs per drgnx data directory, started as

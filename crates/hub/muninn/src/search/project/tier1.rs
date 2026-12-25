@@ -3,6 +3,17 @@
 
 use super::*;
 
+/// The free pages of the allocator go back ([`draugr::heap::trim`]), off the runtime's workers.
+pub(super) async fn give_back_free_pages() {
+    match clock::blocking(|_b| draugr::heap::trim()).await {
+        Ok(Err(e)) if e.kind() != villa::Kind::Unavailable => {
+            tracing::warn!("search: {}", e.message());
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("search: the trim did not run: {e}"),
+    }
+}
+
 impl Inner {
     /// What a pass, a save or a tree's job wrote made one more n-gram segment: the index's merger looks for merges. A
     /// merge changes no answer, so no pass, gate or job waits for it; the merger takes its steps one at a time, each its
@@ -37,6 +48,8 @@ impl Inner {
                     }
                 }
                 me.merge_done.send_modify(|d| *d = (*d).max(asked));
+                // the pass that asked and the merge after it have ended: what they freed goes back to the system
+                give_back_free_pages().await;
             }
         });
         saman::lock(&self.owned).push(h);

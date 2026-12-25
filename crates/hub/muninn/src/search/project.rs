@@ -1375,6 +1375,8 @@ impl Project {
             crate::clock::blocking(move |_b| closer.close()).await,
             "project",
         );
+        // what the project held is freed now: it goes back to the system
+        tier1::give_back_free_pages().await;
     }
 
     /// The root's state as the user sees it: the user's pause or stop first, then what tier 2's one state says.
