@@ -3,6 +3,7 @@
 
 use super::*;
 use serde_json::json;
+use std::sync::{Arc, Weak};
 
 /// The ended jobs of the generated store: what `jobs.ended-days` keeps of a busy week.
 const JOBS: usize = 7500;
@@ -11,6 +12,8 @@ const JOBS: usize = 7500;
 /// the bound. With the copies of before it was 1,670 at rest and 1,834 at the peak.
 const REST_MIB: u64 = 550;
 const PEAK_MIB: u64 = 700;
+/// How much more the process may hold after the store is closed and the allocator has given its free pages back.
+const CLOSED_MIB: u64 = 100;
 
 /// A field of this process's `/proc/self/status`, in MiB.
 fn status_mib(b: &saman::Blocking, field: &str) -> u64 {
@@ -76,7 +79,7 @@ fn many_ended_jobs_stay_within_their_memory() {
         let at = exec.clone();
         on_thread(b, move |b| fill(b, &at, &id));
         let before = held_mib(b);
-        let (rest, open_trimmed, peak) = rt.block_on(async {
+        let (rest, open_trimmed, peak, held) = rt.block_on(async {
             let r = open(b, d.path());
             // the reads of a start and of a running service: the restore, the live set the hub follows, the lists
             assert!(r.list(None, true).await.unwrap().is_empty());
@@ -88,18 +91,45 @@ fn many_ended_jobs_stay_within_their_memory() {
             // SAFETY: it only gives the allocator's free pages back.
             unsafe { libc::malloc_trim(0) };
             let open_trimmed = held_mib(b).saturating_sub(before);
+            // one ended job, its queue and its runner: after the stop and the drop nothing may hold any of them
+            let inner = r.inner.get().unwrap();
+            let held = (
+                Arc::downgrade(inner.queue.read_jobs().last().unwrap()),
+                Arc::downgrade(&inner.queue),
+                Arc::downgrade(inner),
+            );
             r.stop_tasks().await;
             blocking(b, move |b| r.shutdown_queue(b));
-            (rest, open_trimmed, peak)
+            (rest, open_trimmed, peak, held)
         });
         // SAFETY: it only gives the allocator's free pages back.
         unsafe { libc::malloc_trim(0) };
         let trimmed = held_mib(b).saturating_sub(before);
+        let counts = |held: &(Weak<_>, Weak<_>, Weak<_>)| {
+            format!(
+                "job {}, queue {}, runner {}",
+                held.0.strong_count(),
+                held.1.strong_count(),
+                held.2.strong_count()
+            )
+        };
+        let stopped = counts(&held);
+        let left = held.0.strong_count();
+        drop(rt);
+        assert_eq!(
+            left, 0,
+            "a job is held after the stop and the drop; holders: {stopped}; without the runtime: {}; {trimmed} MiB \
+             over {before} after the stop and a trim",
+            counts(&held)
+        );
         let figures = format!(
             "MiB over {before} before the open: {rest} at rest, {open_trimmed} after a trim with the store open, {peak} at \
              the peak, {trimmed} after the stop and a trim"
         );
-        assert!(rest <= REST_MIB && peak <= PEAK_MIB, "{figures}");
+        assert!(
+            rest <= REST_MIB && peak <= PEAK_MIB && trimmed <= CLOSED_MIB,
+            "{figures}"
+        );
     })
     .unwrap();
 }
