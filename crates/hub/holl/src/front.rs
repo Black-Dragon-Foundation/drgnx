@@ -131,6 +131,8 @@ pub struct Front {
     /// Whether [`Front::end`] ran: a front dropped before it is a leak ([`Drop for Front`](Front)).
     ended: AtomicBool,
     refusals: Mutex<Refusals>,
+    /// The hub's own producers of disk items: the jobs service asks for them ([`crate::runners_port`]).
+    pub(crate) disk_sources: Mutex<Vec<Arc<dyn forseti::disk::DiskSource>>>,
     /// work.db's `meta.schema` at the last look (0: none).
     schema: AtomicU32,
     /// work.db's `meta.instance` and `meta.reset` at the last look (`status.store`).
@@ -309,6 +311,7 @@ impl Front {
             tree,
             ended: AtomicBool::new(false),
             refusals: Mutex::new(Refusals::default()),
+            disk_sources: Mutex::default(),
             schema: AtomicU32::new(0),
             store_marks: Mutex::new((None, None)),
             stop: Arc::new(vaka::control::Stop::new()),

@@ -309,9 +309,21 @@ impl Inner {
         if let Some(why) = self.runner.down() {
             return Err(villa::Error::unavailable(why.to_string()));
         }
+        self.add_hub_sources();
         #[cfg(all(unix, not(target_os = "android")))]
         self.open_registry().await?;
         Ok(())
+    }
+
+    /// The hub's disk sources join the service's disk engine, each one asking the hub.
+    fn add_hub_sources(self: &Arc<Self>) {
+        let Some(queue) = self.runner.queue() else {
+            return;
+        };
+        let runtime = tokio::runtime::Handle::current();
+        for source in super::disk::HubSource::all(self, &runtime) {
+            queue.add_disk_source(Arc::new(source));
+        }
     }
 
     /// The registry over the hub's records, and its links to the runners, in the background: an unreachable runner

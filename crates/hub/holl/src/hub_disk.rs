@@ -35,6 +35,7 @@ pub fn start(front: &Arc<Front>) {
         .0
     }));
     for source in sources(front) {
+        saman::lock(&front.disk_sources).push(source.clone());
         queue.add_disk_source(source);
     }
 }
