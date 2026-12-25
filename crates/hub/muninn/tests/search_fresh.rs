@@ -28,7 +28,6 @@ use tempfile::TempDir;
 use urdr::graph::search::{BoxFuture, EmbedError};
 
 #[cfg(target_os = "linux")]
-mod memory;
 
 const DIMS: usize = 8;
 /// The longest a wait may take before the row fails (real time: it bounds a failure only).

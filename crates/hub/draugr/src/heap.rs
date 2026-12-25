@@ -48,12 +48,17 @@ pub fn trim() -> villa::Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_allocator_of_this_system_takes_both_calls_or_says_that_it_has_none() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn the_allocator_of_this_system_takes_both_calls() {
+        super::limit_arenas().unwrap();
+        super::trim().unwrap();
+    }
+
+    #[test]
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    fn a_system_without_the_calls_says_so() {
         for r in [super::limit_arenas(), super::trim()] {
-            match r {
-                Ok(()) => assert!(cfg!(all(target_os = "linux", target_env = "gnu"))),
-                Err(e) => assert_eq!(e.kind(), villa::Kind::Unavailable),
-            }
+            assert_eq!(r.unwrap_err().kind(), villa::Kind::Unavailable);
         }
     }
 }
