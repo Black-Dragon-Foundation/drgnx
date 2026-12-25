@@ -335,7 +335,7 @@ mod on {
     pub fn start(_: &Arc<Front>) {}
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
+#[cfg(all(feature = "test-hooks", unix, not(target_os = "android")))]
 pub(crate) use on::played_dir;
 pub use on::{Hub, start};
 #[cfg(all(unix, not(target_os = "android")))]

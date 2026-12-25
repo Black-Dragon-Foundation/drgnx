@@ -888,7 +888,10 @@ fn a_user_job_gets_the_shells_environment_and_an_agents_the_list() {
                 Hooks {
                     shell_env: shell,
                     key_envs: Arc::new(|| vec!["ACME_ACCESS".to_string()]),
-                    plain_sessions: true,
+                    doubles: Doubles {
+                        plain_sessions: true,
+                        ..Doubles::default()
+                    },
                     ..hooks()
                 },
             );
@@ -1047,7 +1050,10 @@ fn a_container_job_on_a_hub_without_podman_ends_at_placement_with_a_doctor_hint(
                 b,
                 d.path(),
                 Hooks {
-                    platform: Some(fake_platform(&[])),
+                    doubles: Doubles {
+                        platform: Some(fake_platform(&[])),
+                        ..Doubles::default()
+                    },
                     ..hooks()
                 },
             );
@@ -1288,7 +1294,10 @@ fn plain(b: &saman::Blocking, root: &Path, slots: u32) -> Runner {
         root,
         Hooks {
             admission: crate::runners::local::Admission::Fixed(slots),
-            plain_sessions: true,
+            doubles: Doubles {
+                plain_sessions: true,
+                ..Doubles::default()
+            },
             ..hooks()
         },
     )
@@ -1832,22 +1841,25 @@ fn a_graceful_stop_ends_networked_jobs() {
             let (reached_tx, mut reached) = tokio::sync::mpsc::unbounded_channel::<String>();
             let (go_tx, go) = tokio::sync::watch::channel(false);
             let hooks = Hooks {
-                launched_hold: Some(Arc::new(move |id: &str| {
-                    let (tx, mut go, id) = (reached_tx.clone(), go.clone(), id.to_string());
-                    Box::pin(async move {
-                        saman::delivered(tx.send(id.clone()), "test: a launch is held");
-                        // a release that never comes lets the launch go on at the bound: the test's own waits name the side
-                        match stund::real::timeout(HANG, go.wait_for(|g| *g)).await {
-                            Ok(_) => {}
-                            Err(stund::Elapsed) => {
-                                tracing::warn!(
-                                    job = id,
-                                    "test: the held launch was never released"
-                                );
+                doubles: Doubles {
+                    launched_hold: Some(Arc::new(move |id: &str| {
+                        let (tx, mut go, id) = (reached_tx.clone(), go.clone(), id.to_string());
+                        Box::pin(async move {
+                            saman::delivered(tx.send(id.clone()), "test: a launch is held");
+                            // a release that never comes lets the launch go on at the bound: the test's own waits name the side
+                            match stund::real::timeout(HANG, go.wait_for(|g| *g)).await {
+                                Ok(_) => {}
+                                Err(stund::Elapsed) => {
+                                    tracing::warn!(
+                                        job = id,
+                                        "test: the held launch was never released"
+                                    );
+                                }
                             }
-                        }
-                    })
-                })),
+                        })
+                    })),
+                    ..Doubles::default()
+                },
                 ..net_hooks(b, d.path(), &info_net("5.4.2", true))
             };
             let r = open_with(b, d.path(), hooks);

@@ -26,11 +26,14 @@ fn a_hub_that_ends_before_the_record_leaves_a_job_that_runs_once() {
                 b,
                 d.path(),
                 Hooks {
-                    // the launch never gets to the job store: it is held until its hub ends
-                    launched_hold: Some(Arc::new(move |id: &str| {
-                        saman::delivered(tx.send(id.to_string()), "test: a launch is held");
-                        Box::pin(std::future::pending())
-                    })),
+                    doubles: Doubles {
+                        // the launch never gets to the job store: it is held until its hub ends
+                        launched_hold: Some(Arc::new(move |id: &str| {
+                            saman::delivered(tx.send(id.to_string()), "test: a launch is held");
+                            Box::pin(std::future::pending())
+                        })),
+                        ..Doubles::default()
+                    },
                     ..hooks()
                 },
             );

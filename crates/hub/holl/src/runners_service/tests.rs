@@ -1037,18 +1037,34 @@ fn the_service_dials_a_lost_runner_again() {
             .expect("the settings are taken");
         // a runner that was linked once and lost its link: the first link is dropped at once
         let listens = tokio::net::UnixListener::bind(played.join("box.sock")).expect("bound");
-        let dialled = saman::spawn("test:accept", async move {
+        let (dropped, first) = tokio::sync::oneshot::channel();
+        let (dialled, second) = tokio::sync::oneshot::channel();
+        saman::spawn("test:accept", async move {
             drop(listens.accept().await);
-            listens.accept().await.is_ok()
-        });
+            saman::delivered(dropped.send(()), "test: the first link");
+            let again = listens.accept().await.is_ok();
+            saman::delivered(dialled.send(again), "test: the second link");
+        })
+        .detach("ends with the test's runtime");
         environment(&service, &front).await;
-        let mut waited = 0;
-        while !dialled.is_finished() && waited < 600 {
-            crate::clock::advance(std::time::Duration::from_secs(1)).await;
-            tokio::task::yield_now().await;
-            waited += 1;
-        }
-        assert!(dialled.is_finished(), "no second dial in {waited} s");
+        // the dials run on other threads too: each is waited for by its event, in real time
+        let within = std::time::Duration::from_secs(10);
+        crate::clock::real_timeout(within, first)
+            .await
+            .expect("a first dial")
+            .expect("the link is dropped");
+        let redialled = async {
+            let mut second = second;
+            loop {
+                crate::clock::advance(std::time::Duration::from_secs(1)).await;
+                let step = std::time::Duration::from_millis(20);
+                if let Ok(done) = crate::clock::real_timeout(step, &mut second).await {
+                    break done;
+                }
+            }
+        };
+        let redialled = crate::clock::real_timeout(within, redialled).await;
+        assert!(matches!(redialled, Ok(Ok(true))), "no second dial");
         service.prepare_stop().await;
         front.end_now().await;
     })

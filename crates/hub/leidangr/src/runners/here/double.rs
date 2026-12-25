@@ -29,7 +29,7 @@ pub(crate) struct Link {
 /// A line for the probe, and where the probe says that it wrote it.
 type ProbeLine = (String, tokio::sync::oneshot::Sender<()>);
 
-/// The running `serve`'s probe (`exec::Hooks::runner_probe`, the hub's `__test_runner_line`): a thread that `serve`'s
+/// The running `serve`'s probe (`exec::Doubles::runner_probe`, the hub's `__test_runner_line`): a thread that `serve`'s
 /// own thread starts, which writes each line it is given as a line of the runner (`annall::err_line`), as `serve`'s own
 /// threads write theirs. One thread per `serve`: set at its start, and taken at its end, which ends the thread.
 #[derive(Default)]

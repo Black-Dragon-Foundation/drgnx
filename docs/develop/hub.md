@@ -549,7 +549,7 @@ restarts, with one WARN in the log and one `notice` event
   `serve-link` or `serve-telemetry` thread, and no GPU-probe library. After an end the supervisor starts it on a new
   session of the runner `local` (`Queue::set_session`); attempts run on in their units and come back through its
   `hello-ok`. When the service ends, the child's stdin closes, and `serve` ends with the link. There is this one path:
-  `Hooks.platform` and the
+  `Hooks.doubles.platform` and the
   thread of `serve` on a double of the OS (`runners::here::double`) exist in test builds only (`test`, the `test-support`
   feature).
 - **The engine, the embed worker and the parse worker start on demand.** Their owners tell their `Supervised` with
@@ -5656,7 +5656,7 @@ start(LOCAL)`) on the other, added with `add_runner`. It is the last row of the 
 type as any runner, `local_record()`); its `hello` carries the hub's own `boot_id`, so its candidate is `local: true`.
 A supervisor restarts the thread when `run_on` returns (after `Redial::delay(n)`, through `crate::clock`) and the new
 `hello` reattaches what ran. The bundle `serve` runs from is installed from `Hooks.bundles`; its platform comes from
-`Hooks.platform` (the machine's own, `platform::native`; a test's, `exec::fake_platform(&[features])`). Its probe
+`Hooks.doubles.platform` (the machine's own, `platform::native`; a test's, `exec::fake_platform(&[features])`). Its probe
 `features` are what this machine has: whether it has podman is read from them (`Queue::local_podman`, none until the
 probe is `Ready`, then a wait as `Transient`), never from a probe of the hub's own. The switches (`battery_ok`,
 `heavy_until`) are sent as a `rules` frame at its `hello` and on each change; another machine's runner gets the same frame

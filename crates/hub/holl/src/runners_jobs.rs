@@ -147,7 +147,7 @@ fn on(id: &str, machine: &str, by: &str) -> calls::On {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-hooks"))]
 pub(crate) mod tests;
 
 impl Jobs for RunnerJobs {

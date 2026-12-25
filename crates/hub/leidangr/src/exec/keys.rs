@@ -462,6 +462,7 @@ mod tests {
         })
     }
 
+    #[cfg(feature = "test-hooks")]
     /// [D] In the jobs service: a key that the hub refuses is not waited for. The job's `why` and its log say it at once.
     #[test]
     fn a_key_that_the_hub_refuses_ends_the_wait_with_the_reason() {
