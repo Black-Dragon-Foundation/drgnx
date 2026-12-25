@@ -11,7 +11,7 @@
 //!   as JSON: its only truth; a big list of artifact build specs is a reference `{"$blob": digest}` to its one row in
 //!   `job_blob`, `runners::job::blobs`), `job_event` (the phase history), `job_input`, `job_units`, `attempt`, `job_unit_pass`,
 //!   `job_listing`, `job_unit_manifest`, `job_unit_reads` and `job_compile_verdict` (views written in the transaction that
-//!   ends a job), `job_tests`, `job_check`, `runner_health`,
+//!   ends a job), `job_tests`, `job_check` (their test rows are name lists by digest, `runners::job::testrows`), `runner_health`,
 //!   `runner_allow`; `graph_event` (the resource graph's edges, pruned at 14 days);
 //! - the runner artifacts (`leidangr::runners::artifact`): `artifact` (one row per project, key and variant) and
 //!   `artifact_copy` (one row per copy on a machine, its state as one body);
