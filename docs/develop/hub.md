@@ -223,6 +223,9 @@ The names of the calls and events, and the type of each line, are once in `leida
   This is so while the service starts, or starts again. When the service is down for good, or says that its runner is down
   (its job store does not open), no end of a job will come: then a session counts as free, and the messages that wait for
   it are delivered. Only the delivery of messages reads it so. An update still takes jobs that are not known as busy.
+- **A hub that refuses the runner records** (its `work.db` is one that it does not take) is no end of the jobs service:
+  the service answers, keeps its queue closed and runs no job. Its calls are refused with the reason, `status` shows it
+  as `runners`/`down`, and each next call of the hub tries to open the queue again, with no timer.
 - **A start that was lost.** The hub's own start of a sealed job has a request id. When the link ends before the answer,
   the hub asks once more on the next link with the same id, and the job store gives the first outcome
   (`RunnerJobs::start_sealed`). A client's start has no such id, so it is not sent again: the client says that the outcome

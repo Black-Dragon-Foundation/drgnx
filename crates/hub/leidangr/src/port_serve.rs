@@ -41,15 +41,17 @@ pub async fn serve(r: &Runner, method: &str, params: Value) -> Option<Result<Val
     if !ours.contains(&method) {
         return None;
     }
-    // `status` answers for a runner that is down: it is where the reason belongs
+    // why nothing runs: the runners are down, or their queue could not be opened yet
+    let shut = r.down().map(str::to_owned).or_else(|| r.closed());
+    // `status` answers for such a runner: it is where the reason belongs
     if method == calls::STATUS
-        && let Some(why) = r.down()
+        && let Some(why) = &shut
     {
         let mut degraded: Vec<_> = r.store_missing().into_iter().collect();
         degraded.push(runstav::methods::hub::Degraded {
             part: "runners".into(),
             kind: "down".into(),
-            why: why.into(),
+            why: why.clone(),
         });
         return Some(answer(calls::Status {
             busy: Vec::new(),
@@ -59,7 +61,7 @@ pub async fn serve(r: &Runner, method: &str, params: Value) -> Option<Result<Val
     if !r.is_open() || r.down().is_some() {
         // nothing was done: the call may be sent again
         let mut away = Error::unavailable(Service::Runners, ServiceState::Backoff, false, None);
-        if let Some(why) = r.down() {
+        if let Some(why) = shut {
             away.message = format!("{} The runners are down: {why}", away.message);
         }
         return Some(Err(away));

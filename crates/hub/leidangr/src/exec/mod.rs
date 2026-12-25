@@ -947,6 +947,8 @@ pub struct Runner {
     store_missing: OnceLock<()>,
     /// Why the last settings that came could not be read; none: they were ([`Runner::settings_read`]).
     unread_settings: Mutex<Option<String>>,
+    /// Why the queue could not be opened yet, when a later line may still open it ([`Runner::not_opened`]).
+    closed: Mutex<Option<String>>,
     /// The service's run ends: no job starts from here ([`Runner::prepare_stop`]).
     stopping: OnceLock<()>,
     /// Held while [`Runner::open`] runs: one open at a time.
@@ -986,6 +988,7 @@ impl Runner {
             unsettled: Arc::default(),
             owners: saman::tree::Tree::strict("exec-owners", saman::tree::Mode::InOrder),
             unread_settings: Mutex::default(),
+            closed: Mutex::default(),
             #[cfg(feature = "test-hooks")]
             gate_waited: tokio::sync::Notify::new(),
         }
@@ -1396,6 +1399,17 @@ impl Runner {
             })
     }
 
+    /// The composition could not open the queue for WHY, which a later try may not meet (none: it opens): its one
+    /// writer. Until then the runners' calls are refused with it and `status` shows it.
+    pub fn not_opened(&self, why: Option<String>) {
+        *saman::lock(&self.closed) = why;
+    }
+
+    /// Why the queue is not open, when a later try may open it.
+    pub fn closed(&self) -> Option<String> {
+        saman::lock(&self.closed).clone()
+    }
+
     /// The composition took the settings that came, or REFUSED them and goes on with the ones before: its one writer.
     pub fn settings_read(&self, refused: Option<String>) {
         *saman::lock(&self.unread_settings) = refused;
@@ -1455,9 +1469,10 @@ impl Runner {
         if let Some(why) = self.down() {
             return Err(setup(format!("the runners are down: {why}")));
         }
-        self.inner
-            .get()
-            .ok_or_else(|| setup("jobs are not open yet"))
+        self.inner.get().ok_or_else(|| match self.closed() {
+            Some(why) => setup(format!("jobs are not open yet: {why}")),
+            None => setup("jobs are not open yet"),
+        })
     }
 
     /// Whether [`Runner::open`] ran.

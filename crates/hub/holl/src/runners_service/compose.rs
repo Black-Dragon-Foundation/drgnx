@@ -130,6 +130,7 @@ pub(super) fn compose(dir: &Path) -> Arc<Inner> {
         shell: Default::default(),
         key_envs: Arc::default(),
         shell_here: AtomicBool::new(false),
+        trying: AtomicBool::new(false),
         conns: super::conns::Conns::default(),
         nevers: Default::default(),
         #[cfg(all(feature = "test-hooks", unix, not(target_os = "android")))]
@@ -149,6 +150,8 @@ pub(super) struct Inner {
     /// The generation of that view.
     pub(super) generation: watch::Sender<u64>,
     pub(super) runner: Runner,
+    /// Set while a call tries to open a queue that was kept closed: one try at a time ([`Inner::try_again`]).
+    trying: AtomicBool,
     /// The job keys that the service leases for its jobs ([`super::keys`]).
     pub(super) keys: Arc<leidangr::runners::keys::Keys>,
     /// The service's own bus: its job store publishes there, and the hub is told of each of its stores.
@@ -252,6 +255,25 @@ impl Inner {
         self.shell.replace(said.vars);
         self.shell_here.store(true, Ordering::SeqCst);
         Ok(())
+    }
+
+    /// Tries again to open a queue that the hub's refusal kept closed: each call of the hub or of a client is a new try,
+    /// with no timer. A call that comes while another one tries takes the refusal as it stands.
+    async fn try_again(self: &Arc<Self>) -> villa::Result<()> {
+        struct Done<'a>(&'a AtomicBool);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        if self.runner.closed().is_none()
+            || !self.can_open()
+            || self.trying.swap(true, Ordering::SeqCst)
+        {
+            return Ok(());
+        }
+        let _done = Done(&self.trying);
+        self.open().await
     }
 
     /// Whether what the queue opens with has all come from the hub.
@@ -415,8 +437,18 @@ impl Inner {
                 .get()
                 .cloned()
                 .ok_or_else(|| villa::Error::unavailable("the hub does not answer"))?;
-            leidangr::runners::registry::local_record_in(&super::Records(link)).await?
+            match leidangr::runners::registry::local_record_in(&super::Records(link)).await {
+                Ok(local) => local,
+                // the hub's refusal is not this process's fault (a `work.db` that it refuses), so it is no end of the
+                // service: the machine stays closed, `status` says why, and the next call tries again
+                Err(e) => {
+                    tracing::warn!("runners: the queue is not opened: {e}");
+                    self.runner.not_opened(Some(e.to_string()));
+                    return Ok(());
+                }
+            }
         };
+        self.runner.not_opened(None);
         // `debug stacks` and `status` of this process read its queue from here on
         let of = Arc::downgrade(self);
         vaka::stacks::set_queue(Arc::new(move || {
@@ -763,6 +795,7 @@ impl Handler for Jobs {
         let open = caller.as_ref().map(|c| inner.call_of(c.conn_id));
         Box::pin(async move {
             let _open = open;
+            inner.try_again().await.map_err(internal)?;
             // the hub's own start of a sealed job has its caller, and is no row of a client
             if method == calls::START_SEALED
                 && let Some(caller) = caller.clone()

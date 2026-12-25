@@ -446,15 +446,29 @@ fn a_paused_machine_is_paused_when_the_queue_opens() {
     })
 }
 
-// not known is not free: a record that is not read ends the start
+// not known is not free: with a record that is not read the queue stays closed. The hub's refusal is no end of the
+// service: it answers the line, and `status` says why
 #[test]
 fn a_machine_whose_record_is_not_read_takes_no_job() {
     saman::block_on_current(async {
         let hub_dir = tempfile::tempdir().unwrap();
         let (front, inner, service, answered, _hub) =
             started(hub_dir.path(), the_records_do_not_answer).await;
-        assert!(answered.is_err(), "started: {answered:?}");
+        answered.expect("the service starts");
         assert!(!inner.runner.is_open(), "the queue is open");
+        let status = service
+            .clone()
+            .call(leidangr::port::calls::STATUS.into(), Value::Null, None)
+            .await
+            .expect("status answers");
+        let why = status.result["degraded"][0]["why"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            why.contains("the runners' records can't be read"),
+            "{}",
+            status.result
+        );
         service.prepare_stop().await;
         front.end_now().await;
     })
