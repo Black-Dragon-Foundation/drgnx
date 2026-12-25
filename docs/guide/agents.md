@@ -119,8 +119,8 @@ changed entry as drift.
 hub (`agents/can-answer`) about these files. For an edit, the answer is yes when the agent's `change` and `tx commit`
 reach the file: its server is attached, its project is bound, and the file is in a checkout that `change` can write. The
 refusal then names the `worktree` and the path. With no, no answer in 2 seconds, or a hub that does not know the
-question, the command runs and the log says `unanswerable`. Until the search can tell whether a `code` call answers, the
-hook refuses no search or read.
+question, the command runs and the log says `unanswerable`. For a search or a read, the
+search itself judges: the project is open, its pass has ended, and the grammar of the language is installed.
 
 A write of a memory or research file with Edit or Write is not refused: the hub makes it a record write, and the hook
 tells the agent so (`route-memory`): a memory file as "memories are records; use `memory op=write` next time", a file

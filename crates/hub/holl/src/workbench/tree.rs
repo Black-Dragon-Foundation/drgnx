@@ -11,6 +11,7 @@ use std::sync::{Arc, LazyLock};
 
 use laekr::overlay::serve::By;
 use mimir::ToolResult;
+use muninn::index::{AnswerOp as Question, CanAnswer as Asked};
 use regex::Regex;
 use runstav::methods::workbench::{AnswerOp, CanAnswer, CanAnswerParams};
 use runstav::wire::Error;
@@ -309,6 +310,50 @@ pub(crate) async fn agent_call(
     done
 }
 
+/// The checkout that PATHS (absolute) are all in, and each of them relative to it.
+async fn in_checkout(f: &Arc<Front>, paths: &[String]) -> Result<(PathBuf, Vec<String>), String> {
+    let mut root: Option<PathBuf> = None;
+    let mut rels = Vec::new();
+    for path in paths {
+        let full = real(Path::new(path)).await;
+        let top = top_of(f, &full).await.ok_or("the file is in no checkout")?;
+        if root.as_ref().is_some_and(|r| *r != top) {
+            return Err("the files are in two checkouts".to_owned());
+        }
+        let rel = full
+            .strip_prefix(&top)
+            .map_err(|_| "the file is outside its checkout")?;
+        rels.push(rel.to_string_lossy().into_owned());
+        root = Some(top);
+    }
+    Ok((root.ok_or("no file is named")?, rels))
+}
+
+/// Whether the `code` question of P has a complete answer now: the search judges it
+/// ([`muninn::index::Index::can_answer`]).
+async fn can_read(f: &Arc<Front>, op: Question, p: &CanAnswerParams) -> Result<CanAnswer, String> {
+    let (root, paths) = in_checkout(f, &p.paths).await?;
+    // the checkout itself among the paths asks about the whole tree
+    let asked = if paths.iter().any(String::is_empty) {
+        Vec::new()
+    } else {
+        paths.clone()
+    };
+    let q = Asked {
+        root,
+        op,
+        paths: asked,
+        names: p.names.clone(),
+    };
+    f.search.index().can_answer(q).await?;
+    Ok(CanAnswer {
+        answers: true,
+        reason: None,
+        worktree: None,
+        paths,
+    })
+}
+
 /// Whether `change` and `tx commit` reach the files of P for the agent of P: the answer names the `worktree` and the
 /// paths to pass.
 async fn can_edit(f: &Arc<Front>, p: &CanAnswerParams) -> Result<CanAnswer, String> {
@@ -320,21 +365,7 @@ async fn can_edit(f: &Arc<Front>, p: &CanAnswerParams) -> Result<CanAnswer, Stri
     let home = top_of(f, &agent.home)
         .await
         .ok_or("the agent works in no checkout")?;
-    let mut root: Option<PathBuf> = None;
-    let mut paths = Vec::new();
-    for path in &p.paths {
-        let full = real(Path::new(path)).await;
-        let top = top_of(f, &full).await.ok_or("the file is in no checkout")?;
-        if root.as_ref().is_some_and(|r| *r != top) {
-            return Err("the files are in two checkouts".to_owned());
-        }
-        let rel = full
-            .strip_prefix(&top)
-            .map_err(|_| "the file is outside its checkout")?;
-        paths.push(rel.to_string_lossy().into_owned());
-        root = Some(top);
-    }
-    let root = root.ok_or("no file is named")?;
+    let (root, paths) = in_checkout(f, &p.paths).await?;
     let worktree = if root == home {
         None
     } else {
@@ -356,13 +387,18 @@ async fn can_edit(f: &Arc<Front>, p: &CanAnswerParams) -> Result<CanAnswer, Stri
     })
 }
 
-/// `agents/can-answer`. A `code` call's answer is the search's to judge, and until it can be asked the answer is no: a
-/// hook then allows.
+/// `agents/can-answer`: an edit is judged here, a `code` question by the search.
 pub async fn can_answer(f: &Front, p: CanAnswerParams) -> Result<CanAnswer, Error> {
-    let found = match (p.op, f.mcp.front_handle().and_then(|w| w.upgrade())) {
-        (AnswerOp::Edit, Some(front)) => can_edit(&front, &p).await,
-        (AnswerOp::Edit, None) => Err("the hub is starting".to_owned()),
-        _ => Err("the search cannot say yet whether it can answer".to_owned()),
+    let found = match f.mcp.front_handle().and_then(|w| w.upgrade()) {
+        None => Err("the hub is starting".to_owned()),
+        Some(front) => match p.op {
+            AnswerOp::Edit => can_edit(&front, &p).await,
+            AnswerOp::Read => can_read(&front, Question::Read, &p).await,
+            AnswerOp::Symbols => can_read(&front, Question::Symbols, &p).await,
+            AnswerOp::Usages => can_read(&front, Question::Usages, &p).await,
+            AnswerOp::Outline => can_read(&front, Question::Outline, &p).await,
+            AnswerOp::Search => can_read(&front, Question::Search, &p).await,
+        },
     };
     Ok(found.unwrap_or_else(|why| CanAnswer {
         reason: Some(why),
