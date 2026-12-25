@@ -367,13 +367,15 @@ fn a_check_ends_green_over_three_ends_of_the_jobs_service() {
         step("the check's job runs");
         let mut pid = crate::fleet_hub::jobs_service(b, &socket, 0);
         for end in 1..=3 {
-            // the service is the one that the kernel picks when memory runs out: its value is above the hub's
+            // the service is the one to go when memory runs out: it has the service's value, or the hub's when that is higher
+            // already (a container can start its processes high)
             let score = |pid: u64| {
                 let pid = i32::try_from(pid).expect("a pid");
                 let text = crate::fleet_hub::read_of(b, pid, "oom_score_adj");
                 text.trim().parse::<i32>().expect("a value")
             };
-            assert!(score(pid) > score(u64::from(on.hub.pid())), "end {end}");
+            let hub = score(u64::from(on.hub.pid()));
+            assert_eq!(score(pid), hub.max(500), "end {end}: the hub has {hub}");
             let gone = i32::try_from(pid).expect("a pid");
             // SAFETY: a signal to the process that the hub names as its jobs service; no memory is touched
             assert_eq!(unsafe { libc::kill(gone, libc::SIGKILL) }, 0);
