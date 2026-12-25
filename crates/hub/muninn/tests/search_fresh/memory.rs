@@ -136,13 +136,13 @@ fn step(at: Duration, line: String) {
 }
 
 #[test]
-fn what_one_projects_search_holds_at_a_quarter() {
-    measure(100);
+fn what_one_projects_search_holds_at_20000_vectors() {
+    measure(4000);
 }
 
 #[test]
-fn what_one_projects_search_holds_at_an_eighth() {
-    measure(50);
+fn what_one_projects_search_holds_at_5000_vectors() {
+    measure(1000);
 }
 
 fn measure(files: usize) {
