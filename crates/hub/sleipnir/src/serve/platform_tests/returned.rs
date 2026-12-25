@@ -82,6 +82,11 @@ fn an_ends_returned_chunks_wait_for_the_writer_at_the_mark_and_finished_follows_
             "the chunks stopped soon over the mark (32): {}",
             backlog.describe()
         );
+        assert!(
+            s.ending_bytes_for_test() <= hofr::MAX_CHUNK,
+            "the waiting chunks are not in memory: {} bytes",
+            s.ending_bytes_for_test()
+        );
         // the link goes on: a ping is answered while the chunks wait
         assert!(s.handle(b, Frame::Ping { at: 1, ms: 1000 }) == Next::Go);
         drop(open);

@@ -30,6 +30,28 @@ pub fn write_regular(
     bytes: &[u8],
     mode: u32,
 ) -> Result<(), FsError> {
+    write_with(dir, rel, mode, |file| write_all(file, bytes))
+}
+
+/// [`write_regular`] of every byte of `from`, a part at a time.
+pub(crate) fn write_regular_from(
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    from: &mut dyn io::Read,
+    mode: u32,
+) -> Result<(), FsError> {
+    write_with(dir, rel, mode, |file| {
+        crate::in_parts(from, |part| write_all(file, part)).map(|_| ())
+    })
+}
+
+/// The one writer of both: `fill` writes the temporary file's bytes.
+fn write_with(
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    mode: u32,
+    fill: impl FnOnce(&OwnedFd) -> Result<(), FsError>,
+) -> Result<(), FsError> {
     checked_rel(rel)?;
     if mode & !0o777 != 0 {
         return Err(invalid("a mode beyond 0o777"));
@@ -48,7 +70,7 @@ pub fn write_regular(
     let parent = open_beneath(dir, parent, Kind::Dir)?;
     let parent = parent.fd.as_fd();
     let (tmp, file) = create_temp(parent, mode)?;
-    let done = write_all(&file, bytes)
+    let done = fill(&file)
         .and_then(|()| fsync(&file).map_err(FsError::from))
         .and_then(|()| replaceable(parent, name))
         .and_then(|()| renameat(parent, &tmp, parent, name).map_err(FsError::from));
