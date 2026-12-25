@@ -75,11 +75,11 @@ impl CheckJob {
     }
 }
 
-/// The child a [`CheckLaunch`] made ready: the spec to run, and what must stay alive while it runs (a sandbox's status
-/// pipe).
+/// The child a [`CheckLaunch`] made ready: the spec to run, and what to call once the child has ended. `end` owns what must
+/// stay while it runs (a sandbox's status pipe, the copies of its files) and lets go of it.
 pub struct CheckStart {
     pub spec: draugr::Spec,
-    pub hold: Option<Box<dyn std::any::Any + Send>>,
+    pub end: Box<dyn FnOnce(&saman::Blocking) + Send>,
 }
 
 /// How the check's child is started, the caller's: the program, and the sandbox it runs in. Required: there is no way to
@@ -103,7 +103,7 @@ pub fn plain_launch_for_tests(prog: PathBuf) -> CheckLaunch {
                 pass_fds: Vec::new(),
                 new_session: false,
             },
-            hold: None,
+            end: Box::new(|_| {}),
         })
     })
 }
@@ -639,7 +639,7 @@ fn child_check(
         .map_err(|why| l(format!("cannot run the load check: {why}")))?;
     let prog = start.spec.program.clone();
     let ran = draugr::run(b, start.spec, opts.check_timeout);
-    drop(start.hold);
+    (start.end)(b);
     let run = ran.map_err(|e| {
         if e.kind() == std::io::ErrorKind::TimedOut {
             JobError::Late(format!(

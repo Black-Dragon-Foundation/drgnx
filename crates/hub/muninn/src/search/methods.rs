@@ -18,6 +18,7 @@
 //!   import, is refused.
 
 mod anchors;
+mod can_answer;
 mod commits;
 mod denied;
 mod embedder;
@@ -1646,19 +1647,34 @@ impl Hub {
 
     /// How current a structural answer from OF is, once LIVE closed what it could: the owed files LIVE read are no lag
     /// (their answer is of their bytes now); the ones it did not read are the `owed` lag (their rows are out of the answer).
+    /// LANG is the language of an answer about one file: no other language's grammar is its lag.
     async fn fresh(
         &self,
         p: &Project,
         of: &ViewOf,
         live: &hrafn::live::Live,
+        lang: Option<&str>,
     ) -> Result<w::Fresh, Error> {
         let lag = p.lag_in(None, of.view).await.map_err(project_error)?;
         let mut view_fresh = of.fresh.clone();
         view_fresh.lags.retain(|l| l.why != hrafn::LagWhy::Owed);
         // a hub whose grammars are not built has no definitions from those languages: the answer says so, never `exact`
-        view_fresh
-            .lags
-            .extend(hrafn::Lagging::no_grammar(&self.parsers().current()));
+        let set = self.parsers().current();
+        if hrafn::Lagging::no_grammar(&set).is_some() {
+            let langs = match lang {
+                Some(lang) => [lang.to_owned()].into(),
+                // only the languages that the view has files of: a grammar that no file needs is no lag
+                None => {
+                    hrafn::held::held(p.store(), of.view, Vec::new())
+                        .await
+                        .map_err(internal)?
+                        .langs
+                }
+            };
+            view_fresh
+                .lags
+                .extend(hrafn::Lagging::no_grammar_for(&set, &langs));
+        }
         if !live.unread.is_empty() {
             view_fresh.lags.push(hrafn::Lagging::with_files(
                 hrafn::LagWhy::Owed,
@@ -1765,7 +1781,7 @@ impl Hub {
                     .collect(),
             });
         }
-        let fresh = self.fresh(&p, &of, &live).await?;
+        let fresh = self.fresh(&p, &of, &live, None).await?;
         if one {
             let g = groups.pop().expect("one name");
             return Ok(w::SymbolsAnswer {
@@ -1801,6 +1817,7 @@ impl Hub {
         let o = hrafn::symbols::outline_in(p.store(), of.view, &a.path, &live)
             .await
             .map_err(symbols_error)?;
+        let fresh = self.fresh(&p, &of, &live, Some(&o.lang)).await?;
         let docs = a.docs != Some(false);
         Ok(w::OutlineAnswer {
             source: overlay::source_of(&live, &o.path),
@@ -1814,7 +1831,7 @@ impl Hub {
                     ..wire_entry(e)
                 })
                 .collect(),
-            fresh: self.fresh(&p, &of, &live).await?,
+            fresh,
             notice: None,
         })
     }
@@ -1917,7 +1934,9 @@ impl Hub {
             tokens: m.tokens as u32,
             files_total: m.files_total as u32,
             // the map is the index's ranking: the owed files are the lag it says, none of them closed
-            fresh: self.fresh(&p, &of, &hrafn::live::Live::default()).await?,
+            fresh: self
+                .fresh(&p, &of, &hrafn::live::Live::default(), None)
+                .await?,
             notice: None,
         })
     }
@@ -2015,7 +2034,7 @@ impl Hub {
                     .collect(),
             });
         }
-        let fresh = self.fresh(&p, &of, &live).await?;
+        let fresh = self.fresh(&p, &of, &live, None).await?;
         if one {
             let g = groups.pop().expect("one name");
             return Ok(w::UsagesAnswer {

@@ -3,7 +3,7 @@
 use super::any_path::AnyPath;
 use super::shapes::{Tree, Vectors, Watch, Watched};
 use super::{Reply, Wire, answer, ask, coded, read};
-use crate::index::{Asked, EmbedAsk, Index, IndexState, LocalModels};
+use crate::index::{Asked, CanAnswer, EmbedAsk, Index, IndexState, LocalModels};
 use hattr::host::Boxed;
 use hrafn::WatchEvent;
 use runstav::methods::Params;
@@ -23,6 +23,7 @@ use urdr::graph::search::EmbedError;
 
 const QUERY: &str = "index/query";
 const SYMBOLS: &str = "index/symbols";
+const CAN_ANSWER: &str = "index/can-answer";
 const STATE: &str = "index/state";
 const OPEN: &str = "index/open";
 const WATCH: &str = "index/watch";
@@ -139,6 +140,12 @@ impl Index for FarIndex {
         ask(&*self.wire, SYMBOLS, p)
     }
 
+    fn can_answer(&self, q: CanAnswer) -> Boxed<'_, Result<(), String>> {
+        let q = (AnyPath::from(&*q.root), q.op, q.paths, q.names);
+        let told = ask::<Result<(), String>>(&*self.wire, CAN_ANSWER, q);
+        Box::pin(async move { told.await.map_err(|e| e.message)? })
+    }
+
     fn state(&self) -> Boxed<'_, IndexState> {
         let told = ask(&*self.wire, STATE, ());
         Box::pin(async move {
@@ -252,6 +259,19 @@ pub fn answer_index(
             SYMBOLS,
             params,
             move |p| async move { i.definitions(p).await },
+        ),
+        CAN_ANSWER => answer(
+            CAN_ANSWER,
+            params,
+            move |(root, op, paths, names): (AnyPath, _, _, _)| async move {
+                let q = CanAnswer {
+                    root: root.0,
+                    op,
+                    paths,
+                    names,
+                };
+                Ok(i.can_answer(q).await)
+            },
         ),
         STATE => answer(
             STATE,

@@ -45,6 +45,7 @@ mod pace;
 mod pressure;
 pub mod probes;
 mod run;
+mod standing;
 mod tier1;
 pub mod tier2;
 mod track;

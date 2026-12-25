@@ -18,6 +18,7 @@ pub mod files;
 pub mod fresh;
 pub mod freshness;
 pub mod graph;
+pub mod held;
 pub mod index;
 pub mod inline_scan;
 pub mod live;

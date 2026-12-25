@@ -556,6 +556,15 @@ impl Tracks {
             .is_some_and(|t| t.current(need))
     }
 
+    /// Whether the rows of the tree KEY have all that came in so far, and the watcher serves it. No proof is asked for, so
+    /// nothing changes here: an event that is on its way is seen by the question itself ([`Tracks::need`]).
+    pub fn settled(&self, key: &str) -> bool {
+        saman::lock(&self.0)
+            .tracks
+            .get(key)
+            .is_some_and(|t| t.watch == Watch::On && t.current(t.need()))
+    }
+
     /// Whether the watcher serves the tree KEY.
     pub fn watched(&self, key: &str) -> bool {
         saman::lock(&self.0)

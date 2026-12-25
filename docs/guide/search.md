@@ -127,10 +127,13 @@ not found. No other `GIT_` variable counts: `GIT_DIR` and its like name one repo
 ## Symbols need the language grammars
 
 `symbols`, `outline` and `code op=usages` read code through tree-sitter grammars. Without them every file reads as text:
-words and vectors still answer, but symbols say "no definitions", and `ratatoskr doctor` prints `pack rust not built`
-for each one missing. Build them once with `ratatoskr packs install` (it needs git, the network and a C compiler, and
-takes a few minutes). It tells a running hub to read them (no restart); a hub that is not running reads them when it
-starts. The index parses its files again by itself; nothing needs an edit.
+words and vectors still answer, but an empty answer of these three says "not known: this hub has no grammar for rust", and
+`ratatoskr doctor` prints `pack rust not built` for each one missing. Build them once with `ratatoskr packs install` (it needs
+git, the network and a C compiler, and takes a few minutes). It tells a running hub to read them (no restart); a hub that is
+not running reads them when it starts. The index parses its files again by itself; nothing needs an edit.
+
+An empty answer says "not known: the index is not complete" in the same way while the first pass over a project runs, or
+while a file that you saved waits for its pass. Ask again a moment later.
 
 ## Markdown headings are definitions
 
