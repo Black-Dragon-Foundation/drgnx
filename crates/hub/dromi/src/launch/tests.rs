@@ -469,14 +469,19 @@ fn a_chat_is_not_a_worker_and_a_bad_session_id_is_refused() {
             net: NetCell::ProviderOnly,
             role: Role::Chat,
         };
+        // the reduced tier's sandbox is found on every host: the role is refused before it is used
+        let helper = crate::helper_at(Path::new("/usr/bin/ratatoskr"));
+        let sb = Sandbox::detect(b, Tier::Reduced, helper, None).unwrap();
         let refused = saman::Executor::new(1).unwrap().block_on(spawn(
+            &sb,
             &fx.env(),
             &fx.plan(".claude"),
             &req,
             None,
             None,
         ));
-        assert!(refused.is_err());
+        let why = refused.expect_err("a chat has no worktree").message;
+        assert!(why.contains("a chat has no worktree"), "{why}");
         assert!(scratch_dir(b, &fx.env(), "../x").is_err());
     })
     .unwrap();
