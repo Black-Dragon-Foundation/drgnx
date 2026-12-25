@@ -20,7 +20,7 @@ use holl::runners::registry::{Cfg, MemStore, RegError, Registry, Store};
 use holl::runners::transport::OpensshTransport;
 use runstav::methods::runners::AddParams;
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -78,22 +78,13 @@ struct Hub {
 /// A registry over the real transport, a queue and records in memory; its bundle folder holds the shared `sleipnir`
 /// (a `test-hooks` build) for this machine's architecture. HUB_BOOT is the boot id the hub says is its machine's.
 async fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
-    let share =
-        stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
+    let share = crate::fleet_root::share(b);
     let dir = tempfile::tempdir().unwrap();
     let bundles: PathBuf = dir.path().join("bundles").join(std::env::consts::ARCH);
     eitri::fs::create_dir_all(b, &bundles).unwrap();
-    // the real files of the bundle's list: the health check of a new runner runs a job with them
-    let px = format!("drgnx-px-{}-linux-musl", std::env::consts::ARCH);
-    for name in [
-        "sleipnir",
-        "drgnx-key",
-        "drgnx-njosn",
-        "drgnx-view",
-        px.as_str(),
-    ] {
-        eitri::fs::copy(b, Path::new(&share).join(name), bundles.join(name))
-            .unwrap_or_else(|e| panic!("the stage puts {name} in the share: {e}"));
+    // the real programs: the health check of a new runner runs a job with them
+    for name in crate::fleet_root::programs() {
+        eitri::fs::copy(b, share.join(&name), bundles.join(&name)).unwrap();
     }
     let (queue, events) = Queue::for_test(
         b,
@@ -151,6 +142,11 @@ fn add_params(name: &str, root: &str) -> AddParams {
         .unwrap()
 }
 
+/// The folder of the runner's roots, on which its `serve` can make a job's layers.
+fn base(b: &saman::Blocking) -> String {
+    sh(b, "r1", crate::fleet_root::BASE)
+}
+
 /// The runner's home folder.
 fn home(b: &saman::Blocking) -> String {
     sh(b, "r1", "echo $HOME")
@@ -168,7 +164,7 @@ mod registry {
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let img = image(b, "r1");
-                let root = format!("{}/reg-add", home(b));
+                let root = format!("{}/reg-add", base(b));
                 let mut h = hub(b, "not-this-machine", vec![img.clone()]).await;
                 let added = h.reg.add(add_params("rone", &root)).await.expect("add");
                 assert_eq!(added.name, "rone");
@@ -221,7 +217,11 @@ mod registry {
                         annall::eline!("rone: {text}");
                         told.clone_from(&text);
                     }
-                    assert!(!text.contains("health check failed"), "{text}");
+                    assert!(
+                        !text.contains("health check failed"),
+                        "{text}\n{}",
+                        sh(b, "r1", &format!("cat {root}/jobs/*/result.json || true"))
+                    );
                     std::future::ready(r.state.is_ready().then_some(r))
                 })
                 .await;
