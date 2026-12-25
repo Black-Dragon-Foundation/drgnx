@@ -47,8 +47,7 @@ fn graph(writer: Writer) -> Arc<Graph> {
                 .write(tm, move |tx| match meta {
                     Some(m) => {
                         let data = serde_json::to_value(&m).unwrap_or(Value::Null);
-                        norn::write::debug::put(tx, &id, &m.name, m.ended.is_some(), data, None)
-                            .map(drop)
+                        norn::write::debug::put(tx, &id, &m.name, m.ended.is_some(), data).map(drop)
                     }
                     None => norn::write::debug::gone(tx, &id),
                 })

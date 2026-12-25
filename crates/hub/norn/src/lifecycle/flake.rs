@@ -7,7 +7,7 @@
 
 use serde_json::{Value, json};
 use urdr::graph::Tx;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin};
 
 use super::{Corrupt, Exit, Reason, Refused};
 use crate::scope::Caller;
@@ -324,7 +324,7 @@ fn write(
             EntityNew {
                 id,
                 kind: "flake".into(),
-                project: None,
+                home: Home::HUB,
                 title: Some(format!("flaky: {test}")),
                 status: Some(state.word().into()),
                 body: None,

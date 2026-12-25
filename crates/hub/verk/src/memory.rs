@@ -3,6 +3,7 @@
 //! their mirror. The writer's class comes from its identity, never from an argument: an agent's write is checked by the
 //! self-contained rule and cannot make a rule without the user's words (see [`norn::write::memory`]).
 
+use mimir::Fail;
 use mimir::{BoxFuture, Tool};
 use serde_json::{Value, json};
 
@@ -14,12 +15,11 @@ use norn::write::memory::{
     self as mem, Anchor, Authority, MemType, MemoryFields, Recap, Scope, Source,
 };
 
-fn scope_of(text: Option<&str>) -> Result<Scope, String> {
+fn scope_of(text: Option<&str>) -> Result<Scope, Fail> {
     match text {
         None => Ok(Scope::Org),
-        Some(t) => {
-            Scope::parse(t).ok_or_else(|| format!("scope is `org` or `project:NAME`, not {t:?}"))
-        }
+        Some(t) => Scope::parse(t)
+            .ok_or_else(|| Fail::args(format!("scope is `org` or `project:NAME`, not {t:?}"))),
     }
 }
 
@@ -64,14 +64,16 @@ impl CoordTool for MemoryWrite {
         coord: &'a Coord,
         who: &'a Identity,
         a: MemoryWriteArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
             let scope = scope_of(a.scope.as_deref())?;
             let mem_type = match a.mem_type.as_deref() {
                 None => MemType::Project,
                 Some(t) => MemType::parse(t).ok_or_else(|| {
-                    format!("type is user, feedback, project or reference, not {t:?}")
+                    Fail::args(format!(
+                        "type is user, feedback, project or reference, not {t:?}"
+                    ))
                 })?,
             };
             let candidate = a.candidate.unwrap_or(false);
@@ -88,7 +90,9 @@ impl CoordTool for MemoryWrite {
                 .anchors
                 .unwrap_or_default()
                 .iter()
-                .map(|t| Anchor::parse(t).ok_or_else(|| format!("not an anchor: {t:?}")))
+                .map(|t| {
+                    Anchor::parse(t).ok_or_else(|| Fail::args(format!("not an anchor: {t:?}")))
+                })
                 .collect::<Result<_, _>>()?;
             let w = coord
                 .db()
@@ -111,7 +115,6 @@ impl CoordTool for MemoryWrite {
                         anchors,
                         do_not_recall: a.do_not_recall.unwrap_or(false),
                         derived_from: Vec::new(),
-                        mirror: None,
                     };
                     // one fact, one record: a write under a new name that says what an active memory says is refused
                     // with that memory's name (write that name to update it, or `new` to keep both)
@@ -132,7 +135,7 @@ impl CoordTool for MemoryWrite {
                     )?)
                 })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(crate::fail::of_coord)?;
             coord.hub().notify();
             Ok(json!({"id": w.id, "created": w.created}).to_string())
         })
@@ -163,7 +166,7 @@ impl CoordTool for MemoryForget {
         coord: &'a Coord,
         who: &'a Identity,
         a: MemoryForgetArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
             let scope = scope_of(a.scope.as_deref())?;
@@ -176,7 +179,7 @@ impl CoordTool for MemoryForget {
                         (None, Some(n)) => mem::find(tx.sql(), &scope, n)?,
                         _ => None,
                     }
-                    .ok_or_else(|| norn::store::CoordError::Refused("no such memory".into()))?;
+                    .ok_or_else(|| norn::store::CoordError::Missing("no such memory".into()))?;
                     let state =
                         if matches!(m.state, norn::lifecycle::validity::State::Candidate { .. }) {
                             mem::drop_candidate(tx, &m.id, &a.reason, &caller)?
@@ -186,11 +189,20 @@ impl CoordTool for MemoryForget {
                     Ok((m.id, state.word()))
                 })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(crate::fail::of_coord)?;
             coord.hub().notify();
             Ok(json!({"id": state.0, "state": state.1}).to_string())
         })
     }
+}
+
+/// A memory in the list: what names and describes it, with no body. A read of one memory gives the rest.
+fn line_of(m: &mem::Memory) -> Value {
+    let f = &m.fields;
+    json!({
+        "id": m.id, "name": f.name, "type": f.mem_type.as_str(), "scope": f.scope.as_text(),
+        "authority": f.authority.as_str(), "state": m.state.word(), "description": f.description,
+    })
 }
 
 /// `memory_read`'s arguments.
@@ -219,12 +231,14 @@ impl CoordTool for MemoryRead {
         coord: &'a Coord,
         who: &'a Identity,
         a: MemoryReadArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
             let scope = scope_of(a.scope.as_deref())?;
             if a.confirm.unwrap_or(false) {
-                let id = a.id.clone().ok_or("confirm needs the memory's id")?;
+                let id =
+                    a.id.clone()
+                        .ok_or(Fail::args("confirm needs the memory's id"))?;
                 let state = coord
                     .db()
                     .write(who.tx_meta("mcp:memory_read"), move |tx| {
@@ -232,7 +246,7 @@ impl CoordTool for MemoryRead {
                         Ok(mem::confirm(tx, &id, &caller)?.word())
                     })
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(crate::fail::of_coord)?;
                 coord.hub().notify();
                 return Ok(json!({"state": state}).to_string());
             }
@@ -246,16 +260,29 @@ impl CoordTool for MemoryRead {
                         _ => None,
                     };
                     if let Some(m) = one {
-                        return Ok(json!({"memory": m.map(|m| m.to_json())}));
+                        let m = m.ok_or_else(|| {
+                            let what = match (&a.id, &a.name) {
+                                (Some(id), _) => format!("with id `{id}`"),
+                                (None, n) => format!(
+                                    "named `{}` in scope {}",
+                                    n.as_deref().unwrap_or_default(),
+                                    a.scope.as_deref().unwrap_or("org")
+                                ),
+                            };
+                            norn::store::CoordError::Missing(format!(
+                                "no memory {what}: `memory` op `read` with no id or name lists them"
+                            ))
+                        })?;
+                        return Ok(json!({"memory": m.to_json()}));
                     }
                     let state = a.candidates.unwrap_or(false).then_some("candidate");
                     let list = mem::list(c, (!all_scopes).then_some(&scope), state)?;
-                    let rows: Vec<Value> = list.iter().map(|m| m.to_json()).collect();
+                    let rows: Vec<Value> = list.iter().map(line_of).collect();
                     Ok(json!({"memories": rows}))
                 })
                 .await
                 .map(|v| v.to_string())
-                .map_err(|e| e.to_string())
+                .map_err(crate::fail::of_coord)
         })
     }
 }
@@ -291,7 +318,7 @@ impl CoordTool for RecapWrite {
         coord: &'a Coord,
         who: &'a Identity,
         a: RecapWriteArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
             let id = coord
@@ -330,7 +357,7 @@ impl CoordTool for RecapWrite {
                     )?)
                 })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(crate::fail::of_coord)?;
             coord.hub().notify();
             Ok(json!({"id": id}).to_string())
         })
@@ -359,7 +386,7 @@ impl CoordTool for DeadEndAdd {
         coord: &'a Coord,
         who: &'a Identity,
         a: DeadEndArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
             let id = coord
@@ -375,7 +402,7 @@ impl CoordTool for DeadEndAdd {
                     )?)
                 })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(crate::fail::of_coord)?;
             coord.hub().notify();
             Ok(json!({"id": id}).to_string())
         })
@@ -404,7 +431,7 @@ impl CoordTool for EntityWrite {
         coord: &'a Coord,
         who: &'a Identity,
         a: EntityArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
             let rec = coord
@@ -420,7 +447,7 @@ impl CoordTool for EntityWrite {
                     )?)
                 })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(crate::fail::of_coord)?;
             coord.hub().notify();
             Ok(rec.to_json().to_string())
         })
@@ -435,7 +462,7 @@ pub struct RecallArgs {
     /// A task's id: its dead ends come first
     task: Option<String>,
     /// How many answers (5 by default)
-    k: Option<u32>,
+    limit: Option<u32>,
     /// `records` (default) or `episodic` (old sessions; no authority)
     tier: Option<String>,
 }
@@ -451,11 +478,10 @@ impl CoordTool for MemoryRecall {
         coord: &'a Coord,
         who: &'a Identity,
         a: RecallArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
-            let args =
-                json!({"query": a.query, "task": a.task, "k": a.k.unwrap_or(5), "tier": a.tier});
+            let args = json!({"query": a.query, "task": a.task, "k": a.limit.unwrap_or(5), "tier": a.tier});
             coord
                 .hub()
                 .memory_op("recall", args, who.home().map(|h| h.to_path_buf()))
@@ -482,7 +508,7 @@ impl CoordTool for Why {
         coord: &'a Coord,
         who: &'a Identity,
         a: WhyArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
             coord

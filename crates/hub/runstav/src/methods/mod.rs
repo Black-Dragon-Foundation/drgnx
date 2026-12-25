@@ -588,6 +588,7 @@ params! {
     TxRebase(workbench::WorkbenchParams),
     TxStatus(workbench::WorkbenchParams),
     TxHolds(workbench::HoldsParams),
+    AgentsCanAnswer(workbench::CanAnswerParams),
 }
 
 /// Every method, in no order.

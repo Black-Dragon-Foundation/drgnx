@@ -193,7 +193,9 @@ pub async fn of(front: &dyn Host, t: &Target) -> Result<RevertEffects, Error> {
         .read(move |c| read(c, &tt))
         .await
         .map_err(|e| match e {
-            CoordError::Refused(m) => crate::agents::session::invalid("seq", m),
+            CoordError::Refused(m) | CoordError::Missing(m) | CoordError::Conflict(m) => {
+                crate::agents::session::invalid("seq", m)
+            }
             e => internal(e),
         })?;
     let mut relied = Vec::new();

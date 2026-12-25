@@ -1433,6 +1433,7 @@ fn short_base(base: &str) -> &str {
 pub(crate) mod tests {
     use super::*;
     use std::path::Path;
+    use urdr::graph::entity::Home;
 
     // the rows through the gateway (a provider never started, a denied source never sent, the batches) are
     // `ratatoskr::embed::gate_tests`: the gateway is the hub's
@@ -1457,7 +1458,7 @@ pub(crate) mod tests {
                 urdr::graph::entity::EntityNew {
                     id,
                     kind: "task".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some(title),
                     status: None,
                     body: None,
@@ -1820,7 +1821,7 @@ pub(crate) mod tests {
                             urdr::graph::entity::EntityNew {
                                 id: format!("task:t{i}"),
                                 kind: "task".into(),
-                                project: None,
+                                home: Home::found(None, "a fixture"),
                                 title: Some(format!("text {i}")),
                                 status: None,
                                 body: None,
@@ -1920,7 +1921,7 @@ pub(crate) mod tests {
                             urdr::graph::entity::EntityNew {
                                 id: id.to_owned(),
                                 kind: "memory".into(),
-                                project: None,
+                                home: Home::found(None, "a fixture"),
                                 title: Some(format!("{id}. what it says")),
                                 status: None,
                                 body: Some("the body".into()),
@@ -1975,7 +1976,10 @@ pub(crate) mod tests {
                 let c = urdr::open_fixture(&path).unwrap();
                 // a file of schema 21: the keys in `kv` (`meta` a view over it) and the `imported` flag
                 c.execute_batch(
-                    "create table kv (key text primary key, value text);
+                    "alter table entity drop column hub;
+                     drop table run_test;
+                     drop table test_name;
+                     create table kv (key text primary key, value text);
                      insert into kv (key, value) select key, value from meta;
                      drop table meta;
                      create view meta as select key, value from kv;

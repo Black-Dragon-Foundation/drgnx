@@ -2,6 +2,7 @@
 //! queue lists by position with its waits.
 
 use serde_json::json;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta};
 
@@ -43,7 +44,7 @@ pub(crate) fn run(fx: &mut Fx, key: &str, commit: &str, verdict: &str) -> String
     let new = EntityNew {
         id: id.clone(),
         kind: "run".into(),
-        project: None,
+        home: Home::found(None, "a fixture"),
         title: Some(format!("check {key}")),
         status: None,
         body: None,

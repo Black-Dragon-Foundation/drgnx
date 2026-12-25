@@ -1,4 +1,5 @@
 use super::*;
+use urdr::graph::entity::Home;
 
 /// A summary at a step of the conversation a revert began names nothing of the steps that revert abandoned, nor of
 /// what came after the step: not their tools, snapshot, head or decisions.
@@ -39,7 +40,7 @@ fn summary_up_to_names_nothing_of_an_abandoned_line() {
                             urdr::graph::entity::EntityNew {
                                 id: format!("decision:{n}"),
                                 kind: "decision".into(),
-                                project,
+                                home: Home::found(project, "a fixture"),
                                 title: Some(title.into()),
                                 status: status.map(Into::into),
                                 body: None,

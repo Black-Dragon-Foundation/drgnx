@@ -26,7 +26,7 @@ pub async fn record(front: &dyn Host, e: Evidence) -> Result<(), Error> {
             let of = norn::read::evidence::of_task(tx.sql(), &e.task)?;
             let new = e.job.is_empty() || !of.iter().any(|old| old.job == e.job);
             if new {
-                norn::write::evidence::record(tx, &e, None)?;
+                norn::write::evidence::record(tx, &e)?;
             }
             Ok(new)
         })

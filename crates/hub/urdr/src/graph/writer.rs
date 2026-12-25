@@ -70,6 +70,8 @@ pub(super) struct Touched {
 pub enum WriteError {
     /// The closure's own refusal, with its text (a rule, a guard).
     Refused(String),
+    /// What the write names does not exist, or the caller cannot see it, with its text.
+    Missing(String),
     /// An optimistic-concurrency conflict, as the caller shapes it.
     Conflict(serde_json::Value),
     /// The batch's `COMMIT` failed: nothing of it was written; a retry may succeed.
@@ -84,7 +86,9 @@ pub enum WriteError {
 impl fmt::Display for WriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            WriteError::Refused(text) | WriteError::NotReady(text) => f.write_str(text),
+            WriteError::Refused(text) | WriteError::Missing(text) | WriteError::NotReady(text) => {
+                f.write_str(text)
+            }
             WriteError::Conflict(v) => write!(f, "conflict: {v}"),
             WriteError::Retryable(text) => write!(f, "the write was not committed ({text}); retry"),
             WriteError::Closed => f.write_str("the store is closed"),

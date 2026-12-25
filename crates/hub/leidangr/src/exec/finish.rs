@@ -557,7 +557,7 @@ impl Inner {
             status: word_of(end.status).into(),
             exit: end.exit,
             ended: end.ended,
-            summary: serde_json::to_value(&end.summary).ok(),
+            summary: Some(end.summary.clone()),
         };
         match w.ended(entity, said).await {
             // an answer that the graph will not take it is final; any other error is no answer

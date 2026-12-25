@@ -1282,6 +1282,8 @@ request sees the current schema. The records are imported again from the docs. T
 store's and the tools'), which opens at the first read and again when another file stands at the path, and the hub knows no read-only mode: the file has the schema, or the schema manager has
 refused it (a source store that a rebuild would empty, at hub start: `status.store.not_ready` and `doctor` say so and name
 `ratatoskr store reset work.db`), or it has made it again after a backup (`status.store.rebuilt`).
+`status.store.unplaced` counts, by kind, the records that no fact places in a project ([records](records.md), "The
+project of a record").
 
 **No way back.** There is no pre-migration copy and no `store restore-pre7` or `store migrate-check`: before launch a
 store is disposable, and `graph/backup` (the daily copies) is the only copy.
@@ -4217,7 +4219,7 @@ an identity from the agent: not from a tool's arguments, and never from `DRGNX_A
   hex digits of the SHA-1 of its start time in whole seconds. A parent that is init (pid 1) is refused (`not-allowed`,
   "an outside agent needs a parent process"). After the answer line the same connection carries MCP, with
   `hello`'s `cwd` as the tools' home; whatever the bridge sent after `mcp/attach` is read as MCP. An outside identity
-  is unverified: it may report, but a job's tools (`work op=claim`, `work op=update`, `work op=complete`, `work op=decide`)
+  is unverified: it may report, but a job's tools (`work op=job_claim`, `work op=job_update`, `work op=job_complete`, `work op=decide`)
   are a tool error for it.
 - **What `status` says.** `mcp: {sessions, outside}`: the session sockets bound and the outside bridges attached.
 
@@ -6662,7 +6664,9 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   such an overlay `open` again. No timer ends an overlay. The agent's other edit tools are refused for a
   file that the overlay holds: the hook of an outside agent asks `tx/holds` (the file, the agent's kind and the process
   ids of the hook's parents), and the file requests of a hub-run session ask the same of their own session key through
-  `einherjar::host::Host::overlay_holds`.
+  `einherjar::host::Host::overlay_holds`. Before a refusal that names a call, the hook asks `agents/can-answer`
+(`holl/src/workbench/tree.rs`, which also resolves the `worktree` of `change` and `tx` and tags the handles of a linked
+worktree).
   - **Replace** (`laekr::overlay::replace`): the places are resolved on the overlay's texts in the same store job that
     applies the changes, and the matches on shared lines become one change of those lines, so it goes through the same
     `hefill::apply` as an edit. A handle carries the hash of its text, and a `path:line@hash` place the hash of its line

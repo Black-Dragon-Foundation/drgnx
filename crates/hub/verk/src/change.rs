@@ -2,11 +2,15 @@
 //! `tx commit`. One tool with an `op` (`edit`, `patch`, `replace`, `rename`, `imports`, `signature`, `move`) and its `args`;
 //! the hub applies them to the overlay of the caller's session. The request has no field for the old text: the hash of a handle proves that the agent saw the lines.
 
+use mimir::Fail;
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
+use runstav::methods::workbench::OpArgs;
 use serde_json::{Value, json};
 
 use super::Ctx;
 use super::code::{root_of, session_of};
+use super::help;
+use super::surface::HELP;
 
 /// The ops of `change`, in the order the schema lists them.
 pub const OPS: [&str; 7] = [
@@ -18,6 +22,11 @@ pub const OPS: [&str; 7] = [
     "signature",
     "move",
 ];
+
+/// The ops of a workbench tool's schema: its own, and `help`.
+pub(super) fn with_help<'a>(ops: &[&'a str]) -> Vec<&'a str> {
+    ops.iter().copied().chain([HELP]).collect()
+}
 
 /// The `change` tool.
 struct Change;
@@ -35,10 +44,10 @@ impl Tool<Ctx> for Change {
         json!({
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": OPS},
+                "op": {"type": "string", "enum": with_help(&OPS)},
                 "args": {
                     "type": "object",
-                    "description": "edit: changes (handle or path+lines/after/create, new). patch. replace: handles|glob:all, old,new,word|pattern,rewrite. rename/move: def (path:line), to (name/file), include, skip. imports: add,remove [{path,item}], prune. signature: def, edits [{add:{at,decl,value}}|{remove:{at}}|{move:{from,to}}]."
+                    "description": "op=help lists each op's arguments"
                 }
             },
             "required": ["op"],
@@ -47,11 +56,46 @@ impl Tool<Ctx> for Change {
     }
 
     fn check(&self, args: &Value) -> Result<(), ArgsError> {
-        parts_of(args, &OPS).map(drop)
+        check_of(args, "change", &OPS)
     }
 
     fn call<'a>(&'a self, ctx: &'a Ctx, args: Value) -> BoxFuture<'a, ToolResult> {
         call_of(ctx, args, "change", &OPS)
+    }
+}
+
+/// The check of a call of the workbench tool TOOL: the op is one of OPS or `help`, and the op takes each key.
+pub(super) fn check_of(call: &Value, tool: &str, ops: &[&str]) -> Result<(), ArgsError> {
+    let (op, args) = parts_of(call, ops)?;
+    let own = OpArgs::of(tool, op);
+    let keys: Vec<&str> = own.map(|a| a.keys().collect()).unwrap_or_default();
+    let object = args.as_object();
+    match object.and_then(|a| a.keys().find(|k| !keys.contains(&k.as_str()))) {
+        None => Ok(()),
+        Some(key) => Err(ArgsError {
+            path: format!("args.{key}"),
+            message: if keys.is_empty() {
+                format!("unknown key: op={op} takes no args")
+            } else {
+                format!("unknown key: op={op} takes {}", keys.join(", "))
+            },
+        }),
+    }
+}
+
+/// `op=help` of a workbench tool: each op with its arguments.
+fn help_of(tool: &str, ops: &[&str]) -> ToolResult {
+    let mut lines = vec![format!(
+        "{tool}: {{op, args}}; `*` marks a required argument."
+    )];
+    lines.extend(ops.iter().filter_map(|op| {
+        let writes =
+            super::table::op_row(tool, op).map_or(super::table::Writes::None, |r| r.writes);
+        OpArgs::of(tool, op).map(|a| help::line(op, writes, &a.schema()))
+    }));
+    ToolResult::Ok {
+        text: lines.join("\n"),
+        structured: None,
     }
 }
 
@@ -63,10 +107,16 @@ pub(super) fn call_of<'a>(
     ops: &'static [&'static str],
 ) -> BoxFuture<'a, ToolResult> {
     Box::pin(async move {
+        if let Err(e) = check_of(&args, tool, ops) {
+            return ToolResult::Err(e.into());
+        }
         let (op, args) = match parts_of(&args, ops) {
             Ok((op, args)) => (op.to_owned(), args),
-            Err(e) => return ToolResult::Err(e.to_string()),
+            Err(e) => return ToolResult::Err(e.into()),
         };
+        if op == HELP {
+            return help_of(tool, ops);
+        }
         // the role rule of the op that is called (a chat changes no file), before anything else
         let writes =
             super::table::op_row(tool, &op).map_or(super::table::Writes::None, |r| r.writes);
@@ -74,9 +124,9 @@ pub(super) fn call_of<'a>(
             return ToolResult::Err(why);
         }
         let Some(root) = root_of(&ctx.1) else {
-            return ToolResult::Err(format!(
+            return ToolResult::Err(Fail::refused(format!(
                 "{tool} is about the folder you work in, and this call has none"
-            ));
+            )));
         };
         ctx.0
             .hub()
@@ -96,13 +146,13 @@ pub(super) fn parts_of<'a>(call: &'a Value, ops: &[&str]) -> Result<(&'a str, Va
         return Err(err("arguments", "an object with an `op`".into()));
     };
     if let Some(k) = obj.keys().find(|k| *k != "op" && *k != "args") {
-        return Err(err(k, "unknown key".into()));
+        return Err(err(k, "unknown key: a call is {op, args}".into()));
     }
     let Some(op) = obj.get("op").and_then(Value::as_str) else {
         return Err(err("op", format!("one of {}", ops.join(", "))));
     };
-    if !ops.contains(&op) {
-        return Err(err("op", format!("one of {}", ops.join(", "))));
+    if op != HELP && !ops.contains(&op) {
+        return Err(err("op", format!("one of {}, {HELP}", ops.join(", "))));
     }
     match obj.get("args") {
         None | Some(Value::Null) => Ok((op, json!({}))),

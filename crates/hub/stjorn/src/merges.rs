@@ -122,7 +122,9 @@ pub async fn write(f: &dyn Host, _: &Caller, p: QueueWrite) -> Result<QueueWritt
         .await
         .map_err(|e| match e {
             // the queue's rules refuse the change (a ready without a green run, a merge queued twice)
-            norn::store::CoordError::Refused(message) => not_allowed(message),
+            norn::store::CoordError::Refused(message)
+            | norn::store::CoordError::Missing(message)
+            | norn::store::CoordError::Conflict(message) => not_allowed(message),
             e => fail(e),
         })?;
     Ok(QueueWritten { id })

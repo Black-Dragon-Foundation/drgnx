@@ -10,7 +10,8 @@ caller's); drgnx's policy, the migration and the tracker are in `norn`.
 ## Tables (Task 2)
 
 `urdr::graph::schema::GRAPH_DDL` creates the graph tables in one `execute_batch`: `tx`, `entity`, `entity_hist`,
-`link`, `link_stat`, `entity_fts`, `entity_vec`, `project_alias`, `excise_log`, with their indexes. There are no
+`link`, `link_stat`, `entity_fts`, `entity_vec`, `project_alias`, `excise_log`, `test_name` and `run_test` (the names of
+the passed tests of the runs, `records.md`, "Run records"), with their indexes. There are no
 triggers and no foreign keys; the primitives write versions, FTS rows and stats in the caller's tx, and a test
 (`urdr/tests/one_write_path.rs`) fails when other Rust code writes these tables.
 
@@ -405,7 +406,7 @@ own daily and weekly copies; the register only removes what is old and unneeded 
      entity (an entity target), or wrote a blanked version (a tx target), and for the target tx. So do the txs that
      name the target without versioning it: a tx that wrote a link at an excised entity, the txs of the events,
      notices and cards a blanker blanks as about it (`Blanker::txs_about`), and every tx whose answer or note holds
-     one of the needles (a keyed `work op=task_write` that echoed the target while versioning another). A repeat of a keyed
+     one of the needles (a keyed `work op=task_update` that echoed the target while versioning another). A repeat of a keyed
      request answers `Refused("this answer was excised; read the entity")`, never the old text.
   5. **Blankers.** Each `Blanker` (norn's: events, messages, cards) gets `Excised { entities, txs, marker }` and
      blanks its copies in the same tx; a blanker's error fails the whole excise.

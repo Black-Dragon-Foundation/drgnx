@@ -11,6 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
+use urdr::graph::entity::Home;
 
 use mimir::{BoxFuture, ToolResult};
 use norn::deny::{DenyList, SharedDeny, may_export, may_import};
@@ -354,7 +355,7 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
                     EntityNew {
                         id: id.into(),
                         kind: "note".into(),
-                        project: None,
+                        home: Home::found(None, "a fixture"),
                         title: Some(title),
                         status: None,
                         body: None,
@@ -543,7 +544,7 @@ fn the_hub_never_writes_org() {
             json!({"op": "update", "id": todo, "ver": read.3, "status": "done"}),
         ] {
             let answer = match task_write.check(&args) {
-                Err(e) => ToolResult::Err(e.to_string()),
+                Err(e) => ToolResult::Err(e.into()),
                 Ok(()) => {
                     task_write
                         .call(&(Arc::clone(&ran.coord), agent.clone()), args.clone())

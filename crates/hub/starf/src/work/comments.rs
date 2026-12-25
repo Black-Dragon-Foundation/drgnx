@@ -371,7 +371,6 @@ pub async fn add_thread(
         text: text.to_owned(),
         author: "user".into(),
         at,
-        project: None,
     };
     let id = db
         .write(hub_meta("comments/add"), move |tx| {
@@ -419,7 +418,6 @@ pub async fn agent_reply(
         text: text.to_owned(),
         author: sid.to_owned(),
         at,
-        project: None,
     };
     db.write(hub_meta("comment_reply"), move |tx| {
         w::new_reply(tx, c, &root)
@@ -636,7 +634,6 @@ pub async fn reply(f: &dyn Host, _: &Caller, p: ReplyParams) -> Result<Comment, 
         text: p.text.clone(),
         author: "user".into(),
         at,
-        project: None,
     };
     let r = root.clone();
     let id = db

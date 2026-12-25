@@ -17,6 +17,7 @@ test-hooks = []
 stig.workspace = true
 runstav = { path = "../runstav", version = "0.1.0" }
 saman.workspace = true
+villa.workspace = true
 stund.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

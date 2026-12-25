@@ -8,7 +8,7 @@
 //! A refusal is one type ([`Refusal`]) with one text and one wire shape: a tool result with `isError`, never a protocol
 //! error for a name the table knows.
 
-use mimir::Tool;
+use mimir::{Code, Fail, Tool};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Mutex;
@@ -135,6 +135,9 @@ pub struct OpSpec {
     /// The body that runs it.
     pub body: &'static str,
     pub writes: Writes,
+    /// The row's verb and its arguments ([`super::table::ToolRow::verb`]).
+    pub verb: &'static str,
+    pub args: &'static [&'static str],
 }
 
 /// One tool of the surface.
@@ -165,7 +168,7 @@ pub enum Why {
 }
 
 /// A call the surface refuses: the one type of every refusal, with one text and one wire shape (a tool result with
-/// `isError` and `_meta` code [`Refusal::code`]); never a protocol error for a name the table knows.
+/// `isError` and the `_meta` of [`Refusal::fail`]); never a protocol error for a name the table knows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     pub tool: String,
@@ -183,14 +186,21 @@ impl Refusal {
         call_text(&self.tool, &self.op)
     }
 
-    /// The code of the refusal's `_meta` on the wire.
-    pub fn code(&self) -> &'static str {
+    /// The code of the refusal's error.
+    pub fn code(&self) -> Code {
         match self.why {
-            Why::NoSuchTool => "no-such-tool",
-            Why::NoSuchOp => "no-such-op",
-            Why::Tier(_) => "other-tier",
-            Why::NotServedNow => "not-served-now",
-            Why::ManagerOnly => "manager-only",
+            Why::NoSuchTool | Why::NoSuchOp => Code::NotFound,
+            Why::Tier(_) | Why::NotServedNow => Code::Refused,
+            Why::ManagerOnly => Code::NeedsUser,
+        }
+    }
+
+    /// The refusal as a tool's error.
+    pub fn fail(&self) -> Fail {
+        Fail {
+            code: self.code(),
+            path: None,
+            message: self.to_string(),
         }
     }
 }
@@ -241,6 +251,8 @@ impl fmt::Display for Refusal {
 pub struct Resolved {
     pub body: &'static str,
     pub writes: Writes,
+    pub verb: &'static str,
+    pub args: &'static [&'static str],
 }
 
 /// What a caller is served now.
@@ -284,6 +296,8 @@ fn own_tool(name: &str, ops: &[&'static str]) -> ToolSpec {
                 op,
                 body: if name == "hub" { "hub" } else { "tools" },
                 writes: Writes::None,
+                verb: "",
+                args: &[],
             })
             .collect(),
     }
@@ -320,6 +334,8 @@ impl Surface {
                     op: row.op,
                     body: row.name,
                     writes: row.writes,
+                    verb: row.verb,
+                    args: row.args,
                 });
             }
         }
@@ -354,7 +370,8 @@ impl Surface {
         }
         let own_body = |spec: &ToolSpec| spec.ops.iter().all(|o| o.body == name);
         match self.tool(name) {
-            Some(spec) if spec.listed && own_body(spec) => None,
+            // every listed tool answers `op=help` itself
+            Some(spec) if spec.listed && (own_body(spec) || op == HELP) => None,
             Some(spec) if spec.listed => self.resolve(name, op).err(),
             None if table::TOOL_TABLE
                 .iter()
@@ -416,6 +433,8 @@ impl Surface {
             return Ok(Resolved {
                 body: o.body,
                 writes: o.writes,
+                verb: o.verb,
+                args: o.args,
             });
         }
         // an op the table has: the tier it is in, or this caller's state
@@ -451,6 +470,9 @@ impl Surface {
         Err(refuse(Why::NoSuchTool, Some(tools.join(", "))))
     }
 }
+
+/// The op that every tool answers with the arguments of its ops; it has no row in the table.
+pub(crate) const HELP: &str = "help";
 
 /// The answer of the wire method `tools/surface`: the surface of the caller P describes, computed now.
 pub fn answer(p: &SurfaceParams) -> SurfaceAnswer {

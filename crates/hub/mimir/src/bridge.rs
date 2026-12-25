@@ -35,8 +35,9 @@ use stund::Instant;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
+use crate::fail::Fail;
 use crate::jsonrpc_glue as glue;
-use crate::server::{Limits, ServerInfo, initialize_result};
+use crate::server::{ERROR_META, Limits, ServerInfo, initialize_result};
 use crate::tool::BoxFuture;
 use crate::version;
 
@@ -496,9 +497,13 @@ fn finish(mut result: Value, modern: bool) -> Value {
     result
 }
 
-fn tool_error(text: &str, modern: bool) -> Value {
+fn tool_error(fail: &Fail, modern: bool) -> Value {
     finish(
-        json!({"content": [{"type": "text", "text": text}], "isError": true}),
+        json!({
+            "content": [{"type": "text", "text": fail.to_string()}],
+            "isError": true,
+            "_meta": {(ERROR_META): fail.meta()},
+        }),
         modern,
     )
 }
@@ -778,7 +783,9 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         }
         for (id, sent) in std::mem::take(&mut self.sent) {
             let answer = match sent {
-                Sent::Call { modern } => glue::result(&id, tool_error(WENT_AWAY, modern)),
+                Sent::Call { modern } => {
+                    glue::result(&id, tool_error(&Fail::retry(WENT_AWAY), modern))
+                }
                 _ => glue::error(
                     Some(&id),
                     &ErrorObject::new(INTERNAL_ERROR, WENT_AWAY_ERROR),
@@ -941,7 +948,7 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
 
     async fn waited_too_long(&mut self, w: Waiting) -> Result<(), BridgeEnd> {
         let answer = if w.call {
-            glue::result(&w.id, tool_error(RESTARTING, w.modern))
+            glue::result(&w.id, tool_error(&Fail::retry(RESTARTING), w.modern))
         } else {
             glue::error(
                 Some(&w.id),
@@ -986,7 +993,9 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         };
         let (_, sent) = self.sent.remove(i);
         let answer = match sent {
-            Sent::Call { modern } => glue::result(&id, tool_error(&why, modern)),
+            Sent::Call { modern } => {
+                glue::result(&id, tool_error(&Fail::args(why.as_str()), modern))
+            }
             _ => glue::error(Some(&id), &ErrorObject::new(INTERNAL_ERROR, why)),
         };
         self.say(&answer).await
@@ -1564,6 +1573,7 @@ mod tests {
                 json!({"jsonrpc": "2.0", "id": 1, "result": {
                     "content": [{"type": "text", "text": WENT_AWAY}],
                     "isError": true,
+                    "_meta": {(ERROR_META): {"code": "retry", "message": WENT_AWAY}},
                 }})
             );
             until(&clock, "the bridge redialed", || fake.dials().len() == 2).await;
@@ -1605,6 +1615,7 @@ mod tests {
                 json!({"jsonrpc": "2.0", "id": 1, "result": {
                     "content": [{"type": "text", "text": RESTARTING}],
                     "isError": true,
+                    "_meta": {(ERROR_META): {"code": "retry", "message": RESTARTING}},
                 }})
             );
             assert_eq!(
@@ -1678,6 +1689,7 @@ mod tests {
                 json!({"jsonrpc": "2.0", "id": 1, "result": {
                     "content": [{"type": "text", "text": RESTARTING}],
                     "isError": true,
+                    "_meta": {(ERROR_META): {"code": "retry", "message": RESTARTING}},
                 }})
             );
             assert_eq!(fake.echoes(), 0);

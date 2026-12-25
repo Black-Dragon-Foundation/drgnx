@@ -9,11 +9,13 @@
 //! Self-contained: no drgnx type in its API.
 
 pub mod bridge;
+pub mod fail;
 pub mod jsonrpc_glue;
 pub mod server;
 pub mod tool;
 pub mod version;
 
+pub use fail::{Code, Fail};
 pub use server::{End, Limits, Provider, ServerInfo, serve, serve_dynamic};
 pub use tool::{ArgsError, BoxFuture, Tool, ToolResult, Typed, typed};
 

@@ -3,6 +3,7 @@
   "agents/background-output": ["user"],
   "agents/buffer/unwatch": ["user"],
   "agents/buffer/watch": ["user"],
+  "agents/can-answer": ["user"],
   "agents/compact-preview": ["user"],
   "agents/config": ["user"],
   "agents/context-drop": ["user"],

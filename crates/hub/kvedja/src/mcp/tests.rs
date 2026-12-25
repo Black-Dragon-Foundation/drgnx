@@ -47,10 +47,13 @@ impl Backend for Rec {
         })
     }
 
-    fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, String>> {
+    fn query<'a>(
+        &'a self,
+        p: w::QueryParams,
+    ) -> BoxFuture<'a, Result<w::QueryAnswer, mimir::Fail>> {
         Box::pin(async move {
             saman::lock(&self.queries).push(p);
-            Err("recorded".to_string())
+            Err(mimir::Fail::refused("recorded"))
         })
     }
 
@@ -58,14 +61,14 @@ impl Backend for Rec {
         &'a self,
         method: &'static str,
         params: Value,
-    ) -> BoxFuture<'a, Result<Value, String>> {
+    ) -> BoxFuture<'a, Result<Value, mimir::Fail>> {
         Box::pin(async move {
             saman::lock(&self.seen).push((method.to_string(), params));
             self.answers
                 .iter()
                 .find(|(m, _)| *m == method)
                 .map(|(_, v)| v.clone())
-                .ok_or_else(|| "no answer".to_string())
+                .ok_or_else(|| mimir::Fail::refused("no answer"))
         })
     }
 }
@@ -170,7 +173,7 @@ fn search_sends_the_base_the_globs_and_the_git_scope() {
                "git_scope": "branch", "git_base": "main"}),
     );
     assert!(
-        matches!(r, ToolResult::Err(ref e) if e == "recorded"),
+        matches!(r, ToolResult::Err(ref e) if e.message == "recorded"),
         "the backend answered"
     );
     let q = saman::lock(&b.queries);

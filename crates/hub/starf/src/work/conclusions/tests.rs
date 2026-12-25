@@ -336,6 +336,7 @@ mod after_a_step {
     use norn::store::CoordDb;
     use norn::write::decisions::{Decide, DecideResult, decide};
     use norn::write::steps::{StepClass, StepNew, open};
+    use urdr::graph::entity::Home;
     use urdr::graph::entity::{self, Changes, EntityNew, Origin};
 
     fn meta() -> urdr::graph::TxMeta {
@@ -406,7 +407,7 @@ mod after_a_step {
             EntityNew {
                 id: id.into(),
                 kind: "note".into(),
-                project,
+                home: Home::found(project, "a fixture"),
                 title: Some("f".into()),
                 status: None,
                 body: Some("f".into()),

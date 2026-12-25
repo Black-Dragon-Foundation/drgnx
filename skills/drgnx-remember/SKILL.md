@@ -18,7 +18,7 @@ record is lost at the end of the session or at the next compaction.
 | An approach to a task that you tried and that failed | `memory op=dead_end` |
 | Where a task stands now | `memory op=recap` |
 | A decision inside your own task | `work op=decide` |
-| A source that you read, a claim from it, a piece of research | `memory op=source`, `memory op=finding`, `memory op=research_write` |
+| A source that you read, a claim from it, a piece of research | `memory op=source`, `memory op=research_finding`, `memory op=research_write` |
 
 Do not write memory into a file by hand. The hub writes the file copy of each memory record.
 

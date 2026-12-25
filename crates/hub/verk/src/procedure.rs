@@ -2,6 +2,7 @@
 //! write-ups: executing a plan, red first, debugging, merging by intent), served as a tool because most adapters never
 //! show an MCP prompt to the model.  The text is the pack's, frozen with the job at its approval.
 
+use mimir::Fail;
 use mimir::{BoxFuture, Tool};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -19,8 +20,10 @@ pub struct ProcedureArgs {
 }
 
 /// The answer for NAME under the job's PACK: the procedure's text, or the names there are.
-pub(crate) fn answer(pack: Option<&Pack>, name: Option<&str>) -> Result<String, String> {
-    let pack = pack.ok_or("your job has no rule pack, so it has no procedures")?;
+pub(crate) fn answer(pack: Option<&Pack>, name: Option<&str>) -> Result<String, Fail> {
+    let pack = pack.ok_or(Fail::refused(
+        "your job has no rule pack, so it has no procedures",
+    ))?;
     let names = || {
         pack.procedures
             .iter()
@@ -34,7 +37,7 @@ pub(crate) fn answer(pack: Option<&Pack>, name: Option<&str>) -> Result<String, 
         Some(n) => pack
             .procedure(n)
             .map(|p| p.text.clone())
-            .ok_or_else(|| format!("no procedure {n}; there are: {}", names())),
+            .ok_or_else(|| Fail::not_found(format!("no procedure {n}; there are: {}", names()))),
     }
 }
 
@@ -51,17 +54,19 @@ impl CoordTool for ProcedureGet {
         coord: &'a Coord,
         who: &'a Identity,
         args: ProcedureArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let job = who
                 .job()
-                .ok_or("procedures are a job's: this session works for none")?
+                .ok_or(Fail::refused(
+                    "procedures are a job's: this session works for none",
+                ))?
                 .to_owned();
             let pack = coord
                 .db()
                 .read(move |c| norn::read::evidence::pack_of_job(c, &job))
                 .await
-                .map_err(|e| format!("{e:?}"))?;
+                .map_err(crate::fail::of_coord)?;
             answer(pack.as_ref(), args.name.as_deref())
         })
     }
@@ -107,10 +112,15 @@ mod tests {
         );
         let e = answer(Some(&pack), Some("nope")).unwrap_err();
         assert!(
-            e.contains("no procedure nope") && e.contains("red-first, debugging"),
+            e.message.contains("no procedure nope") && e.message.contains("red-first, debugging"),
             "{e}"
         );
-        assert!(answer(None, None).unwrap_err().contains("no rule pack"));
+        assert!(
+            answer(None, None)
+                .unwrap_err()
+                .message
+                .contains("no rule pack")
+        );
         let empty = Pack::default();
         assert!(answer(Some(&empty), None).unwrap().contains("none"));
     }

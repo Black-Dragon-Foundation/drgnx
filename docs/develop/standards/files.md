@@ -85,6 +85,8 @@ other writer left: 90 s for a merge of 76 entries and 201 s for one artifact com
 sync, `sync_durable`, only when it can't flush its folders' files one by one), and the scanner rule `one-caller` refuses every other call in every crate but `eitri` (a test's call
 is no finding). A path that needs its own writes durable flushes their data (`eitri::sync::data`, its own pages only) and
 commits its renames (`eitri::commit_metadata`). A new API of that kind gets its own row.
+An API with a few real callers has a row for each: `Home::found`, which only a search for a project calls
+([records](../records.md), "The project of a record").
 
 **`eitri::fs`** is the same calls in the `io::Result` form, for code that reports `std::io::Error`: `write`, `write_mode`
 (a private file; the new file has exactly the mode), `write_in_place` (a file a lock is held on), `write_via` (the caller

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, Changes, Origin};
 use urdr::graph::{Class, TxMeta};
 
@@ -191,11 +192,13 @@ pub(super) async fn apply_text_as(
             ..Default::default()
         });
     }
+    // git reads the checkout: before the write, never under the writer
+    let home = home_of(db, file).await?;
     let (tx, done, refused) = db
         .write(meta, move |tx| {
             let acts = diff(tx.sql(), &ops, &data)?;
             let (acts, refused) = screen(tx.sql(), acts, &ops, class)?;
-            let done = apply_acts(acts, &ops, &data, Some(&mut *tx))?;
+            let done = apply_acts(acts, &ops, &data, Some((&mut *tx, home)))?;
             link_structure(tx, &ops)?;
             Ok((tx.id(), done, refused))
         })
@@ -208,6 +211,24 @@ pub(super) async fn apply_text_as(
         retired: done.retired,
         refused,
     })
+}
+
+/// The home of the pieces of FILE: the project of the checkout that holds it (the table learns a repository it does
+/// not hold), else what the folder itself shows.  A folder that matches two projects is in neither (the project is
+/// never guessed).
+pub(super) async fn home_of(db: &CoordDb, file: &Path) -> villa::Result<Home> {
+    let dir = file.parent().unwrap_or(file).to_path_buf();
+    match norn::project::folder::repo_of(db, &dir).await {
+        Ok(Some(found)) => return Ok(Home::project(found.n)),
+        Ok(None) => {}
+        Err(e) if e.kind() == villa::Kind::Conflict => {
+            tracing::warn!(file = %file.display(), "this file's folder matches two projects: {e}");
+        }
+        Err(e) => return Err(e),
+    }
+    db.read(move |c| Ok(norn::project::home_at(c, &dir)?))
+        .await
+        .map_err(coord)
 }
 
 /// TEXT of a file of KIND at FILE as its pieces, the ones the graph knows by an older id (LIVE) keeping it.
@@ -428,7 +449,12 @@ fn word_of(op: &GraphOp) -> (String, Option<String>) {
 
 /// The new piece OP (its DATA) of a file, in TX, by its kind's one writer: a task is born (`task::create`, with the
 /// file's word its next event), a plan's head is made by `plan::write`; another kind is a record entity of its own.
-fn create_piece(tx: &mut WTx<'_>, op: &GraphOp, data: &Value) -> Result<(), CoordError> {
+fn create_piece(
+    tx: &mut WTx<'_>,
+    op: &GraphOp,
+    data: &Value,
+    home: Home,
+) -> Result<(), CoordError> {
     let caller = norn::lifecycle::caller_of(tx);
     match op.kind {
         "task" => {
@@ -441,7 +467,7 @@ fn create_piece(tx: &mut WTx<'_>, op: &GraphOp, data: &Value) -> Result<(), Coor
                 tx,
                 task::Birth {
                     id: op.id.clone(),
-                    project: None,
+                    home,
                     title: op.title.clone(),
                     body: Some(op.body.clone()),
                     priority: None,
@@ -463,7 +489,7 @@ fn create_piece(tx: &mut WTx<'_>, op: &GraphOp, data: &Value) -> Result<(), Coor
                 tx,
                 norn::plan::PlanOp::Create(norn::plan::PlanNew {
                     id: Some(op.id.clone()),
-                    project: None,
+                    home,
                     title: op.title.clone(),
                     body: Some(op.body.clone()),
                     status: op.status.clone(),
@@ -480,7 +506,7 @@ fn create_piece(tx: &mut WTx<'_>, op: &GraphOp, data: &Value) -> Result<(), Coor
                 Record {
                     id: op.id.clone(),
                     kind: kind.into(),
-                    project: None,
+                    home,
                     title: op.title.clone(),
                     status: op.status.clone(),
                     body: Some(op.body.clone()),
@@ -524,31 +550,31 @@ fn update_piece(tx: &mut WTx<'_>, n: i64, op: &GraphOp, data: &Value) -> Result<
     Ok(())
 }
 
-/// Count ACTS, and carry them out when TX is given.
+/// Count ACTS, and carry them out when TO is given: the writer, and the home of the pieces made.
 pub(super) fn apply_acts(
     acts: Vec<Act>,
     ops: &[GraphOp],
     data: &[Value],
-    mut tx: Option<&mut WTx<'_>>,
+    mut to: Option<(&mut WTx<'_>, Home)>,
 ) -> Result<Done, CoordError> {
     let mut done = Done::default();
     for a in acts {
         match a {
             Act::Create(i) => {
                 let op = &ops[i];
-                if let Some(tx) = tx.as_deref_mut() {
-                    create_piece(tx, op, &data[i])?;
+                if let Some((tx, home)) = to.as_mut() {
+                    create_piece(tx, op, &data[i], *home)?;
                 }
                 done.created.push(op.id.clone());
             }
             Act::Update(n, i) => {
-                if let Some(tx) = tx.as_deref_mut() {
+                if let Some((tx, _)) = to.as_mut() {
                     update_piece(tx, n, &ops[i], &data[i])?;
                 }
                 done.updated.push(ops[i].id.clone());
             }
             Act::Retire(n, id) => {
-                if let Some(tx) = tx.as_deref_mut() {
+                if let Some((tx, _)) = to.as_mut() {
                     recorded::retire(tx, n)?;
                 }
                 done.retired.push(id);
@@ -620,6 +646,45 @@ mod tests {
 
     async fn plan(b: &saman::Blocking) -> (Fix, std::path::PathBuf) {
         lone(b, "docs/plans/x/m.md", PLAN, None).await
+    }
+
+    /// Every piece a file makes is of the project of the checkout that holds it.
+    #[test]
+    fn a_file_in_a_repository_makes_records_of_its_project() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (f, p) = plan(b).await;
+                let root = f.root.clone();
+                crate::clock::blocking(move |b| {
+                    let ok = crate::proc::Command::new("git")
+                        .args(["init", "-q"])
+                        .current_dir(&root)
+                        .status(b)
+                        .unwrap()
+                        .success();
+                    assert!(ok, "git init");
+                })
+                .await
+                .unwrap();
+                let q = p.with_file_name("second.md");
+                eitri::fs::write_async(&q, PLAN).await.unwrap();
+                apply_text(&f.db, &q, PLAN, user()).await.unwrap();
+                let file = q.to_string_lossy().into_owned();
+                let (of_file, without): (i64, i64) =
+                    f.db.read(move |c| {
+                        Ok(c.query_row(
+                            "select count(*), count(*) filter (where project is null) from entity \
+                             where json_extract(data, '$.records.file') = ?1",
+                            [&file],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )?)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!((of_file > 1, without), (true, 0), "{of_file}");
+            })
+        })
+        .unwrap();
     }
 
     #[test]

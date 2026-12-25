@@ -850,8 +850,19 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             let a = hub("records/adopt", params)?;
             let mut out = String::new();
             for f in a["adopted"].as_array().into_iter().flatten() {
+                let keys: Vec<&str> = f["not_kept"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let lost = if keys.is_empty() {
+                    String::new()
+                } else {
+                    format!("; not kept: {}", keys.join(", "))
+                };
                 out.push_str(&format!(
-                    "{}{}  {} pieces\n",
+                    "{}{}  {} pieces{lost}\n",
                     if *dry_run { "would adopt " } else { "adopted " },
                     f["path"].as_str().unwrap_or("?"),
                     f["pieces"]
@@ -1471,9 +1482,11 @@ mod tests {
             json!({"file": "/o/docs/plans/a.md", "task": "3", "line": 9, "message": "wibble"});
         let (r, seen) = run_fake(
             &c.sub,
-            vec![Ok(
-                json!({"dry_run": true, "adopted": [], "problems": [problem]}),
-            )],
+            vec![Ok(json!({
+                "dry_run": true,
+                "adopted": [{"path": "/o/kb/memory/m.md", "pieces": 0, "not_kept": ["scope", "tags"]}],
+                "problems": [problem],
+            }))],
         );
         assert_eq!(
             seen,
@@ -1487,6 +1500,10 @@ mod tests {
         assert!(!ok);
         assert!(
             text.contains("/o/docs/plans/a.md:9: task 3: wibble"),
+            "{text}"
+        );
+        assert!(
+            text.contains("/o/kb/memory/m.md  0 pieces; not kept: scope, tags\n"),
             "{text}"
         );
         let c = p(

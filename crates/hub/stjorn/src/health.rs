@@ -6,6 +6,7 @@
 //! Nothing here changes a memory's validity: a finding is a note for an agent or the user to act on.
 
 use std::path::{Path, PathBuf};
+use urdr::graph::entity::Home;
 
 use norn::lifecycle::validity::{CandidateWhy, State};
 use norn::recorded::{self, Record};
@@ -530,7 +531,7 @@ pub async fn record_notes(db: &CoordDb, findings: Vec<(String, Finding)>) -> vil
                     Record {
                         id,
                         kind: "note".into(),
-                        project: None,
+                        home: Home::like(&target),
                         title: Some(text.chars().take(120).collect()),
                         status: None,
                         body: Some(text),
@@ -602,7 +603,6 @@ pub async fn propose_derived(db: &CoordDb) -> villa::Result<Vec<String>> {
                             anchors: Vec::new(),
                             do_not_recall: false,
                             derived_from: vec![a.id.clone(), b.id.clone()],
-                            mirror: None,
                         },
                         Some(CandidateWhy::Derived {
                             sources: vec![a.id.clone(), b.id.clone()],
@@ -655,7 +655,7 @@ pub async fn weekly(
                 Record {
                     id: LAST.into(),
                     kind: "note".into(),
-                    project: None,
+                    home: Home::HUB,
                     title: Some("the last memory check".into()),
                     status: None,
                     body: None,

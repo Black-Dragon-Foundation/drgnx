@@ -19,4 +19,4 @@
 {"do": "expect", "conn": "proc", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "proc", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "send", "conn": "proc", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "debug", "arguments": {"op": "read", "args": {"what": "sessions"}}}}}
-{"do": "expect", "conn": "proc", "json": {"jsonrpc": "2.0", "id": 2, "result": {"isError": true, "content": "$any", "_meta": {"dev.drgnx/error": {"code": "other-tier"}}}}}
+{"do": "expect", "conn": "proc", "json": {"jsonrpc": "2.0", "id": 2, "result": {"isError": true, "content": "$any", "_meta": {"dev.drgnx/error": {"code": "refused"}}}}}

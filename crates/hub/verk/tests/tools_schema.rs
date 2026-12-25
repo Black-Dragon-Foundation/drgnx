@@ -391,11 +391,8 @@ fn a_bad_argument_for_every_tool() {
         let mut args = valid.clone();
         args.insert("zzz".into(), json!(1));
         let e = tool.check(&Value::Object(args)).unwrap_err();
-        assert_eq!(
-            (e.path.as_str(), e.message.as_str()),
-            ("zzz", "unknown key"),
-            "{name}"
-        );
+        assert_eq!(e.path, "zzz", "{name}");
+        assert!(e.message.starts_with("unknown key: "), "{name}: {e}");
 
         // a wrong type, on the first property with one type to get wrong
         if let Some((key, wrong)) = props

@@ -4398,6 +4398,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "villa",
 ]
 
 [[package]]

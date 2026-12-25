@@ -60,7 +60,6 @@ async fn noted(db: &CoordDb, notes: &[Note]) {
             }],
             do_not_recall: false,
             derived_from: Vec::new(),
-            mirror: None,
         };
         let user = Caller::user();
         let meta = TxMeta::new("user", Class::User, "test");

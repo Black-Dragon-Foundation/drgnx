@@ -12,7 +12,7 @@
 use serde_json::{Value, json};
 use urdr::Connection;
 use urdr::graph::Tx;
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, Ent, EntityNew, Home, Origin};
 
 use super::memory::{Scope, no_secret};
 use super::selfcontained::self_contained;
@@ -194,7 +194,7 @@ pub fn source_add(
         EntityNew {
             id: id.clone(),
             kind: "source".into(),
-            project: None,
+            home: Home::HUB,
             title: Some(f.title.clone().unwrap_or_else(|| f.locator.clone())),
             status: None,
             body: None,
@@ -375,7 +375,7 @@ pub fn research_write(
         .map(|(l, s)| json!({"n": l.n, "rest": l.rest, "locator": l.locator, "source": s}))
         .collect();
     let data = json!({
-        "title": f.title, "question": f.question, "method": f.method, "tail": f.tail,
+        "question": f.question, "method": f.method, "tail": f.tail,
         "no_final_newline": f.no_final_newline,
         "scope": f.scope.as_text(), "path": f.path, "for": f.for_ids, "asked_words": f.asked_words,
         "sources": sources_json, "read_how": f.read_how.as_str(), "actor": caller.actor,
@@ -390,6 +390,7 @@ pub fn research_write(
                 e.n,
                 None,
                 Changes {
+                    title: Some(Some(f.title.clone())),
                     body: Some(Some(f.head.clone())),
                     data_patch: Some(data),
                     ..Changes::default()
@@ -404,7 +405,7 @@ pub fn research_write(
                 Record {
                     id: id.clone(),
                     kind: "research".into(),
-                    project: None,
+                    home: research_home(tx, &f.scope)?,
                     title: Some(f.title.clone()),
                     status: None,
                     body: Some(f.head.clone()),
@@ -427,6 +428,23 @@ pub fn research_write(
         }
     }
     Ok((id, created))
+}
+
+/// The project a research's scope names; `org` is for every project.
+fn research_home(tx: &Tx<'_>, scope: &Scope) -> Result<Home, Refused> {
+    Ok(match scope {
+        Scope::Org => Home::HUB,
+        Scope::Project(name) => Home::named(tx.sql(), name)?,
+    })
+}
+
+/// The project of a finding: that of the research it was found in; one found in none is for every project.
+fn finding_home(tx: &Tx<'_>, research: Option<&str>) -> Result<Home, Refused> {
+    let found = match research {
+        Some(id) => entity::by_id(tx.sql(), id)?,
+        None => None,
+    };
+    Ok(found.as_ref().map_or(Home::HUB, Home::like))
 }
 
 fn research_of(e: &Ent) -> Result<Research, Refused> {
@@ -458,7 +476,7 @@ fn research_of(e: &Ent) -> Result<Research, Refused> {
     Ok(Research {
         id: e.id.clone(),
         fields: ResearchFields {
-            title: s("title").ok_or_else(|| corrupt("no `title`"))?,
+            title: e.title.clone().ok_or_else(|| corrupt("no title"))?,
             question: s("question"),
             method: s("method"),
             head: e.body.clone().unwrap_or_default(),
@@ -497,7 +515,7 @@ pub fn research_read(conn: &Connection, id: &str) -> Result<Option<Research>, Re
 pub fn research_list(conn: &Connection) -> Result<Vec<Research>, Refused> {
     let mut st = conn.prepare(
         "select id from entity where kind = 'research' and retired_tx is null \
-         order by json_extract(data, '$.title'), id",
+         order by title, id",
     )?;
     let ids: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
     let mut out = Vec::new();
@@ -600,7 +618,7 @@ pub fn finding_add(
                 EntityNew {
                     id: id.clone(),
                     kind: "finding".into(),
-                    project: None,
+                    home: finding_home(tx, f.research.as_deref())?,
                     title: Some(title_of(&f.claim)),
                     status: None,
                     body: Some(f.claim.clone()),

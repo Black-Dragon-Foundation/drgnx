@@ -633,7 +633,8 @@ fn the_hook_command_asks_the_running_hub() {
             String::from_utf8_lossy(&out.stdout).into_owned(),
         )
     };
-    let grep_def = json!({"tool_input": {"command": format!("grep -n 'fn alpha' {}/x.rs", repo.display())},
+    // a search needs no grammar, so the hub's search can answer it in a test hub
+    let grep_def = json!({"tool_input": {"command": format!("grep -n 'al.*ha' {}/x.rs", repo.display())},
                           "cwd": proj, "session_id": "s-hook"});
     // no hub: allowed, and the log says so
     assert_eq!(run(&grep_def), (0, String::new()));
@@ -647,16 +648,16 @@ fn the_hook_command_asks_the_running_hub() {
     c.send(json!({"id": 1, "method": "search/index", "params": {"root": repo}}));
     let (a, _) = c.answer(1);
     assert!(a.get("error").is_none(), "{a}\nthe hub's stderr:\n{}", hub.stderr_text(b));
-    let (code, out) = run(&grep_def);
+    // the hook allows until the index's first pass ended: it is asked again until the search can answer
+    let (code, out) = skuld::wait_until("the hook refuses the search", 60, || {
+        Some(run(&grep_def)).filter(|(_, out)| !out.is_empty())
+    });
     assert_eq!(code, 0);
     let out: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out:?}"));
     let why = out["hookSpecificOutput"]["permissionDecisionReason"]
         .as_str()
         .unwrap();
-    assert!(
-        why.contains("mcp__drgnx__code op=symbols args={\"name\":\"alpha\""),
-        "{why}"
-    );
+    assert!(why.contains("mcp__drgnx__code op=search args={\"query\":"), "{why}");
     // a folder no root covers is no business of the hook
     let other = json!({"tool_input": {"command": "grep -n 'fn alpha' /etc/x.rs"}, "cwd": proj});
     assert_eq!(run(&other), (0, String::new()));
@@ -670,7 +671,7 @@ fn the_hook_command_asks_the_running_hub() {
     );
     let logged = eitri::fs::read_to_string(b, log::path(&state)).unwrap();
     assert!(
-        logged.contains("\"session\":\"s-hook\"") && logged.contains("deny-def"),
+        logged.contains("\"session\":\"s-hook\"") && logged.contains("deny-regex"),
         "{logged}"
     );
     hub.end(b);
@@ -712,34 +713,44 @@ fn the_hook_command_guards_a_repositorys_worktree() {
             "{a}\nthe hub's stderr:\n{}",
             hub.stderr_text(b)
         );
+        // the hub checks a worktree at its first question
+        c.send(
+            json!({"id": 2, "method": "search/symbols", "params": {"root": wt, "name": "alpha"}}),
+        );
+        let (a, _) = c.answer(2);
+        assert!(a.get("error").is_none(), "{a}");
         let input_file = root.dir.path().join("t/hook-input.json");
-        let cmd = format!("grep -n 'fn alpha' {}/x.rs", wt.display());
+        let cmd = format!("grep -n 'al.*ha' {}/x.rs", wt.display());
         eitri::fs::write(
             b,
             &input_file,
             json!({"tool_input": {"command": cmd}, "cwd": proj}).to_string(),
         )
         .unwrap();
-        let child = holl::proc::Command::new(support::BIN)
-            .args(["agents", "hook", "pre-bash", "--project"])
-            .arg(&proj)
-            .env_clear()
-            .envs(root.vars())
-            .spawn(
-                b,
-                holl::proc::Io::file(eitri::fs::open(b, &input_file).unwrap()),
-                holl::proc::Io::Pipe,
-                holl::proc::Io::Null,
-            )
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
-        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        // the worktree is checked after its first question: the hook is asked again until the search can answer
+        let out = skuld::wait_until("the hook refuses the search", 60, || {
+            let child = holl::proc::Command::new(support::BIN)
+                .args(["agents", "hook", "pre-bash", "--project"])
+                .arg(&proj)
+                .env_clear()
+                .envs(root.vars())
+                .spawn(
+                    b,
+                    holl::proc::Io::file(eitri::fs::open(b, &input_file).unwrap()),
+                    holl::proc::Io::Pipe,
+                    holl::proc::Io::Null,
+                )
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            let out = String::from_utf8_lossy(&out.stdout).into_owned();
+            Some(out).filter(|out| !out.is_empty())
+        });
         let v: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out:?}"));
         let why = v["hookSpecificOutput"]["permissionDecisionReason"]
             .as_str()
             .unwrap();
         assert!(
-            why.contains("mcp__drgnx__code op=symbols args={\"name\":\"alpha\"")
+            why.contains("mcp__drgnx__code op=search args={\"query\":")
                 && why.contains("\"worktree\":\""),
             "{why}"
         );
@@ -1077,7 +1088,7 @@ fn an_edit_of_a_mirror_is_refused_with_the_tool_to_use() {
         .as_str()
         .unwrap();
     assert!(
-        why.contains("work op=task_write")
+        why.contains("work op=task_update")
             && why.contains("work op=records_write")
             && why.contains("work op=plan_write"),
         "{why}"
@@ -1612,6 +1623,8 @@ fn hook_call(
         .arg(proj)
         .env_clear()
         .envs(root.vars())
+        // these tests judge the rules; the hook's own deadline would fail them on a loaded machine
+        .env("DRGNX_HOOK_ANSWER_MS", "20000")
         .spawn(
             b,
             holl::proc::Io::file(eitri::fs::open(b, &input_file).unwrap()),
@@ -1702,12 +1715,12 @@ fn the_stop_decisions_setting_reaches_the_stop() {
 }).unwrap();
 }
 
-/// `agents.hook-search` through a real hub: enforced by default, and `relaxed` lets the same definition grep through
-/// with the log naming `relaxed-deny-def`.
+/// `agents.hook-search` through a real hub: enforced by default, and `relaxed` lets the same grep through with the log
+/// naming `relaxed-deny-regex`.
 #[test]
 fn the_hook_search_setting_changes_the_search_verdict() {
     saman::entry(|b| {
-    // a definition grep inside a served repository, under a hub with SETTINGS: what the hook prints, and its log
+    // a regex grep inside a served repository, under a hub with SETTINGS: what the hook prints, and its log
     let def_grep = |settings: &str| -> (String, String) {
         let (root, proj, hub) = hub_with(b, settings);
         let repo = proj.join("app");
@@ -1733,8 +1746,15 @@ fn the_hook_search_setting_changes_the_search_verdict() {
         let (a, _) = c.answer(1);
         assert!(a.get("error").is_none(), "{a}\nthe hub's stderr:\n{}", hub.stderr_text(b));
         let input = json!({"tool_name": "Bash", "cwd": proj, "session_id": "s-hs",
-                           "tool_input": {"command": format!("grep -n 'fn alpha' {}/x.rs", repo.display())}});
-        let (code, out) = hook_call(b, &root, &proj, "pre-bash", &input);
+                           "tool_input": {"command": format!("grep -n 'al.*ha' {}/x.rs", repo.display())}});
+        let (code, out) = if settings.is_empty() {
+            // the hook allows until the index's first pass ended
+            skuld::wait_until("the hook refuses the search", 60, || {
+                Some(hook_call(b, &root, &proj, "pre-bash", &input)).filter(|(_, out)| !out.is_empty())
+            })
+        } else {
+            hook_call(b, &root, &proj, "pre-bash", &input)
+        };
         assert_eq!(code, 0);
         let logged =
             eitri::fs::read_to_string(b, log::path(&root.dir.path().join("s/drgnx"))).unwrap();
@@ -1748,7 +1768,7 @@ fn the_hook_search_setting_changes_the_search_verdict() {
     );
     let (out, logged) = def_grep("agents.hook-search = \"relaxed\"\n");
     assert_eq!(out, "", "relaxed lets it through");
-    assert!(logged.contains("relaxed-deny-def"), "{logged}");
+    assert!(logged.contains("relaxed-deny-regex"), "{logged}");
 }).unwrap();
 }
 

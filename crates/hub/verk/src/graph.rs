@@ -1,5 +1,6 @@
 //! The graph tools — `graph_read`, `access_request` (Task 14; storage §6.1, §6.4) and `my_grants`.
 
+use mimir::Fail;
 use std::collections::HashMap;
 
 use mimir::{BoxFuture, Tool};
@@ -64,13 +65,13 @@ impl RichTool for GraphRead {
         coord: &'a Coord,
         who: &'a Identity,
         args: GraphReadArgs,
-    ) -> BoxFuture<'a, Result<Answer, String>> {
+    ) -> BoxFuture<'a, Result<Answer, Fail>> {
         Box::pin(graph_read(coord, who, args))
     }
 }
 
-fn need<T>(v: Option<T>, field: &str, op: &str) -> Result<T, String> {
-    v.ok_or_else(|| format!("{op} needs {field}"))
+fn need<T>(v: Option<T>, field: &str, op: &str) -> Result<T, Fail> {
+    v.ok_or_else(|| Fail::args(format!("{op} needs {field}")))
 }
 
 /// The entity ID as the caller sees it (`n`), else "no such entity".
@@ -78,7 +79,7 @@ fn entity_n(look: &Look<'_>, id: &str) -> Result<i64, CoordError> {
     entity::by_id(look.conn, id)?
         .filter(|e| e.retired_tx.is_none() && look.seen(e) != Seen::Hidden)
         .map(|e| e.n)
-        .ok_or_else(|| CoordError::Refused(format!("no such entity: {id}")))
+        .ok_or_else(|| CoordError::Missing(format!("no such entity: {id}")))
 }
 
 /// The runners scope of `graph_read` (Task 39): an id `runners:` is the whole resource graph, `runners:NODE` the
@@ -89,7 +90,7 @@ fn runners_target(id: &str) -> Option<Option<String>> {
 }
 
 /// The resource graph as a walk's answer: its nodes (`id`, `kind`) and links (`src`, `kind` the edge, `dst`).
-async fn runners_answer(coord: &Coord, around: Option<String>) -> Result<Answer, String> {
+async fn runners_answer(coord: &Coord, around: Option<String>) -> Result<Answer, Fail> {
     let g = coord.hub().runners_graph(around).await?;
     let nodes = g["nodes"].as_array().cloned().unwrap_or_default();
     let links: Vec<Value> = g["edges"]
@@ -113,14 +114,14 @@ async fn runners_answer(coord: &Coord, around: Option<String>) -> Result<Answer,
     })
 }
 
-fn walk_text(e: WalkError) -> String {
+fn walk_text(e: WalkError) -> Fail {
     match e {
-        WalkError::Refused(t) => t,
-        WalkError::Sql(t) => format!("the walk failed: {t}"),
+        WalkError::Refused(t) => Fail::refused(t),
+        WalkError::Sql(t) => Fail::failed(format!("the walk failed: {t}")),
     }
 }
 
-async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<Answer, String> {
+async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<Answer, Fail> {
     let caller = caller_of(coord, who, false).await?;
     let now = coord.now();
     match a.op.as_str() {
@@ -132,13 +133,17 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
             }
             let depth = a.depth.unwrap_or(1);
             if !(1..=4).contains(&depth) {
-                return Err("depth is 1 to 4".into());
+                return Err(Fail::args("depth is 1 to 4"));
             }
             let direction = match a.direction.as_deref() {
                 None | Some("both") => Direction::Both,
                 Some("out") => Direction::Out,
                 Some("in") => Direction::In,
-                Some(o) => return Err(format!("direction is out, in or both, not {o:?}")),
+                Some(o) => {
+                    return Err(Fail::args(format!(
+                        "direction is out, in or both, not {o:?}"
+                    )));
+                }
             };
             let kinds = a.kinds.unwrap_or_default();
             let (n, scope) = coord
@@ -149,7 +154,10 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
                 })
                 .await
                 .map_err(err)?;
-            let pool = &coord.graph().ok_or("the graph store is not open yet")?.pool;
+            let pool = &coord
+                .graph()
+                .ok_or(Fail::retry("the graph store is not open yet"))?
+                .pool;
             let out = walk::neighbors(
                 pool,
                 Walk {
@@ -170,7 +178,7 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
             let (from, to) = (need(a.start, "start", "path")?, need(a.end, "end", "path")?);
             let max_depth = a.max_depth.unwrap_or(3);
             if !(1..=6).contains(&max_depth) {
-                return Err("max_depth is 1 to 6".into());
+                return Err(Fail::args("max_depth is 1 to 6"));
             }
             let kinds = a.kinds.unwrap_or_default();
             let (ends, scope) = coord
@@ -181,7 +189,10 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
                 })
                 .await
                 .map_err(err)?;
-            let pool = &coord.graph().ok_or("the graph store is not open yet")?.pool;
+            let pool = &coord
+                .graph()
+                .ok_or(Fail::retry("the graph store is not open yet"))?
+                .pool;
             let out = walk::path(
                 pool,
                 PathQ {
@@ -206,9 +217,9 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
                 .read(move |c| {
                     let look = Look::new(c, &caller, now)?;
                     let n = entity_n(&look, &id)?;
-                    let e = entity::by_n(c, n)?.ok_or_else(|| CoordError::Refused(format!("no such entity: {id}")))?;
+                    let e = entity::by_n(c, n)?.ok_or_else(|| CoordError::Missing(format!("no such entity: {id}")))?;
                     if look.seen(&e) != Seen::Full {
-                        return Err(CoordError::Refused(format!("no such entity: {id}")));
+                        return Err(CoordError::Missing(format!("no such entity: {id}")));
                     }
                     let versions = urdr::graph::hist::history(c, n, since)?;
                     Ok(Answer {
@@ -250,14 +261,14 @@ async fn graph_read(coord: &Coord, who: &Identity, a: GraphReadArgs) -> Result<A
                 links: Vec::new(),
             })
         }
-        other => Err(format!(
+        other => Err(Fail::args(format!(
             "op is neighbors, path, history, who_touched or overlap, not {other:?}"
-        )),
+        ))),
     }
 }
 
 /// A walk's nodes (titles with their authors) and links (by id), with `truncated` and `hidden`.
-async fn walk_answer(coord: &Coord, out: WalkOut) -> Result<Answer, String> {
+async fn walk_answer(coord: &Coord, out: WalkOut) -> Result<Answer, Fail> {
     coord
         .db()
         .read(move |c| {
@@ -411,7 +422,7 @@ impl RichTool for AccessRequest {
         coord: &'a Coord,
         who: &'a Identity,
         args: AccessRequestArgs,
-    ) -> BoxFuture<'a, Result<Answer, String>> {
+    ) -> BoxFuture<'a, Result<Answer, Fail>> {
         Box::pin(access_request(coord, who, args))
     }
 }
@@ -420,12 +431,12 @@ async fn access_request(
     coord: &Coord,
     who: &Identity,
     a: AccessRequestArgs,
-) -> Result<Answer, String> {
+) -> Result<Answer, Fail> {
     who.me()?;
     if let Some(rule) = runstav::secrets::looks_like_secret(&a.reason) {
-        return Err(format!(
+        return Err(Fail::args(format!(
             "the reason looks like a secret ({rule}); do not store credentials"
-        ));
+        )));
     }
     let target = runstav::text::one_line(&a.project, 80, false);
     let reason = runstav::text::cut(&a.reason, 500).0;
@@ -510,12 +521,12 @@ impl RichTool for MyGrants {
         coord: &'a Coord,
         who: &'a Identity,
         _: MyGrantsArgs,
-    ) -> BoxFuture<'a, Result<Answer, String>> {
+    ) -> BoxFuture<'a, Result<Answer, Fail>> {
         Box::pin(my_grants(coord, who))
     }
 }
 
-async fn my_grants(coord: &Coord, who: &Identity) -> Result<Answer, String> {
+async fn my_grants(coord: &Coord, who: &Identity) -> Result<Answer, Fail> {
     let caller = caller_of(coord, who, false).await?;
     let now = coord.now();
     let filter = norn::grants::Filter {

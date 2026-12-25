@@ -43,6 +43,10 @@ pub enum CoordError {
     Busy,
     /// The request is refused (a writer's own rule), with its text.
     Refused(String),
+    /// What the request names does not exist, or the caller cannot see it, with its text.
+    Missing(String),
+    /// It changed meanwhile, with what changed.
+    Conflict(String),
     /// SQLite or the store thread failed.
     Sql(String),
 }
@@ -52,7 +56,9 @@ impl fmt::Display for CoordError {
         match self {
             CoordError::NotReady(text) => f.write_str(text),
             CoordError::Busy => write!(f, "work.db is busy"),
-            CoordError::Refused(text) => f.write_str(text),
+            CoordError::Refused(text) | CoordError::Missing(text) | CoordError::Conflict(text) => {
+                f.write_str(text)
+            }
             CoordError::Sql(text) => write!(f, "sql: {text}"),
         }
     }
@@ -80,7 +86,8 @@ impl From<WriteError> for CoordError {
     fn from(e: WriteError) -> Self {
         match e {
             WriteError::Refused(text) => CoordError::Refused(text),
-            WriteError::Conflict(v) => CoordError::Refused(format!("conflict: {v}")),
+            WriteError::Missing(text) => CoordError::Missing(text),
+            WriteError::Conflict(v) => CoordError::Conflict(format!("conflict: {v}")),
             WriteError::Retryable(_) => CoordError::Busy,
             WriteError::NotReady(text) => CoordError::NotReady(text),
             WriteError::Closed => CoordError::Sql("the store is closed".into()),

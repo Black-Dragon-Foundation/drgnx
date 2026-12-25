@@ -186,6 +186,7 @@ pub async fn run(
 
 #[cfg(test)]
 mod tests {
+    use crate::graph::entity::Home;
     use std::path::PathBuf;
 
     use super::*;
@@ -213,7 +214,7 @@ mod tests {
         EntityNew {
             id: id.into(),
             kind: kind.into(),
-            project: None,
+            home: Home::found(None, "a fixture"),
             title: Some("v0".into()),
             status: None,
             body: None,

@@ -10,7 +10,7 @@
 
 use serde_json::{Value, json};
 use urdr::Connection;
-use urdr::graph::entity::{self, Changes, Ent, FieldChange, Lease, Update};
+use urdr::graph::entity::{self, Changes, Ent, FieldChange, Home, Lease, Update};
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Class, Tx};
 
@@ -243,7 +243,7 @@ pub enum BirthFrom {
 pub struct Birth {
     /// Its id (the caller makes it: `tracker::new_id`, a record piece's id).
     pub id: String,
-    pub project: Option<i64>,
+    pub home: Home,
     pub title: Option<String>,
     pub body: Option<String>,
     pub priority: Option<i64>,
@@ -941,7 +941,7 @@ pub fn born(tx: &mut Tx<'_>, birth: Birth, caller: &Caller) -> Result<(Ent, Stat
         entity::EntityNew {
             id: birth.id,
             kind: "task".into(),
-            project: birth.project,
+            home: birth.home,
             title: birth.title,
             status: Some(status),
             body: birth.body,

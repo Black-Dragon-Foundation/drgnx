@@ -9,6 +9,7 @@
 //!   minute per identity; more are held (nothing written) and a `rate` card tells the user, at most once an hour.
 //! - **Text** (`drgnx-coord-mcp--line`, `--text-cut`): [`line`] and [`text_cut`].
 
+use mimir::Fail;
 use std::collections::{HashMap, VecDeque};
 
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult, typed};
@@ -34,12 +35,12 @@ pub fn identity_arg(args: &Value) -> Option<&'static str> {
 }
 
 /// The guard's refusal of ARGS for WHO, with the Lisp text.
-pub(crate) fn refuse_identity_args(args: &Value, who: &Identity) -> Result<(), String> {
+pub(crate) fn refuse_identity_args(args: &Value, who: &Identity) -> Result<(), Fail> {
     match identity_arg(args) {
-        Some(k) => Err(format!(
+        Some(k) => Err(Fail::args(format!(
             "No tool takes `{k}': you are {}, from the process that started this server",
             who.id().unwrap_or("nobody (this server only reads)")
-        )),
+        ))),
         None => Ok(()),
     }
 }
@@ -58,7 +59,7 @@ pub trait CoordTool: Send + Sync + 'static {
         coord: &'a Coord,
         who: &'a Identity,
         args: Self::Args,
-    ) -> BoxFuture<'a, Result<String, String>>;
+    ) -> BoxFuture<'a, Result<String, Fail>>;
 }
 
 struct Guarded<T>(T);
@@ -138,7 +139,18 @@ impl<T: CoordTool> Tool<Ctx> for Guarded<T> {
                     text,
                     structured: None,
                 },
-                Err(text) => ToolResult::Err(text),
+                Err(fail) => {
+                    let listed =
+                        super::table::row_of(T::NAME).is_none_or(|r| r.codes.contains(&fail.code));
+                    if !listed {
+                        tracing::error!(
+                            tool = T::NAME,
+                            code = fail.code.word(),
+                            "an error code that the tool's row does not list"
+                        );
+                    }
+                    ToolResult::Err(fail)
+                }
             }
         })
     }
@@ -152,13 +164,11 @@ async fn guarded_call<T: CoordTool>(
     coord: &Coord,
     who: &Identity,
     args: Value,
-) -> Result<String, String> {
+) -> Result<String, Fail> {
     who.check()?;
     refuse_identity_args(&args, who)?;
     let who = role_checked(coord, who, T::NAME).await?;
-    let args = typed::<T::Args>()
-        .decode(&args)
-        .map_err(|e| e.to_string())?;
+    let args = typed::<T::Args>().decode(&args).map_err(Fail::from)?;
     tool.run(coord, &who, args).await
 }
 
@@ -176,7 +186,7 @@ pub(crate) async fn role_checked(
     coord: &Coord,
     who: &Identity,
     tool: &str,
-) -> Result<Identity, String> {
+) -> Result<Identity, Fail> {
     let writes = super::table::row_of(tool).map_or(super::table::Writes::None, |r| r.writes);
     role_with(coord, who, tool, writes).await
 }
@@ -188,7 +198,7 @@ pub(crate) async fn role_with(
     who: &Identity,
     tool: &str,
     mut writes: super::table::Writes,
-) -> Result<Identity, String> {
+) -> Result<Identity, Fail> {
     use super::table::Writes;
     use norn::matrix::Role;
     // the loop's records are the manager's when the user set it so (`work.loop-records-need-manager`), read now
@@ -215,13 +225,13 @@ pub(crate) async fn role_with(
                 .db()
                 .read(move |c| Ok(norn::bindings::role_at(c, &kind, &home)?))
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(crate::fail::of_coord)?;
             (who.clone().with_role(role), role)
         }
         Identity::Outside { .. } => (who.clone().with_role(None), None),
         // a caller with no identity only reads: the body says so, but it is never a manager
         Identity::None if writes == Writes::Manager => {
-            return Err(format!("{tool} {MANAGERS_ONLY}"));
+            return Err(Fail::needs_user(format!("{tool} {MANAGERS_ONLY}")));
         }
         Identity::None => return Ok(who.clone()),
     };
@@ -234,17 +244,17 @@ pub(crate) async fn role_with(
     match (writes, role) {
         (Writes::None | Writes::Any, _) => Ok(who),
         // an outside agent the user did not bind: the bind command to ask for
-        (Writes::Bound | Writes::BoundNotChat | Writes::Manager, None) if outside => {
-            Err(super::identity::outside_refusal(tool, &who))
-        }
-        (Writes::BoundNotChat, Some(Role::Chat)) => Err(format!(
+        (Writes::Bound | Writes::BoundNotChat | Writes::Manager, None) if outside => Err(
+            Fail::needs_user(super::identity::outside_refusal(tool, &who)),
+        ),
+        (Writes::BoundNotChat, Some(Role::Chat)) => Err(Fail::refused(format!(
             "{tool}: you act as chat here, and {CHAT_CHANGES_NO_RECORD}; read it, or tell the user (note_add, \
              ask_user, send_message)"
-        )),
-        (Writes::Manager, Some(r)) if r != Role::Manager => Err(format!(
+        ))),
+        (Writes::Manager, Some(r)) if r != Role::Manager => Err(Fail::needs_user(format!(
             "{tool} {MANAGERS_ONLY}; you act as {} here",
             word(r)
-        )),
+        ))),
         _ => Ok(who),
     }
 }
@@ -405,7 +415,7 @@ pub const TEXT_MAX: usize = 2000;
 /// TEXT (WHAT names it in the error) cleaned for the user to read and how many characters were cut off
 /// (`drgnx-coord-mcp--text-cut`): control characters other than newline and tab become spaces, trimmed, at most
 /// [`TEXT_MAX`] characters.  An error when it is absent or blank.
-pub(crate) fn text_cut(text: Option<&str>, what: &str) -> Result<(String, usize), String> {
+pub(crate) fn text_cut(text: Option<&str>, what: &str) -> Result<(String, usize), Fail> {
     let clean: String = text
         .unwrap_or("")
         .chars()
@@ -419,7 +429,7 @@ pub(crate) fn text_cut(text: Option<&str>, what: &str) -> Result<(String, usize)
         .collect();
     let clean = lisp_trim(&clean);
     if clean.is_empty() {
-        return Err(format!("{what} is required"));
+        return Err(Fail::args(format!("{what} is required")));
     }
     let n = clean.chars().count();
     Ok((
@@ -486,7 +496,7 @@ mod tests {
                         "{name} with the setting {on}: {r:?}"
                     );
                     if !dispatch_ok {
-                        assert!(r.unwrap_err().contains(MANAGERS_ONLY), "{name}");
+                        assert!(r.unwrap_err().message.contains(MANAGERS_ONLY), "{name}");
                     }
                 }
                 // a row that is not the loop's is the setting's no matter what
@@ -513,8 +523,8 @@ mod tests {
             _: &'a Coord,
             _: &'a Identity,
             _: Loose,
-        ) -> BoxFuture<'a, Result<String, String>> {
-            Box::pin(async { Ok::<String, String>("ran".to_string()) })
+        ) -> BoxFuture<'a, Result<String, Fail>> {
+            Box::pin(async { Ok::<String, Fail>("ran".to_string()) })
         }
     }
 
@@ -546,8 +556,8 @@ mod tests {
                 ("agent", NO_IDENTITY_ARG)
             );
             match tool.call(&ctx, json!({"agent": "s-2"})).await {
-                ToolResult::Err(text) => assert_eq!(
-                    text,
+                ToolResult::Err(fail) => assert_eq!(
+                    fail.message,
                     "No tool takes `agent': you are s-1, from the process that started this server"
                 ),
                 ToolResult::Ok { text, .. } | ToolResult::Rich { text, .. } => {
@@ -619,7 +629,7 @@ mod tests {
             Ok(("a\nb c".to_string(), 0))
         );
         assert_eq!(
-            text_cut(Some("   "), "question").unwrap_err(),
+            text_cut(Some("   "), "question").unwrap_err().message,
             "question is required"
         );
         let (t, cut) = text_cut(Some(&"é".repeat(2005)), "text").unwrap();

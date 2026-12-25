@@ -3,6 +3,7 @@
 //! each.  Agreement (both propose the same decision) becomes a card for the user; nothing is recorded until the user
 //! decides.
 
+use mimir::Fail;
 use mimir::{BoxFuture, Tool};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -34,10 +35,10 @@ impl CoordTool for HuddleReply {
         coord: &'a Coord,
         who: &'a Identity,
         args: ReplyArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let Identity::Session { sid, .. } = who else {
-                return Err("huddles are for agents drgnx runs".into());
+                return Err(Fail::refused("huddles are for agents drgnx runs"));
             };
             coord
                 .hub()

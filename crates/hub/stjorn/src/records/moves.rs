@@ -7,6 +7,7 @@ use norn::recorded::{self, Record};
 use norn::store::{CoordDb, CoordError};
 use serde_json::json;
 use std::path::Path;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, Origin};
 use urdr::graph::{Class, TxMeta};
 
@@ -79,6 +80,15 @@ pub async fn record(
                     recorded::retire(tx, n)?;
                 }
             }
+            // a move is of its plan's project
+            let of = match &plan {
+                Some(id) => entity::by_id(tx.sql(), id)?,
+                None => None,
+            };
+            let home = match of {
+                Some(of) => Home::like(&of),
+                None => norn::project::home_of_writer(tx),
+            };
             for (id, m) in &found {
                 match entity::by_id(tx.sql(), id)? {
                     Some(e) if e.retired_tx.is_none() => {}
@@ -89,7 +99,7 @@ pub async fn record(
                             Record {
                                 id: id.clone(),
                                 kind: "move".into(),
-                                project: None,
+                                home,
                                 title: Some(format!("{} -> {}", m.from, m.to)),
                                 status: None,
                                 body: None,

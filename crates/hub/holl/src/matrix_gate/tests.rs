@@ -11,6 +11,7 @@ use norn::write::cards::card_settle;
 use runstav::methods::matrix::{GetParams, PresenceParams};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta};
 
@@ -324,7 +325,7 @@ fn plan_override_only_by_the_user() {
                     EntityNew {
                         id: id.into(),
                         kind: "plan".into(),
-                        project: None,
+                        home: Home::found(None, "a fixture"),
                         title: Some("p".into()),
                         status: None,
                         body: None,
@@ -372,7 +373,7 @@ fn an_override_counts_by_the_writer_of_its_own_field() {
                     EntityNew {
                         id: id.into(),
                         kind: kind.into(),
-                        project: None,
+                        home: Home::found(None, "a fixture"),
                         title: Some("p".into()),
                         status: None,
                         body: None,
@@ -498,7 +499,7 @@ async fn never_override(
             EntityNew {
                 id: id.into(),
                 kind: kind.into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some("e".into()),
                 status: None,
                 body: None,
@@ -958,7 +959,7 @@ async fn user_plan(db: &CoordDb, id: &'static str) {
             EntityNew {
                 id: id.into(),
                 kind: "plan".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some("p".into()),
                 status: None,
                 body: None,
@@ -1706,7 +1707,7 @@ fn a_project_layer_narrows_an_outside_agent() {
             EntityNew {
                 id: "project:p".into(),
                 kind: "project".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some("p".into()),
                 status: None,
                 body: None,

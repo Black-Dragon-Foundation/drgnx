@@ -11,6 +11,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use stjorn::host::{EndsGap, Host as _, JobEnds};
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta};
 use vordr::evidence::Evidence;
@@ -117,7 +118,7 @@ impl World {
                     EntityNew {
                         id: "plan:p".into(),
                         kind: "plan".into(),
-                        project: None,
+                        home: Home::found(None, "a fixture"),
                         title: Some("P".into()),
                         status: None,
                         body: None,
@@ -369,7 +370,7 @@ fn a_row_the_groups_gate_holds_as_flaky_is_a_flake() {
             .db
             .write(hub(), move |tx| {
                 for e in &runs {
-                    norn::write::evidence::record(tx, e, None)?;
+                    norn::write::evidence::record(tx, e)?;
                 }
                 Ok(())
             })

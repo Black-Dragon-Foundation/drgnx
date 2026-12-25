@@ -112,6 +112,9 @@ pub struct Context {
     /// Files under a served root that Hrafn does not hold (git ignores them, they hold a secret, they are binary): the
     /// search rules leave them alone. The hook asks the hub before a refusal and fills this in ([`command_files`]).
     pub unheld: Vec<String>,
+    /// The `worktree` and the path that `change` takes for the file of an edit refusal, as the hub named them; none:
+    /// the path below the served root.
+    pub writes: Option<(Option<String>, String)>,
     /// How the agent names an MCP tool: `claude` (`mcp__S__T`) or `opencode` (`S_T`).
     pub kind: String,
     /// `agents.hook-search` is `relaxed`: the search verdicts allow (and the log says so); the edit ones still refuse.
@@ -1254,6 +1257,10 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
         .first()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
+    // `code` takes a path from the root of the checkout it answers about, never an absolute one
+    let rel = t
+        .and_then(|s| Path::new(&path).strip_prefix(&s.root).ok())
+        .map_or_else(|| path.clone(), |p| p.display().to_string());
     let text = match v.rule.as_str() {
         "deny-def" => {
             let call = match v.names.as_slice() {
@@ -1289,7 +1296,7 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
         ),
         "deny-headings" => format!(
             "Refused: a document's headings by grep. One call lists them with their line ranges: {}; {read}.",
-            code_call(cx, "outline", &args(&[("path", jstr(&path))], wt)),
+            code_call(cx, "outline", &args(&[("path", jstr(&rel))], wt)),
         ),
         "deny-regex" => format!(
             "Refused: a regex search over {}. Ask {}. grep stays allowed for exact strings and names: -F, plain \
@@ -1305,15 +1312,12 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
             "Refused: a project file read through a pipe (cat/head/tail/git show FILE | grep/sed/awk). Read it with \
              offset and limit; for its sections use {}; to find something in it, grep the file itself for the \
              exact string.",
-            code_call(cx, "outline", &args(&[("path", jstr(&path))], wt)),
+            code_call(cx, "outline", &args(&[("path", jstr(&rel))], wt)),
         ),
         "deny-read" => {
             "Refused: sed/awk/perl reading a project file. Read it (offset and limit); change it with Edit.".into()
         }
         "deny-read-file" => {
-            let rel = t
-                .and_then(|s| Path::new(&path).strip_prefix(&s.root).ok())
-                .map_or_else(|| path.clone(), |p| p.display().to_string());
             let mut pairs = vec![("path", jstr(&rel))];
             if !v.why.is_empty() {
                 pairs.push(("lines", jstr(&v.why)));
@@ -1328,12 +1332,16 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
             "Refused: an in-place sed/perl edit of a project file. Read, then Edit (or Write for a new file).".into()
         }
         "deny-edit-file" => {
-            let rel = t
-                .and_then(|s| Path::new(&path).strip_prefix(&s.root).ok())
-                .map_or_else(|| path.clone(), |p| p.display().to_string());
-            let changes = format!(
-                "{{\"changes\":[{{\"path\":{},\"lines\":\"A-B\",\"new\":\"…\"}}]}}",
-                jstr(&rel)
+            let (worktree, rel) = match &cx.writes {
+                Some((w, p)) => (w.as_deref(), p.clone()),
+                None => (None, rel.clone()),
+            };
+            let changes = args(
+                &[(
+                    "changes",
+                    format!("[{{\"path\":{},\"lines\":\"A-B\",\"new\":\"…\"}}]", jstr(&rel)),
+                )],
+                worktree,
             );
             let tool = match cx.kind.as_str() {
                 "opencode" => "drgnx_change",
@@ -1442,7 +1450,7 @@ fn mirror_message(v: &Verdict) -> String {
         .map(|p| p.display().to_string())
         .unwrap_or_default();
     format!(
-        "{path} is a mirror of the hub's records: use `work op=task_write` (status, fields), `work op=records_write` \
+        "{path} is a mirror of the hub's records: use `work op=task_update` (status, fields), `work op=records_write` \
          (spec sections) or `work op=plan_write` (tasks) instead. Only the user edits a mirror by hand (the hub applies the user's edit); an \
          agent's change goes through the tools, which render the file again."
     )

@@ -17,9 +17,9 @@
 {"do": "connect", "conn": "t", "hub": "h", "socket": "path:$tsock", "as": "raw"}
 {"do": "send", "conn": "t", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "t", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
-{"do": "send", "conn": "t", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "create", "title": "alpha job"}}}}}
+{"do": "send", "conn": "t", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_create", "args": {"title": "alpha job"}}}}}
 {"do": "expect", "conn": "t", "json": {"jsonrpc": "2.0", "id": 2, "result": "$any"}}
-{"do": "send", "conn": "t", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_write", "args": {"op": "create", "title": "beta job"}}}}}
+{"do": "send", "conn": "t", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "task_create", "args": {"title": "beta job"}}}}}
 {"do": "expect", "conn": "t", "json": {"jsonrpc": "2.0", "id": 3, "result": "$any"}}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "graph changes since your last turn", "count": 1, "at_most": 1, "within_ms": 20000}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "alpha job"}

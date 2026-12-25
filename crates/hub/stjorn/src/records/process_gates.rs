@@ -41,13 +41,16 @@ fn facts(c: &urdr::Connection, task: &str) -> Result<Option<Facts>, CoordError> 
     let rows: Vec<(i64, String, String)> = st
         .query_map((e.n, SENTINEL), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_, _>>()?;
-    let runs = rows
-        .into_iter()
-        .filter_map(|(n, id, data)| {
-            let data: Value = serde_json::from_str(&data).ok()?;
-            Some((n, crate::records::runs::run_view_of(&id, &data)?))
-        })
-        .collect();
+    let mut runs = Vec::new();
+    for (n, id, data) in rows {
+        let Ok(data) = serde_json::from_str::<Value>(&data) else {
+            continue;
+        };
+        let kept = urdr::graph::passed::of(c, n)?;
+        if let Some(view) = crate::records::runs::run_view_of(&id, &data, &kept) {
+            runs.push((n, view));
+        }
+    }
     // the plan the task is a part of keeps the mutations table
     let number = e.data["number"].as_str().unwrap_or("").to_owned();
     let mut st = c.prepare(

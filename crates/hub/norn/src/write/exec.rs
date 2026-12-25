@@ -3,8 +3,9 @@
 //! waits on it has a `waits_on` link to it (made by the waiter's own writer, checked by [`crate::kinds`]).
 
 use crate::store::{CoordError, WTx};
-use serde_json::{Value, json};
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use runstav::methods::exec::ExecSummary;
+use serde_json::json;
+use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin};
 
 /// The statuses an exec ends in.
 pub const END_STATUSES: &[&str] = &["done", "stopped", "timed-out", "lost", "infra"];
@@ -32,8 +33,8 @@ pub struct ExecEnd {
     pub status: String,
     pub exit: Option<i32>,
     pub ended: f64,
-    /// The summary the hub kept (`{exit, failing, lines, log}`).
-    pub summary: Option<Value>,
+    /// The summary the hub kept.
+    pub summary: Option<ExecSummary>,
 }
 
 /// Make the job; answers its id.
@@ -48,7 +49,10 @@ pub fn create(tx: &mut WTx<'_>, new: ExecNew) -> Result<String, CoordError> {
         EntityNew {
             id: id.clone(),
             kind: "exec".into(),
-            project: new.project,
+            home: match new.project {
+                Some(n) => Home::project(n),
+                None => crate::project::home_at(tx.sql(), std::path::Path::new(&new.cwd))?,
+            },
             title: Some(title),
             status: Some("running".into()),
             body: None,
@@ -137,7 +141,12 @@ mod tests {
             status: "done".into(),
             exit: Some(1),
             ended: 12.0,
-            summary: Some(json!({"failing": ["a"]})),
+            summary: Some(ExecSummary {
+                exit: None,
+                failing: vec!["a".into()],
+                lines: Vec::new(),
+                log: "l".into(),
+            }),
         };
         finish(&mut tx, &id, end.clone()).unwrap();
         let j = get(tx.sql(), &id).unwrap().unwrap();
@@ -145,7 +154,10 @@ mod tests {
             (j.status.as_str(), j.exit, j.ended),
             ("done", Some(1), Some(12.0))
         );
-        assert_eq!(j.summary, Some(json!({"failing": ["a"]})));
+        assert_eq!(
+            j.summary,
+            Some(json!({"failing": ["a"], "lines": [], "log": "l"}))
+        );
         assert!(finish(&mut tx, &id, end).is_err());
         let bad = ExecEnd {
             status: "running".into(),
@@ -168,7 +180,7 @@ mod tests {
             EntityNew {
                 id: "session:s1".into(),
                 kind: "session".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: None,
                 status: None,
                 body: None,

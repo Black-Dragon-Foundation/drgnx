@@ -59,7 +59,12 @@ fn a_loaded_rare_tool_is_listed_with_the_ops_the_surface_has() {
         .iter()
         .map(|o| o.op)
         .collect();
-    assert_eq!(queue.input_schema()["properties"]["op"]["enum"], json!(ops));
+    let mut offered = ops;
+    offered.push("help");
+    assert_eq!(
+        queue.input_schema()["properties"]["op"]["enum"],
+        json!(offered)
+    );
 }
 
 #[test]
@@ -149,7 +154,7 @@ fn a_code_answer_is_marked_disposable_and_a_work_answer_keep() {
     );
     // an error stays an error with no mark
     assert!(matches!(
-        marked("code", ToolResult::Err("no".into())),
+        marked("code", ToolResult::Err(mimir::Fail::refused("no"))),
         ToolResult::Err(_)
     ));
 }

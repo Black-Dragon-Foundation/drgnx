@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::json;
 use sha1::{Digest, Sha1};
 use urdr::Connection;
-use urdr::graph::entity::{self, EntityNew, Origin};
+use urdr::graph::entity::{self, EntityNew, Home, Origin};
 use urdr::graph::guard::Guard;
 use urdr::graph::schema::GRAPH_DDL;
 use urdr::graph::{Class, Tx, TxMeta, WriteError};
@@ -79,7 +79,7 @@ pub fn task(conn: &mut Connection, meta: TxMeta, project: i64, title: &str) -> i
             EntityNew {
                 id: format!("task:t-{title}"),
                 kind: "task".into(),
-                project: Some(project),
+                home: Home::project(project),
                 title: Some(title.into()),
                 status: Some("open".into()),
                 body: None,

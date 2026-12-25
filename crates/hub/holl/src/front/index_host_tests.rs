@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta, link};
 
@@ -214,7 +215,7 @@ fn the_index_port_links_a_commit_to_its_task() {
                     EntityNew {
                         id: id.into(),
                         kind: kind.into(),
-                        project: None,
+                        home: Home::found(None, "a fixture"),
                         title: None,
                         status: None,
                         body: None,

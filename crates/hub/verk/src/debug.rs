@@ -7,6 +7,7 @@
 //! tool here reaches it.  Hypotheses are `debug_hypothesis` records; a fix is offered (a card) only after it passed
 //! its predicate in a fresh fork.
 
+use mimir::Fail;
 use mimir::{BoxFuture, Tool};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -131,11 +132,12 @@ macro_rules! debug_tool {
                 coord: &'a Coord,
                 who: &'a Identity,
                 args: $args,
-            ) -> BoxFuture<'a, Result<String, String>> {
+            ) -> BoxFuture<'a, Result<String, Fail>> {
                 Box::pin(async move {
                     // a session by its sid, a bound outside agent by its `ext:` id
                     let sid = super::plan::actor(who, $name)?;
-                    let args = serde_json::to_value(args).map_err(|e| e.to_string())?;
+                    let args =
+                        serde_json::to_value(args).map_err(|e| Fail::failed(e.to_string()))?;
                     coord.hub().debug(sid, $name, args).await
                 })
             }
@@ -212,7 +214,7 @@ mod tests {
             sid: &str,
             op: &'static str,
             args: Value,
-        ) -> BoxFuture<'_, Result<String, String>> {
+        ) -> BoxFuture<'_, Result<String, Fail>> {
             saman::lock(&self.0).push((sid.to_owned(), op.to_owned(), args));
             Box::pin(async { Ok("done".to_string()) })
         }
@@ -300,7 +302,8 @@ mod tests {
                 .await
             {
                 ToolResult::Err(t) => assert!(
-                    t.contains("debug_read needs the user's binding for claude agents"),
+                    t.message
+                        .contains("debug_read needs the user's binding for claude agents"),
                     "{t}"
                 ),
                 _ => panic!("an unbound outside agent read the debugger"),

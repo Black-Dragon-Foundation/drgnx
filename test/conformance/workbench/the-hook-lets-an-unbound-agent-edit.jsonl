@@ -1,0 +1,18 @@
+{"scenario": "workbench/the-hook-lets-an-unbound-agent-edit", "requires": ["v1"], "doc": "With no binding `tx commit` would refuse, so the edit hook lets the agent's own Edit through."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/src && cd $ROOT/p && git init -q && printf 'one\\ntwo\\nthree\\nfour\\nfive\\nsix\\n' > src/a.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b w .claude/worktrees/w"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "install_bin", "to": "$ROOT/bin/ratatoskr"}
+{"do": "spawn_conn", "conn": "b", "argv": ["$ROOT/bin/ratatoskr", "mcp-bridge", "--outside", "--kind", "claude", "--cwd", "$ROOT/p"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}, "cwd": "$ROOT/p"}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/can-answer", "params": {"kind": "claude", "pids": [1], "op": "symbols", "paths": ["$ROOT/p/src/a.rs"], "names": ["one"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"answers": false, "reason": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/can-answer", "params": {"kind": "claude", "pids": [1], "op": "edit", "paths": ["$ROOT/p/src/a.rs"], "names": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"answers": false, "reason": "$string"}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "status"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 99, "result": "$any"}, "within_ms": 20000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "printf '%s' '{\"tool_name\": \"Edit\", \"session_id\": \"s1\", \"cwd\": \"$ROOT/p\", \"tool_input\": {\"file_path\": \"$ROOT/p/src/a.rs\", \"old_string\": \"one\", \"new_string\": \"ONE\"}}' | $ROOT/bin/ratatoskr agents hook pre-edit --kind claude | grep -q deny"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}, "expect_code": 1}

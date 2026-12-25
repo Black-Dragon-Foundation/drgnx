@@ -31,7 +31,8 @@ create table entity (
   origin text not null,
   source text,
   ver integer not null,
-  created_tx integer not null, updated_tx integer not null, retired_tx integer);
+  created_tx integer not null, updated_tx integer not null, retired_tx integer,
+  hub integer not null default 0 check (hub = 0 or (hub = 1 and project is null)));
 create index entity_kind on entity(project, kind, status);
 create index entity_assignee on entity(assignee) where assignee is not null;
 create index entity_source on entity(source);
@@ -72,6 +73,11 @@ create table excise_log (tx integer primary key, target text not null, fields te
 create table if not exists entity_vec_skip (
   n integer not null, model text not null, ver integer not null, reason text not null,
   primary key (n, model)) without rowid;
+create table test_name (id integer primary key, name text not null unique);
+create table run_test (
+  run integer not null, stage integer not null, name integer not null, skipped integer not null,
+  unique (run, stage, name));
+create index run_test_name on run_test(name);
 
 create table agent (id text primary key, kind text, name text, cwd text, worktree text, branch text,
   base text, plan text, task text, pid integer, started real, seen real, tx integer);
@@ -256,6 +262,6 @@ select json_extract(e.data, '$.n') as n,
 from entity e
 where e.retired_tx is null and e.kind = 'decision';
 
-insert into meta (key, value) values ('schema', '24');
+insert into meta (key, value) values ('schema', '25');
 insert into meta (key, value) values ('compat-read', '6');
 insert into meta (key, value) values ('instance', 'fixture');

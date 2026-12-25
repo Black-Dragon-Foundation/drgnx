@@ -1,0 +1,425 @@
+//! Which checkout an outside agent's `change`, `tx` and `code` calls are about (docs/guide/workbench.md, "Worktrees"),
+//! and the answer to `agents/can-answer`.
+//!
+//! - `change` and `tx` take `worktree` as `code` does; there is one overlay for each session and checkout.
+//! - A handle of a linked worktree ends in `~TAG`. A handle of one checkout is refused in a call for another, and so is a
+//!   path that lies in another checkout: the same relative path is never written in another tree.
+//! - An agent whose project has no binding is refused at its first `change`, not at `tx commit`.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, LazyLock};
+
+use laekr::overlay::serve::By;
+use mimir::ToolResult;
+use muninn::index::{AnswerOp as Question, CanAnswer as Asked};
+use regex::Regex;
+use runstav::methods::workbench::{AnswerOp, CanAnswer, CanAnswerParams};
+use runstav::wire::Error;
+use serde_json::Value;
+use stjorn::host::Host as _;
+
+use crate::front::Front;
+
+/// The hex characters of a checkout's tag.
+const TAG_HEX: usize = 12;
+
+/// A handle (`H:PATH:A-B@HASH`) or a place with its hash (`PATH:LINE@HASH`, as a search answer shows it).
+static HANDLE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"H:[^\s"'`\\]+@[0-9a-f]{12}\b|[^\s"'`\\:]+:[0-9]+(?:-[0-9]+)?@[0-9a-f]{6}\b"#).ok()
+});
+
+/// The checkout that holds AT: the git top level of the nearest folder that exists.
+async fn top_of(f: &Arc<Front>, at: &Path) -> Option<PathBuf> {
+    let mut dir = at.to_path_buf();
+    loop {
+        let asked = dir.clone();
+        let is_dir = crate::clock::blocking(move |b| eitri::fs::is_dir(b, &asked))
+            .await
+            .unwrap_or(false);
+        if is_dir {
+            break;
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+    let top = f.tools.git().get(&dir).await.top?;
+    Some(real(Path::new(&top)).await)
+}
+
+/// P with the links of the part that exists followed; P as it is where nothing can be resolved.
+async fn real(p: &Path) -> PathBuf {
+    let asked = p.to_path_buf();
+    crate::clock::blocking(move |b| {
+        let mut there = asked.as_path();
+        loop {
+            if let Ok(found) = eitri::fs::canonicalize(b, there) {
+                return match asked.strip_prefix(there) {
+                    Ok(rest) if !rest.as_os_str().is_empty() => found.join(rest),
+                    _ => found,
+                };
+            }
+            match there.parent() {
+                Some(up) => there = up,
+                None => return asked.clone(),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// The tag of CHECKOUT's handles: none for a repository's main checkout.
+async fn tag_of(checkout: &Path) -> Option<String> {
+    let (_, worktree) = crate::search_mcp::code_root(checkout.to_path_buf()).await;
+    worktree?;
+    let mut tag = hefill::handle::hash_of(&real(checkout).await.to_string_lossy());
+    tag.truncate(TAG_HEX);
+    Some(tag)
+}
+
+/// TEXT with TAG after each handle that has none.
+fn tag_text(text: &str, tag: &str) -> String {
+    let Some(handle) = HANDLE.as_ref() else {
+        return text.to_owned();
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for found in handle.find_iter(text) {
+        out.push_str(&text[done..found.end()]);
+        done = found.end();
+        if !text[done..].starts_with('~') {
+            out.push('~');
+            out.push_str(tag);
+        }
+    }
+    out.push_str(&text[done..]);
+    out
+}
+
+/// A `code` answer for the worktree ASKED, its handles tagged.
+pub(crate) async fn tag_answer(answer: ToolResult, asked: Option<String>) -> ToolResult {
+    let Some(asked) = asked else {
+        return answer;
+    };
+    let ToolResult::Ok { text, structured } = answer else {
+        return answer;
+    };
+    let text = match tag_of(Path::new(&asked)).await {
+        Some(tag) => tag_text(&text, &tag),
+        None => text,
+    };
+    ToolResult::Ok { text, structured }
+}
+
+/// The handle without its tag, and the tag.
+fn split_tag(handle: &str) -> (&str, Option<&str>) {
+    match handle.rsplit_once('~') {
+        Some((plain, tag))
+            if tag.len() == TAG_HEX
+                && tag.bytes().all(|c| c.is_ascii_hexdigit())
+                && plain.contains('@') =>
+        {
+            (plain, Some(tag))
+        }
+        _ => (handle, None),
+    }
+}
+
+/// HANDLE, which a call for the checkout tagged CALL names, without its tag: refused when it is of another checkout.
+fn take_handle(handle: &mut Value, call: Option<&str>) -> Result<(), String> {
+    let Some(text) = handle.as_str() else {
+        return Ok(());
+    };
+    let (plain, tag) = split_tag(text);
+    let hashed = HANDLE
+        .as_ref()
+        .is_some_and(|h| h.find(plain).is_some_and(|m| m.as_str() == plain));
+    match (tag, call) {
+        (Some(tag), Some(call)) if tag == call => {}
+        (Some(_), _) => {
+            return Err(format!(
+                "{text}: a handle of another worktree: pass the `worktree` that the `code` call which gave it had"
+            ));
+        }
+        (None, Some(_)) if hashed => {
+            return Err(format!(
+                "{text}: a handle of the base checkout, and this call is for a worktree: read the file with that \
+                 `worktree` first"
+            ));
+        }
+        (None, _) => {}
+    }
+    *handle = Value::String(plain.to_owned());
+    Ok(())
+}
+
+fn take_handles(args: &mut Value, call: Option<&str>) -> Result<(), String> {
+    if let Some(changes) = args.get_mut("changes").and_then(Value::as_array_mut) {
+        for change in changes {
+            if let Some(handle) = change.get_mut("handle") {
+                take_handle(handle, call)?;
+            }
+        }
+    }
+    if let Some(handles) = args.get_mut("handles").and_then(Value::as_array_mut) {
+        for handle in handles {
+            take_handle(handle, call)?;
+        }
+    }
+    Ok(())
+}
+
+/// The paths that the arguments of a `change` name.
+fn paths_of(args: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for list in ["changes", "add", "remove"] {
+        for item in args[list].as_array().into_iter().flatten() {
+            out.extend(item["path"].as_str().map(str::to_owned));
+        }
+    }
+    // a place is `PATH:LINES`
+    let before_lines = |s: &str| s.split(':').next().unwrap_or_default().to_owned();
+    for list in ["handles", "include", "skip"] {
+        for item in args[list].as_array().into_iter().flatten() {
+            let text = item.as_str().filter(|s| !s.starts_with("H:"));
+            out.extend(text.map(before_lines));
+        }
+    }
+    out.extend(args["def"].as_str().map(before_lines));
+    out.extend(args["to"].as_str().map(str::to_owned));
+    out
+}
+
+/// Refuses a path of ARGS that lies in a checkout other than OWN, the one the call writes: AGENT is the checkout that a
+/// call without `worktree` writes.
+async fn one_checkout(
+    f: &Arc<Front>,
+    own: &Path,
+    agent: &Path,
+    args: &Value,
+) -> Result<(), String> {
+    for path in paths_of(args) {
+        let asked = Path::new(&path);
+        if asked.components().any(|c| c == Component::ParentDir) {
+            continue;
+        }
+        let full = real(&own.join(asked)).await;
+        let Some(top) = top_of(f, &full).await else {
+            continue;
+        };
+        if top == own {
+            continue;
+        }
+        let rel = full.strip_prefix(&top).unwrap_or(&full).display();
+        let how = if top == agent {
+            format!("leave `worktree` out and pass the path {rel}")
+        } else {
+            format!(
+                "pass \"worktree\": \"{}\" and the path {rel}",
+                top.display()
+            )
+        };
+        return Err(format!(
+            "{path} is in another checkout, {}: {how}. Nothing is changed",
+            top.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses an outside agent with no binding for its project, with the command that makes one. The other reasons for
+/// which a commit refuses (the bridge's folder) stay `tx commit`'s.
+async fn bound(f: &Arc<Front>, sid: &str) -> Result<(), String> {
+    if !stjorn::outside::is_ext(sid) {
+        return Ok(());
+    }
+    let Err(e) = stjorn::outside::actor_for(&**f, sid).await else {
+        return Ok(());
+    };
+    match f.outside().get(sid) {
+        Some(a) if e.message == stjorn::outside::NOT_BOUND => Err(format!(
+            "{} in this project, so `tx commit` would refuse: the user runs `ratatoskr outside bind --kind {} --root {} \
+             --role worker`",
+            e.message,
+            a.kind,
+            a.root.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The search context of an agent that works in HOME, to judge a `worktree` as `code` does.
+async fn context_of(f: &Arc<Front>, home: PathBuf) -> crate::search_mcp::SearchCtx {
+    let (root, _) = crate::search_mcp::code_root(home.clone()).await;
+    crate::search_mcp::SearchCtx {
+        root,
+        home: Some(home),
+        backend: Arc::new(crate::search_mcp::HubBackend(Arc::downgrade(f))),
+        handles: true,
+        session: None,
+    }
+}
+
+/// An agent's call of TOOL's OP, in the folder HOME: the checkout its `worktree` names, else the one of HOME.
+pub(crate) async fn agent_call(
+    f: &Arc<Front>,
+    home: PathBuf,
+    session: Option<String>,
+    tool: &str,
+    op: &str,
+    mut args: Value,
+) -> runstav::methods::workbench::WorkbenchAnswer {
+    let refused = |text: String| runstav::methods::workbench::WorkbenchAnswer {
+        text,
+        refused: true,
+    };
+    let writes = tool == "change" || matches!(op, "check" | "commit");
+    if writes
+        && let Some(sid) = &session
+        && let Err(why) = bound(f, sid).await
+    {
+        return refused(why);
+    }
+    let worktree = args.as_object_mut().and_then(|o| o.remove("worktree"));
+    let agent = top_of(f, &home).await.unwrap_or_else(|| home.clone());
+    let root = match worktree {
+        None | Some(Value::Null) => agent.clone(),
+        Some(Value::String(w)) => {
+            let ctx = context_of(f, home).await;
+            match crate::search_mcp::checkout_of_worktree(&ctx, &w).await {
+                Ok(found) => real(&found).await,
+                Err(why) => return refused(why.to_string()),
+            }
+        }
+        Some(_) => return refused("args.worktree: a text".to_owned()),
+    };
+    let tag = tag_of(&root).await;
+    if tool == "change" {
+        if let Err(why) = one_checkout(f, &root, &agent, &args).await {
+            return refused(why);
+        }
+        if let Err(why) = take_handles(&mut args, tag.as_deref()) {
+            return refused(why);
+        }
+    }
+    let mut done =
+        laekr::overlay::serve::serve(&**f, By::Agent, root, session, tool, op, args).await;
+    if let Some(tag) = tag {
+        done.text = tag_text(&done.text, &tag);
+    }
+    done
+}
+
+/// The checkout that PATHS (absolute) are all in, and each of them relative to it.
+async fn in_checkout(f: &Arc<Front>, paths: &[String]) -> Result<(PathBuf, Vec<String>), String> {
+    let mut root: Option<PathBuf> = None;
+    let mut rels = Vec::new();
+    for path in paths {
+        let full = real(Path::new(path)).await;
+        let top = top_of(f, &full).await.ok_or("the file is in no checkout")?;
+        if root.as_ref().is_some_and(|r| *r != top) {
+            return Err("the files are in two checkouts".to_owned());
+        }
+        let rel = full
+            .strip_prefix(&top)
+            .map_err(|_| "the file is outside its checkout")?;
+        rels.push(rel.to_string_lossy().into_owned());
+        root = Some(top);
+    }
+    Ok((root.ok_or("no file is named")?, rels))
+}
+
+/// Whether the `code` question of P has a complete answer now: the search judges it
+/// ([`muninn::index::Index::can_answer`]).
+async fn can_read(f: &Arc<Front>, op: Question, p: &CanAnswerParams) -> Result<CanAnswer, String> {
+    let (root, paths) = in_checkout(f, &p.paths).await?;
+    // the checkout itself among the paths asks about the whole tree
+    let asked = if paths.iter().any(String::is_empty) {
+        Vec::new()
+    } else {
+        paths.clone()
+    };
+    let q = Asked {
+        root,
+        op,
+        paths: asked,
+        names: p.names.clone(),
+    };
+    f.search.index().can_answer(q).await?;
+    Ok(CanAnswer {
+        answers: true,
+        reason: None,
+        worktree: None,
+        paths,
+    })
+}
+
+/// Whether `change` and `tx commit` reach the files of P for the agent of P: the answer names the `worktree` and the
+/// paths to pass.
+async fn can_edit(f: &Arc<Front>, p: &CanAnswerParams) -> Result<CanAnswer, String> {
+    let agent = f
+        .outside()
+        .of_process(&p.kind, &p.pids)
+        .ok_or("no drgnx server of this agent is attached")?;
+    bound(f, &agent.id).await?;
+    stjorn::outside::actor_for(&**f, &agent.id)
+        .await
+        .map_err(|e| e.message)?;
+    let home = top_of(f, &agent.home)
+        .await
+        .ok_or("the agent works in no checkout")?;
+    let (root, paths) = in_checkout(f, &p.paths).await?;
+    let worktree = if root == home {
+        None
+    } else {
+        let ctx = context_of(f, agent.home.clone()).await;
+        let named = root.to_string_lossy().into_owned();
+        crate::search_mcp::checkout_of_worktree(&ctx, &named)
+            .await
+            .map_err(|e| e.to_string())?;
+        Some(named)
+    };
+    laekr::overlay::serve::writable(&**f, &root, paths.clone())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(CanAnswer {
+        answers: true,
+        reason: None,
+        worktree,
+        paths,
+    })
+}
+
+/// `agents/can-answer`: an edit is judged here, a `code` question by the search.
+pub async fn can_answer(f: &Front, p: CanAnswerParams) -> Result<CanAnswer, Error> {
+    let found = match f.mcp.front_handle().and_then(|w| w.upgrade()) {
+        None => Err("the hub is starting".to_owned()),
+        Some(front) => match p.op {
+            AnswerOp::Edit => can_edit(&front, &p).await,
+            AnswerOp::Read => can_read(&front, Question::Read, &p).await,
+            AnswerOp::Symbols => can_read(&front, Question::Symbols, &p).await,
+            AnswerOp::Usages => can_read(&front, Question::Usages, &p).await,
+            AnswerOp::Outline => can_read(&front, Question::Outline, &p).await,
+            AnswerOp::Search => can_read(&front, Question::Search, &p).await,
+        },
+    };
+    // a hook that gave up on this answer asks again from now on
+    if !p.session.is_empty() {
+        let session = p.session.clone();
+        let taken = crate::clock::blocking(move |b| {
+            let state = runstav::paths::state_dir(&runstav::paths::Env::process());
+            kvedja::agents_kit::late::answered(b, &state, &session)
+        });
+        match taken.await {
+            Ok(taken) => {
+                annall::done(taken, "the hook's late mark");
+            }
+            Err(e) => annall::err_line(&format!("ratatoskr: the hook's late mark: {e}")),
+        }
+    }
+    Ok(found.unwrap_or_else(|why| CanAnswer {
+        reason: Some(why),
+        ..CanAnswer::default()
+    }))
+}

@@ -2,6 +2,7 @@
 //! own committed tx as the tools will run them.
 
 use std::collections::HashMap;
+use urdr::graph::entity::Home;
 
 use proptest::prelude::*;
 use serde_json::json;
@@ -214,7 +215,7 @@ pub(crate) fn ok(r: Result<TaskAnswer, WriteError>) -> TaskAnswer {
 /// The refusal's text, else a panic.
 fn no(r: Result<TaskAnswer, WriteError>) -> String {
     match r {
-        Err(WriteError::Refused(t)) => t,
+        Err(WriteError::Refused(t) | WriteError::Missing(t)) => t,
         other => panic!("not refused: {other:?}"),
     }
 }
@@ -359,7 +360,7 @@ fn parsed_and_board_are_refused() {
     let parsed = |id: &str, kind: &str, project: Option<i64>, path: &str| EntityNew {
         id: id.into(),
         kind: kind.into(),
-        project,
+        home: Home::found(project, "a fixture"),
         title: Some("parsed".into()),
         status: Some("open".into()),
         body: None,
@@ -441,7 +442,7 @@ fn a_task_of_an_imported_plan_file_changes_only_through_plans_write() {
             EntityNew {
                 id: "task:aa-00001".into(),
                 kind: "task".into(),
-                project: Some(pa),
+                home: Home::project(pa),
                 title: Some("1 first".into()),
                 status: Some("open".into()),
                 body: None,
@@ -494,7 +495,8 @@ fn job_tasks_are_refused() {
     fx.write(TxMeta::new("hub", Class::System, "test"), |tx| {
         crate::write::jobs::job_create(tx, job, 1.0).map_err(|e| WriteError::Sql(e.to_string()))
     });
-    let want = "this task belongs to job j; use claim_task, update_task or complete_task";
+    let want = "this task belongs to job j: call `work` op=job_claim (not task_claim), job_update (not task_update) or job_complete (not \
+         task_complete)";
     assert_eq!(
         no(fx.run(
             &a,
@@ -2061,7 +2063,7 @@ impl Fx {
                 EntityNew {
                     id: id.clone(),
                     kind: "task".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some(id),
                     status: Some(status),
                     body: Some("### Task 1: x\n".into()),
@@ -2174,7 +2176,7 @@ fn a_status_change_that_closes_a_blocker_sends_now_ready() {
 }
 
 /// Two adopted plans' tasks, B2 (plan b) and A3 (plan a): the user's wait point "A3 waits for B2 in review"
-/// (`task_write op=link kind=blocks wait=in-review`) keeps A3 from ready until B2 is in review, not until it is done;
+/// (`work op=task_link kind=blocks wait=in-review`) keeps A3 from ready until B2 is in review, not until it is done;
 /// the link carries the wait.
 #[test]
 fn a_cross_plan_wait_on_in_review_clears_when_the_blocker_is_in_review() {

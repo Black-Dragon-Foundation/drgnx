@@ -1,7 +1,8 @@
 //! The `one-caller` rule (the manager, 2026-12-22, after three whole-file-system syncs on work paths: the merge's, the
 //! orderly stop's and the artifact commit's): an API whose time follows what other writers left (a `syncfs` writes every
-//! dirty page of the file system) is called from one function only, the one its `[[one_caller]]` row names. Any other
-//! call outside the API's own crate is a finding, in every crate; a test's call is not.
+//! dirty page of the file system) is called from one function only, the one its `[[one_caller]]` row names. An API with
+//! a few real callers has a row for each (`Home::found`: only what searches for a project). Any other call outside the
+//! API's own crate is a finding, in every crate; a test's call is not.
 
 use serde::Deserialize;
 use syn::spanned::Spanned;
@@ -117,15 +118,23 @@ impl<'ast> Visit<'ast> for V<'_> {
             if self.tests == 0
                 && let Some(row) = self.api_of(&path)
             {
-                let allowed = self.rel == row.file && self.func.last() == Some(&row.caller);
+                // an API may have several callers: a row each
+                let mine = || self.rows.iter().filter(|r| r.api == row.api);
+                let allowed =
+                    mine().any(|r| self.rel == r.file && self.func.last() == Some(&r.caller));
                 if !allowed {
+                    let callers: Vec<String> = mine()
+                        .map(|r| format!("`{}` in {}", r.caller, r.file))
+                        .collect();
                     self.out.push(Hit {
                         line: c.func.span().start().line,
                         id: "files".into(),
                         rule: RULE.into(),
                         message: format!(
-                            "`{}` is called only from `{}` in {} ({}): find another way here",
-                            row.api, row.caller, row.file, row.why
+                            "`{}` is called only from {} ({}): find another way here",
+                            row.api,
+                            callers.join(", "),
+                            row.why
                         ),
                     });
                 }
@@ -178,6 +187,29 @@ mod tests {
             caller: "sync_durable".into(),
             why: "the quiet-band sync".into(),
         }]
+    }
+
+    // [D] pure: an API with two rows has two callers; a third function is a finding that names both
+    #[test]
+    fn an_api_with_two_rows_has_two_callers() {
+        let mut rows = rows();
+        rows.push(OneCaller {
+            api: "eitri::sync_fs".into(),
+            file: "crates/hub/sleipnir/src/sync/outputs/durable.rs".into(),
+            caller: "sync_end".into(),
+            why: "the end".into(),
+        });
+        let file = "fn sync_durable(b: &B) { eitri::sync_fs(b, r); }
+            fn sync_end(b: &B) { eitri::sync_fs(b, r); }
+            fn other(b: &B) { eitri::sync_fs(b, r); }";
+        let got = check(
+            &rows,
+            "crates/hub/sleipnir/src/sync/outputs/durable.rs",
+            "sleipnir",
+            &syn::parse_file(file).unwrap(),
+        );
+        assert_eq!(got.iter().map(|h| h.line).collect::<Vec<_>>(), [3]);
+        assert!(got[0].message.contains("sync_durable") && got[0].message.contains("sync_end"));
     }
 
     // [D] pure: the named function's call is no finding; a call in another function of that file, a call in another

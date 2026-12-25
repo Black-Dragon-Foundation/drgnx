@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use urdr::Connection;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin};
 use urdr::graph::guard::{self, Guard};
 use urdr::graph::{Class, Tx, WriteError};
 
@@ -44,7 +44,7 @@ pub fn binding_id(kind: &str, root: &Path) -> String {
     format!("binding:{kind}-{hex}")
 }
 
-fn role_word(r: Role) -> &'static str {
+pub(crate) fn role_word(r: Role) -> &'static str {
     match r {
         Role::Manager => "manager",
         Role::Worker => "worker",
@@ -103,7 +103,7 @@ pub fn bind(tx: &mut Tx<'_>, kind: &str, root: &Path, role: Role) -> Result<Bind
                 EntityNew {
                     id: id.clone(),
                     kind: "binding".into(),
-                    project: None,
+                    home: Home::HUB,
                     title: Some(title),
                     status: Some("active".into()),
                     body: None,
@@ -310,7 +310,7 @@ mod tests {
             EntityNew {
                 id: binding_id("claude", &root()),
                 kind: "binding".into(),
-                project: None,
+                home: Home::HUB,
                 title: None,
                 status: Some("active".into()),
                 body: None,

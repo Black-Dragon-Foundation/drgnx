@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use urdr::graph::entity::Home;
 
 use mimir::ToolResult;
 use serde_json::{Value, json};
@@ -48,7 +49,7 @@ async fn call(ctx: &super::super::Ctx, name: &str, args: Value) -> Result<Value,
         ToolResult::Ok { text, .. } | ToolResult::Rich { text, .. } => {
             Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
         }
-        ToolResult::Err(text) => Err(text),
+        ToolResult::Err(fail) => Err(fail.to_string()),
     }
 }
 
@@ -77,7 +78,7 @@ async fn new_task(coord: &Coord, id: &str, kind: WorkKind, wave: u32, paths: &[&
                 EntityNew {
                     id: id.clone(),
                     kind: "task".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some(id.clone()),
                     status: Some("open".into()),
                     body: None,
@@ -684,7 +685,7 @@ impl Hub for PackHub {
         Box::pin(async { None::<Vec<SessionRow>> })
     }
     fn notify(&self) {}
-    fn review_package(&self, task: String) -> BoxFuture<'_, Result<Option<String>, String>> {
+    fn review_package(&self, task: String) -> BoxFuture<'_, Result<Option<String>, mimir::Fail>> {
         saman::lock(&self.0).push(task);
         Box::pin(async { Ok(Some("review_package:built".to_owned())) })
     }

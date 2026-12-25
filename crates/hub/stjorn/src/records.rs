@@ -29,6 +29,7 @@ use door::{file_door, if_moved, ledger_text};
 pub(crate) use gitlog::git_out;
 use gitlog::{main_repo, resolve_commits};
 use ignore::{GitIgnore, Ignore};
+use urdr::graph::entity::Home;
 // the graph-side helpers live with the seam; `write` reaches them as `super::…`
 use norn::deny::{DenyList, FileDoor, RootVerdict, SharedDeny, Verdict};
 use norn::recorded::{self, Record};
@@ -43,7 +44,7 @@ use runstav::wire::{Error, ErrorCode};
 use saga::import::{self, AnyDoc, GraphOp};
 use saga::{status, view};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -86,7 +87,13 @@ pub struct Mirrors {
     read_queue: Arc<Reads>,
     /// The mirrors' queue and a test's hooks: every mirror move takes it ([`mirror`]).
     lane: Arc<mirror::MirrorLane>,
+    /// The last hooked write of each file, for one that is sent again ([`Mirrors::hooked`]).
+    hooked: Arc<std::sync::Mutex<BTreeMap<PathBuf, Hooked>>>,
 }
+
+/// A hooked write as it ended: the digest of what was sent, the digest of the file it left, and the outcome told. The
+/// second digest is what keeps it true: a file that changed since makes the entry count for nothing.
+pub(crate) type Hooked = (u64, u64, String);
 
 impl Default for Mirrors {
     fn default() -> Mirrors {
@@ -95,7 +102,18 @@ impl Default for Mirrors {
             settings: Arc::default(),
             read_queue: Arc::new(Reads(saman::ordered::Ordered::new("records-reads"))),
             lane: Arc::default(),
+            hooked: Arc::default(),
         }
+    }
+}
+
+impl Mirrors {
+    pub(crate) fn hooked(&self, path: &Path) -> Option<Hooked> {
+        saman::lock(&self.hooked).get(path).cloned()
+    }
+
+    pub(crate) fn set_hooked(&self, path: PathBuf, write: Hooked) {
+        saman::lock(&self.hooked).insert(path, write);
     }
 }
 
@@ -1687,12 +1705,14 @@ async fn ledger_rulings(
                     r.n
                 }
                 None => {
+                    let home = entity::by_n(tx.sql(), parent)?
+                        .map_or_else(|| norn::project::home_of_writer(tx), |p| Home::like(&p));
                     recorded::create(
                         tx,
                         Record {
                             id,
                             kind: "ruling".into(),
-                            project: None,
+                            home,
                             title: Some(title.clone()),
                             status: None,
                             body: None,
@@ -1856,7 +1876,7 @@ async fn ledger_branch(
             Record {
                 id: bid,
                 kind: "branch".into(),
-                project: cur.and_then(|c| c.project),
+                home: cur.map_or_else(|| norn::project::home_of_writer(tx), |c| Home::like(&c)),
                 title: Some(name.clone()),
                 status: None,
                 body: None,
@@ -1924,7 +1944,8 @@ async fn ledger_commits(
             let Some((repo, commits)) = found else {
                 continue;
             };
-            let project = entity::by_n(tx.sql(), task)?.and_then(|t| t.project);
+            let home = entity::by_n(tx.sql(), task)?
+                .map_or_else(|| norn::project::home_of_writer(tx), |t| Home::like(&t));
             let repo_s = format!("{}/", repo.to_string_lossy().trim_end_matches('/'));
             for c in commits {
                 let id = format!("commit:{}", c.sha);
@@ -1934,7 +1955,7 @@ async fn ledger_commits(
                     Record {
                         id,
                         kind: "commit".into(),
-                        project,
+                        home,
                         title: Some(c.subject.clone()),
                         status: None,
                         body: None,
@@ -2452,7 +2473,7 @@ pub async fn adopt_files(
     _: &Caller,
     p: runstav::methods::records::AdoptParams,
 ) -> Result<runstav::methods::records::AdoptReport, Error> {
-    use runstav::methods::records::{AdoptProblem, AdoptReport as Report, AdoptedFile};
+    use runstav::methods::records::{AdoptProblem, AdoptReport as Report};
     let shared = deny_of(f)?;
     let (was, deny) = (shared.now(), shared.door());
     let why = deny
@@ -2514,15 +2535,7 @@ pub async fn adopt_files(
     }));
     Ok(Report {
         dry_run: dry,
-        adopted: r
-            .adopted
-            .into_iter()
-            .map(|a| AdoptedFile {
-                path: a.path.to_string_lossy().into_owned(),
-                entity: a.entity,
-                pieces: a.pieces,
-            })
-            .collect(),
+        adopted: r.adopted.into_iter().map(Into::into).collect(),
         problems,
     })
 }

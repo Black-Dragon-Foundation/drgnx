@@ -169,7 +169,7 @@ pub enum TaskOp {
         kind: LinkName,
         dst: String,
     },
-    /// A wait point: SRC `blocks` DST until WAIT (in or across plans; `task_write op=link kind=blocks wait=…`).
+    /// A wait point: SRC `blocks` DST until WAIT (in or across plans; `work op=task_link kind=blocks wait=…`).
     Wait {
         src: String,
         dst: String,
@@ -494,6 +494,8 @@ pub(crate) fn task_event(
     };
     event::event(tx, e).map_err(|e| match e {
         CoordError::Refused(t) => WriteError::Refused(t),
+        CoordError::Missing(t) => WriteError::Missing(t),
+        CoordError::Conflict(t) => WriteError::Refused(t),
         CoordError::Sql(t) => WriteError::Sql(t),
         other => WriteError::Sql(other.to_string()),
     })?;
@@ -659,7 +661,7 @@ pub fn visible(
     id: &str,
     what: &str,
 ) -> Result<(Ent, bool), WriteError> {
-    let no = || refused(format!("no such {what}: {id}"));
+    let no = || WriteError::Missing(format!("no such {what}: {id}"));
     let Some(e) = entity::by_id(tx.sql(), id)?.filter(|e| e.retired_tx.is_none()) else {
         return Err(no());
     };
@@ -694,7 +696,8 @@ pub(crate) fn from_a_file(e: &Ent, full: bool) -> WriteError {
 /// The refusal for a job's task (call 5).
 pub(crate) fn of_a_job(job: &str) -> WriteError {
     refused(format!(
-        "this task belongs to job {job}; use claim_task, update_task or complete_task"
+        "this task belongs to job {job}: call `work` op=job_claim (not task_claim), job_update (not task_update) or job_complete \
+         (not task_complete)"
     ))
 }
 
