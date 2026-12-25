@@ -427,7 +427,6 @@ fn held_by(h: forseti::disk::plan::HeldBy) -> HeldBy {
     match h {
         H::Running => HeldBy::Running,
         H::QueuedJob => HeldBy::QueuedJob,
-        H::NewestOfStage => HeldBy::NewestOfStage,
         H::UserPin => HeldBy::UserPin,
         H::Young => HeldBy::Young,
         H::BlobStore => HeldBy::BlobStore,

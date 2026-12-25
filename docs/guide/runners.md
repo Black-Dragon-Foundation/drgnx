@@ -221,16 +221,16 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   under. What a queued job needs and what you pinned stay, even over the quota. When everything that may go would
   still leave it over the quota (or over `total`, or over a kind's `max`), drgnx removes nothing that a job could use
   again, because that would lose work and gain nothing. It tells you instead: `ratatoskr runner disk NAME` names the
-  biggest item that stays, what holds it, and the biggest pool folder, which is the one to remove or to raise the
+  biggest item that stays, what holds it, and the biggest part of a build result, which is the one to remove or to raise the
   limit for. An image that a job built as an artifact stays as long as
   that artifact stays, and goes with it. Each runner decides what to remove from its own disk; the hub only tells it
   what to keep, and the runner tells the hub which artifacts it is about to remove first.
-- **Build output.** The folders a toolchain writes (cargo's `target`, a `node_modules`, a CMake build folder) are a
-  small pool of reused folders per project, so a second worktree rebuilds only what differs. A job borrows one folder at
-  a time and waits when all are in use. The disk policy sets how many folders one output may have (`max-folders`, 6)
-  and nothing else limits a folder's size: no part of a folder is trimmed. The units a passing job did not use are removed
-  (the preset's `prune` rule), and the disk plan removes a whole folder when the disk needs room: a folder that saves little
-  build time goes first, and one a job uses never goes. `runner.conf` `[outputs]` is no longer read.
+- **Build output.** The folders a toolchain writes (cargo's `target`, a `node_modules`, a CMake build folder) are kept
+  as the results of builds: a result is closed when its build ends, and the next build starts from it, so a second worktree
+  rebuilds only what differs. A result is a stack of parts, one for each build; from time to time the runner makes one flat
+  folder of a deep stack, without the units that the last build did not use (the preset's `prune` rule). The disk plan
+  removes parts when the disk needs room, and never one that a job uses or that a waiting job needs. The first start after the
+  update removes the folders of the old output pool. `runner.conf` `[outputs]` is no longer read.
   `ratatoskr runner disk` lists them.
 - **Compiler caches.** sccache and ccache keep themselves at their cache's share of the disk: the runner sets
   `SCCACHE_CACHE_SIZE` or `CCACHE_MAXSIZE` for the job, and the tool removes its own oldest entries. A cache that is
@@ -455,7 +455,7 @@ own grant, `ratatoskr runner feature NAME build-net on --project P` (`runner fea
 A machine's owner may keep its builds off the network whatever you allow: `build-net = "off"` under `[features]` of its
 `runner.conf`. Without a way to build, an image build waits saying which command allows it.
 
-A machine whose owner mounted the file-system matrix offers it to the tests of the output pool with
+A machine whose owner mounted the file-system matrix offers it to the tests of build results with
 `fs-matrix = "PATH"` under `[features]` of its `runner.conf`. `test/runners/fs-matrix-setup.sh DIR` in the source tree
 makes the mounts in a folder of your own (it asks sudo for each mount unit and prints the command first) and prints that
 line, with `PATH` set to `DIR/mnt`; `--status` says what is there, `--remove` takes all of it away. A stage that asks for the

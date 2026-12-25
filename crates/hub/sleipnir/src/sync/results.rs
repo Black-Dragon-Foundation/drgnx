@@ -42,14 +42,18 @@ mod clean;
 mod durable;
 mod files;
 mod flat;
+mod old_pool;
 #[cfg(test)]
 mod stories_tests;
 #[cfg(test)]
 mod tests;
+mod worth;
 
-pub use clean::{Swept, empty_old_pool, let_go, restart, sweep};
+pub use clean::{Swept, let_go, restart, sweep};
 pub use durable::{Synced, sync};
 pub use flat::{Flat, flatten};
+pub use old_pool::{ID_PREFIX as OLD_POOL, empty_old_pool, old_folder_held};
+pub use worth::{Worth, worth};
 
 /// The lock file of a part.
 pub const LOCK: &str = "lock";
@@ -61,6 +65,26 @@ const ID_PREFIX: &str = "part:";
 /// The register's id of the part NAME.
 pub fn item_id(name: &str) -> String {
     format!("{ID_PREFIX}{name}")
+}
+
+/// The mark that stands for the runner's own mount of a layer in a test, at its mount point.
+#[cfg(test)]
+pub const TEST_OWN_MARK: &str = ".own-mount";
+
+/// The runner's own mount of the layer with the work folder WORK ([`jord::linux::ownmount`]) unmounted, at the mount
+/// point that its work folder names. A test build runs no podman: it removes the mark.
+fn unmount_own(b: &saman::Blocking, work: &Path) {
+    let at = jord::linux::ownmount::point(work);
+    #[cfg(test)]
+    {
+        if let Err(e) = eitri::fs::remove_file(b, at.join(TEST_OWN_MARK))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            annall::eline!("the runner's own mount {}: {e}", at.display());
+        }
+    }
+    #[cfg(not(test))]
+    jord::linux::ownmount::unmount(b, &at);
 }
 
 /// The part that the item ID stands for; none for any other item.

@@ -24,7 +24,6 @@ pub mod blobs;
 pub mod bundle;
 pub mod cache;
 pub mod capture;
-pub(crate) mod choice;
 pub mod cred;
 pub mod fs;
 pub mod git;

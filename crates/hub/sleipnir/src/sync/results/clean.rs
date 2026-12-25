@@ -4,12 +4,11 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use forseti::disk::plan as fplan;
-use forseti::disk::state::{Event::Release, ItemState};
+use forseti::disk::state::ItemState;
 use forseti::results::{Event, Name, State};
 
-use super::{LOCK, WORK, dir_of, part_of};
-use crate::sync::outputs;
-use crate::sync::register::{Change, Register, epoch_s};
+use super::{LOCK, WORK, dir_of, part_of, unmount_own};
+use crate::sync::register::Register;
 
 /// Before the disk plan removes the item ID: each result that has this part gives it up. Refused when a job needs one of them
 /// or a build runs over it. An item that is no part: nothing.
@@ -32,6 +31,8 @@ pub struct Swept {
     /// The parts that no record names and that a job still reads: the item and its lock file. The kernel says when the lock
     /// is free, and the next sweep takes the part.
     pub held: Vec<(String, PathBuf)>,
+    /// A file error kept a folder: no event says that it is over.
+    pub failed: bool,
 }
 
 /// Every part of REG's runner folder that no record names and no process holds, removed. A build that is on record as
@@ -48,6 +49,7 @@ pub fn sweep(b: &saman::Blocking, reg: &mut Register) -> Swept {
     for e in dead.collect::<Vec<_>>() {
         if let Err(err) = reg.results_step(b, |s| s.event(&e)) {
             annall::eline!("the results of builds: {e:?} is not on record: {err}");
+            out.failed = true;
         }
     }
     for (id, state) in reg.states() {
@@ -66,7 +68,7 @@ pub fn sweep(b: &saman::Blocking, reg: &mut Register) -> Swept {
         // a job that died before its unmount left the mount
         let work = dir.join(WORK);
         if eitri::fs::present(b, jord::linux::ownmount::point(&work)) {
-            crate::sync::outputs::stack::unmount_own(b, &work);
+            unmount_own(b, &work);
         }
         let evict = fplan::Evict {
             id: id.clone(),
@@ -77,51 +79,10 @@ pub fn sweep(b: &saman::Blocking, reg: &mut Register) -> Swept {
         };
         match crate::sync::guard::remove_one(b, reg, &id, &evict, &|_| Ok(())) {
             Ok(()) => out.gone += 1,
-            Err(e) => annall::eline!("the results of builds: {id} stays: {e}"),
-        }
-    }
-    out
-}
-
-/// Every folder of the output pool that this runner had before the results, removed: no job starts from one any more. One
-/// that a process of an earlier `serve` still holds stays until that process ends. A second pass finds nothing.
-pub fn empty_old_pool(b: &saman::Blocking, reg: &mut Register) -> Swept {
-    let mut out = Swept::default();
-    let old = reg.states().into_iter().map(|(id, _)| id);
-    let old: Vec<String> = old
-        .filter(|id| id.starts_with(outputs::ID_PREFIX))
-        .collect();
-    for id in old {
-        let dir = outputs::folder_of(reg.root(), &id);
-        // a job in a layer of the folder holds that layer's lock, any other job the folder's own
-        let layers = reg
-            .folder(&id)
-            .map_or_else(Vec::new, |f| outputs::live_layers(b, reg.root(), &id, &f));
-        let held = layers
-            .first()
-            .map(|l| outputs::layer_lock(&dir, l))
-            .or_else(|| crate::sync::guard::claim_live(b, reg, &id).then(|| dir.join("hold")));
-        if let Some(lock) = held {
-            out.held.push((id, lock));
-            continue;
-        }
-        // its job ended and its lock is free, but no end gives an old folder back now: the record says so here
-        if matches!(reg.state(&id), Some(ItemState::Held { .. }))
-            && let Err(e) = reg.transition(b, &id, Change::State(Release), epoch_s())
-        {
-            annall::eline!("the results of builds: the old folder {id} stays held: {e}");
-            continue;
-        }
-        let evict = fplan::Evict {
-            id: id.clone(),
-            step: 0,
-            why: fplan::Why::Ordered("the results of builds took its place".into()),
-            score: None,
-            rule: "outputs".into(),
-        };
-        match crate::sync::guard::remove_one(b, reg, &id, &evict, &|_| Ok(())) {
-            Ok(()) => out.gone += 1,
-            Err(e) => annall::eline!("the results of builds: the old folder {id} stays: {e}"),
+            Err(e) => {
+                annall::eline!("the results of builds: {id} stays: {e}");
+                out.failed = true;
+            }
         }
     }
     out

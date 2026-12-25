@@ -56,13 +56,10 @@ pub(super) fn up_heard(
     link
 }
 
-/// RUNNER refuses R at NOW, as its output folder waits for a merge; the hub has read the attempt's log after it.
+/// RUNNER refuses R at NOW, as its threads are busy; the hub has read the attempt's log after it.
 fn refused(b: &saman::Blocking, q: &Queue, runner: &str, r: &JobRef, now: u64) -> Vec<Outcome> {
     let mut outs = q.take_out().expect("the queue's output");
-    let reason = forseti::WaitReason::MergeWaiting {
-        output: "target".into(),
-        folders: vec!["output:p/private/author/t/target/o1".into()],
-    };
+    let reason = forseti::WaitReason::Threads;
     let mut out = frame(
         q,
         runner,
@@ -111,7 +108,7 @@ async fn cancelled(
 }
 
 // [D] (the two test runs of 2026-12-23, ended by a signal 9 at the first hello after the laptop slept): a job is refused
-// for a merge, offered again with the same attempt number, and runs; its link is lost and comes back in its grace. The
+// for busy threads, offered again with the same attempt number, and runs; its link is lost and comes back in its grace. The
 // attempt runs on: no `cancel`, and the job ends with its own result
 #[test]
 fn a_refused_offer_marks_no_stop_for_the_attempt_that_takes_its_number() {
@@ -124,14 +121,9 @@ fn a_refused_offer_marks_no_stop_for_the_attempt_that_takes_its_number() {
             assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
             let first = current(&q, "x1");
             refused(b, &q, "r1", &first, 101);
-            frame(
-                &q,
-                "r1",
-                Frame::OutputsFree {
-                    folders: vec!["output:p/private/author/t/target/o1".into()],
-                },
-                102,
-            );
+            // a core comes free there: the runner held and fills again
+            read_room(&q, "r1", 8000, true, 102);
+            read_room(&q, "r1", 8000, false, 102);
             pull_now(&q, "r1", 103);
             let r = runs_on(&q, "r1", 103);
             assert_eq!(r.attempt, first.attempt, "a refused offer was no start");

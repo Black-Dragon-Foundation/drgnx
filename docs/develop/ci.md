@@ -24,7 +24,7 @@ only those workflows used stay under `.github/ci/` until the local replacements 
 ## The dev profile
 
 Every stage that builds the workspace in the dev profile (clippy, build, check, nextest, doctest, xtask, and the conformance shards) builds
-one variant of each crate, so a warm folder of the runners' output pool serves them all: the same `CARGO_PROFILE_DEV_DEBUG`
+one variant of each crate, so one build result on the runner serves them all: the same `CARGO_PROFILE_DEV_DEBUG`
 (`line-tables-only`), the same incremental setting and the same cargo features. The workspace `Cargo.toml` sets
 `[profile.dev] debug = "line-tables-only"` for the workspace's own crates, so a cargo run outside the runners builds
 the same variant, and `[profile.dev.package."*"] debug = false`: the dependencies (`"*"` covers the crates that are not workspace members) carry no
@@ -56,11 +56,10 @@ scoped check (`nextest=package(x)`) the share of `build` carries the salt of the
 that salts a share), and a scratch artifact takes the salt of the scope of the stage that keeps its share, so it views the
 scoped folder and not an empty one.
 
-A view carries the seed's manifest and the mtimes of its sources, and a borrow gives each source equal to the manifest those
-mtimes back (docs/develop/sleipnir.md, "Stale mtimes"): a view at an unchanged tree compiles no workspace crate, whichever
-checkout holds the files. `clippy` writes metadata only and is of another share. A stage that keeps its folder takes its own
-folder only when no folder of the share is closer to its tree, else it copies that one; a copy is a shared read, so any
-number of stages copy the folder of `build` at the same time (docs/develop/sleipnir.md, "The output pool").
+A job over a result gets the times of its sources from the manifest of that result: a source equal to the manifest has the time
+that the build saw (docs/develop/sleipnir.md, "The declared outputs"), so a stage at an unchanged tree compiles no workspace
+crate, whichever checkout holds the files. `clippy` writes metadata only and is of another share. Any
+number of stages start from the result of `build` at the same time (docs/develop/sleipnir.md, "The results of builds").
 
 The conformance rows run in three shards, `conformance-1` to `conformance-3`: each shard runs
 `domr --shard K/3 --timings test/conformance/timings.json` (K is the shard's `CONFORMANCE_SHARD`), so each row is in
@@ -115,8 +114,8 @@ With no scope such a stage compiles the workspace, and the reply of `jobs check`
 build less". A gate (`--role gate`, `jobs green`) and a check with no filter always compile the workspace.
 
 A scoped stage has the stage identity of its packages (the scope is in the entry hash), so a pass or a join of the
-workspace stage never answers it, and the reverse. Its pool folder is its own (`outputs-share` gets a suffix from the set),
-because it unifies features its own way: each package set costs one more folder in the pool, and the normal eviction
+workspace stage never answers it, and the reverse. Its results are its own (`outputs-share` gets a suffix from the set),
+because it unifies features its own way: each package set costs one more result, and the normal eviction
 removes the old ones. Where a stage has `scope-features`, only a package with an entry there gets its features; a
 dependency that is not in the filter builds with the features that the selected packages ask of it.
 

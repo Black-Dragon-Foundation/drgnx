@@ -81,7 +81,8 @@ pub use testprogress::{RunningTest, TestProgress};
 /// 28: the results of builds: the frames `results` (hub → runner: the results that jobs need) and `held` (runner → hub:
 /// the results that it has), `derived.start_from` and `derived.result_key` in the `job` frame's spec, `disk_mib` in
 /// `job-waiting`, and
-/// `build_again_max` in the `machine` frame's sizing.
+/// `build_again_max` in the `machine` frame's sizing. The frames of the output pool (`outputs-free`, `demand`,
+/// `settle`) are gone, and so is `merge` in the sizing.
 pub const PROTO_VERSION: u32 = 28;
 
 #[cfg(test)]
@@ -248,7 +249,7 @@ mod tests {
                 over: 9 << 30,
                 holder: "output:pool/p/private/author/sha256%3Aaa/target/o1".into(),
                 holder_bytes: 109 << 30,
-                held_by: forseti::disk::plan::HeldBy::NewestOfStage,
+                held_by: forseti::disk::plan::HeldBy::QueuedJob,
                 family: None,
                 pool: Some(forseti::disk::plan::PoolFolder {
                     id: "output:pool/p/private/author/sha256%3Aaa/target/o1".into(),
@@ -444,22 +445,6 @@ mod tests {
                 })),
             },
             Frame::NoJob { head: None },
-            Frame::Settle {
-                folders: vec![forseti::settle::Why {
-                    folder: "output:p/private/author/t/target/o1".into(),
-                    action: "merge".into(),
-                    reason: "demand".into(),
-                    words: "1 job(s) wait for it".into(),
-                }],
-            },
-            Frame::Demand {
-                folders: vec![forseti::settle::Demand {
-                    folder: "output:p/private/author/t/target/o1".into(),
-                    priority: Priority::P2,
-                    dependents: 3,
-                    waiting: 2,
-                }],
-            },
             Frame::Results {
                 needed: vec![forseti::results::Name::new("j1", "target")],
             },
@@ -902,9 +887,6 @@ mod tests {
                 }),
             },
             Frame::Ceiling { mib: 26_112 },
-            Frame::OutputsFree {
-                folders: vec!["output:p/private/author/t/target/o1".into()],
-            },
             Frame::Ping { at: 7, ms: 7_001 },
             Frame::Pong {
                 at: 8,

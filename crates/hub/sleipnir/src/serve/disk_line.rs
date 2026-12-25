@@ -4,7 +4,7 @@
 /// One layer an attempt ran in, as its release left it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct LayerEnd {
-    /// The folder's register id and the layer's name (`output:…/target/o2/l3`), as the pool's own lines name them.
+    /// The register id of the part (`part:<job>.<attempt>.<output>`).
     pub layer: String,
     /// The bytes its upper folder took at the close.
     pub bytes: u64,
@@ -61,20 +61,20 @@ mod tests {
         let result = serde_json::json!({ "io_mib": 3520, "written_mib": 3400 });
         let layers = [
             LayerEnd {
-                layer: "output:p/target/o2/l3".into(),
+                layer: "part:a3f.1.target".into(),
                 bytes: 2100 * MIB,
                 kept: true,
             },
             LayerEnd {
-                layer: "output:p/objects/o1/l1".into(),
+                layer: "part:a3f.1.objects".into(),
                 bytes: MIB / 2,
                 kept: false,
             },
         ];
         assert_eq!(
             line("a3f.1", "suite", &result, &layers),
-            "sleipnir serve: a3f.1 (suite): disk: read 120 MiB, wrote 3400 MiB; layer output:p/target/o2/l3: 2100 MiB, \
-             kept; layer output:p/objects/o1/l1: 1 MiB, dropped"
+            "sleipnir serve: a3f.1 (suite): disk: read 120 MiB, wrote 3400 MiB; layer part:a3f.1.target: 2100 MiB, \
+             kept; layer part:a3f.1.objects: 1 MiB, dropped"
         );
     }
 

@@ -18,7 +18,6 @@
 //! - [`plan`]: the plan of one pass in six steps, and the version rule;
 //! - [`state`]: the item's lifecycle state, its one transition and its restart table.
 
-pub mod folder;
 pub mod freed;
 pub mod hold;
 pub mod pace;
@@ -30,8 +29,6 @@ pub mod source;
 pub mod state;
 pub mod value;
 
-#[cfg(test)]
-mod folder_tests;
 #[cfg(test)]
 mod freed_tests;
 #[cfg(test)]
@@ -285,29 +282,6 @@ pub struct Pins {
     pub costs: BTreeMap<String, u64>,
 }
 
-/// Which rule of the guard's order for the output pool's folders chose one: the folder holds nothing, no stage borrowed
-/// it, or it is a stage's folder (the newest of each stage is kept to the stop floor, then goes too).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum FolderRule {
-    Empty,
-    NoStage,
-    NotNewest,
-}
-
-impl FolderRule {
-    /// The rule in words.
-    pub fn text(self) -> &'static str {
-        match self {
-            FolderRule::Empty => "it holds nothing",
-            FolderRule::NoStage => "no stage borrowed it",
-            FolderRule::NotNewest => {
-                "it is a stage's folder (an older one first, the newest at the stop floor)"
-            }
-        }
-    }
-}
-
 /// Why an item is evicted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -320,8 +294,6 @@ pub enum Why {
     CacheBudget,
     /// The hub ordered it, for this reason.
     Ordered(String),
-    /// A pool folder went for WHY, and RULE of the folder order chose it.
-    Folder { rule: FolderRule, why: Box<Why> },
 }
 
 impl Why {
@@ -332,7 +304,6 @@ impl Why {
             Why::Quota => "quota".into(),
             Why::CacheBudget => "cache budget".into(),
             Why::Ordered(why) => format!("ordered: {why}"),
-            Why::Folder { rule, why } => format!("{}; {}", why.text(), rule.text()),
         }
     }
 }

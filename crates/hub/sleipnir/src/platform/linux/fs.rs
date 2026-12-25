@@ -31,9 +31,9 @@ pub fn opaque_dir(_b: &saman::Blocking, path: &Path) -> bool {
 }
 
 /// Whether a rootless overlay of a folder of TMP mounts in a user namespace, as podman's `:O` volume does, and the
-/// deepest read-only stack of lower folders that mounts there (the settle scheduler's stack bound,
-/// [`forseti::share::ShareFacts::stack_max`]); none where the kernel refuses the overlay, an error where the probe
-/// failed. One process, run in a folder laid out as a pool folder (`o1` with its `layers/lK/upper` and its `data`): the
+/// deepest read-only stack of lower folders that mounts there
+/// ([`forseti::share::ShareFacts::stack_max`]); none where the kernel refuses the overlay, an error where the probe
+/// failed. One process, run in a folder with the uppers and the lowers that the options name: the
 /// overlay first, then the stacks of [`crate::sync::share::stack_probe_options`], each with the option a real stack of
 /// that depth has.
 pub fn overlay_probe(b: &saman::Blocking, tmp: &Path) -> villa::Result<Option<u32>> {

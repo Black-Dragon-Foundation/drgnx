@@ -33,7 +33,6 @@ pub const SIZING_KEYS: [&str; 27] = [
     "head-wait-windows",
     "owed-share",
     "freeze-max",
-    "merge",
     "history",
     "link",
     "store",
@@ -184,9 +183,6 @@ pub struct SizingSettings {
     pub owed_share: f64,
     /// A job frozen longer than this, seconds, gets the one-job kill and a rerun (`freeze-max`).
     pub freeze_max_s: u64,
-    /// The output pool's settle scheduler: its IO targets, its budget and its stack bound (`merge`, docs/develop/
-    /// sleipnir.md "The settle scheduler").
-    pub merge: crate::settle::Table,
     /// The history's counts (`history`): how many runs each figure reads, the default time, the CPU limit's rules.
     pub history: crate::history::Counts,
     /// The runner link's timers (`link`).
@@ -221,7 +217,6 @@ impl Default for SizingSettings {
             head_wait_windows: 3,
             owed_share: 1.0,
             freeze_max_s: 600,
-            merge: crate::settle::Table::default(),
             history: crate::history::Counts::default(),
             link: Link::default(),
             store: StoreBounds::default(),
@@ -314,8 +309,6 @@ impl SizingSettings {
         // share of the growth to come kept back, a shorter freeze before the one-job kill, a later near end, a larger cache
         // margin and a shorter wait of the head
         take("control", repo.control == self.control, &mut |_| {});
-        // the settle scheduler's disk budget and stack bound are the machine's own, as the controller's targets
-        take("merge", repo.merge == self.merge, &mut |_| {});
         // the history's counts, the link's timers and the store's bounds are the user's and the machine's, never a
         // project's
         take("history", repo.history == self.history, &mut |_| {});

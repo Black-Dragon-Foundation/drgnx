@@ -61,9 +61,8 @@ impl<W: std::io::Write + 'static> Serve<W> {
         if self.ready_due && !self.running("ready") {
             return Duration::ZERO;
         }
-        // an owed settle of the pool folders starts when the one in flight ends (an event); one its class refused waits for
-        // a call's end
-        if self.settle_due && !self.settle_refused && !self.running("settle") {
+        // an owed look at what ended goes now; one its class refused waits for a call's end (an event)
+        if self.look_due && !self.look_refused {
             return Duration::ZERO;
         }
         let now = super::now_s();
@@ -85,14 +84,9 @@ impl<W: std::io::Write + 'static> Serve<W> {
         for s in self.parked.values().filter_map(|p| build_left(p, now)) {
             wait = wait.min(Duration::from_secs(s).max(TICK));
         }
-        // timer: no-event-source: no event says that a disk works again after a file error in the pool folders, or that the
+        // timer: no-event-source: no event says that a disk works again after a file error in the output folders, or that the
         // system gives a thread again; one one-shot deadline, set only while such an error is open ([`Serve::look_later`])
         if let Some(d) = self.look_again {
-            wait = wait.min(d.remaining(super::Instant::now()));
-        }
-        // timer: no-event-source: a deadline the design sets (the longest time that a power loss may take a folder's files);
-        // one one-shot deadline, set only while a pool folder keeps what no sync covered
-        if let Some(d) = self.sync_look() {
             wait = wait.min(d.remaining(super::Instant::now()));
         }
         // Each beat below is a DEBT row of `platform_tests/idle.rs` (its owner plan, and a test that it still beats).

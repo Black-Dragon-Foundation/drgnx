@@ -127,40 +127,28 @@ fn a_job_that_answers_a_pull_is_never_refused_for_memory() {
     .unwrap();
 }
 
-/// [D] (P6 step A) Two jobs end close together. The first end starts the settle of the pool folders (the merges and the
-/// walks); the second end asks for one while it runs. The settle in flight took its list of folders before the second
-/// end, so it may not merge that end's folder: a settle is owed, and it starts when the one in flight ends, with no timer.
+/// [D] Two jobs end close together. The first end starts a removal of what ended; the second asks for one while it runs, and
+/// the one in flight may have passed that end's folder. So another one goes when it ends, with no timer.
 #[test]
-fn a_settle_asked_while_one_runs_runs_when_that_one_ends() {
+fn a_removal_asked_while_one_runs_goes_when_that_one_ends() {
     saman::entry(|b| {
-        let clock = stund::Manual::default();
-        clock.advance(Duration::from_secs(3600));
-        let _clock = clock.on_this_thread();
         let d = tempfile::tempdir().unwrap();
         let (mut s, _out, _, _) = serve(b, d.path());
         hello(b, &mut s);
-        s.hold_call("settle");
-        assert!(s.settle_folders(b) == Next::Go);
-        assert!(
-            s.settle_due,
-            "the settle that a job's end asks for is owed, not dropped"
-        );
+        s.hold_call("gone");
+        assert!(s.look_at_ended() == Next::Go);
+        assert!(s.gone_again, "the removal that a job's end asks for");
         s.end_held_calls();
-        assert_eq!(
-            s.next_wait(),
-            Duration::ZERO,
-            "an owed settle waits for no timer"
-        );
-        assert!(s.tick(b) == Next::Go);
-        assert!(!s.settle_due, "the owed settle ran");
+        assert!(!s.gone_again && !s.running("gone"), "it went");
     })
     .unwrap();
 }
 
-/// [D] (desktop, 2026-12-21) A settle that its class refuses (the class is full) is never lost: it is owed, it waits for a
-/// call's end (an event: no spin while the class is full), and it runs then.
+/// [D] (desktop, 2026-12-21, 2026-12-22: "the `serve-guard` blocking class is full", and the folder stayed) A removal that
+/// its class refuses is never lost, and neither is the scratch that it had: a look is owed, it waits for a call's end (an
+/// event: no spin while the class is full), and it runs then.
 #[test]
-fn a_refused_settle_is_owed_and_runs_when_a_call_ends() {
+fn a_refused_removal_is_owed_and_runs_when_a_call_ends() {
     saman::entry(|b| {
         let clock = stund::Manual::default();
         clock.advance(Duration::from_secs(3600));
@@ -168,9 +156,16 @@ fn a_refused_settle_is_owed_and_runs_when_a_call_ends() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, _out, _, _) = serve(b, d.path());
         hello(b, &mut s);
+        let attempt = d.path().join("attempt");
+        let scratch = std::path::Path::new(platform::OUTPUTS_DIR).join("target");
+        eitri::fs::create_dir_all(b, attempt.join(&scratch)).unwrap();
+        let owed: std::collections::BTreeMap<_, _> =
+            [(attempt.clone(), vec![scratch.clone()])].into();
         let held = s.hold_call("probe");
-        assert!(s.settled(b, Err(villa::Error::refused("the class is full"))) == Next::Go);
-        assert!(s.settle_due, "a refused settle is owed, not lost");
+        let full = villa::Error::refused("the class is full");
+        assert!(s.gone(owed.clone(), Err(full)) == Next::Go);
+        assert!(s.look_due, "a refused removal is owed, not lost");
+        assert_eq!(s.scratch_owed, owed);
         assert_ne!(
             s.next_wait(),
             Duration::ZERO,
@@ -180,44 +175,14 @@ fn a_refused_settle_is_owed_and_runs_when_a_call_ends() {
         assert_eq!(
             s.next_wait(),
             Duration::ZERO,
-            "a call's end lets the owed settle go"
+            "a call's end lets the owed look go"
         );
         assert!(s.tick(b) == Next::Go);
-        assert!(!s.settle_due, "the owed settle ran");
-    })
-    .unwrap();
-}
-
-/// [D] (desktop, 2026-12-22: "the private output folders: the `serve-guard` blocking class is full", and the folder
-/// stayed) The removal of an attempt's scratch that the guard's class refuses is owed, never lost: the
-/// next settle's end gives it to the class again, and the folder goes.
-#[test]
-fn a_refused_scratch_removal_is_owed_and_runs_at_the_next_settle() {
-    saman::entry(|b| {
-        let clock = stund::Manual::default();
-        clock.advance(Duration::from_secs(3600));
-        let _clock = clock.on_this_thread();
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, _out, _, _) = serve(b, d.path());
-        hello(b, &mut s);
-        let attempt = d.path().join("attempt");
-        let target = attempt.join(platform::OUTPUTS_DIR).join("target");
-        eitri::fs::create_dir_all(b, &target).unwrap();
-        let refused = villa::Error::refused("the `serve-guard` blocking class is full");
-        let owed: std::collections::BTreeMap<_, _> = [(
-            attempt.clone(),
-            vec![std::path::Path::new(platform::OUTPUTS_DIR).join("target")],
-        )]
-        .into();
-        assert!(s.scratch_gone(owed.clone(), Err(refused)) == Next::Go);
-        assert_eq!(s.scratch_owed, owed, "a refused removal is owed");
-        assert!(eitri::fs::present(b, &target), "nothing removed yet");
-        assert!(s.settled(b, Ok(super::super::merges::Look::default())) == Next::Go);
         assert!(
-            s.scratch_owed.is_empty(),
-            "the settle's end gave it to the class again"
+            !s.look_due && s.scratch_owed.is_empty(),
+            "the owed look ran"
         );
-        assert!(!eitri::fs::present(b, &target), "the private folder went");
+        assert!(!eitri::fs::present(b, attempt.join(&scratch)));
     })
     .unwrap();
 }

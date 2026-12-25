@@ -761,18 +761,15 @@ pub enum WaitReason {
     /// What the job needs is on no allow-list of its project: each entry that is missing, with the words that name it and
     /// the command that allows it (`ratatoskr jobs allow PROJECT CLASS VALUE`). Never empty.
     NotAllowed(Vec<AllowNeed>),
-    /// Every folder of the stage's output pool is held by a running job (`sleipnir::sync::outputs`); OUTPUT is the
-    /// output's name.
+    /// Every folder of the old output pool for the output OUTPUT was held by a running job. No runner gives this reason now
+    /// (a job starts from a closed result): only old records have it.
     OutputBusy {
         output: String,
     },
-    /// A folder of the stage's output pool has a good layer closed and waits for its merge, and no other folder may be
-    /// taken or made: OUTPUT is the output's name. FOLDERS: the pool folders (their register ids) whose merge lets the
-    /// job start, the demand the hub sends back to the runner's settle scheduler (`demand` frame).
+    /// A folder of the old output pool for the output OUTPUT waited for its merge. No runner gives this reason now: only old
+    /// records have it, and what else they say of it is not read.
     MergeWaiting {
         output: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        folders: Vec<String>,
     },
     /// The result NAME that the job starts from is gone on its runner, for WHY: its build runs again.
     ResultGone {
@@ -786,7 +783,7 @@ pub enum WaitReason {
     },
     /// The result that the job starts from is on this other machine.
     ResultOn(String),
-    /// The runner could not read its output pool's record for the output OUTPUT (an I/O fault): it cannot tell whether a
+    /// The runner could not read the old output pool's record for the output OUTPUT (an I/O fault): it cannot tell whether a
     /// folder is free, so it says so and takes nothing, never "free". Ends at the runner's next state or a job's end there.
     /// No runner gives this reason now (such a job gets a private folder): only old records have it.
     OutputsUnreadable {

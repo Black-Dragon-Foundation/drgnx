@@ -1,7 +1,7 @@
 //! The budget of each role (an author's runs, a gate's runs) inside the owner's quota. Pure: the demands are arguments.
 //!
-//! A role's demand is the bytes of the newest pool folder of each of its stages: the set that step 2 never takes for a
-//! quota ([`super::plan`]). The quota is split in the ratio of the demands, so a role's budget is never below its demand
+//! A role's demand is the bytes of the parts of builds that its queued jobs hold, a set that step 2 never takes for a
+//! quota ([`super::plan`]); what a running job uses is in no figure here. The quota is split in the ratio of the demands, so a role's budget is never below its demand
 //! while the demands fit. There is no setting: nobody asked for one, and the split follows what the roles use.
 
 use std::collections::BTreeMap;

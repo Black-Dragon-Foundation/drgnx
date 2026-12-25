@@ -1116,17 +1116,14 @@ impl Ctx {
         let mut pins = plan_pins(b2, root, hub_pins, live.clone());
         pins.active.extend(running);
         pins.queued.extend(uncollected);
-        // the newest pool folder of each stage is what a queued job of the stage borrows: kept until the stop floor
-        // (the quota and the budgets take every other folder first)
-        // (only a folder of a live toolchain, which a running or queued job names or its output's pool used last: the
-        // folders of an image that was superseded are dead, no job borrows them again, and every step takes them before
-        // any other item)
         let items = reg.items();
-        let pool = outputs::pool_folders(root, &reg, items.iter().map(|i| i.id.as_str()), &pins);
-        pins.newest.extend(pool.kept);
-        pins.dead.extend(pool.dead);
-        pins.roles.extend(pool.roles);
-        pins.cache_roles.extend(pool.cache_roles);
+        // the parts of a superseded toolchain go before any other item, and a job keeps the caches of its role
+        let parts = crate::sync::results::worth(reg.results(), &pins);
+        pins.dead.extend(parts.dead);
+        pins.roles.extend(parts.roles);
+        pins.cache_roles.extend(items.iter().filter_map(|i| {
+            crate::sync::cache::role_of_id(&i.id).map(|role| (i.id.clone(), role))
+        }));
         // a part that a job needs or a build writes on is never taken: a new build waits before that
         let spare = reg.results().spare();
         pins.active.extend(
@@ -1152,7 +1149,6 @@ impl Ctx {
             policy.clean_to = own.clean_to;
             (plan, short) = sg::plan_pass_noted(&reg, &policy, &pass, &pins);
         }
-        name_folder_rules(b2, root, &mut plan);
         plan.extend(old.iter().map(|name| fplan::Evict {
             id: format!("version:{name}"),
             step: 0,
@@ -1553,7 +1549,7 @@ impl<W: Write + 'static> Serve<W> {
                 .map_or(String::new(), |f| format!(", of the clone family {f}"));
             let pool = s.pool.as_ref().map_or(String::new(), |f| {
                 format!(
-                    " The biggest pool folder is {} ({:.1} GB).",
+                    " The biggest part of a build result is {} ({:.1} GB).",
                     f.id,
                     f.bytes as f64 / 1e9
                 )
@@ -1567,6 +1563,17 @@ impl<W: Write + 'static> Serve<W> {
             );
         }
         self.disk.short = short;
+    }
+
+    /// The IO full share of the controller's last look, percent; none where no pressure file was read.
+    pub(super) fn io_pct(&self) -> Option<f64> {
+        self.link.last.as_ref().filter(|l| l.psi).map(|l| {
+            l.pressure
+                .pct
+                .get(&forseti::control::Signal::IoFullSystem)
+                .copied()
+                .unwrap_or(0.0)
+        })
     }
 
     /// The look closed a window (FRESH): a running pass hears its IO full share, the event its pace waits for (R3).
@@ -1723,26 +1730,6 @@ impl<W: Write + 'static> Serve<W> {
                 family: s.holder.as_ref().and_then(|h| h.family.clone()),
             }),
         }
-    }
-}
-
-/// Each pool folder of PLAN (in ROOT) goes for its reason and the rule of the folder order that chose it
-/// ([`fplan::Why::Folder`]): the record and the log say which rule took it, never only the kind of reason.
-pub(super) fn name_folder_rules(b: &saman::Blocking, root: &Path, plan: &mut [fplan::Evict]) {
-    let Ok(reg) = crate::sync::register::Register::open(b, root) else {
-        return;
-    };
-    for e in plan.iter_mut() {
-        let Some(rule) = outputs::removal_class(b, &reg, &e.id) else {
-            continue;
-        };
-        e.why = fplan::Why::Folder(rule, Box::new(e.why.clone()));
-        annall::eline!(
-            "sleipnir serve: the disk guard plans {} (step {}): {}",
-            e.id,
-            e.step,
-            e.why.text()
-        );
     }
 }
 
@@ -1989,7 +1976,7 @@ mod tests {
         .unwrap();
     }
 
-    // [D] pure (`runner pin` on a pool folder, fault 4): the hub's `user` pins reach the plan as the user's, and what a queued
+    // [D] pure (`runner pin` on a part of a result, fault 4): the hub's `user` pins reach the plan as the user's, and what a queued
     // job needs stays a queued pin; over the quota neither goes
     #[test]
     fn the_runner_plans_the_users_pin_apart_from_a_queued_one() {

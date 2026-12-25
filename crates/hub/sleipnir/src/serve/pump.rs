@@ -13,7 +13,6 @@ use super::{
 };
 use crate::jobs::result::RESULT;
 use crate::linux::jobexec::KEY_USE;
-use crate::sync::outputs::Left;
 use forseti::Verdict;
 use forseti::classify::infra;
 use hofr::{Frame, JobRef, MAX_CHUNK};
@@ -944,146 +943,6 @@ impl<W: Write + 'static> Serve<W> {
         Next::Go
     }
 
-    /// A look of the settle (docs/develop/sleipnir.md, "The settle scheduler"): the walks the released pool folders owe
-    /// (the write bits of their files) and the scheduler's facts of the folders, one call on the settle class, never in a
-    /// job's release time (P6 step A: the result goes first). Its end runs the scheduler, whose merges are calls of their
-    /// own ([`Serve::merges_looked`]). A look asked while one runs is owed (`settle_due`): the one in flight took its facts
-    /// before, and its end starts the owed one. After its walks it reads the folders that refusals named: each that a job can
-    /// use now is said to the hub by `outputs-free` ([`Serve::folders_free`]).
-    pub(super) fn settle_folders(&mut self, _b: &saman::Blocking) -> Next {
-        if self.running("settle") {
-            self.settle_due = true;
-            return Next::Go;
-        }
-        self.settle_due = false;
-        let ctx = self.ctx();
-        let running = self.merges.running();
-        let named = self.folder_waits.named();
-        self.call(
-            &calls::SETTLE,
-            "settle",
-            None,
-            move |b| ctx.settle_look(b, &running, named),
-            |s, b, done| s.settled(b, done),
-        )
-    }
-
-    /// A look's end DONE (its walks and facts, or its class's refusal). A refused look is owed again and waits for a
-    /// call's end (`settle_refused`), so it is never lost. After `outputs-free`, the files of the finished layers go
-    /// ([`Serve::remove_gone`]): the folders are free before any of them is deleted.
-    pub(super) fn settled(
-        &mut self,
-        b: &saman::Blocking,
-        done: villa::Result<super::merges::Look>,
-    ) -> Next {
-        let mut look = match done {
-            Ok(look) => look,
-            Err(e) => {
-                annall::eline!("sleipnir serve: the settle is owed again: {e}");
-                self.settle_due = true;
-                self.settle_refused = true;
-                return Next::Go;
-            }
-        };
-        let free = std::mem::take(&mut look.free);
-        // the layer of a job that runs is held by its lease, whose end owes a look by itself; a lock whose start still runs is
-        // in no attempt yet, so it gets a waiter, and that costs one look more at the job's end
-        let leased: Vec<PathBuf> = self
-            .live
-            .values()
-            .filter_map(|l| l.pool.as_ref())
-            .flat_map(Starts::locks)
-            .collect();
-        self.merges.errors_in(&mut look);
-        // the first look that met no file error ends the deadline of the ones before it; a waiter below that cannot start sets
-        // it again, so the clear comes first
-        let failed = |(_, why): &(String, Left)| matches!(why, Left::Failed(_));
-        if !look.left.iter().any(failed) {
-            self.look_again = None;
-        }
-        for (_, why) in &look.left {
-            match why {
-                Left::Held(lock) if leased.contains(lock) => {}
-                Left::Held(lock) => self.wait_output(lock.clone()),
-                // the call that this runner makes for it owes the next look at its end
-                Left::Change => {}
-                Left::Failed(_) => self.look_later(),
-            }
-        }
-        for (phase, id, secs) in &look.walks {
-            annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");
-        }
-        // the scheduler's step on this look's facts: its merges start as calls of their own
-        if self.merges_looked(look) == Next::Stop {
-            return Next::Stop;
-        }
-        // the hub gives back the jobs refused for one of these folders: they are offered again now
-        if self.folders_free(b, free) == Next::Stop {
-            return Next::Stop;
-        }
-        // the scratch still owed (a restart's, or a removal that the guard's class refused) goes now
-        if self.scratch_go() == Next::Stop {
-            return Next::Stop;
-        }
-        if self.results_needed_go() == Next::Stop {
-            return Next::Stop;
-        }
-        self.results_kept()
-    }
-
-    /// The files of what ended removed ([`Ctx::remove_gone`]), on the guard's class (the disk's one remover, at the idle I/O
-    /// class). One at a time: one asked while it runs starts at its end. One that the class refused owes a look again, after
-    /// a call's end, and that look asks for it. A scratch folder whose job ended and that its `job-exec` still holds gets a
-    /// waiter: the end of that process owes the next look.
-    pub(super) fn remove_gone(&mut self) -> Next {
-        if self.running("gone") {
-            self.gone_again = true;
-            return Next::Go;
-        }
-        self.gone_again = false;
-        let ctx = self.ctx();
-        self.call(
-            &calls::GUARD,
-            "gone",
-            None,
-            move |b| ctx.remove_gone(b),
-            |s, _, done| {
-                match done {
-                    Ok((gone, held)) => {
-                        if gone > 0 {
-                            annall::eline!(
-                                "sleipnir serve: outputs-gone: {gone} finished folders removed"
-                            );
-                        }
-                        // a part of a job that runs is held by its start, whose end owes a look by itself
-                        let running: Vec<PathBuf> = s
-                            .live
-                            .values()
-                            .filter_map(|l| l.pool.as_ref())
-                            .flat_map(Starts::locks)
-                            .collect();
-                        let ended: Vec<_> = held
-                            .into_iter()
-                            .filter(|(_, lock)| !running.contains(lock))
-                            .collect();
-                        for (_, lock) in ended {
-                            s.wait_output(lock);
-                        }
-                    }
-                    Err(e) => {
-                        annall::eline!("sleipnir serve: the finished folders wait: {e}");
-                        s.settle_due = true;
-                        s.settle_refused = true;
-                    }
-                }
-                if s.gone_again {
-                    return s.remove_gone();
-                }
-                s.results_held()
-            },
-        )
-    }
-
     /// Attempt KEY's end F: the hub hears what it gives back, its rows and `finished`. The rows go as the writer takes
     /// them ([`Serve::ending_step`]); `finished` follows the last.
     fn finished(&mut self, b: &saman::Blocking, key: &AttemptKey, f: Finished) -> Next {
@@ -1133,7 +992,6 @@ impl<W: Write + 'static> Serve<W> {
     ) -> Next {
         self.forget(key);
         self.end_tries.remove(key);
-        self.ends += 1;
         if self.send(&Frame::Finished {
             r,
             result: std::mem::take(&mut result),
@@ -1142,8 +1000,8 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Stop;
         }
         self.cleanup(b);
-        // the folders it released are owed their walk: it runs now, after the result went and the slot is free
-        if self.settle_folders(b) == Next::Stop {
+        // what the end left goes on record or away now, after the result went and the slot is free
+        if self.look_at_ended() == Next::Stop {
             return Next::Stop;
         }
         // a job's end is a disk event: a pass when a budget is over or the disk is low

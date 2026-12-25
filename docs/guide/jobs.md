@@ -123,9 +123,7 @@ snapshot, whatever you edit meanwhile.
 first, then the shortest expected job (`3rd of 7 (priority gate, then shortest first); the head is x1h, it needs 8000
 MiB`; fairness between projects moves a job a little at placement). The expected time of a job is the one on the
 machine it waits for (the machine whose refusal holds it), and the head's need is what that machine said it lacks; the
-list and the scheduler use one order. `ratatoskr jobs why J` of a job that waits for a merge of an output folder says
-what the runner's settle scheduler decided for that folder, and why (`the merge of F on R: wait (4 merge(s) run,
-the most at once (max))`). Under a machine it shows its notes: the btrfs
+list and the scheduler use one order. Under a machine it shows its notes: the btrfs
 allocation with an alarm line when under 4 GiB is unallocated (`runner disk` shows the balance
 command). A job that waits for disk space says "the disk is below its
 floor"; while a disk pass runs, it adds the step of the pass and how much it frees (`step 2, freeing 12.5 GB`).
@@ -134,8 +132,8 @@ When no machine can take a job because of a missing device, `jobs why` names eac
 `desktop: no /dev/kvm; local: no /dev/kvm, gpu`.
 
 A stuck job's stop leaves a report, `<hub state>/reports/<time>-<job>.txt`, and sends one notice that names the job, the
-rule and the report. Under this machine the view also shows the output pool (each output folder with its size and how
-long it has been idle: `output pool/…: 2048 MiB, idle 3d`). A job that runs in the hub's own process tree (a
+rule and the report. Under this machine the view also shows the parts of build results (each with its size and how
+long it has been idle: `output part:JOB.1.target: 2048 MiB, idle 3d`). A job that runs in the hub's own process tree (a
 session's, a sealed or keyed one, a server) starts only when this machine's runner `local` has room for it by its
 controller's last state, the same room that runner gives its own jobs; while it waits, `jobs why J` names what the
 controller says (its state, or the memory the job needs and the memory free for jobs). The laptop's own rules hold

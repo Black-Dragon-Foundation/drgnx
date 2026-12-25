@@ -34,6 +34,7 @@ mod control_link;
 mod copies;
 pub mod disk;
 mod disk_line;
+mod ended;
 mod frame_loop;
 mod give_back;
 #[cfg(any(test, feature = "fake-platform"))]
@@ -45,7 +46,6 @@ mod listing;
 // they wait on the words of the OS's watch (`watch::heard`): inotify
 #[cfg(all(test, target_os = "linux"))]
 mod loop_tests;
-mod merges;
 mod net_link;
 pub mod outbox;
 mod parallel;
@@ -379,7 +379,7 @@ impl Drop for CleanEnd {
 
 /// How long an attempt whose units were listed waits for the hub's plan before it runs as it is, seconds.
 const UNITS_WAIT_S: u64 = 60;
-/// How long after a look of the pool folders that met a file error the next one starts ([`Serve::settled`]).
+/// How long after a look at what ended met a file error the next one starts ([`Serve::look_later`]).
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
 /// An attempt ready to launch: everything `start` made of it. One that keeps pass records per unit waits parked with
@@ -573,8 +573,6 @@ pub struct Serve<W: Write + 'static> {
     /// Attempts between the listing and the run: waiting for the hub's plan, building, hashing ([`phase::Phase`], whose
     /// `transition` is the one writer of its state).
     parked: BTreeMap<(String, u32), phase::Phase<Box<Prepared>>>,
-    /// The jobs given back to the hub because they wait for an output folder, and the folders they named ([`give_back`]).
-    folder_waits: give_back::FolderWaits,
     /// The hub's attaches that got no answer (a blocking class was full, or the read failed), by attempt: asked again at
     /// each tick until one is answered. Never kept past this `serve`: the hub attaches again at its next hello.
     owed_attach: BTreeMap<(String, u32), (JobRef, u64)>,
@@ -612,22 +610,19 @@ pub struct Serve<W: Write + 'static> {
     /// Whether a look at the machine is due now (an admission, a refusal or an end asks for it: the look finds the change
     /// and the `state` frame goes).
     ready_due: bool,
-    /// A settle of the pool folders (the merges and the walks they owe) is due: a job ended while one ran, so the one in
-    /// flight may not hold that job's folder. The end of the one in flight starts it (an event, no timer).
-    settle_due: bool,
-    /// The owed settle's class refused it (full): it waits for a call's end, an event, and is never lost.
-    settle_refused: bool,
-    /// When the next look of the pool folders is due because an act of the last one met a file error, or because
+    /// A look at what ended is due ([`ended`]): `serve` started, an attempt left the live map, or a lock came free.
+    look_due: bool,
+    /// The class refused what the look asked for (full): it waits for a call's end, an event, and is never lost.
+    look_refused: bool,
+    /// When the next look at what ended is due because an act of the last one met a file error, or because
     /// a waiter's thread could not start; none while no such error is open. One for the runner, not one for each folder
     /// ([`Serve::look_later`]).
     look_again: Option<stund::Deadline>,
     /// The scratch of closed attempts still to remove: the names in each attempt's folder ([`attempts::scratch`]). A
-    /// removal takes all of it ([`Serve::scratch_go`]), and one that the guard's class refused (full) puts it back.
-    scratch_owed: BTreeMap<PathBuf, Vec<PathBuf>>,
+    /// removal takes all of it ([`Serve::remove_gone`]), and puts back what a full class or a file error kept.
+    scratch_owed: ended::Scratch,
     /// What the hub said and heard of the results of builds.
     results: results::Link,
-    /// The settle scheduler's executor: its budget and the merge calls in flight (their one owner).
-    merges: merges::Merges,
     /// An offer was refused for the work disk's health (read-only, btrfs with no space to allocate) and no offer was admitted
     /// since: every disk event reports the disk, so the hub hears when the disk is fine again (an event, never a timer).
     health_owed: bool,
@@ -681,8 +676,6 @@ pub struct Serve<W: Write + 'static> {
     item_waits: BTreeSet<String>,
     /// The lock files of output folders that have a waiter ([`Serve::wait_output`]): one each at most.
     output_waits: BTreeSet<PathBuf>,
-    /// How many attempts this `serve` told the hub `finished` ([`Serve::give_back`] reads whether one ended since a choice).
-    ends: u64,
     /// A removal of the finished folders was asked while one ran: its end starts the next ([`Serve::remove_gone`]).
     gone_again: bool,
     /// The lock of the runner folder for this hub, held for this `serve`'s life ([`starting`]).
@@ -818,7 +811,6 @@ impl<W: Write + 'static> Serve<W> {
             live: BTreeMap::new(),
             units_ask: BTreeMap::new(),
             parked: BTreeMap::new(),
-            folder_waits: give_back::FolderWaits::default(),
             owed_attach: BTreeMap::new(),
             hello: false,
             sizing,
@@ -837,12 +829,11 @@ impl<W: Write + 'static> Serve<W> {
             watch_off: None,
             link,
             ready_due: false,
-            settle_due: false,
-            settle_refused: false,
+            look_due: false,
+            look_refused: false,
             look_again: None,
             scratch_owed: BTreeMap::new(),
             results: results::Link::default(),
-            merges: merges::Merges::new(),
             health_owed: false,
             dirty: BTreeSet::new(),
             unit_dirty: BTreeSet::new(),
@@ -867,7 +858,6 @@ impl<W: Write + 'static> Serve<W> {
             presence: Default::default(),
             item_waits: BTreeSet::new(),
             output_waits: BTreeSet::new(),
-            ends: 0,
             gone_again: false,
         };
         if let Some(i) = &s.cfg.island {
@@ -915,7 +905,7 @@ impl<W: Write + 'static> Serve<W> {
                 .filter(|f| f.collected() && f.state != AttemptState::Running)
                 .map(|f| (f.dir.clone(), attempts::scratch(&f.meta))),
         );
-        self.settle_due |= !self.scratch_owed.is_empty();
+        self.look_due = true;
         self.take_running(found, lent);
     }
 
@@ -1088,7 +1078,6 @@ impl<W: Write + 'static> Serve<W> {
                 Next::Go => self.job_waiting(yes, head),
                 stop => stop,
             },
-            Frame::Demand { folders } => self.demand_told(b2, folders),
             Frame::SyncHave {
                 r,
                 repo,
@@ -1208,7 +1197,6 @@ impl<W: Write + 'static> Serve<W> {
         self.hello = true;
         // the jobs refused for an earlier link are no more (a restart has none: they are in memory)
         self.link.forget_waits();
-        self.folder_waits.clear();
         self.telemetry_start(b);
         self.net_start();
         let (ctx, held) = (self.ctx(), self.held());
@@ -1282,12 +1270,8 @@ impl<W: Write + 'static> Serve<W> {
         if self.results_held() == Next::Stop {
             return Next::Stop;
         }
-        // a new link hears the settle scheduler's whole view: the hub's copy is this frame's, never an older link's
-        if self.merges_view_sent() == Next::Stop {
-            return Next::Stop;
-        }
-        // a walk a stopped runner left owed (a folder settling) runs now
-        if self.settle_folders(b) == Next::Stop {
+        // what ended while no link was up goes on record or away now
+        if self.look_at_ended() == Next::Stop {
             return Next::Stop;
         }
         // the pool its running jobs hold tokens of is this `serve`'s again
@@ -1398,8 +1382,6 @@ impl<W: Write + 'static> Serve<W> {
         if self.looked(&m, s.read, s.pressure, s.slots, s.disk) == Next::Stop {
             return Next::Stop;
         }
-        // the settle scheduler's quiet band follows the same look's IO pressure
-        self.merges_pressure_looked();
         // the pool after the controller: its token total of this look sizes the fifos (5.3.4); memory is the controller's
         // start rule alone, never a second gate on tokens (5.3.3, 5.7)
         self.pool_tick(&m);
@@ -1662,7 +1644,7 @@ impl<W: Write + 'static> Serve<W> {
                     Ok(closed) => {
                         s.cleanup(b);
                         s.scratch_owed.extend(closed);
-                        return s.scratch_go();
+                        return s.remove_gone();
                     }
                     Err(e) => annall::eline!("sleipnir serve: the kept results: {e}"),
                 }
@@ -1737,7 +1719,6 @@ impl<W: Write + 'static> Serve<W> {
         let Some(l) = self.find(r) else {
             // no attempt here: the hub withdraws a job this runner refused (it was stopped, ended or placed elsewhere), so
             // its wait row goes with the hub's word, and the room that says so is read at once; the wait's timer ends
-            self.folder_waits.withdrawn(&r.job);
             if self.link.released(&r.job) {
                 self.ready_due = true;
             }
@@ -1789,17 +1770,16 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// Attempt KEY is no longer live here (its end was sent, it was collected, or its end was given up): the one way out of
-    /// the live map. A settle is owed with it: whatever pool layer its lease held (a cancel, a launch that failed, an end
-    /// given up, an attempt taken back at a restart with no lease) is let go with the lease's lock, and the settle closes
-    /// it and merges or drops what waits on it ([`crate::sync::outputs::Pool::end_layers`]).
+    /// the live map. A look is owed with it: the parts that it held (a cancel, a launch that failed, an end given up) are let
+    /// go with their locks, and the look removes those that no result has ([`Serve::look_at_ended`]).
     pub(super) fn forget(&mut self, key: &calls::AttemptKey) {
         self.live.remove(key);
-        self.settle_due = true;
+        self.look_due = true;
     }
 
     /// The hub collected attempt R: its record is closed in its folder (on the control class, the same
     /// [`forseti::attempt::Attempt::step`] as [`Serve::attempt_step`]: a kept attempt is no longer live), then it goes
-    /// from here, the cleanup runs, and its scratch goes ([`Serve::scratch_go`]).
+    /// from here, the cleanup runs, and its scratch goes ([`Serve::remove_gone`]).
     /// A record that is closed already (a reaped attempt) takes no second close.
     fn done(&mut self, r: &JobRef) -> Next {
         use forseti::attempt::Event;
@@ -1834,7 +1814,7 @@ impl<W: Write + 'static> Serve<W> {
                     s.forget(&key);
                     s.cleanup(b);
                     s.scratch_owed.insert(at, scratch);
-                    s.scratch_go()
+                    s.remove_gone()
                 }
                 Ok(Some(Err(why))) => {
                     annall::eline!("sleipnir serve: done for {r:?}: {why}");
@@ -1852,55 +1832,6 @@ impl<W: Write + 'static> Serve<W> {
                 }
             },
         )
-    }
-
-    /// The owed scratch of closed attempts removed, on the guard's class (the disk's one remover): the hub has the results,
-    /// and no later job reads a scratch folder. The log, the result and the records stay for their `keep` (desktop: the
-    /// private `target` folders of collected jobs held 75 GiB for a day, and later seven `tmp` folders held 16 GB each).
-    fn scratch_go(&mut self) -> Next {
-        let owed = std::mem::take(&mut self.scratch_owed);
-        if owed.is_empty() {
-            return Next::Go;
-        }
-        let again = owed.clone();
-        self.call(
-            &calls::GUARD,
-            "scratch",
-            None,
-            move |b| {
-                for (dir, names) in &owed {
-                    for name in names {
-                        match crate::sync::guard::remove_beneath(b, dir, name) {
-                            Ok(()) => {}
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                            Err(e) => annall::eline!(
-                                "sleipnir serve: {}: its scratch `{}`: {e}",
-                                dir.display(),
-                                name.display()
-                            ),
-                        }
-                    }
-                }
-            },
-            move |s, _, done| s.scratch_gone(again, done),
-        )
-    }
-
-    /// The end DONE of the removal of the scratch OWED. One that the guard's class refused (it is full) is owed again, and
-    /// the next settle's end gives it to the class: nothing is lost and no timer waits.
-    fn scratch_gone(
-        &mut self,
-        owed: BTreeMap<PathBuf, Vec<PathBuf>>,
-        done: villa::Result<()>,
-    ) -> Next {
-        if let Err(e) = done {
-            annall::eline!(
-                "sleipnir serve: the scratch of {} ended attempts is owed to the next settle: {e}",
-                owed.len()
-            );
-            self.scratch_owed.extend(owed);
-        }
-        Next::Go
     }
 
     /// A key for a started attempt of ours goes to its job helper, now or once the helper listens; it is never
@@ -2176,24 +2107,7 @@ impl<W: Write + 'static> Serve<W> {
         if self.pump(b, check_units) == Next::Stop {
             return Next::Stop;
         }
-        // the deadline of a look that met a file error ([`Serve::settled`]) passed: one look is owed, and it may start the
-        // merges that met one
-        if self.look_again.is_some_and(|d| d.passed(Instant::now())) {
-            self.look_again = None;
-            self.merges.try_again();
-            self.settle_due = true;
-            self.settle_refused = false;
-        }
-        // a folder waited too long for the sync that covers its files: one look is owed, and it starts that sync
-        if self.sync_look().is_some_and(|d| d.passed(Instant::now())) {
-            self.settle_due = true;
-        }
-        // an owed settle of the pool folders (a job ended while one ran): the one in flight ended, so it starts now
-        if self.settle_due
-            && !self.settle_refused
-            && !self.running("settle")
-            && self.settle_folders(b) == Next::Stop
-        {
+        if self.look_tick() == Next::Stop {
             return Next::Stop;
         }
         // timer: no kernel event says that the measured use of a started attempt changed (`memory.current` does not

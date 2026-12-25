@@ -6,7 +6,7 @@
 //! 1. below the stop floor `S`: everything not active or user-pinned, lowest value first, no `min-age`; a queued job's
 //!    pin goes after every unpinned item, and `never` items last of all;
 //! 2. over the owner's quota: the free items, the cheap to make again first (a running job's item, a queued job's pin,
-//!    a user's pin, a stage's newest pool folder and an item within its `min-age` stay: placement spec §7.2); in a
+//!    a user's pin and an item within its `min-age` stay: placement spec §7.2); in a
 //!    class the role most over its budget first ([`super::roles`]);
 //! 3. below `F_low`: the classes over their share first, then every kind in its style's order, until `F_high`, never
 //!    under the reserve; `never` items are skipped;
@@ -54,17 +54,14 @@ pub struct PlanPins {
     pub active: BTreeSet<String>,
     pub queued: BTreeSet<String>,
     pub user: BTreeSet<String>,
-    /// Items that nothing can use again (a pool folder of a toolchain that was superseded): every step takes them before
+    /// Items that nothing can use again (a part of a build of a toolchain that was superseded): every step takes them before
     /// any other item, whatever their value. A pin still holds them.
     pub dead: BTreeSet<String>,
-    /// The newest pool folder of each stage: what the next queued job of the stage borrows. It yields as a queued job's pin
-    /// does (only to the stop floor), and a [`Shortfall`] names it as such.
-    pub newest: BTreeSet<String>,
-    /// The role of each pool folder (by id) whose id names one: the runner reads it from the folder's partition. It orders
+    /// The role of each part of a build (by id): the runner reads it from the partition of its result. It orders
     /// step 2 (the role that is most over its budget gives first, [`super::roles`]) and names the role of a [`Holder`].
     pub roles: BTreeMap<String, Role>,
     /// The role of each cache (by id) whose id names one (`cache:cache/<project>/<trust>/<role>/<name>`): step 2 never takes
-    /// a cache with a declared budget while a running or queued job of its role holds a pool folder.
+    /// a cache with a declared budget while a running or queued job of its role holds a part.
     pub cache_roles: BTreeMap<String, Role>,
     /// The measured cost (whole seconds) of each artifact copy by its id, from the hub ([`super::Pins::costs`]): the plan
     /// values such an item by it in place of its kind's prior.
@@ -80,8 +77,6 @@ pub enum HeldBy {
     Running,
     /// A queued job will need it.
     QueuedJob,
-    /// It is the newest pool folder of its stage: the next job of the stage borrows it.
-    NewestOfStage,
     /// The user pinned it.
     UserPin,
     /// It was used within its kind's `min-age`.
@@ -96,9 +91,6 @@ impl HeldBy {
         match self {
             HeldBy::Running => "a running job uses it",
             HeldBy::QueuedJob => "a queued job needs it",
-            HeldBy::NewestOfStage => {
-                "it is the newest folder of its stage, kept for the stage's next job"
-            }
             HeldBy::UserPin => "you pinned it",
             HeldBy::Young => "it was used within its min-age",
             HeldBy::BlobStore => "the blob store goes by its sweep only",
@@ -142,8 +134,6 @@ pub enum Why {
     /// Named outside the six steps: the user's `reclaim`, an older version ([`versions_to_drop`]), a build dir from
     /// before the output pool. The words say which.
     Ordered(String),
-    /// A pool folder that goes for the inner reason, and the rule of the folder order that chose it.
-    Folder(super::FolderRule, Box<Why>),
 }
 
 impl Why {
@@ -157,7 +147,6 @@ impl Why {
             Why::Age => "past max-age".into(),
             Why::Keep => "past keep".into(),
             Why::Ordered(why) => why.clone(),
-            Why::Folder(rule, why) => format!("{}; {}", why.text(), rule.text()),
         }
     }
 }
@@ -360,8 +349,7 @@ impl<'a> Cand<'a> {
         Cand {
             per_gb: value(e, now, &k).per_gb,
             user: names(&pins.user, &e.item.id),
-            // the newest pool folder of a stage yields as a queued job's pin does
-            queued: names(&pins.queued, &e.item.id) || names(&pins.newest, &e.item.id),
+            queued: names(&pins.queued, &e.item.id),
             dead: names(&pins.dead, &e.item.id),
             young: age < k.min_age_s,
             newest: newest.contains(e.item.id.as_str()),
@@ -390,7 +378,7 @@ impl<'a> Cand<'a> {
 }
 
 /// What holds item E out of step 2, from the pins and the candidates: the order is the plan's own (a running job's use
-/// first, then the user's pin, the newest folder of its stage, a queued job's pin, the blob store, its `min-age`). An item
+/// first, then the user's pin, a queued job's pin, the blob store, its `min-age`). An item
 /// that none of these holds is not in the plan's way: it never reaches here.
 fn held_by(e: &Entry, pins: &PlanPins, cands: &[Cand]) -> HeldBy {
     real_hold(e, pins, cands).unwrap_or(HeldBy::Running)
@@ -404,8 +392,6 @@ fn real_hold(e: &Entry, pins: &PlanPins, cands: &[Cand]) -> Option<HeldBy> {
         Some(HeldBy::Running)
     } else if names(&pins.user, id) {
         Some(HeldBy::UserPin)
-    } else if names(&pins.newest, id) {
-        Some(HeldBy::NewestOfStage)
     } else if names(&pins.queued, id) {
         Some(HeldBy::QueuedJob)
     } else if e.item.kind == ItemKind::Blobs {
@@ -487,7 +473,7 @@ fn merge<'c, 'a>(list: Vec<&'c Cand<'a>>) -> Vec<&'c Cand<'a>> {
 }
 
 /// How far over its budget the role of a pool folder is, in bytes (0 for an item that is no pool folder, negative when the
-/// role is under its budget): the QUOTA is split by what the roles' newest folders hold ([`super::roles::role_budgets`]),
+/// role is under its budget): the QUOTA is split by what the queued jobs of each role hold ([`super::roles::role_budgets`]),
 /// and the bytes of each role are those of its pool folders.
 fn role_overage<'a>(
     cands: &'a [Cand],
@@ -502,7 +488,7 @@ fn role_overage<'a>(
         };
         *used.entry(*role).or_default() += c.e.item.bytes;
         let held = demand.entry(*role).or_default();
-        if pins.newest.contains(c.id()) {
+        if c.queued {
             *held += c.e.item.bytes;
         }
     }
@@ -685,8 +671,7 @@ impl<'p> Run<'p> {
         }
     }
 
-    /// Step 2: over the owner's quota: the free items go, `never` last: not active, not pinned, not queued, not the newest
-    /// folder of a stage, not used within the `min-age`; the ones that are cheap to make again first, and in a class the
+    /// Step 2: over the owner's quota: the free items go, `never` last: not active, not pinned, not queued, not used within the `min-age`; the ones that are cheap to make again first, and in a class the
     /// role that is most over its budget first ([`super::roles`]). What holds an item stays, and a quota that the free
     /// items cannot meet is told ([`Shortfall`]): the working set is bigger than the quota. Then only the dead items go
     /// for it: a live item removed for a quota that stays unmet is lost for nothing.

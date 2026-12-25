@@ -341,22 +341,6 @@ impl Ctx {
         })
     }
 
-    /// The output pool of this runner, with the disk policy's numbers (`max-folders`, `share-copy-cap`) and the settle
-    /// scheduler's stack bound (`jobs.sizing.merge`).
-    pub(super) fn pool(&self, b: &saman::Blocking) -> Option<outputs::Pool> {
-        let (max, copy_cap) = platform::pool_limits(&self.disk_policy(b));
-        match outputs::Pool::open(b, &self.cfg.root, max) {
-            Ok(p) => Some(
-                p.with_copy_cap(copy_cap)
-                    .with_merge(self.sizing.merge.settings.clone()),
-            ),
-            Err(e) => {
-                annall::eline!("sleipnir serve: the output pool: {e}");
-                None
-            }
-        }
-    }
-
     /// What the runner did for the attempt's outputs, kept in its folder (its restart story: the folder is the memory)
     /// and logged with the attempt's folders, so a cold build always has its reason ([`outputs::Lend`]).
     pub(super) fn record_lend(
@@ -380,97 +364,6 @@ impl Ctx {
                 AsRef::<[u8]>::as_ref(&serde_json::to_vec(fact).unwrap_or_default()),
             ),
         );
-    }
-
-    /// One look of the settle (docs/develop/sleipnir.md, "The settle scheduler"): the walks the released folders owe
-    /// ([`outputs::Pool::settle_writable`]: each gives its files their write bits, `outputs-writable` with its seconds),
-    /// then the scheduler's facts of the folders ([`outputs::Pool::settle_facts`]; RUNNING: the merge calls in flight), and
-    /// which of the folders NAMED in refusals a job can use now.
-    pub(super) fn settle_look(
-        &self,
-        b: &saman::Blocking,
-        running: &BTreeMap<String, bool>,
-        named: Vec<String>,
-    ) -> super::merges::Look {
-        use forseti::phase_row::name;
-        self.pool(b).map_or_else(
-            || super::merges::Look {
-                left: named
-                    .iter()
-                    .map(|id| {
-                        let words = "the output pool could not be read".to_string();
-                        (id.clone(), outputs::Left::Failed(words))
-                    })
-                    .collect(),
-                ..Default::default()
-            },
-            |mut pool| {
-                let walks = pool
-                    .settle_writable(b)
-                    .into_iter()
-                    .map(|(id, secs)| (name::OUTPUTS_WRITABLE, id, secs))
-                    .collect();
-                let (folders, stack_probe, undurable) = pool.settle_facts(b, running);
-                let (mut free, mut left) = (vec![], pool.take_left());
-                for id in &named {
-                    match pool.comes_soon(b, id) {
-                        None => free.push(id.clone()),
-                        Some(why) => left.push((id.clone(), why)),
-                    }
-                }
-                super::merges::Look {
-                    walks,
-                    free,
-                    left,
-                    folders,
-                    stack_probe,
-                    undurable,
-                }
-            },
-        )
-    }
-
-    /// The end of folder ID's layers, one merge call ([`outputs::Pool::merge_folder`]): STOP, set by the scheduler's
-    /// `yield`, ends it between two entries. None: nothing to end, or no pool.
-    pub(super) fn merge_one(
-        &self,
-        b: &saman::Blocking,
-        id: &str,
-        stop: &std::sync::atomic::AtomicBool,
-    ) -> Option<(outputs::Finish, forseti::settle::Tally)> {
-        let mut pool = self.pool(b)?;
-        pool.merge_folder(b, id, &|| stop.load(std::sync::atomic::Ordering::Relaxed))
-    }
-
-    /// The files that no sync covered written to the disk, of the pool folder ONLY or of each one, then each folder's record
-    /// takes it (the reboot rule, [`outputs::durable::sync_durable`]).
-    pub(super) fn sync_durable(
-        &self,
-        b: &saman::Blocking,
-        only: Option<&str>,
-    ) -> villa::Result<outputs::durable::Synced> {
-        outputs::durable::sync_durable(b, &self.cfg.root, only)
-    }
-
-    /// The files of what ended removed: the output pool's finished layers ([`outputs::Pool::remove_gone`]), the folders of
-    /// given-back attempts ([`crate::sync::guard::empty_aside`]), the scratch folders that no job holds
-    /// ([`outputs::end_scratches`]) and the parts that no result has ([`crate::sync::results::sweep`]). How many folders, and
-    /// the ones that someone still holds: the id and the lock file of each.
-    pub(super) fn remove_gone(&self, b: &saman::Blocking) -> (usize, Vec<(String, PathBuf)>) {
-        let layers = self.pool(b).map_or(0, |mut pool| pool.remove_gone(b));
-        match Register::open(b, &self.cfg.root) {
-            Ok(mut reg) => {
-                let aside = crate::sync::guard::empty_aside(b, &mut reg);
-                let (scratches, mut held) = outputs::end_scratches(b, &mut reg);
-                let swept = crate::sync::results::sweep(b, &mut reg);
-                held.extend(swept.held);
-                (layers + aside + scratches + swept.gone, held)
-            }
-            Err(e) => {
-                annall::eline!("sleipnir serve: the ended folders stay: {e}");
-                (layers, vec![])
-            }
-        }
     }
 
     /// Ends an attempt that couldn't start: `infra: REASON` (setup, or the pack's refusal), WHY in its log.

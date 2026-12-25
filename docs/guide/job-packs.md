@@ -333,17 +333,16 @@ A project adds its own under `.drgnx/presets/NAME.toml` (same schema); one of th
 
 ### Reused output folders
 
-The output folders a preset declares are **pooled** on a runner: a job borrows a folder an earlier job built in, so
-the tool rebuilds only what changed (a gate never borrows an author's folder, and a folder tied to lock files is
-reused only for the same lock files). When every folder is in use the job waits, and `jobs why` says which output.
+What a build leaves in the output folders that its preset declares is kept on the runner as the **result** of that build. A
+result never changes. The next build of the same stage starts from the newest result of its share, so the tool rebuilds only
+what changed (a gate never reads what an author built, and an output tied to lock files is read only for the same lock
+files). Any number of jobs start from one result at once, and no job waits for another one's folder.
 A stage that must always build from scratch sets `outputs-pool = false`. A job with keys always gets fresh folders.
 
-A stage takes its own last folder first, then a folder no stage has claimed. Stages whose builds are alike can name one
-`outputs-share = "NAME"`: a free folder that a stage of the same NAME built in comes before a new, cold folder, and when it is
-closer to the job's tree than the stage's own last folder (the stage that just built this tree) the job starts a new folder
-as a copy of it, so it compiles only what its own stage adds. A stage that names no share is its own share. A new folder copies a folder of its own
-share only, never the folder of another share. Any number of jobs may copy one folder at once. drgnx's `build`,
-`nextest` and `doctest` share `compiled`; `clippy` and `check` share `metadata`. `jobs why` names, for each attempt, the folder its runner lent and the rule that chose it.
+Stages whose builds are alike can name one `outputs-share = "NAME"`: a build starts from the newest result that a stage of
+the same NAME left, so it compiles only what its own stage adds. A stage that names no share is its own share. drgnx's
+`build`, `nextest` and `doctest` share `compiled`; `clippy` and `check` share `metadata`. `jobs why` names, for each attempt,
+the result that it started from.
 
 `outputs-mode = "scratch"` (default `keep`) on a stage or a command artifact that names an `outputs-share`: the job owns no
 folder. It runs over a view of the newest folder of its share, and the view is dropped at its end, whatever the verdict; the

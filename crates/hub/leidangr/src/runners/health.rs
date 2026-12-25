@@ -282,13 +282,13 @@ mod tests {
         Verdict::Infra(why.into())
     }
 
-    // [D] pure (desktop, 2026-12-21: "serve's `settle` runs for 6x s" was a settle that waited behind the disk guard in
+    // [D] pure (desktop, 2026-12-21: a removal "runs for 6x s" that waited behind the disk guard in
     // its class's queue): the WARN says the run time and the queue time apart, a call not started yet says that it waits,
     // and the bound counts both
     #[test]
     fn a_slow_call_names_its_queue_time_apart_from_its_run_time() {
         let call = |age_ms, queued_ms, call| hofr::SlowCall {
-            label: "settle".into(),
+            label: "gone".into(),
             attempt: None,
             age_ms,
             queued_ms,

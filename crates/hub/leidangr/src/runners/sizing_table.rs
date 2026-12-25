@@ -53,7 +53,7 @@ fn merge(base: &mut Value, over: &Value) {
 
 /// A loop's table TABLE put over BASE, key by key: the controller's targets (`[jobs.sizing.control]`: `dedicated`, `away`
 /// and `present`, each with its stages `hold`, `slow`, `shed` and `freeze` of signal names and percents, its `disk-freeze`
-/// and its `runner-weight`) and the settle scheduler's (`[jobs.sizing.merge]`).
+/// and its `runner-weight`).
 fn table_from<T: serde::Serialize + serde::de::DeserializeOwned>(
     base: &T,
     table: &Value,
@@ -76,6 +76,12 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
         if DEAD_KEYS.contains(&k.as_str()) {
             return Err(at(
                 "the machine's controller replaced this key (the allocator design, step 9): remove it".into(),
+            ));
+        }
+        if k == "merge" {
+            return Err(at(
+                "the results of builds replaced the output pool, and nothing merges now: remove it"
+                    .into(),
             ));
         }
         match k.as_str() {
@@ -104,7 +110,6 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "max-job-mib" => s.max_job_mib = Some(whole(v).map_err(at)?.max(1)),
             "runaway-margin-mib" => s.runaway_margin_mib = whole(v).map_err(at)?,
             "control" => s.control = table_from(&s.control, v).map_err(at)?,
-            "merge" => s.merge = table_from(&s.merge, v).map_err(at)?,
             "history" => s.history = table_from(&s.history, v).map_err(at)?.sane(),
             "link" => s.link = table_from(&s.link, v).map_err(at)?.sane(),
             "store" => s.store = table_from(&s.store, v).map_err(at)?.sane(),

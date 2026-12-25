@@ -513,20 +513,11 @@ impl Queue {
     }
 
     /// What runner NAME holds that its refusals named may have changed (an attempt finished there, or it fills again): the
-    /// jobs it refused for its busy threads, slot family, island, output folders or admission are given to it again. A job
-    /// that waits for a named folder is not: the folder is no freer for either event, and each offer of the job costs a
-    /// checkout ([`Queue::outputs_may_end`]).
+    /// jobs it refused for its busy threads, slot family, island or admission are given to it again.
     fn busy_may_end(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
-            Self::keep_named(&mut r.busy_held);
+            r.busy_held.clear();
         }
-    }
-
-    /// Of HELD only the jobs that wait for a named folder stay.
-    fn keep_named(held: &mut BTreeMap<String, WaitReason>) {
-        held.retain(
-            |_, why| matches!(why, WaitReason::MergeWaiting { folders, .. } if !folders.is_empty()),
-        );
     }
 
     /// Runner NAME said a state that lets more in (more free memory or disk, the stop over), with FREE_MIB free for jobs
@@ -582,72 +573,6 @@ impl Queue {
         }
     }
 
-    /// Runner NAME says that its pool folders FREE can be used (`outputs-free`): the jobs whose
-    /// [`WaitReason::MergeWaiting`] names one of them are given to it again, and no other job. A FREE with no folder says
-    /// that the event of an [`WaitReason::OutputBusy`] (an attempt's end) came before its refusal: it ends each of them.
-    fn outputs_may_end(st: &mut Core, name: &str, free: &[String]) {
-        if let Some(r) = st.runners.get_mut(name) {
-            r.busy_held.retain(|_, why| match why {
-                WaitReason::MergeWaiting { folders, .. } => {
-                    !folders.is_empty() && !folders.iter().any(|f| free.contains(f))
-                }
-                WaitReason::OutputBusy { .. } => !free.is_empty(),
-                _ => true,
-            });
-        }
-    }
-
-    /// The demand for runner NAME's pool folders (the settle scheduler's facts, docs/develop/sleipnir.md "The settle
-    /// scheduler"): per folder that its `MergeWaiting` holds name, the highest effective priority of the queued jobs that
-    /// wait for it, the most dependents of one of them and how many wait. Read from `busy_held`, the holds' one store.
-    pub(super) fn demand_of(st: &Core, name: &str) -> Vec<forseti::settle::Demand> {
-        let Some(r) = st.runners.get(name) else {
-            return vec![];
-        };
-        let waits: Vec<(&String, &Vec<String>)> = r
-            .busy_held
-            .iter()
-            .filter_map(|(job, why)| match why {
-                WaitReason::MergeWaiting { folders, .. } if !folders.is_empty() => {
-                    Some((job, folders))
-                }
-                _ => None,
-            })
-            .collect();
-        if waits.is_empty() {
-            return vec![];
-        }
-        // the priorities the jobs have now, as the placement lifts them (a job that others wait for takes theirs)
-        let all: Vec<Job> = st
-            .store
-            .live_arcs()
-            .iter()
-            .map(|j| Self::forseti_job(j))
-            .collect();
-        let eff = Self::effective_in(st, &all);
-        let mut by: BTreeMap<String, forseti::settle::Demand> = BTreeMap::new();
-        for (job, folders) in waits {
-            let Some(q) = st.job(job) else { continue };
-            let priority = eff.get(&JobId(job.clone())).copied().unwrap_or(q.own);
-            for f in folders {
-                let d = by
-                    .entry(f.clone())
-                    .or_insert_with(|| forseti::settle::Demand {
-                        folder: f.clone(),
-                        priority,
-                        dependents: 0,
-                        waiting: 0,
-                    });
-                if (priority as u8) < (d.priority as u8) {
-                    d.priority = priority;
-                }
-                d.dependents = d.dependents.max(q.spec.derived.dependents);
-                d.waiting += 1;
-            }
-        }
-        by.into_values().collect()
-    }
-
     /// Runner NAME answered another job (it admitted one, or refused one): the jobs it refused because its admission had
     /// no place for the job ([`WaitReason::Busy`]) are given to it again; the other busy refusals stay.
     fn busy_answered(st: &mut Core, name: &str) {
@@ -663,10 +588,7 @@ impl Queue {
             r.pull = None;
             r.waiting_told = None;
             r.head_told = None;
-            r.demand_told = None;
             r.prio_told.clear();
-            // the settle view was that link's: `jobs why` never says a decision of a dead link
-            r.settle.clear();
             // what it has is known again from its next `held`
             r.held.clear();
             r.needed_told = None;
@@ -983,7 +905,7 @@ impl Queue {
                         r.pull = None;
                     } else if opens {
                         // a runner that fills again may take what it refused for threads or other busy reasons
-                        Self::keep_named(&mut r.busy_held);
+                        r.busy_held.clear();
                     }
                     // one ceiling (audit D8): the floor test's and the room test's read the same value. A state with no
                     // figure (0) says nothing of the ceiling: the hello's or the last `ceiling` frame's word stays, and
@@ -1362,18 +1284,6 @@ impl Queue {
                     if let Some(ready) = r.ready.as_mut() {
                         ready.state.ceiling_mib = mib;
                     }
-                }
-                return;
-            }
-            // folders of its output pool came free there: the jobs that wait for one of them may start now
-            Frame::OutputsFree { folders } => {
-                Self::outputs_may_end(st, runner, &folders);
-                return;
-            }
-            // the runner's settle view, whole: `jobs why` reads it
-            Frame::Settle { folders } => {
-                if let Some(r) = st.runners.get_mut(runner) {
-                    r.settle = folders;
                 }
                 return;
             }

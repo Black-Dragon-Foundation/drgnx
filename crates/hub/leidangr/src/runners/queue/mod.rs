@@ -750,15 +750,9 @@ struct Remote {
     waiting_told: Option<(bool, Option<forseti::control::RoomHead>, Option<u64>)>,
     /// The head the runner was last told (`no-job` or `job`): sent again only when it changes.
     head_told: Option<forseti::control::Head>,
-    /// The demand for its pool folders the runner was last told (`demand`, read from `busy_held`): sent again only when it
-    /// changes. None: nothing told on this link (the runner's demand is empty).
-    demand_told: Option<Vec<forseti::settle::Demand>>,
     /// The priority that the runner was last told for each job it has, with the attempt it was told for (its offer, or a
     /// `priority` frame): sent again only when it changes, and once for each open attempt on a new link.
     prio_told: BTreeMap<String, (u32, Priority)>,
-    /// The runner's settle scheduler's view (`settle` frame), whole: each frame replaces it, and the link's loss drops it,
-    /// so `jobs why` never says a decision of a link that is gone.
-    settle: Vec<forseti::settle::Why>,
     /// The results that it has for jobs to start from (`held` frame), whole, the oldest first: each frame replaces it, and
     /// the link's loss drops it, so no check uses a build that nobody can say is there.
     held: Vec<forseti::results::HeldResult>,
@@ -785,10 +779,9 @@ struct Remote {
     /// `Registry::connect`): a link lost meanwhile is no strike and no loss of the day. Set and ended only by
     /// [`Queue::restart_planned`] and [`Queue::restart_done`].
     restarting: bool,
-    /// The jobs it refused after it started one for a reason that no pull can know (an output folder, its slot family, its
+    /// The jobs it refused after it started one for a reason that no pull can know (its slot family, its
     /// threads, its island, its lock, its disk, its admission), each with its reason: none is given to it again until an
-    /// attempt finishes there, its link is new, or it says a newer state that fills again ([`Queue::busy_may_end`]); a job
-    /// that waits for a named folder: until its link is new or an `outputs-free` names it ([`Queue::outputs_may_end`]).
+    /// attempt finishes there, its link is new, or it says a newer state that fills again ([`Queue::busy_may_end`]).
     /// Event-driven: no timer retries it, and no loop of jobs and refusals (the concurrency audit, C3).
     busy_held: BTreeMap<String, WaitReason>,
     /// The jobs it refused for a reason that does not end by itself ([`Class::Never`]: its light-only mode, a mode, an
@@ -2038,9 +2031,7 @@ impl Queue {
                 pull: None,
                 waiting_told: None,
                 head_told: None,
-                demand_told: None,
                 prio_told: BTreeMap::new(),
-                settle: vec![],
                 held: vec![],
                 needed_told: None,
                 busy_held: BTreeMap::new(),

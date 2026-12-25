@@ -933,7 +933,7 @@ pub fn low_line(room: forseti::attempt::DiskRoom, view: Option<&DiskView>) -> Op
     Some(line)
 }
 
-/// The output pool's lines under a machine in `jobs --once` (Task 27's folders, Task 33's view): one per output item
+/// The lines of the parts of build results under a machine in `jobs --once` (Task 33's view): one per output item
 /// of VIEW, its id, size and how long it has been idle at NOW.
 pub fn pool_lines(view: &DiskView, now: u64) -> Vec<String> {
     view.items
@@ -1228,29 +1228,25 @@ mod tests {
         saman::lock(c).query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
-    // [D] a fresh runtime.db (Task 33): `jobs --once` lists each output folder of the pool with its size and idle time,
+    // [D] a fresh runtime.db (Task 33): `jobs --once` lists each part of a result with its size and idle time,
     // and nothing else of the machine's items
     #[test]
-    fn the_output_pool_lists_each_output_with_its_idle_time() {
+    fn the_parts_of_results_are_listed_with_their_idle_time() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let (mut reg, _c) = on_db(b, d.path());
-            let mut out = item(
-                "pool/p/private/author/tc/target/o1",
-                ItemKind::Output,
-                3 * DAY,
-            );
+            let mut out = item("part:a3f.1.target", ItemKind::Output, 3 * DAY);
             out.bytes = 5120 << 20;
             let build = item("build:x", ItemKind::BuildDir, 3600);
-            let mut second = item("pool/p/q/r/s/t/o2", ItemKind::Output, 7200);
+            let mut second = item("part:b7c.2.build", ItemKind::Output, 7200);
             second.bytes = 1024 << 20;
             reg.report("desk", &report(500, vec![out, build, second]), NOW);
             let view = reg.view(Some("desk"), NOW).remove(0);
             assert_eq!(
                 pool_lines(&view, NOW),
                 [
-                    "output pool/p/private/author/tc/target/o1: 5120 MiB, idle 3d",
-                    "output pool/p/q/r/s/t/o2: 1024 MiB, idle 2h",
+                    "output part:a3f.1.target: 5120 MiB, idle 3d",
+                    "output part:b7c.2.build: 1024 MiB, idle 2h",
                 ]
             );
         })
@@ -1425,7 +1421,7 @@ mod tests {
         assert!(reg.user_pin("elsewhere", "cache:c", true).is_err());
     }
 
-    // [D] pure (`runner pin` on a pool folder): the runner hears the user's pin as the user's, apart from what a queued job
+    // [D] pure (`runner pin` on a part of a result): the runner hears the user's pin as the user's, apart from what a queued job
     // needs, so the plan keeps it over the owner's quota; `off` takes it back out of both sets
     #[test]
     fn the_runner_hears_the_users_pin_apart_from_a_queued_one() {

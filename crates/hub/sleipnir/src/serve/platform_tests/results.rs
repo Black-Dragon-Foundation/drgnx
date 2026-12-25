@@ -413,7 +413,7 @@ fn the_hub_hears_that_a_disk_pass_removed_a_result() {
     .unwrap();
 }
 
-/// The loop's events by hand (a pump and an owed settle before each, as a tick does) until DONE; ten seconds with no
+/// The loop's events by hand (a pump and an owed look before each, as a tick does) until DONE; ten seconds with no
 /// event, or 500 events, fail the test with WHAT.
 fn drive(
     b: &saman::Blocking,
@@ -426,9 +426,7 @@ fn drive(
         // a loop with no folder watch paces its passes by a clock: here each event is followed by one, and so is the start
         s.last_pump = None;
         assert!(s.pump(b, true) == Next::Go);
-        if s.settle_due {
-            assert!(s.settle_folders(b) == Next::Go);
-        }
+        assert!(s.look_tick() == Next::Go);
         if done(s) {
             return;
         }
@@ -471,7 +469,10 @@ fn the_part_of_tests_goes_when_their_process_lets_go() {
         );
         let k = ("t1".to_string(), 1);
         drive(b, &mut c.s, &rx, "the job's end", |s| {
-            !s.live.contains_key(&k) && !s.settle_due && !s.running("settle")
+            !s.live.contains_key(&k)
+                && !s.look_due
+                && !s.running("results kept")
+                && !s.running("gone")
         });
         assert!(eitri::fs::present(b, &own), "its process holds it");
         drop(exec);
@@ -533,7 +534,7 @@ fn the_folder_of_a_given_back_attempt_moves_at_once_and_its_files_go_later() {
                 assert_eq!(trashed(), 1, "the start waits for no removal");
             }
             // a look's end, also the one that each hello starts
-            ctx.remove_gone(b);
+            ctx.remove_gone(b, Default::default());
             assert_eq!(trashed(), 0, "the files went (a restart: {restarts})");
             assert!(eitri::fs::present(b, dir.join("again")));
             let jobs: Vec<String> = Register::open(b, &root)

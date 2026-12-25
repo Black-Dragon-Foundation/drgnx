@@ -37,7 +37,6 @@ pub mod rerun;
 pub mod results;
 pub mod row;
 pub mod safety;
-pub mod settle;
 pub mod share;
 pub mod sim;
 pub mod sizing;

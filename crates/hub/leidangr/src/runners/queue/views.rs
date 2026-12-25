@@ -937,32 +937,6 @@ impl Queue {
                 Some(l) => format!("{text} ({})", l.joined_line()),
                 None => text,
             };
-            // a merge it waits for there: that runner's settle scheduler says what it decided for the folder and why (its
-            // last `settle` frame; none after the link's loss)
-            let merges: Vec<String> = st
-                .runners
-                .iter()
-                .filter_map(|(name, r)| match r.busy_held.get(j) {
-                    Some(WaitReason::MergeWaiting { folders, .. }) => Some((name, r, folders)),
-                    _ => None,
-                })
-                .flat_map(|(name, r, folders)| {
-                    r.settle
-                        .iter()
-                        .filter(|w| folders.contains(&w.folder))
-                        .map(move |w| {
-                            format!(
-                                "the merge of {} on {name}: {} ({})",
-                                w.folder, w.action, w.words
-                            )
-                        })
-                })
-                .collect();
-            let text = if merges.is_empty() {
-                text
-            } else {
-                format!("{text}; {}", merges.join("; "))
-            };
             // the waits it had before and has now (its phase history)
             let waits = Self::wait_history(hist, j, crate::clock::wall_secs() as u64);
             let text = if waits.is_empty() {
@@ -1026,15 +1000,15 @@ impl Queue {
                     v
                 })
                 .collect();
-            // the output pool: each output folder with its size and idle time
+            // the parts of build results, each with its size and idle time
             for d in disks.iter().filter(|d| d.machine == name) {
                 notes.extend(super::disk::pool_lines(d, now));
                 // a budget that nothing may be removed for: the pass took no live item, what holds the rest, and the
-                // biggest pool folder (what the user may remove)
+                // biggest part of a result (what the user may remove)
                 if let Some(q) = &d.quota_short {
                     let pool = q.pool.as_ref().map_or(String::new(), |f| {
                         format!(
-                            "; the biggest pool folder is {} ({:.1} GB)",
+                            "; the biggest part of a build result is {} ({:.1} GB)",
                             f.id,
                             f.bytes as f64 / 1e9
                         )

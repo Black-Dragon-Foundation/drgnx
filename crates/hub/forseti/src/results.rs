@@ -131,7 +131,7 @@ pub enum State {
 
 impl State {
     /// The parts that this state has, top first.
-    fn parts(&self) -> impl Iterator<Item = &Part> {
+    pub fn parts(&self) -> impl Iterator<Item = &Part> {
         let (own, parts): (Option<&Part>, &[Part]) = match self {
             State::Making { own, below } => (Some(own), below),
             State::Ready { parts, .. } => (None, parts),

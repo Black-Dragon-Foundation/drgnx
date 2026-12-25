@@ -104,14 +104,6 @@ pub fn end_tries(text: &str) -> u32 {
         .filter(|n| *n > 0)
         .unwrap_or(super::wait::END_TRIES)
 }
-/// The output pool's limits under POLICY: the most folders a partition may have (`max-folders`) and the bytes above
-/// The output pool's limits under POLICY: the most folders a partition may have (`max-folders`) and the bytes up to which a
-/// plain copy of a folder is made where the file system neither clones nor overlays (`share-copy-cap`). `runner.conf` sets
-/// none of them (runner disk spec §7).
-pub fn pool_limits(policy: &forseti::disk::policy::DiskPolicy) -> (u32, u64) {
-    (policy.max_folders, policy.share_copy_cap)
-}
-
 /// The storage a `runner.conf` names: `ephemeral = true` and `hosted = true` under `[disk]`.
 pub fn storage(text: &str) -> Storage {
     let flag = |key: &str| {

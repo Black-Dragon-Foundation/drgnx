@@ -130,8 +130,6 @@ pub enum HeldBy {
     Running,
     /// A queued job needs it.
     QueuedJob,
-    /// It is the newest pool folder of its stage.
-    NewestOfStage,
     /// The user pinned it.
     UserPin,
     /// It was used within its kind's `min-age`.

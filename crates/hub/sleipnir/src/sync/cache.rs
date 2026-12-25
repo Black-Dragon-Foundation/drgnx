@@ -377,6 +377,15 @@ pub fn item_ids(
         .collect()
 }
 
+/// The role that a cache's register id names (`cache:cache/<project>/<trust>/<role>/<name>`): none for an id that is no
+/// cache's.
+pub fn role_of_id(id: &str) -> Option<Role> {
+    let word = id.strip_prefix("cache:cache/")?.split('/').nth(2)?;
+    [Role::Author, Role::Gate]
+        .into_iter()
+        .find(|r| r.name() == word)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

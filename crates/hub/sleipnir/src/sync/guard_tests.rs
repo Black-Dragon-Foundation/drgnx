@@ -1051,58 +1051,6 @@ fn the_guard_keeps_a_staging_file_a_copy_still_reads() {
     })
     .unwrap();
 }
-// [D] tmpfs root, real flock (output-folder review 6.6, test 7) A restart of a runner finds a lent folder: with no live
-// `hold` its job is gone, so the record owes its walk and is `Unknown(Crashed)`, and the item is `Kept`; with a live `hold`
-// of a `job-exec` it stays lent and `Held`.
-#[test]
-fn restart_ends_a_lent_folder_no_job_holds_and_keeps_one_a_job_holds() {
-    use forseti::disk::folder::{Content, Event as FEvent, Owner, Phase, Why};
-    saman::entry(|b| {
-        let t = tempfile::tempdir().unwrap();
-        let mut reg = Register::open(b, t.path()).unwrap();
-        let rel = Path::new("pool/p/private/author/tc/target/o1");
-        eitri::fs::create_dir_all(b, t.path().join(rel).join("data")).unwrap();
-        let id = "output:p/private/author/tc/target/o1";
-        reg.transition(
-            b,
-            id,
-            Change::Add {
-                item: item(id, ItemKind::Output, 0),
-                rel: rel.to_path_buf(),
-                making: false,
-            },
-            NOW,
-        )
-        .unwrap();
-        reg.folder_event(b, id, None, |_| FEvent::Lend {
-            owner: Owner {
-                stage: "compile".into(),
-                ..Owner::default()
-            },
-            trim: Default::default(),
-        })
-        .unwrap();
-        let claim = eitri::claim::take(b, &t.path().join(rel).join("hold")).unwrap();
-        restart(b, &mut reg);
-        assert_eq!(reg.folder(id).unwrap().phase, Phase::Lent, "a job holds it");
-        assert!(matches!(reg.state(id), Some(ItemState::Held { .. })));
-        drop(claim);
-        restart(b, &mut reg);
-        let f = reg.folder(id).unwrap();
-        assert_eq!(
-            f.phase,
-            Phase::Settling,
-            "no release made its files writable"
-        );
-        assert_eq!(f.content, Content::Unknown { why: Why::Crashed });
-        assert!(matches!(reg.state(id), Some(ItemState::Kept { .. })));
-        // idempotent: a second restart changes nothing
-        restart(b, &mut reg);
-        assert_eq!(reg.folder(id).unwrap(), f);
-    })
-    .unwrap();
-}
-
 // [D] tmpfs root, real flock (test 22; 2.3) A restart of this serve leaves a pool clone that another serve makes
 // (its folder's `hold` is held): the `Making` item stays.
 #[test]
@@ -1134,49 +1082,6 @@ fn restart_keeps_a_pool_clone_another_serve_makes() {
         drop(claim);
         restart(b, &mut reg);
         assert_eq!(reg.state(id), None, "no live maker: the folder goes");
-    })
-    .unwrap();
-}
-
-// [D] tmpfs root, real flock (gap 1) An entry that is `Making` has no moment with no live claim: while the maker holds
-// its lock (taken before the entry) and the folder is not made yet, and again while the folder exists with no `hold`
-// yet, a restart pass of another serve never trashes it.
-#[test]
-fn a_restart_between_the_steps_of_a_pool_folders_making_never_trashes_it() {
-    saman::entry(|b| {
-        let t = tempfile::tempdir().unwrap();
-        let mut reg = Register::open(b, t.path()).unwrap();
-        let rel = Path::new("pool/p/private/author/tc/target/o1");
-        let id = "output:p/private/author/tc/target/o1";
-        // step 1: the maker's lock, nothing else
-        let lock = take_lock(b, t.path(), id, false).unwrap();
-        restart(b, &mut reg);
-        // step 2: the entry, no folder yet
-        reg.transition(
-            b,
-            id,
-            Change::Add {
-                item: item(id, ItemKind::Output, 0),
-                rel: rel.to_path_buf(),
-                making: true,
-            },
-            NOW,
-        )
-        .unwrap();
-        restart(b, &mut reg);
-        assert_eq!(reg.state(id), Some(ItemState::Making), "no folder yet");
-        // step 3: the folder, no `hold` yet
-        eitri::fs::create_dir_all(b, t.path().join(rel).join("data")).unwrap();
-        restart(b, &mut reg);
-        assert_eq!(reg.state(id), Some(ItemState::Making), "no hold yet");
-        // step 4: the hold is taken, the lock let go
-        let hold = eitri::claim::take(b, &t.path().join(rel).join("hold")).unwrap();
-        drop(lock);
-        restart(b, &mut reg);
-        assert_eq!(reg.state(id), Some(ItemState::Making), "the hold stands");
-        drop(hold);
-        restart(b, &mut reg);
-        assert_eq!(reg.state(id), None, "no live maker: it goes");
     })
     .unwrap();
 }
@@ -1255,101 +1160,38 @@ fn a_slot_and_its_git_and_build_dirs_go_together() {
     .unwrap();
 }
 
-// [D] tmpfs root, real flocks (spec §6.1): a pool folder may go now, under its partition's lock: a borrow that holds
-// the lock, or a job that holds the folder, keeps it
+// [D] a folder of the old output pool stays while a job of an earlier `serve` holds it: by its own lock, or by the lock of a
+// layer over it (such a job holds nothing else)
 #[test]
-fn a_pool_folder_goes_under_its_partition_lock() {
-    saman::entry(|b| {
-        use crate::sync::outputs::{Pool, PoolSlot};
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let mut pool = Pool::open(b, root, 2).unwrap();
-        let k = PoolSlot {
-            project: "p".into(),
-            trust: JobTrust::Private,
-            role: forseti::Role::Author,
-            toolchain: "tc".into(),
-            output: "target".into(),
-            lock: None,
-        };
-        let decl = forseti::OutputDecl {
-            name: "target".into(),
-            path: "target".into(),
-            point: forseti::Point::Env("OUT".into()),
-            mtime: false,
-            reuse: forseti::Reuse::Always,
-            trim: Default::default(),
-        };
-        let src = tempfile::tempdir().unwrap();
-        let lease = pool.borrow(b, &k, &decl, src.path(), "w", &[]).unwrap();
-        let id = lease.id.clone();
-        let dir = lease.path.parent().unwrap().to_path_buf();
-        // held by a job: kept
-        let mut reg = Register::open(b, root).unwrap();
-        assert!(trash(b, &mut reg, &id, &evict(&id, 3)).is_err());
-        assert!(eitri::fs::present(b, &dir));
-        pool.release(b, lease, "w", &[]).unwrap();
-        // a borrow holds the partition: kept
-        let gate = eitri::open_lock(b, &dir.parent().unwrap().join("lock"), 0o600).unwrap();
-        rustix::fs::flock(&gate, rustix::fs::FlockOperation::LockExclusive).unwrap();
-        let mut reg = Register::open(b, root).unwrap();
-        assert!(trash(b, &mut reg, &id, &evict(&id, 3)).is_err());
-        assert!(eitri::fs::present(b, &dir));
-        drop(gate);
-        let tr = trash(b, &mut reg, &id, &evict(&id, 3)).unwrap();
-        assert!(!eitri::fs::present(b, &dir));
-        empty(b, &mut reg, &id).unwrap();
-        assert!(!eitri::fs::present(b, root.join(&tr)));
-        assert!(reg.get(&id).is_none());
-    })
-    .unwrap();
-}
-
-// [D] tmpfs root, real flocks (C10 of the concurrency audit): a folder the guard moved to the trash keeps its number
-// until its removal ends. A borrow between the move and the end takes a new number, so the entry of the folder in the
-// trash and the entry of the folder a job holds are two, and the end of the removal drops only its own.
-#[test]
-fn a_number_in_the_trash_is_not_borrowed_before_its_removal_ends() {
-    saman::entry(|b| {
-        use crate::sync::outputs::{Pool, PoolSlot};
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let mut pool = Pool::open(b, root, 2).unwrap();
-        let k = PoolSlot {
-            project: "p".into(),
-            trust: JobTrust::Private,
-            role: forseti::Role::Author,
-            toolchain: "tc".into(),
-            output: "target".into(),
-            lock: None,
-        };
-        let decl = forseti::OutputDecl {
-            name: "target".into(),
-            path: "target".into(),
-            point: forseti::Point::Env("OUT".into()),
-            mtime: false,
-            reuse: forseti::Reuse::Always,
-            trim: Default::default(),
-        };
-        let src = tempfile::tempdir().unwrap();
-        let first = pool.borrow(b, &k, &decl, src.path(), "w", &[]).unwrap();
-        let id = first.id.clone();
-        pool.release(b, first, "w", &[]).unwrap();
-        let mut reg = Register::open(b, root).unwrap();
-        let tr = trash(b, &mut reg, &id, &evict(&id, 3)).unwrap();
-        // a job borrows while the removal's slices still run
-        let second = pool.borrow(b, &k, &decl, src.path(), "w", &[]).unwrap();
-        assert_ne!(second.id, id, "the number in the trash is taken again");
-        empty(b, &mut reg, &id).unwrap();
-        assert!(!eitri::fs::present(b, root.join(&tr)));
-        let reg = Register::open(b, root).unwrap();
-        assert!(
-            reg.get(&second.id).is_some(),
-            "the folder a job holds is still registered after the other's removal ended"
-        );
-        pool.release(b, second, "w", &[]).unwrap();
-    })
-    .unwrap();
+fn an_old_pool_folder_stays_while_a_job_is_in_it_or_in_its_layer() {
+    for lock in ["hold", "layers/l1/lock"] {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let mut reg = Register::open(b, root).unwrap();
+            let rel = Path::new("pool/p/private/author/tc/target/o1");
+            let dir = root.join(rel);
+            eitri::fs::create_dir_all(b, dir.join("layers/l1")).unwrap();
+            let id = "output:p/private/author/tc/target/o1";
+            reg.add(b, item(id, ItemKind::Output, 0), rel).unwrap();
+            let job = eitri::claim::take(b, &dir.join(lock)).unwrap();
+            reg.transition(b, id, Change::State(Event::Hold("job".into())), NOW)
+                .unwrap();
+            restart(b, &mut reg);
+            assert!(
+                matches!(reg.state(id), Some(ItemState::Held { .. })),
+                "{lock}: a job is in it"
+            );
+            assert!(trash(b, &mut reg, id, &evict(id, 3)).is_err(), "{lock}");
+            assert!(eitri::fs::present(b, &dir));
+            drop(job);
+            restart(b, &mut reg);
+            remove_one(b, &mut reg, id, &evict(id, 3), &|_| Ok(())).unwrap();
+            assert!(!eitri::fs::present(b, &dir));
+            assert!(reg.get(id).is_none());
+        })
+        .unwrap();
+    }
 }
 
 /// A removal the hub ordered (no floor: carried out whatever the free space).

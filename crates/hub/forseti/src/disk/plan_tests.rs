@@ -217,8 +217,8 @@ fn over_the_quota_a_stages_newest_folder_and_a_young_one_stay_and_the_shortfall_
         e("young", ItemKind::Output, 5000, NOW - 10, 1.0),
     ];
     let mut pn = pins(&["run"], &[], &["usr"]);
-    pn.newest.insert("n1".into());
-    pn.newest.insert("n2".into());
+    pn.queued.insert("n1".into());
+    pn.queued.insert("n2".into());
     let (got, short) = plan_noted(&pass(90, true), &items, &pn, &p);
     assert!(got.is_empty(), "no free item: {:?}", ids(&got));
     let short = short
@@ -249,7 +249,7 @@ fn an_unmet_quota_takes_no_free_item_and_never_a_stages_newest_folder() {
         e("artifact:gate:p:k", ItemKind::Artifact, 13_000, OLD, 5.0),
     ];
     let mut pn = pins(&[], &[], &[]);
-    pn.newest
+    pn.queued
         .extend([gate.into(), author.into(), clippy.into()]);
     pn.roles.extend([
         (gate.to_string(), Role::Gate),
@@ -267,7 +267,7 @@ fn an_unmet_quota_takes_no_free_item_and_never_a_stages_newest_folder() {
     let holder = short.holder.expect("a holder");
     assert_eq!(
         (holder.id.as_str(), holder.by, holder.role),
-        (gate, HeldBy::NewestOfStage, Some(Role::Gate))
+        (gate, HeldBy::QueuedJob, Some(Role::Gate))
     );
     assert_eq!(
         short.pool.map(|f| (f.id, f.bytes, f.role)),
@@ -299,7 +299,7 @@ fn the_free_items_of_the_role_over_its_budget_go_first() {
         e(g_old, ItemKind::Output, 10_000, OLD, 100.0),
     ];
     let mut pn = pins(&[], &[], &[]);
-    pn.newest.extend([a_new.into(), g_new.into()]);
+    pn.queued.extend([a_new.into(), g_new.into()]);
     pn.roles.extend([
         (a_new.to_string(), Role::Author),
         (a_old.to_string(), Role::Author),
@@ -356,7 +356,7 @@ mod props {
         #[test]
         fn step_2_never_names_a_held_item_and_the_quota_is_met_or_told(
             sizes in proptest::collection::vec(1u64..30, 1..10),
-            held in proptest::collection::vec(0u8..5, 10),
+            held in proptest::collection::vec(0u8..4, 10),
             quota_gb in 1u64..150,
         ) {
             let mut p = pol();
@@ -373,13 +373,12 @@ mod props {
                     1 => _ = pn.active.insert(id),
                     2 => _ = pn.user.insert(id),
                     3 => _ = pn.queued.insert(id),
-                    4 => _ = pn.newest.insert(id),
                     _ => {}
                 }
             }
             let (got, short) = plan_noted(&pass(90, true), &items, &pn, &p);
             for x in got.iter().filter(|x| x.step == 2) {
-                for set in [&pn.active, &pn.user, &pn.queued, &pn.newest] {
+                for set in [&pn.active, &pn.user, &pn.queued] {
                     prop_assert!(!set.contains(&x.id), "{} is held", x.id);
                 }
             }
@@ -415,7 +414,7 @@ mod props {
                 match h {
                     1 => _ = pn.active.insert(id),
                     2 => _ = pn.user.insert(id),
-                    3 => _ = pn.newest.insert(id),
+                    3 => _ = pn.queued.insert(id),
                     4 => _ = pn.dead.insert(id),
                     _ => {}
                 }
@@ -452,7 +451,7 @@ fn a_quota_the_free_items_meet_leaves_the_held_pool_folders() {
         e("c", ItemKind::Cache, 5000, OLD, 1.0),
     ];
     let mut pn = pins(&[], &[], &[]);
-    pn.newest.insert("newest".into());
+    pn.queued.insert("newest".into());
     let got = run(&pass(90, true), &items, &pn, &p);
     assert_eq!(ids(&got), ["c"]);
 }
@@ -490,7 +489,7 @@ fn the_holder_of_an_unmet_quota_names_what_holds_it() {
         e("big", ItemKind::Cache, 100, OLD, 0.1),
         e("other", ItemKind::Cache, 100, OLD, 500.0),
     ];
-    let pn = with(|pn| _ = pn.newest.insert("big".into()));
+    let pn = with(|pn| _ = pn.queued.insert("big".into()));
     let got = run(&pass(0, true), &items, &pn, &pol());
     assert_eq!(ids(&got), ["other", "big"]);
 }
@@ -1219,7 +1218,7 @@ fn unmet_items() -> (Vec<Entry>, PlanPins) {
         ),
     ];
     let mut pn = pins(&[], &[], &[]);
-    pn.newest.extend([gate.into(), author.into()]);
+    pn.queued.extend([gate.into(), author.into()]);
     pn.roles.extend([
         (gate.to_string(), Role::Gate),
         (author.to_string(), Role::Author),

@@ -344,7 +344,7 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// The hub's last set goes on record: one call at a time, and the newest set wins. One that failed waits for the next
-    /// settle's end.
+    /// look ([`Serve::look_at_ended`]).
     pub(super) fn results_needed_go(&mut self) -> Next {
         if self.running("results needed") {
             return Next::Go;
@@ -426,8 +426,9 @@ impl<W: Write + 'static> Serve<W> {
             move |b| ctx.keep_results(b),
             |s, _, done| {
                 if let Err(e) = done.and_then(|r| r) {
-                    // the results can be read; the next settle's end syncs them
+                    // the results can be read; the next look syncs them
                     annall::eline!("sleipnir serve: the results of builds: {e}");
+                    s.look_later();
                 }
                 if s.results.keep_again && s.results_kept() == Next::Stop {
                     return Next::Stop;

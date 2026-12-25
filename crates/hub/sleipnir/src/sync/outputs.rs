@@ -1,79 +1,39 @@
-//! The output pool: reused build-output folders (docs/develop/sleipnir.md, "The output pool").
+//! The declared build outputs of a job: which are kept as results of builds ([`super::results`]), under which key, and how
+//! the job's container sees them (docs/develop/sleipnir.md, "The results of builds").
 //!
-//! A stage's preset declares build outputs ([`forseti::OutputDecl`]). Each is a folder `<root>/pool/<project>/<trust>/
-//! <role>/<toolchain>[~<lock hash>]/<output>/oK` (K up to the policy's `max-folders`), borrowed by one job at a time and reused by
-//! the next, so a tool rebuilds only what differs. A folder holds `data/` (what the job sees), `hold` (its lock) and
-//! the folder's record in the register entry (what it holds, who has it, its trim rule); the source it was built from is a
-//! record file under `sources/`.
-//!
-//! - **Locks.** `<partition>/lock` is taken briefly by every borrow and trim, so they take turns. A folder is *held*
-//!   while anyone holds a shared lock on its `hold` file: `serve` for the borrow, and the job's `job-exec` ([`hold_for_job`])
-//!   for the job's life, so a crashed or restarted `serve` frees nothing a running job still uses. A borrow or a trim
-//!   takes only a folder it can lock exclusively.
-//! - **Copies.** A new folder starts as a copy of a folder no job holds, and a copy is a read: it takes the folder's `seed`
-//!   lock shared (while it still holds `hold`, which it then lets go), so many copies may read one folder at once. A job
-//!   that writes in a folder needs `hold` and `seed` free, so it never writes in a folder a copy reads.
-//! - **Choice.** [`super::choice::decide`], one pure function for both kinds of lease, asked one time at the borrow: the
-//!   closest build of the job's stage or share, or the wait for a folder whose merge, prune or walk ends soon
-//!   (`MergeWaiting`), or for a job's end (`OutputBusy`); an empty start only when no build of the share is there. Several
-//!   outputs are borrowed in name order, all or none.
-//! - **Stale mtimes.** For an output whose tool trusts mtimes, a file of the source that differs from the folder's
-//!   manifest (or is new) gets mtime now at borrow, so the tool never takes old output for current; a file equal to the
-//!   manifest gets back the mtime the folder was built against (`Meta::times`, recorded at release), whichever checkout
-//!   wrote the file since (a new slot instance writes every file with the time of its checkout), so the tool never takes
-//!   current output for old either. The manifest and the times are cleared at borrow and written at release: a folder a
-//!   crash left is touched whole. A seeded copy takes the seed's manifest and times.
-//! - **Value.** Each folder is a register item of kind `output` (`output:<partition>/<output>/oK`): the disk engine
-//!   keeps or removes it by its value like any other item (runner disk spec §5.1, §7). A release records the job's
-//!   cost in its partition as a cold borrow (a new or empty folder) or a warm one ([`Pool::release_with`]).
-//! - **Pruning.** When a job that built in a folder passes, the units it did not use are removed: its tool wrote the keys
-//!   of the units it used (fresh ones too) to the file the preset names, and [`Pool::prune_unused`] removes every other
-//!   unit under the preset's folders, counting the bytes. It is the job's own end, never an age, a size or an access time;
-//!   a job that failed or wrote no list removes nothing, and the list is deleted at every borrow.
+//! A stage's preset declares build outputs ([`forseti::OutputDecl`]). A [`PoolSlot`] is what must be equal before one job
+//! may read what another built: project, trust, role, toolchain, lock files and output. The attempt's fact of what each
+//! output started from is its [`Lend`].
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::sync::sources::Source;
 use eitri::LockFile;
-#[cfg(test)]
-use forseti::TrimDecl;
-use forseti::disk::folder::{Event, Owner};
-use forseti::disk::value::Borrow;
 use forseti::disk::{DiskItem, ItemKind};
-use forseti::share::Method;
-use forseti::{JobTrust, OutputDecl, Role, WaitReason};
+use forseti::{JobTrust, OutputDecl, Role};
 use rustix::fs::{FlockOperation, flock};
 use serde::{Deserialize, Serialize};
 
 use super::cache::component;
-use super::guard::remove_beneath;
-use super::mtimes::{Stamp, sync_mtimes};
-use super::register::{Register, blocks_bytes, epoch_s};
+use super::register::Register;
 use super::slot::trust_word;
 
-/// The register's ids of pool folders start with this: the guard trims them, never removes one.
-pub const ID_PREFIX: &str = "output:";
-
-/// A pin of the hub's that names a toolchain (`toolchain:sha256:<hex>`, the identity a job's pool folders are keyed by:
-/// an image artifact's key, or a pulled image's platform digest). It holds no item: it says which folders are warm for a
-/// job that runs or waits ([`best_per_stage`]).
+/// A pin of the hub's that names a toolchain (`toolchain:sha256:<hex>`, the identity in a job's [`PoolSlot`]: an image
+/// artifact's key, or a pulled image's platform digest). It holds no item: it says which results a job that runs or waits
+/// may start from ([`super::results::worth`]).
 pub const TOOLCHAIN_PIN: &str = "toolchain:";
 
-/// The file in an attempt's folder that names the `hold` files its job-exec holds (one path a line).
+/// The file in an attempt's folder that names the lock files its job-exec holds (one path a line).
 pub const POOL_HOLD: &str = "pool-hold";
-
-const POOL: &str = "pool";
 
 fn io_err(what: &str, e: impl Into<io::Error>) -> villa::Error {
     let e = e.into();
-    villa::Error::io(format!("the output pool: {what}: {e}")).with_source(e)
+    villa::Error::io(format!("the outputs: {what}: {e}")).with_source(e)
 }
 
-/// What names a partition of the pool: folders are reused only inside one.
+/// What must be equal before one job may read what another built.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PoolSlot {
     pub project: String,
@@ -102,128 +62,61 @@ impl PoolSlot {
     }
 }
 
-/// Which rule of [`Pool::borrow_all`] chose a folder (an attempt's fact: `lend` in its result).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Pick {
-    /// A folder the same stage built in before: of its free folders, the one whose source differs least from the job's.
-    Stage,
-    /// No stage's own: a folder that no stage claimed, or one of the same worktree.
-    Free,
-    /// A new folder of the stage: no free folder of its own, and it holds fewer than `max`. A stage never takes the
-    /// folder of another stage (it would lose its own warm one, and build cold in the other's variants); when a free
-    /// folder of the partition exists, the new one starts as a reflink copy of the closest ([`LentFolder::seeded_from`]).
-    New,
-}
-
-/// A folder borrowed for a job's life; dropping it frees the folder.
-#[derive(Debug)]
-pub struct Lease {
-    pub n: u32,
-    /// The stage that borrowed it: the folder is this stage's from now on ([`Pick::Stage`]).
-    pub stage: String,
-    /// Which rule chose the folder.
-    pub pick: Pick,
-    /// The folder the tool writes (`data/`): where the runner reads the job's results from, never the slot.
+/// An output of an attempt, as the container's mount reads it: the output's name, and the folder that the job works in or,
+/// with a layer, the lowest one that it sees under the layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pooled {
+    pub name: String,
     pub path: PathBuf,
-    /// The files of the source given mtime now.
-    pub touched: usize,
-    /// Its disk register id.
-    pub id: String,
-    /// The output it holds a folder of.
-    pub output: String,
-    /// A new or empty folder (cold) or one with earlier work in it (warm).
-    pub borrow: Borrow,
-    /// How many files of the job's tree differ from what the build it starts from was built from; none: a cold start.
-    pub distance: Option<usize>,
-    /// For a new folder: the folder it was copied from (`o3`, files cloned); none when it started empty.
-    pub seeded_from: Option<String>,
-    /// The job runs in its own layer over this folder (`o3`, [`layer`]): the folder is the lower layer, and the layer
-    /// is merged into it or dropped at the job's end ([`Pool::release_layer`]).
     pub layer: Option<Layer>,
-    pub kind: LeaseKind,
-    /// The mtime of every source file as the job sees it: the folder records it at release.
-    times: BTreeMap<String, Stamp>,
-    dir: PathBuf,
-    hold: LockFile,
 }
 
-impl Lease {
-    /// The file whose lock marks the folder (a layer: the layer) held: the job's `job-exec` locks it too ([`hold_for_job`]).
-    pub fn hold_path(&self) -> PathBuf {
-        match &self.layer {
-            Some(l) => l.lock_path(),
-            None => self.dir.join("hold"),
+/// A job's own layer over the parts of a result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layer {
+    /// What the job writes: the upper layer.
+    pub upper: PathBuf,
+    /// The kernel's work folder of the mount.
+    pub work: PathBuf,
+    /// The folders under [`Pooled::path`], the top one first: the other parts of the result ([`crate::sync::results`]).
+    pub below: Vec<PathBuf>,
+}
+
+impl Pooled {
+    /// The output NAME of a job that starts from a result, as START shows it: its own part over the parts of the result, or
+    /// its own part alone.
+    pub fn of_start(start: &crate::sync::results::Start) -> Pooled {
+        let name = start.output.clone();
+        let Some(m) = start.mount() else {
+            return Pooled {
+                name,
+                path: start.files(),
+                layer: None,
+            };
+        };
+        let mut lowers = m.lowers.into_iter();
+        Pooled {
+            name,
+            path: lowers.next().unwrap_or_else(|| start.files()),
+            layer: Some(Layer {
+                upper: start.files(),
+                work: m.work,
+                below: lowers.collect(),
+            }),
         }
     }
 }
 
-/// Why a borrow gave no folder.
-#[derive(Debug)]
-pub enum BorrowError {
-    /// Every folder is held (`OutputBusy`): the job waits.
-    Busy(WaitReason),
-    Io(villa::Error),
-}
-
-impl From<villa::Error> for BorrowError {
-    fn from(e: villa::Error) -> BorrowError {
-        BorrowError::Io(e)
+impl Layer {
+    /// A layer at DIR that is not made (a test of a mount spec).
+    #[cfg(test)]
+    pub fn at_for_test(dir: &str) -> Layer {
+        Layer {
+            upper: Path::new(dir).join("upper"),
+            work: Path::new(dir).join("work"),
+            below: vec![],
+        }
     }
-}
-
-/// What the pool reads of a folder's record ([`Pool::meta_of`]: the register's entry and the source record it names). A view
-/// for one choice or one borrow; the register's entry is the only record ([`forseti::disk::folder`]).
-#[derive(Default)]
-struct Meta {
-    /// The worktree that last built in it.
-    worktree: String,
-    /// The stage that last borrowed it (its borrow, a job that did not end well included): a stage borrows its own
-    /// folder again, so it builds on what it built before and never on another stage's.
-    stage: String,
-    /// The share of that stage (`outputs-share`).
-    share: String,
-    /// The source tree (path to blob id) its content was built from; none: no build is known.
-    manifest: Option<BTreeMap<String, String>>,
-    /// The mtime each source file of the manifest had when the folder was built (the job saw these): a borrow gives an equal
-    /// file this time back, whichever checkout wrote the file since. Empty when the manifest is none.
-    times: BTreeMap<String, Stamp>,
-}
-
-/// A lock try: whether OP was taken (a lock someone holds is `false`).
-fn try_lock(_b: &saman::Blocking, f: &fs::File, op: FlockOperation) -> io::Result<bool> {
-    match flock(f, op) {
-        Ok(()) => Ok(true),
-        Err(rustix::io::Errno::WOULDBLOCK) => Ok(false),
-        Err(e) => Err(e.into()),
-    }
-}
-
-/// The `seed` lock of folder DIR, taken exclusively: none when a copy reads the folder (it holds `seed` shared). A copy takes
-/// `seed` shared while it holds `hold`, then lets `hold` go; whoever writes in or removes a folder holds `hold` and takes
-/// this, so a folder is never written while a copy reads it.
-fn lock_unread(b: &saman::Blocking, dir: &Path) -> villa::Result<Option<LockFile>> {
-    let seed = eitri::open_lock(b, std::path::Path::new(&dir.join("seed")), 0o600)
-        .map_err(|e| io_err("a folder's seed lock", e))?;
-    let free = try_lock(b, &seed, FlockOperation::NonBlockingLockExclusive)
-        .map_err(|e| io_err("a folder's seed lock", e))?;
-    Ok(free.then_some(seed))
-}
-
-/// Whether no copy reads folder DIR (the caller holds its `hold`): a job may write in it.
-fn copy_free(b: &saman::Blocking, dir: &Path) -> villa::Result<bool> {
-    Ok(lock_unread(b, dir)?.is_some())
-}
-
-/// The pool folder with register id ID, under the runner folder ROOT.
-pub(in crate::sync) fn folder_of(root: &Path, id: &str) -> PathBuf {
-    root.join(POOL)
-        .join(id.strip_prefix(ID_PREFIX).unwrap_or(id))
-}
-
-/// The `hold` lock of the pool folder with register id ID, under the runner folder ROOT.
-pub fn hold_of(root: &Path, id: &str) -> PathBuf {
-    folder_of(root, id).join("hold")
 }
 
 /// The folders under DIR, by name.
@@ -240,14 +133,9 @@ fn subdirs(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// The number K of folder `oK`.
-fn number(dir: &Path) -> Option<u32> {
-    dir.file_name()?.to_str()?.strip_prefix('o')?.parse().ok()
-}
-
 /// Every file and folder under DIR made writable by its owner (read and search too, for a folder), never following a
 /// link. A tool that copies a read-only input (a vendored crate's file) keeps its mode, and the container has no right to
-/// write over a file whose write bit it lacks, so the next build in this folder would end "Permission denied". One that
+/// write over a file whose write bit it lacks, so the next job over this folder would end "Permission denied". One that
 /// this user can't change is left as it is, and so is what is no file and no folder (an overlay's record of a removal).
 pub(in crate::sync) fn make_writable(b: &saman::Blocking, dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -276,648 +164,73 @@ pub(in crate::sync) fn make_writable(b: &saman::Blocking, dir: &Path) {
     }
 }
 
-/// The pool of runner folder ROOT: at most `max` folders a stage in a partition (`max-folders`; a job with no stage:
-/// the partition).
-pub struct Pool {
-    root: PathBuf,
-    max: u32,
-    /// A new folder is started as a copy of a free one by cloning files only (`false`, the product); a test on a file
-    /// system that cannot clone sets it, so the copy of a few small files is made by bytes.
-    #[cfg(test)]
-    plain_seed: bool,
-    /// The largest folder, in bytes, a plain copy makes where the file system neither clones nor overlays
-    /// (`share-copy-cap`, [`forseti::share::COPY_CAP_BYTES`]).
-    copy_cap: u64,
-    /// A test's way to make a second folder, in place of the probe of the pool's file system.
-    #[cfg(test)]
-    way: Option<forseti::share::Method>,
-    /// A test's look at a copy that is about to start (the folder it makes; an `Err` stops it): what the register holds
-    /// then.
-    #[cfg(test)]
-    on_copy: Option<CopyProbe>,
-    /// A test's look at a step that holds no partition lock (a merge's copy, a release's walk), with its folder.
-    #[cfg(test)]
-    on_unlocked: Option<CopyProbe>,
-    /// A test's look at a merge's sync, with the pool folder: it runs right before the sync, and its `Err` is the sync's
-    /// failure.
-    #[cfg(test)]
-    on_sync: Option<CopyProbe>,
-    /// A test's look at a new scratch folder when its mark is there and nothing after the mark ran.
-    #[cfg(test)]
-    on_mark: Option<CopyProbe>,
-    /// A test's file system stacks this deep (none: its probe failed); a test build does not run the probe.
-    #[cfg(test)]
-    stack_probe: Option<u32>,
-    /// The settle's settings (`jobs.sizing.merge`): the stack bound and the drain mark.
-    merge: forseti::settle::Settings,
-    /// What the acts of a look left as it was, each with its folder id; the look takes it.
-    left: Vec<(String, Left)>,
-    /// How long the last borrow's probe of the file system took ([`Pool::take_probed`]).
-    probed: Option<forseti::phase_row::PhaseRow>,
-}
-
-/// Why a look ([`Pool::settle_writable`], [`Pool::settle_facts`], [`Pool::comes_soon`]) left a folder as it was: each answer
-/// names the event that starts the next look for it, so no folder is left with none.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Left {
-    /// A process holds this lock file: the kernel says its end.
-    Held(PathBuf),
-    /// The folder's merge, prune or walk is not ended: this runner's own call, whose end owes a look.
-    Change,
-    /// A file error, with the words of what could not be done. No event says that a disk works again: the one deadline.
-    Failed(String),
-}
-
-impl Left {
-    /// The register cannot be read (E): nothing is known of the folder.
-    fn unread(e: &villa::Error) -> Left {
-        Left::Failed(format!("the record of the folders cannot be read: {e}"))
-    }
-}
-
-/// Whether the folder with record F waits for a walk of the look: one owed, or one after a prune whose end is not on record.
-fn owes_walk(f: &forseti::disk::folder::Folder) -> bool {
-    use forseti::disk::folder::{Op, Phase};
-    matches!(f.phase, Phase::Settling | Phase::Changing(Op::Prune))
-}
-
-/// What stands for every folder in [`Left`] when the register itself cannot be read.
-const NO_RECORD: &str = "register.json";
-
-/// A test's seam in [`Pool`]: called with the new folder before its clone starts.
-#[cfg(test)]
-type CopyProbe = std::sync::Arc<dyn Fn(&saman::Blocking, &Path) -> villa::Result<()> + Send + Sync>;
-
-pub mod again;
-#[cfg(test)]
-mod choice_tests;
-mod choose;
-#[cfg(test)]
-mod closest_tests;
-pub mod durable;
-#[cfg(test)]
-mod evidence_tests;
-mod folders;
-#[cfg(test)]
-mod folders_tests;
-#[cfg(test)]
-mod keys_tests;
-mod layer;
-#[cfg(test)]
-mod layer_tests;
-#[cfg(test)]
-mod lock_hold_tests;
-#[cfg(test)]
-mod making_tests;
-#[cfg(all(test, target_os = "linux"))]
-mod owed_tests;
-mod record;
-#[cfg(test)]
-mod record_tests;
-#[cfg(test)]
-mod release_tests;
-mod scratch;
-#[cfg(test)]
-mod scratch_tests;
-mod seed;
-#[cfg(test)]
-mod share_tests;
-pub mod stack;
-#[cfg(test)]
-mod warm_pick_tests;
-#[cfg(test)]
-mod writable_tests;
-mod writers;
-#[cfg(test)]
-mod writers_tests;
-
-pub(in crate::sync) use folders::unused_units;
-pub use folders::*;
-pub use layer::{
-    End, Ended, Finish, Layer, Pooled, Why, layer_lock, live_layers, sweep_layers, trash_whole,
-};
-#[cfg(test)]
-pub use scratch::MARK;
-pub use scratch::{LeaseKind, end_scratches, trash_unfinished};
-
-/// A folder `select` chose and holds.
-struct Picked {
-    n: u32,
-    dir: PathBuf,
-    hold: LockFile,
-    meta: Meta,
-    pick: Pick,
-    /// For a new folder: the free folder it starts as a copy of, held (exclusively) until the copy is made.
-    seed: Option<Box<Picked>>,
-    /// The folder is the lower layer of the job's own layer ([`layer`]); `hold` is its shared `seed` lock.
-    layer: Option<Layer>,
-    /// A seed copy may copy bytes ([`forseti::share::Method::Copy`]): the folder is under the cap.
-    plain: bool,
-}
-
-/// What [`Pool::choose`] chose under the partition's lock.
-enum Chosen {
-    /// The folder to lend.
-    Folder(Picked),
-    /// A view opened on the record whose stack the caller mounts with the lock free.
-    View(stack::OpenView),
-}
-
-impl Pool {
-    pub fn open(b: &saman::Blocking, root: &Path, max: u32) -> villa::Result<Pool> {
-        eitri::fs::create_dir_all(b, root.join(POOL)).map_err(|e| io_err("its folder", e))?;
-        Ok(Pool {
-            root: root.to_path_buf(),
-            max,
-            #[cfg(test)]
-            plain_seed: false,
-            copy_cap: forseti::share::COPY_CAP_BYTES,
-            #[cfg(test)]
-            way: None,
-            #[cfg(test)]
-            on_copy: None,
-            #[cfg(test)]
-            on_unlocked: None,
-            #[cfg(test)]
-            on_sync: None,
-            #[cfg(test)]
-            on_mark: None,
-            #[cfg(test)]
-            stack_probe: Some(0),
-            merge: forseti::settle::Settings::default(),
-            left: vec![],
-            probed: None,
-        })
-    }
-
-    /// The phase row of the last borrow's probe (`outputs-probe`, a part of `outputs-borrow`), once.
-    pub fn take_probed(&mut self) -> Option<forseti::phase_row::PhaseRow> {
-        self.probed.take()
-    }
-
-    /// The pool with a plain copy allowed up to COPY_CAP bytes where the file system neither clones nor overlays
-    /// (`share-copy-cap`).
-    pub fn with_copy_cap(mut self, copy_cap: u64) -> Pool {
-        self.copy_cap = copy_cap;
-        self
-    }
-
-    /// The pool with the settle's SETTINGS (`jobs.sizing.merge`: the stack bound and the drain mark).
-    pub fn with_merge(mut self, settings: forseti::settle::Settings) -> Pool {
-        self.merge = settings;
-        self
-    }
-
-    /// Whether a seed copy may copy bytes (a test's seam; the product clones only).
-    fn reflink_only(&self) -> bool {
-        #[cfg(test)]
-        {
-            !self.plain_seed
-        }
-        #[cfg(not(test))]
-        {
-            true
-        }
-    }
-
-    fn partition(&self, k: &PoolSlot) -> PathBuf {
-        self.root.join(POOL).join(k.partition())
-    }
-
-    /// The folder of pool item ID.
-    fn dir_of(&self, id: &str) -> PathBuf {
-        self.root
-            .join(POOL)
-            .join(id.strip_prefix(ID_PREFIX).unwrap_or(id))
-    }
-
-    fn id_of(&self, dir: &Path) -> String {
-        let rel = dir.strip_prefix(self.root.join(POOL)).unwrap_or(dir);
-        format!("{ID_PREFIX}{}", rel.display())
-    }
-
-    /// A folder for output K, which DECL declares, of a job of one fixed stage on worktree WORKTREE whose source SRC holds
-    /// TREE (path and blob id of every file).
-    #[cfg(test)]
-    pub fn borrow(
-        &mut self,
-        b: &saman::Blocking,
-        k: &PoolSlot,
-        decl: &OutputDecl,
-        src: &Path,
-        worktree: &str,
-        tree: &[(String, String)],
-    ) -> Result<Lease, BorrowError> {
-        let wants = [(k.clone(), decl.clone())];
-        Ok(self
-            .borrow_all(b, &wants, src, (worktree, "one", ""), tree)?
-            .remove(0))
-    }
-
-    /// A folder for every output of WANTS, in name order, all or none: when one is busy none stays held and the
-    /// source is not touched. FOR is the job's worktree and its stage (a stage borrows the folder it built in before,
-    /// [`Pick`]); the stage may be empty.
-    pub fn borrow_all(
-        &mut self,
-        b2: &saman::Blocking,
-        wants: &[(PoolSlot, OutputDecl)],
-        src: &Path,
-        names: (&str, &str, &str),
-        tree: &[(String, String)],
-    ) -> Result<Vec<Lease>, BorrowError> {
-        self.borrow_all_as(b2, wants, src, names, LeaseKind::Keep, tree)
-    }
-
-    /// [`Pool::borrow_all`] for leases of KIND: a [`LeaseKind::Scratch`] lease is a disposable view of the share's folder:
-    /// it never takes a folder, and it leaves no record in the folder or the register ([`Pool::release_scratch`]).
-    pub fn borrow_all_as(
-        &mut self,
-        b2: &saman::Blocking,
-        wants: &[(PoolSlot, OutputDecl)],
-        src: &Path,
-        (worktree, stage, share): (&str, &str, &str),
-        kind: LeaseKind,
-        tree: &[(String, String)],
-    ) -> Result<Vec<Lease>, BorrowError> {
-        // a stage that names no share is its own share
-        let share = if share.is_empty() { stage } else { share };
-        let mut order: Vec<&(PoolSlot, OutputDecl)> = wants.iter().collect();
-        order.sort_by(|a, b| a.0.output.cmp(&b.0.output));
-        // one probe for all the outputs: they are on one file system
-        let lap = stund::Lap::start();
-        let facts = self.share_facts(b2);
-        let row = crate::jobs::phases::row(forseti::phase_row::name::OUTPUTS_PROBE, &lap);
-        self.probed = Some(row);
-        let mut picked = vec![];
-        for (k, d) in order {
-            picked.push((
-                k,
-                d,
-                self.select(b2, facts, k, worktree, (stage, share, kind), tree)?,
-            ));
-        }
-        let now = epoch_s();
-        let mut reg = Register::open(b2, &self.root)?;
-        let mut leases = vec![];
-        for (k, d, mut p) in picked {
-            // the register knows the folder before its clone starts; a new folder starts as a copy of the closest free
-            // one: its record of the source comes with the files
-            let at = self.register_new(b2, &mut reg, k, &p, now)?;
-            let seeded_from = self.seed_from(b2, &mut reg, &mut p, &at)?;
-            let data = p.dir.join("data");
-            let has_files = eitri::fs::read_dir(b2, &data).is_ok_and(|mut r| r.next().is_some());
-            // a folder under a layer is only read: it is written at the merge
-            let layered = p.layer.is_some();
-            if let Some(rule) = d.trim.prune.as_ref().filter(|_| !layered) {
-                // a list an earlier job left is no word of this one: only a list this job writes may remove a unit
-                self.remove_rel(b2, &data.join(&rule.used))?;
-            }
-            let (touched, times) = if d.mtime {
-                sync_mtimes(
-                    b2,
-                    src,
-                    tree,
-                    (p.meta.manifest.as_ref(), &p.meta.times),
-                    has_files,
-                )
-            } else {
-                (0, BTreeMap::new())
-            };
-            // how far the build is that the job starts from: a folder of this share with the record of its source (a job that
-            // did not end, or a folder of another share, left files that this job's cost record must not call warm)
-            let distance = Self::distance(&p.meta, tree).filter(|_| p.meta.share == share);
-            // the files of a stack are in its closed layers, so the folder itself may hold none
-            let stacked = p.layer.as_ref().is_some_and(|l| l.lower.is_some());
-            let warm = (has_files || stacked) && distance.is_some();
-            // a folder under a layer stays as it is until the merge, and a scratch folder is nobody's: the record, the stage
-            // and the source are not the job's
-            if !layered && kind == LeaseKind::Keep {
-                // a record that says a job or a change holds the folder, while we hold it: a runner that stopped left it
-                // (the restart pass of a runner that started again ends it the same way)
-                if reg
-                    .folder(&at.id)
-                    .is_some_and(|f| f.phase != forseti::disk::folder::Phase::Free)
-                {
-                    reg.folder_event(b2, &at.id, None, |_| Event::Restart {
-                        hold_live: false,
-                        live_layers: vec![],
-                        rebooted: false,
-                    })?;
-                }
-                // lent: the content is unknown until the job ends well, so a crash leaves a folder the next borrow touches whole
-                let owner = Owner {
-                    stage: stage.to_string(),
-                    share: share.to_string(),
-                    worktree: p.meta.worktree.clone(),
-                };
-                let trim = d.trim.clone();
-                reg.folder_event(b2, &at.id, None, |_| Event::Lend { owner, trim })?;
-            }
-            leases.push(Lease {
-                n: p.n,
-                stage: stage.to_string(),
-                pick: p.pick,
-                path: data,
-                touched,
-                id: at.id,
-                output: k.output.clone(),
-                // a new or empty folder builds everything: a cold borrow
-                borrow: if warm { Borrow::Warm } else { Borrow::Cold },
-                distance: distance.filter(|_| warm),
-                seeded_from: seeded_from.filter(|_| !layered),
-                layer: p.layer,
-                kind,
-                times,
-                dir: p.dir,
-                hold: p.hold,
-            });
-        }
-        Ok(leases)
-    }
-
-    /// L's job did not end well (an eviction, a cancel, an infra end): the folder keeps what the job built in it, its
-    /// manifest stays unknown (the next borrow touches the source whole), and it counts as used now, by its stage and
-    /// worktree, so the next borrow of the same stage finds it. The folder is never reset, and no cost is recorded.
-    pub fn release_unfinished(
-        &mut self,
-        b: &saman::Blocking,
-        l: Lease,
-        worktree: &str,
-    ) -> villa::Result<()> {
-        if l.layer.is_some() {
-            return self.release_layer(b, l, &[], (false, None)).map(|_| ());
-        }
-        let now = epoch_s();
-        let mut reg = Register::open(b, &self.root)?;
-        let worktree = worktree.to_string();
-        reg.folder_event(b, &l.id, None, |_| Event::Unfinished { worktree })?;
-        reg.touch(b, &l.id, now)?;
-        Ok(())
-    }
-
-    /// L's job passed and built in its folder: the units under the preset's `prune` folders whose key the job's list
-    /// (the file the preset names, which the job wrote in the folder) does not name are removed, and the bytes they
-    /// took are returned. Nothing is removed when the output has no `prune` rule, the job wrote no list or an empty one,
-    /// or a job still holds the folder (its list stays). A list that was read is deleted.
-    pub fn prune_unused(&mut self, b: &saman::Blocking, l: &Lease) -> villa::Result<u64> {
-        // a folder under a layer is read only: its units are pruned by a job that writes in it
-        if l.layer.is_some() {
-            return Ok(0);
-        }
-        let mut reg = Register::open(b, &self.root)?;
-        let Some(rule) = Pool::prune_of(&reg, &l.id) else {
-            return Ok(0);
+/// The entries under DIR that a prune takes: those whose name carries a unit key (KEY, or a bare 16-hex folder name of
+/// cargo's per-unit layout, `build/<package>/<hash>/`) that USED does not name. A folder with no key of its own is searched
+/// down to two levels (the package folders of that layout). SEEN counts the entries that carried a unit key, used or not:
+/// zero in a folder that has files means the rule does not fit the tool's layout.
+pub(in crate::sync) fn unused_units(
+    b: &saman::Blocking,
+    dir: &Path,
+    (key, used): (&regex::Regex, &BTreeSet<&str>),
+    depth: u8,
+    seen: &mut usize,
+) -> Vec<PathBuf> {
+    let mut out = vec![];
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let name = name.to_str().unwrap_or_default();
+        let bare = name.len() == 16 && name.bytes().all(|c| c.is_ascii_hexdigit());
+        let unit = if bare {
+            Some(format!("-{name}"))
+        } else {
+            key.find_iter(name).last().map(|m| m.as_str().to_string())
         };
-        let part = l.dir.parent().unwrap_or(&l.dir).to_path_buf();
-        let gate = eitri::open_lock(b, std::path::Path::new(&part.join("lock")), 0o600)
-            .map_err(|e| io_err("its lock", e))?;
-        flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
-        // a job that still holds the folder keeps it as it is, and its list for the pass that can
-        if !try_lock(b, &l.hold, FlockOperation::NonBlockingLockExclusive)
-            .map_err(|e| io_err("a folder's lock", e))?
-        {
-            return Ok(0);
-        }
-        // a layer or a copy that reads the folder keeps it as it is (the writers' rule: `hold`, then `seed` exclusive)
-        let Some(_unread) = lock_unread(b, &l.dir)? else {
-            return Ok(0);
-        };
-        drop(gate);
-        let list = l.path.join(&rule.used);
-        let Ok(text) = eitri::fs::read_to_string(b, &list) else {
-            return Ok(0);
-        };
-        self.remove_rel(b, &list)?;
-        let used: BTreeSet<&str> = text
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
-        if used.is_empty() {
-            return Ok(0);
-        }
-        let key = regex::Regex::new(&rule.key)
-            .map_err(|e| villa::Error::invalid(format!("a prune key: {e}")))?;
-        let mut seen = 0;
-        // the intent is recorded first: a runner that stops in the middle leaves a folder the next borrow sees as interrupted
-        reg.folder_event(b, &l.id, None, |_| Event::PruneBegin)?;
-        let freed = match self.remove_units(b, l, (&rule.dirs, &key, &used), &mut seen) {
-            Ok(f) => {
-                reg.folder_event(b, &l.id, None, |_| Event::PruneEnd)?;
-                f
-            }
-            Err(e) => {
-                reg.folder_event(b, &l.id, None, |_| Event::PruneFailed)?;
-                return Err(e);
-            }
-        };
-        // a list that names units, and not one entry of the rule's folders that carries a unit key: the rule does not fit
-        // the tool's layout, and prune has never removed anything (cache audit A2)
-        if seen == 0 && blocks_bytes(b, &l.path) > 0 {
-            tracing::warn!(
-                "the output pool: prune found no unit key under {:?} of {}: its rule does not fit the tool's layout",
-                rule.dirs,
-                l.path.display()
-            );
-        }
-        Ok(freed)
-    }
-
-    /// Removes PATH (a file or a folder under the pool); one that is gone is fine.
-    fn remove_rel(&self, b: &saman::Blocking, path: &Path) -> villa::Result<()> {
-        let Ok(rel) = path.strip_prefix(&self.root) else {
-            return Err(villa::Error::refused("a path outside the runner folder"));
-        };
-        match remove_beneath(b, &self.root, rel) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_err("an entry to remove", e)),
-            _ => Ok(()),
-        }
-    }
-
-    /// The released folder ID (no layer) is owed the walk that gives its files their write bits (a tool may copy a
-    /// read-only input, and a job that meets one ends "Permission denied"): one record event, so the release stays short.
-    /// The walk runs after the job's result is sent ([`Pool::settle_writable`]); no job takes the folder before it ends.
-    /// The serve calls this for each folder it released, after the release and the prune.
-    pub fn owe_writable(&self, b: &saman::Blocking, id: &str) -> villa::Result<()> {
-        Register::open(b, &self.root)?.folder_event(b, id, None, |_| Event::SettleBegin)
-    }
-
-    /// The walks owed by released folders (the folders in `Settling`), one after the other: each makes its files writable
-    /// by their owner and ends as free, its content as it was. A folder in `Changing(Prune)` that no process holds has a prune
-    /// that ended with no record of it (a prune holds the folder): it is recorded as interrupted, and walked too. A folder
-    /// some job holds is left, and its lock said ([`Pool::take_left`]). Returns the folder ids and the seconds each walk took
-    /// (the phase row `outputs-writable`).
-    pub fn settle_writable(&mut self, b: &saman::Blocking) -> Vec<(String, f64)> {
-        let owed = match Register::open(b, &self.root) {
-            Ok(reg) => reg
-                .states()
-                .into_iter()
-                .map(|(id, _)| id)
-                .filter(|id| id.starts_with(ID_PREFIX))
-                .filter(|id| reg.folder(id).is_some_and(|f| owes_walk(&f)))
-                .collect::<Vec<_>>(),
-            Err(e) => {
-                self.left.push((NO_RECORD.into(), Left::unread(&e)));
-                return vec![];
-            }
-        };
-        let mut done = vec![];
-        for id in owed {
-            match self.walk_owed(b, &id) {
-                Ok(Some(secs)) => done.push((id, secs)),
-                Ok(None) => {}
-                Err(left) => {
-                    if let Left::Failed(words) = &left {
-                        tracing::warn!(id, words, "the output pool: a folder's walk did not end");
-                    }
-                    self.left.push((id, left));
+        match unit {
+            Some(u) => {
+                *seen += 1;
+                if !used.contains(u.as_str()) {
+                    out.push(e.path());
                 }
             }
-        }
-        done
-    }
-
-    /// The walk that folder ID owes: the seconds it took. None: it owes none any more (its prune ended since the look read the
-    /// register).
-    fn walk_owed(&self, b: &saman::Blocking, id: &str) -> Result<Option<f64>, Left> {
-        use forseti::disk::folder::{Op, Phase};
-        let fail = |what: &str, e: &dyn std::fmt::Display| Left::Failed(format!("{what}: {e}"));
-        let dir = self.dir_of(id);
-        // the folder's lock keeps a job off it while its files change
-        let hold = dir.join("hold");
-        let lock =
-            eitri::open_lock(b, &hold, 0o600).map_err(|e| fail("its walk could not start", &e))?;
-        if !try_lock(b, &lock, FlockOperation::NonBlockingLockExclusive)
-            .map_err(|e| fail("its walk could not start", &e))?
-        {
-            // a `job-exec` that outlives its job by a moment, or a prune: its end starts the look that walks the folder
-            return Err(Left::Held(hold));
-        }
-        // read under the lock: a prune that ended meanwhile is on record now
-        let mut reg = Register::open(b, &self.root).map_err(|e| Left::unread(&e))?;
-        let Some(rec) = reg.folder(id).filter(owes_walk) else {
-            return Ok(None);
-        };
-        if rec.phase == Phase::Changing(Op::Prune) {
-            for e in [Event::PruneFailed, Event::SettleBegin] {
-                reg.folder_event(b, id, None, |_| e)
-                    .map_err(|e| fail("the end of its prune could not be recorded", &e))?;
+            None if depth > 0 && e.file_type().is_ok_and(|t| t.is_dir()) => {
+                out.extend(unused_units(b, &e.path(), (key, used), depth - 1, seen));
             }
-            annall::eline!("the output pool: {id}: its prune has no end on record: interrupted");
+            None => {}
         }
-        let lap = stund::Lap::start();
-        make_writable(b, &dir.join("data"));
-        reg.folder_event(b, id, None, |_| Event::SettleEnd)
-            .map_err(|e| fail("its walk could not end", &e))?;
-        Ok(Some(lap.secs()))
     }
-
-    /// What this look's acts left as it was since the last call.
-    pub fn take_left(&mut self) -> Vec<(String, Left)> {
-        std::mem::take(&mut self.left)
-    }
-
-    /// [`Pool::release_with`] with no cost measured.
-    pub fn release(
-        &mut self,
-        b: &saman::Blocking,
-        l: Lease,
-        worktree: &str,
-        tree: &[(String, String)],
-    ) -> villa::Result<bool> {
-        self.release_with(b, l, worktree, tree, None)
-    }
-
-    /// L's job ended at TREE on WORKTREE, costing COST_S (`max(cpu_s, wall_s)`; none: not measured): the folder records
-    /// what it was built from and is free again; the partition records the cost as a cold or a warm borrow (runner disk
-    /// spec §5.1).
-    pub fn release_with(
-        &mut self,
-        b: &saman::Blocking,
-        l: Lease,
-        worktree: &str,
-        tree: &[(String, String)],
-        cost_s: Option<f64>,
-    ) -> villa::Result<bool> {
-        if l.layer.is_some() {
-            return self.release_layer(b, l, tree, (true, cost_s)).map(|_| true);
-        }
-        self.record_release(b, &l, worktree, tree, cost_s)
-    }
-
-    /// [`Pool::release_with`] of a job that passed, then [`Pool::prune_unused`] on the folder, which is free in the register
-    /// and still held by L: a prune is a change of a free folder (output-folder review, 6.3), recorded as an intent first.
-    /// Returns whether the job built in the folder and the bytes the prune freed.
-    pub fn release_pruned(
-        &mut self,
-        b: &saman::Blocking,
-        l: Lease,
-        worktree: &str,
-        tree: &[(String, String)],
-        cost_s: Option<f64>,
-    ) -> villa::Result<(bool, villa::Result<u64>)> {
-        if l.layer.is_some() {
-            return self
-                .release_layer(b, l, tree, (true, cost_s))
-                .map(|_| (true, Ok(0)));
-        }
-        let built = self.record_release(b, &l, worktree, tree, cost_s)?;
-        Ok((built, self.prune_unused(b, &l)))
-    }
-
-    /// The release of the folder of L (no layer): its record is free and names the source, in one transition.
-    fn record_release(
-        &mut self,
-        b: &saman::Blocking,
-        l: &Lease,
-        worktree: &str,
-        tree: &[(String, String)],
-        cost_s: Option<f64>,
-    ) -> villa::Result<bool> {
-        let part = l.dir.parent().unwrap_or(&l.dir).to_path_buf();
-        let now = epoch_s();
-        let mut reg = Register::open(b, &self.root)?;
-        // the evidence that the job built here (6.4 of the output-folder review): a folder with nothing the job wrote in it
-        // records no source, whatever the verdict, so the next borrow never counts it as built or as close
-        let rule = Pool::prune_of(&reg, &l.id);
-        let built = writers::built_here(b, &l.dir.join("data"), rule.as_ref());
-        let source = built.then(|| Source {
-            manifest: tree.iter().cloned().collect(),
-            times: l.times.clone(),
-        });
-        let worktree = worktree.to_string();
-        // one transition: the folder is free, and its record names the source (written whole before the register names it)
-        reg.folder_event(b, &l.id, source.as_ref(), |source| Event::Release {
-            worktree,
-            source,
-        })?;
-        reg.touch(b, &l.id, now)?;
-        if let Some(cost) = cost_s
-            && let Ok(rel) = part.strip_prefix(&self.root)
-        {
-            reg.record_borrow(b, &rel.display().to_string(), l.borrow, cost)?;
-        }
-        Ok(built)
-    }
+    out
 }
 
-/// Whether a job of TRUST with DERIVED fields has pooled outputs: it declares some, did not opt out
+/// The overlay option of a read-only stack of LOWERS (top first, each a path relative to the folder the mount runs in):
+/// one `lowerdir+` for each lower, so the list has no length limit and each value stays short (the kernel's fd-based mount
+/// API takes an option value of at most 256 bytes; one `lowerdir=` list of absolute paths passed it at 2 lowers). The share
+/// probe finds with it how many parts stack ([`crate::sync::share::stack_probe_options`]).
+pub fn stack_option(lowers: &[&str]) -> String {
+    let mut words: Vec<String> = lowers.iter().map(|l| format!("lowerdir+={l}")).collect();
+    words.push("userxattr".into());
+    words.join(",")
+}
+
+/// Whether the outputs of a job of TRUST with DERIVED fields are kept as results of builds: it declares some, did not opt out
 /// (`outputs-pool = false`), is not a `private+keys` job (its outputs are always fresh,
 /// [`super::cache::mounts_for`]) and has no network (an entry with `hosts` keeps nothing for another job).
 pub fn pooled(derived: &forseti::Derived, trust: JobTrust) -> bool {
     not_pooled(derived, trust).is_none()
 }
 
-/// Whether the job's source must be a private clone of its slot: a pooled output whose tool trusts mtimes
-/// ([`OutputDecl::mtime`]) makes each borrow set the mtimes of the source against that folder ([`sync_mtimes`]). The slot
-/// is shared by every job of one tree, and two folders disagree about a file (equal to the one's manifest, differing from
-/// the other's), so one source cannot have both times: the job whose sync ran first was given the other's, and its tool took
+/// Whether the job's source must be a private clone of its slot: an output whose tool trusts mtimes
+/// ([`OutputDecl::mtime`]) makes each start set the mtimes of the source against the result that it starts from
+/// ([`super::mtimes::sync_mtimes`]). The slot is shared by every job of one tree, and two results disagree about a file
+/// (equal in the one's record, other in the other's), so one source cannot have both times: the job whose sync ran first was given the other's, and its tool took
 /// another tree's output for current (F15, 2026-12-17). Each such job has its own source, so its times are its own.
 pub fn needs_own_source(derived: &forseti::Derived, trust: JobTrust) -> bool {
     pooled(derived, trust) && derived.outputs.iter().any(|d| d.mtime)
 }
 
-/// Why an attempt's outputs are not pooled (none: they are).
+/// Why an attempt's outputs are not kept as results of builds (none: they are).
 pub fn not_pooled(derived: &forseti::Derived, trust: JobTrust) -> Option<NotPooled> {
     if derived.outputs.is_empty() {
         Some(NotPooled::NoOutputs)
@@ -932,7 +245,7 @@ pub fn not_pooled(derived: &forseti::Derived, trust: JobTrust) -> Option<NotPool
     }
 }
 
-/// Why an attempt's outputs are not pooled.
+/// Why an attempt's outputs are not kept as results of builds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NotPooled {
@@ -945,17 +258,29 @@ pub enum NotPooled {
     Keys,
 }
 
-/// Why an attempt builds in folders of its own although its outputs are pooled.
+/// Why an attempt builds in folders of its own although its outputs could be kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Private {
-    /// The pool could not be opened.
+    /// The old output pool could not be opened (the record of an earlier version).
     PoolOpen,
-    /// The pool failed on a file.
+    /// Its start failed on a file.
     Io,
 }
 
-/// One folder an attempt was lent.
+/// Which rule of the old output pool chose a folder (in the record of an earlier version).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Pick {
+    /// A folder that the same stage built in before.
+    Stage,
+    /// A folder that no stage claimed.
+    Free,
+    /// A new folder of the stage.
+    New,
+}
+
+/// One folder that the old output pool lent an attempt (in the record of an earlier version).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LentFolder {
     pub output: String,
@@ -968,22 +293,22 @@ pub struct LentFolder {
     /// A new folder started as a copy of this one (`o3`); none: it started empty, or it is not new.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seeded_from: Option<String>,
-    /// The job ran in its own layer over this folder (`o3`); [`note_layer`] adds how the layer ended.
+    /// The job ran in its own layer over this folder (`o3`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layered_over: Option<String>,
     /// How many files of the job's tree differ from what the build it started from was built from; none: a cold start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distance: Option<usize>,
-    /// The bytes the removal of unused units freed in it ([`note_pruned`]); none: none went.
+    /// The bytes the removal of unused units freed in it; none: none went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pruned_bytes: Option<u64>,
-    /// How its layer ended, `closed` or `discarded` ([`note_layer`]); none: the job ran in no layer of its own.
+    /// How its layer ended, `closed` or `discarded`; none: the job ran in no layer of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_end: Option<String>,
     /// Why its layer was discarded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_why: Option<String>,
-    /// `false`: the job left nothing it built in it ([`note_unbuilt`]); none: it did, or nobody looked.
+    /// `false`: the job left nothing it built in it; none: it did, or nobody looked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub built: Option<bool>,
 }
@@ -993,6 +318,7 @@ pub struct LentFolder {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "kebab-case")]
 pub enum Lend {
+    /// The record of an earlier version: folders of the old output pool.
     Lent {
         folders: Vec<LentFolder>,
         /// How long the job waited in the hub's queue for a folder of this runner, seconds; none: it did not.
@@ -1025,73 +351,10 @@ pub struct StartFact {
     pub parts: usize,
 }
 
-impl Lend {
-    /// This fact for a job that waited SECS for a folder (none: it did not wait).
-    pub fn waited(mut self, secs: Option<u64>) -> Lend {
-        if let Lend::Lent { waited_s, .. } = &mut self {
-            *waited_s = secs;
-        }
-        self
-    }
-
-    /// The fact for LEASES, just borrowed.
-    pub fn of(leases: &[Lease]) -> Lend {
-        Lend::Lent {
-            waited_s: None,
-            folders: leases
-                .iter()
-                .map(|l| LentFolder {
-                    output: l.output.clone(),
-                    folder: format!("o{}", l.n),
-                    warm: l.borrow == Borrow::Warm,
-                    pick: l.pick,
-                    seeded_from: l.seeded_from.clone(),
-                    layered_over: l.layer.as_ref().map(|_| format!("o{}", l.n)),
-                    distance: l.distance,
-                    pruned_bytes: None,
-                    layer_end: None,
-                    layer_why: None,
-                    built: None,
-                })
-                .collect(),
-        }
-    }
-}
-
 /// The file in an attempt's folder that holds its [`Lend`].
 pub const LEND_FILE: &str = "lend.json";
 
-/// Adds to LEND (the attempt's fact as JSON, as `lend.json` holds it) the bytes the removal of unused units freed in each
-/// output's folder: `pruned_bytes` on that output's entry of `folders`, only where bytes went.
-pub fn note_pruned(lend: &mut serde_json::Value, pruned: &[(String, u64)]) {
-    // `get_mut`, never an index: an index into an object adds a null entry where there is none (a private outcome has no
-    // `folders`, and stays as it is)
-    let Some(folders) = lend.get_mut("folders").and_then(|f| f.as_array_mut()) else {
-        return;
-    };
-    for f in folders {
-        let bytes = pruned
-            .iter()
-            .find(|(o, _)| f["output"].as_str() == Some(o.as_str()))
-            .map(|(_, n)| *n);
-        if let (Some(n), Some(o)) = (bytes, f.as_object_mut()) {
-            o.insert("pruned_bytes".into(), serde_json::json!(n));
-        }
-    }
-}
-
-/// What a pooled attempt's release did: the bytes the removal of unused units freed, by output name, and how each layer
-/// ended, by output name.
-#[derive(Debug, Default)]
-pub struct Released {
-    pub pruned: Vec<(String, u64)>,
-    pub ends: Vec<(String, End)>,
-    /// The outputs whose folder the job left with nothing it built in it (no evidence, so no record of a build).
-    pub unbuilt: Vec<String>,
-}
-
-/// The phase row of the release of a job's folders: the whole release from LAP's start (`outputs-release`). A layer merge
-/// is no part of it: the settle after the result runs it, and the serve's log names its time (`outputs-merge`).
+/// The phase row of the end of a job's outputs, from LAP's start (`outputs-release`).
 pub fn release_rows(lap: &stund::Lap) -> Vec<forseti::phase_row::PhaseRow> {
     use forseti::phase_row::{PhaseRow, name};
     vec![PhaseRow {
@@ -1101,33 +364,7 @@ pub fn release_rows(lap: &stund::Lap) -> Vec<forseti::phase_row::PhaseRow> {
     }]
 }
 
-pub use writers::note_unbuilt;
-
-/// Adds to LEND how each layer ended at the release (`layer_end` on the output's entry of `folders`: `closed`, whose merge
-/// the settle after the result runs, or `discarded` with its reason named in `layer_why`), for the outputs in ENDS.
-pub fn note_layer(lend: &mut serde_json::Value, ends: &[(String, End)]) {
-    let Some(folders) = lend.get_mut("folders").and_then(|f| f.as_array_mut()) else {
-        return;
-    };
-    for f in folders {
-        let end = ends
-            .iter()
-            .find(|(o, _)| f["output"].as_str() == Some(o.as_str()))
-            .map(|(_, e)| *e);
-        if let (Some(e), Some(o)) = (end, f.as_object_mut()) {
-            match e {
-                End::Closed { .. } => o.insert("layer_end".into(), "closed".into()),
-                End::Discarded { why } => {
-                    o.insert("layer_why".into(), why.text().into());
-                    o.insert("layer_end".into(), "discarded".into())
-                }
-            };
-        }
-    }
-}
-
-/// The pool key of each of SPEC's declared outputs, with its declaration: the one source of the keys that a launch
-/// borrows. The lock files' blob ids come with the job (`derived.lock_blobs`, from the tree the hub froze).
+/// The key of each of SPEC's declared outputs, with its declaration: the one source of the keys that a start uses. The lock files' blob ids come with the job (`derived.lock_blobs`, from the tree the hub froze).
 pub fn keys_of(spec: &forseti::JobSpec) -> Vec<(PoolSlot, OutputDecl)> {
     spec.derived
         .outputs
@@ -1153,7 +390,7 @@ pub fn key_of(spec: &forseti::JobSpec, d: &OutputDecl, tree: &[(String, String)]
 }
 
 /// The hash of the blob ids of FILES in TREE, in the order of FILES (a file the tree lacks counts as absent): the
-/// folders of an output tied to its lock files are partitioned by it.
+/// results of an output tied to its lock files are partitioned by it.
 pub fn lock_hash(files: &[String], tree: &[(String, String)]) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -1167,8 +404,8 @@ pub fn lock_hash(files: &[String], tree: &[(String, String)]) -> String {
         .collect()
 }
 
-/// Takes the shared lock on every `hold` file DIR's [`POOL_HOLD`] names, for the job-exec that runs the job: the
-/// folders stay held for the job's life, whatever happens to `serve`. None named: nothing held.
+/// Takes the shared lock on every file that DIR's [`POOL_HOLD`] names, for the job-exec that runs the job: the
+/// parts stay held for the job's life, whatever happens to `serve`. None named: nothing held.
 pub fn hold_for_job(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<LockFile>> {
     let text = match eitri::read_string(
         b,
@@ -1186,11 +423,6 @@ pub fn hold_for_job(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<LockFi
         held.push(f);
     }
     Ok(held)
-}
-
-/// Writes DIR's [`POOL_HOLD`]: the `hold` files of LEASES.
-pub fn write_hold(b: &saman::Blocking, dir: &Path, leases: &[Lease]) -> villa::Result<()> {
-    write_locks(b, dir, leases.iter().map(Lease::hold_path))
 }
 
 /// Writes DIR's [`POOL_HOLD`]: the lock files LOCKS, which the job's `job-exec` holds shared for the job's life.
@@ -1250,1569 +482,4 @@ pub fn register_legacy_targets(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::share_tests::pick_of;
-    use super::*;
-    use crate::sync::register::epoch_s;
-    use forseti::disk::policy::DiskPolicy;
-    use forseti::disk::{ItemKind, ItemState, state_of};
-    use forseti::{Point, Reuse};
-    use rustix::fs::{AtFlags, CWD, Timestamps, utimensat};
-    use std::collections::BTreeSet;
-    use std::os::unix::fs::MetadataExt;
-    use std::path::Path;
-
-    const DAY: u64 = 86_400;
-    const GB: u64 = 1_000_000_000;
-
-    pub(super) fn key(role: Role, lock: Option<&str>) -> PoolSlot {
-        PoolSlot {
-            project: "p".into(),
-            trust: JobTrust::Private,
-            role,
-            toolchain: "tc1".into(),
-            output: "target".into(),
-            lock: lock.map(Into::into),
-        }
-    }
-
-    fn named(output: &str) -> PoolSlot {
-        PoolSlot {
-            output: output.into(),
-            ..key(Role::Author, None)
-        }
-    }
-
-    pub(super) fn decl(name: &str, mtime: bool, trim: TrimDecl) -> OutputDecl {
-        OutputDecl {
-            name: name.into(),
-            path: name.into(),
-            point: Point::Env("OUT_DIR".into()),
-            mtime,
-            reuse: Reuse::Always,
-            trim,
-        }
-    }
-
-    pub(super) fn target() -> OutputDecl {
-        decl("target", true, TrimDecl::default())
-    }
-
-    pub(super) fn write(b: &saman::Blocking, root: &Path, rel: &str, body: &str) {
-        let p = root.join(rel);
-        eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
-        eitri::replace_file(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&body)).unwrap();
-    }
-
-    fn set_times(p: &Path, secs: i64) {
-        let t = rustix::fs::Timespec {
-            tv_sec: secs,
-            tv_nsec: 0,
-        };
-        let ts = Timestamps {
-            last_access: t,
-            last_modification: t,
-        };
-        utimensat(CWD, p, &ts, AtFlags::empty()).unwrap();
-    }
-
-    fn mtime(b: &saman::Blocking, p: &Path) -> i64 {
-        eitri::fs::metadata(b, p).unwrap().mtime()
-    }
-
-    /// A source tree of FILES (path, content), every file backdated to second 1000; its tree as the hub freezes it
-    /// (the content stands for the blob id).
-    pub(super) fn source(
-        b: &saman::Blocking,
-        files: &[(&str, &str)],
-    ) -> (tempfile::TempDir, Vec<(String, String)>) {
-        let d = tempfile::tempdir().unwrap();
-        let mut tree = vec![];
-        for (p, c) in files {
-            write(b, d.path(), p, c);
-            set_times(&d.path().join(p), 1000);
-            tree.push(((*p).to_string(), format!("blob-{c}")));
-        }
-        (d, tree)
-    }
-
-    pub(super) fn pool(b: &saman::Blocking, root: &Path, max: u32) -> Pool {
-        Pool::open(b, root, max).unwrap()
-    }
-
-    fn lease(b: &saman::Blocking, p: &mut Pool, k: &PoolSlot, wt: &str) -> Lease {
-        let (src, tree) = source(b, &[("a.rs", "1")]);
-        p.borrow(b, k, &target(), src.path(), wt, &tree).unwrap()
-    }
-
-    /// A folder for the job of STAGE on worktree WT, with a file built in it.
-    pub(super) fn staged(
-        b: &saman::Blocking,
-        p: &mut Pool,
-        k: &PoolSlot,
-        wt: &str,
-        stage: &str,
-    ) -> Lease {
-        let (src, tree) = source(b, &[("a.rs", "1")]);
-        // `lint` writes metadata; `compile`, `suite` and `docs` write objects alike; any other stage names no share
-        let share = match stage {
-            "lint" => "meta",
-            "compile" | "suite" | "docs" => "objects",
-            _ => "",
-        };
-        let l = p
-            .borrow_all(
-                b,
-                &[(k.clone(), target())],
-                src.path(),
-                (wt, stage, share),
-                &tree,
-            )
-            .unwrap()
-            .remove(0);
-        write(b, &l.path, "built", "object file");
-        l
-    }
-
-    // [D] (the user, 2026-12-14: jobs took another stage's folder and built cold in it) A stage with no folder of its own
-    // gets a new folder that starts as a copy of the closest free one (the one of its share first), and never the folder
-    // of another stage: that stage keeps its warm folder.
-    #[test]
-    fn a_stage_without_a_folder_gets_a_copy_of_the_closest_one_never_the_folder_of_another_stage() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 4);
-            p.plain_seed = true;
-            let k = key(Role::Author, None);
-            let clippy = staged(b, &mut p, &k, "w", "lint");
-            let build = staged(b, &mut p, &k, "w", "compile");
-            let (cn, bn) = (clippy.n, build.n);
-            done(b, &mut p, clippy, "w");
-            done(b, &mut p, build, "w");
-            let nextest = staged(b, &mut p, &k, "w", "suite");
-            assert_eq!(nextest.pick, Pick::New);
-            assert_ne!(nextest.n, bn, "not compile's folder");
-            assert_ne!(nextest.n, cn, "not lint's");
-            assert_eq!(
-                nextest.seeded_from,
-                Some(format!("o{bn}")),
-                "a copy of the folder of its share"
-            );
-            assert_eq!(nextest.borrow, Borrow::Warm);
-            assert!(
-                eitri::fs::present(b, nextest.path.join("built")),
-                "what build built is in the copy"
-            );
-            // build's folder is still build's
-            let again = staged(b, &mut p, &k, "w", "compile");
-            assert_eq!(again.n, bn);
-            assert_eq!(again.pick, Pick::Stage);
-        })
-        .unwrap();
-    }
-
-    // [D] A stage holds at most `max` folders (the jobs of one stage that run together); the folders of other stages do
-    // not count, and no stage takes one of them.
-    #[test]
-    fn a_stage_holds_at_most_max_folders_and_the_others_do_not_count() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 2);
-            let k = key(Role::Author, None);
-            let a = staged(b, &mut p, &k, "w1", "compile");
-            let c = staged(b, &mut p, &k, "w2", "compile");
-            let (src, tree) = source(b, &[("a.rs", "1")]);
-            let third = p
-                .borrow_all(
-                    b,
-                    &[(k.clone(), target())],
-                    src.path(),
-                    ("w3", "compile", ""),
-                    &tree,
-                )
-                .unwrap_err();
-            assert!(
-                matches!(
-                    third,
-                    BorrowError::Busy(WaitReason::OutputBusy { ref output }) if output == "target"
-                ),
-                "compile holds two of two: {third:?}"
-            );
-            let x = staged(b, &mut p, &k, "w3", "tool");
-            assert_eq!(x.pick, Pick::New, "past two folders in the partition");
-            assert!(x.n > 2);
-            drop((a, c));
-        })
-        .unwrap();
-    }
-
-    // [D] Of a stage's free folders the one built from the source closest to the job's is taken, though another is
-    // newer or the same worktree's: cargo rebuilds the files that differ, so the closest one rebuilds the least.
-    #[test]
-    fn the_folder_closest_to_the_jobs_source_comes_first() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 3);
-            let k = key(Role::Author, None);
-            let files = |a: &'static str, bb: &'static str, c: &'static str| {
-                source(b, &[("a.rs", a), ("b.rs", bb), ("c.rs", c)])
-            };
-            let ((s1, far), (s2, mid), (s3, near)) = (
-                files("x", "x", "x"),
-                files("1", "1", "x"),
-                files("1", "1", "1"),
-            );
-            let borrow = |p: &mut Pool, wt: &str, src: &Path, tree: &[(String, String)]| {
-                p.borrow_all(b, &[(k.clone(), target())], src, (wt, "compile", ""), tree)
-                    .unwrap()
-                    .remove(0)
-            };
-            let l_near = borrow(&mut p, "w", s3.path(), &near);
-            let l_mid = borrow(&mut p, "w", s2.path(), &mid);
-            let l_far = borrow(&mut p, "w", s1.path(), &far);
-            let near_n = l_near.n;
-            for l in [&l_near, &l_mid, &l_far] {
-                write(b, &l.path, "built", "object file");
-            }
-            // released: the near one first, the far one last (the newest, and the same worktree's)
-            p.release(b, l_near, "w2", &near).unwrap();
-            p.release(b, l_mid, "w3", &mid).unwrap();
-            p.release(b, l_far, "w", &far).unwrap();
-            let l = borrow(&mut p, "w", s3.path(), &near);
-            assert_eq!(l.n, near_n, "the folder built from this source");
-            assert_eq!(l.pick, Pick::Stage);
-            assert_eq!(l.touched, 0, "nothing differs from what it was built from");
-        })
-        .unwrap();
-    }
-
-    // [D] A new folder starts as a copy of a free one: its files (with their times) and its record of the source they were
-    // built from, so the borrow touches only the files that differ, and cargo's fingerprints decide what builds again.
-    // The copy is the folder `jobs why` names.
-    #[test]
-    fn a_new_folder_keeps_the_times_and_the_source_record_of_the_folder_it_copies() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 4);
-            p.plain_seed = true;
-            let k = key(Role::Author, None);
-            let build = staged(b, &mut p, &k, "w", "compile");
-            let (bn, built) = (build.n, build.path.join("built"));
-            set_times(&built, 5000);
-            done(b, &mut p, build, "w");
-            // the same source: nothing is touched
-            let (src, tree) = source(b, &[("a.rs", "1")]);
-            let same = p
-                .borrow_all(
-                    b,
-                    &[(k.clone(), target())],
-                    src.path(),
-                    ("w", "lint", "objects"),
-                    &tree,
-                )
-                .unwrap()
-                .remove(0);
-            assert_eq!(same.seeded_from, Some(format!("o{bn}")));
-            assert_eq!(same.touched, 0);
-            assert_eq!(
-                mtime(b, &same.path.join("built")),
-                5000,
-                "the file time is kept"
-            );
-            // a source with one file that differs: one file is touched
-            let (src2, tree2) = source(b, &[("a.rs", "2")]);
-            let other = p
-                .borrow_all(
-                    b,
-                    &[(k.clone(), target())],
-                    src2.path(),
-                    ("w", "tool", "objects"),
-                    &tree2,
-                )
-                .unwrap()
-                .remove(0);
-            assert_eq!(other.touched, 1);
-            // the folder copied is as it was
-            assert!(
-                eitri::fs::present(b, &built),
-                "the folder copied keeps its files"
-            );
-        })
-        .unwrap();
-    }
-
-    pub(super) fn done(b: &saman::Blocking, p: &mut Pool, l: Lease, wt: &str) {
-        let (_src, tree) = source(b, &[("a.rs", "1")]);
-        p.release(b, l, wt, &tree).unwrap();
-    }
-
-    // [D] (the manager, 2026-12-15: in proof run ipf4 the conformance job copied clippy's folder, which holds metadata only,
-    // because the nextest job held build's folder for its own copy in the same second) A copy is a read: two new folders
-    // may copy one folder at once, and both choose the folder of their share, never the folder of another one.
-    #[test]
-    fn two_new_folders_may_copy_one_seed_at_once() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 6);
-            p.plain_seed = true;
-            let k = key(Role::Author, None);
-            let clippy = staged(b, &mut p, &k, "w", "lint");
-            let build = staged(b, &mut p, &k, "w", "compile");
-            let bn = build.n;
-            done(b, &mut p, clippy, "w");
-            done(b, &mut p, build, "w");
-            let (_src, tree) = source(b, &[("a.rs", "1")]);
-            // both choose before either copies: the copy comes after the choice
-            let first = pick_of((b, &p, &k), "suite", &tree);
-            let second = pick_of((b, &p, &k), "docs", &tree);
-            assert_eq!(first.seed.as_ref().map(|s| s.n), Some(bn));
-            assert_eq!(
-                second.seed.as_ref().map(|s| s.n),
-                Some(bn),
-                "the second job copies build's folder too, not clippy's"
-            );
-        })
-        .unwrap();
-    }
-
-    // [D] A folder that a copy reads is not free for a job that writes: the stage's own job copies it, and waits for no one.
-    #[test]
-    fn a_folder_a_copy_reads_is_not_taken_by_a_job_that_writes() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 6);
-            p.plain_seed = true;
-            let k = key(Role::Author, None);
-            let build = staged(b, &mut p, &k, "w", "compile");
-            let bn = build.n;
-            done(b, &mut p, build, "w");
-            let (_src, tree) = source(b, &[("a.rs", "1")]);
-            let copy = pick_of((b, &p, &k), "suite", &tree);
-            assert_eq!(copy.seed.as_ref().map(|s| s.n), Some(bn));
-            // build's own next job finds its folder read by the copy: it makes a folder of its own, a copy of the same one
-            let again = pick_of((b, &p, &k), "compile", &tree);
-            assert_eq!(again.pick, Pick::New);
-            assert_eq!(again.seed.as_ref().map(|s| s.n), Some(bn));
-        })
-        .unwrap();
-    }
-
-    // [D] (the manager, 2026-12-15: after an edit nextest and each conformance job compiled again what build had just
-    // compiled) A stage whose own folder is older than the folder of its share that built this tree starts a copy of that
-    // folder, and compiles only what its own stage adds.
-    #[test]
-    fn a_stage_copies_the_folder_that_built_its_tree_instead_of_its_own_older_one() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 6);
-            p.plain_seed = true;
-            let k = key(Role::Author, None);
-            // the run at the first tree: build and nextest each built in a folder of their own
-            let build = staged(b, &mut p, &k, "w", "compile");
-            let suite = staged(b, &mut p, &k, "w", "suite");
-            let bn = build.n;
-            done(b, &mut p, build, "w");
-            done(b, &mut p, suite, "w");
-            // an edit: build builds the second tree
-            let (src2, tree2) = source(b, &[("a.rs", "2")]);
-            let want = [(k.clone(), target())];
-            let build2 = p
-                .borrow_all(b, &want, src2.path(), ("w", "compile", "objects"), &tree2)
-                .unwrap()
-                .remove(0);
-            assert_eq!(build2.n, bn, "build's own folder");
-            p.release(b, build2, "w", &tree2).unwrap();
-            // nextest at the second tree: its own folder is a tree behind, build's is at this one
-            let suite2 = p
-                .borrow_all(b, &want, src2.path(), ("w", "suite", "objects"), &tree2)
-                .unwrap()
-                .remove(0);
-            assert_eq!(suite2.pick, Pick::New, "a copy, not its own old folder");
-            assert_eq!(suite2.seeded_from, Some(format!("o{bn}")));
-        })
-        .unwrap();
-    }
-
-    // [D] (the proof run of 2026-12-13: six folders of one key, every concurrent stage in a folder of its own that
-    // changed from run to run, so a `build` stage compiled all its crates again) A stage borrows the folder it built in
-    // before, not the least recently used one.
-    #[test]
-    fn a_stage_borrows_its_own_folder_again() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 3);
-            let k = key(Role::Author, None);
-            let clippy = staged(b, &mut p, &k, "w", "lint");
-            let build = staged(b, &mut p, &k, "w", "compile");
-            let (cn, bn) = (clippy.n, build.n);
-            assert_ne!(cn, bn);
-            // clippy is released first: it is the least recently used
-            done(b, &mut p, clippy, "w");
-            done(b, &mut p, build, "w");
-            let again = staged(b, &mut p, &k, "w", "compile");
-            assert_eq!(again.n, bn, "build's own folder, not the oldest");
-            assert_eq!(again.pick, Pick::Stage);
-            assert_eq!(again.borrow, Borrow::Warm);
-            done(b, &mut p, again, "w");
-            let again = staged(b, &mut p, &k, "w", "lint");
-            assert_eq!(again.n, cn);
-            assert_eq!(again.pick, Pick::Stage);
-        })
-        .unwrap();
-    }
-
-    // [D] A stage with no folder yet gets a folder no stage claimed, or a new one while fewer than `max` exist: never
-    // another stage's warm folder.
-    #[test]
-    fn a_stage_never_takes_another_stages_folder_while_a_new_one_may_be_made() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 3);
-            let k = key(Role::Author, None);
-            let clippy = staged(b, &mut p, &k, "w", "lint");
-            let cn = clippy.n;
-            done(b, &mut p, clippy, "w");
-            let build = staged(b, &mut p, &k, "w", "compile");
-            assert_ne!(build.n, cn, "clippy's folder is clippy's");
-            assert_eq!(build.pick, Pick::New);
-        })
-        .unwrap();
-    }
-
-    // [D] The partition's `max` is not a limit on the stages: with two folders of two other stages, a third stage gets a
-    // folder of its own, and the two stay as they were.
-    #[test]
-    fn a_full_partition_gives_a_third_stage_a_folder_of_its_own() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 2);
-            let k = key(Role::Author, None);
-            let clippy = staged(b, &mut p, &k, "w", "lint");
-            let build = staged(b, &mut p, &k, "w", "compile");
-            let (cn, bn) = (clippy.n, build.n);
-            done(b, &mut p, clippy, "w");
-            done(b, &mut p, build, "w");
-            let xtask = staged(b, &mut p, &k, "w", "tool");
-            assert_eq!(xtask.pick, Pick::New);
-            assert!(xtask.n != cn && xtask.n != bn);
-            done(b, &mut p, xtask, "w");
-            assert_eq!(staged(b, &mut p, &k, "w", "lint").n, cn);
-            assert_eq!(staged(b, &mut p, &k, "w", "compile").n, bn);
-        })
-        .unwrap();
-    }
-
-    // [D] An attempt that did not end well (an eviction) keeps its folder as the job left it. Nothing says what is in it, so
-    // the stage's next job starts from its other folder, whose source is known.
-    #[test]
-    fn an_evicted_attempts_folder_is_kept_and_a_known_build_goes_before_it() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 2);
-            let k = key(Role::Author, None);
-            let old = staged(b, &mut p, &k, "", "compile");
-            let evicted = staged(b, &mut p, &k, "", "compile");
-            let (on, en) = (old.n, evicted.n);
-            let built = evicted.path.join("built");
-            done(b, &mut p, old, "w1");
-            p.release_unfinished(b, evicted, "w2").unwrap();
-            assert!(eitri::fs::present(b, &built), "what the job built stays");
-            // the evicted folder is the newer of the two
-            let next = staged(b, &mut p, &k, "", "compile");
-            assert_eq!(next.n, on);
-            assert_ne!(next.n, en);
-        })
-        .unwrap();
-    }
-
-    // [D] The fact of an attempt names each folder, warm or cold, and the rule that chose it; the reasons it has none
-    // are typed.
-    #[test]
-    fn the_lend_fact_names_each_folder_warm_or_cold_and_its_rule() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 1);
-            let k = key(Role::Author, None);
-            let first = staged(b, &mut p, &k, "w", "compile");
-            let Lend::Lent { folders, .. } = Lend::of(std::slice::from_ref(&first)) else {
-                panic!("a lease is a Lent fact");
-            };
-            assert_eq!(
-                folders,
-                vec![LentFolder {
-                    output: "target".into(),
-                    folder: "o1".into(),
-                    warm: false,
-                    pick: Pick::New,
-                    seeded_from: None,
-                    layered_over: None,
-                    distance: None,
-                    pruned_bytes: None,
-                    layer_end: None,
-                    layer_why: None,
-                    built: None,
-                }]
-            );
-            // a job that waited for its folder says how long; one that did not says nothing of it
-            let of = |secs| {
-                serde_json::to_value(Lend::of(std::slice::from_ref(&first)).waited(secs)).unwrap()
-            };
-            assert_eq!(of(Some(40))["waited_s"], 40);
-            assert!(of(None).get("waited_s").is_none());
-            let text = serde_json::to_string(&Lend::Private {
-                reason: Private::Io,
-            })
-            .unwrap();
-            assert_eq!(text, r#"{"outcome":"private","reason":"io"}"#);
-            let d = forseti::Derived {
-                outputs: vec![target()],
-                unpooled: true,
-                ..Default::default()
-            };
-            assert_eq!(not_pooled(&d, JobTrust::Private), Some(NotPooled::OptedOut));
-        })
-        .unwrap();
-    }
-
-    // [D] (the proof run of 2026-12-13: the guard took the warm gate folder under the quota while the stages ran) The
-    // newest folder of each stage is kept by the plan until the stop floor; the others go first, and each says why.
-    #[test]
-    fn the_guard_keeps_each_stages_newest_folder_and_names_the_rest() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 4);
-            let k = key(Role::Author, None);
-            let clippy = staged(b, &mut p, &k, "w", "lint");
-            let build_a = staged(b, &mut p, &k, "w", "compile");
-            // build twice at once: a second folder of the stage
-            let build_b = staged(b, &mut p, &k, "w", "compile");
-            let nobody = staged(b, &mut p, &k, "w", "");
-            let (a, bb) = (build_a.id.clone(), build_b.id.clone());
-            let (c, n) = (clippy.id.clone(), nobody.id.clone());
-            for l in [clippy, build_a, build_b, nobody] {
-                done(b, &mut p, l, "w");
-            }
-            let ids = [a.as_str(), bb.as_str(), c.as_str(), n.as_str()];
-            let live: BTreeSet<String> = ["tc1".to_string()].into();
-            let reg = Register::open(b, root.path()).unwrap();
-            let kept = best_per_stage(root.path(), &reg, ids, &live);
-            assert!(kept.contains(&c), "clippy's only folder");
-            assert!(kept.contains(&bb), "build's newest");
-            assert!(!kept.contains(&a), "build's older folder goes first");
-            assert!(!kept.contains(&n), "a folder no stage borrowed goes first");
-            use forseti::disk::FolderRule;
-            assert_eq!(removal_class(b, &reg, &a), Some(FolderRule::NotNewest));
-            assert_eq!(removal_class(b, &reg, &n), Some(FolderRule::NoStage));
-            assert_eq!(removal_class(b, &reg, "image:abc"), None);
-        })
-        .unwrap();
-    }
-
-    // [D] (the proof run 10g of 2026-12-13: 109 GB of warm folders of the OLD ci-rust-image, whose key no job names any
-    // more, were the newest of their stage and so a queued pin: the quota could never be met, and the guard removed the
-    // running proof's own folders every five minutes instead) A folder of a toolchain that no running or queued job
-    // names is no stage's newest: the quota takes it, alone, and the folder of the live toolchain stays.
-    #[test]
-    fn a_folder_of_a_dead_toolchain_is_no_stages_newest_and_the_quota_takes_it_alone() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 4);
-            let (old_hex, new_hex) = ("6a".repeat(32), "c3".repeat(32));
-            let on = |hex: &str| PoolSlot {
-                toolchain: format!("sha256:{hex}"),
-                ..key(Role::Author, None)
-            };
-            let dead = staged(b, &mut p, &on(&old_hex), "w", "compile");
-            let alive = staged(b, &mut p, &on(&new_hex), "w", "compile");
-            let (dead_id, alive_id) = (dead.id.clone(), alive.id.clone());
-            done(b, &mut p, dead, "w");
-            done(b, &mut p, alive, "w");
-            assert_eq!(toolchain_of_id(&dead_id).as_deref(), Some(old_hex.as_str()));
-            // the hub's pin names the toolchain key the folders use: a queued job on a pulled image names its platform
-            // digest, one on an image artifact its key; no artifact id is needed to keep the folders warm
-            let named = forseti::disk::plan::PlanPins {
-                queued: [format!("{TOOLCHAIN_PIN}sha256:{new_hex}")].into(),
-                ..Default::default()
-            };
-            let live = toolchains_named(&named);
-            assert_eq!(live, BTreeSet::from([new_hex.clone()]));
-            let mut reg = Register::open(b, root.path()).unwrap();
-            reg.measure(b, std::time::Duration::from_secs(5));
-            let items = reg.items();
-            let ids = || items.iter().map(|i| i.id.as_str());
-            let kept = best_per_stage(root.path(), &reg, ids(), &live);
-            assert_eq!(
-                kept,
-                BTreeSet::from([alive_id.clone()]),
-                "only the live toolchain's"
-            );
-            // both over a quota that one of them meets: the dead one goes, alone
-            let mut pol = policy();
-            pol.quota = Some(items.iter().map(|i| i.bytes).max().unwrap() + 1);
-            let pass = forseti::disk::plan::Pass {
-                df: forseti::disk::plan::Df {
-                    total: 1000 * GB,
-                    avail: 900 * GB,
-                },
-                trash_pending: 0,
-                idle: true,
-                now: epoch_s() + 400 * DAY,
-            };
-            let pins = forseti::disk::plan::PlanPins {
-                queued: kept,
-                ..Default::default()
-            };
-            let (plan, short) = crate::sync::guard::plan_pass_noted(&reg, &pol, &pass, &pins);
-            let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
-            assert_eq!(planned, [dead_id.as_str()], "{plan:?}");
-            assert_eq!(short, None);
-            // a quota below even the live folder: the newest folder of a stage never goes, no live item goes for a quota
-            // that stays unmet, and the shortfall names the live one; a user's pin holds it the same
-            pol.quota = Some(1);
-            let (plan, short) = crate::sync::guard::plan_pass_noted(&reg, &pol, &pass, &pins);
-            let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
-            assert!(!planned.contains(&alive_id.as_str()), "{plan:?}");
-            assert_eq!(
-                short.and_then(|s| s.holder).map(|h| h.id),
-                Some(alive_id.clone())
-            );
-            let pins = forseti::disk::plan::PlanPins {
-                user: pins.queued.clone(),
-                ..Default::default()
-            };
-            let (plan, short) = crate::sync::guard::plan_pass_noted(&reg, &pol, &pass, &pins);
-            let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
-            assert!(!planned.contains(&alive_id.as_str()), "{plan:?}");
-            assert_eq!(short.and_then(|s| s.holder).map(|h| h.id), Some(alive_id));
-        })
-        .unwrap();
-    }
-
-    // [D] (proof run 10j: a new image key; the old image's folders were still planned by value with the live ones) The
-    // toolchain each output's pool used last is live whoever names it, so an idle runner keeps its newest folders; the
-    // folders of every other toolchain are dead, and a quota that needs one removal takes a dead folder before a live
-    // one, though the dead one cost more to make; the next run of the stage borrows its warm folder.
-    #[test]
-    fn a_superseded_toolchains_folders_are_dead_and_the_quota_takes_them_first() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 4);
-            let (old_hex, new_hex) = ("6a".repeat(32), "c3".repeat(32));
-            let on = |hex: &str| PoolSlot {
-                toolchain: format!("sha256:{hex}"),
-                ..key(Role::Author, None)
-            };
-            let dead = staged(b, &mut p, &on(&old_hex), "w", "compile");
-            let alive = staged(b, &mut p, &on(&new_hex), "w", "compile");
-            let spare = staged(b, &mut p, &on(&new_hex), "w", "suite");
-            let (dead_id, alive_id, spare_id) =
-                (dead.id.clone(), alive.id.clone(), spare.id.clone());
-            for l in [dead, alive, spare] {
-                done(b, &mut p, l, "w");
-            }
-            let mut reg = Register::open(b, root.path()).unwrap();
-            reg.measure(b, std::time::Duration::from_secs(5));
-            let items = reg.items();
-            let ids = || items.iter().map(|i| i.id.as_str());
-            assert_eq!(
-                newest_toolchains(&reg, ids()),
-                BTreeSet::from([new_hex.clone()])
-            );
-            // nothing runs or waits: no pin names a toolchain
-            let idle = forseti::disk::plan::PlanPins::default();
-            let folders = pool_folders(root.path(), &reg, ids(), &idle);
-            assert_eq!(
-                folders.dead,
-                BTreeSet::from([dead_id.clone()]),
-                "{folders:?}"
-            );
-            assert!(folders.kept.contains(&alive_id), "{folders:?}");
-            assert!(!folders.kept.contains(&dead_id), "{folders:?}");
-            // a quota that one removal meets: the dead folder goes, the live ones stay, though the dead one was worth more
-            let mut pol = policy();
-            pol.quota = Some(items.iter().map(|i| i.bytes).sum::<u64>() - 1);
-            let pass = forseti::disk::plan::Pass {
-                df: forseti::disk::plan::Df {
-                    total: 1000 * GB,
-                    avail: 900 * GB,
-                },
-                trash_pending: 0,
-                idle: true,
-                now: epoch_s() + 400 * DAY,
-            };
-            let pins = forseti::disk::plan::PlanPins {
-                queued: folders.kept.clone(),
-                dead: folders.dead.clone(),
-                ..Default::default()
-            };
-            let (plan, short) = crate::sync::guard::plan_pass_noted(&reg, &pol, &pass, &pins);
-            let planned: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
-            assert_eq!(planned, [dead_id.as_str()], "{plan:?}");
-            assert_eq!(short, None);
-            assert!(!planned.contains(&spare_id.as_str()));
-            // the guard's pass done, the stage's next run borrows its own folder, and it holds what was built
-            for e in &plan {
-                let rel = e.id.strip_prefix(ID_PREFIX).unwrap();
-                remove_beneath(b, root.path(), &Path::new(POOL).join(rel)).unwrap();
-            }
-            let again = staged(b, &mut p, &on(&new_hex), "w", "compile");
-            assert_eq!((again.pick, again.borrow), (Pick::Stage, Borrow::Warm));
-            assert_eq!(again.id, alive_id);
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn two_jobs_never_hold_one_folder() {
-        saman::entry(|b2| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b2, root.path(), 2);
-            let a = lease(b2, &mut p, &key(Role::Author, None), "w1");
-            let b = lease(b2, &mut p, &key(Role::Author, None), "w2");
-            assert_ne!(a.n, b.n, "both jobs got folder o{}", a.n);
-            assert_ne!(a.path, b.path);
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn a_new_folder_is_made_only_when_every_one_is_held_and_never_past_the_max() {
-        saman::entry(|b2| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b2, root.path(), 2);
-            let k = key(Role::Author, None);
-            let (src, tree) = source(b2, &[("a.rs", "1")]);
-            let a = p
-                .borrow(b2, &k, &target(), src.path(), "w1", &tree)
-                .unwrap();
-            let b = p
-                .borrow(b2, &k, &target(), src.path(), "w2", &tree)
-                .unwrap();
-            assert_ne!(a.n, b.n);
-            p.release(b2, a, "w1", &tree).unwrap();
-            let c = p
-                .borrow(b2, &k, &target(), src.path(), "w3", &tree)
-                .unwrap();
-            assert!(c.n <= 2, "o{} is past the max", c.n);
-            let folders = eitri::fs::read_dir(b2, c.path.parent().unwrap().parent().unwrap())
-                .unwrap()
-                .flatten()
-                .filter(|e| e.file_type().unwrap().is_dir())
-                .count();
-            assert_eq!(folders, 2, "a free folder was there: no third is made");
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn all_held_the_job_waits_with_output_busy() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 1);
-            let k = key(Role::Author, None);
-            let _held = lease(b, &mut p, &k, "w1");
-            let (src, tree) = source(b, &[("a.rs", "1")]);
-            match p.borrow(b, &k, &target(), src.path(), "w2", &tree) {
-                Err(BorrowError::Busy(WaitReason::OutputBusy { output })) => {
-                    assert_eq!(output, "target");
-                }
-                other => panic!("every folder is held: {other:?}"),
-            }
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn two_outputs_are_borrowed_all_or_none() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 1);
-            // another job holds the only `target` folder
-            let _other = lease(b, &mut p, &named("target"), "w0");
-            let (src, tree) = source(b, &[("a.rs", "1")]);
-            // given out of name order: they are borrowed in name order, `deps` first, which succeeds
-            let wants = vec![
-                (named("target"), target()),
-                (named("deps"), decl("deps", true, TrimDecl::default())),
-            ];
-            match p.borrow_all(b, &wants, src.path(), ("w1", "one", ""), &tree) {
-                Err(BorrowError::Busy(WaitReason::OutputBusy { output })) => {
-                    assert_eq!(output, "target");
-                }
-                other => panic!("target is held: {other:?}"),
-            }
-            // `deps` was borrowed before `target` failed and must not stay held
-            let again = p.borrow(
-                b,
-                &named("deps"),
-                &decl("deps", true, TrimDecl::default()),
-                src.path(),
-                "w1",
-                &tree,
-            );
-            assert!(again.is_ok(), "deps stayed held: {again:?}");
-        })
-        .unwrap();
-    }
-
-    // [D] pure (the switch proof run of 2026-12-12: a build script copied a vendored file, read-only, into `target`; the
-    // container has no right to write over what it does not own the write bit of, so the run that built `target` again in
-    // the same folder ended "Permission denied"). A folder lent again is writable by its owner, down to its files: the walk a released folder owes
-    // (`Pool::settle_writable`) does it, and the lend itself walks nothing.
-    #[test]
-    fn a_folder_lent_again_is_writable_by_its_owner_down_to_its_files() {
-        use std::os::unix::fs::PermissionsExt;
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 1);
-            let k = key(Role::Author, None);
-            let (src, tree) = source(b, &[("a.rs", "1")]);
-            let l = p.borrow(b, &k, &target(), src.path(), "w1", &tree).unwrap();
-            let dir = l.path.join("debug/build/x/out");
-            eitri::fs::create_dir_all(b, &dir).unwrap();
-            let file = dir.join("stdlib-symbols.txt");
-            eitri::fs::write(b, &file, "x").unwrap();
-            eitri::fs::set_permissions(b, &file, std::fs::Permissions::from_mode(0o444)).unwrap();
-            eitri::fs::set_permissions(b, &dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-            let id = l.id.clone();
-            p.release(b, l, "w1", &tree).unwrap();
-            p.owe_writable(b, &id).unwrap();
-            p.settle_writable(b);
-            let again = p.borrow(b, &k, &target(), src.path(), "w2", &tree).unwrap();
-            let mode = |p: &Path| eitri::fs::metadata(b, p).unwrap().permissions().mode();
-            assert_eq!(mode(&file) & 0o200, 0o200, "the file is read-only");
-            assert_eq!(
-                mode(&dir) & 0o700,
-                0o700,
-                "the folder is closed to its owner"
-            );
-            drop(again);
-        })
-        .unwrap();
-    }
-
-    // [D] (the probes of 2026-12-15: a folder seeded from a folder of the same tree, and run in another checkout of that
-    // tree, built the 92 workspace crates again: cargo found each source newer than its output, the checkout having
-    // written the unchanged file later) A folder keeps the times its sources had when it was built, and a borrow gives an
-    // equal file those times back, whichever checkout wrote it and whether the folder is its own or a seeded copy. A
-    // file that differs is touched, as before.
-    #[test]
-    fn an_equal_file_gets_back_the_time_the_folder_was_built_against_in_any_checkout() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 4);
-            p.plain_seed = true;
-            let k = key(Role::Author, None);
-            let (src, tree) = source(b, &[("a.rs", "1"), ("b.rs", "1")]);
-            let l = p
-                .borrow_all(
-                    b,
-                    &[(k.clone(), target())],
-                    src.path(),
-                    ("w", "compile", "objects"),
-                    &tree,
-                )
-                .unwrap()
-                .remove(0);
-            write(b, &l.path, "debug/out", "built");
-            p.release(b, l, "w", &tree).unwrap();
-            // the same tree in a new checkout (a new slot instance): the files are equal and newer, and b.rs differs now
-            let (src2, tree2) = source(b, &[("a.rs", "1"), ("b.rs", "2")]);
-            for f in ["a.rs", "b.rs"] {
-                set_times(&src2.path().join(f), 5000);
-            }
-            let own = p
-                .borrow_all(
-                    b,
-                    &[(k.clone(), target())],
-                    src2.path(),
-                    ("w", "compile", "objects"),
-                    &tree2,
-                )
-                .unwrap()
-                .remove(0);
-            assert_eq!(own.touched, 1, "b.rs differs");
-            assert_eq!(
-                mtime(b, &src2.path().join("a.rs")),
-                1000,
-                "the equal file has the time the folder was built against"
-            );
-            let b_time = mtime(b, &src2.path().join("b.rs"));
-            assert!(b_time > 5000, "the differing file");
-            p.release(b, own, "w", &tree2).unwrap();
-            // a third checkout of the second tree, and a stage that starts a copy of the folder
-            let (src3, tree3) = source(b, &[("a.rs", "1"), ("b.rs", "2")]);
-            for f in ["a.rs", "b.rs"] {
-                set_times(&src3.path().join(f), 9000);
-            }
-            let copy = p
-                .borrow_all(
-                    b,
-                    &[(k.clone(), target())],
-                    src3.path(),
-                    ("w", "suite", "objects"),
-                    &tree3,
-                )
-                .unwrap()
-                .remove(0);
-            assert_eq!(copy.pick, Pick::New);
-            assert!(copy.seeded_from.is_some());
-            assert_eq!(
-                copy.touched, 0,
-                "the copy knows the tree its files come from"
-            );
-            assert_eq!(
-                mtime(b, &src3.path().join("a.rs")),
-                1000,
-                "a.rs: the time of the folder it was built against"
-            );
-            assert_eq!(
-                mtime(b, &src3.path().join("b.rs")),
-                b_time,
-                "b.rs: the time the seed's own job gave it"
-            );
-        })
-        .unwrap();
-    }
-
-    // [D] pure (F15): a job whose pooled output trusts mtimes reads its own clone of the source, never the shared slot: two
-    // folders disagree about a file's time, and one source cannot have both
-    #[test]
-    fn a_pooled_mtime_output_needs_its_own_source() {
-        let with = |mtime: bool, unpooled: bool| forseti::Derived {
-            outputs: vec![decl("target", mtime, TrimDecl::default())],
-            unpooled,
-            ..Default::default()
-        };
-        assert!(needs_own_source(&with(true, false), JobTrust::Private));
-        assert!(!needs_own_source(&with(false, false), JobTrust::Private));
-        assert!(!needs_own_source(&with(true, true), JobTrust::Private));
-        assert!(!needs_own_source(
-            &forseti::Derived::default(),
-            JobTrust::Private
-        ));
-    }
-
-    #[test]
-    fn a_differing_file_is_touched_and_the_others_keep_their_mtime() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 1);
-            let k = key(Role::Author, None);
-            let (src, tree) = source(b, &[("a.rs", "1"), ("b.rs", "1")]);
-            let l = p.borrow(b, &k, &target(), src.path(), "w1", &tree).unwrap();
-            write(b, &l.path, "built", "object file");
-            p.release(b, l, "w1", &tree).unwrap();
-            // the next worktree: a.rs differs, c.rs is new, b.rs is as it was
-            let (src2, tree2) = source(b, &[("a.rs", "2"), ("b.rs", "1"), ("c.rs", "1")]);
-            let l = p
-                .borrow(b, &k, &target(), src2.path(), "w2", &tree2)
-                .unwrap();
-            assert_eq!(l.touched, 2);
-            assert!(
-                mtime(b, &src2.path().join("a.rs")) > 1000,
-                "the differing file"
-            );
-            assert!(mtime(b, &src2.path().join("c.rs")) > 1000, "the new file");
-            assert_eq!(
-                mtime(b, &src2.path().join("b.rs")),
-                1000,
-                "an equal file keeps its mtime"
-            );
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn no_mtime_preset_touches_nothing() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 1);
-            let k = key(Role::Author, None);
-            let d = decl("target", false, TrimDecl::default());
-            let (src, tree) = source(b, &[("a.rs", "1")]);
-            let l = p.borrow(b, &k, &d, src.path(), "w1", &tree).unwrap();
-            p.release(b, l, "w1", &tree).unwrap();
-            let (src2, tree2) = source(b, &[("a.rs", "2")]);
-            let l = p.borrow(b, &k, &d, src2.path(), "w2", &tree2).unwrap();
-            assert_eq!(l.touched, 0);
-            assert_eq!(mtime(b, &src2.path().join("a.rs")), 1000);
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn no_manifest_but_files_touches_every_file() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 1);
-            let k = key(Role::Author, None);
-            // a folder a crashed job left: files in it, no manifest
-            let (src, tree) = source(b, &[("a.rs", "1"), ("b.rs", "1")]);
-            let l = p.borrow(b, &k, &target(), src.path(), "w1", &tree).unwrap();
-            assert_eq!(
-                l.touched, 0,
-                "a fresh folder has nothing to be stale against"
-            );
-            write(b, &l.path, "debug/x", "built");
-            drop(l);
-            let (src2, tree2) = source(b, &[("a.rs", "1"), ("b.rs", "1")]);
-            let l = p
-                .borrow(b, &k, &target(), src2.path(), "w2", &tree2)
-                .unwrap();
-            assert_eq!(l.touched, 2);
-            assert!(mtime(b, &src2.path().join("b.rs")) > 1000);
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn a_gate_job_never_borrows_an_author_folder() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 2);
-            let (src, tree) = source(b, &[("a.rs", "1")]);
-            let a = p
-                .borrow(
-                    b,
-                    &key(Role::Author, None),
-                    &target(),
-                    src.path(),
-                    "w1",
-                    &tree,
-                )
-                .unwrap();
-            let author_path = a.path.clone();
-            p.release(b, a, "w1", &tree).unwrap();
-            let g = p
-                .borrow(
-                    b,
-                    &key(Role::Gate, None),
-                    &target(),
-                    src.path(),
-                    "w1",
-                    &tree,
-                )
-                .unwrap();
-            assert_ne!(g.path, author_path, "a gate took the author's folder");
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn another_lock_hash_takes_another_folder() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 2);
-            let (src, tree) = source(b, &[("a.rs", "1")]);
-            let a = p
-                .borrow(
-                    b,
-                    &key(Role::Author, Some("lock-1")),
-                    &target(),
-                    src.path(),
-                    "w1",
-                    &tree,
-                )
-                .unwrap();
-            let first = a.path.clone();
-            p.release(b, a, "w1", &tree).unwrap();
-            let same = p
-                .borrow(
-                    b,
-                    &key(Role::Author, Some("lock-1")),
-                    &target(),
-                    src.path(),
-                    "w2",
-                    &tree,
-                )
-                .unwrap();
-            assert_eq!(same.path, first, "the same lock files reuse the folder");
-            p.release(b, same, "w2", &tree).unwrap();
-            let other = p
-                .borrow(
-                    b,
-                    &key(Role::Author, Some("lock-2")),
-                    &target(),
-                    src.path(),
-                    "w3",
-                    &tree,
-                )
-                .unwrap();
-            assert_ne!(other.path, first, "other lock files take their own folder");
-        })
-        .unwrap();
-    }
-
-    /// A folder with a `deps` directory of one old file and one fresh one, released.
-    fn aged_folder(
-        b: &saman::Blocking,
-        p: &mut Pool,
-        t: &TrimDecl,
-        now: u64,
-    ) -> (PoolSlot, u32, PathBuf) {
-        let k = key(Role::Author, None);
-        let d = decl("target", true, t.clone());
-        let (src, tree) = source(b, &[("a.rs", "1")]);
-        let l = p.borrow(b, &k, &d, src.path(), "w1", &tree).unwrap();
-        write(b, &l.path, "deps/old", "x");
-        write(b, &l.path, "deps/new", "y");
-        set_times(&l.path.join("deps/old"), (now - 30 * DAY) as i64);
-        set_times(&l.path.join("deps/new"), now as i64);
-        let (n, path) = (l.n, l.path.clone());
-        p.release(b, l, "w1", &tree).unwrap();
-        (k, n, path)
-    }
-
-    /// The policy of a dedicated 1000 GB disk.
-    fn policy() -> forseti::disk::policy::DiskPolicy {
-        forseti::disk::policy::resolve(
-            1000 * GB,
-            forseti::MachineRole::Dedicated,
-            &Default::default(),
-            Default::default(),
-        )
-        .0
-    }
-
-    // [D] tmpfs root (runner disk spec §5.1, §7): a pool folder is an `output` item like any other: below the stop floor
-    // the plan names it once no job holds it (it was trimmed and never removed before)
-    #[test]
-    fn a_pool_folder_is_planned_by_value_like_any_item() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 1);
-            let now = epoch_s();
-            let t = TrimDecl::default();
-            let (_, _, path) = aged_folder(b, &mut p, &t, now);
-            let mut reg = Register::open(b, root.path()).unwrap();
-            reg.measure(b, std::time::Duration::from_secs(60));
-            let item = reg
-                .items()
-                .into_iter()
-                .find(|i| i.id.starts_with(ID_PREFIX))
-                .expect("registered");
-            assert_eq!(item.kind, ItemKind::Output);
-            let pass = forseti::disk::plan::Pass {
-                df: forseti::disk::plan::Df {
-                    total: 1000 * GB,
-                    avail: GB,
-                },
-                trash_pending: 0,
-                idle: false,
-                now: now + 400 * DAY,
-            };
-            let plan = crate::sync::guard::plan_pass(&reg, &policy(), &pass, &Default::default());
-            assert!(
-                plan.iter().any(|e| e.id == item.id),
-                "below the stop floor the folder may go: {plan:?}"
-            );
-            assert!(eitri::fs::present(b, &path), "a plan moves nothing");
-        })
-        .unwrap();
-    }
-
-    // [D] tmpfs root (spec §5.1): the release records the job's cost per partition: a new or empty folder's job as
-    // cold, a folder with earlier work in it as warm
-    #[test]
-    fn release_records_cold_and_warm() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 1);
-            let k = key(Role::Author, None);
-            let (src, tree) = source(b, &[("a.rs", "1")]);
-            let l = p.borrow(b, &k, &target(), src.path(), "w1", &tree).unwrap();
-            assert_eq!(l.borrow, Borrow::Cold, "a new folder");
-            write(b, &l.path, "deps/a", "built");
-            p.release_with(b, l, "w1", &tree, Some(100.0)).unwrap();
-            let l = p.borrow(b, &k, &target(), src.path(), "w1", &tree).unwrap();
-            assert_eq!(l.borrow, Borrow::Warm, "its earlier work is there");
-            p.release_with(b, l, "w1", &tree, Some(10.0)).unwrap();
-            let part = "pool/p/private/author/tc1/target";
-            let c = Register::open(b, root.path()).unwrap().partition(part);
-            assert_eq!((c.cold, c.warm), (vec![100.0], vec![10.0]));
-            // a release with no cost measured records nothing
-            let l = p.borrow(b, &k, &target(), src.path(), "w1", &tree).unwrap();
-            p.release(b, l, "w1", &tree).unwrap();
-            let c = Register::open(b, root.path()).unwrap().partition(part);
-            assert_eq!((c.cold.len(), c.warm.len()), (1, 1));
-        })
-        .unwrap();
-    }
-
-    // [D] A stage at its `max` folders waits while a copy reads its one folder (a job that writes may not take it).
-    #[test]
-    fn a_stage_waits_while_a_copy_reads_its_only_folder() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 1);
-            p.plain_seed = true;
-            let k = key(Role::Author, None);
-            let build = staged(b, &mut p, &k, "w", "compile");
-            let n = build.n;
-            done(b, &mut p, build, "w");
-            let (src, tree) = source(b, &[("a.rs", "1")]);
-            // a stage with room reads it: one more folder of the share, and its own folder is not free for a writer
-            let copy = pick_of((b, &p, &k), "suite", &tree);
-            let mut ask = || {
-                p.borrow_all(
-                    b,
-                    &[(k.clone(), target())],
-                    src.path(),
-                    ("w", "compile", "objects"),
-                    &tree,
-                )
-                .map(|l| l[0].n)
-            };
-            let r = ask();
-            assert!(
-                matches!(r, Err(BorrowError::Busy(WaitReason::OutputBusy { .. }))),
-                "a copy reads its folder: {r:?}"
-            );
-            drop(copy);
-            assert_eq!(ask().unwrap(), n, "no copy reads it");
-        })
-        .unwrap();
-    }
-
-    /// A rule that removes the units under `debug/deps` and `debug/.fingerprint` that the list `used-units` does not name.
-    pub(super) fn pruning() -> TrimDecl {
-        TrimDecl {
-            prune: Some(forseti::PruneDecl {
-                used: "used-units".into(),
-                key: "-[0-9a-f]{16}".into(),
-                dirs: vec!["debug/deps".into(), "debug/.fingerprint".into()],
-            }),
-        }
-    }
-
-    /// A folder for a job of worktree WT under the rule [`pruning`], with the files a build of two units leaves: one the
-    /// next job still uses (`b`s) and one it does not (`a`s), a file with no unit key, and a folder the rule does not name.
-    /// A prune of L's folder as the release does it: the folder is free in the register first (a prune is a change of a
-    /// free folder), once.
-    fn prune(b: &saman::Blocking, p: &mut Pool, l: &Lease) -> villa::Result<u64> {
-        let mut reg = Register::open(b, &p.root)?;
-        if reg
-            .folder(&l.id)
-            .is_some_and(|f| f.phase == forseti::disk::folder::Phase::Lent)
-        {
-            reg.folder_event(b, &l.id, None, |_| Event::Unfinished {
-                worktree: "w1".into(),
-            })?;
-        }
-        p.prune_unused(b, l)
-    }
-
-    fn built_two_units(
-        b: &saman::Blocking,
-        p: &mut Pool,
-        wt: &str,
-    ) -> (Lease, Vec<(String, String)>, tempfile::TempDir) {
-        let (src, tree) = source(b, &[("a.rs", "1")]);
-        let d = decl("target", true, pruning());
-        let l = p
-            .borrow(b, &key(Role::Author, None), &d, src.path(), wt, &tree)
-            .unwrap();
-        let big = "x".repeat(8192);
-        write(b, &l.path, "debug/deps/libold-aaaaaaaaaaaaaaaa.rlib", &big);
-        write(b, &l.path, "debug/deps/libnew-bbbbbbbbbbbbbbbb.rlib", &big);
-        write(b, &l.path, "debug/deps/libnew-bbbbbbbbbbbbbbbb.d", "d");
-        write(b, &l.path, "debug/deps/libplain.so", &big);
-        write(
-            b,
-            &l.path,
-            "debug/.fingerprint/old-aaaaaaaaaaaaaaaa/lib",
-            &big,
-        );
-        write(
-            b,
-            &l.path,
-            "debug/.fingerprint/new-bbbbbbbbbbbbbbbb/lib",
-            "f",
-        );
-        write(b, &l.path, "debug/build/old-aaaaaaaaaaaaaaaa/out", &big);
-        (l, tree, src)
-    }
-
-    // [D] (the user, 2026-12-14: "also do the unused units removal in this batch") A job that passed and wrote the list of
-    // the units it used leaves in its folder those units only: every other entry with a unit key under the rule's folders
-    // goes, with the bytes counted; an entry with no key, and a folder the rule does not name, stay.
-    #[test]
-    fn a_pass_removes_the_units_the_job_did_not_use_and_counts_the_bytes() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 1);
-            let (l, _, _src) = built_two_units(b, &mut p, "w1");
-            write(b, &l.path, "used-units", "-bbbbbbbbbbbbbbbb\n");
-            let freed = prune(b, &mut p, &l).unwrap();
-            let at = |rel: &str| eitri::fs::present(b, l.path.join(rel));
-            assert!(
-                !at("debug/deps/libold-aaaaaaaaaaaaaaaa.rlib"),
-                "an unused unit goes"
-            );
-            assert!(
-                !at("debug/.fingerprint/old-aaaaaaaaaaaaaaaa"),
-                "its fingerprint folder goes"
-            );
-            assert!(
-                at("debug/deps/libnew-bbbbbbbbbbbbbbbb.rlib"),
-                "a used unit stays"
-            );
-            assert!(at("debug/deps/libnew-bbbbbbbbbbbbbbbb.d"));
-            assert!(at("debug/.fingerprint/new-bbbbbbbbbbbbbbbb/lib"));
-            assert!(at("debug/deps/libplain.so"), "no unit key: it stays");
-            assert!(
-                at("debug/build/old-aaaaaaaaaaaaaaaa/out"),
-                "a folder the rule does not name stays"
-            );
-            assert!(!at("used-units"), "the list is spent");
-            assert!(freed >= 16384, "the bytes of both removed entries: {freed}");
-            assert!(freed < 4 * 16384, "no more than they: {freed}");
-        })
-        .unwrap();
-    }
-
-    // [D] (cache audit A2: cargo 1.100's per-unit layout, `debug/build/<package>/<hash>/`, has no `-hash` in any folder
-    // name, so the rule never matched and prune never removed a unit) a unit folder named by its bare hash under a package
-    // folder goes when the list does not name it, and a used one stays with its package folder
-    #[test]
-    fn a_pass_removes_the_unused_units_of_the_per_unit_build_layout() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 1);
-            let (src, tree) = source(b, &[("a.rs", "1")]);
-            let mut rule = pruning();
-            rule.prune.as_mut().unwrap().dirs = vec!["debug/build".into()];
-            let l = p
-                .borrow(
-                    b,
-                    &key(Role::Author, None),
-                    &decl("target", true, rule),
-                    src.path(),
-                    "w1",
-                    &tree,
-                )
-                .unwrap();
-            let big = "x".repeat(8192);
-            write(b, &l.path, "debug/build/pkg/aaaaaaaaaaaaaaaa/out/o", &big);
-            write(b, &l.path, "debug/build/pkg/bbbbbbbbbbbbbbbb/out/o", "f");
-            write(b, &l.path, "used-units", "-bbbbbbbbbbbbbbbb\n");
-            let freed = prune(b, &mut p, &l).unwrap();
-            let at = |rel: &str| eitri::fs::present(b, l.path.join(rel));
-            assert!(
-                !at("debug/build/pkg/aaaaaaaaaaaaaaaa"),
-                "an unused unit goes"
-            );
-            assert!(
-                at("debug/build/pkg/bbbbbbbbbbbbbbbb/out/o"),
-                "a used one stays"
-            );
-            assert!(freed >= 8192, "its bytes are counted: {freed}");
-            drop(src);
-        })
-        .unwrap();
-    }
-
-    // [D] A job that wrote no list (nextest, a failed build) removes nothing, and neither does an empty one: a unit is
-    // never taken on a guess.
-    #[test]
-    fn no_list_or_an_empty_one_removes_nothing() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 1);
-            let (l, _, _src) = built_two_units(b, &mut p, "w1");
-            assert_eq!(prune(b, &mut p, &l).unwrap(), 0);
-            write(b, &l.path, "used-units", "\n");
-            assert_eq!(prune(b, &mut p, &l).unwrap(), 0);
-            assert!(eitri::fs::present(
-                b,
-                l.path.join("debug/deps/libold-aaaaaaaaaaaaaaaa.rlib")
-            ));
-            assert!(
-                !eitri::fs::present(b, l.path.join("used-units")),
-                "an empty list is spent too"
-            );
-        })
-        .unwrap();
-    }
-
-    // [D] A list that an earlier job left (it failed before its end) is no word of the next job: the borrow deletes it.
-    #[test]
-    fn a_borrow_deletes_the_list_an_earlier_job_left() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 1);
-            let (l, _, _src) = built_two_units(b, &mut p, "w1");
-            write(b, &l.path, "used-units", "-bbbbbbbbbbbbbbbb\n");
-            p.release_unfinished(b, l, "w1").unwrap();
-            let (l, _, _src) = {
-                let (src, tree) = source(b, &[("a.rs", "1")]);
-                let d = decl("target", true, pruning());
-                let l = p
-                    .borrow(b, &key(Role::Author, None), &d, src.path(), "w1", &tree)
-                    .unwrap();
-                (l, tree, src)
-            };
-            assert!(
-                !eitri::fs::present(b, l.path.join("used-units")),
-                "the new job starts with no list"
-            );
-            assert_eq!(prune(b, &mut p, &l).unwrap(), 0);
-            assert!(eitri::fs::present(
-                b,
-                l.path.join("debug/deps/libold-aaaaaaaaaaaaaaaa.rlib")
-            ));
-        })
-        .unwrap();
-    }
-
-    // [D] A folder that a job still holds is never pruned (its list stays for the pass that can); the next pass, with the
-    // hold gone, removes the units.
-    #[test]
-    fn a_folder_another_job_holds_is_not_pruned() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            let mut p = pool(b, root.path(), 1);
-            let (l, _, _src) = built_two_units(b, &mut p, "w1");
-            write(b, &l.path, "used-units", "-bbbbbbbbbbbbbbbb\n");
-            let other = eitri::open_lock(b, std::path::Path::new(&l.hold_path()), 0o600).unwrap();
-            flock(&other, FlockOperation::LockShared).unwrap();
-            assert_eq!(prune(b, &mut p, &l).unwrap(), 0);
-            assert!(eitri::fs::present(
-                b,
-                l.path.join("debug/deps/libold-aaaaaaaaaaaaaaaa.rlib")
-            ));
-            drop(other);
-            assert!(prune(b, &mut p, &l).unwrap() > 0);
-            assert!(!eitri::fs::present(
-                b,
-                l.path.join("debug/deps/libold-aaaaaaaaaaaaaaaa.rlib")
-            ));
-        })
-        .unwrap();
-    }
-
-    // [D] The bytes a pass freed are in the attempt's lend fact, on the folder of the output they came from, and nowhere else.
-    #[test]
-    fn the_bytes_freed_go_into_the_lend_fact_of_their_output() {
-        let folder = |o: &str| LentFolder {
-            output: o.into(),
-            folder: "o1".into(),
-            warm: true,
-            pick: Pick::Stage,
-            seeded_from: None,
-            layered_over: None,
-            distance: Some(0),
-            pruned_bytes: None,
-            layer_end: None,
-            layer_why: None,
-            built: None,
-        };
-        let mut lend = serde_json::to_value(Lend::Lent {
-            waited_s: None,
-            folders: vec![folder("target"), folder("doc")],
-        })
-        .unwrap();
-        note_pruned(&mut lend, &[("target".into(), 123)]);
-        assert_eq!(lend["folders"][0]["pruned_bytes"], 123);
-        assert!(lend["folders"][1].get("pruned_bytes").is_none());
-        // a fact that lent nothing stays as it is
-        let mut none = serde_json::to_value(Lend::Private {
-            reason: Private::PoolOpen,
-        })
-        .unwrap();
-        let before = none.clone();
-        note_pruned(&mut none, &[("target".into(), 5)]);
-        assert_eq!(none, before);
-    }
-
-    #[test]
-    fn a_legacy_slot_target_is_registered_idle() {
-        saman::entry(|b| {
-            let root = tempfile::tempdir().unwrap();
-            write(b, root.path(), "slots-target/abc-0/f", "built");
-            let mut reg = Register::open(b, root.path()).unwrap();
-            let now = epoch_s();
-            let ids = register_legacy_targets(b, &mut reg, now).unwrap();
-            assert_eq!(ids, ["build:abc-0"]);
-            let (item, rel) = reg.get("build:abc-0").expect("registered");
-            assert_eq!(item.kind, ItemKind::BuildDir);
-            assert_eq!(rel, Path::new("slots-target/abc-0"));
-            let none = BTreeSet::new();
-            assert_eq!(
-                state_of(&item, now, &none, &none, &DiskPolicy::default()),
-                ItemState::Evictable,
-                "idle: evictable at once"
-            );
-            // a second call adds nothing
-            assert!(
-                register_legacy_targets(b, &mut reg, now)
-                    .unwrap()
-                    .is_empty()
-            );
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn the_lock_hash_follows_the_lock_files_blobs_only() {
-        let t1 = vec![
-            ("Cargo.lock".to_string(), "b1".to_string()),
-            ("a.rs".to_string(), "x".to_string()),
-        ];
-        let t2 = vec![
-            ("Cargo.lock".to_string(), "b1".to_string()),
-            ("a.rs".to_string(), "y".to_string()),
-        ];
-        let t3 = vec![
-            ("Cargo.lock".to_string(), "b2".to_string()),
-            ("a.rs".to_string(), "x".to_string()),
-        ];
-        let files = vec!["Cargo.lock".to_string()];
-        assert_eq!(
-            lock_hash(&files, &t1),
-            lock_hash(&files, &t2),
-            "other files do not count"
-        );
-        assert_ne!(
-            lock_hash(&files, &t1),
-            lock_hash(&files, &t3),
-            "a changed lock file does"
-        );
-    }
-
-    #[test]
-    fn a_stage_that_opts_out_or_holds_keys_is_not_pooled() {
-        let mut d = forseti::Derived {
-            outputs: vec![target()],
-            ..Default::default()
-        };
-        assert!(pooled(&d, JobTrust::Private));
-        d.unpooled = true;
-        assert!(!pooled(&d, JobTrust::Private), "outputs-pool = false");
-        d.unpooled = false;
-        assert!(
-            !pooled(&d, JobTrust::PrivateKeys),
-            "a keyed job's outputs are fresh"
-        );
-        d.outputs.clear();
-        assert!(
-            !pooled(&d, JobTrust::Private),
-            "no declared output, nothing to pool"
-        );
-    }
-
-    /// [D] A stage with a network (an entry with `hosts`) leases no pooled output: what it writes is its attempt's own,
-    /// and nothing of a networked run is kept for another job.
-    #[test]
-    fn a_networked_stage_leases_no_pooled_output() {
-        let mut d = forseti::Derived {
-            outputs: vec![target()],
-            ..Default::default()
-        };
-        assert!(pooled(&d, JobTrust::Private));
-        d.hosts = vec!["crates.io:443".into()];
-        assert!(!pooled(&d, JobTrust::Private));
-        assert!(!pooled(&d, JobTrust::Public));
-    }
-}
+mod tests;
