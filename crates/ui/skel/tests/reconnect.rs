@@ -268,37 +268,14 @@ mod reconnect_cases {
             let rec = Recorder::start(b, "sway");
             let mut shell = open(b, &rec);
             mapped_window(&mut shell, 64, 48);
-            // before the call: the recorder's down time starts inside it, and its answer can come late
-            let restarted_at = Instant::now();
-            restart(
-                b,
-                &rec,
-                r#"{"cmd":"restart","mode":"keep-socket","down_ms":300}"#,
-            );
+            restart(b, &rec, r#"{"cmd":"restart","mode":"hold-socket"}"#);
             until_reconnecting(&mut shell);
             // the connect succeeds and waits in the backlog: the bounded steps say not yet until it is served
-            let mut timeouts = 0;
-            loop {
-                match shell.reconnect(50) {
-                    Ok(()) => break,
-                    Err(ShellError::Timeout) => timeouts += 1,
-                    Err(e) => panic!("reconnect: {e:?}"),
-                }
-                assert!(
-                    restarted_at.elapsed() < Duration::from_secs(3),
-                    "never served"
-                );
+            for _ in 0..2 {
+                assert_eq!(shell.reconnect(50), Err(ShellError::Timeout));
             }
-            assert!(
-                timeouts >= 2,
-                "only {timeouts} steps waited for the backlog"
-            );
-            assert!(
-                restarted_at.elapsed() >= Duration::from_millis(250),
-                "{:?}",
-                restarted_at.elapsed()
-            );
-            wait_event(&mut shell, Kind::Reconnected);
+            restart(b, &rec, r#"{"cmd":"restart_up"}"#);
+            reconnect_within(&mut shell, 3);
             // one connection for the shell, one for its reconnect
             let c = rec.control(b, r#"{"cmd":"connections"}"#);
             assert_eq!(number(&c, "accepted"), Some(2), "{c}");
@@ -317,15 +294,13 @@ mod reconnect_cases {
             let rec = Recorder::start(b, "sway");
             let mut shell = open(b, &rec);
             mapped_window(&mut shell, 64, 48);
-            restart(
-                b,
-                &rec,
-                r#"{"cmd":"restart","mode":"rebind","down_ms":300}"#,
-            );
+            restart(b, &rec, r#"{"cmd":"restart","mode":"gone"}"#);
             until_reconnecting(&mut shell);
-            // no socket for a while (ENOENT): the step ends in a timeout (no wall time is asserted: a loaded machine
-            // may delay it by any amount)
+            // no socket (ENOENT): the step ends in a timeout (no wall time is asserted: a loaded machine may delay it by
+            // any amount)
             assert_eq!(shell.reconnect(50), Err(ShellError::Timeout));
+            // the name is bound again
+            restart(b, &rec, r#"{"cmd":"restart_up"}"#);
             reconnect_within(&mut shell, 3);
             let c = rec.control(b, r#"{"cmd":"connections"}"#);
             assert_eq!(number(&c, "live"), Some(1), "{c}");
@@ -340,26 +315,15 @@ mod reconnect_cases {
             let rec = Recorder::start(b, "sway");
             let mut shell = open(b, &rec);
             mapped_window(&mut shell, 64, 48);
-            restart(
-                b,
-                &rec,
-                r#"{"cmd":"restart","mode":"keep-socket","down_ms":1500}"#,
-            );
+            restart(b, &rec, r#"{"cmd":"restart","mode":"hold-socket"}"#);
             until_reconnecting(&mut shell);
-            let mut steps = 0;
-            loop {
-                // a step that returns is the check: the loop ends or the step bound fails it; no wall time is
-                // asserted, since a loaded machine may delay one step by any amount
-                let r = shell.reconnect(50);
-                if r.is_ok() {
-                    break;
-                }
-                assert_eq!(r, Err(ShellError::Timeout));
-                steps += 1;
-                assert!(steps < 200, "never reconnected");
+            // a step that returns is the check: nobody serves the socket, so one that waited for an answer would hang;
+            // no wall time is asserted, since a loaded machine may delay one step by any amount
+            for _ in 0..10 {
+                assert_eq!(shell.reconnect(50), Err(ShellError::Timeout));
             }
-            assert!(steps >= 10, "only {steps} steps across 1.5 s down");
-            wait_event(&mut shell, Kind::Reconnected);
+            restart(b, &rec, r#"{"cmd":"restart_up"}"#);
+            reconnect_within(&mut shell, 3);
         })
         .unwrap();
     }
