@@ -215,8 +215,6 @@ pub(crate) struct Core {
     pub(super) stops: Vec<super::checks::Notice>,
     /// The guard's line of each local job under it (job id to line), as of its last reading.
     pub(super) guards: BTreeMap<String, String>,
-    /// The frozen inputs of the live jobs, by their input key.
-    pub(super) inputs: HashMap<String, Arc<Frozen>>,
     /// The log routes of the attempts ([`Routes`]): this state is their one writer.
     pub(super) routes: Arc<Routes>,
     /// The restart story has run (a restore). Until it has, the owner runs only setups and the writer's acks, and holds
@@ -344,7 +342,6 @@ impl Core {
             graph_disk_at: 0,
             stops: vec![],
             guards: Default::default(),
-            inputs: Default::default(),
             routes: Default::default(),
             restored: false,
             wake: Wake::BOTH,
@@ -424,43 +421,15 @@ impl Core {
         self.local_running(&Queue::effective_in(self, &all))
     }
 
-    /// The frozen inputs of job Q: by the key it names, kept here ([`Core::sync_inputs`]); else read from the store.
+    /// The frozen inputs of the live job Q.
     pub(super) fn frozen(&self, q: &QJob) -> Option<Arc<Frozen>> {
-        let key = q.input.as_ref()?;
-        match self.inputs.get(key) {
-            Some(f) => Some(f.clone()),
-            None => self.store.input(&q.id),
-        }
+        self.frozen_of(&q.id)
     }
 
-    /// [`Core::frozen`] of job ID, live or not.
+    /// The frozen inputs of job ID, while it is live: its own, as the store holds them. Two jobs with one input key may come
+    /// from two worktrees, or from before and after a push, so the key names no job's inputs.
     pub(super) fn frozen_of(&self, id: &str) -> Option<Arc<Frozen>> {
-        let key = self.store.input_key(id)?;
-        self.inputs
-            .get(&key)
-            .cloned()
-            .or_else(|| self.store.input(id))
-    }
-
-    /// F entered the store with its job (write-through: the one place its row is written, `Store::enter`).
-    pub(super) fn keep_inputs(&mut self, f: &Frozen) {
-        self.inputs.insert(f.input_key.clone(), Arc::new(f.clone()));
-    }
-
-    /// The start of a tick: the entry of a key that no live job uses goes (a job id submitted again may carry other
-    /// inputs, and a job past its end needs none), and a live job's inputs that are not here yet are read, once.
-    pub(super) fn sync_inputs(&mut self) {
-        let live = self.store.live_all_arcs();
-        let used: BTreeSet<&String> = live.iter().filter_map(|j| j.input.as_ref()).collect();
-        self.inputs.retain(|k, _| used.contains(k));
-        for j in &live {
-            if let Some(k) = &j.input
-                && !self.inputs.contains_key(k)
-                && let Some(f) = self.store.input(&j.id)
-            {
-                self.inputs.insert(k.clone(), f);
-            }
-        }
+        self.store.input(id)
     }
 
     /// Job ID, while it is live (not ended).

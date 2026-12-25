@@ -80,7 +80,6 @@ impl Queue {
         self.watch.gate.enter();
         let mut t = Ticked::default();
         let key = st.wake_key();
-        st.sync_inputs();
         for (job, attempt) in st.attempts.graces_due(now) {
             let effects = st.attempts.step(
                 now,

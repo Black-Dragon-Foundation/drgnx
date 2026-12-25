@@ -5633,9 +5633,9 @@ A tick reads the live jobs once. `Msg::Tick` opens a view of them (`Store::begin
 at its end, after the look at the resource graph (`Queue::graph_in`). While it is open, `Store::live` and
 `Store::live_all` answer from it, so the tick's `live`, drains, `local_running` and graph facts read no more rows. It is
 no cache: a tick opens its own, and every write of the store (`enter`, `submit_ended`, `edit` and `apply`, the jobs a
-cascade wrote too) puts the jobs it wrote back in the same call. A job's frozen inputs are kept in `Core::inputs`,
-by their input key: written when the job enters, read from the store when a live job has none, and dropped at the start of
-a tick when no live job names the key.
+cascade wrote too) puts the jobs it wrote back in the same call. A job's frozen inputs are in the store's memory
+under the job's own id, from its entry to its end. They are not kept by input key: two jobs with one key may come from two
+worktrees (what a runner returns goes to the job's own), or from before and after a push.
 
 **The queue waits on events** (`runners/queue/wake.rs`; the plan `2026-12-15-runners-repair.md`, batch 5). The owner is the
 only driver: it alone decides when a pass runs, and an idle queue with a proven local runner wakes nothing.

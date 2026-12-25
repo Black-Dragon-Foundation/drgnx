@@ -2897,10 +2897,6 @@ impl Queue {
         let mut out = vec![];
         let entered = match fx {
             Ok(fx) => {
-                // its inputs are in the store with it: kept by their key from now on
-                if let Some(f) = &s.inputs {
-                    st.keep_inputs(f);
-                }
                 self.carry(b, st, fx, None, now, &mut out);
                 true
             }

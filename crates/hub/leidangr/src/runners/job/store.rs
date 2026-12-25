@@ -1038,11 +1038,6 @@ impl Store {
         self.ask(id, |e| e.job.stage.clone(), |g| g.stage.clone())?
     }
 
-    /// The key of job ID's frozen inputs.
-    pub(in crate::runners) fn input_key(&self, id: &str) -> Option<String> {
-        self.ask(id, |e| e.job.input.clone(), |g| g.input.clone())?
-    }
-
     /// The red ends of build ID ([`Job::red_ends`]); none for a job the store does not hold.
     pub(in crate::runners) fn red_ends(&self, id: &str) -> Vec<RedEnd> {
         self.ask(id, |e| e.job.red_ends(), |g| g.reds.clone())

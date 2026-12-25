@@ -19,7 +19,6 @@ pub struct Gone {
     /// How it ended.
     pub phase: Phase,
     pub stage: Option<StageRef>,
-    pub input: Option<String>,
     pub name: String,
     pub project: forseti::ProjectId,
     /// The names of its keys: its logs may hold them.
@@ -88,7 +87,6 @@ impl Gone {
             session: j.session.clone(),
             phase: j.phase.clone(),
             stage: j.stage.clone(),
-            input: j.input.clone(),
             name: j.spec.name.clone(),
             project: j.spec.project.clone(),
             keys: j.place.keys.clone(),
