@@ -1436,7 +1436,7 @@ impl Hub {
         for s in servers {
             // a server states its model now (a probe of the last few seconds counts): another model under the same
             // URL is another fingerprint, with its own vectors
-            let id = match self.probed_why(&s).await {
+            let id = match parts::part("server-model", self.probed_why(&s)).await {
                 Ok(id) => id,
                 Err(why) => {
                     notices.push(hrafn::VectorsWhy::EmbedDown {
@@ -1446,11 +1446,14 @@ impl Hub {
                     continue;
                 }
             };
-            let lag = p.lag(Some(&id)).await.map_err(project_error)?;
+            let lag = parts::part("lag", p.lag(Some(&id)))
+                .await
+                .map_err(project_error)?;
             ids.insert(id.fp, id.clone());
             // only a server that could win is asked: one that covers enough, or the only way to vectors
             let up = if covers(&lag) || builtin_id.is_none() {
-                match s.embed_query(text, Some(scope.instruction())).await {
+                let asked = s.embed_query(text, Some(scope.instruction()));
+                match parts::part("server", asked).await {
                     Ok(v) => {
                         qvecs.insert(id.fp, v);
                         true
