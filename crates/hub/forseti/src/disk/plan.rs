@@ -60,6 +60,12 @@ pub struct PlanPins {
     /// The parts of the newest result of each stage: with them its next build is not cold. No protection, an order: in each
     /// step they go after every other output, job folder, build dir and slot (a cold build costs far more than an old folder).
     pub latest: BTreeSet<String>,
+    /// The sizes are an estimate ([`super::real::Rates::estimate`]): while drgnx is under `total` and the quota, a kind's `max`
+    /// takes no part of [`PlanPins::latest`].
+    pub estimate: bool,
+    /// The bytes of the items that are not at rest (a running job writes in them): they count for `total` and the quota, and
+    /// the plan does not name them.
+    pub held_bytes: u64,
     /// The role of each part of a build (by id): the runner reads it from the partition of its result. It orders
     /// step 2 (the role that is most over its budget gives first, [`super::roles`]) and names the role of a [`Holder`].
     pub roles: BTreeMap<String, Role>,
@@ -249,7 +255,7 @@ pub fn plan_noted(
         })
         .map(|e| Cand::new(e, pins, p, &held, pass.now))
         .collect();
-    let mut run = Run::new(pass, items, p);
+    let mut run = Run::new(pass, items, pins, p);
     let starts_below_f_low = run.free < p.clean_below;
     if run.free < p.stop_floor {
         run.step1(&cands);
@@ -525,12 +531,14 @@ struct Run<'p> {
     owner_kind_use: BTreeMap<(ItemKind, String), u64>,
     /// Each project's child budget of each class, by (class, owner): the projects that claim a share of it.
     child: BTreeMap<(ItemKind, String), u64>,
+    /// Whether step 4 leaves the newest results ([`PlanPins::estimate`]).
+    estimate: bool,
     /// The budgets the steps could not meet.
     short: Vec<Shortfall>,
 }
 
 impl<'p> Run<'p> {
-    fn new(pass: &Pass, items: &[Entry], p: &'p DiskPolicy) -> Run<'p> {
+    fn new(pass: &Pass, items: &[Entry], pins: &PlanPins, p: &'p DiskPolicy) -> Run<'p> {
         let mut run = Run {
             p,
             out: Vec::new(),
@@ -548,9 +556,10 @@ impl<'p> Run<'p> {
             owner_use: BTreeMap::new(),
             owner_kind_use: BTreeMap::new(),
             child: BTreeMap::new(),
+            estimate: pins.estimate,
             short: Vec::new(),
         };
-        run.ours = run.freeing.total();
+        run.ours = run.freeing.total().saturating_add(pins.held_bytes);
         for e in items.iter().filter(|e| e.item.kind != ItemKind::Unknown) {
             let (kind, owner) = (e.item.kind, &e.item.owner);
             // a family's shared bytes count once, with its first member (a family is one kind of one owner)
@@ -602,6 +611,13 @@ impl<'p> Run<'p> {
                 .filter(|c| c.steady() && !c.latest && self.open(c) && self.over_child(c))
                 .collect(),
         )
+    }
+
+    /// C may go for its kind's `max`. The newest result of a stage may not while the sizes are an estimate and drgnx is under
+    /// `total` and the quota: a cold build costs too much for a guess.
+    fn for_max(&self, c: &Cand) -> bool {
+        let fits = self.ours <= self.p.total && self.p.quota.is_none_or(|q| self.ours <= q);
+        c.steady() && !c.newest && self.open(c) && !(c.latest && self.estimate && fits)
     }
 
     fn full(&self) -> bool {
@@ -902,7 +918,7 @@ impl<'p> Run<'p> {
             };
             let mut list: Vec<&Cand> = cands
                 .iter()
-                .filter(|c| c.steady() && !c.newest && self.open(c) && c.kind() == kind)
+                .filter(|c| self.for_max(c) && c.kind() == kind)
                 .collect();
             let over = self
                 .kind_use
@@ -928,13 +944,7 @@ impl<'p> Run<'p> {
                 };
                 let mut list: Vec<&Cand> = cands
                     .iter()
-                    .filter(|c| {
-                        c.steady()
-                            && !c.newest
-                            && self.open(c)
-                            && c.kind() == *kind
-                            && c.e.item.owner == *owner
-                    })
+                    .filter(|c| self.for_max(c) && c.kind() == *kind && c.e.item.owner == *owner)
                     .collect();
                 let over = self
                     .owner_kind_use

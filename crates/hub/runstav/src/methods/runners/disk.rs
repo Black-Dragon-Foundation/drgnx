@@ -59,8 +59,12 @@ pub struct MachineDisk {
     pub name: String,
     pub free: u64,
     pub total: u64,
-    /// What drgnx keeps there.
+    /// What drgnx keeps there, in bytes that the disk gave: the limits compare with it.
     pub ours: u64,
+    /// The same items counted before compression, where the disk holds less: the size of one item or kind is then an
+    /// estimate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted: Option<u64>,
     /// The owner's cap there, when one is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<u64>,

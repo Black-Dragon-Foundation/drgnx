@@ -2019,6 +2019,15 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   item goes for them. An entry whose maker is alive (its maker's lock or the item's claim is held: the entry comes
   before the folder, R1) is never dropped. `reconcile` uses the same rule. The free-space timer runs only while a job or an offer waits for
   disk, so an idle runner depends on these two events.
+- **The limits count real bytes** (`forseti::disk::real`, the one owner; `serve::real` reads it). The register counts an item by
+  its extents, and on btrfs that is the size before compression; no call without root gives the other one for one file. So
+  each file system that holds items (`sync::fs::volumes`: by the device in `mountinfo`, one `statvfs` each) holds the smaller
+  of the count and its used bytes. The rate of the two scales the sizes of its items (`Rates`), and the plan, `why_due`, the
+  report and `carry_out` take those sizes. An item that is not at rest counts too (`PlanPins::held_bytes`). The rates stay for
+  a whole pass. For 35 s after it, what the pass removed and the disk still counts is taken off (`Settling`): btrfs frees at
+  its next commit, and no `sync` is called. While the sizes are an estimate and drgnx is under its limits, a kind's `max` takes
+  no newest result. Tests: `real_tests.rs`, `the_quota_counts_the_bytes_that_the_disk_gave`,
+  `items_are_counted_on_the_disk_that_holds_them`.
 - **The newest result of each stage goes last, and is not protected.** A build starts from the closest result of its
   partition and share, so a stage that keeps its newest one does not build cold. `results::worth` names the parts of the newest one
   that passed (`PlanPins::latest`; the newest of all where none passed), and

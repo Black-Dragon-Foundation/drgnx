@@ -231,6 +231,7 @@ fn evicting_goes_out_before_the_removal() {
             &p,
             &mut told,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(below),
                 look: &mut calm,
@@ -275,6 +276,7 @@ fn every_announced_artifact_is_answered_at_every_cut_point() {
                 &p,
                 &mut told,
                 &mut Means {
+                    rates: &Rates::default(),
                     b,
                     df: &mut || {
                         reads += 1;
@@ -318,6 +320,7 @@ fn a_newly_queued_item_is_refused_at_removal() {
             &p,
             &mut told,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(below),
                 look: &mut calm,
@@ -359,6 +362,7 @@ fn an_exported_item_is_active_until_the_copy_ends() {
             &p,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(below),
                 look: &mut calm,
@@ -400,6 +404,7 @@ fn it_stops_once_the_floor_is_met() {
             &p,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(reads.pop().unwrap()),
                 look: &mut calm,
@@ -422,6 +427,7 @@ fn it_stops_once_the_floor_is_met() {
             &p[1..],
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Err(villa::Error::io("statvfs")),
                 look: &mut calm,
@@ -512,6 +518,7 @@ fn a_cache_over_its_budget_is_trimmed_above_the_floor() {
             &plan,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(high()),
                 look: &mut calm,
@@ -794,7 +801,13 @@ fn a_quota_the_removable_cannot_meet_removes_no_live_work() {
         );
         // a queued pin holds an output item over the quota:
         // nothing goes, and the shortfall is told
-        let (p, short) = plan_pass_noted(&reg, &policy, &pass_at(400 * GB, true), &pins);
+        let (p, short) = plan_pass_noted(
+            &reg,
+            &policy,
+            &pass_at(400 * GB, true),
+            &pins,
+            &Rates::default(),
+        );
         assert!(p.is_empty(), "{p:?}");
         assert!(short.is_some());
         // a user's pin on it holds: nothing goes, and the holder is named
@@ -803,7 +816,13 @@ fn a_quota_the_removable_cannot_meet_removes_no_live_work() {
             &["jobs/x.29", "cache:cargo-home", "artifact:gate:p:k"],
             &["output:pool/p/private/author/sha256%3Aold/target/o1"],
         );
-        let (p, short) = plan_pass_noted(&reg, &policy, &pass_at(400 * GB, true), &pins);
+        let (p, short) = plan_pass_noted(
+            &reg,
+            &policy,
+            &pass_at(400 * GB, true),
+            &pins,
+            &Rates::default(),
+        );
         assert!(p.is_empty(), "{p:?}");
         let short = short.expect("the shortfall is told");
         assert_eq!(
@@ -821,7 +840,13 @@ fn a_quota_the_removable_cannot_meet_removes_no_live_work() {
             &["jobs/x.29", "cache:cargo-home", "artifact:gate:p:k"],
             &[],
         );
-        let (p, short) = plan_pass_noted(&reg, &policy, &pass_at(400 * GB, true), &pins);
+        let (p, short) = plan_pass_noted(
+            &reg,
+            &policy,
+            &pass_at(400 * GB, true),
+            &pins,
+            &Rates::default(),
+        );
         assert_eq!(
             plan_ids(&p),
             ["output:pool/p/private/author/sha256%3Aold/target/o1"]
@@ -856,6 +881,7 @@ fn an_item_whose_folder_is_gone_leaves_the_register_and_the_quota_is_met_without
             &plan,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(high()),
                 look: &mut calm,
@@ -895,6 +921,7 @@ fn a_failed_image_removal_does_not_stop_the_plan() {
             &plan,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut calm,
@@ -1248,6 +1275,7 @@ fn a_held_slot_is_never_evicted_even_when_ordered() {
             &order,
             &|id| id.ends_with(":live"),
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut calm,
@@ -1383,6 +1411,7 @@ fn an_item_behind_a_symlink_or_outside_the_root_is_never_removed() {
             &order,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut calm,
@@ -1460,6 +1489,7 @@ fn a_removal_over_the_quota_waits_on_io_pressure() {
                 &[evict(id, step)],
                 &|_| false,
                 &mut Means {
+                    rates: &Rates::default(),
                     b,
                     df: &mut || Ok(low()),
                     look: &mut look,
@@ -1499,6 +1529,7 @@ fn removal_waits_on_io_pressure_at_most_60s() {
             &p,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut hot_look(&clock, 90.0, &asks),
@@ -1529,6 +1560,7 @@ fn removal_waits_on_io_pressure_at_most_60s() {
             &p,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut look,
@@ -1567,6 +1599,7 @@ fn a_look_with_no_pressure_never_holds_a_removal() {
             &[evict("jobs/a.1", 4)],
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut look,
@@ -1609,6 +1642,7 @@ fn a_tree_larger_than_a_slice_is_removed_in_slices_with_the_io_wait_between_them
             &[evict("jobs/a.1", 4)],
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut calm_counted,
@@ -1643,6 +1677,7 @@ fn an_unknown_item_is_never_removed_even_when_ordered() {
             &[ordered("unknown:exports/stray")],
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut calm,
@@ -1771,6 +1806,7 @@ fn freed_is_the_statvfs_delta() {
             &p,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut df,
                 look: &mut calm,
@@ -1788,6 +1824,7 @@ fn freed_is_the_statvfs_delta() {
             &p,
             &|_| true,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut seq(vec![low()]),
                 look: &mut calm,
@@ -1804,6 +1841,7 @@ fn freed_is_the_statvfs_delta() {
             &p,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Err(villa::Error::io("statvfs")),
                 look: &mut calm,

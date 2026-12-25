@@ -24,6 +24,7 @@ pub mod pace;
 pub mod pass;
 pub mod plan;
 pub mod policy;
+pub mod real;
 pub mod roles;
 pub mod source;
 pub mod state;
@@ -379,13 +380,18 @@ pub fn owners_quota(machine_gb: Option<u64>, hub_gb: Option<u64>) -> Option<u64>
 }
 
 /// A runner's disk report (`Frame::Disk`; the laptop's local runner builds it in-process): free and total bytes of its
-/// folder's filesystem, the bytes drgnx keeps there, the owner's quota (bytes), btrfs's unallocated bytes where the
-/// filesystem is btrfs, the use per kind, and every item it keeps (the whole set: the hub replaces what it had).
+/// folder's filesystem, the real bytes drgnx keeps there ([`real`]; the items and the use per kind have real sizes too),
+/// the owner's quota (bytes), btrfs's unallocated bytes where the filesystem is btrfs, the use per kind, and every item it
+/// keeps (the whole set: the hub replaces what it had).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DiskReport {
     pub free: u64,
     pub total: u64,
     pub ours: u64,
+    /// The count of the same items before compression, where the disk holds less ([`real::Rates::estimate`]): the size of one
+    /// item or kind is then an estimate. None: the count is the size.
+    #[serde(default)]
+    pub counted: Option<u64>,
     #[serde(default)]
     pub quota: Option<u64>,
     #[serde(default)]

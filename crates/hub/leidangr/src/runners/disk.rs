@@ -57,6 +57,8 @@ pub struct DiskView {
     pub free: u64,
     pub total: u64,
     pub ours: u64,
+    /// The runner's count before compression, where its disk holds less ([`DiskReport::counted`]).
+    pub counted: Option<u64>,
     pub quota: Option<u64>,
     pub btrfs_unallocated: Option<u64>,
     /// The quota its last pass could not meet (nothing was removed for it), with the biggest item that stays.
@@ -849,11 +851,12 @@ impl DiskRegister {
         if items.is_empty() && !unknown && !self.machines.contains_key(HUB_MACHINE) {
             return;
         }
+        let own: Vec<DiskItem> = items.iter().map(|(i, _)| i.clone()).collect();
         let report = DiskReport {
             free: df.avail,
             total: df.total,
-            ours: items.iter().map(|(i, _)| i.bytes).sum(),
-            items: items.iter().map(|(i, _)| i.clone()).collect(),
+            ours: forseti::disk::freed::ours(&own),
+            items: own,
             ..Default::default()
         };
         self.report(HUB_MACHINE, &report, now);
@@ -874,6 +877,7 @@ impl DiskRegister {
                     free: rep.free,
                     total: rep.total,
                     ours: rep.ours,
+                    counted: rep.counted,
                     quota: rep.quota,
                     btrfs_unallocated: rep.btrfs_unallocated,
                     quota_short: rep.quota_short.clone(),

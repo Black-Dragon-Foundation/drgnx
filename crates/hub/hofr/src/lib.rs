@@ -167,6 +167,7 @@ mod tests {
             free: 90 << 30,
             total: 1 << 40,
             ours: 30 << 30,
+            counted: Some(111 << 30),
             quota: Some(200_000_000_000),
             btrfs_unallocated: Some(7 << 30),
             fs: vec![forseti::disk::FsReading {

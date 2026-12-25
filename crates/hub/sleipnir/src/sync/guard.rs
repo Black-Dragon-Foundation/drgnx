@@ -17,9 +17,11 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use forseti::disk::freed::ours;
 use forseti::disk::pace as fpace;
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
 use forseti::disk::policy::DiskPolicy;
+use forseti::disk::real::Rates;
 use forseti::disk::state::{Event, ItemState, RestartStep, on_restart};
 use forseti::disk::{DiskItem, ItemKind, names};
 
@@ -44,7 +46,7 @@ pub fn df(_b: &saman::Blocking, path: &Path) -> io::Result<Df> {
 }
 
 /// The plan of one pass over REG's items at rest (`Kept`) under POLICY with PINS: `forseti`'s six steps
-/// (runner disk spec §5.3). A clone family counts by what its removal frees.
+/// (runner disk spec §5.3), each at the size that the register counts. A clone family counts by what its removal frees.
 ///
 /// A cache its tool keeps at its share (`size-env`) that is still over twice that share (`budget_bytes`) goes whole at
 /// step 4, between jobs: the tool did not keep it.
@@ -54,18 +56,26 @@ pub fn plan_pass(
     pass: &Pass,
     pins: &PlanPins,
 ) -> Vec<fplan::Evict> {
-    plan_pass_noted(reg, policy, pass, pins).0
+    plan_pass_noted(reg, policy, pass, pins, &Rates::default()).0
 }
 
-/// [`plan_pass`], and the first [`fplan::Shortfall`]: a budget (the quota, a kind's `max`, `total`) that the items that
-/// may go cannot meet (the plan then takes no live item for it).
+/// [`plan_pass`] with the items' real sizes by RATES, and the first [`fplan::Shortfall`]: a budget (the quota, a kind's
+/// `max`, `total`) that the items that may go cannot meet (the plan then takes no live item for it).
 pub fn plan_pass_noted(
     reg: &Register,
     policy: &DiskPolicy,
     pass: &Pass,
     pins: &PlanPins,
+    rates: &Rates,
 ) -> (Vec<fplan::Evict>, Option<fplan::Shortfall>) {
-    let items = reg.kept();
+    let items = rates.entries(reg.kept());
+    let at_rest: Vec<DiskItem> = items.iter().map(|e| e.item.clone()).collect();
+    let all = ours(&rates.items(reg.items()));
+    let pins = &PlanPins {
+        estimate: rates.estimate(),
+        held_bytes: all.saturating_sub(ours(&at_rest)),
+        ..pins.clone()
+    };
     let (mut out, short) = fplan::plan_noted(pass, &items, pins, policy);
     let short = short.into_iter().next();
     if !pass.idle {
@@ -129,6 +139,9 @@ pub struct Means<'a> {
     /// file itself.
     pub look: &'a mut dyn FnMut(Option<Duration>) -> Option<f64>,
     pub policy: &'a DiskPolicy,
+    /// The rates of the pass, as its plan read them: the used bytes of the disk fall late after a removal, so they are not
+    /// read again here.
+    pub rates: &'a Rates,
     pub log: &'a mut dyn FnMut(&Evicted),
 }
 
@@ -157,13 +170,7 @@ pub fn carry_out(
         // register ([`forget_if_gone`]), and what it held no longer counts, so a quota that is met by now takes nothing more
         if e.step == 2
             && let Some(quota) = policy.quota
-            && reg
-                .items()
-                .iter()
-                .filter(|i| i.kind != ItemKind::Unknown)
-                .map(|i| i.bytes)
-                .sum::<u64>()
-                <= quota
+            && ours(&m.rates.items(reg.items())) <= quota
         {
             continue;
         }
@@ -179,7 +186,8 @@ pub fn carry_out(
         }
         let mut freed = None;
         let mut gone = false;
-        let (kind, bytes, refused) = match reg.get(&e.id) {
+        let now = reg.get(&e.id).map(|(item, rel)| (m.rates.item(item), rel));
+        let (kind, bytes, refused) = match now {
             None => (
                 ItemKind::Unknown,
                 0,

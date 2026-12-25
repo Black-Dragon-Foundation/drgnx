@@ -57,6 +57,7 @@ mod pool;
 pub mod presence;
 mod pump;
 mod push;
+mod real;
 mod results;
 mod starting;
 mod sync_in;
@@ -884,6 +885,7 @@ impl<W: Write + 'static> Serve<W> {
             sizing: self.sizing.clone(),
             bundle: self.bundle.clone(),
             disk_wanted_mib: self.disk.wanted_mib,
+            settling: self.disk.settling.clone(),
         }
     }
 

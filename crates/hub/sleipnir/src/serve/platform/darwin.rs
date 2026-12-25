@@ -260,6 +260,15 @@ impl Platform for DarwinPlatform {
         })
     }
 
+    fn volumes(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        items: &[(String, PathBuf)],
+    ) -> Vec<forseti::disk::real::Volume> {
+        crate::sync::fs::volumes(b, root, items)
+    }
+
     fn fs_readings(&self, b: &saman::Blocking, roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
         crate::sync::fs::machine_readings(b, roots)
     }

@@ -31,10 +31,12 @@ pub mod zfs;
 use darwin::mounts;
 #[cfg(not(target_os = "macos"))]
 use linux::mounts;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use forseti::disk::FsReading;
+use forseti::disk::real::Volume;
 
 /// Where the machine's files are read from (a test points them at a fixture tree).
 #[derive(Clone, Debug)]
@@ -305,33 +307,74 @@ pub fn parse_mount_output(text: &str) -> Vec<Mount> {
         .collect()
 }
 
+/// The stdout of the outside tool PROGRAM with ARGS, at most 10 s; none when it is missing or fails.
+fn tool(b: &saman::Blocking, program: &str, args: &[&str]) -> Option<String> {
+    let limit = std::time::Duration::from_secs(10);
+    let out = jord::tool::limited(b, Path::new(program), args, &[], limit).ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn read_statvfs(_b: &saman::Blocking, p: &Path) -> io::Result<Statv> {
+    let s = rustix::fs::statvfs(p)?;
+    Ok(Statv {
+        total: s.f_blocks * s.f_frsize,
+        avail: s.f_bavail * s.f_frsize,
+        free: s.f_bfree * s.f_frsize,
+        files: s.f_files,
+        ffree: s.f_ffree,
+        read_only: s.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY),
+    })
+}
+
+/// The file systems that hold ITEMS (each an id and its path under ROOT), with their used bytes: one `statvfs` for each, and
+/// no walk. Two mounts of one device (a bind mount, two subvolumes) are one file system.
+pub fn volumes_in(
+    root: &Path,
+    items: &[(String, PathBuf)],
+    mounts: &[Mount],
+    statv: &dyn Fn(&Path) -> io::Result<Statv>,
+) -> Vec<Volume> {
+    let mut out: BTreeMap<String, Volume> = BTreeMap::new();
+    for (id, rel) in items {
+        let Some(m) = mount_for(mounts, &root.join(rel)) else {
+            continue;
+        };
+        let key = match m.source.starts_with("/dev/") {
+            true => m.source.clone(),
+            false => format!("{} {}", m.source, m.point),
+        };
+        let v = out.entry(key.clone()).or_insert_with(|| {
+            // a mount point over ROOT may be a view of the system disk (a Mac's `/`): ROOT itself is asked then
+            let at = Path::new(&m.point);
+            let at = if at.starts_with(root) { at } else { root };
+            let used = statv(at).ok().map(|s| s.total.saturating_sub(s.free));
+            Volume {
+                key,
+                used,
+                ids: BTreeSet::new(),
+            }
+        });
+        v.ids.insert(id.clone());
+    }
+    out.into_values().collect()
+}
+
+/// [`volumes_in`] on this machine.
+pub fn volumes(b: &saman::Blocking, root: &Path, items: &[(String, PathBuf)]) -> Vec<Volume> {
+    let mounts = mounts(b, &Roots::machine(), &|program, args| {
+        tool(b, program, args)
+    });
+    let root = eitri::fs::canonicalize(b, root).unwrap_or_else(|_| root.to_path_buf());
+    volumes_in(&root, items, &mounts, &|p| read_statvfs(b, p))
+}
+
 /// ROOTS' filesystems on this machine (the first root's first), read with this machine's own `/proc`, `/sys`,
 /// `statvfs`, quotas and tools. Quotas are `statvfs`'s (an xfs project's); a user quota (`quotactl`) is not read.
 pub fn machine_readings(b: &saman::Blocking, roots: &[PathBuf]) -> Vec<FsReading> {
-    let tool = |program: &str, args: &[&str]| -> Option<String> {
-        let out = jord::tool::limited(
-            b,
-            Path::new(program),
-            args,
-            &[],
-            std::time::Duration::from_secs(10),
-        )
-        .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-    };
-    let statv = |p: &Path| -> io::Result<Statv> {
-        let s = rustix::fs::statvfs(p)?;
-        Ok(Statv {
-            total: s.f_blocks * s.f_frsize,
-            avail: s.f_bavail * s.f_frsize,
-            free: s.f_bfree * s.f_frsize,
-            files: s.f_files,
-            ffree: s.f_ffree,
-            read_only: s.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY),
-        })
-    };
+    let tool = |program: &str, args: &[&str]| tool(b, program, args);
+    let statv = |p: &Path| read_statvfs(b, p);
     let quota = |_: &Mount| None;
     let rt = Roots::machine();
     let ctx = Ctx {
@@ -588,6 +631,54 @@ mod tests {
             assert_eq!((r.inodes_free, r.inodes_total), (None, None));
         });
     }).unwrap();
+    }
+
+    /// [D] pure: each item is on the file system that holds its folder: a bind mount and a second subvolume of one disk are
+    /// that disk, one time; caches on another disk and a tmpfs are their own. One `statvfs` for each.
+    #[test]
+    fn items_are_counted_on_the_disk_that_holds_them() {
+        let mount = |point: &str, fstype: &str, source: &str| Mount {
+            point: point.into(),
+            fstype: fstype.into(),
+            source: source.into(),
+            options: String::new(),
+            dev: String::new(),
+        };
+        let mounts = [
+            mount("/", "ext4", "/dev/root"),
+            mount("/srv/r", "btrfs", "/dev/sda1"),
+            mount("/srv/r/jobs", "btrfs", "/dev/sda1"),
+            mount("/srv/r/cache", "xfs", "/dev/sdb1"),
+            mount("/srv/r/slots", "tmpfs", "tmpfs"),
+        ];
+        let items = ["parts/a", "jobs/b", "cache/c", "slots/d"].map(|p| (p.to_string(), p.into()));
+        let asked = std::cell::Cell::new(0);
+        let statv = |p: &Path| {
+            asked.set(asked.get() + 1);
+            if p.ends_with("slots") {
+                return Err(io::Error::other("no answer"));
+            }
+            Ok(Statv {
+                total: 100,
+                avail: 50,
+                free: if p.ends_with("cache") { 90 } else { 60 },
+                ..Default::default()
+            })
+        };
+        let got = volumes_in(Path::new("/srv/r"), &items, &mounts, &statv);
+        let got: Vec<_> = got
+            .iter()
+            .map(|v| (v.used, v.ids.iter().map(String::as_str).collect::<Vec<_>>()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Some(40), vec!["jobs/b", "parts/a"]),
+                (Some(10), vec!["cache/c"]),
+                (None, vec!["slots/d"]),
+            ]
+        );
+        assert_eq!(asked.get(), 3);
     }
 
     /// [D] the quota that applies to the runner's user lowers the effective free space; none leaves it alone.

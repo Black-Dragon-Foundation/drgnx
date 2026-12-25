@@ -1081,6 +1081,13 @@ pub fn format_disk(v: &Value) -> String {
             gb(n("total")),
             gb(n("ours"))
         ));
+        let counted = m["counted"].as_u64();
+        if let Some(c) = counted {
+            line(format!(
+                "  counted before compression {} · ~ is an estimate",
+                gb(c)
+            ));
+        }
         let mut extra = Vec::new();
         if let Some(q) = m["quota"].as_u64() {
             extra.push(format!("quota {}", gb(q)));
@@ -1113,10 +1120,13 @@ pub fn format_disk(v: &Value) -> String {
                 line(l);
             }
         }
-        // on btrfs a size is an upper bound: shared extents are counted twice
+        // a disk that compresses says its bytes as a whole, so each size is an estimate; else a size on btrfs is an upper
+        // bound: shared extents are counted twice
         let btrfs = fs.iter().any(|f| f["btrfs"].is_object());
         let size = |b: u64| {
-            if btrfs {
+            if counted.is_some() {
+                format!("~ {}", gb(b))
+            } else if btrfs {
                 format!("≤ {}", gb(b))
             } else {
                 gb(b)
@@ -2306,6 +2316,17 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         for l in text.lines() {
             assert!(l.chars().count() <= WIDTH, "{l:?} is over {WIDTH} columns");
         }
+        // a disk that compresses: the real bytes first, the count beside them, and each size marked as an estimate
+        let real = format_disk(&json!({"machines": [{
+            "name": "desk", "free": 1u64, "total": 2u64, "ours": 46_000_000_000u64, "counted": 170_000_000_000u64,
+            "classes": [{"kind": "output", "items": 1, "bytes": 5_000_000_000u64, "evictable_bytes": 0}],
+            "items": []
+        }]}));
+        assert!(
+            real.contains("ours 46.0 GB\n  counted before compression 170.0 GB"),
+            "{real}"
+        );
+        assert!(real.contains("~ 5.0 GB"), "{real}");
         // the part of a build result is named whole, not cut at 28 columns
         let pool = format_disk(&json!({"machines": [{
             "name": "desk", "free": 1u64, "total": 2u64, "ours": 1u64, "classes": [],

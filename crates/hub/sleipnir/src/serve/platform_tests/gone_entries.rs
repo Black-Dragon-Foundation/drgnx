@@ -84,3 +84,36 @@ fn a_start_drops_the_entries_of_folders_that_are_gone() {
     })
     .unwrap();
 }
+
+/// [D] The limit counts what the disk gave: two folders of 4 GB in the count that take 3 GB on the disk stay under a quota of 5 GB,
+/// and the report says both numbers. When the disk gave 7 GB, one goes.
+#[test]
+fn the_quota_counts_the_bytes_that_the_disk_gave() {
+    for (used, left) in [(3, 2), (7, 1)] {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            put_of(b, d.path(), "artifacts/a", ItemKind::Artifact, 0, 4 * GB);
+            put_of(b, d.path(), "artifacts/b", ItemKind::Artifact, 1, 4 * GB);
+            let (mut s, out, calls, _) = serve(b, d.path());
+            {
+                let mut calls = saman::lock(&calls);
+                (calls.quota_gb, calls.disk_used) = (Some(5), Some(used * GB));
+            }
+            hello(b, &mut s);
+            let said = out.take().into_iter().find_map(|f| match f {
+                Frame::Disk(r) => Some((r.ours, r.counted)),
+                _ => None,
+            });
+            assert_eq!(said, Some((used * GB, Some(8 * GB))));
+            assert!(s.guard_pass_now() == Next::Go);
+            let reg = Register::open(b, &d.path().join("root")).unwrap();
+            let there = ["artifacts/a", "artifacts/b"].map(|id| reg.get(id).is_some());
+            assert_eq!(
+                there.iter().filter(|t| **t).count(),
+                left,
+                "{used} GB on the disk"
+            );
+        })
+        .unwrap();
+    }
+}

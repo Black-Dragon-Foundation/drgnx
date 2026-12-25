@@ -425,6 +425,14 @@ pub trait Platform: Send + Sync {
     fn island(&self, b: &saman::Blocking, on: Option<&str>) -> villa::Result<()>;
     /// The runner folder ROOT's filesystem, as the disk guard reads it (`statvfs`).
     fn df(&self, b: &saman::Blocking, root: &Path) -> io::Result<crate::sync::guard::Df>;
+    /// The file systems that hold ITEMS (each an id and its path under the runner folder ROOT) with their used bytes
+    /// ([`forseti::disk::real`]).
+    fn volumes(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        items: &[(String, std::path::PathBuf)],
+    ) -> Vec<forseti::disk::real::Volume>;
     /// The unallocated bytes of ROOT's filesystem when it is btrfs (sysfs, no root); none otherwise.
     fn btrfs_unallocated(&self, b: &saman::Blocking, root: &Path) -> Option<u64>;
     /// Every filesystem the runner's roots (ROOTS: the runner folder first) live on, as the adapters read them; the

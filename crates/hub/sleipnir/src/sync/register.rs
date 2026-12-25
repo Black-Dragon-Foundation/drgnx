@@ -755,6 +755,15 @@ impl Register {
             .collect()
     }
 
+    /// Each item that has a folder, and its path under the runner folder.
+    pub fn folders(&self) -> Vec<(String, PathBuf)> {
+        self.entries
+            .iter()
+            .filter(|(_, e)| !e.rel.as_os_str().is_empty())
+            .map(|(id, e)| (id.clone(), e.rel.clone()))
+            .collect()
+    }
+
     /// The items at rest (`Kept`) with their numbers: what a pass may plan.
     pub fn kept(&self) -> Vec<value::Entry> {
         self.entries()

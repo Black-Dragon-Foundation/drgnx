@@ -287,9 +287,12 @@ also shows the unallocated space, since the free space it reports may not all be
 `runner disk` shows every file system the runner's folders live on, by its mount and type, with what its adapter
 reads: ext4's error count, xfs project quotas, zfs pool fullness and snapshots, bcachefs's rebalance, f2fs's cleaning,
 apfs snapshots, and tmpfs as memory. A quota that is smaller than the free space is the limit; free inodes below a
-tenth, a disk that flipped to read-only and a network file system are marked. On btrfs the sizes read `≤`: shared
-extents are counted twice, so what a removal really gives back (`df`'s change) is kept per removal and the plan
-learns from it.
+tenth, a disk that flipped to read-only and a network file system are marked. The number `ours`
+and the limits (`total`, the quota, the budgets) count the bytes that the disk gave, after compression, so they agree
+with `df`. On a disk that compresses, a second line says the count before compression, and the size of one item or one
+kind reads `~`: it is an estimate, because the file system says its use only as a whole. On another btrfs disk the sizes
+read `≤`: shared extents may be counted twice. On a disk that also holds other data, the used bytes can be more than the
+count; the count is taken then.
 
 - **btrfs:** under 32 GiB unallocated warns, under 16 GiB is an alarm. Neither removes something nor holds a job: a btrfs
   disk can have much free space inside its chunks with little unallocated. You get a notice at most once a day while
