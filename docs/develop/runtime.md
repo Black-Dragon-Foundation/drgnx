@@ -825,6 +825,8 @@ short: it stops at its own `within_ms`. A step that still waits when the bound e
 with no deadline of its own) is caught by the run's watchdog: it prints `FAIL <row>: the row ran past its bound of N s
 … in step S (VERB)` and ends the run with exit 1, so no stage guard stops a shard with no row named. The default is
 under the shortest window of a stage's progress guard (3 min).
+Each `within_ms` ends 10 s before the row's bound, or the row is refused when it is loaded (`waits_end_before`): a wait
+that the bound cuts says only that the row was too slow, and what the row asks on a failure is never asked.
 
 **What a failure asks** (`"on_failure": [{"conn": NAME, "json": REQUEST}, …]` in the header, each request with an
 `id`): when a row that is not `pending` fails, after the steps' timing and the hubs' log tails (loro's block

@@ -27,6 +27,6 @@
 {"do": "expect", "conn": "e", "json": {"event": "card", "data": {"id": "$capture:card1", "kind": "hook", "title": "$string"}}, "within_ms": 90000}
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "job/card", "params": {"card": "$card1", "action": "dismiss"}}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "result": {"id": "$job"}}, "within_ms": 10000}
-{"do": "expect", "conn": "e", "json": {"event": "card", "data": {"id": "$any", "kind": "hook", "title": "$string"}}, "within_ms": 120000}
+{"do": "expect", "conn": "e", "json": {"event": "card", "data": {"id": "$any", "kind": "hook", "title": "$string"}}, "within_ms": 100000}
 {"do": "sql_expect", "sql": "select count(*), sum(state = 'open') from card where kind = 'hook'", "rows": [[2, 1]]}
 {"do": "sql_expect", "sql": "select count(*) from event where kind = 'review'", "rows": [[1]]}
