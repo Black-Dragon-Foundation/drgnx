@@ -2020,11 +2020,11 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   before the folder, R1) is never dropped. `reconcile` uses the same rule. The free-space timer runs only while a job or an offer waits for
   disk, so an idle runner depends on these two events.
 - **The newest result of each stage goes last, and is not protected.** A build starts from the closest result of its
-  partition and share, so a stage that keeps one result never builds cold. `results::worth` names the parts of the newest one
+  partition and share, so a stage that keeps its newest one does not build cold. `results::worth` names the parts of the newest one
   that passed (`PlanPins::latest`; the newest of all where none passed), and
   each step of the plan takes them after every other output, job folder, build dir and slot, whatever their value; a class
   over its share does not give them before that. They go before the caches and the images. The worktree that made
-  a result does not count. Tests: `the_newest_result_of_each_stage_goes_last_of_the_outputs`,
+  a result and its lock files do not count: a result of older lock files goes with the older ones. Tests: `the_newest_result_of_each_stage_goes_last_of_the_outputs`,
   `the_newest_result_of_each_stage_is_the_latest`.
 - **Results follow the toolchain.** The hub's pins carry `toolchain:sha256:<hex>` for each running or queued job (an image
   artifact's key, or a pulled image's platform digest: the toolchain in a result's partition). A toolchain is live when a pin

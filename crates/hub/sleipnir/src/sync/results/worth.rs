@@ -16,14 +16,15 @@ pub struct Worth {
     /// The parts of superseded toolchains only: no job starts from one again, so the plan takes them before any other item
     /// (`PlanPins::dead`).
     pub dead: BTreeSet<String>,
-    /// The parts of the newest result of each stage (a partition and a share), without the dead ones: the plan takes them last
-    /// (`PlanPins::latest`). The newest that passed, whichever worktree made it: with it, the stage's next build is not cold.
+    /// The parts of the newest result of each stage (role, toolchain, output and share), without the dead ones: the plan takes
+    /// them last (`PlanPins::latest`). The newest that passed, whichever worktree made it and whatever its lock files: with it, the stage's next build is not cold.
     pub latest: BTreeSet<String>,
     /// The role of each part (`PlanPins::roles`).
     pub roles: BTreeMap<String, Role>,
 }
 
 /// The words of a partition (`<project>/<trust>/<role>/<toolchain>[~<lock hash>]/<output>`).
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Words<'a> {
     /// The partition with no toolchain: the jobs that share it use one toolchain after another.
     line: [&'a str; 4],
@@ -97,19 +98,17 @@ pub fn worth(results: &Results, pins: &PlanPins) -> Worth {
     }
     out.dead.retain(|id| !kept.contains(id));
     // the newest that passed; the newest of all only where none passed: a red build may have made next to nothing
-    let mut last: BTreeMap<(&str, &str), ((bool, u64), &Record)> = BTreeMap::new();
-    for (r, _) in &known {
-        if let State::Ready { passed, .. } = r.state {
-            let rank = (passed, r.seq);
-            let of = last
-                .entry((&r.place.partition, &r.place.share))
-                .or_insert((rank, r));
-            if rank > of.0 {
-                *of = (rank, r);
+    let rank = |r: &Record| (matches!(r.state, State::Ready { passed: true, .. }), r.seq);
+    let mut last: BTreeMap<(&Words, &str), &Record> = BTreeMap::new();
+    for (r, words) in &known {
+        if matches!(r.state, State::Ready { .. }) {
+            let of = last.entry((words, &r.place.share)).or_insert(r);
+            if rank(r) > rank(of) {
+                *of = r;
             }
         }
     }
-    let parts = last.values().flat_map(|(_, r)| r.state.parts());
+    let parts = last.values().flat_map(|r| r.state.parts());
     out.latest = parts.map(|p| item_id(&p.0)).collect();
     out.latest.retain(|id| !out.dead.contains(id));
     out
@@ -176,12 +175,14 @@ mod tests {
         assert_eq!(worth(&all, &pins).dead, ids(&[]));
     }
 
-    // [D] The newest build of each stage that passed, by its place and share, and no older one; a red one only where none passed.
+    // [D] The newest build of each stage that passed, by its role, toolchain and share, and no older one, one of
+    // other lock files included; a red one only where none passed.
     #[test]
     fn the_newest_result_of_each_stage_is_the_latest() {
         let line = "p/private/author/sha256%3Aaa/target";
         let all = results(&[
             ("one", line),
+            ("old-lock", "p/private/author/sha256%3Aaa~c0/target"),
             ("gate", "p/private/gate/sha256%3Aaa/target"),
             ("two", line),
             ("red", line),
