@@ -426,6 +426,9 @@ pub struct Runner {
     /// ways out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_room: Option<String>,
+    /// Its disk is under its stop floor, so new builds wait: the numbers, what is largest there and whether any of it may go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_disk: Option<String>,
     /// Why the runner still runs an older bundle than the hub's (the copy at its last link failed, and why); absent:
     /// it runs the hub's own. `runners/upgrade` tries again.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -359,7 +359,15 @@ impl Ctx {
             eitri::fs::read(b2, dir.join(crate::sync::outputs::LEND_FILE))
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok());
+        // what the disk watch read when it stopped the job for a full disk: the need of its next run
+        let full: Option<serde_json::Value> =
+            eitri::fs::read(b2, dir.join(crate::linux::disk::DISK_FULL))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok());
         if let Some(o) = result.as_object_mut() {
+            if let Some(f) = full {
+                o.insert("disk_full".into(), f);
+            }
             if let Some(l) = lend {
                 o.insert("lend".into(), l);
             }

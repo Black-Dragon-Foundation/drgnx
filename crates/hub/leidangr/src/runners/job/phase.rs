@@ -671,6 +671,10 @@ pub struct Job {
     /// `jobs.sizing.infra-setup-max` times, and the next such end fails it typed.
     #[serde(default)]
     pub infra_requeues: u32,
+    /// What its runner read when it last stopped the job for a full disk ([`super::Event::DiskFull`]), with the most that
+    /// one of its runs had written: the need of the next run ([`Job::disk_need_mib`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_full: Option<forseti::disk::hold::Full>,
     /// The attempt the runner's controller last froze (its `froze`); a fail of that attempt runs once more
     /// ([`super::transition::freeze_rerun`]).
     #[serde(default)]
@@ -817,6 +821,13 @@ impl Phase {
 }
 
 impl Job {
+    /// The disk that must be free over the stop floor for its next run, MiB: what its pack declares, and at least what a run
+    /// had written when its runner stopped it for a full disk.
+    pub fn disk_need_mib(&self) -> u64 {
+        let wrote = self.disk_full.map_or(0, |f| f.wrote_mib);
+        wrote.max(u64::from(self.spec.disk_gib) * 1024)
+    }
+
     /// What only a run needs goes at the job's end, from the memory and from the row: its pack (the biggest part of a
     /// stage's record). Its words stay.
     pub fn drop_work(&mut self) {

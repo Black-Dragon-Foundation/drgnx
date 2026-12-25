@@ -1663,7 +1663,7 @@ impl Store {
             // the process facts are the job's data beside its phase, written by this one transition
             let process = matches!(
                 ev,
-                Event::Launched(_) | Event::Exited(_) | Event::Lent { .. }
+                Event::Launched(_) | Event::Exited(_) | Event::Lent { .. } | Event::DiskFull(_)
             );
             if phase == j.phase && fx.is_empty() && !process {
                 continue;
@@ -1675,6 +1675,14 @@ impl Store {
                 Event::Lent { attempt, fact } => {
                     j.lends.retain(|(n, _)| n != attempt);
                     j.lends.push((*attempt, fact.clone()));
+                }
+                // the most that a run of it had written is its need: a later run that stopped sooner lowers it never
+                Event::DiskFull(f) => {
+                    let most = j.disk_full.map_or(0, |old| old.wrote_mib);
+                    j.disk_full = Some(forseti::disk::hold::Full {
+                        wrote_mib: f.wrote_mib.max(most),
+                        ..*f
+                    });
                 }
                 // the attempt's grant stays with the job, in the transaction that decides its next one
                 Event::Oom(run) if j.phase.ended().is_none() => j.oom_grants.push(run.grant),

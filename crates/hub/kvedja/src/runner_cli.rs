@@ -970,7 +970,10 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
                 out.push('\n');
             }
         }
-        if let Some(why) = r["no_room"].as_str() {
+        for why in ["no_room", "low_disk"]
+            .iter()
+            .filter_map(|k| r[*k].as_str())
+        {
             for l in wrap(why, 2) {
                 out.push_str(&l);
                 out.push('\n');
@@ -2356,6 +2359,18 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "● mac            mine      shared 2048M · all");
         assert_eq!(lines[2], "  mac has no room for jobs: 5376 MiB available");
+    }
+
+    /// [D] pure: a runner whose disk is under its stop floor says so in the list, though it is ready
+    #[test]
+    fn the_list_names_a_low_disk() {
+        let mut r = runner("box", "ready");
+        r["low_disk"] = json!("low disk: 15.0 GB free");
+        let text = format_list(&json!({"runners": [r]}));
+        assert!(
+            text.lines().any(|l| l == "  low disk: 15.0 GB free"),
+            "{text}"
+        );
     }
 
     /// Pattern D: the machine line says whether a person works there, from the runner's last `ready`.

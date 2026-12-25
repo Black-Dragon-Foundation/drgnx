@@ -21,6 +21,9 @@ use std::time::Duration;
 pub const EVERY: Duration = Duration::from_secs(10);
 /// The attempt folder's size when its helper started, in bytes.
 pub const DISK_START: &str = "disk-start";
+/// The name, in the job's folder, of what the disk watch read when it stopped the job for a full disk ([`hold::Full`]): its
+/// result carries it, so the hub knows the need of its next run.
+pub const DISK_FULL: &str = "disk-full.json";
 
 /// The bytes of the regular files under DIR, never following a link.
 pub fn size(b: &saman::Blocking, dir: &Path) -> u64 {
@@ -148,6 +151,17 @@ pub fn check(
         let most = to_stop(b, root, free, floor)?;
         if eitri::fs::canonicalize(b, &most).ok() != eitri::fs::canonicalize(b, dir).ok() {
             return None;
+        }
+        let attempt = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let wrote = growth(b, dir).unwrap_or(0) + crate::sync::results::written(b, root, attempt);
+        let full = hold::Full {
+            free_mib: free >> 20,
+            stop_mib: hold::floor_of(floor, low(b, dir)) >> 20,
+            wrote_mib: wrote.div_ceil(1 << 20),
+        };
+        let text = serde_json::json!(full).to_string();
+        if let Err(e) = eitri::replace_file(b, &dir.join(DISK_FULL), text.as_bytes()) {
+            tracing::warn!(error = %e, "the disk watch could not record what it read");
         }
         let gb = |n: u64| n as f64 / 1e9;
         let under = match low(b, dir) {
@@ -450,6 +464,11 @@ mod tests {
             assert_eq!(looks(&tests), None);
             assert_eq!(looks(&other), None, "the other build wrote more");
             assert!(looks(&build).is_some());
+            let full = eitri::fs::read(b, build.join(DISK_FULL)).unwrap();
+            let full: hold::Full = serde_json::from_slice(&full).unwrap();
+            assert_eq!(full.free_mib, 15_000_000_000 >> 20);
+            assert_eq!(full.stop_mib, 20_000_000_000 >> 20);
+            assert!(full.wrote_mib >= 1, "{full:?}");
             for d in [&build, &other] {
                 put(d.join(RESULT), b"{}");
             }

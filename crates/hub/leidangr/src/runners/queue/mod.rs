@@ -580,6 +580,8 @@ pub struct RunnerRow {
     pub last: Option<String>,
     /// When its last health check passed (wall seconds; none since the hub started).
     pub checked: Option<u64>,
+    /// Its disk is under the stop floor: the line that says so ([`super::disk::low_line`]).
+    pub low_disk: Option<String>,
 }
 
 /// What the queue tells the job layer.
@@ -683,6 +685,7 @@ fn new_job(b2: &saman::Blocking, s: &Submit, now: u64) -> QJob {
         evictions: 0,
         stalls: 0,
         infra_requeues: 0,
+        disk_full: None,
         frozen_attempt: None,
         freeze_reruns: 0,
         lends: vec![],
@@ -1814,6 +1817,7 @@ impl Queue {
                 Health::Healthy { at } => Some(*at),
                 _ => None,
             },
+            low_disk: Self::low_disk(st, name, crate::clock::wall_secs() as u64),
         })
     }
 

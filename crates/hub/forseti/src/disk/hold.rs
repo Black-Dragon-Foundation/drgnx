@@ -6,6 +6,7 @@
 //! space by itself (its end changes the free space, and the runner tells the hub in its `room`).
 
 use crate::model::{JobSpec, Kind, WaitReason};
+use serde::{Deserialize, Serialize};
 
 /// Whether a job of SPEC may use the lower half of the stop floor ([`floor_of`]): one over the result of a build, whose end
 /// lets the result go, so where only needed results are left it is what frees the disk; and a health check's canary, which
@@ -30,6 +31,15 @@ pub struct Grown {
     pub low: bool,
 }
 
+/// What the disk watch read when it stopped a job for a full disk: the free space, the stop floor of that job and what it
+/// had written since its start. The job runs again when its need, which is at least that much, fits over the floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Full {
+    pub free_mib: u64,
+    pub stop_mib: u64,
+    pub wrote_mib: u64,
+}
+
 /// Which of JOBS is stopped on a disk with FREE left and the stop floor STOP: under the floor the one that grew most of
 /// those that keep the whole floor, and under half of it, when no such job is left, the one of the others that grew most (the
 /// first of two that grew the same).
@@ -45,14 +55,14 @@ pub fn to_stop(free: u64, stop: u64, jobs: &[Grown]) -> Option<usize> {
 }
 
 /// Why a job needing NEED_MIB must wait on a disk with FREE_MIB free, RESERVED_MIB reserved by admitted jobs and a stop
-/// floor of STOP_MIB; none when it fits.
+/// floor of STOP_MIB; none when it fits. One that names no need waits for the floor alone.
 pub fn disk_hold(
     free_mib: u64,
     need_mib: u64,
     reserved_mib: u64,
     stop_mib: u64,
 ) -> Option<WaitReason> {
-    if free_mib < stop_mib {
+    if need_mib == 0 && free_mib < stop_mib {
         return Some(WaitReason::DiskFloorStop { free_mib, stop_mib });
     }
     let after = i128::from(free_mib) - i128::from(need_mib) - i128::from(reserved_mib);

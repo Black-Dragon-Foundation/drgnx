@@ -2634,7 +2634,13 @@ impl Queue {
                             ),
                         }
                     }
-                    steps.step("failure and lend");
+                    // what the disk was when its runner stopped it is the job's, before the verdict sends it back or ends it
+                    if let Some(full) = result.get("disk_full")
+                        && let Ok(full) = serde_json::from_value(full.clone())
+                    {
+                        drop(st.apply(&job, jb::Event::DiskFull(full), now));
+                    }
+                    steps.step("failure, lend and disk");
                     let back = self.back_of(st, &job, attempt, runner.as_deref());
                     steps.step("back of");
                     let oom = self.oom_run(st, &job, &verdict, &result, runner.as_deref());

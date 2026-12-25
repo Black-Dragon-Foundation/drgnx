@@ -2764,7 +2764,7 @@ decides the order of every end.
 |---|---|
 | `attempt.json` | the hub id, the `JobRef` with its nonce, the spec, priority, grant and expected figures, the bundle its job-exec runs from, its unit, and its record (`forseti::attempt::Attempt`): the one place where the attempt is (`Admitted`, `Started`, `Held`, `Cancelling`, `Collecting`, `Kept`, `Closed`), written by `serve::attempt_step` (a hub's `done` and the restart's settle write the same record). An end's `Kept` is on the disk before its `finished` goes (`attempt_step_then`): no write of the record comes after the hub's word |
 | `job.json`, `log`, `result.json`, `kill_reason` | job-exec's (above) |
-| `helper.sock`, `helper.pid`, `helper.log`, `disk-start`, `key-use`, `key-timeout` | the job helper's (above) |
+| `helper.sock`, `helper.pid`, `helper.log`, `disk-start`, `disk-full.json`, `key-use`, `key-timeout` | the job helper's (above) |
 | `drgnx-key`, `net-allow`, `key-use.sent` | the job's own copy of the bundle's `drgnx-key`, the hub's allow-list, the `key-use` lines sent |
 | `src/`, `outputs/` | an attempt the hub synced nothing for: its (empty) source; its output folders, one per declared output |
 | `tree/` | a synced job that writes its tree: its private copy of the slot |
@@ -2969,7 +2969,7 @@ attempts whose record counts), whatever the reads say. `SystemHost` reads the co
 - containers of its prefix labelled `drgnx.runner=<hub id>` whose `drgnx.job` attempt doesn't run, the job's
   container (`<prefix>-<run id>`) before its relay sidecar (`<prefix>-px-<run id>`): `jobs::sweep::leftovers`, the
   sweep the hub shares, over `podman ps -a --format json` (a running job's sidecar stays). An attempt keeps its
-  containers while it is held; while its folder of this hub is read alive and its record names no unit yet (the listing of
+  containers (its record owns them from before they are made) while it is held; while its folder of this hub is read alive and its record names no unit yet (the listing of
   its units makes a container before the slice is up); while that folder is alive and its slice `drgnx-runner-work-<run
   id>.slice` is up (`cleanup::slices`, from `systemctl --user list-units`; when that can't be asked, the folders alone
   decide); and, with no folder of this hub read, while its slice is up or the slices couldn't be listed. A labelled

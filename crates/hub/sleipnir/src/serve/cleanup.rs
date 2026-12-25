@@ -175,8 +175,9 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
     };
     // a container (the job's, or its sidecar) is the attempt's while its unit runs: the shared sweep picks those of our
     // label whose attempt isn't running, the job's containers before the sidecars (S11), and only names of our prefix
-    // go. An attempt keeps its containers while the live map holds it; while its folder of ours, read, is alive and names
-    // no unit yet (the listing of its units makes a container before its slice is up); while that folder is alive and its
+    // go. The owner of a container is the record of its attempt, from before the container is made: it is read here, and no
+    // age or order of times decides. An attempt keeps its containers while the live map holds it; while its folder of ours,
+    // read, is alive and names no unit yet (the listing of its units makes a container before its slice is up); while that folder is alive and its
     // slice is up (a slice that is gone has no unit left to own them: orphans, design §5.7); and, with no folder of ours
     // read, while its slice is up or the slices couldn't be listed. The containers were read before the slices, so a
     // slice that is down was down after the container was seen.

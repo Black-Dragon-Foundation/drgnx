@@ -87,10 +87,10 @@ pub fn wait_text(r: &WaitReason) -> String {
             reserved_mib,
             stop_mib,
         } => format!(
-            "needs {:.1} GB of disk; {:.1} GB is free, {:.1} GB of it reserved by jobs admitted before it, and the floor is {:.1} GB",
-            *need_mib as f64 / 1024.0,
+            "waits for space: {:.1} GB free, {:.1} GB of it reserved by jobs admitted before it; needs {:.1} GB over the floor of {:.1} GB",
             *free_mib as f64 / 1024.0,
             *reserved_mib as f64 / 1024.0,
+            *need_mib as f64 / 1024.0,
             *stop_mib as f64 / 1024.0
         ),
         WaitReason::OnBattery => "this machine is on battery".into(),

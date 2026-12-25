@@ -637,7 +637,7 @@ impl Queue {
                 free_mib: 0,
             });
         };
-        let disk_mib = u64::from(job.spec.disk_gib) * 1024;
+        let disk_mib = q.disk_need_mib();
         let est = st.estimate_on(
             &job.spec,
             q.place.sizing.as_ref(),
@@ -686,7 +686,7 @@ impl Queue {
                 free_mib: 0,
             });
         };
-        let disk_mib = u64::from(spec.disk_gib) * 1024;
+        let disk_mib = q.disk_need_mib();
         let low = forseti::disk::hold::low(spec);
         if let Some(why) = rd.disk.and_then(|d| d.hold(disk_mib, low)) {
             return Err(why);

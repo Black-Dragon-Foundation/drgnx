@@ -5177,7 +5177,9 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   again, a kill on the runner's side (`killed`, `killed from outside: WHO`, `oomd/killed`; reason `Requeue::Killed`, on
   the same count): a build makes the same files on each run, so the kill says nothing of it. A killed command still
   ends. A job of any kind that its runner stopped because the disk was under its stop floor (`disk`; `Requeue::DiskFull`)
-  goes back on the same count and waits for space; it is no strike. `sync`, `image` and the other infra ends still end the job
+  goes back on the same count and waits for space; it is no strike. Its result says what the disk watch read (`disk_full`:
+  the free space, the floor, what it had written), the store keeps it (`Job::disk_full`), and the job goes again only when
+  that need fits over the floor (`Job::disk_need_mib`). Its wait and, when the count is used up, its end say the numbers. `sync`, `image` and the other infra ends still end the job
   and strike. The runner's controller writes
   its own reason: a unit it killed (shed, the one-job kill) that ends before job-exec wrote a result ends `shed`
   (`serve::pump`, read from the attempt's control record), never `killed`.
@@ -6119,7 +6121,9 @@ table: `infra: setup`, `sync`, `image`, `killed` and `health check` always; `run
 (the day's count in the runner's fitness); `key not delivered` only on a link that stayed up; nothing else (reds, crashes, `oom`, `oomd/killed`, `killed from outside`,
 timeouts, `preempted`, evictions, cancels). `infra: disk` is no strike, and a low disk is no part of the health check:
 the disk is full of what jobs need, admission holds each job that has no space, and a bench would stop the jobs whose ends
-free it.
+free it. It is not silent: while the disk is under its stop floor, `runner list` and `jobs` say so in one line with the
+largest items there and whether one of them may go (`disk::low_line`). A disk that gives errors is another thing: a
+read-only one holds each job (`DiskReadOnly`), and a job that cannot start on it ends `infra: setup`, which counts.
 
 **The fitness record** (`runners/fitness.rs`, audit D2/M5: a bench ended with a hub restart, and the runner's state
 had 16 writers). A runner's `Fitness` is one record in jobs.db (`runner_health.fitness`, schema step 11): the health of

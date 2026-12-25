@@ -170,6 +170,12 @@ impl Queue {
         lines
     }
 
+    /// The line of runner NAME when its disk is under its stop floor, with what holds the most there at NOW.
+    pub(super) fn low_disk(st: &Core, name: &str, now: u64) -> Option<String> {
+        let room = st.runners.get(name)?.ready.as_ref()?.disk?;
+        super::super::disk::low_line(room, st.disk.view(Some(name), now).first())
+    }
+
     /// Why runner NAME never takes JOB, its missing features included. A runner that no probe described is taken to have
     /// them.
     fn never_runs(&self, st: &Core, name: &str, job: &QJob) -> Option<WaitReason> {

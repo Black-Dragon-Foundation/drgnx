@@ -1243,8 +1243,8 @@ mod drill {
                     &[],
                 ));
                 d.parked(b, "xdisk").await;
+                let to = format!("{}/test-machine.json", d.root);
                 let disk = |figures: &str| {
-                    let to = format!("{}/test-machine.json", d.root);
                     sh(b, "r1", &format!("printf %s '{figures}' > {to}"));
                 };
                 // under the stop floor, 2 % of the 200 GB that the folder's figures give

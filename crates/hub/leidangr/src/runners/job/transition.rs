@@ -250,6 +250,9 @@ pub enum Event {
         attempt: u32,
         fact: sleipnir::sync::outputs::Lend,
     },
+    /// What its runner read when it stopped the attempt for a full disk (its result's `disk_full`): kept as
+    /// [`Job::disk_full`] before the verdict that sends the job back or ends it. Its phase doesn't change.
+    DiskFull(forseti::disk::hold::Full),
     /// Placement chose MACHINE for it, and the artifacts it uses named in WAITS are made present there first: it is held
     /// there ([`Held::Inputs`]); held already, WAITS is what is left.
     HoldInputs { machine: String, waits: Vec<String> },
@@ -393,9 +396,13 @@ fn failure_of_end(
                 .next()
                 .filter(|c| !c.is_empty())
                 .unwrap_or("infra");
+            let detail = match (&job.disk_full, class) {
+                (Some(f), "disk") => disk_full_words(f, job.infra_requeues),
+                _ => text.clone(),
+            };
             Failure::Infra {
                 class: class.into(),
-                detail: text.clone(),
+                detail,
             }
         }
         _ => Failure::Step {
@@ -406,6 +413,17 @@ fn failure_of_end(
             tail: vec![],
         },
     })
+}
+
+/// The end of a job that its runner stopped for a full disk (F) after it was sent back SENT times.
+fn disk_full_words(f: &forseti::disk::hold::Full, sent: u32) -> String {
+    let gb = |mib: u64| mib as f64 / 1024.0;
+    format!(
+        "disk: its runner stopped it because the disk was full, after it ran again {sent} times: {:.1} GB was free, the floor is {:.1} GB, and it had written {:.1} GB",
+        gb(f.free_mib),
+        gb(f.stop_mib),
+        gb(f.wrote_mib)
+    )
 }
 
 /// JOB's next phase after EV at CTX, and what to carry out; an error for an event its phase can't take (the job is then
@@ -1300,7 +1318,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         ) if now >= *grace_until => Ok(lost(runner)),
         (_, Event::Clock) => same(),
         // a runner's word of the attempt's outputs is data of the job, from any phase
-        (_, Event::Lent { .. }) => same(),
+        (_, Event::Lent { .. } | Event::DiskFull(_)) => same(),
 
         // a start here is out once its process is: the process that runs it is the store's, in this one transition
         (

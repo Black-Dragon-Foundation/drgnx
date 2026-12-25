@@ -902,6 +902,46 @@ impl DiskRegister {
     }
 }
 
+/// The line of a machine whose disk ROOM is under its stop floor, for `runner list` and `jobs`: the numbers, the largest
+/// items of VIEW (its last report) and whether one of its items may go. None: the disk is over its floor.
+pub fn low_line(room: forseti::attempt::DiskRoom, view: Option<&DiskView>) -> Option<String> {
+    use forseti::disk::state::KeptWhy;
+    if room.free_mib >= room.stop_mib {
+        return None;
+    }
+    let gb = |mib: u64| mib as f64 / 1024.0;
+    let mut line = format!(
+        "low disk: {:.1} GB free, under its stop floor of {:.1} GB: new builds wait",
+        gb(room.free_mib),
+        gb(room.stop_mib)
+    );
+    let mut items: Vec<&(DiskItem, ItemState)> =
+        view.map_or_else(Vec::new, |v| v.items.iter().collect());
+    items.sort_by_key(|(i, _)| std::cmp::Reverse(i.bytes));
+    let largest: Vec<String> = items
+        .iter()
+        .take(3)
+        .map(|(i, _)| format!("{} {:.1} GB", i.id, gb(i.bytes >> 20)))
+        .collect();
+    if !largest.is_empty() {
+        line.push_str(&format!("; the largest there: {}", largest.join(", ")));
+    }
+    let may_go = |s: &ItemState| {
+        matches!(
+            s,
+            ItemState::Doomed { .. }
+                | ItemState::Trashed { .. }
+                | ItemState::Kept {
+                    why: KeptWhy::InBudget
+                }
+        )
+    };
+    if view.is_some() && !items.iter().any(|(_, s)| may_go(s)) {
+        line.push_str("; nothing there may go now");
+    }
+    Some(line)
+}
+
 /// The output pool's lines under a machine in `jobs --once` (Task 27's folders, Task 33's view): one per output item
 /// of VIEW, its id, size and how long it has been idle at NOW.
 pub fn pool_lines(view: &DiskView, now: u64) -> Vec<String> {
@@ -966,6 +1006,37 @@ mod tests {
             hosted: false,
             ..Default::default()
         }
+    }
+
+    /// [D] pure: a disk under its stop floor is never silent: the numbers, the largest items first, and that none may go
+    #[test]
+    fn a_disk_under_its_floor_names_its_largest_items() {
+        let room = |free_gib: u64| forseti::attempt::DiskRoom {
+            free_mib: free_gib * 1024,
+            stop_mib: 20 * 1024,
+        };
+        assert_eq!(low_line(room(20), None), None);
+        let sized = |id: &str, gib: u64| DiskItem {
+            bytes: gib << 30,
+            ..item(id, ItemKind::Output, 0)
+        };
+        let items = vec![sized("a", 1), sized("b", 9), sized("c", 5), sized("d", 7)];
+        let mut reg = DiskRegister::new();
+        reg.report("r1", &report(15, items), NOW);
+        let mut view = reg.view(Some("r1"), NOW).remove(0);
+        for (_, s) in &mut view.items {
+            *s = ItemState::Held { by: "a job".into() };
+        }
+        let line = low_line(room(15), Some(&view)).unwrap();
+        assert!(
+            line.contains("15.0 GB free, under its stop floor of 20.0 GB"),
+            "{line}"
+        );
+        assert!(
+            line.contains("the largest there: b 9.0 GB, d 7.0 GB, c 5.0 GB;"),
+            "{line}"
+        );
+        assert!(line.ends_with("nothing there may go now"), "{line}");
     }
 
     /// [D] pure (spec §6.2): a report with an older `round` than the last one kept is dropped, whole: a late report

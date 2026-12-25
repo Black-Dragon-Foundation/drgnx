@@ -1044,6 +1044,8 @@ impl Queue {
         // one line per machine from its last `state` frame: free for jobs is the frame's figure, never one of the hub's
         // own (the allocator design, 5.6, F9)
         let line_of = |name: &str, r: Option<&Remote>| -> MachineLine {
+            let mut notes: Vec<String> = Self::low_disk(st, name, now).into_iter().collect();
+            notes.extend(notes_of(name));
             let on: Vec<(&String, &OnMachine)> = st.on_runner_figures(name);
             let rd = r.and_then(|r| r.ready.as_ref());
             MachineLine {
@@ -1057,7 +1059,7 @@ impl Queue {
                 psi: None,
                 island: None,
                 disk: disk_of(name),
-                notes: notes_of(name),
+                notes,
                 jobs_off: false,
             }
         };

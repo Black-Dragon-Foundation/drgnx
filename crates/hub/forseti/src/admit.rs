@@ -177,7 +177,8 @@ mod tests {
         assert_eq!(at(100, 30, 0, 11), need(30, 11, 0));
         assert_eq!(at(4000, 30, 0, 10), Ok(()));
         assert_eq!(at(100, 30, 1, 10), need(30, 10, 1));
-        // under the floor itself: the floor is the reason, not the need
+        assert_eq!(at(100, 19, 0, 1), need(19, 1, 0));
+        // under the floor with no need named: the floor alone is the reason
         assert_eq!(
             at(100, 19, 0, 0),
             Err(WaitReason::DiskFloorStop {

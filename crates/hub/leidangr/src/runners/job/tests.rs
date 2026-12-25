@@ -1095,9 +1095,19 @@ fn a_job_stopped_for_a_full_disk_waits_for_space() {
         s.submit(job("xa", &[]), &ctx(100)).unwrap();
         s.submit(job("xc", &["xa"]), &ctx(100)).unwrap();
         let full = || Event::verdict(Verdict::Infra(forseti::classify::infra::DISK.into()));
+        let read = |wrote_gib: u64| {
+            Event::DiskFull(forseti::disk::hold::Full {
+                free_mib: 15 * 1024,
+                stop_mib: 20 * 1024,
+                wrote_mib: wrote_gib * 1024,
+            })
+        };
         running_on(&mut s, "xa", "r1", 101);
         let mut at = 110;
         for sent in 1..=ctx(0).infra_setup_max {
+            // a run that was stopped sooner does not lower the need
+            s.apply("xa", read(8 - u64::from(sent)), &ctx(at)).unwrap();
+            assert_eq!(s.get("xa").unwrap().disk_need_mib(), 7 * 1024);
             s.apply("xa", full(), &ctx(at)).unwrap();
             assert!(
                 matches!(
@@ -1118,7 +1128,18 @@ fn a_job_stopped_for_a_full_disk_waits_for_space() {
             at += 10;
         }
         s.apply("xa", full(), &ctx(at)).unwrap();
-        assert!(matches!(phase(&s, "xa"), Phase::Ended(_)));
+        let Phase::Ended(end) = phase(&s, "xa") else {
+            panic!("{:?}", phase(&s, "xa"));
+        };
+        let said = format!("{:?}", end.failure);
+        for word in [
+            "ran again 2 times",
+            "15.0 GB was free",
+            "floor is 20.0 GB",
+            "written 7.0 GB",
+        ] {
+            assert!(said.contains(word), "{word}: {said}");
+        }
     })
     .unwrap();
 }
