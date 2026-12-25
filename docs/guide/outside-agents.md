@@ -34,6 +34,10 @@ ratatoskr outside unbind binding:claude-0123456789ab
 - A binding is yours alone: no agent can write one, and one an agent's change touched no longer counts.
 - An unbind applies at the agent's next call; it does not need to restart.
 - `--json` prints the answer as JSON.
+- When a registered project's folder is around the repository (a folder of plans with the repository in it), the bind
+  also lets the repository's agents read that folder's plans and records, and says so. It is a read grant: they write
+  only to their own project, they see no other repository in the folder, and you can revoke it (`work op=grants` shows
+  it).
 
 A bound agent also gets the `work` ops `plan`, `op=plan_write`, `records`, `op=records_write`, and `decide` for
 proposals. It works in its own project only, and it follows the matrix like drgnx's own agents, with limits of its own:

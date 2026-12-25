@@ -3,6 +3,20 @@
 `crates/hub/saga` reads the record formats of a project's planning folder and writes them back unchanged. It is
 pure: strings in, models out, no files and no store.
 
+## The project of a record
+
+An agent reads the records of its own project and of the projects a grant names (`norn::scope`), so a record without a
+project is one that no agent sees. Where it comes from:
+
+- A file's pieces are of the project of the checkout that holds the file (the importer, a tool's write, a mirror's
+  edit). Rulings and moves are of their plan's project; a run is of its worktree's.
+- `outside/bind` of a repository under a registered project folder makes a read grant for that folder
+  (`norn::project::around`, the folder's main checkout). Nothing is read the other way, or across sister
+  repositories.
+- work.db schema 25 placed the records that were made without one (`norn::backfill`): by the file they were read from,
+  their worktree (a removed one: its checkout), else the one project their session wrote in. It never guesses: what
+  stays without is counted by kind (`status.store.unplaced`). Run once by the writer's opening rule.
+
 ## Plans and ledgers
 
 - `plan::parse(text) -> PlanDoc` and `plan::render(&PlanDoc) -> String` satisfy `render(parse(t)) == t` for any text.

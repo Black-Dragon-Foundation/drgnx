@@ -398,6 +398,63 @@ fn an_agent_connection_cannot_bind() {
 })
 }
 
+/// A repository under a project folder reads that folder's records after the user binds it: not a sister's, and the
+/// folder does not read the repository's.
+#[test]
+fn a_bound_repository_reads_the_project_folder_around_it_and_no_sister() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let other = w.other.clone();
+            let child = repo(b, &w.root, "inner");
+            let inner = w.project(&child).await;
+            let around = w.user_plan(&w.mine, "docs/plans/org/around.md").await;
+            let inside = w.user_plan(&inner, "docs/plans/org/inside.md").await;
+            let sister = w.project(&other).await;
+            let beside = w.user_plan(&sister, "docs/plans/org/beside.md").await;
+
+            let row = w.bind("claude", &child, "chat").await;
+            assert_eq!(row.reads.as_deref(), w.root.to_str(), "the answer says it");
+            assert_eq!(w.bind("claude", &child, "chat").await.reads, None, "once");
+            assert_eq!(
+                w.bind("claude", &other, "chat").await.reads,
+                None,
+                "a repository that no project folder holds"
+            );
+            assert_eq!(w.bind("claude", &w.root, "chat").await.reads, None);
+
+            let seen = |text: String| {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                let mut ids: Vec<String> = v["plans"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| p["id"].as_str().unwrap().to_owned())
+                    .collect();
+                ids.sort();
+                ids
+            };
+            let of = |mut ids: Vec<String>| {
+                ids.sort();
+                ids
+            };
+            let in_child = w.attach(b, &child).await;
+            let got = seen(
+                w.tool(&in_child.who, "work_status", json!({}))
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(
+                got,
+                of(vec![around.clone(), inside.clone()]),
+                "not {beside}"
+            );
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
 // ---- Task 10: the role at attach, the bound table, scope and actor ----
 
 /// [MP-1] A bridge attached from a linked worktree of a bound project has the binding's role.

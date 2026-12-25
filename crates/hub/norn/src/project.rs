@@ -534,6 +534,25 @@ fn with_path(mut data: Value, main: &str) -> Value {
     data
 }
 
+/// The live project whose main checkout is the nearest folder above ROOT: the project folder around a repository,
+/// whose records the repository's agents read. Never ROOT's own project, and never a sister of it.
+pub fn around(conn: &urdr::Connection, root: &Path) -> Result<Option<i64>, urdr::SqliteError> {
+    let mut stmt = conn.prepare(
+        "select n, json_extract(data, '$.path') from entity where kind = 'project' and retired_tx is null",
+    )?;
+    let paths = stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(root.ancestors().skip(1).find_map(|above| {
+        paths
+            .iter()
+            .find(|(_, p)| p.as_deref().is_some_and(|p| Path::new(p) == above))
+            .map(|(n, _)| *n)
+    }))
+}
+
 /// The project entity of ROOT (made when new) and its `n`; its slug becomes an alias when no project has it yet (a
 /// renamed folder adds one; a slug another project holds stays with it).
 pub fn register(tx: &mut Tx<'_>, root: &ProjectRef) -> Result<i64, WriteError> {

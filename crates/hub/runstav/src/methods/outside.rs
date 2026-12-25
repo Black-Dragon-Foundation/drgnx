@@ -36,6 +36,10 @@ pub struct BindingRow {
     pub role: Role,
     /// When it was last written (seconds since the epoch).
     pub at: f64,
+    /// The project folder around ROOT whose records the bind let these agents' project read (a grant; the user
+    /// revokes it as any grant). Only in the answer of the bind that made the grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

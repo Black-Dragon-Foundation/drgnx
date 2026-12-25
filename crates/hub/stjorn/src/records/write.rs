@@ -219,9 +219,14 @@ async fn apply_text(
         .map_err(super::structure::wire_of)?
         .is_some();
     let (ops, data) = graph_of(path, rk, parse, text, mirror)?;
-    db.write(actor.meta.clone(), move |tx| apply_in(tx, &ops, &data))
+    let project = super::structure::project_of(db, path)
         .await
-        .map_err(fail)
+        .map_err(super::structure::wire_of)?;
+    db.write(actor.meta.clone(), move |tx| {
+        apply_in(tx, &ops, &data, project)
+    })
+    .await
+    .map_err(fail)
 }
 
 /// TEXT of PATH (of kind RK, parsed as PARSE) as graph operations and their data (with the mirror mark when MIRROR).
@@ -252,9 +257,10 @@ fn apply_in(
     tx: &mut WTx<'_>,
     ops: &[GraphOp],
     data: &[serde_json::Value],
+    project: Option<i64>,
 ) -> Result<u64, CoordError> {
     let acts = diff(tx.sql(), ops, data)?;
-    apply_acts(acts, ops, data, Some(&mut *tx))?;
+    apply_acts(acts, ops, data, Some(&mut *tx), project)?;
     link_structure(tx, ops)?;
     Ok(tx.id() as u64)
 }
@@ -292,6 +298,9 @@ async fn create_file(
         .await
         .map_err(|e| invalid(format!("the record file was not made: {e}")))?
         .map_err(invalid)?;
+    let project = super::structure::project_of(db, &file)
+        .await
+        .map_err(super::structure::wire_of)?;
     let at = file.clone();
     let made = mirror::create(
         lane,
@@ -301,7 +310,7 @@ async fn create_file(
         Some(root),
         actor.meta.clone(),
         move |tx| {
-            let id = apply_in(tx, &ops, &data)?;
+            let id = apply_in(tx, &ops, &data, project)?;
             let head = pieces_in(tx.sql(), &at)?
                 .first()
                 .map(|p| p.id.clone())

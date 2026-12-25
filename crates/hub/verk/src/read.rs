@@ -7,13 +7,17 @@ use serde::{Deserialize, Serialize};
 
 use super::guard::{CoordTool, guarded};
 use super::job::{DecisionOut, decisions_out, err, json_text};
+use super::tracker::Look;
 use super::{Coord, Ctx, Identity, Who};
 use norn::read::decisions::{decisions_since, seen, version};
 use norn::read::messages::{Message, inbox, message};
 use norn::read::tasks::{opt, tasks};
+use norn::scope::Caller;
 use norn::store::{CoordError, Tx};
 use norn::write::messages::mark;
 use norn::write::meta::set_seen;
+use urdr::graph::entity;
+use urdr::graph::walk::Seen;
 
 /// This file's tools.
 pub fn tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
@@ -493,17 +497,29 @@ struct WorkStatusArgs {
 /// A page of plans, sorted by path, and the cursor of the next one (`drgnx-work--status-rows`, filtered).
 fn status_rows(
     tx: &Tx,
+    caller: &Caller,
     a: &WorkStatusArgs,
     offset: usize,
     limit: usize,
     now: f64,
 ) -> Result<(Vec<WorkRow>, Option<String>), CoordError> {
-    let mut plans: Vec<Node> = {
+    let plans: Vec<Node> = {
         // `node` is a view (no rowid): plans with the same path (or none) keep id order
         let mut st = tx.prepare(concat!(node_select!(), " where kind = 'plan' order by id"))?;
         let rows = st.query_map([], node_row!())?;
         rows.collect::<Result<_, _>>()?
     };
+    // the caller's projects only, as the other tracker tools read
+    let look = Look::new(tx, caller, now)?;
+    let mut seen = Vec::with_capacity(plans.len());
+    for p in plans {
+        if let Some(e) = entity::by_id(tx, &p.id)?
+            && look.seen(&e) == Seen::Full
+        {
+            seen.push(p);
+        }
+    }
+    let mut plans = seen;
     plans.retain(|p| match a.status.as_deref() {
         None => p.status.as_deref() != Some("done"),
         Some("all") => true,
@@ -559,7 +575,7 @@ impl CoordTool for WorkStatus {
     fn run<'a>(
         &'a self,
         coord: &'a Coord,
-        _: &'a Identity,
+        who: &'a Identity,
         args: WorkStatusArgs,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
@@ -569,9 +585,10 @@ impl CoordTool for WorkStatus {
             }
             let offset = super::tracker::offset_of(&args.cursor)?;
             let now = coord.now();
+            let caller = super::tracker::caller_of(coord, who, false).await?;
             let (rows, next) = coord
                 .db()
-                .read(move |tx| status_rows(tx, &args, offset, limit as usize, now))
+                .read(move |tx| status_rows(tx, &caller, &args, offset, limit as usize, now))
                 .await
                 .map_err(err)?;
             let mut out = serde_json::json!({ "plans": rows });

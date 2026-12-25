@@ -235,7 +235,24 @@ pub async fn look(db: &CoordDb, r: &RunRecord) -> villa::Result<Seen> {
         }
         None => None,
     };
+    // a run that names no project is of its worktree's
+    let project = match (project, &r.worktree) {
+        (None, Some(wt)) => worktree_project(db, Path::new(wt)).await?,
+        (known, _) => known,
+    };
     Ok(Seen { old, ends, project })
+}
+
+/// The project of the worktree WT; none for one that is gone (nothing is made for a folder that is not there).
+async fn worktree_project(db: &CoordDb, wt: &Path) -> villa::Result<Option<i64>> {
+    let at = wt.to_path_buf();
+    let there = crate::clock::blocking(move |b| eitri::fs::metadata(b, &at).is_ok())
+        .await
+        .map_err(|e| villa::Error::internal(e.to_string()))?;
+    if !there {
+        return Ok(None);
+    }
+    Ok(norn::project::folder::repo_of(db, wt).await?.map(|f| f.n))
 }
 
 /// Write R as it was SEEN (nothing when the graph already holds it): its id.

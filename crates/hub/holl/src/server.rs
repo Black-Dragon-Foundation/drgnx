@@ -1593,13 +1593,18 @@ async fn open_store(
     Ok((writer, graph, db, home))
 }
 
-/// work.db's `instance` and `rebuilt` into `status.store`; a read that fails keeps the last ones.
+/// work.db's `instance`, `rebuilt` and `unplaced` into `status.store`; a read that fails keeps the last ones.
 async fn note_store_marks(front: &Front) {
-    if let (Ok(instance), Ok(rebuilt)) = (
+    if let (Ok(instance), Ok(rebuilt), Ok(unplaced)) = (
         front.work_db.meta("instance").await,
         front.work_db.meta("rebuilt").await,
+        front.work_db.meta("unplaced").await,
     ) {
-        front.note_store_marks(instance, rebuilt);
+        front.note_store_marks(crate::front::StoreMarks {
+            instance,
+            rebuilt,
+            unplaced,
+        });
     }
 }
 

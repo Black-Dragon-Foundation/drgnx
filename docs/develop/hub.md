@@ -1256,6 +1256,8 @@ request sees the current schema. The records are imported again from the docs. T
 store's and the tools'), which opens at the first read and again when another file stands at the path, and the hub knows no read-only mode: the file has the schema, or the schema manager has
 refused it (a source store that a rebuild would empty, at hub start: `status.store.not_ready` and `doctor` say so and name
 `ratatoskr store reset work.db`), or it has made it again after a backup (`status.store.rebuilt`).
+`status.store.unplaced` counts, by kind, the records that no fact places in a project ([records](records.md), "The
+project of a record").
 
 **No way back.** There is no pre-migration copy and no `store restore-pre7` or `store migrate-check`: before launch a
 store is disposable, and `graph/backup` (the daily copies) is the only copy.

@@ -530,6 +530,18 @@ pub(crate) fn grants_tx(conn: &Connection) -> Result<i64, urdr::SqliteError> {
     )
 }
 
+/// Whether a grant that holds at NOW lets the project READER read the records of the project OF.
+pub fn project_reads(
+    conn: &Connection,
+    reader: i64,
+    of: i64,
+    now: f64,
+) -> Result<bool, urdr::SqliteError> {
+    Ok(live(conn)?
+        .iter()
+        .any(|g| g.who == Who::Project(reader) && g.what == What::Project(of) && g.active(now)))
+}
+
 /// Every grant not retired that parses, by `n`.
 pub(crate) fn live(conn: &Connection) -> Result<Vec<Grant>, urdr::SqliteError> {
     let mut stmt = conn.prepare(

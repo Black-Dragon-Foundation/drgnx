@@ -44,7 +44,7 @@ pub fn binding_id(kind: &str, root: &Path) -> String {
     format!("binding:{kind}-{hex}")
 }
 
-fn role_word(r: Role) -> &'static str {
+pub(crate) fn role_word(r: Role) -> &'static str {
     match r {
         Role::Manager => "manager",
         Role::Worker => "worker",

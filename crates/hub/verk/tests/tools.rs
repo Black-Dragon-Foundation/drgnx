@@ -40,6 +40,8 @@ struct World {
     hub: Arc<CountingHub>,
     time: Arc<AtomicU64>,
     coord: Arc<Coord>,
+    /// The agent `work_status` is called as: the one whose project holds the world's plans.
+    reader: Option<Identity>,
 }
 
 impl World {
@@ -58,6 +60,7 @@ impl World {
             hub,
             time,
             coord,
+            reader: None,
         }
     }
 
@@ -1013,16 +1016,23 @@ fn every_tool_fixture_replays() {
                 let (scan, setup): (Vec<&str>, Vec<&str>) = setup.into_iter().partition(|s| {
                     s.starts_with("insert into node ") || s.starts_with("insert into edge ")
                 });
-                let w = World::new(b, &setup);
+                let mut w = World::new(b, &setup);
                 if !scan.is_empty() {
                     w.put_scanned(Scanned::of(&scan)).await;
                 }
                 let calls = input["calls"].as_array().unwrap();
+                // `work_status` answers for the caller's project: its plans are one agent's, which asks
+                if calls.iter().any(|c| c["tool"] == "work_status") {
+                    read_by_one(b, &mut w).await;
+                }
                 let wanted = expect["results"].as_array().unwrap();
                 assert_eq!(calls.len(), wanted.len(), "case {name}");
                 for (i, (call, want)) in calls.iter().zip(wanted).enumerate() {
                     w.at(call["now"].as_f64().expect("a tool call names its time"));
-                    let who = identity_of(&call["identity"]);
+                    let who = match &w.reader {
+                        Some(reader) if call["tool"] == "work_status" => reader.clone(),
+                        _ => identity_of(&call["identity"]),
+                    };
                     let (error, text) = w
                         .call(&who, call["tool"].as_str().unwrap(), call["args"].clone())
                         .await;
@@ -1243,7 +1253,7 @@ async fn world_with_plans(
     b: &saman::Blocking,
     plans: &[(&str, Option<&str>, Option<&str>)],
 ) -> World {
-    let w = World::new(b, &[]);
+    let mut w = World::new(b, &[]);
     let stmts: Vec<String> = plans
         .iter()
         .map(|(id, path, status)| {
@@ -1257,13 +1267,106 @@ async fn world_with_plans(
         .collect();
     let refs: Vec<&str> = stmts.iter().map(String::as_str).collect();
     w.put_scanned(Scanned::of(&refs)).await;
+    read_by_one(b, &mut w).await;
     w
 }
 
+/// Put every plan and task of W in the project of one agent, which [`work_status`] then asks as.
+async fn read_by_one(b: &saman::Blocking, w: &mut World) {
+    let who = agent_in(b, w, "reader", &[]).await;
+    let n = w.count("select n from entity where kind = 'project'");
+    w.conn()
+        .execute(
+            "update entity set project = ?1 where kind in ('plan', 'task')",
+            [n],
+        )
+        .unwrap();
+    w.reader = Some(who);
+}
+
 async fn work_status(w: &World, args: Value) -> Value {
-    let (error, text) = w.call(&Identity::None, "work_status", args).await;
+    let who = w.reader.clone().unwrap_or(Identity::None);
+    work_status_as(w, &who, args).await
+}
+
+/// A repository NAME in the world's folder, registered, and `plan:IDS` put in its project: an agent working there.
+async fn agent_in(b: &saman::Blocking, w: &World, name: &str, ids: &[&str]) -> Identity {
+    let root = eitri::fs::canonicalize_async(w.dir.path()).await.unwrap();
+    let repo = root.join(name);
+    plain_git(
+        b,
+        &root,
+        &root,
+        &["-c", "init.defaultBranch=main", "init", "-q", name],
+    );
+    crate::put_file(b, repo.join("a"), name);
+    plain_git(b, &root, &repo, &["add", "a"]);
+    plain_git(
+        b,
+        &root,
+        &repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            name,
+        ],
+    );
+    let n = norn::project::Door::new(w.db.clone())
+        .identify(&repo)
+        .await
+        .unwrap()
+        .n;
+    let conn = w.conn();
+    for id in ids {
+        conn.execute(
+            "update entity set project = ?1 where id = ?2",
+            (n, format!("plan:{id}")),
+        )
+        .unwrap();
+    }
+    session(name, None, &repo)
+}
+
+async fn work_status_as(w: &World, who: &Identity, args: Value) -> Value {
+    let (error, text) = w.call(who, "work_status", args).await;
     assert!(!error, "{text}");
     serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn work_status_shows_the_plans_of_the_callers_project_only() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = world_with_plans(
+                b,
+                &[
+                    ("a", None, None),
+                    ("b", None, None),
+                    ("nowhere", None, None),
+                ],
+            )
+            .await;
+            let first = agent_in(b, &w, "first", &["a"]).await;
+            let second = agent_in(b, &w, "second", &["b"]).await;
+            for (who, id) in [(&first, "plan:a"), (&second, "plan:b")] {
+                let got = work_status_as(&w, who, json!({})).await;
+                let ids: Vec<&Value> = got["plans"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| &r["id"])
+                    .collect();
+                assert_eq!(ids, [&json!(id)]);
+            }
+            let got = work_status_as(&w, &Identity::None, json!({})).await;
+            assert_eq!(got["plans"], json!([]), "no project: nothing");
+        })
+    })
+    .unwrap()
 }
 
 #[test]
@@ -1350,7 +1453,7 @@ fn work_status_path_prefix_filters() {
 
 /// A plan `plan:p` at PATH with STATUS and one task per status in TASKS (`task:p#N`, under the plan).
 async fn world_with_tasks(b: &saman::Blocking, path: &str, status: &str, tasks: &[&str]) -> World {
-    let w = World::new(b, &[]);
+    let mut w = World::new(b, &[]);
     let mut stmts = vec![format!(
         "insert into node values ('plan:p', 'plan', 'Plan p', '{path}', 1, '{status}', null, 0, 'f', null, 1.0)"
     )];
@@ -1361,6 +1464,7 @@ async fn world_with_tasks(b: &saman::Blocking, path: &str, status: &str, tasks: 
     }
     let refs: Vec<&str> = stmts.iter().map(String::as_str).collect();
     w.put_scanned(Scanned::of(&refs)).await;
+    read_by_one(b, &mut w).await;
     w
 }
 
@@ -1446,7 +1550,7 @@ async fn world_with_estimates(
     estimates: &[f64],
     blocks: &[(usize, usize)],
 ) -> World {
-    let w = World::new(b, &[]);
+    let mut w = World::new(b, &[]);
     let mut stmts = vec![
         "insert into node values ('plan:p', 'plan', 'Plan p', 'docs/plans/p.md', 1, 'open', null, 0, 'f', null, 1.0)"
             .to_owned(),
@@ -1464,6 +1568,7 @@ async fn world_with_estimates(
     }
     let refs: Vec<&str> = stmts.iter().map(String::as_str).collect();
     w.put_scanned(Scanned::of(&refs)).await;
+    read_by_one(b, &mut w).await;
     w
 }
 

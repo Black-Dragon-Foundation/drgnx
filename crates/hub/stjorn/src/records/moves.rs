@@ -79,6 +79,11 @@ pub async fn record(
                     recorded::retire(tx, n)?;
                 }
             }
+            // a move is of its plan's project
+            let project = match &plan {
+                Some(id) => entity::by_id(tx.sql(), id)?.and_then(|p| p.project),
+                None => None,
+            };
             for (id, m) in &found {
                 match entity::by_id(tx.sql(), id)? {
                     Some(e) if e.retired_tx.is_none() => {}
@@ -89,7 +94,7 @@ pub async fn record(
                             Record {
                                 id: id.clone(),
                                 kind: "move".into(),
-                                project: None,
+                                project,
                                 title: Some(format!("{} -> {}", m.from, m.to)),
                                 status: None,
                                 body: None,

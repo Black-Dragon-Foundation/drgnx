@@ -1530,7 +1530,12 @@ fn decide(
         .collect();
     // each task's status moves through its writer (the file's event), with its event row and the notices it raises
     let acts = structure::diff(tx.sql(), &ops, &data)?;
-    structure::apply_acts(acts, &ops, &data, Some(&mut *tx))?;
+    // a new piece is of the project its file's records are in already
+    let mut project = None;
+    for p in &live {
+        project = project.or(entity::by_n(tx.sql(), p.n)?.and_then(|e| e.project));
+    }
+    structure::apply_acts(acts, &ops, &data, Some(&mut *tx), project)?;
     structure::link_structure(tx, &ops)?;
     let stamps = structure::ops_of(kind, path, text, &pieces_in(tx.sql(), path)?)
         .map_err(villa_coord)?

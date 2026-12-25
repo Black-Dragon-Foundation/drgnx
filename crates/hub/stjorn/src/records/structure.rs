@@ -191,11 +191,13 @@ pub(super) async fn apply_text_as(
             ..Default::default()
         });
     }
+    // git reads the checkout: before the write, never under the writer
+    let project = project_of(db, file).await?;
     let (tx, done, refused) = db
         .write(meta, move |tx| {
             let acts = diff(tx.sql(), &ops, &data)?;
             let (acts, refused) = screen(tx.sql(), acts, &ops, class)?;
-            let done = apply_acts(acts, &ops, &data, Some(&mut *tx))?;
+            let done = apply_acts(acts, &ops, &data, Some(&mut *tx), project)?;
             link_structure(tx, &ops)?;
             Ok((tx.id(), done, refused))
         })
@@ -208,6 +210,23 @@ pub(super) async fn apply_text_as(
         retired: done.retired,
         refused,
     })
+}
+
+/// The project of the checkout that holds FILE, whose records its pieces are: the table learns a repository it does
+/// not hold. `None` outside a repository that the table does not hold, and where the folder matches two projects (the
+/// project is never guessed).
+pub(super) async fn project_of(db: &CoordDb, file: &Path) -> villa::Result<Option<i64>> {
+    let Some(dir) = file.parent() else {
+        return Ok(None);
+    };
+    match norn::project::folder::repo_of(db, dir).await {
+        Ok(found) => Ok(found.map(|f| f.n)),
+        Err(e) if e.kind() == villa::Kind::Conflict => {
+            tracing::warn!(file = %file.display(), "no project for this file: {e}");
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// TEXT of a file of KIND at FILE as its pieces, the ones the graph knows by an older id (LIVE) keeping it.
@@ -428,7 +447,12 @@ fn word_of(op: &GraphOp) -> (String, Option<String>) {
 
 /// The new piece OP (its DATA) of a file, in TX, by its kind's one writer: a task is born (`task::create`, with the
 /// file's word its next event), a plan's head is made by `plan::write`; another kind is a record entity of its own.
-fn create_piece(tx: &mut WTx<'_>, op: &GraphOp, data: &Value) -> Result<(), CoordError> {
+fn create_piece(
+    tx: &mut WTx<'_>,
+    op: &GraphOp,
+    data: &Value,
+    project: Option<i64>,
+) -> Result<(), CoordError> {
     let caller = norn::lifecycle::caller_of(tx);
     match op.kind {
         "task" => {
@@ -441,7 +465,7 @@ fn create_piece(tx: &mut WTx<'_>, op: &GraphOp, data: &Value) -> Result<(), Coor
                 tx,
                 task::Birth {
                     id: op.id.clone(),
-                    project: None,
+                    project,
                     title: op.title.clone(),
                     body: Some(op.body.clone()),
                     priority: None,
@@ -463,7 +487,7 @@ fn create_piece(tx: &mut WTx<'_>, op: &GraphOp, data: &Value) -> Result<(), Coor
                 tx,
                 norn::plan::PlanOp::Create(norn::plan::PlanNew {
                     id: Some(op.id.clone()),
-                    project: None,
+                    project,
                     title: op.title.clone(),
                     body: Some(op.body.clone()),
                     status: op.status.clone(),
@@ -480,7 +504,7 @@ fn create_piece(tx: &mut WTx<'_>, op: &GraphOp, data: &Value) -> Result<(), Coor
                 Record {
                     id: op.id.clone(),
                     kind: kind.into(),
-                    project: None,
+                    project,
                     title: op.title.clone(),
                     status: op.status.clone(),
                     body: Some(op.body.clone()),
@@ -530,6 +554,7 @@ pub(super) fn apply_acts(
     ops: &[GraphOp],
     data: &[Value],
     mut tx: Option<&mut WTx<'_>>,
+    project: Option<i64>,
 ) -> Result<Done, CoordError> {
     let mut done = Done::default();
     for a in acts {
@@ -537,7 +562,7 @@ pub(super) fn apply_acts(
             Act::Create(i) => {
                 let op = &ops[i];
                 if let Some(tx) = tx.as_deref_mut() {
-                    create_piece(tx, op, &data[i])?;
+                    create_piece(tx, op, &data[i], project)?;
                 }
                 done.created.push(op.id.clone());
             }
@@ -620,6 +645,45 @@ mod tests {
 
     async fn plan(b: &saman::Blocking) -> (Fix, std::path::PathBuf) {
         lone(b, "docs/plans/x/m.md", PLAN, None).await
+    }
+
+    /// Every piece a file makes is of the project of the checkout that holds it.
+    #[test]
+    fn a_file_in_a_repository_makes_records_of_its_project() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (f, p) = plan(b).await;
+                let root = f.root.clone();
+                crate::clock::blocking(move |b| {
+                    let ok = crate::proc::Command::new("git")
+                        .args(["init", "-q"])
+                        .current_dir(&root)
+                        .status(b)
+                        .unwrap()
+                        .success();
+                    assert!(ok, "git init");
+                })
+                .await
+                .unwrap();
+                let q = p.with_file_name("second.md");
+                eitri::fs::write_async(&q, PLAN).await.unwrap();
+                apply_text(&f.db, &q, PLAN, user()).await.unwrap();
+                let file = q.to_string_lossy().into_owned();
+                let (of_file, without): (i64, i64) =
+                    f.db.read(move |c| {
+                        Ok(c.query_row(
+                            "select count(*), count(*) filter (where project is null) from entity \
+                             where json_extract(data, '$.records.file') = ?1",
+                            [&file],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )?)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!((of_file > 1, without), (true, 0), "{of_file}");
+            })
+        })
+        .unwrap();
     }
 
     #[test]

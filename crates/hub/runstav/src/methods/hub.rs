@@ -222,6 +222,10 @@ pub struct StoreStatus {
     /// backed it up and made it again, and the records are imported again. None for a file that was not rebuilt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rebuilt: Option<String>,
+    /// The records that no fact places in a project, counted by kind (`meta.unplaced`, JSON): no agent sees them.  None
+    /// for a file that had no step to place them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unplaced: Option<String>,
     /// Why work.db is not ready and will not be until the user acts (a refused file: the text names the fix).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_ready: Option<String>,

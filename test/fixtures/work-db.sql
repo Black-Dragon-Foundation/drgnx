@@ -256,6 +256,6 @@ select json_extract(e.data, '$.n') as n,
 from entity e
 where e.retired_tx is null and e.kind = 'decision';
 
-insert into meta (key, value) values ('schema', '24');
+insert into meta (key, value) values ('schema', '25');
 insert into meta (key, value) values ('compat-read', '6');
 insert into meta (key, value) values ('instance', 'fixture');

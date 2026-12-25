@@ -66,6 +66,14 @@ fn lock_conns(
     saman::lock(m)
 }
 
+/// What work.db says of itself (`meta`; none: the file has no such key): `status.store`'s fields of the same names.
+#[derive(Clone, Debug, Default)]
+pub struct StoreMarks {
+    pub instance: Option<String>,
+    pub rebuilt: Option<String>,
+    pub unplaced: Option<String>,
+}
+
 /// What every connection shares.
 pub struct Front {
     pub cap: Cap,
@@ -143,7 +151,7 @@ pub struct Front {
     /// work.db's `meta.schema` at the last look (0: none).
     schema: AtomicU32,
     /// work.db's `meta.instance` and `meta.reset` at the last look (`status.store`).
-    store_marks: Mutex<(Option<String>, Option<String>)>,
+    store_marks: Mutex<StoreMarks>,
     /// The hub's one stop request, shared with the control thread (`control::Stop`).
     stop: Arc<vaka::control::Stop>,
     next_conn: AtomicU64,
@@ -328,7 +336,7 @@ impl Front {
             refusals: Mutex::new(Refusals::default()),
             disk_sources: Mutex::default(),
             schema: AtomicU32::new(0),
-            store_marks: Mutex::new((None, None)),
+            store_marks: Mutex::default(),
             stop: Arc::new(vaka::control::Stop::new()),
             next_conn: AtomicU64::new(1),
             conns: Mutex::new(HashMap::new()),
@@ -439,9 +447,9 @@ impl Front {
         }
     }
 
-    /// work.db's `meta.instance` and `meta.rebuilt` (none: the file has none yet): `status.store`'s `instance` and `rebuilt`.
-    pub fn note_store_marks(&self, instance: Option<String>, rebuilt: Option<String>) {
-        *saman::lock(&self.store_marks) = (instance, rebuilt);
+    /// work.db's marks for `status.store`.
+    pub fn note_store_marks(&self, marks: StoreMarks) {
+        *saman::lock(&self.store_marks) = marks;
     }
 
     /// Wait until `shutdown` or `restart` (or restart-when-idle) asks the hub to stop: how it should end.
@@ -904,13 +912,18 @@ impl Front {
     /// `status.store`: with the hub's graph writer, its opening rule's last answer (why the file could not be made, in
     /// `failed`) and the WAL's size. Whether it is ready is the writer's own answer, never the schema read at the tick.
     fn store_status(&self, schema: u32, wal_bytes: Option<u64>) -> StoreStatus {
-        let (instance, rebuilt) = saman::lock(&self.store_marks).clone();
+        let StoreMarks {
+            instance,
+            rebuilt,
+            unplaced,
+        } = saman::lock(&self.store_marks).clone();
         let mut st = StoreStatus {
             schema: u64::from(schema),
             writer: WriterState::NotReady,
             writes: self.writer.signals.writes(),
             instance,
             rebuilt,
+            unplaced,
             not_ready: None,
             stores: crate::doctor::store_outcomes(),
             failed: None,

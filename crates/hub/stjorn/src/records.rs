@@ -640,7 +640,7 @@ async fn import_one(
         let done = db
             .read(move |c| {
                 let acts = diff(c, &ops, &data)?;
-                apply_acts(acts, &ops, &data, None)
+                apply_acts(acts, &ops, &data, None, None)
             })
             .await
             .map_err(fail)?;
@@ -1704,12 +1704,14 @@ async fn ledger_rulings(
                     r.n
                 }
                 None => {
+                    // a ruling is of its plan's project
+                    let project = entity::by_n(tx.sql(), parent)?.and_then(|p| p.project);
                     recorded::create(
                         tx,
                         Record {
                             id,
                             kind: "ruling".into(),
-                            project: None,
+                            project,
                             title: Some(title.clone()),
                             status: None,
                             body: None,
