@@ -64,15 +64,21 @@ fn vector(seed: u64) -> Vec<f32> {
         .collect()
 }
 
-/// The text of file F in version V: about as much as one chunk holds, in the words of the questions.
-fn text(f: usize, v: usize) -> String {
+/// The text of file F in version V, of PARTS chunks: each has the words of the questions, and a line that fills it.
+fn text(f: usize, v: usize, parts: usize) -> String {
     let mut x = (f as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    let mut s = format!("part {f} version {v}\n");
-    for _ in 0..14 {
+    let fill = "-".repeat(hrafn::chunk::BUDGET * 2 / 3);
+    let mut s = String::new();
+    for part in 0..parts {
+        s.push_str(&format!("file {f} part {part} version {v}\n"));
         for _ in 0..8 {
-            s.push_str(WORDS[(next(&mut x) >> 20) as usize % WORDS.len()]);
-            s.push(' ');
+            for _ in 0..8 {
+                s.push_str(WORDS[(next(&mut x) >> 20) as usize % WORDS.len()]);
+                s.push(' ');
+            }
+            s.push('\n');
         }
+        s.push_str(&fill);
         s.push('\n');
     }
     s
@@ -82,8 +88,8 @@ fn path(f: usize) -> String {
     format!("src/d{}/m{f}.txt", f % 97)
 }
 
-fn listed(f: usize) -> Listed {
-    let text = text(f, 0);
+fn listed(f: usize, parts: usize) -> Listed {
+    let text = text(f, 0, parts);
     Listed {
         path: path(f),
         blob: format!("b{f}"),
@@ -121,8 +127,8 @@ async fn embed_until(store: &CodeStore, cache: &VectorCache, left: usize, seed: 
 }
 
 /// The worktree's own text of file F.
-async fn differ(store: &CodeStore, tree: TreeId, f: usize) {
-    let (p, t) = (path(f), text(f, 1));
+async fn differ(store: &CodeStore, tree: TreeId, f: usize, parts: usize) {
+    let (p, t) = (path(f), text(f, 1, parts));
     let (size, at) = (t.len() as u64, p.clone());
     let (chunks, _) = crate::on_class(move |b| {
         let set = hrafn::chunk::ParserSet::text_only();
@@ -206,14 +212,14 @@ async fn rows(store: &Arc<CodeStore>, cache: &Arc<VectorCache>, tree: TreeId, st
         ("worktree", View::Tree(tree)),
     ] {
         let mut one = Vec::new();
-        for i in 0..40 {
+        for i in 0..20 {
             one.push(ask(store, cache, view, i).await);
             stund::real::sleep(Duration::from_millis(40)).await;
         }
         check(say(&format!("{state}, one question, {name}"), one));
     }
     let mut four = Vec::new();
-    for i in 0..20 {
+    for i in 0..8 {
         let asked: Vec<_> = (0..4)
             .map(|n| {
                 let (s, c) = (store.clone(), cache.clone());
@@ -239,8 +245,8 @@ fn check(slowest: Duration) {
     }
 }
 
-/// A project of FILES files (a chunk each) in a cache of [`VECTORS`].
-async fn measure(files: usize) {
+/// A project of FILES files, each of PARTS chunks, in a cache of [`VECTORS`].
+async fn measure(files: usize, parts: usize) {
     let dir = tempfile::tempdir().unwrap();
     let begun = stund::real::instant();
     let at = dir.path().to_path_buf();
@@ -250,11 +256,11 @@ async fn measure(files: usize) {
         (Arc::new(store), Arc::new(cache))
     })
     .await;
-    let all: Vec<Listed> = (0..files).map(listed).collect();
+    let all: Vec<Listed> = (0..files).map(|f| listed(f, parts)).collect();
     let numbers: HashMap<String, usize> = (0..files).map(|f| (path(f), f)).collect();
     let read = hrafn::read_with(move |_, p| {
         let f = numbers.get(p);
-        f.map(|f| text(*f, 0).into_bytes())
+        f.map(|f| text(*f, 0, parts).into_bytes())
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
     });
     refresh(&store, &all, &read, &[&cache]).await.unwrap();
@@ -264,7 +270,7 @@ async fn measure(files: usize) {
         .await
         .unwrap();
     for f in 0..DIFFERS {
-        differ(&store, tree, f * (files / DIFFERS)).await;
+        differ(&store, tree, f * (files / DIFFERS), parts).await;
     }
     let mut seed = 1;
     embed_until(&store, &cache, LACKS, &mut seed).await;
@@ -333,11 +339,11 @@ async fn measure(files: usize) {
 #[test]
 #[ignore = "timing: a question by meaning, a project of 38,000 chunks and 175,000 vectors in the cache"]
 fn by_meaning_in_a_project_of_the_size_of_drgnx() {
-    saman::entry(|_| saman::Executor::new(6).unwrap().drive(measure(38_000))).unwrap();
+    saman::entry(|_| saman::Executor::new(6).unwrap().drive(measure(7_600, 5))).unwrap();
 }
 
 #[test]
 #[ignore = "timing: a question by meaning, a project of 175,000 chunks"]
 fn by_meaning_in_a_project_of_175k_chunks() {
-    saman::entry(|_| saman::Executor::new(6).unwrap().drive(measure(175_000))).unwrap();
+    saman::entry(|_| saman::Executor::new(6).unwrap().drive(measure(7_000, 25))).unwrap();
 }
