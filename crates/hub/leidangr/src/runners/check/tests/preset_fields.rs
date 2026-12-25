@@ -1,5 +1,7 @@
 //! What a job gets from its stage's preset (docs/guide/job-packs.md, "Presets"): the planned jobs of the built-in presets.
 
+mod fresh_only;
+
 use super::*;
 
 /// The planned job of a pack's one stage `s` on PRESET: its command RUN and its lines EXTRA.
@@ -129,6 +131,9 @@ fn a_runner_expands_every_command_and_variable_of_every_preset() {
         }
         if let Some(script) = &p.used_report {
             commands.push(("used-report", vec![script.clone()]));
+        }
+        if let Some(script) = &p.fresh_only {
+            commands.push(("fresh-only", vec![script.clone()]));
         }
         if let Some(k) = &p.unit_keys {
             commands.push(("unit-keys executables", k.executables.clone()));
