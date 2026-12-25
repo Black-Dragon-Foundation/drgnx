@@ -9,10 +9,8 @@
 {"do": "connect", "conn": "m", "hub": "h", "socket": "path:$SOCKET_DIR/s/$sid/search.sock", "as": "raw"}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search", "arguments": {"query": "beta_only", "scope": "all", "worktree": "$ROOT/wt"}}}}
-{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["worktree"]}}], "isError": "$absent"}}, "within_ms": 30000}
-{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "symbols", "arguments": {"name": "alpha", "worktree": "$ROOT/wt"}}}}
-{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["a.rs"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "poll", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search", "arguments": {"query": "beta_only", "scope": "all", "worktree": "$ROOT/wt"}}}, "expect": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["worktree"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "poll", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "symbols", "arguments": {"name": "alpha", "worktree": "$ROOT/wt"}}}, "expect": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["a.rs"]}}], "isError": "$absent"}}, "within_ms": 30000}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "search", "arguments": {"query": "gamma", "worktree": "$ROOT/other"}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["worktree: ", "git worktree list"]}}], "isError": true}}}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "search", "arguments": {"query": "alpha", "worktree": "$ROOT/p/../wt"}}}}

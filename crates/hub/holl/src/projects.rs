@@ -28,7 +28,11 @@
 //!
 //! A project whose opening failed for its index, as a settings file of it that cannot be read, is opened again at each
 //! change of the settings ([`Event::SettingsMoved`]) while somebody holds a checkout of it: the file can be repaired, and
-//! nobody asks for the project again.
+//! nobody asks for the project again. One that nobody holds stays closed, as one that may open again.
+//!
+//! A project is also opened with nobody who waits ([`Asker::Nobody`]): a question was answered with "not now", and the ones
+//! after it are to find the project open. That happens at each question of an agent, so the list lets it begin one opening
+//! only, and none for a project that is closed for a reason which is still there.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -73,6 +77,9 @@ pub enum Asker {
     Need,
     /// The user, who asks for its index by name: this also opens one that ended the index process.
     User,
+    /// Nobody waits for it: a question was answered with "not now", and the project is opened for the ones after it. This
+    /// opens nothing that failed, until the cause of the failure can be gone.
+    Nobody,
 }
 
 /// Why a project is being opened.
@@ -114,6 +121,8 @@ pub enum ClosedWhy {
     Deleted,
     HubStop,
     OpenFailed(FailKind),
+    /// Its index could not be opened, and what the settings say has changed since: the cause can be gone.
+    MayOpen,
     /// The index process is not started any more, until its user or a start of the hub starts it.
     IndexDown,
 }
@@ -124,6 +133,10 @@ impl fmt::Display for ClosedWhy {
         f.write_str(match self {
             ClosedWhy::Deleted => "you deleted the index of the project",
             ClosedWhy::HubStop => "the hub stops",
+            ClosedWhy::MayOpen => {
+                "the index of the project could not be opened; the settings have changed since, and the next question \
+                 tries again"
+            }
             ClosedWhy::IndexDown => {
                 "the project is not open: the search ended too often and is down. `ratatoskr services restart index` starts \
                  it again"
@@ -259,6 +272,10 @@ pub enum Refused {
     EndedIndex,
     /// The index process is not started any more: nothing opens.
     IndexDown,
+    /// It is open, or being opened or closed, so nobody has to open it for the questions that come.
+    Works,
+    /// It is closed, and nobody waits for it: only a question opens it.
+    Closed(ClosedWhy),
 }
 
 impl fmt::Display for Refused {
@@ -274,6 +291,8 @@ impl fmt::Display for Refused {
                 return ClosedWhy::OpenFailed(FailKind::EndedIndex).fmt(f);
             }
             Refused::IndexDown => return ClosedWhy::IndexDown.fmt(f),
+            Refused::Works => "the project is being opened, or another call on it runs",
+            Refused::Closed(why) => return why.fmt(f),
         })
     }
 }
@@ -492,13 +511,20 @@ impl OpenProjects {
                 if self.stopping || self.down {
                     return Ok(Vec::new());
                 }
-                let failed = State::Closed {
-                    why: ClosedWhy::OpenFailed(FailKind::Index),
-                };
                 Ok(self.each(|p, newest| {
-                    if p.state == failed && !p.holders.is_empty() {
-                        p.state = opening(newest, OpenWhy::Again(Again::SettingsMoved));
-                    }
+                    let State::Closed {
+                        why: ClosedWhy::OpenFailed(FailKind::Index) | ClosedWhy::MayOpen,
+                    } = p.state
+                    else {
+                        return;
+                    };
+                    p.state = if p.holders.is_empty() {
+                        State::Closed {
+                            why: ClosedWhy::MayOpen,
+                        }
+                    } else {
+                        opening(newest, OpenWhy::Again(Again::SettingsMoved))
+                    };
                 }))
             }
             Event::Stop => {
@@ -516,6 +542,14 @@ impl OpenProjects {
             return Err(Refused::IndexDown);
         }
         match self.list.get(&id).map(|p| &p.state) {
+            // who asks has looked at the folder and at the list of blocked files: these two causes are gone
+            Some(State::Closed {
+                why: ClosedWhy::MayOpen | ClosedWhy::OpenFailed(FailKind::Gone | FailKind::Denied),
+            }) if by == Asker::Nobody => {}
+            Some(State::Closed { why }) if by == Asker::Nobody => {
+                return Err(Refused::Closed(*why));
+            }
+            Some(_) if by == Asker::Nobody => return Err(Refused::Works),
             Some(State::Closed {
                 why: ClosedWhy::OpenFailed(FailKind::EndedIndex),
             }) if by == Asker::Need => return Err(Refused::EndedIndex),

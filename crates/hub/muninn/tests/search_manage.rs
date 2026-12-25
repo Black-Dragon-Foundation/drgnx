@@ -1415,14 +1415,9 @@ async fn press(p: &Project, event: urdr::pressure::Event) {
 /// The store judges by its own limits again (`open` took the disk's speed out of the judgement): for a test that puts
 /// the store under pressure by the events of [`press`].
 async fn senses_the_store(p: &Project) {
-    // no hold: these tests end the pressure by `calm`'s fast commits at once (the hold's own tests are urdr's, on a clock
-    // the test moves); a hold of 10 s real would make each of them wait for it
     press(
         p,
-        urdr::pressure::Event::JudgeBy(urdr::pressure::Limits {
-            hold: std::time::Duration::ZERO,
-            ..urdr::pressure::Limits::DEFAULT
-        }),
+        urdr::pressure::Event::JudgeBy(urdr::pressure::Limits::DEFAULT),
     )
     .await;
 }
@@ -1432,7 +1427,10 @@ async fn calm(p: &Project) {
     for _ in 0..80 {
         press(
             p,
-            urdr::pressure::Event::Commit(std::time::Duration::from_millis(1)),
+            urdr::pressure::Event::Commit {
+                took: std::time::Duration::from_millis(1),
+                bytes: 0,
+            },
         )
         .await;
     }
@@ -1557,7 +1555,10 @@ fn a_slow_commit_holds_tier_2_and_fast_commits_end_it() {
                 &p,
                 // a minute: the real commits that the store makes meanwhile (the gauge smooths their times in) leave it
                 // far over the stall limit, so the state does not depend on how many of them there are
-                urdr::pressure::Event::Commit(std::time::Duration::from_secs(60)),
+                urdr::pressure::Event::Commit {
+                    took: std::time::Duration::from_secs(60),
+                    bytes: 0,
+                },
             )
             .await;
             pressed(&p).await;
@@ -2066,8 +2067,8 @@ fn a_restart_after_a_stop_during_index_now_has_open_caches() {
     ]);
 }
 
-/// A project's store thread, held by a read until [`HeldStore::release`]: what is asked of the store meanwhile waits, in
-/// the order it was asked.
+/// A project's store thread, held until [`HeldStore::release`]: each write that is asked meanwhile waits, in the order it
+/// was asked. The questions' reads have threads of their own and do not wait.
 struct HeldStore {
     release: std::sync::mpsc::Sender<()>,
     done: saman::Task<urdr::Result<()>>,
@@ -2077,9 +2078,9 @@ impl HeldStore {
     async fn of(p: &Project) -> HeldStore {
         let (held_tx, held) = tokio::sync::oneshot::channel();
         let (release, release_rx) = std::sync::mpsc::channel::<()>();
-        let reader = p.store().handle().clone();
+        let writer = p.store().store_thread();
         let done = saman::spawn("test-hold-store", async move {
-            reader
+            writer
                 .read(move |_| {
                     held_tx.send(()).unwrap();
                     // the store thread is no runtime's: it takes its own token
@@ -2880,16 +2881,16 @@ fn tier_2_resumes_when_a_checkpoint_left_the_wal_file_past_the_hard_limit() {
             let permits = Arc::new(Semaphore::new(1000));
             let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
             // past `WAL_SOFT` (4 MiB), so a checkpoint runs, and under the one write's size. The question is the WAL's
-            // alone: the disk's speed (a commit's time, a request's age) and the state's hold (its own test, urdr's) are
-            // out of it, so the verdict is the same on a slow machine and inside the 10 s the test waits
+            // alone: the disk's speed (a commit's time, a request's age) is out of it, so the verdict is the same on a slow
+            // machine
             let hour = std::time::Duration::from_secs(3600);
             let limits = urdr::pressure::Limits {
                 wal_warn: 6 << 20,
+                wal_clear: 5 << 20,
                 wal_hard: 8 << 20,
                 commit_slow: hour,
                 commit_stall: hour,
                 queue_slow: hour,
-                hold: std::time::Duration::ZERO,
                 ..urdr::pressure::Limits::DEFAULT
             };
             let sources: Vec<Arc<dyn Source>> = vec![local.clone()];

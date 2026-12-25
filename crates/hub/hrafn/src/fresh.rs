@@ -27,7 +27,7 @@ impl Diff {
 /// no watches, run at query time. A file that cannot be read is no difference while the store says so too.
 pub async fn diff(store: &CodeStore, found: &Found, limit: usize) -> Result<Diff, StoreError> {
     let (known, unread) = store
-        .handle()
+        .work()
         .read(|c| Ok((known_blobs(c)?, unread::rows(c, View::Base)?)))
         .await?;
     let was: HashMap<&str, _> = unread.iter().map(|(p, why)| (p.as_str(), *why)).collect();

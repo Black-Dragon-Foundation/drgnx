@@ -8,6 +8,7 @@ use runstav::methods::services::{ServiceEntry, ServicesList};
 use runstav::paths::{self, Env};
 use runstav::proof::{self, Cap};
 use runstav::service::{Service, ServiceState};
+use runstav::wire::ErrorCode;
 use serde_json::{Value, json};
 use std::io::{BufReader, Write};
 use std::os::fd::OwnedFd;
@@ -394,6 +395,24 @@ impl Client {
         self.call(method, params, within)
     }
 
+    /// The services that the hub keeps. A hub from before the services does not know the question: it keeps none.
+    fn services(
+        &mut self,
+        wait: &mut Wait<'_>,
+        keep: &mut dyn FnMut(String, Value),
+    ) -> villa::Result<ServicesList> {
+        match self.answer("services/list", json!({}), wait, keep)? {
+            Ok(listed) => {
+                serde_json::from_value(listed).map_err(|e| villa::Error::invalid(e.to_string()))
+            }
+            Err(e) if e["code"] == json!(ErrorCode::NoMethod) => Ok(ServicesList {
+                services: Vec::new(),
+                cursor: None,
+            }),
+            Err(e) => Err(hub_error(&e)),
+        }
+    }
+
     /// Waits as WAIT says while SERVICE starts: its row then, or none when the hub keeps no such service; and the place of
     /// the store `services` on the bus before that row was read.
     fn while_it_starts(
@@ -406,9 +425,7 @@ impl Client {
             // a change that comes before an answer is a change too
             let mut moved = false;
             let mut keep = |name: String, _: Value| moved |= is_change(&name);
-            let listed = self.call_waiting("services/list", json!({}), wait, &mut keep)?;
-            let listed: ServicesList =
-                serde_json::from_value(listed).map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let listed = self.services(wait, &mut keep)?;
             let entry = listed.services.into_iter().find(|s| s.service == service);
             let comes = |state| matches!(state, ServiceState::Starting | ServiceState::Backoff);
             if !entry.as_ref().is_some_and(|s| comes(s.state)) {
@@ -491,10 +508,8 @@ impl Client {
         wait: &mut Wait<'_>,
         keep: &mut dyn FnMut(String, Value),
     ) -> villa::Result<()> {
-        let listed = self.call_waiting("services/list", json!({}), wait, keep)?;
-        let listed: ServicesList =
-            serde_json::from_value(listed).map_err(|e| villa::Error::invalid(e.to_string()))?;
-        let now = listed
+        let now = self
+            .services(wait, keep)?
             .services
             .into_iter()
             .find(|s| s.service == process.service);
@@ -532,6 +547,18 @@ impl Client {
         wait: &mut Wait<'_>,
         keep: &mut dyn FnMut(String, Value),
     ) -> villa::Result<Value> {
+        self.answer(method, params, wait, keep)?
+            .map_err(|e| hub_error(&e))
+    }
+
+    /// [`Client::call_waiting`], with the hub's own error (the `error` member of its answer) as it came.
+    fn answer(
+        &mut self,
+        method: &str,
+        params: Value,
+        wait: &mut Wait<'_>,
+        keep: &mut dyn FnMut(String, Value),
+    ) -> villa::Result<Result<Value, Value>> {
         let id = self.next;
         self.next += 1;
         let line = json!({"id": id, "method": method, "params": params}).to_string();
@@ -549,9 +576,9 @@ impl Client {
                 continue;
             }
             if let Some(e) = v.get("error") {
-                return Err(hub_error(e));
+                return Ok(Err(e.clone()));
             }
-            return Ok(v["result"].clone());
+            return Ok(Ok(v["result"].clone()));
         }
     }
 }
@@ -998,6 +1025,49 @@ pub(crate) mod tests {
         assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
         assert!(e.message().contains(why), "{e:?}");
         assert_eq!(listed, 2);
+    }
+
+    /// [D] a hub from before the services has no `services/list` and answers each method itself, so nothing is waited for:
+    /// `ratatoskr update` asks such a hub for the green record of a commit. Its other errors stay errors
+    #[test]
+    fn a_hub_without_services_is_asked_at_once() {
+        saman::entry(|b| {
+            for (code, message, asked) in [
+                ("no-method", "no method services/list", true),
+                ("internal", "the store is away", false),
+            ] {
+                let root = tempfile::tempdir().unwrap();
+                let dir = root.path().join("drgnx");
+                eitri::fs::create_dir(b, &dir).unwrap();
+                private(b, &dir);
+                let (socket, _) = stub_with(b, &dir, None, Duration::ZERO, move |v| {
+                    let error = json!({"code": code, "message": message});
+                    match v["method"].as_str()? {
+                        "services/list" => Some(vec![json!({"id": v["id"], "error": error})]),
+                        "jobs/green" => {
+                            Some(vec![json!({"id": v["id"], "result": {"missing": []}})])
+                        }
+                        _ => None,
+                    }
+                });
+                let within = Duration::from_secs(5);
+                let mut c = Client::user_at(b, &socket, within).unwrap();
+                let green = c.call_of_command("jobs/green", json!({}), within);
+                let mut wait = Wait::Until(eykt::clock::real_now() + within);
+                let process = c.process_of(Service::Runners, &[], &mut wait);
+                if !asked {
+                    assert!(green.unwrap_err().message().contains(message));
+                    assert!(process.unwrap_err().message().contains(message));
+                    continue;
+                }
+                assert_eq!(green.unwrap(), json!({"missing": []}));
+                // no process to follow, and that does not change
+                let process = process.unwrap();
+                assert_eq!(process.pid, None);
+                c.still(process, &mut wait, &mut |_, _| {}).unwrap();
+            }
+        })
+        .unwrap();
     }
 
     /// [D] a service that ended and came back between two looks has the state it had, but another process: whoever follows

@@ -439,7 +439,7 @@ fn query_sees_only_its_repos_keys() {
 
 /// Pattern D. The lag and the vectors a query reads are kept between two changes of the store or the cache, never past
 /// one: a vector written after a query is the next query's nearest and leaves one file fewer behind, and a commit to
-/// the cache by another connection (its `data_version`) is seen too.
+/// a cache that another process writes is seen too.
 #[test]
 fn what_a_query_keeps_ends_at_the_next_write() {
     saman::block_on_current(async {
@@ -486,7 +486,20 @@ fn what_a_query_keeps_ends_at_the_next_write() {
         let after = ask().await.unwrap();
         assert_eq!(after.hits[0].path, "core/drgnx-ai.el", "{:?}", after.hits);
         assert_eq!(after.lag.files_behind + 1, first.lag.files_behind);
-        // another connection takes every vector away
+        // a cache that another process writes: its commits are not counted here, so nothing of it is kept
+        let theirs = crate::open_on(dir.path().join("vectors"), FP, "{}")
+            .await
+            .unwrap();
+        let ask = || {
+            search(
+                &store,
+                &query,
+                hrafn::View::Base,
+                Some((&theirs, &[0.0, 1.0, 0.0, 0.0])),
+                &same,
+            )
+        };
+        assert_eq!(ask().await.unwrap().hits[0].path, "core/drgnx-ai.el");
         let other = urdr::open_fixture(c.path()).unwrap();
         other.execute("delete from chunk_vec", []).unwrap();
         let gone = ask().await.unwrap();
@@ -788,11 +801,11 @@ fn the_lag_counts_are_passes_over_an_index() {
         let c = cache(dir.path()).await;
         for sql in [
             hrafn::index::LAG_TOTAL_SQL,
-            hrafn::index::LAG_BEHIND_SQL,
-            hrafn::index::LAG_FILES_SQL,
+            hrafn::index::LAG_KEYS_SQL,
+            hrafn::index::LAG_HELD_SQL,
         ] {
             let plan = plan_vc(&store, &c, sql, usize::from(sql.contains("?1"))).await;
-            for line in plan.lines().filter(|l| l.starts_with("SCAN")) {
+            for line in plan.lines().filter(|l| l.trim().starts_with("SCAN")) {
                 assert!(line.contains("COVERING INDEX"), "{line}\n{plan}");
             }
         }
@@ -1496,4 +1509,38 @@ fn the_chunks_of_an_unstored_text_have_the_keys_that_the_store_embeds() {
             assert!(u.line_start >= 1 && u.class == "code", "{u:?}");
         }
     })
+}
+
+/// Pattern D. Questions that run while the vectors are written, again and again: a question that is asked after a write was
+/// answered counts that write, whatever the questions that began before it kept.
+#[test]
+fn a_question_after_a_write_never_takes_what_an_older_one_kept() {
+    saman::Executor::new(4).unwrap().drive(async {
+        let (dir, store, _) = indexed().await;
+        let c = cache(dir.path()).await;
+        let behind = async || {
+            lag(&store, Some(&c), hrafn::View::Base)
+                .await
+                .unwrap()
+                .chunks_behind
+        };
+        let mut left = behind().await;
+        let keys: Vec<[u8; 32]> = hrafn::missing(&store, &c, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|(kind, _, _)| *kind == KeyKind::Chunk)
+            .map(|(_, key, _)| key)
+            .collect();
+        assert_eq!(keys.len(), left as usize, "each chunk has a key of its own");
+        for round in 0..20 {
+            for key in &keys {
+                let row = [(*key, vec![1.0, 0.0, 0.0, 0.0])];
+                let (put, _, _) = tokio::join!(c.put(KeyKind::Chunk, 4, &row), behind(), behind());
+                put.unwrap();
+                left = left.saturating_sub(1);
+                assert_eq!(behind().await, left, "round {round}");
+            }
+        }
+    });
 }

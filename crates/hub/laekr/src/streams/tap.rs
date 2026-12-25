@@ -95,10 +95,12 @@ impl Joined {
                 let Some(gitdir) = git_dir(f, &root).await else {
                     continue;
                 };
-                let tree = hrafn::TreeSpec {
-                    key: muninn::search::key::worktree_key(&root, &gitdir),
-                    root: root.clone(),
-                    gitdir,
+                let at = root.clone();
+                let named =
+                    crate::clock::blocking(move |b| muninn::search::key::checkout(b, &at, &gitdir));
+                // a folder that went away meanwhile
+                let Ok(Ok(tree)) = named.await else {
+                    continue;
                 };
                 if f.projects().join(&p.id, p.epoch, tree).await {
                     joined.insert(root);

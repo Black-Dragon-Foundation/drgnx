@@ -820,7 +820,7 @@ fn usages_steps_at_50k_chunks() {
             })
             .await;
             let lag = timed(rounds, |_| async {
-                p.lag_in(None, hrafn::View::Base).await.unwrap();
+                p.rows_lag(hrafn::View::Base).await.unwrap();
             })
             .await;
             for (what, t) in [

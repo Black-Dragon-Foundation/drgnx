@@ -183,13 +183,26 @@ pub struct QueryViewLag {
 }
 
 impl QueryView {
+    /// The worktree that the question was about, when it has no rows of its own yet: the main checkout's text and lines are
+    /// the answer.
+    pub fn in_place_of(&self) -> Option<&str> {
+        self.worktree.as_deref().filter(|_| self.state == "seeding")
+    }
+
     /// The part of an answer's last line that is about the view: `worktree KEY at HEAD: N files differ from the base at
-    /// BASE` (or `base at BASE`), then `exact`, or each lag as `lags: why: paths`. Every tool prints this, so none says
-    /// "current" without the view having said so.
+    /// BASE` (or `base at BASE`, with the worktree it answers in place of), then `exact`, or each lag as `lags: why:
+    /// paths`. Every tool prints this, so none says "current" without the view having said so.
     pub fn line(&self) -> String {
         let short = |c: &str| c.chars().take(7).collect::<String>();
         let base = self.base.as_deref().map(short);
         let mut out = match (&self.worktree, &self.at) {
+            _ if self.in_place_of().is_some() => {
+                let base = base.map_or("base".to_string(), |b| format!("base at {b}"));
+                format!(
+                    "{base} in place of worktree {}",
+                    self.in_place_of().unwrap_or_default()
+                )
+            }
             (Some(key), at) => {
                 let at = at
                     .as_deref()
@@ -221,10 +234,29 @@ impl QueryView {
 }
 
 impl QueryViewLag {
+    /// Why this lag leaves the files' saved text unknown, in words; none when it does not.
+    fn not_known(&self) -> Option<String> {
+        Some(match self.why.as_str() {
+            // the saved text is all there
+            "editor-unread" => return None,
+            "no-grammar" => format!(
+                "this hub has no grammar for {}, so it did not look for definitions and uses in their files; \
+                 `ratatoskr packs install` builds the grammars",
+                self.files.join(", ")
+            ),
+            "base-pass" if self.files.is_empty() => {
+                "the index is not complete: the base's pass has not ended".into()
+            }
+            _ => format!("the index is not complete: {}", self.text()),
+        })
+    }
+
     /// The lag in words: why, then the paths it names and how many more.
     pub fn text(&self) -> String {
         let why = match self.why.as_str() {
-            "seeding" => "the worktree's first rows are being made, the base answers",
+            "seeding" => {
+                "the worktree is opened now and its first rows are being made, the base answers"
+            }
             "seed-base-moved" => {
                 "the worktree's seed gave up: the base kept moving under it; the base answers"
             }
@@ -281,6 +313,7 @@ pub struct Lag {
     /// The fingerprint (64 hex characters) of the model these vectors belong to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The chunks that get a vector at all. An answer that asked for no vectors does not count them: 0.
     pub chunks_total: u32,
     pub chunks_behind: u32,
     pub files_behind: u32,
@@ -1682,6 +1715,14 @@ pub struct Fresh {
     pub overlay_files: u32,
 }
 
+/// Why an index with LAGS cannot say that there is nothing: it has no grammar for some of the files, or its rows of them
+/// are not complete. None when it can. An answer that found nothing says this in place of "nothing", and a caller that
+/// asks whether the index can answer at all gets the same words.
+pub fn not_known(lags: &[QueryViewLag]) -> Option<String> {
+    let why: Vec<String> = lags.iter().filter_map(QueryViewLag::not_known).collect();
+    (!why.is_empty()).then(|| why.join("; "))
+}
+
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
@@ -2834,6 +2875,23 @@ mod tests {
         assert!(
             line.ends_with("; lags: saved files not parsed yet: a.rs, b.rs (+3 more)"),
             "{line}"
+        );
+        let opens = QueryView {
+            state: "seeding".into(),
+            at: None,
+            ..view_of(
+                Some("standards"),
+                vec![QueryViewLag {
+                    why: "seeding".into(),
+                    files: vec![],
+                    more: 0,
+                }],
+            )
+        };
+        assert_eq!(
+            opens.line(),
+            "base at a96363f in place of worktree standards; lags: the worktree is opened now and its first rows are \
+             being made, the base answers"
         );
         let git = QueryViewLag {
             why: "git-locked".into(),

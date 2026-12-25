@@ -262,7 +262,12 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
             .as_deref()
             .is_none_or(|c| c.iter().any(|p| p.extension().is_some_and(|e| e == "rs")))
     {
-        let sources: Vec<records::Source> = files
+        // every file, also with --changed: a store's record is in its owner's crate, which the change need not touch
+        let every = match only {
+            Some(_) => rust_files(b, &scanned, None),
+            None => files.clone(),
+        };
+        let sources: Vec<records::Source> = every
             .iter()
             .map(|(f, k)| (table::rel(&a.root, f), k.clone()))
             .collect();

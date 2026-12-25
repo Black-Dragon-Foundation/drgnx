@@ -3,6 +3,17 @@
 
 use super::*;
 
+/// The free pages of the allocator go back ([`draugr::heap::trim`]), off the runtime's workers.
+pub(super) async fn give_back_free_pages() {
+    match clock::blocking(|_b| draugr::heap::trim()).await {
+        Ok(Err(e)) if e.kind() != villa::Kind::Unavailable => {
+            tracing::warn!("search: {}", e.message());
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("search: the trim did not run: {e}"),
+    }
+}
+
 impl Inner {
     /// What a pass, a save or a tree's job wrote made one more n-gram segment: the index's merger looks for merges. A
     /// merge changes no answer, so no pass, gate or job waits for it; the merger takes its steps one at a time, each its
@@ -37,6 +48,8 @@ impl Inner {
                     }
                 }
                 me.merge_done.send_modify(|d| *d = (*d).max(asked));
+                // the pass that asked and the merge after it have ended: what they freed goes back to the system
+                give_back_free_pages().await;
             }
         });
         saman::lock(&self.owned).push(h);
@@ -45,14 +58,12 @@ impl Inner {
     /// What [`hrafn::maintain`] does (the base view's delta folded when it is due, then the merge a step at a time until
     /// nothing is due), with the wait of [`pressure::calm`] before the fold and each step. How many steps it took.
     async fn merged_steps(&self) -> Result<usize, hrafn::StoreError> {
-        /// The most steps one look takes (as `hrafn::maintain`).
-        const MAX_STEPS: usize = 4096;
         pressure::calm(&self.store).await;
         if let Some(fold) = self.store.fold_begin(hrafn::View::Base).await? {
             self.store.fold_swap(fold).await?;
         }
         let mut steps = 0;
-        for _ in 0..MAX_STEPS {
+        for _ in 0..hrafn::ngram::merge::MAX_STEPS {
             pressure::calm(&self.store).await;
             if hrafn::ngram::merge::step(&self.store).await? == hrafn::ngram::merge::MergeStep::Idle
             {
@@ -383,6 +394,59 @@ impl Inner {
         })
     }
 
+    /// TURN in tier 1's queue; none when it found nothing to write. A pass that ended the user's stop starts tier 2.
+    pub(super) async fn turn(
+        self: &Arc<Self>,
+        turn: Turn,
+    ) -> Result<Option<Refresh>, ProjectError> {
+        let held = self.user() == UserState::Stopped;
+        let ran = self.refresh_locked(turn).await?;
+        if let Some(r) = &ran
+            && self.end_stop(held, r.files_changed).await?
+        {
+            self.start_tier2();
+            self.wake.notify_one();
+        }
+        Ok(ran)
+    }
+
+    /// Starts tier 2 (once; again when it ended), unless the user stopped it.
+    pub(super) fn start_tier2(self: &Arc<Self>) {
+        if self.user() == UserState::Stopped {
+            return;
+        }
+        let mut t = saman::lock(&self.tier2_task);
+        if t.as_ref().is_some_and(|h| !h.is_finished()) {
+            return;
+        }
+        let inner = self.clone();
+        let caller = format!("tier2 {}", inner.id);
+        *t = Some(clock::spawn(
+            "search:tier2",
+            crate::search::engine::as_caller(caller, async move { inner.tier2().await }),
+        ));
+    }
+
+    /// JOB, which is the running job of tier 1's queue: when it began is known until it ends, however it ends. Each job of
+    /// that queue runs in here, and nothing else writes `turn_began`.
+    pub(super) fn in_turn<T, J: Future<Output = T>>(
+        &self,
+        job: J,
+    ) -> impl Future<Output = T> + use<T, J> {
+        struct Turning(Arc<Mutex<Option<stund::Instant>>>);
+        impl Drop for Turning {
+            fn drop(&mut self) {
+                *saman::lock(&self.0) = None;
+            }
+        }
+        let began = self.turn_began.clone();
+        async move {
+            *saman::lock(&began) = Some(clock::now());
+            let _turning = Turning(began);
+            job.await
+        }
+    }
+
     /// Tier 1 now, one pass at a time: the listing (git and a read of every file) and the chunking (CPU work) run on
     /// the blocking pool, not on a runtime worker. A pass that changed files or left keys missing wakes tier 2. None: TURN
     /// found nothing to write.
@@ -392,7 +456,7 @@ impl Inner {
     ) -> Result<Option<Refresh>, ProjectError> {
         let me = self.clone();
         self.tier1
-            .run(async move { me.refreshed_once(turn).await })
+            .run(self.in_turn(async move { me.refreshed_once(turn).await }))
             .await
             .map_err(io::Error::other)?
     }

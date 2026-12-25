@@ -117,6 +117,9 @@ pub trait Watch: Send + Sync {
     fn cookie(&self, _b: &saman::Blocking, _key: &str) -> Option<u64> {
         None
     }
+    /// The reader waits no longer for the cookie ID of tree KEY: its file goes, so none is left in the tree's gitdir. Its
+    /// event still comes back as [`WatchEvent::Cookie`] when it was only late.
+    fn forget_cookie(&self, _b: &saman::Blocking, _key: &str, _id: u64) {}
     /// The watcher ends: its watches are gone, no event is taken after this returns, and the stream of [`Watch::events`]
     /// ends (its sender is dropped), so a reader that blocks on it wakes with no clock. The holder calls it once, at the
     /// project's close.
@@ -183,6 +186,12 @@ impl ProjectWatch {
 impl Watch for ProjectWatch {
     fn cookie(&self, b: &saman::Blocking, key: &str) -> Option<u64> {
         ProjectWatch::cookie(self, b, key)
+    }
+    fn forget_cookie(&self, b: &saman::Blocking, key: &str, id: u64) {
+        let instance = saman::lock(&self.inst).clone();
+        if let Some(i) = instance {
+            i.forget_cookie(b, key, id);
+        }
     }
     fn events(&self) -> Receiver<WatchEvent> {
         match self.instance() {
@@ -1232,6 +1241,20 @@ mod inotify_backend {
                 return None;
             }
             Some(id)
+        }
+
+        fn forget_cookie(&self, b: &saman::Blocking, key: &str, id: u64) {
+            let gitdir = lock(&self.shared.router)
+                .trees
+                .iter()
+                .find(|(t, _)| t.key == key)
+                .map(|(t, _)| t.gitdir.clone());
+            // the id stays outstanding: the event of the file's making can still be on its way
+            if let Some(gitdir) = gitdir
+                && let Err(e) = eitri::fs::remove_file(b, gitdir.join(format!("{COOKIE}{id}")))
+            {
+                tracing::debug!("a cookie file that was gone already: {e}");
+            }
         }
 
         fn remove_tree(&self, key: &str) {
