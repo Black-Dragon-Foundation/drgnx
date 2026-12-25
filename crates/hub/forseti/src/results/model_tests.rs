@@ -49,8 +49,8 @@ struct Build {
 #[derive(Clone, Debug, PartialEq)]
 enum Test {
     Waits,
-    /// It reads these parts, which held these files at its start.
-    Runs(Vec<(Part, Files)>),
+    /// It reads the parts of this result, which held these files at its start. The check may wait for another build by now.
+    Runs(Name, Vec<(Part, Files)>),
     Ended,
 }
 
@@ -72,6 +72,18 @@ struct Check {
     lost: Vec<Gone>,
     tests: Vec<Test>,
     end: Option<End>,
+}
+
+impl Check {
+    /// The check ends: its tests that wait never start. One that runs goes on, and needs its result until it ends.
+    fn ends(&mut self, how: End) {
+        self.end = Some(how);
+        for t in &mut self.tests {
+            if *t == Test::Waits {
+                *t = Test::Ended;
+            }
+        }
+    }
 }
 
 /// A flat folder that is being made: of this result, from these parts.
@@ -253,9 +265,11 @@ impl World {
 
     fn needed(&self) -> BTreeSet<Name> {
         needed(self.checks.iter().flat_map(|c| {
-            c.tests
-                .iter()
-                .map(|t| (&c.build, *t == Test::Ended || c.end.is_some()))
+            c.tests.iter().map(|t| match t {
+                Test::Runs(name, _) => (name, false),
+                Test::Waits => (&c.build, false),
+                Test::Ended => (&c.build, true),
+            })
         }))
     }
 
@@ -286,9 +300,9 @@ impl World {
         }
     }
 
-    /// Each check that goes on reads its build's state. True: a check asks for another build now.
+    /// Each check that goes on reads its build's state. True: the needed set changed, so the hub sends it again.
     fn steps(&mut self) -> bool {
-        let mut asks = false;
+        let mut changed = false;
         for i in 0..self.checks.len() {
             let c = self.checks[i].clone();
             if c.end.is_some() {
@@ -297,7 +311,10 @@ impl World {
             match self.build_mut(&c.build).state.clone() {
                 JobState::Queued | JobState::Runs => {}
                 JobState::Passed => self.checks[i].sure = true,
-                JobState::Red => self.checks[i].end = Some(End::Red),
+                JobState::Red => {
+                    self.checks[i].ends(End::Red);
+                    changed = true;
+                }
                 JobState::Lost(why) => {
                     if !c.tests.contains(&Test::Waits) {
                         continue;
@@ -307,25 +324,26 @@ impl World {
                         self.checks[i].lost.push(why);
                         let lost = self.checks[i].lost.clone();
                         if let Next::Infra { why } = after_loss(&lost, AGAIN) {
-                            self.checks[i].end = Some(End::Infra(why));
+                            self.checks[i].ends(End::Infra(why));
+                            changed = true;
                             continue;
                         }
                     }
                     let next = self.a_build(c.partition, c.tree);
                     let c = &mut self.checks[i];
                     (c.build, c.sure) = (next, true);
-                    asks = true;
+                    changed = true;
                 }
             }
         }
-        asks
+        changed
     }
 
     // the runner ---------------------------------------------------------------------------------------------------
 
     fn reads(&self, p: &Part) -> bool {
         self.checks.iter().flat_map(|c| &c.tests).any(|t| match t {
-            Test::Runs(parts) => parts.iter().any(|(x, _)| x == p),
+            Test::Runs(_, parts) => parts.iter().any(|(x, _)| x == p),
             _ => false,
         })
     }
@@ -415,11 +433,10 @@ impl World {
         self.event(&name, &e);
     }
 
-    /// The tests that stand so: check and place in it.
+    /// The tests that stand so, also of a check that ended: check and place in it.
     fn tests(&self, is: impl Fn(&Test) -> bool) -> Vec<(usize, usize)> {
-        let open = self.checks.iter().enumerate();
-        open.filter(|(_, c)| c.end.is_none())
-            .flat_map(|(i, c)| c.tests.iter().enumerate().map(move |(j, t)| (i, j, t)))
+        let all = self.checks.iter().enumerate();
+        all.flat_map(|(i, c)| c.tests.iter().enumerate().map(move |(j, t)| (i, j, t)))
             .filter(|(.., t)| is(t))
             .map(|(i, j, _)| (i, j))
             .collect()
@@ -460,17 +477,19 @@ impl World {
             })
             .collect();
         assert_eq!(seen[0].1.of, tree, "the tests read another tree's build");
-        self.checks[c].tests[t] = Test::Runs(seen);
+        let name = self.checks[c].build.clone();
+        self.checks[c].tests[t] = Test::Runs(name, seen);
     }
 
     fn test_ends(&mut self, i: u8) {
-        let runs = self.tests(|t| matches!(t, Test::Runs(_)));
+        let runs = self.tests(|t| matches!(t, Test::Runs(..)));
         let Some((c, t)) = nth(&runs, i) else {
             return;
         };
         self.checks[c].tests[t] = Test::Ended;
-        if self.checks[c].tests.iter().all(|t| *t == Test::Ended) {
-            self.checks[c].end = Some(End::Done);
+        let c = &mut self.checks[c];
+        if c.end.is_none() && c.tests.iter().all(|t| *t == Test::Ended) {
+            c.end = Some(End::Done);
         }
     }
 
@@ -479,8 +498,9 @@ impl World {
             .filter(|c| self.checks[*c].end.is_none())
             .collect();
         if let Some(c) = nth(&open, i) {
-            self.checks[c].end = Some(End::Stopped);
+            // a stop ends the jobs that run too
             self.checks[c].tests = vec![Test::Ended; TESTS];
+            self.checks[c].ends(End::Stopped);
         }
     }
 
@@ -503,9 +523,17 @@ impl World {
         for (p, f) in &mut self.disk {
             f.torn |= !self.synced.contains(p);
         }
-        for t in self.checks.iter_mut().flat_map(|c| &mut c.tests) {
-            if matches!(t, Test::Runs(_)) {
-                *t = Test::Waits;
+        for c in &mut self.checks {
+            // a job that the cut ended runs again, except in a check that ended
+            let next = if c.end.is_some() {
+                Test::Ended
+            } else {
+                Test::Waits
+            };
+            for t in &mut c.tests {
+                if matches!(t, Test::Runs(..)) {
+                    *t = next.clone();
+                }
             }
         }
         self.boot(true, &BTreeSet::new());
@@ -615,9 +643,9 @@ impl World {
         for p in self.results.parts() {
             assert!(self.disk.contains_key(p), "{p:?} is named and not there");
         }
-        for c in self.checks.iter().filter(|c| c.end.is_none()) {
+        for c in &self.checks {
             for t in &c.tests {
-                let Test::Runs(parts) = t else { continue };
+                let Test::Runs(_, parts) = t else { continue };
                 for (p, files) in parts {
                     assert_eq!(self.disk.get(p), Some(files), "a job's files changed");
                 }
@@ -642,7 +670,7 @@ impl World {
                     break;
                 }
             }
-            while !self.tests(|t| matches!(t, Test::Runs(_))).is_empty() {
+            while !self.tests(|t| matches!(t, Test::Runs(..))).is_empty() {
                 self.apply(&Op::TestEnds(0));
             }
         }
