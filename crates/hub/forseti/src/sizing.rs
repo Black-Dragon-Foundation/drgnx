@@ -169,7 +169,8 @@ pub struct SizingSettings {
     pub runaway_margin_mib: u64,
     /// The controller's pressure targets per role and mode (`[jobs.sizing.machine.NAME.control]`, the design's 5.3.2).
     pub control: Targets,
-    /// A job at `elapsed ≥ near-end × wall_p50` is near its end: the controller acts on it only when no other job runs.
+    /// A job at `elapsed ≥ near-end × wall_p50` is near its end until its `wall_p95`: the controller acts on it only when no
+    /// other job runs.
     pub near_end: f64,
     /// The room a cache needs on top of a job's estimate, at least, MiB (`cache-margin-mib`).
     pub cache_margin_mib: u64,

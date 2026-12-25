@@ -254,7 +254,7 @@ comes from these keys:
 |---|---|---|
 | `control` | the design's table | per machine kind (`dedicated`, `away`, `present`), the targets of each stage (`hold`, `slow`, `shed`, `freeze`: signal names such as `mem-some-system` with a percent), `runner-weight` and `disk-freeze` (below) |
 | `freeze-max` | `10m` | the longest pause of a job: after it the job goes on (on a machine that you use now, it is stopped) |
-| `near-end` | 0.9 | a job past this share of its usual time is acted on only when no other job runs |
+| `near-end` | 0.9 | a job past this share of its usual time is acted on only when no other job runs, until it runs longer than nearly all its earlier runs (their p95) |
 | `cache-margin-mib` | 1024 | the memory over a job's need kept for the file cache (a frozen job goes on only with this much more free) |
 | `head-wait-windows` | 3 | the windows (2 s each) the head of the queue waits before one runner drains for it |
 | `owed-share` | 1.0 | the share of the young jobs' growth still to come that a runner keeps back from new jobs |

@@ -153,6 +153,37 @@ fn a_shortage_freezes_one_job_and_pushes_only_what_is_missing() {
     );
 }
 
+/// [D] (the desktop, 2026-12-25: three builds that started cold ran 700 to 1,000 s, their history had a median of 73 s, and
+/// no pressure could name one of them after 66 s.) A job past the p95 of its time is not near its end, so a shortage can
+/// pause it. One between the two figures is left alone, also when it is the first of the rank.
+#[test]
+fn a_job_past_its_longest_usual_time_can_be_paused_and_one_near_its_end_not() {
+    let mut f = short();
+    // `old`, `young`, `mid`: only `young` is near its end
+    for (r, elapsed) in f.running.iter_mut().zip([500.0, 390.0, 437.0]) {
+        r.est.wall_p50_s = Some(72.8);
+        r.est.wall_p95_s = Some(397.7);
+        r.elapsed_s = elapsed;
+    }
+    with_free(&mut f, 500);
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert_eq!(
+        acts_of(&a),
+        vec![Action::Freeze {
+            job: id("mid"),
+            reclaim_mib: 1280 - 500,
+            for_prio: None,
+        }],
+        "{a:?}"
+    );
+    for r in &mut f.running {
+        r.elapsed_s = 390.0;
+    }
+    with_free(&mut f, 500);
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert!(acts_of(&a).is_empty(), "each is near its end: {a:?}");
+}
+
 /// [D] A freeze helps only a job whose memory can go to swap and that nobody waits for: a keyed job, one that may hold a
 /// lock of another, one in its cooldown and one that the user paused are passed over. With none left the first of the
 /// rank is shed.
