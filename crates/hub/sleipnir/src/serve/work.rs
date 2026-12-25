@@ -5,7 +5,6 @@
 
 use super::attempts::{self, LOG, Meta};
 use super::calls::AttemptKey;
-use super::disk_line::LayerEnd;
 use super::platform::{self, Platform};
 use super::results::Starts;
 use super::{BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, SyncIn, note, now_s};
@@ -16,7 +15,6 @@ use crate::sync::mirror::Mirror;
 use crate::sync::outputs;
 use crate::sync::register::Register;
 use crate::sync::slot::{self, Overlay, SlotFamily};
-use forseti::phase_row::PhaseRow;
 use forseti::{JobId, Kind, Limits, RunningJob, Verdict};
 use hofr::{JobRef, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,7 +81,7 @@ pub(super) struct Hello {
     pub missing: Vec<hofr::Missing>,
     pub found: Vec<attempts::Found>,
     /// The pool folders of the running ones ([`Ctx::lent_again`]).
-    pub lent: BTreeMap<AttemptKey, PoolLent>,
+    pub lent: BTreeMap<AttemptKey, Starts>,
     pub boot_id: String,
     pub linger: bool,
     /// The machine's one ceiling ([`Ctx::ceiling_mib`]), sent in `hello-ok`.

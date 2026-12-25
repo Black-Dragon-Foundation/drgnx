@@ -193,7 +193,7 @@ impl Ctx {
         for (slot, decl) in outputs::keys_of(&meta.spec) {
             let (want, key) = match &derived.start_from {
                 Some(f) => (Want::Over(Name::new(&f.job, &decl.name)), Some(&f.key)),
-                None => (Want::Build, derived.result_key.as_ref()),
+                None => (Want::Build, Some(&derived.result_key)),
             };
             let ask = Ask {
                 job: &meta.r.job,
@@ -344,8 +344,8 @@ impl<W: Write + 'static> Serve<W> {
             "results needed",
             None,
             move |b| {
-                Register::open(b, &ctx.cfg.root)?
-                    .results_step(b, |s| s.event(&forseti::results::Event::Needed { names }))
+                // a record alone: the file system is not probed
+                Store::new(&ctx.cfg.root, share::Probed::default(), 0).needed(b, names)
             },
             move |s, _, done| {
                 if let Err(e) = done.and_then(|r| r) {
