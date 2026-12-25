@@ -218,17 +218,12 @@ fn a_reused_build_is_the_one_of_the_whole_tree_or_the_build_runs() {
     t.ends(&clean, ("commit", 0));
     let (changed, _) = t.build(("commit+changes", 1));
     t.ends(&changed, ("commit+changes", 1));
-    let past = |name, key, at| Past {
-        name,
-        partition: "author",
-        key,
-        at,
-    };
+    let past = |name, key, at| Past { name, key, at };
     let all = [
         past(&clean, "commit", 1),
         past(&changed, "commit+changes", 2),
     ];
-    let name = built_whole(all, "author", "commit").expect("the tree was built");
+    let name = built_whole(all, "commit").expect("the tree was built");
     assert_eq!(name, &clean);
     t.need(&[name]);
     t.housekeeping();

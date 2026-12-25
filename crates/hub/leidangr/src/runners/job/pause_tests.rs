@@ -118,6 +118,7 @@ fn a_need_that_ends_while_paused_leaves_the_list_and_a_failed_one_ends_the_job()
         job: "xa".into(),
         verdict: forseti::Verdict::Pass,
         no_tree: None,
+        ran_on: None,
     };
     let r = transition(&paused_dependent(&["xa", "xb"]), &passed, &ctx(400));
     assert!(r.is_ok(), "{r:?}");
@@ -126,6 +127,7 @@ fn a_need_that_ends_while_paused_leaves_the_list_and_a_failed_one_ends_the_job()
         job: "xb".into(),
         verdict: forseti::Verdict::Red,
         no_tree: None,
+        ran_on: None,
     };
     let r = transition(&paused_dependent(&["xb"]), &failed, &ctx(410));
     assert!(r.is_ok(), "{r:?}");

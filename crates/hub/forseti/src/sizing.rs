@@ -9,13 +9,14 @@ use crate::control::Targets;
 
 /// The keys of the `jobs.sizing` table, as the user writes them (§5.9), besides `machine` (a table of a machine's own
 /// keys). The settings layer refuses any other key at set time with its name; the hub's decoder reads each of these.
-pub const SIZING_KEYS: [&str; 26] = [
+pub const SIZING_KEYS: [&str; 27] = [
     "warm-hits",
     "oom-rerun",
     "oom-rerun-max",
     "evict-max",
     "infra-setup-max",
     "stall-max",
+    "build-again-max",
     "strikes-to-bench",
     "unknown-checks",
     "bundle-tries",
@@ -143,6 +144,9 @@ pub struct SizingSettings {
     pub infra_setup_max: u32,
     /// How many times an artifact's build runs again after the progress guard stopped it as a stall (`stall-max`).
     pub stall_max: u32,
+    /// How many times a build runs again for a check whose jobs need its result when that result is lost
+    /// (`build-again-max`); one more loss ends the jobs `infra` with each reason.
+    pub build_again_max: u32,
     /// The strikes in a row (or within the bench window) that bench a runner (`strikes-to-bench`).
     pub strikes_to_bench: u32,
     /// The checks of a runner in a row that cannot tell, before it is benched (`unknown-checks`).
@@ -200,6 +204,7 @@ impl Default for SizingSettings {
             evict_max: 2,
             infra_setup_max: 2,
             stall_max: 1,
+            build_again_max: 2,
             strikes_to_bench: 2,
             unknown_checks: 3,
             bundle_tries: 3,
@@ -240,9 +245,10 @@ impl SizingSettings {
                 }
             };
         // a retry count: fewer retries is safer, so a project may lower one and never raise it
-        let (setup, stall, strikes, unknown, bundle) = (
+        let (setup, stall, again, strikes, unknown, bundle) = (
             repo.infra_setup_max,
             repo.stall_max,
+            repo.build_again_max,
             repo.strikes_to_bench,
             repo.unknown_checks,
             repo.bundle_tries,
@@ -252,6 +258,9 @@ impl SizingSettings {
         });
         take("stall-max", stall <= self.stall_max, &mut |o| {
             o.stall_max = stall
+        });
+        take("build-again-max", again <= self.build_again_max, &mut |o| {
+            o.build_again_max = again
         });
         take(
             "strikes-to-bench",

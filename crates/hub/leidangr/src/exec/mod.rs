@@ -49,7 +49,8 @@ use crate::port::live::LiveJob;
 use crate::runners::local::{Admission, LocalRunner};
 use crate::runners::projects::Projects;
 use crate::runners::queue::{
-    self, Machine, Origin, Outcome, Placement, Queue, QueueCfg, Submit, priority_of,
+    self, BuildJob, Machine, Origin, Outcome, Placement, Queue, QueueCfg, StartOn, Submit,
+    priority_of,
 };
 use crate::runners::sync;
 use crate::sandbox::SessionShape;
@@ -1515,6 +1516,12 @@ impl Runner {
             return Err(refusal("a pack job carries its plan"));
         }
         self.taking()?.clone().start(spec).await
+    }
+
+    /// The build that a stage of a check submits as SPEC, as the jobs that start from its result keep it: what the hub
+    /// submits when that result is lost.
+    pub async fn build_job(&self, spec: ExecSpec) -> Result<Arc<BuildJob>, Refusal> {
+        self.taking()?.build_job(spec).await.map(Arc::new)
     }
 
     /// The open runner, when it still takes new jobs.

@@ -19,21 +19,16 @@ pub fn needed<'a>(jobs: impl IntoIterator<Item = (&'a Name, bool)>) -> BTreeSet<
 #[derive(Clone, Copy, Debug)]
 pub struct Past<'a> {
     pub name: &'a Name,
-    pub partition: &'a str,
-    /// The whole input key.
+    /// The whole input key. The project, the role and the toolchain are in it.
     pub key: &'a str,
     pub at: u64,
 }
 
-/// The build that a check may use in place of its own: the newest one of PARTITION whose whole input key is KEY. The commit
-/// is no key, and passes of single units say nothing here. The check asks the runner for it before it uses it.
-pub fn built_whole<'a>(
-    past: impl IntoIterator<Item = Past<'a>>,
-    partition: &str,
-    key: &str,
-) -> Option<&'a Name> {
+/// The build that a check may use in place of its own: the newest one whose whole input key is KEY. The commit is no key, and
+/// passes of single units say nothing here. PAST holds only what a runner says that it has.
+pub fn built_whole<'a>(past: impl IntoIterator<Item = Past<'a>>, key: &str) -> Option<&'a Name> {
     past.into_iter()
-        .filter(|p| p.partition == partition && p.key == key)
+        .filter(|p| p.key == key)
         .max_by_key(|p| p.at)
         .map(|p| p.name)
 }
@@ -57,4 +52,10 @@ pub fn after_loss(lost: &[Gone], limit: u32) -> Next {
     Next::Infra {
         why: format!("the build was lost {n} times: {}", why.join("; ")),
     }
+}
+
+/// The id of the job that builds again what job LOST built. It is made from that id alone, so each job that named the lost
+/// result names the same new build, whichever of them is refused first.
+pub fn again_id(lost: &str) -> String {
+    format!("{lost}b")
 }

@@ -42,6 +42,13 @@ pub fn infra_retry(job: &Job, verdict: &Verdict, max: u32) -> bool {
         && (why == infra::SETUP || (killed && job.kind == Kind::Build))
 }
 
+/// Whether VERDICT is the end of an attempt of JOB that its runner stopped because the tool compiled, although the job
+/// starts from its build's result: it runs one time more, as a build. The job then may compile, so it is one time at most.
+pub fn as_build(job: &Job, verdict: &Verdict) -> bool {
+    forseti::named_start(&job.spec)
+        && matches!(verdict, Verdict::Infra(why) if why == forseti::classify::infra::NOT_FRESH)
+}
+
 /// Whether VERDICT is the end of an attempt of JOB that runs once more because the runner's controller froze that attempt
 /// (allocator design, 5.3.5): a freeze can break what a job waits on (a peer's time-out, a lock's lease), so a fail after
 /// one says nothing sure of the job. The rerun is once per job, exempt from the retry limits, and counts as no fail. The
@@ -149,7 +156,17 @@ pub enum Event {
         job: String,
         verdict: Verdict,
         no_tree: Option<By>,
+        /// The runner that it ran on, when it passed on one: a build's result is there.
+        ran_on: Option<String>,
     },
+    /// The result that it starts from, of job LOST, is lost for WHY: job AGAIN builds it again, and it waits for that one.
+    BuildAgain {
+        lost: String,
+        again: String,
+        why: forseti::results::Gone,
+    },
+    /// The result that it starts from was lost too often: it ends `infra`, with each reason in WHY.
+    BuildLost { why: String },
     /// A path it holds exclusively is held by HOLDER: it waits, holding nothing, until the holder lets go.
     Holds {
         path: std::path::PathBuf,
@@ -337,6 +354,14 @@ pub fn failed_need(
             },
         ),
     }
+}
+
+/// NEEDS with AGAIN, the job that builds again what LOST built, in the place of LOST.
+fn with_again(needs: &[String], lost: &str, again: &str) -> Vec<String> {
+    let mut left: Vec<String> = needs.to_vec();
+    left.retain(|n| n != lost && n != again);
+    left.push(again.to_string());
+    left
 }
 
 fn refused(why: impl Into<String>) -> villa::Error {
@@ -552,6 +577,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 job: need,
                 verdict,
                 no_tree,
+                ..
             },
         ) if needs.contains(need) => {
             if !passed(verdict) {
@@ -573,6 +599,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 job: need,
                 verdict,
                 no_tree,
+                ..
             },
         ) => {
             if !passed(verdict) {
@@ -587,6 +614,32 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             }
         }
         (_, Event::NeedEnded { .. }) => same(),
+        // the result that it starts from is lost before it started: it waits for the build that runs again, a paused job
+        // stays paused
+        (Phase::Held(Held::Paused { by, at, needs }), Event::BuildAgain { lost, again, .. }) => {
+            Ok((
+                Phase::Held(Held::Paused {
+                    by: by.clone(),
+                    at: *at,
+                    needs: with_again(needs, lost, again),
+                }),
+                vec![],
+            ))
+        }
+        (Phase::Held(h), Event::BuildAgain { lost, again, .. }) => Ok((
+            Phase::Held(Held::Needs(with_again(h.needs(), lost, again))),
+            vec![],
+        )),
+        (Phase::Ready { .. }, Event::BuildAgain { again, .. }) => {
+            Ok((Phase::Held(Held::Needs(vec![again.clone()])), vec![]))
+        }
+        // a job that started has its files, and an ended one needs none
+        (_, Event::BuildAgain { .. }) => same(),
+        (Phase::Ready { .. } | Phase::Held(_), Event::BuildLost { why }) => Ok(end(
+            Verdict::Infra(why.clone()),
+            How::BuildLost { why: why.clone() },
+        )),
+        (_, Event::BuildLost { .. }) => same(),
         (
             Phase::Ready { .. } | Phase::Held(Held::StatePath { .. }),
             Event::Holds { path, holder },
@@ -1041,6 +1094,20 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             | Phase::Detached { .. },
             Event::Verdict { verdict, .. },
         ) if stall_retry(job, verdict, ctx.stall_max) => Ok(requeue(Requeue::Stalled)),
+        // a stage whose tool compiled over its build's result: it runs one time more, as a build
+        (
+            Phase::Running {
+                site: Site::Runner(_),
+                ..
+            }
+            | Phase::Starting {
+                site: Site::Runner(_),
+                ..
+            }
+            | Phase::Offered { .. }
+            | Phase::Detached { .. },
+            Event::Verdict { verdict, .. },
+        ) if as_build(job, verdict) => Ok(requeue(Requeue::AsBuild)),
         // an attempt that could not start on its runner (`infra: setup`): the machine was slow, which says nothing of the
         // job. It goes back to the queue with its reason and no end, so the jobs that need it keep waiting for it; the end
         // after `infra-setup-max` sends is the job's

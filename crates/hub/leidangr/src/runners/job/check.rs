@@ -13,7 +13,7 @@
 //! jobs; it ends when they have. A restart reads the open checks back from the store and ends each whose stages all
 //! ended meanwhile.
 
-use super::super::checks::{CheckRec, JobEnd, all_ended, finish};
+use super::super::checks::{CheckRec, JobEnd, StageRec, all_ended, finish};
 use super::phase::Job;
 use super::rows::{BadRow, Rows, read};
 use super::store::{Store, attempt_of, db, decode, encode};
@@ -561,6 +561,40 @@ impl Store {
         Ok(())
     }
 
+    /// Job AGAIN builds again what the check of job FOR's stage lost: it is a stage of each open check that has FOR, so the
+    /// check shows it and waits for it. A check that has it already keeps it.
+    pub fn build_again(&mut self, for_: &str, lost: &str, again: &str) {
+        let (for_, lost, again) = (for_.to_string(), lost.to_string(), again.to_string());
+        let shared = self.writer_shared().clone();
+        self.stage_op(super::store::row_op(move |tx| {
+            for (mut h, _) in held_rows(tx, OPEN, &[], &mut vec![])? {
+                let has = |id: &str| h.rec.stages.iter().any(|s| s.job == id);
+                if !has(&for_) || has(&again) {
+                    continue;
+                }
+                let first = h.rec.stages.iter().find(|s| s.job == lost);
+                let row = StageRec {
+                    stage: first.map_or_else(
+                        || "build-again".to_string(),
+                        |s| format!("{}-again", s.stage),
+                    ),
+                    job: again.clone(),
+                    command: first.and_then(|s| s.command.clone()),
+                    filter: first.and_then(|s| s.filter.clone()),
+                    needs: vec![],
+                };
+                h.rec.stages.push(row);
+                tx.execute(
+                    "update job_check set rec = ?2 where id = ?1",
+                    (&h.rec.check, testrows::keep_in(tx, At::Rec, &h)?),
+                )
+                .map_err(db)?;
+                shared.touch(&h.rec.check);
+            }
+            Ok(())
+        }));
+    }
+
     /// Check ID, with its state and how each of its stages' jobs ended, read by the writer after the commit of the batch
     /// before it.
     pub fn check_later(&mut self, id: &str) -> super::store::Later<Option<CheckView>> {
@@ -645,7 +679,6 @@ mod tests {
     use super::super::testkit::*;
     use super::super::transition::Event;
     use super::*;
-    use crate::runners::checks::StageRec;
     use forseti::Verdict;
     use proptest::prelude::*;
     use runstav::methods::runners::{CheckRole, Verdict as Wire};

@@ -92,6 +92,7 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "evict-max" => s.evict_max = count(v).map_err(at)?,
             "infra-setup-max" => s.infra_setup_max = count(v).map_err(at)?,
             "stall-max" => s.stall_max = count(v).map_err(at)?,
+            "build-again-max" => s.build_again_max = count(v).map_err(at)?,
             "strikes-to-bench" => s.strikes_to_bench = count(v).map_err(at)?.max(1),
             "unknown-checks" => s.unknown_checks = count(v).map_err(at)?.max(1),
             "bundle-tries" => s.bundle_tries = count(v).map_err(at)?.max(1),

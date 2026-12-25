@@ -716,8 +716,12 @@ them; `Results::transition` is its one writer, and it takes no file, clock or th
 - **The flat folder** takes the place of a result's parts in one event. The host makes it from durable parts only, and
   writes its names to the disk before that event; `owed_flat` names the results that owe one. A cut before the event leaves the result on its parts.
 - **The hub's rules** (`needs`). A check uses an earlier build only if the whole input key is the same (`built_whole`), and
-  only after the runner said that it holds the result. A build that is lost runs again; after the limit the check ends as
-  infra with every reason (`after_loss`).
+  only after the runner said that it holds the result. A build that is lost runs again under a new job (`again_id`); after
+  the limit (`jobs.sizing.build-again-max`) the job ends as infra with every reason (`after_loss`).
+- **The name on a job.** `derived.start_from` holds the build's job, its whole key and whether the job may compile
+  (`may-build`); `derived.result_key` is the whole key of the job's own outputs (`StageId::whole_key`: each file with its
+  path, mode and content). A job that may not compile has its own history key (`history::NAMED`), so the memory of runs
+  that compiled does not size it.
 
 ## Rows (`row`)
 

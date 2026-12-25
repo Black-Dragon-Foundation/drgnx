@@ -22,12 +22,13 @@ pub const PATHS: [&[&str]; 3] = [
 /// A list that is smaller than this (its JSON, in bytes) stays in the job's row.
 pub const MIN: usize = 2048;
 
-/// Where the values that repeat from job to job are: what a spec is derived from, a start's container, and the project's
-/// sizing table (a file's text).
-pub const VALUES: [&[&str]; 3] = [
+/// Where the values that repeat from job to job are: what a spec is derived from, a start's container, the project's
+/// sizing table (a file's text), and the build that each stage of a check starts from.
+pub const VALUES: [&[&str]; 4] = [
     &["spec", "derived"],
     &["pending", "container"],
     &["place", "sizing"],
+    &["place", "start_on", "build"],
 ];
 
 /// A value that is smaller than this stays in the job's row: a reference is not much shorter.

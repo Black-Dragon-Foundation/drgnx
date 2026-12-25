@@ -237,14 +237,13 @@ impl World {
         let keys: Vec<String> = self.builds.iter().map(|b| key(b.tree)).collect();
         let past = self.builds.iter().zip(&keys).enumerate();
         let old = built_whole(
-            past.filter(|(_, (b, _))| b.state == JobState::Passed)
+            // the role is in a build's whole key: here a gate and an author have the same keys, so it is asked apart
+            past.filter(|(_, (b, _))| b.state == JobState::Passed && b.partition == partition)
                 .map(|(at, (b, k))| Past {
                     name: &b.name,
-                    partition: b.partition,
                     key: k,
                     at: at as u64,
                 }),
-            partition,
             &key(tree),
         )
         .cloned();

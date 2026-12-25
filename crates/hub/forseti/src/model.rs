@@ -295,6 +295,19 @@ pub struct ArtifactUse {
     pub build: Option<Box<JobSpec>>,
 }
 
+/// The build whose results a job starts from (`outputs-from` of its stage): it reads the result `JOB/OUTPUT` of each output
+/// that it declares, and no other result can take that place (docs/develop/forseti.md, "Results of builds").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartFrom {
+    pub job: String,
+    /// The whole input key that the build ran on ([`Derived::result_key`]).
+    pub key: String,
+    /// The stage may compile (`may-build`), or it compiled in its last attempt and runs one time as a build. False: its
+    /// runner stops it at the first unit that is not fresh.
+    #[serde(default)]
+    pub may_build: bool,
+}
+
 /// A job's derived fields ([`JobSpec::derived`]): the hub fills them at submit, from the frozen tree and the pack.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Derived {
@@ -392,6 +405,13 @@ pub struct Derived {
     /// of the share's newest folder; the stage owns no folder.
     #[serde(default)]
     pub outputs_mode: crate::OutputsMode,
+    /// The whole input key of the job's own outputs ([`crate::stage::StageId::whole_key`]): what a later job must name to
+    /// start from them. Empty: no other job starts from them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub result_key: String,
+    /// The build that the job starts from; none: it starts from the closest result, or empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_from: Option<StartFrom>,
     /// An artifact job: what it builds. The runner builds it itself and commits the result ([`ArtifactBuild`]).
     #[serde(default)]
     pub build: Option<crate::artifact::ArtifactBuild>,
@@ -750,6 +770,18 @@ pub enum WaitReason {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         folders: Vec<String>,
     },
+    /// The result NAME that the job starts from is gone on its runner, for WHY: its build runs again.
+    ResultGone {
+        name: crate::results::Name,
+        why: crate::results::Gone,
+    },
+    /// The result NAME that the job starts from was built from other files than the job's: a fault of the hub, never a
+    /// reason to build again.
+    ResultOfOtherTree {
+        name: crate::results::Name,
+    },
+    /// The result that the job starts from is on this other machine.
+    ResultOn(String),
     /// The runner could not read its output pool's record for the output OUTPUT (an I/O fault): it cannot tell whether a
     /// folder is free, so it says so and takes nothing, never "free". Ends at the runner's next state or a job's end there.
     /// No runner gives this reason now (such a job gets a private folder): only old records have it.

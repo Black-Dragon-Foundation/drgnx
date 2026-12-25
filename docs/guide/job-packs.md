@@ -352,6 +352,14 @@ must be that stage's). `after = ["STAGE"]` on an artifact: the artifact is built
 the artifact needs them too. `after` is for artifacts only; `outputs-mode` and `after` never change an artifact's key. In a scoped check the artifact views the folder of its share
 that the scope of the stage keeping that share uses.
 
+**Start from a build.** `outputs-from = "STAGE"` on a stage: it starts from the output folders that STAGE of the same check
+built, and from no other. It needs STAGE, so you do not write `needs` for it. Both stages keep `outputs-pool` and use one
+toolchain, and STAGE itself starts from no other stage. The stage runs on the machine that has the result. When the result is
+lost before the stage starts, the build runs again as the stage `STAGE-again` of the check (at most
+`jobs.sizing.build-again-max` times, then the stage ends as `infra` with each reason). A stage with `outputs-from` is not
+expected to compile: when its tool compiles, the runner stops it and it runs one time more as a build. Write
+`may-build = true` beside it when the stage must compile a part itself. Neither key changes the stage's key.
+
 **Build scope.** `scope-from = "STAGE"` on a stage makes `{scope}` in its `run` the packages that the selector of STAGE
 names (`-p A -p B`), or `--workspace` when it names none or the check is a gate; `scope-features = { PKG = ["PKG/feature"] }`
 fills `{scope-features}` with the features of the packages in the scope. The rule is in docs/develop/ci.md, "Build scope".

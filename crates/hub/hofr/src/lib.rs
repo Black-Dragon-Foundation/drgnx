@@ -78,7 +78,10 @@ pub use testprogress::{RunningTest, TestProgress};
 /// 27: the frame `priority` (hub → runner: a running attempt counts with another priority), the `state` frame says which
 /// priorities may start beside a paused job (`above`) and how much of a job a pause can move to swap (`pause_swap_mib`),
 /// the `job` frame's estimate carries `mem_usual_mib`, and the `machine` frame's targets carry `disk_freeze`.
-pub const PROTO_VERSION: u32 = 27;
+/// 28: the results of builds: the frames `results` (hub → runner: the results that jobs need) and `held` (runner → hub:
+/// the results that it has), `derived.start_from` and `derived.result_key` in the `job` frame's spec, and
+/// `build_again_max` in the `machine` frame's sizing.
+pub const PROTO_VERSION: u32 = 28;
 
 #[cfg(test)]
 mod shape;
@@ -455,6 +458,23 @@ mod tests {
                     dependents: 3,
                     waiting: 2,
                 }],
+            },
+            Frame::Results {
+                needed: vec![forseti::results::Name::new("j1", "target")],
+            },
+            Frame::Held {
+                results: vec![forseti::results::HeldResult {
+                    name: forseti::results::Name::new("j1", "target"),
+                    key: "k1".into(),
+                }],
+            },
+            Frame::Refuse {
+                r: r(),
+                why: "the result it starts from is gone".into(),
+                reason: Some(WaitReason::ResultGone {
+                    name: forseti::results::Name::new("j1", "target"),
+                    why: forseti::results::Gone::PowerLoss,
+                }),
             },
             Frame::JobWaiting {
                 yes: true,

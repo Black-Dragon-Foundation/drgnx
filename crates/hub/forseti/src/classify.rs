@@ -33,6 +33,9 @@ pub mod infra {
     /// output that its preset's `net-errors` names says ([`fetch_network`](super::fetch_network)): the network's fault,
     /// never the fetch's content, so no final red. The reason is `network: LINE`.
     pub const NETWORK: &str = "network";
+    /// The job starts from its build's result and may not compile, and its tool compiled: its runner stopped it. The job
+    /// runs one time more, as a build with a build's reservation. No strike for the runner.
+    pub const NOT_FRESH: &str = "not fresh";
 }
 
 /// A stage's listing of its units failed or named none: the detail of the runner's error that says so, and the first words of

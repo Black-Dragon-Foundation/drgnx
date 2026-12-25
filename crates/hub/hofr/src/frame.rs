@@ -541,6 +541,20 @@ pub enum Frame {
         #[serde(default)]
         folders: Vec<forseti::settle::Why>,
     },
+    /// hub → runner, after each `hello-ok` and at every change, always before the offer that needs it: the whole set of the
+    /// results that the jobs which did not end start from, also of builds that did not start. The runner keeps the last
+    /// set, over a lost link too, and evicts nothing that is in it (docs/develop/forseti.md, "Results of builds").
+    Results {
+        #[serde(default)]
+        needed: Vec<forseti::results::Name>,
+    },
+    /// runner → hub, after each `hello-ok` and at every change: the results that a job may start from there, whole, the
+    /// oldest first. The hub replaces its copy with each frame and drops it with the link. A copy that is behind costs one
+    /// refusal ([`WaitReason::ResultGone`]), never a wrong start.
+    Held {
+        #[serde(default)]
+        results: Vec<forseti::results::HeldResult>,
+    },
     /// runner → hub: the attempt is in (its folder and record are made), with the grant its job holds.
     Admit { r: JobRef, grant: Grant },
     /// runner → hub: the attempt could not start here, and why: a check that no pull can know (its output folders, its

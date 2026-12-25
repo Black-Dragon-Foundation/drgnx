@@ -1324,6 +1324,7 @@ impl Store {
         }
         let mut left = vec![];
         let mut failed = None;
+        let mut built_on = None;
         for n in &job.spec.needs {
             let Some(need) = self.entry(&n.0).map(|e| e.job) else {
                 return Err(villa::Error::invalid(format!(
@@ -1337,9 +1338,12 @@ impl Store {
                         transition::failed_need(&n.0, &e.verdict, need.no_tree().as_ref(), ctx.now)
                     });
                 }
-                Some(_) => {}
+                Some(e) => built_on = built_on.or(job.result_on(&n.0, e)),
                 None => left.push(n.0.clone()),
             }
+        }
+        if let (Some(s), Some(on)) = (&mut job.place.start_on, built_on) {
+            s.on = Some(on);
         }
         // a job id is content-keyed: the same job submitted again is the same id, and a runner keeps the folder of each
         // attempt it ran, so the number only goes up (an offer of attempt 1 again was refused there)
@@ -1703,6 +1707,28 @@ impl Store {
                 {
                     j.infra_requeues += 1
                 }
+                // its build passed: the result that it starts from is on that runner
+                Event::NeedEnded {
+                    job,
+                    ran_on: Some(on),
+                    ..
+                } if j.starts_from(job) => {
+                    if let Some(s) = &mut j.place.start_on {
+                        s.on = Some(on.clone());
+                    }
+                }
+                // the name that it starts from is that of the new build, in the transaction that makes it wait for it
+                Event::BuildAgain { lost, again, why } if j.starts_from(lost) => {
+                    j.build_again(lost, again, *why)
+                }
+                // it runs one time more as a build, so its runner lets its tool compile
+                Event::Verdict { verdict, .. }
+                    if phase.queued() && transition::as_build(&j, verdict) =>
+                {
+                    if let Some(f) = &mut j.spec.derived.start_from {
+                        f.may_build = true;
+                    }
+                }
                 _ => {}
             }
             let ended = phase.ended().cloned().filter(|_| j.phase.ended().is_none());
@@ -1774,11 +1800,13 @@ impl Store {
             staged.insert(j.id.clone(), j.clone());
             if let Some(End { verdict, .. }) = ended {
                 let no_tree = j.no_tree();
+                let ran_on = j.phase.ended().and_then(End::runner).map(String::from);
                 for c in self.waiting_for(&ended_job, &staged) {
                     let ev = Event::NeedEnded {
                         job: ended_job.clone(),
                         verdict: verdict.clone(),
                         no_tree: no_tree.clone(),
+                        ran_on: ran_on.clone(),
                     };
                     todo.push_back((c, ev));
                 }

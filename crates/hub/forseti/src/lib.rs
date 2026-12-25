@@ -65,7 +65,7 @@ pub use dialect::{Dialect, DialectSpec};
 pub use drain::{drain_abandon, drain_may_evict_p5, drain_may_start, drain_paused};
 pub use fair::{Drr, FairOwner};
 pub use history::RowSizing;
-pub use history::{HistRow, expected, history_key, sibling_keys};
+pub use history::{HistRow, expected, history_key, named_start, sibling_keys};
 pub use learn::{Ewma, Learned, Warmth};
 pub use model::*;
 pub use outputs::{OutputDecl, OutputsMode, Point, PruneDecl, Reuse, TrimDecl};

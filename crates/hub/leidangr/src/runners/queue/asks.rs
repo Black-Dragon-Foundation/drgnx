@@ -546,6 +546,12 @@ impl Queue {
         jb::answered(later).await
     }
 
+    /// The build that a check uses in place of its own (see `built_in`).
+    pub async fn built(&self, key: &str) -> villa::Result<Option<Built>> {
+        let key = key.to_string();
+        self.ask_owner(move |_, q, st| q.built_in(st, &key)).await
+    }
+
     /// The architecture of the fleet's first runner: what [`Queue::target_arch_with`] gives a stage that names none.
     pub async fn fleet_arch(&self) -> villa::Result<String> {
         self.ask_owner(|_, q, st| q.fleet_arch_in(st)).await

@@ -58,8 +58,10 @@ mod keyed;
 mod kinds;
 mod live;
 mod owner;
+mod pins;
 mod place;
 mod refusals;
+mod results;
 mod routes;
 mod slot;
 mod stored;
@@ -83,6 +85,7 @@ pub use handle::TestQueue;
 pub use inputs::build_id as artifact_build_id;
 pub use live::{Activity, LiveRow, quiet_since};
 pub use owner::{FORCED_EXIT, Out};
+pub use results::Built;
 pub use slot::Slot;
 #[cfg(test)]
 use slot::{OWNER_THREADS, OwnerCount};
@@ -311,6 +314,33 @@ pub struct Placement {
     /// The runner the next attempt tries first (a frozen job's move): no pin, no word of the user's.
     #[serde(default)]
     pub try_first: Option<frozen::TryFirst>,
+    /// Where the result is that the job starts from (its name is in the spec, [`forseti::StartFrom`]), and what builds it
+    /// again; none: the job names no result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_on: Option<StartOn>,
+}
+
+/// The build that a job starts from, as the hub needs it until the job starts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StartOn {
+    /// The runner that has the result; none: the build did not end.
+    #[serde(default)]
+    pub on: Option<String>,
+    /// Why each result that the job waited for was lost, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lost: Vec<forseti::results::Gone>,
+    /// The build, to run it again: its own job leaves its work at its end. The jobs of one check share it.
+    pub build: Arc<BuildJob>,
+}
+
+/// A build as its check submitted it, without its id and its inputs: those are the ones of the job that needs it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BuildJob {
+    pub session: Option<String>,
+    pub own: Priority,
+    pub spec: JobSpec,
+    pub place: Placement,
+    pub pending: Option<crate::exec::Pending>,
 }
 
 /// The argv item that stands for the selector of the rows an attempt runs: the whole item is replaced by the dialect's
@@ -724,6 +754,12 @@ struct Remote {
     /// The runner's settle scheduler's view (`settle` frame), whole: each frame replaces it, and the link's loss drops it,
     /// so `jobs why` never says a decision of a link that is gone.
     settle: Vec<forseti::settle::Why>,
+    /// The results that it has for jobs to start from (`held` frame), whole, the oldest first: each frame replaces it, and
+    /// the link's loss drops it, so no check uses a build that nobody can say is there.
+    held: Vec<forseti::results::HeldResult>,
+    /// The needed results the runner was last told (`results` frame): sent again only when they change. None: nothing told
+    /// on this link.
+    needed_told: Option<BTreeSet<forseti::results::Name>>,
     /// The input keys its attempts synced, newest last (at most [`SYNCED_KEPT`]): their bytes are there.
     synced: Vec<String>,
     /// The features its last probe offered (`probe-result`): what it has as a candidate (none before its first probe).
@@ -1003,8 +1039,10 @@ fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<H
             jobs: result["jobs"].as_u64().unwrap_or(0) as u32,
             // a start that found its slot and images in place reused a folder; the epoch is the slot's key. A job that
             // borrows no kept output folder reused nothing, so its run is cold (held-inputs findings, P3: one run makes
-            // its key known, and it is sized by its use, not as a probe)
-            reuse: if in_place
+            // its key known, and it is sized by its use, not as a probe). A start on its build's result is always warm
+            reuse: if forseti::named_start(spec) {
+                forseti::history::Reuse::SameEpoch
+            } else if in_place
                 && !spec.derived.outputs.is_empty()
                 && spec.derived.outputs_mode != forseti::OutputsMode::Scratch
             {
@@ -1988,6 +2026,8 @@ impl Queue {
                 demand_told: None,
                 prio_told: BTreeMap::new(),
                 settle: vec![],
+                held: vec![],
+                needed_told: None,
                 busy_held: BTreeMap::new(),
                 never_held: BTreeMap::new(),
                 hello_link: 0,
@@ -2401,6 +2441,7 @@ impl Queue {
         // its copies are gone with it; a copy from or to it ends
         let now = crate::clock::wall_secs() as u64;
         self.copies_removed(b, st, name, now);
+        self.results_removed(b, st, name, now);
         self.relays_lost(b, st, name, now);
         Ok(())
     }

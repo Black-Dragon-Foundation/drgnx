@@ -64,6 +64,13 @@ pub struct PackJob {
     /// reads it, so it is here and not in what a runner gets.
     #[serde(default)]
     pub compiles: String,
+    /// The stage's `outputs-from`: the stage of the check whose result this one starts from. The check binds it to that
+    /// stage's job when it submits this one ([`forseti::StartFrom`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outputs_from: Option<String>,
+    /// The stage's `may-build`: it may compile over its build's result.
+    #[serde(default)]
+    pub may_build: bool,
     /// The plain substrings of its preset's `[results] compile-errors` that the last line of a red job's output holds when
     /// the tree does not compile ([`forseti::classify::last_line_says`]).
     #[serde(default)]

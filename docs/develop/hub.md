@@ -5520,6 +5520,13 @@ project's pins on a Mac (`Settings::values_everywhere`) with `sleipnir tools` ov
 account and outside any job, at `runner add` (before the probe) and at `runner check` (its session closed first, then
 dialled again); a pin that fails is logged, and its jobs wait with "`ratatoskr runner check` on the Mac installs the
 toolchains".
+A job that starts from a build's result (`forseti::StartFrom`) carries `start_on` in its placement: the runner that has the
+result (the runner where the build passed), the reasons of earlier losses and the build itself, to run it again. It is
+offered to that runner only (`WaitReason::ResultOn`). The hub tells each runner the results that jobs need (frame `results`,
+the whole set, after each `hello-ok` and at each change), and each runner says which results it has (frame `held`), which is
+what a check looks at before it uses an earlier build. A runner that refuses the offer with `ResultGone`, or that is removed,
+makes the hub run the build again as one job for all the jobs that wait for the result (`queue/results.rs`); it is a new stage
+of each of their checks. `ResultOfOtherTree` ends the job as infra.
 `net_hosts` is what a container job's network grant reaches (its cell over the caps' hosts, as its
 proxy here allows them): a runner's `start` frame carries it, and the runner's proxy allows those hosts (it pins no
 name, so `pins` stay empty). `exec/start` lost `check_machine` and the agents' semaphore:

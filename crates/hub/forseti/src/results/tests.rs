@@ -426,22 +426,16 @@ fn a_need_lasts_until_the_last_job_that_names_the_result_ended() {
 }
 
 #[test]
-fn a_check_uses_only_a_build_of_its_whole_tree_and_partition() {
-    let (old, new, dirty, gate) = (n("old"), n("new"), n("dirty"), n("gate"));
-    let past = |name, partition, key, at| Past {
-        name,
-        partition,
-        key,
-        at,
-    };
+fn a_check_uses_only_a_build_of_its_whole_tree() {
+    let (old, new, dirty) = (n("old"), n("new"), n("dirty"));
+    let past = |name, key, at| Past { name, key, at };
     let all = [
-        past(&new, "author", "tree", 3),
-        past(&old, "author", "tree", 1),
-        past(&dirty, "author", "tree+changes", 9),
-        past(&gate, "gate", "tree", 9),
+        past(&new, "tree", 3),
+        past(&old, "tree", 1),
+        past(&dirty, "tree+changes", 9),
     ];
-    assert_eq!(built_whole(all, "author", "tree"), Some(&new));
-    assert_eq!(built_whole(all, "author", "other"), None);
+    assert_eq!(built_whole(all, "tree"), Some(&new));
+    assert_eq!(built_whole(all, "other"), None);
 }
 
 #[test]

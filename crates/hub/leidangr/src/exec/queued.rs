@@ -557,6 +557,25 @@ impl Inner {
         })
     }
 
+    /// SPEC as a job that is not submitted: with no id and no inputs, since the job that builds again takes those of the
+    /// job that needs it.
+    pub(super) async fn build_job(&self, spec: ExecSpec) -> Result<BuildJob, Refusal> {
+        let spec = saman::blocking::FS
+            .run("leidangr-confine", move |b| Self::confine(b, spec))
+            .await
+            .map_err(|e| setup(format!("the job's folders are not read: {e}")))??;
+        let who = self.who_for_start(&spec).await?;
+        let place = self.placed("", &spec, &who)?;
+        let s = self.submit_of("", &spec, &who, place, None)?;
+        Ok(BuildJob {
+            session: s.session,
+            own: s.own,
+            spec: s.spec,
+            place: s.place,
+            pending: s.pending,
+        })
+    }
+
     /// The inputs of job ID, frozen for the runners that may take it, and its placement with the machine it stays on
     /// when they can't be (not a git worktree, a submodule's change). The freeze is blocking work ([`Inner::freeze_inputs`]):
     /// it never runs on a thread of the runtime.
@@ -1178,6 +1197,7 @@ pub(super) fn status_of(end: &crate::runners::job::End) -> ExecStatus {
         How::Need { .. }
         | How::NoMachine(_)
         | How::InputFailed { .. }
+        | How::BuildLost { .. }
         | How::WaitedPast { .. }
         | How::Denied(_)
         | How::Oom(_)

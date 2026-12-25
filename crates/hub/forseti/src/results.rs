@@ -42,6 +42,14 @@ impl fmt::Display for Name {
     }
 }
 
+/// A result that a runner has and that a job may start from: its build passed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldResult {
+    pub name: Name,
+    /// The whole input key of its build ([`Record::key`]).
+    pub key: String,
+}
+
 /// One folder of files, by its name in the pool.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -73,6 +81,8 @@ pub enum Gone {
     ByUser,
     /// The runner has no record of it.
     NoRecord,
+    /// The machine that has it left the fleet.
+    NoMachine,
 }
 
 impl Gone {
@@ -86,6 +96,7 @@ impl Gone {
             Gone::Evicted => "no job needed it and the disk was full",
             Gone::ByUser => "the user removed it",
             Gone::NoRecord => "the runner has no record of it",
+            Gone::NoMachine => "the machine that has it is not in the fleet any more",
         }
     }
 
@@ -157,6 +168,20 @@ pub enum Refused {
     OtherPartition,
     /// It was built from other files.
     WrongTree,
+}
+
+impl Refused {
+    /// Why the result is lost for the job that names it, so its build must run again. None: another build of the same
+    /// files does not help, since the job names a result of other files.
+    pub fn lost(self) -> Option<Gone> {
+        match self {
+            Refused::Gone(why) => Some(why),
+            // the hub offers a job only after its build passed: a runner that says otherwise lost that end
+            Refused::NotReady | Refused::Red => Some(Gone::NotFinished),
+            Refused::OtherPartition => Some(Gone::NoRecord),
+            Refused::WrongTree => None,
+        }
+    }
 }
 
 /// What happens to the results.
@@ -442,6 +467,19 @@ impl Results {
             matches!(&r.state, State::Ready { parts, .. }
                 if parts.len() >= most && parts.iter().all(|p| self.durable.contains(p)))
         })
+    }
+
+    /// The results that a job may start from, the oldest first: what the runner tells the hub.
+    pub fn held(&self) -> Vec<HeldResult> {
+        let ready = |r: &&Record| matches!(r.state, State::Ready { passed: true, .. });
+        let mut held: Vec<&Record> = self.records.iter().filter(ready).collect();
+        held.sort_by_key(|r| r.seq);
+        held.into_iter()
+            .map(|r| HeldResult {
+                name: r.name.clone(),
+                key: r.key.clone(),
+            })
+            .collect()
     }
 
     /// The parts to mount for READER, a job that names NAME: top first.

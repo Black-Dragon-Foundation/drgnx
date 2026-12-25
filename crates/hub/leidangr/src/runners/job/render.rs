@@ -64,6 +64,9 @@ fn requeue(r: &Requeue) -> std::borrow::Cow<'static, str> {
         Requeue::AfterFreeze => {
             "its attempt failed after its runner froze it; it runs once more (no fail counted)"
         }
+        Requeue::AsBuild => {
+            "its tool compiled in place of using its build's result: it runs one time more, as a build"
+        }
         Requeue::Stalled => {
             "its attempt stalled (no progress for its stall limit); it runs once more"
         }
@@ -158,6 +161,7 @@ pub fn phase(p: &Phase) -> String {
                 super::super::queue::wait_text(r)
             ),
             How::Lost(r) => format!("infra: runner {r} lost"),
+            How::BuildLost { why } => format!("infra: {why}"),
             How::HubRestarted => "infra: the jobs service restarted".into(),
             How::ProcessLost(super::phase::Lost::ProcessGone) => {
                 "infra: the jobs service restarted, and the job's process was gone. Its work can be half done: look at what it wrote, then start it again".into()

@@ -185,6 +185,13 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::OutputBusy { output } => {
             format!("every build folder of its `{output}` output is held by a running job")
         }
+        WaitReason::ResultGone { name, why } => {
+            format!("the result {name} that it starts from is gone ({}): its build runs again", why.text())
+        }
+        WaitReason::ResultOfOtherTree { name } => {
+            format!("the result {name} that it starts from was built from other files")
+        }
+        WaitReason::ResultOn(machine) => format!("its build's result is on {machine}"),
         WaitReason::OutputsUnreadable { output } => {
             format!("its runner could not read the record of its `{output}` output's folders (a disk fault)")
         }

@@ -90,6 +90,8 @@ pub(crate) const STAGE_ONLY: &[&str] = &[
     "preset",
     "outputs-pool",
     "outputs-share",
+    "outputs-from",
+    "may-build",
     "tmp",
     "split-select",
     "keep-going",
@@ -279,6 +281,12 @@ pub struct Entry {
     /// `outputs-mode = "keep" | "scratch"` (keep unless it says `scratch`): a scratch stage reads the newest pool folder of its
     /// `outputs-share` as a disposable view and owns no folder. A command artifact may say it too (its build is a view).
     pub outputs_mode: forseti::OutputsMode,
+    /// `outputs-from = "STAGE"`: the stage starts from the result that STAGE of the same check built, and from no other. It
+    /// needs STAGE too ([`JobPack`] adds that at load).
+    pub outputs_from: Option<String>,
+    /// `may-build = true` beside `outputs-from`: the stage may compile over that result. Without it the runner stops the
+    /// stage at the first unit that is not fresh, and it runs one time more as a build.
+    pub may_build: bool,
     /// An artifact's `after`: the stages that end before the artifact is built, so the pool folder it views is the one they
     /// left. Each stage that uses the artifact needs them too ([`JobPack`] adds them at load).
     pub after: Vec<String>,
@@ -975,6 +983,8 @@ fn entry(
             .map(String::from)
             .unwrap_or_default(),
         outputs_mode,
+        outputs_from: t.get("outputs-from").and_then(str_of).map(String::from),
+        may_build: t.get("may-build").and_then(|b| b.as_bool()) == Some(true),
         after: list(cx, "after"),
         tmp_disk: t.get("tmp").and_then(str_of) == Some("disk"),
         inputs,
@@ -1434,6 +1444,7 @@ fn read(text: &str, file: &str, output_keys: bool) -> Result<JobPack, Vec<LintEr
     if cx.errs.is_empty() {
         pack.refusals = cx.refusals;
         pack.add_after_needs();
+        pack.add_outputs_needs();
         Ok(pack)
     } else {
         Err(cx.all())
@@ -1491,6 +1502,17 @@ impl JobPack {
         }
     }
 
+    /// A stage that starts from another stage's result needs that stage.
+    fn add_outputs_needs(&mut self) {
+        for s in &mut self.stages {
+            if let Some(from) = s.outputs_from.clone().filter(|f| *f != s.name)
+                && !s.needs.contains(&from)
+            {
+                s.needs.push(from);
+            }
+        }
+    }
+
     /// Every name an entry, a pipeline or the gate mentions exists.
     fn check_refs(&self, cx: &mut Cx) {
         let has_stage = |n: &str| self.stages.iter().any(|s| s.name == n);
@@ -1542,6 +1564,35 @@ impl JobPack {
                         "`{}` is `outputs-mode = \"scratch\"` and names no `outputs-share`: a scratch views the folder of its share",
                         e.name
                     ),
+                );
+            }
+            if let Some(from) = &e.outputs_from {
+                let why = match self.stages.iter().find(|s| s.name == *from) {
+                    None => Some("is not a stage of the pack".to_string()),
+                    Some(s) if s.name == e.name => Some("is the stage itself".into()),
+                    // the result of a build only: a chain has no one build to run again
+                    Some(s) if s.outputs_from.is_some() => {
+                        Some("starts from another stage's result itself".into())
+                    }
+                    Some(s) if !s.outputs_pool || !e.outputs_pool => {
+                        Some("and this stage must both keep `outputs-pool`".into())
+                    }
+                    Some(s) if s.toolchain != e.toolchain => Some("has another toolchain".into()),
+                    Some(_) => None,
+                };
+                if let Some(why) = why {
+                    bad(
+                        e.line,
+                        format!(
+                            "`{}` has `outputs-from = \"{from}\"`: `{from}` {why}",
+                            e.name
+                        ),
+                    );
+                }
+            } else if e.may_build {
+                bad(
+                    e.line,
+                    format!("`{}` has `may-build` and no `outputs-from`", e.name),
                 );
             }
             for n in &e.after {

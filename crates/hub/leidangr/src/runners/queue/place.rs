@@ -822,6 +822,14 @@ impl Queue {
                 off.push(refusal(name, why, Class::Never, None));
                 continue;
             }
+            // the result that it starts from is on one machine, and no other can take its place
+            if let Some(on) = q.place.start_on.as_ref().and_then(|s| s.on.as_ref())
+                && on != name
+            {
+                let why = WaitReason::ResultOn(on.clone());
+                off.push(refusal(name, why, Class::Never, None));
+                continue;
+            }
             // it refused this job after it started one (a busy thread, slot family, island, output folder, lock, disk or
             // admission): nothing is given to it before a job finishes there, a newer state, a core more free or its new
             // link
