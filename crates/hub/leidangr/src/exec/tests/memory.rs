@@ -68,8 +68,7 @@ fn many_ended_jobs_stay_within_their_memory() {
                 .unwrap();
             ended(&r, &id).await;
             r.stop_tasks().await;
-            let r2 = r.clone();
-            blocking(b, move |b| r2.shutdown_queue(b));
+            blocking(b, move |b| r.shutdown_queue(b));
             id
         });
         let at = exec.clone();
@@ -84,8 +83,7 @@ fn many_ended_jobs_stay_within_their_memory() {
             let rest = held_mib(b).saturating_sub(before);
             let peak = status_mib(b, "VmHWM:").saturating_sub(before);
             r.stop_tasks().await;
-            let r2 = r.clone();
-            blocking(b, move |b| r2.shutdown_queue(b));
+            blocking(b, move |b| r.shutdown_queue(b));
             (rest, peak)
         });
         // how much of what is held the allocator holds with nothing in it
