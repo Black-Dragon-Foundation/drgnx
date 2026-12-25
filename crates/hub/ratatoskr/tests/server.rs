@@ -264,15 +264,19 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
                 .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
                 .collect()
         };
-        let of_the_search = |names: &[String]| {
-            let its = names.iter().filter(|n| n.ends_with(".index.ctl.sock"));
-            its.count()
+        let of_service = |names: &[String], service: &str| {
+            let suffix = format!(".{service}.ctl.sock");
+            names.iter().filter(|n| n.ends_with(&suffix)).count()
         };
         let there = names();
         assert_eq!(
-            (there.len(), of_the_search(&there)),
-            (5, 1),
-            "socket, control socket, the search's control socket, cap and lock only: {there:?}"
+            (
+                there.len(),
+                of_service(&there, "index"),
+                of_service(&there, "runners")
+            ),
+            (6, 1, 1),
+            "socket, control socket, each service's control socket, cap and lock only: {there:?}"
         );
         hub.term();
         let status = hub.wait_exit(b);
@@ -282,7 +286,12 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
             !eitri::fs::present(b, &socket),
             "the socket is removed at stop"
         );
-        assert_eq!(of_the_search(&names()), 0, "the search removes its own");
+        let left = names();
+        assert_eq!(
+            (of_service(&left, "index"), of_service(&left, "runners")),
+            (0, 0),
+            "each service removes its own"
+        );
         // the log never holds the cap
         for e in eitri::fs::read_dir(b, root.log_dir()).unwrap() {
             let log = eitri::fs::read_to_string(b, e.unwrap().path()).unwrap();
@@ -774,7 +783,7 @@ fn the_start_logs_each_of_its_phases_with_the_time_it_took() {
         for phase in [
             "the stores opened",
             "the settings read",
-            "the jobs, the disk sources and the streams opened",
+            "the disk sources and the streams opened",
             "the plugins read",
             "the gateway listens",
         ] {
@@ -966,7 +975,6 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
             "stores/work.db's writer thread",
             "work-db",
             "proc-rows",
-            "runners-queue",
             "search-projects",
             "wake:run",
             "wake:watch",
@@ -995,6 +1003,7 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
             "settings:watch",
             "streams:note",
             "service:index",
+            "service:runners",
             "browser:nevers",
             "browser:host-addrs-thread",
         ] {

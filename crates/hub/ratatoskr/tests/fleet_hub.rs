@@ -5,8 +5,9 @@
 //! ratatoskr jobs check WORKTREE 'fleet=hub:fleet::fleet_hub::'
 //! ```
 
-use crate::support::{Hub, Root};
+use crate::support::{Hub, Root, ask};
 use holl::exec::unit;
+use serde_json::json;
 use std::path::Path;
 use std::time::Duration;
 
@@ -79,6 +80,83 @@ fn a_scope_ends_a_job_past_its_time_box_with_no_hub() {
             assert!(took >= limit, "ended too early, after {took:?}");
             assert_eq!(unit::read_exit(b, d.path()), None);
         })
+    })
+    .unwrap();
+}
+
+/// What `services/list` says of the jobs service, once it runs as another process than NOT.
+fn jobs_service(b: &saman::Blocking, socket: &Path, not: u64) -> u64 {
+    skuld::wait_until("the jobs service runs", 60, || {
+        let listed = ask(b, socket, "services/list", json!({}))?;
+        let all = listed["result"]["services"].as_array()?;
+        let runners = all.iter().find(|s| s["service"] == "runners")?;
+        runners["pid"]
+            .as_u64()
+            .filter(|pid| runners["state"] == "running" && *pid != not)
+    })
+}
+
+/// The process whose command line is `sleep SECONDS`.
+fn sleeper(b: &saman::Blocking, seconds: &str) -> Option<i32> {
+    let wanted = format!("sleep\0{seconds}\0").into_bytes();
+    eitri::fs::read_dir(b, "/proc")
+        .ok()?
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
+        .find(|pid| {
+            eitri::fs::read(b, format!("/proc/{pid}/cmdline")).is_ok_and(|line| line == wanted)
+        })
+}
+
+fn read_of(b: &saman::Blocking, pid: i32, file: &str) -> String {
+    eitri::fs::read_to_string(b, format!("/proc/{pid}/{file}")).unwrap_or_default()
+}
+
+/// With systemd a job is a child in a scope of its own: the jobs service is killed two times, the job stays the same
+/// process, the service that starts next has it as running, and its stop ends it.
+#[test]
+#[ignore = "fleet"]
+fn a_job_goes_on_when_its_jobs_service_is_killed_two_times() {
+    saman::entry(|b| {
+        assert!(unit::systemd_user(b), "a user systemd (the fake runner's)");
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut hub = Hub::start_from(b, Path::new(HUB), &root, 1, &[]);
+        hub.wait_ready(b, &socket);
+        let mut pid = jobs_service(b, &socket, 0);
+        let start = json!({"argv": ["sleep", "86123"], "cwd": root.dir.path().join("h")});
+        let started = ask(b, &socket, "exec/start", start).expect("answered");
+        let id = started["result"]["id"].as_str().expect("an id").to_owned();
+        let job = skuld::wait_until("the job's process", 60, || sleeper(b, "86123"));
+        let cgroup = read_of(b, job, "cgroup");
+        assert!(
+            cgroup.contains(&unit::unit_name(&id)),
+            "not in its scope: {cgroup}"
+        );
+        assert_ne!(read_of(b, job, "oom_score_adj").trim(), "500");
+        let status = |b: &saman::Blocking| {
+            let said = ask(b, &socket, "exec/get", json!({"id": id}))?;
+            said["result"]["status"].as_str().map(str::to_owned)
+        };
+        for kill in 1..=2 {
+            let gone = i32::try_from(pid).expect("a pid");
+            // SAFETY: a signal to the process that the hub names as its jobs service; no memory is touched
+            assert_eq!(unsafe { libc::kill(gone, libc::SIGKILL) }, 0);
+            pid = jobs_service(b, &socket, pid);
+            skuld::wait_until("the job runs on", 60, || {
+                (status(b).as_deref() == Some("running")).then_some(())
+            });
+            assert_eq!(
+                sleeper(b, "86123"),
+                Some(job),
+                "kill {kill}: another process"
+            );
+        }
+        let stopped = ask(b, &socket, "exec/stop", json!({"id": id})).expect("answered");
+        assert!(stopped["result"].is_object(), "{stopped}");
+        skuld::wait_until("the job's process is gone", 60, || {
+            sleeper(b, "86123").is_none().then_some(())
+        });
+        hub.end(b);
     })
     .unwrap();
 }

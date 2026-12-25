@@ -420,6 +420,17 @@ fn services_run(b: &saman::Blocking, socket: &Path) -> bool {
 
 /// What `services/list` says to a user of the hub at SOCKET; none when the hub does not answer now.
 fn services(b: &saman::Blocking, socket: &Path) -> Option<Vec<Value>> {
+    let listed = ask(b, socket, "services/list", json!({}))?;
+    listed["result"]["services"].as_array().cloned()
+}
+
+/// A user's connection to the hub at SOCKET on which METHOD with PARAMS is sent, as id 1, and no answer read yet.
+pub fn send(
+    b: &saman::Blocking,
+    socket: &Path,
+    method: &str,
+    params: Value,
+) -> Option<BufReader<std::os::unix::net::UnixStream>> {
     use runstav::proof;
     let mut stream = eitri::socket::connect_unix(b, socket).ok()?;
     stream.set_read_timeout(Some(FAILED_AFTER)).ok()?;
@@ -438,7 +449,16 @@ fn services(b: &saman::Blocking, socket: &Path) -> Option<Vec<Value>> {
     )
     .ok()?;
     answer(&mut reader, 0)?.get("result")?;
-    writeln!(stream, "{}", json!({"id": 1, "method": "services/list"})).ok()?;
-    let listed = answer(&mut reader, 1)?;
-    listed["result"]["services"].as_array().cloned()
+    writeln!(
+        stream,
+        "{}",
+        json!({"id": 1, "method": method, "params": params})
+    )
+    .ok()?;
+    Some(reader)
+}
+
+/// The hub's answer to METHOD with PARAMS from a user; none when the hub does not answer now.
+pub fn ask(b: &saman::Blocking, socket: &Path, method: &str, params: Value) -> Option<Value> {
+    answer(&mut send(b, socket, method, params)?, 1)
 }
