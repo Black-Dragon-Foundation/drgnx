@@ -475,7 +475,7 @@ impl Queue {
         b: &saman::Blocking,
         st: &mut Core,
         id: &str,
-        by: &str,
+        by: impl Into<jb::By>,
         now: u64,
     ) -> villa::Result<Phase> {
         let j = st
@@ -489,7 +489,7 @@ impl Queue {
             )));
         }
         let stop = jb::Stop {
-            by: by.to_string(),
+            by: by.into(),
             at: now,
         };
         let ctx = st.ctx_for(now, id);
@@ -504,6 +504,22 @@ impl Queue {
             .ok_or_else(|| villa::Error::not_found(format!("no job {id} in the queue")))?;
         st.ask_place();
         Ok(phase)
+    }
+
+    /// Stops the jobs whose tree does not compile by the word of another stage of their check, after the commit that says it
+    /// (`job::check::early_stops`). One that ended meanwhile has its own end.
+    pub(super) fn stop_early(&self, b: &saman::Blocking, st: &mut Core, now: u64) {
+        for (id, by) in st.store.early_stops() {
+            if st.job(&id).is_none_or(|j| j.phase.ended().is_some()) {
+                continue;
+            }
+            if let Err(e) = self.stop_in(b, st, &id, by, now) {
+                tracing::warn!(
+                    "runners: job {id} goes on, its stop failed: {}",
+                    e.message()
+                );
+            }
+        }
     }
 
     /// The cloud machine of RUNNER is gone (the sweeper ended it, or the cap did): its open attempts requeue at once,

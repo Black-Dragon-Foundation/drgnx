@@ -56,17 +56,17 @@ impl Pool {
     }
 
     /// The folder to borrow in K's partition, held shared; the partition's lock is taken for the choice only. What the
-    /// file system does is probed before the lock, and a view's stack is mounted after it: no borrow of the partition
-    /// waits for a probe's process or a mount (audit, `select`).
+    /// file system does (FACTS, [`Pool::share_facts`]) is probed by the caller before the lock, and a view's stack is mounted
+    /// after it: no borrow of the partition waits for a probe's process or a mount (audit, `select`).
     pub(super) fn select(
         &self,
         b: &saman::Blocking,
+        facts: crate::sync::share::Probed,
         k: &PoolSlot,
         worktree: &str,
         who: (&str, &str, LeaseKind),
         tree: &[(String, String)],
     ) -> Result<Picked, BorrowError> {
-        let facts = self.share_facts(b);
         let view = match self.choose(b, k, worktree, who, tree, (facts, facts.stack))? {
             Chosen::Folder(p) => return Ok(p),
             Chosen::View(v) => v,

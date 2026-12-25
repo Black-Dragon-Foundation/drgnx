@@ -25,7 +25,7 @@ pub mod writer;
 
 pub use passes::{Evidence, StageRef, UnitResult};
 pub use phase::{
-    CacheStats, Class, End, Failure, Found, Held, How, Job, Kind, Lost, Phase, Proc, RED_ENDS,
+    By, CacheStats, Class, End, Failure, Found, Held, How, Job, Kind, Lost, Phase, Proc, RED_ENDS,
     RedEnd, Refusal, Requeue, Room, Site, Stop, Why, tail_of,
 };
 pub use publish::{Cmd, Outcome, STORE};

@@ -290,6 +290,8 @@ pub struct Pool {
     merge: forseti::settle::Settings,
     /// What the acts of a look left as it was, each with its folder id; the look takes it.
     left: Vec<(String, Left)>,
+    /// How long the last borrow's probe of the file system took ([`Pool::take_probed`]).
+    probed: Option<forseti::phase_row::PhaseRow>,
 }
 
 /// Why a look ([`Pool::settle_writable`], [`Pool::settle_facts`], [`Pool::comes_soon`]) left a folder as it was: each answer
@@ -419,7 +421,13 @@ impl Pool {
             stack_probe: Some(0),
             merge: forseti::settle::Settings::default(),
             left: vec![],
+            probed: None,
         })
+    }
+
+    /// The phase row of the last borrow's probe (`outputs-probe`, a part of `outputs-borrow`), once.
+    pub fn take_probed(&mut self) -> Option<forseti::phase_row::PhaseRow> {
+        self.probed.take()
     }
 
     /// The pool with a plain copy allowed up to COPY_CAP bytes where the file system neither clones nor overlays
@@ -520,12 +528,17 @@ impl Pool {
         let share = if share.is_empty() { stage } else { share };
         let mut order: Vec<&(PoolSlot, OutputDecl)> = wants.iter().collect();
         order.sort_by(|a, b| a.0.output.cmp(&b.0.output));
+        // one probe for all the outputs: they are on one file system
+        let lap = stund::Lap::start();
+        let facts = self.share_facts(b2);
+        let row = crate::jobs::phases::row(forseti::phase_row::name::OUTPUTS_PROBE, &lap);
+        self.probed = Some(row);
         let mut picked = vec![];
         for (k, d) in order {
             picked.push((
                 k,
                 d,
-                self.select(b2, k, worktree, (stage, share, kind), tree)?,
+                self.select(b2, facts, k, worktree, (stage, share, kind), tree)?,
             ));
         }
         let now = epoch_s();

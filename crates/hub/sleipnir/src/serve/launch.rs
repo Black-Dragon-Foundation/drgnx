@@ -214,9 +214,9 @@ impl Ctx {
             annall::eline!("sleipnir serve: the timing island: {e}");
         }
         let borrow = stund::Lap::start();
-        let lent = match src.as_ref() {
+        let (lent, probed) = match src.as_ref() {
             Ok(s) => match self.lend(b, &dir, &meta, s, tree, waits_since) {
-                Ok(lent) => lent,
+                Ok(done) => done,
                 Err(reason) => {
                     // the slot first: the attempt's folder holds the note of it
                     drop(slot_held);
@@ -224,9 +224,12 @@ impl Ctx {
                     return Started::GivenBack(reason, waits_since);
                 }
             },
-            Err(_) => None,
+            Err(_) => (None, None),
         };
-        note_phase(b, &dir, name::OUTPUTS_BORROW, &borrow);
+        let borrow = phases::row(name::OUTPUTS_BORROW, &borrow);
+        if let Err(e) = phases::note_all(b, &dir, probed.into_iter().chain([borrow])) {
+            annall::eline!("sleipnir serve: the phase of the output folders: {e}");
+        }
         let pooled: Vec<crate::sync::outputs::Pooled> = lent
             .iter()
             .flat_map(|p| p.leases.iter().map(crate::sync::outputs::Lease::pooled))

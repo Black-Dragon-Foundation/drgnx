@@ -95,6 +95,7 @@ pub(crate) const STAGE_ONLY: &[&str] = &[
     "keep-going",
     "scope-from",
     "scope-features",
+    "compiles",
     "units",
     "key-extra-deps",
     "key-whole-tree",
@@ -305,6 +306,9 @@ pub struct Entry {
     pub closure: Vec<String>,
     /// How many words the reader put before the stage's own command in `run` (`deps`, `prune`).
     pub wrapped: usize,
+    /// `compiles = "WORD"`: stages of one check with the same word compile the same code for the same platform, so when one
+    /// does not compile the others stop. Empty: none named. Not in the stage's key.
+    pub compiles: String,
     /// The entry as the file wrote it.
     pub raw: Canon,
     /// The line it starts on.
@@ -988,6 +992,7 @@ fn entry(
         pinned: t.get("pinned").and_then(str_of).map(String::from),
         closure: list(cx, "closure"),
         wrapped: 0,
+        compiles: String::new(),
         raw: like_canon(cx, t),
         line: cx.line(span),
     };
@@ -1344,6 +1349,7 @@ fn read(text: &str, file: &str, output_keys: bool) -> Result<JobPack, Vec<LintEr
     }
     crate::deps::expand(&mut cx, &mut stages, &mut artifacts);
     crate::used::expand(&mut cx, &mut stages);
+    crate::compiles::take(&mut cx, &mut stages);
     let mut pipelines = vec![];
     if let Some(p) = root.get("pipelines").and_then(|t| t.as_table_like()) {
         for (n, it) in p.iter() {

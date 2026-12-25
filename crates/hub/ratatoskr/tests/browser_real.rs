@@ -61,7 +61,7 @@ const FULL: Kind = Kind {
 static SERIAL: saman::Serial = saman::Serial::new();
 
 fn mock() -> PathBuf {
-    Path::new(RATATOSKR).with_file_name("ratatoskr-mock")
+    skuld::workspace_bin("ratatoskr-mock", None, None)
 }
 
 /// Asked for (`DRGNX_TEST_REAL_BROWSER=1`), and everything it needs is here; asked for but missing is a failure.

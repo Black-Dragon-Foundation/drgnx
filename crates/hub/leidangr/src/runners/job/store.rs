@@ -622,6 +622,16 @@ impl Store {
         self.untold.clone()
     }
 
+    /// The jobs whose tree does not compile by the word of another stage of their check, once ([`super::check::early_stops`]).
+    pub fn early_stops(&self) -> Vec<(String, super::phase::By)> {
+        self.shared.take_stops()
+    }
+
+    /// Whether [`Store::early_stops`] has a job.
+    pub fn has_early_stops(&self) -> bool {
+        self.shared.has_stops()
+    }
+
     /// Whether a check ended and was not told (the writer's, after an ack).
     pub fn has_ended_checks(&self) -> bool {
         !self.untold.is_empty() || self.shared.has_ended()

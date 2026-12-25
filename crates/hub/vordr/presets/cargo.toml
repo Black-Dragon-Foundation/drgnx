@@ -45,10 +45,18 @@ while [ "$n" -gt 0 ]; do
   set -- "$@" "$a"
 done
 [ $dashed = 1 ] || set -- "$@" --message-format json-render-diagnostics
-{ "$REAL_CARGO" "$sub" -v "$@" 2>&1 1>&3 | { grep --line-buffered -E -v '^ +(Running|Fresh) ' || true; } >&2; } 3>&1 | jq -r --arg re "$UNIT_RE" 'select(.reason == "compiler-artifact" or .reason == "build-script-executed") | ((.filenames // [])[], (.out_dir // empty)) | scan($re) | "-" + .[1:]' >> "$USED_UNITS"
+rc=0
+{ "$REAL_CARGO" "$sub" -v "$@" 2>&1 1>&3 | tee "$CARGO_SAID" | { grep --line-buffered -E -v '^ +(Running|Fresh) ' || true; } >&2; } 3>&1 | jq -r --arg re "$UNIT_RE" 'select(.reason == "compiler-artifact" or .reason == "build-script-executed") | ((.filenames // [])[], (.out_dir // empty)) | scan($re) | "-" + .[1:]' >> "$USED_UNITS" || rc=$?
+# the last line of a job whose tree does not compile says so (`compile-errors` below). A lint that is denied also ends with
+# `could not compile`, so clippy must have shown an error with a code
+if [ "$rc" != 0 ] && grep -Eq '^error: could not compile .* due to ' "$CARGO_SAID" &&
+  { [ "$sub" != clippy ] || grep -Eq '^error\[E[0-9]+\]' "$CARGO_SAID"; }; then
+  echo "drgnx: this tree does not compile" >&2
+fi
+exit "$rc"
 EOF
 chmod +x "$shim/cargo"
-PATH="$shim:$PATH" REAL_CARGO="$real" USED_UNITS="$t/used-units" UNIT_RE="[-/]$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x" exec "$@"
+PATH="$shim:$PATH" REAL_CARGO="$real" USED_UNITS="$t/used-units" CARGO_SAID="$shim/said" UNIT_RE="[-/]$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x" exec "$@"
 '''
 
 [outputs.target]
@@ -85,6 +93,8 @@ dialect = "args:--package={name}"
 [results]
 parser = "junit"
 report = "target/nextest/ci/junit.xml"
+# the last line of a red job (`used-report` writes it): the tree does not compile, so the stages of the same `compiles` stop
+compile-errors = ["drgnx: this tree does not compile"]
 
 # The crates a stage builds with, offline (`deps = true`): `cargo vendor` writes every locked crate unpacked beside a
 # `vendor-config.toml`; a stage reads them as a `cow` CARGO_HOME, whose `config.toml` (written by `prepare`, with the
