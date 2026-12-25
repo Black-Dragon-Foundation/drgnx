@@ -226,7 +226,7 @@ SIGKILLs every one: the verdict is `oom` (the kill counts as the job's own OOM, 
 `result.json`'s `mem_overshoot_mib` records the peak past the grant for every Mac job (none on Linux, where the kernel
 caps it). A Mac has no job helper (no keys; job-exec serves the proxy), so job-exec also runs the disk watch (`linux::disk`,
 every 10 s, `disk-start` written before the command): below the floor, the running job that grew most is stopped
-`infra: disk`. **The sweep**: setsid loses launchd's group cleanup, so a Mac's `cleanup` (at start and after each job)
+`infra: disk` (a job over the result of a build only below half of the floor). **The sweep**: setsid loses launchd's group cleanup, so a Mac's `cleanup` (at start and after each job)
 first SIGKILLs the runner user's processes whose marker names this hub and an attempt that no longer runs
 (`memwatch::strays`); another hub's are left alone.
 
@@ -593,8 +593,10 @@ with it. Nothing outlives the job, so no daemon is left behind, and `serve` may 
 - watches the runner folder's disk every 10 s (`linux::disk`, which a Mac's job-exec runs itself). Below the stop floor (the policy's
   `forseti::disk::policy::DiskPolicy::stop_floor`) the job that grew most since its start is stopped: its helper writes
   `kill_reason("infra: disk")` and kills its container. A job's growth is its attempt folder's size less its size
-  when its helper started (`disk-start`); every helper sums the same running attempts, so only one acts per reading
-  and they agree which. In a test build the floor reads the folder's `test-machine.json` too.
+  when its helper started (`disk-start`), and what it wrote in its own parts under `parts/`; every helper sums the same
+  running attempts, so only one acts per reading and they agree which. A job that starts from the result of a build is
+  stopped only below half of the floor, and after every other job (`forseti::disk::hold::to_stop`): admission lets it
+  start there too, and its end frees the result. The line in the job's log gives the free space and the floor. In a test build the floor reads the folder's `test-machine.json` too.
 
 Its socket appears at once (bound under a temporary name, then renamed); then it writes `helper.pid` and prints
 `ready <pid>`. Its own messages go to `D/helper.log`, never a key's value.

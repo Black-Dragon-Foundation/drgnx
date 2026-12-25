@@ -28,6 +28,8 @@ use std::time::Duration;
 
 /// The spec's file name in the attempt's folder.
 pub const SPEC: &str = "job.json";
+/// The attempt's record, which `serve` writes.
+pub const META: &str = "attempt.json";
 /// The kill reason's file name.
 pub const KILL_REASON: &str = "kill_reason";
 /// The state logs' start offsets.

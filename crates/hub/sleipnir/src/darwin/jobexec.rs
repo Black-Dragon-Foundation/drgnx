@@ -308,7 +308,9 @@ fn watch(
             && let (Some(p), Some(r)) = (&probe, &root)
         {
             // writes the kill reason when it is this job's to stop; the check below stops it
-            disk::check(b, p, r, dir, None);
+            if let Some(line) = disk::check(b, p, r, dir, None) {
+                tracing::warn!("{line}");
+            }
         }
         if tick.is_multiple_of(every) {
             let s = memwatch::scan(b, me, sid, born, marker);

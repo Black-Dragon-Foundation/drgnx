@@ -73,6 +73,21 @@ pub fn dir_of(root: &Path, p: &Part) -> PathBuf {
     root.join(PARTS).join(&p.0)
 }
 
+/// The bytes that the attempt ATTEMPT (`JOB.N`, the name of its folder) wrote in its own parts so far.
+pub fn written(b: &saman::Blocking, root: &Path, attempt: &str) -> u64 {
+    let Ok(all) = eitri::fs::read_dir(b, root.join(PARTS)) else {
+        return 0;
+    };
+    all.flatten()
+        .filter(|e| {
+            let name = e.file_name();
+            let of = name.to_str().and_then(|n| n.strip_prefix(attempt));
+            of.is_some_and(|rest| rest.starts_with('.') && !rest.contains(".flat"))
+        })
+        .map(|e| crate::linux::disk::size(b, &e.path().join(FILES)))
+        .sum()
+}
+
 fn io_err(what: &str, e: impl std::fmt::Display) -> villa::Error {
     villa::Error::io(format!("the results of builds: {what}: {e}"))
 }

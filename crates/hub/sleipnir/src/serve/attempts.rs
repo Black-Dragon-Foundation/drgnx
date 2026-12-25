@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub const META: &str = "attempt.json";
+pub use crate::linux::jobexec::META;
 pub const LOG: &str = "log";
 
 /// Whether the hub's list NAMED names R: the whole reference, the nonce included, never the job's id and attempt alone.

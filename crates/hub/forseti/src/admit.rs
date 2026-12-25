@@ -1,7 +1,7 @@
 //! Admission's machine checks: the rules of a start that no memory or pressure figure decides. The runner's controller
 //! (`crate::control`) decides memory, CPU and pressure (the allocator design, 5.3); this decides the rest.
 
-use crate::disk::hold::disk_hold;
+use crate::disk::hold::{disk_hold, floor_of};
 use crate::model::{Job, Lane, Limits, MachineState, WaitReason};
 
 /// The timing lane (design §5.6): an island run needs the machine's island, free; a whole-machine run needs the
@@ -63,12 +63,10 @@ fn disk(job: &Job, m: &MachineState, limits: &Limits) -> Result<(), WaitReason> 
         }
     }
     // the stop floor stays free after the job's need and the need of the jobs admitted before it that have not written
-    // yet; the floor is the runner's policy (`limits.disk_stop_gb`), a pass that runs holds nothing. A job over the
-    // result of a build may use half of the floor: its end lets the result go, so where only needed results are left it is
-    // what frees the disk
+    // yet; the floor is the runner's policy (`limits.disk_stop_gb`), a pass that runs holds nothing
     let mib = |gib: u64| gib.saturating_mul(1024);
     let over_a_result = job.spec.derived.start_from.is_some();
-    let stop = mib(limits.disk_stop_gb) / if over_a_result { 2 } else { 1 };
+    let stop = floor_of(mib(limits.disk_stop_gb), over_a_result);
     match disk_hold(
         mib(m.disk_free_gb),
         mib(u64::from(job.spec.disk_gib)),

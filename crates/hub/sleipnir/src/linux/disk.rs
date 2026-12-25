@@ -1,15 +1,17 @@
 //! A job's disk watch (the job helper's on Linux, job-exec's on a Mac): every [`EVERY`] it reads the runner folder's
 //! free space; below the stop floor `S` (the disk policy's `stop-floor`, [`stop_floor`]) the job that grew most since
-//! its start is stopped with `kill_reason("infra: disk")`.
+//! its start is stopped with `kill_reason("infra: disk")`. A job over the result of a build is stopped only below half of
+//! `S` and after every other job ([`forseti::disk::hold::to_stop`]): its end is what frees that result.
 //!
 //! Each running job's helper does the same sum over the runner's `jobs/` folder: a job's growth is its attempt
-//! folder's size now less its size when its helper started (`disk-start`), over the attempts that have a start record
-//! and no `result.json`. Only the helper of the job that grew most acts, so one job is stopped per reading, and every
+//! folder's size now less its size when its helper started (`disk-start`), and what it wrote in its own parts of the
+//! results of builds, over the attempts that have a start record and no `result.json`. Only the helper of the job that grew most acts, so one job is stopped per reading, and every
 //! helper agrees which (ties go to the first folder by name).
 
 use crate::jobs::result::RESULT;
 use crate::linux::jobexec::{self, KILL_REASON};
 use forseti::classify::infra;
+use forseti::disk::hold;
 use jord::linux::probe::Probe;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -66,8 +68,15 @@ pub fn over_cap(b: &saman::Blocking, dir: &Path) -> bool {
     }
 }
 
-/// The running attempt under `<root>/jobs/` that grew most.
-pub fn grew_most(b2: &saman::Blocking, root: &Path) -> Option<PathBuf> {
+/// Whether the attempt in DIR starts from the result of a build, by its record.
+fn over_a_result(b: &saman::Blocking, dir: &Path) -> bool {
+    let text = eitri::fs::read(b, dir.join(jobexec::META)).unwrap_or_default();
+    let meta: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+    !meta["spec"]["derived"]["start_from"].is_null()
+}
+
+/// The running attempt under `<root>/jobs/` that the disk with FREE bytes left and the stop floor STOP stops now.
+pub fn to_stop(b2: &saman::Blocking, root: &Path, free: u64, stop: u64) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = eitri::fs::read_dir(b2, root.join("jobs"))
         .ok()?
         .flatten()
@@ -75,24 +84,27 @@ pub fn grew_most(b2: &saman::Blocking, root: &Path) -> Option<PathBuf> {
         .filter(|p| eitri::fs::is_dir(b2, p))
         .collect();
     dirs.sort();
-    let mut best: Option<(u64, PathBuf)> = None;
+    let mut jobs = vec![];
     for d in dirs {
-        if let Some(g) = growth(b2, &d)
-            && best.as_ref().is_none_or(|(b, _)| g > *b)
-        {
-            best = Some((g, d));
+        if let Some(own) = growth(b2, &d) {
+            let attempt = d.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            let by = own + crate::sync::results::written(b2, root, attempt);
+            let over_a_result = over_a_result(b2, &d);
+            jobs.push((d, hold::Grown { by, over_a_result }));
         }
     }
-    best.map(|(_, d)| d)
+    let grown: Vec<hold::Grown> = jobs.iter().map(|(_, g)| *g).collect();
+    let at = hold::to_stop(free, stop, &grown)?;
+    Some(jobs.swap_remove(at).0)
 }
 
-/// The runner folder's filesystem is below the stop floor `S` ([`stop_floor`]), as PROBE reads it (a test build's facts
-/// file included).
-pub fn below_floor(b: &saman::Blocking, probe: &Probe) -> io::Result<bool> {
+/// The free bytes of the runner folder's filesystem and its stop floor `S` ([`stop_floor`]), as PROBE reads them (a test
+/// build's facts file included).
+fn free_and_floor(b: &saman::Blocking, probe: &Probe) -> io::Result<(u64, u64)> {
     const GB: u64 = 1_000_000_000;
     let d = probe.disk_seen(b)?;
     let floor = stop_floor(b, &probe.folder, d.size_gb.saturating_mul(GB));
-    Ok(d.free_gb.saturating_mul(GB) < floor)
+    Ok((d.free_gb.saturating_mul(GB), floor))
 }
 
 /// The stop floor `S` of the runner folder ROOT on a disk of TOTAL bytes: the register's policy (the hub's), else the
@@ -109,32 +121,46 @@ pub fn stop_floor(b: &saman::Blocking, root: &Path, total: u64) -> u64 {
     }
 }
 
-/// One reading: below the floor, and DIR's job grew most, it is stopped (its reason first, then its container).
-/// True when it stopped DIR's job.
+/// One reading: when DIR's job is the one to stop ([`to_stop`]), it is stopped (its reason first, then its container). The
+/// line for its log when it stopped DIR's job.
 pub fn check(
     b: &saman::Blocking,
     probe: &Probe,
     root: &Path,
     dir: &Path,
     container: Option<&str>,
-) -> bool {
+) -> Option<String> {
     if eitri::fs::present(b, dir.join(KILL_REASON)) {
-        return false;
+        return None;
     }
     // over its own cap the job is stopped whatever the disk's free space; below the floor, the one that grew most
-    let reason = if over_cap(b, dir) {
-        format!("infra: {}: over the job's disk_gib", infra::DISK)
+    let (reason, line) = if over_cap(b, dir) {
+        (
+            format!("infra: {}: over the job's disk_gib", infra::DISK),
+            "this job wrote more than its disk_gib: stopped (infra: disk)".to_string(),
+        )
     } else {
-        if !below_floor(b, probe).unwrap_or(false) {
-            return false;
+        let (free, floor) = free_and_floor(b, probe).ok()?;
+        if free >= floor {
+            return None;
         }
-        let Some(most) = grew_most(b, root) else {
-            return false;
-        };
+        let most = to_stop(b, root, free, floor)?;
         if eitri::fs::canonicalize(b, &most).ok() != eitri::fs::canonicalize(b, dir).ok() {
-            return false;
+            return None;
         }
-        format!("infra: {}", infra::DISK)
+        let gb = |n: u64| n as f64 / 1e9;
+        let under = match over_a_result(b, dir) {
+            true => "half of the stop floor, and no build is left to stop",
+            false => "the stop floor",
+        };
+        (
+            format!("infra: {}", infra::DISK),
+            format!(
+                "the disk has {:.1} GB free, under {under} ({:.1} GB): this job wrote most and is stopped (infra: disk)",
+                gb(free),
+                gb(floor)
+            ),
+        )
     };
     // the job is going down either way: a reason or a kill that did not take is only worth a line
     if let Err(e) = jobexec::kill_reason(b, dir, &reason) {
@@ -151,7 +177,7 @@ pub fn check(
     {
         tracing::warn!(error = %e, "the disk watch could not kill the container");
     }
-    true
+    Some(line)
 }
 
 #[cfg(target_os = "linux")]
@@ -171,12 +197,8 @@ pub fn watch(b2: &saman::Blocking, root: PathBuf, dir: PathBuf, container: Optio
         };
         loop {
             stund::sleep_blocking(EVERY);
-            if check(b, &probe, &root, &dir, container.as_deref()) {
-                crate::helper::say(
-                    b,
-                    &dir,
-                    "below the disk floor, this job grew most: stopped (infra: disk)",
-                );
+            if let Some(line) = check(b, &probe, &root, &dir, container.as_deref()) {
+                crate::helper::say(b, &dir, &line);
             }
         }
     });
@@ -227,21 +249,21 @@ mod tests {
             .unwrap();
             // b's start record counts against it; the record itself is in its size
             assert_eq!(growth(b2, &a), Some(1000 + 1));
-            assert_eq!(grew_most(b2, t.path()), Some(b.clone()));
+            assert_eq!(to_stop(b2, t.path(), 0, 9), Some(b.clone()));
             eitri::replace_file(
                 b2,
                 std::path::Path::new(&b.join(DISK_START)),
                 "4000".as_bytes(),
             )
             .unwrap();
-            assert_eq!(grew_most(b2, t.path()), Some(b));
+            assert_eq!(to_stop(b2, t.path(), 0, 9), Some(b));
             eitri::replace_file(
                 b2,
                 std::path::Path::new(&jobs.join("b2.1").join(DISK_START)),
                 "4999".as_bytes(),
             )
             .unwrap();
-            assert_eq!(grew_most(b2, t.path()), Some(a));
+            assert_eq!(to_stop(b2, t.path(), 0, 9), Some(a));
         })
         .unwrap();
     }
@@ -354,14 +376,15 @@ mod tests {
                 .unwrap()
             };
             free(21);
-            assert!(!check(b, &probe, root, &big, None), "above the floor");
+            assert_eq!(check(b, &probe, root, &big, None), None, "above the floor");
             assert!(!eitri::fs::present(b, big.join(KILL_REASON)));
             free(19);
-            assert!(
-                !check(b, &probe, root, &small, None),
+            assert_eq!(
+                check(b, &probe, root, &small, None),
+                None,
                 "not the one that grew most"
             );
-            assert!(check(b, &probe, root, &big, None));
+            assert!(check(b, &probe, root, &big, None).is_some());
             let reason = eitri::read_string(
                 b,
                 std::path::Path::new(&big.join(KILL_REASON)),
@@ -370,6 +393,67 @@ mod tests {
             .unwrap();
             assert_eq!(reason.trim(), format!("infra: {}", infra::DISK));
             assert!(!eitri::fs::present(b, small.join(KILL_REASON)));
+        })
+        .unwrap();
+    }
+
+    /// [D] A build and the tests over a result, with the free space between half of the floor (20 GB) and the floor: the
+    /// build is stopped, by what it wrote in its part, and the tests go on to their end. Under half they are stopped too,
+    /// and the line says so.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn between_half_the_floor_and_the_floor_only_a_build_is_stopped() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let probe = Probe {
+                name: "runner".into(),
+                proc_root: root.join("proc"),
+                sys_root: root.join("sys"),
+                manager: root.join("manager"),
+                runtime_dir: root.join("run"),
+                folder: root.to_path_buf(),
+                slice_root: "t".into(),
+            };
+            let put = |at: PathBuf, text: &[u8]| {
+                eitri::fs::create_dir_all(b, at.parent().unwrap()).unwrap();
+                eitri::replace_file(b, &at, text).unwrap();
+            };
+            let mk = |n: &str, start_from: &str, wrote: usize| {
+                let d = root.join("jobs").join(n);
+                put(d.join(DISK_START), b"0");
+                let meta = format!(r#"{{"spec": {{"derived": {{{start_from}}}}}}}"#);
+                put(d.join(jobexec::META), meta.as_bytes());
+                put(
+                    root.join(format!("parts/{n}.target/files/out")),
+                    &vec![1u8; wrote],
+                );
+                d
+            };
+            let build = mk("b1.1", "", 500);
+            let other = mk("b2.1", "", 100);
+            let tests = mk("t1.1", r#""start_from": {"job": "b0", "key": "k"}"#, 9000);
+            let free = |gb: u64| {
+                put(
+                    root.join(jord::linux::probe::TEST_MACHINE),
+                    format!(r#"{{"disk_free_gb": {gb}, "disk_total_gb": 1000}}"#).as_bytes(),
+                )
+            };
+            let looks = |dir: &Path| check(b, &probe, root, dir, None);
+            free(15);
+            assert_eq!(looks(&tests), None);
+            assert_eq!(looks(&other), None, "the other build wrote more");
+            assert!(looks(&build).is_some());
+            for d in [&build, &other] {
+                put(d.join(RESULT), b"{}");
+            }
+            assert_eq!(looks(&tests), None, "it goes on, though it wrote most");
+            free(9);
+            let line = looks(&tests).expect("under half");
+            assert!(
+                line.contains("9.0 GB free, under half of the stop floor"),
+                "{line}"
+            );
         })
         .unwrap();
     }
