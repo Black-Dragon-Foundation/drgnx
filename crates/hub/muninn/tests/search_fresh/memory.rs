@@ -32,40 +32,24 @@ fn wide_ident() -> Identity {
     Identity::new(r, "wide")
 }
 
-struct Wide(Identity);
-
-impl Source for Wide {
-    fn id(&self) -> &str {
-        "wide"
-    }
-    fn kind(&self) -> SourceKind {
-        SourceKind::LocalEngine
-    }
-    fn identity(&self) -> Option<Identity> {
-        Some(self.0.clone())
-    }
-    fn may_send_text(&self) -> bool {
-        true
-    }
-    fn max_batch(&self) -> usize {
-        256
-    }
-    fn lookup<'a>(
-        &'a self,
-        _kind: KeyKind,
-        keys: &'a [[u8; 32]],
-    ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
-        Box::pin(async move { Ok(vec![None; keys.len()]) })
-    }
-    fn embed<'a>(
-        &'a self,
-        items: &'a [Item],
-        _overriding: bool,
-    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        Box::pin(async move { Ok(items.iter().map(|(_, _, t)| wide(t)).collect()) })
-    }
-    fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {
-        Box::pin(async move { Ok(self.0.clone()) })
+/// Gives every chunk and path of P its vector, written straight into CACHE: no engine and no tier 2, so the numbers are
+/// those of the data. How many it wrote.
+async fn fill(p: &Project, cache: &hrafn::VectorCache) -> usize {
+    let mut written = 0;
+    loop {
+        let todo = hrafn::missing(p.store(), cache, 500).await.unwrap();
+        if todo.is_empty() {
+            return written;
+        }
+        written += todo.len();
+        for kind in [KeyKind::Chunk, KeyKind::Path] {
+            let rows: Vec<([u8; 32], Vec<f32>)> = todo
+                .iter()
+                .filter(|(k, ..)| *k == kind)
+                .map(|(_, key, text)| (*key, wide(text)))
+                .collect();
+            cache.put(kind, WIDE as u32, &rows).await.unwrap();
+        }
     }
 }
 
@@ -191,23 +175,10 @@ fn measure(files: usize) {
             p.refresh_now().await.unwrap();
             step(since.elapsed(), format!("after the index {:?}", held(b)));
             let id = wide_ident();
-            p.add_sources(vec![Arc::new(Wide(id.clone()))]);
             let from = stund::real::instant();
-            let mut told = 0;
-            loop {
-                let s = p.status().borrow().clone();
-                if from.elapsed().as_secs() / 10 > told {
-                    told = from.elapsed().as_secs() / 10;
-                    step(since.elapsed(), format!("{} vectors so far: {:?}", s.embedded, held(b)));
-                }
-                if s.embedded > 0 && s.tier2 == Tier2::Idle {
-                    step(since.elapsed(), format!("{} chunk vectors in {:?}: {:?}", s.embedded, from.elapsed(), held(b)));
-                    break;
-                }
-                assert!(from.elapsed() < Duration::from_secs(600), "tier 2 never ended: {s:?}");
-                clock::advance(Duration::from_millis(100)).await;
-                stund::real::sleep(Duration::from_millis(20)).await;
-            }
+            let written = fill(&p, &p.cache(&id).await.unwrap()).await;
+            assert!(written > 0, "no key wants a vector: {:?}", p.status().borrow().clone());
+            step(since.elapsed(), format!("{written} vectors written in {:?}: {:?}", from.elapsed(), held(b)));
             let (first, hits) = timed_ask(&p, &id).await;
             step(since.elapsed(), format!("first question {first:?} ({hits} hits): {:?}", held(b)));
             let (second, _) = timed_ask(&p, &id).await;
