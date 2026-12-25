@@ -115,7 +115,10 @@ then.
 and no question on an older state; in a long run of writes that moment does not come, and a first pass over 175,000 files
 left a log of 34 GB. So a commit that leaves the log at the limit asks for a cut:
 - `PASSIVE` checkpoints copy most of the log back, and the writes go on.
-- Then one `TRUNCATE` holds the writes of the store: no commit comes, it copies the small rest, and waits 50 ms at most
+- Then the database file is flushed (`flush` in `urdr/src/sync.rs`, on SQLite's own handle of the file), and the writes still
+  go on. SQLite flushes it in a `PASSIVE` only when no commit came meanwhile, so with steady writes the flush of the whole
+  log (about 300 ms for 64 MiB on a usual SSD) would come in the next step, with the writes held.
+- Then one `TRUNCATE` holds the writes of the store: no commit comes, it copies and flushes the small rest, and waits 50 ms at most
   (`CUT_HOLD`) for the reads that began before all was copied. A read that begins after that uses the database file alone.
   So no question waits, and questions that overlap without an end do not stop a cut.
 - When a read holds the log for longer, the cut is tried again as soon as the reads that ran have ended
@@ -124,8 +127,11 @@ left a log of 34 GB. So a commit that leaves the log at the limit asks for a cut
 - The store takes no background request until the cut has ended; an interactive one goes on. So the log grows over its limit
   by one background commit, and by what interactive writes add. When one question runs for long and interactive writes go
   on, the log grows until that question ends; the hub's log says it with the size, each time that it has doubled.
-- A reader in another process gives no event: one background commit goes on for each cut that it held. In normal use there
-  is none: only the copy that `ratatoskr update` makes before an install, and store commands by hand.
+- A reader in another process gives no event. Its cut fails, the background work goes on, and the next cut is asked when the
+  log has grown by a quarter of its limit (16 MiB). So the log has no upper bound while that reader stays open: it grows by
+  all that is written meanwhile. The hub's log names the condition after the second cut that failed. When the reader has
+  ended, the log is cut after 16 MiB more at most. In normal use there is no such reader: only the copy that
+  `ratatoskr update` makes before an install, and store commands by hand.
 - A log that is at the limit when the store opens is cut then.
 
 The owner of the background lane needs no wait of its own for this.

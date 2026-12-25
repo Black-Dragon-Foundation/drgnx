@@ -210,28 +210,42 @@ fn told(times: &mut [Duration]) -> String {
 #[test]
 #[ignore = "timing: interactive writes while the log is cut, on the real disk"]
 fn an_interactive_write_waits_less_than_a_control_call_may() {
-    for (name, schema, mib, pause) in [
-        ("fast, one each 5 ms", &BLOBS, 260, 5),
-        ("durable, one each 5 ms", &DURABLE, 260, 5),
-        ("fast, no pause", &BLOBS, 60, 0),
+    for (name, schema, limit, mib, pause) in [
+        ("limit 4, fast, one each 5 ms", &BLOBS, 4, 220, 5),
+        ("limit 4, durable, one each 5 ms", &DURABLE, 4, 220, 5),
+        ("limit 4, fast, no pause", &BLOBS, 4, 60, 0),
     ] {
-        saman::entry(|b| {
-            let dir = tempfile::tempdir().unwrap();
-            let (store, h) = open_as(b, dir.path(), 4 * MIB, None, &Disks::default(), schema);
-            saman::block_on_current(async {
-                let mut seen = load(&h, dir.path(), mib, Duration::from_millis(pause)).await;
-                annall::cli_out(&format!(
-                    "{name}: the log had {:.1} MiB at most\n  at a cut: {}\n  else: {}",
-                    seen.largest as f64 / MIB as f64,
-                    told(&mut seen.at_cut),
-                    told(&mut seen.other)
-                ))
-                .unwrap();
-                shutdown(store).await;
-            });
-        })
-        .unwrap();
+        tell(name, schema, limit, mib, pause);
     }
+}
+
+/// The same at the limit that a store has. The first cuts left the flush of the whole log to the step that holds the writes,
+/// and the time of a flush grows with the log, which a small limit does not show. Ten cuts, which write about 1.3 GB.
+#[test]
+#[ignore = "timing: interactive writes while a log of 64 MiB is cut, on the real disk"]
+fn an_interactive_write_waits_less_than_a_control_call_may_at_the_real_limit() {
+    tell("limit 64, fast, one each 5 ms", &BLOBS, 64, 660, 5);
+}
+
+/// Says what [`load`] saw on a new store.
+fn tell(name: &str, schema: &'static Schema, limit: u64, mib: usize, pause: u64) {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Disks::default();
+        let (store, h) = open_as(b, dir.path(), limit * MIB, None, &disks, schema);
+        saman::block_on_current(async {
+            let mut seen = load(&h, dir.path(), mib, Duration::from_millis(pause)).await;
+            annall::cli_out(&format!(
+                "{name}: the log had {:.1} MiB at most\n  at a cut: {}\n  else: {}",
+                seen.largest as f64 / MIB as f64,
+                told(&mut seen.at_cut),
+                told(&mut seen.other)
+            ))
+            .unwrap();
+            shutdown(store).await;
+        });
+    })
+    .unwrap();
 }
 
 /// The same while a reader of another process holds the log: each try of a cut holds the writes for its whole time.
@@ -476,7 +490,7 @@ fn the_log_does_not_grow_while_a_long_question_holds_it() {
 }
 
 /// A reader that is no question of this process (another program that looks at the file) gives no event at its end: the
-/// background work goes on, one write for each cut that it held.
+/// background work goes on. The first commit after its end that has let the log grow by a quarter of the limit cuts it.
 #[test]
 fn a_reader_of_another_program_does_not_stop_the_background_work() {
     saman::entry(|b| {
@@ -503,11 +517,46 @@ fn a_reader_of_another_program_does_not_stop_the_background_work() {
             pass.await.unwrap();
             drop(tx);
             drop(program);
-            write(&h, 0).await;
+            write(&h, 1).await;
             until("the log is cut", || async {
                 log_size(dir.path()).await == 0
             })
             .await;
+            shutdown(store).await;
+        });
+    })
+    .unwrap();
+}
+
+/// Catches: after a cut that a reader of another program held, each interactive commit asked for the next one at once. Each
+/// holds the writes for a moment, and the background work almost never had its turn.
+#[test]
+fn a_cut_that_failed_is_not_asked_again_by_each_commit() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        // under the size that asks for a checkpoint of its own: only cuts are counted
+        let (store, h) = open(b, dir.path(), MIB, None);
+        saman::block_on_current(async {
+            write(&h, 0).await;
+            let program = crate::open_readonly(&dir.path().join("log.db")).unwrap();
+            let tx = program.unchecked_transaction().unwrap();
+            tx.query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))
+                .unwrap();
+            let tries = 1 + u64::from(crate::sync::CUT_WAITS);
+            write(&h, 1).await;
+            until("the cut has failed", || async { h.checkpoints() == tries }).await;
+            for _ in 0..10 {
+                write(&h, 0).await;
+            }
+            // it has its turn only when no cut runs
+            write(&h.background(), 0).await;
+            assert_eq!(h.checkpoints(), tries, "small commits ask for no cut");
+            write(&h, 1).await;
+            until("a log that has grown is cut again", || async {
+                h.checkpoints() == 2 * tries
+            })
+            .await;
+            drop(tx);
             shutdown(store).await;
         });
     })

@@ -70,8 +70,8 @@ enum Msg {
 /// How many times a cut that a read held waits for the end of the reads that run. The first wait is for the reads of an older
 /// state, which keep the newest frames from being copied back. The second is for those that began meanwhile. A cut that
 /// fails after both is held by a reader outside this process, whose end is no event, or by long questions that overlap: the
-/// background work goes on, and the next commit asks again.
-const CUT_WAITS: u8 = 2;
+/// background work goes on, and a commit asks again when the log has grown by a quarter of its limit.
+pub(crate) const CUT_WAITS: u8 = 2;
 
 /// How many `PASSIVE` checkpoints a cut runs at most, until one leaves nothing to copy: each copies what was committed while
 /// the one before ran.
@@ -86,10 +86,48 @@ pub(crate) type Ran = Option<(u64, u64)>;
 /// gives no event for the end of its locks; a read that runs longer is waited for by its own event ([`crate::running`]).
 const CUT_HOLD: Duration = Duration::from_millis(50);
 
+/// The database file of CONN on the disk, with the store's writes going on. A `PASSIVE` checkpoint flushes it only when no
+/// commit came during its copy; without this, a store with steady writes leaves the whole flush (300 ms for 64 MiB on a
+/// usual SSD) to the last step of a cut, which holds the writes.
+///
+/// It uses SQLite's own handle of the file. A second open of the file is no way: its close drops the locks that this
+/// process holds on it.
+pub(crate) fn flush(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::ffi;
+    let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
+    // SAFETY: `conn` is open for the whole call, and only this thread uses it (a `Connection` is not `Sync`), so no other
+    // statement runs on it. SQLite writes the handle of the main database's file into `file`; the handle belongs to the
+    // connection and lives as long as it. A null handle, or one without methods (a file that is not open), is an error and
+    // is not called. `xSync` gets its own handle and a flag of its documented set.
+    let rc = unsafe {
+        let asked = ffi::sqlite3_file_control(
+            conn.handle(),
+            c"main".as_ptr(),
+            ffi::SQLITE_FCNTL_FILE_POINTER,
+            std::ptr::from_mut(&mut file).cast(),
+        );
+        let sync = file
+            .as_ref()
+            .and_then(|f| f.pMethods.as_ref())
+            .and_then(|m| m.xSync);
+        match sync {
+            _ if asked != ffi::SQLITE_OK => asked,
+            Some(sync) => sync(file, ffi::SQLITE_SYNC_NORMAL),
+            None => ffi::SQLITE_MISUSE,
+        }
+    };
+    if rc == ffi::SQLITE_OK {
+        Ok(())
+    } else {
+        Err(rusqlite::Error::SqliteFailure(ffi::Error::new(rc), None))
+    }
+}
+
 /// The log cut to nothing on CONN, if no read holds it for long (the report says whether it is). `PASSIVE` checkpoints do the
-/// long part first, with the store's writes going on. Then `TRUNCATE` holds the writes, so no commit comes: it copies the
-/// small rest and waits at most [`CUT_HOLD`] for the reads that began before all was copied. A read that begins after that
-/// uses the database file alone and holds nothing, so questions that overlap without an end do not stop a cut.
+/// long part first, and the database file is flushed, with the store's writes going on. Then `TRUNCATE` holds the writes, so
+/// no commit comes: it copies and flushes the small rest, and waits at most [`CUT_HOLD`] for the reads that began before all
+/// was copied. A read that begins after that uses the database file alone and holds nothing, so questions that overlap
+/// without an end do not stop a cut.
 fn cut(conn: &Connection) -> rusqlite::Result<Report> {
     let mut copied = checkpoint(conn, Kind::Passive)?;
     for _ in 1..CUT_COPIES {
@@ -98,6 +136,8 @@ fn cut(conn: &Connection) -> rusqlite::Result<Report> {
         }
         copied = checkpoint(conn, Kind::Passive)?;
     }
+    // last, so that what the copies wrote is on the disk before the writes are held; an error ends the cut
+    flush(conn)?;
     conn.busy_timeout(CUT_HOLD)?;
     let ran = checkpoint(conn, Kind::Truncate);
     conn.busy_timeout(crate::open::BUSY)?;
@@ -164,6 +204,8 @@ impl Syncer {
             {
                 ask_cut(&cuts, &tx);
             }
+            // the asked cuts, one after the other, that did not cut the log
+            let mut failed = 0_u32;
             while let Ok(msg) = saman::recv(b, &rx) {
                 if let Some(before) = &before {
                     before();
@@ -189,8 +231,23 @@ impl Syncer {
                                     }
                                 }));
                             }
-                            // before the report: the store that it wakes finds the cut ended
-                            _ => cuts.store(false, Ordering::Release),
+                            (end, _) => {
+                                failed = match end {
+                                    Ok(r) if r.log == 0 => 0,
+                                    _ => failed.saturating_add(1),
+                                };
+                                if failed == 2 {
+                                    tracing::warn!(
+                                        file = %wal.display(),
+                                        bytes = eitri::fs::metadata(b, &wal).map_or(0, |m| m.len()),
+                                        error = ran.as_ref().err().map(tracing::field::display),
+                                        "urdr: the log was not cut two times: another program reads the store, a question \
+                                         runs for long, or the disk gave an error; the log grows until that ends"
+                                    );
+                                }
+                                // before the report: the store that it wakes finds the cut ended
+                                cuts.store(false, Ordering::Release);
+                            }
                         }
                         (ran, None)
                     }
@@ -274,5 +331,66 @@ impl Syncer {
         if saman::join(b, thread).is_err() {
             tracing::warn!("a urdr sync thread panicked");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Kind, checkpoint, flush};
+    use crate::Connection;
+
+    /// The flush on SQLite's own handle, with commits going on at another connection: it answers, and the file is whole. It
+    /// drops no lock: the other connection goes on, and the file opens again with all rows.
+    #[test]
+    fn the_file_is_flushed_while_another_connection_writes() {
+        const ROWS: i64 = 300;
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("flush.db");
+            eitri::create_new(b, &path, 0o600).unwrap();
+            let writer = crate::open::open_maintenance(&path).unwrap();
+            writer
+                .execute_batch("pragma journal_mode=wal; create table t(x blob)")
+                .unwrap();
+            let conn = crate::open::open_maintenance(&path).unwrap();
+            let (began, begun) = std::sync::mpsc::channel::<()>();
+            let work = saman::spawn_thread("urdr-test-writes", move |_b| {
+                for i in 0..ROWS {
+                    writer
+                        .execute("insert into t values (randomblob(9000))", [])
+                        .unwrap();
+                    if i == 0 {
+                        saman::delivered(began.send(()), "the first row");
+                    }
+                }
+            })
+            .unwrap();
+            saman::recv(b, &begun).unwrap();
+            let mut flushes = 0;
+            while flushes < 3 || !work.is_finished() {
+                checkpoint(&conn, Kind::Passive).unwrap();
+                flush(&conn).unwrap();
+                flushes += 1;
+            }
+            saman::join(b, work).unwrap();
+            assert_eq!(checkpoint(&conn, Kind::Truncate).unwrap().log, 0);
+            drop(conn);
+            let again = crate::open::open_maintenance(&path).unwrap();
+            let whole: String = again
+                .query_row("pragma quick_check", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(whole, "ok");
+            let rows: i64 = again
+                .query_row("select count(*) from t", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(rows, ROWS);
+        })
+        .unwrap();
+    }
+
+    /// A database with no file has no handle to flush: an error, never a call through a null pointer and never a success.
+    #[test]
+    fn a_database_without_a_file_is_an_error() {
+        assert!(flush(&Connection::open_in_memory().unwrap()).is_err());
     }
 }
