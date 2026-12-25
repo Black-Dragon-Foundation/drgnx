@@ -74,6 +74,65 @@ fn a_worker_held_in_sync_work_is_named_with_its_task() {
     .unwrap();
 }
 
+/// A poll that waits for a lock which another worker holds: the stall's line names the place that asked for the lock, on the
+/// waiter only, and only while it waits (the stall of `exec:queue-restore` said "futex" and no more).
+#[cfg(target_os = "linux")] // the line's part about a thread is the kernel's view, which is Linux's
+#[test]
+fn a_poll_that_waits_for_a_held_lock_names_the_place_of_the_wait() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let lock = Arc::new(Mutex::new(()));
+        let (holds, held) = std::sync::mpsc::channel();
+        let (free, freed) = std::sync::mpsc::channel::<()>();
+        let of_holder = lock.clone();
+        let _holder = rt.spawn(
+            "test:lock-holder",
+            Named::new(Cow::Borrowed("test:lock-holder"), async move {
+                let _guard = saman::lock(&of_holder);
+                holds.send(()).unwrap();
+                annall::done(saman::recv_held(&freed), "tests");
+            }),
+        );
+        saman::recv(b, &held).unwrap();
+        let (asks, asked) = std::sync::mpsc::channel();
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let _waiter = rt.spawn(
+            "test:lock-waiter",
+            Named::new(Cow::Borrowed("test:lock-waiter"), async move {
+                asks.send(line!() + 1).unwrap();
+                drop(saman::lock(&lock));
+                annall::done(saman::recv_held(&ended), "tests");
+            }),
+        );
+        let place = format!("{}:{}", file!(), saman::recv(b, &asked).unwrap());
+        let line_of = |task: &str| {
+            let polls: Vec<_> = holders(Duration::ZERO)
+                .into_iter()
+                .filter(|h| h.2 == task)
+                .collect();
+            assert_eq!(polls.len(), 1, "{polls:?}");
+            report(b, Duration::ZERO, Duration::ZERO, &polls).unwrap()
+        };
+        // asleep in the lock's wait: the record is made before it, so one look at the line is enough from here
+        let line = skuld::wait_until("the waiter asleep in the lock's wait", 30, || {
+            let line = line_of("test:lock-waiter");
+            line.contains("wchan futex").then_some(line)
+        });
+        assert!(line.contains(&place), "no {place} in: {line}");
+        let line = line_of("test:lock-holder");
+        assert!(!line.contains("for the lock"), "{line}");
+
+        free.send(()).unwrap();
+        // it has the lock and sleeps in another wait: the place is gone from its line
+        skuld::wait_until("the waiter past the lock", 30, || {
+            (!line_of("test:lock-waiter").contains(&place)).then_some(())
+        });
+        end.send(()).unwrap();
+        rt.shutdown_timeout(Duration::from_secs(2));
+    })
+    .unwrap();
+}
+
 /// A late runtime with no named task in a poll names each of its threads: state, wait channel and wait to run, so the
 /// line tells an unnamed task's hold from the machine's.
 #[test]
