@@ -493,8 +493,10 @@ mod tests {
     use urdr::graph::entity::Home;
 
     /// The keys of a fresh file as schema 22 kept them: a table `kv`, and `meta` a read-only view over it. A test puts a
-    /// fresh file back in the shape of an older schema with this and the older shape's other changes.
-    const KEYS_IN_KV: &str = "create table kv (key text primary key, value text);
+    /// fresh file back in the shape of an older schema with this and the older shape's other changes. No file before 25
+    /// has `entity.hub`.
+    const KEYS_IN_KV: &str = "alter table entity drop column hub;
+         create table kv (key text primary key, value text);
          insert into kv (key, value) select key, value from meta;
          drop table meta;
          create view meta as select key, value from kv;";
@@ -616,7 +618,9 @@ mod tests {
                 None,
                 None,
             );
-            c.execute_batch("update meta set value = '24' where key = 'schema'")
+            c.execute_batch(
+                "alter table entity drop column hub; update meta set value = '24' where key = 'schema';",
+            )
                 .unwrap();
             drop(c);
             let rule = open_rule(b, &file);

@@ -1976,7 +1976,8 @@ pub(crate) mod tests {
                 let c = urdr::open_fixture(&path).unwrap();
                 // a file of schema 21: the keys in `kv` (`meta` a view over it) and the `imported` flag
                 c.execute_batch(
-                    "create table kv (key text primary key, value text);
+                    "alter table entity drop column hub;
+                     create table kv (key text primary key, value text);
                      insert into kv (key, value) select key, value from meta;
                      drop table meta;
                      create view meta as select key, value from kv;
