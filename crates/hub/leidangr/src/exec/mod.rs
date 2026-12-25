@@ -1375,6 +1375,12 @@ impl Runner {
             })
     }
 
+    /// The row of `status.degraded` while the job store's writer waits for its disk.
+    pub fn disk_degraded(&self) -> Option<runstav::methods::hub::Degraded> {
+        let views = self.inner.get()?.hooks.disks.views();
+        crate::runners::job::store::waits_for_disk(views)
+    }
+
     /// [`Runner::inner`] for the calls whose error is a [`villa::Error`].
     fn opened(&self) -> villa::Result<&Arc<Inner>> {
         self.inner().map_err(|e| match self.down() {

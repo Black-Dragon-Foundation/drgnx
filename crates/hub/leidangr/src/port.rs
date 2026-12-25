@@ -37,6 +37,8 @@ pub mod hub {
     pub const PROJECT_NAMES: &str = "jobs-port/project-names";
     pub const LOCAL_SEND_MODE: &str = "jobs-port/local-send-mode";
     pub const SET_SEND_MODE: &str = "jobs-port/set-send-mode";
+    /// Writes a machine's reserve keys ([`super::ReserveWrite`]); answers the generation of the settings that hold them.
+    pub const RESERVE_WRITE: &str = "jobs-port/reserve-write";
     pub const CHECKS_SHOWN: &str = "jobs-port/checks-shown";
     pub const CONTAINER_CAPS: &str = "jobs-port/container-caps";
     pub const KEY_AUDIT: &str = "jobs-port/key-audit";
@@ -161,6 +163,13 @@ pub struct SetSendMode {
     pub call: Handle,
     pub folders: Vec<PathBuf>,
     pub mode: String,
+}
+
+/// The edit of MACHINE's reserve keys in the user's settings.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReserveWrite {
+    pub machine: String,
+    pub edit: crate::runners::registry::ReserveEdit,
 }
 
 /// Who set the mode, and the generation of the settings that hold it.

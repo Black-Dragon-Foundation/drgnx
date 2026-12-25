@@ -84,45 +84,67 @@ fn the_rows_of_the_jobs_are_served_by_the_jobs_service() {
     }
 }
 
-/// The service's handler with a hub behind it; CLOSED: the hub's end of the link is gone.
+/// The composed jobs service with its queue open and a hub behind it, which holds the handle 0 as a call of
+/// [`agent`]; CLOSED: the hub's end of the link is gone after the queue opened.
 async fn linked(
     dir: &Path,
     closed: bool,
-) -> (Arc<dyn Handler>, Arc<Link>, Arc<crate::front::Front>) {
+) -> (
+    Arc<dyn Handler>,
+    Arc<Link>,
+    Arc<crate::front::Front>,
+    crate::runners_port::Open,
+) {
     let front = Arc::new(crate::runner::graph_plan_tests::front(dir).await);
     let (ours, theirs) = UnixStream::pair().unwrap();
     let (service_end, mut from_hub) = Link::open(ours);
     let (hub_end, mut from_service) = Link::open(theirs);
     let (service_end, hub_end) = (Arc::new(service_end), Arc::new(hub_end));
-    let service = crate::runners_service::handler(service_end.clone());
+    let service = crate::runners_service::composed(&dir.join("service").join("runners"));
+    service.linked(service_end);
     saman::spawn("test:service-end", async move {
         while from_hub.recv().await.is_some() {}
     })
     .detach("ends with the link");
+    let calls: Arc<crate::runners_port::Calls> = Default::default();
+    let open = calls.open(0, agent());
+    let hub = crate::runners_port::handler(front.clone(), calls);
+    let answers = hub_end.clone();
+    saman::spawn("test:hub-end", async move {
+        while let Some(message) = from_service.recv().await {
+            if let Incoming::Request(r) = message {
+                let reply = hub.clone().call(r.method, r.params, r.caller).await;
+                answers.answer(
+                    r.id,
+                    reply.map(|served| runstav::service::LinkAnswer {
+                        id: r.id,
+                        result: served.result,
+                        ignored: served.ignored,
+                        generation: served.generation,
+                    }),
+                );
+            }
+        }
+    })
+    .detach("ends with the link");
+    let settings = front
+        .settings
+        .view_data(crate::runners_service::NEEDS.settings);
+    let environment = crate::runners_port::shell::vars(&front);
+    for (line, data) in [
+        (runstav::service::SETTINGS, settings),
+        (leidangr::port::SHELL_ENV, environment),
+    ] {
+        service
+            .clone()
+            .call(line.into(), data, None)
+            .await
+            .expect("the hub's line is taken");
+    }
     if closed {
         hub_end.close();
-    } else {
-        let hub = crate::runners_port::handler(front.clone(), Default::default());
-        let answers = hub_end.clone();
-        saman::spawn("test:hub-end", async move {
-            while let Some(message) = from_service.recv().await {
-                if let Incoming::Request(r) = message {
-                    let reply = hub.clone().call(r.method, r.params, r.caller).await;
-                    answers.answer(
-                        r.id,
-                        reply.map(|served| runstav::service::LinkAnswer {
-                            id: r.id,
-                            result: served.result,
-                            ignored: served.ignored,
-                            generation: served.generation,
-                        }),
-                    );
-                }
-            }
-        })
-        .detach("ends with the link");
     }
-    (service, hub_end, front)
+    (service, hub_end, front, open)
 }
 
 /// An agent with no session: the matrix answers `Never` for each of its actions.
@@ -153,7 +175,7 @@ async fn refused(handler: &Arc<dyn Handler>, name: &str, params: &str) -> Result
 fn no_writing_row_passes_a_hub_that_answers_never() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let (service, _hub, front) = linked(dir.path(), false).await;
+        let (service, _hub, front, _open) = linked(dir.path(), false).await;
         let mut passed = Vec::new();
         for (name, params) in GATED {
             if let Err(why) = refused(&service, name, params).await {
@@ -161,6 +183,7 @@ fn no_writing_row_passes_a_hub_that_answers_never() {
             }
         }
         assert!(passed.is_empty(), "{passed:#?}");
+        service.prepare_stop().await;
         front.end_now().await;
     })
 }
@@ -170,7 +193,7 @@ fn no_writing_row_passes_a_hub_that_answers_never() {
 fn no_writing_row_acts_without_the_hub() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let (service, _hub, front) = linked(dir.path(), true).await;
+        let (service, _hub, front, _open) = linked(dir.path(), true).await;
         for (name, params) in GATED {
             let answer = service
                 .clone()
@@ -182,6 +205,7 @@ fn no_writing_row_acts_without_the_hub() {
                 .await;
             assert!(answer.is_err(), "{name} acted with no hub");
         }
+        service.prepare_stop().await;
         front.end_now().await;
     })
 }

@@ -60,7 +60,7 @@ impl Registry {
     async fn connect_one(self: Arc<Self>, rec: Record) {
         let name = rec.name.clone();
         let linked = self
-            .turn(&name, move |me| async move {
+            .turn_as(&name, "the connection", move |me| async move {
                 if let Err(e) = me.seed_queue(&rec.name).await {
                     tracing::warn!(
                         "runners: {}: the record's pause and opt-ins did not reach the queue: {e}",
