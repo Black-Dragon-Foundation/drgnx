@@ -368,6 +368,68 @@ fn results_of_builds(kind: &str) {
     .unwrap();
 }
 
+/// On file system KIND, which clones: where no overlay mounts, a job over a result works in a clone of it, and what it writes
+/// is not in the result.
+fn cloned_result(kind: &str) {
+    saman::entry(|b| {
+        let root = tempfile::Builder::new()
+            .prefix("cloned-")
+            .tempdir_in(mount(b, kind))
+            .unwrap();
+        let mut probed = share::probe(b, root.path());
+        assert!(probed.facts.reflink, "{kind}: clone, as probed");
+        probed.facts.overlay = false;
+        // no byte may be copied: only a clone gives the build a start
+        let store = Store::new(root.path(), probed, 0);
+        let src = tempfile::tempdir().unwrap();
+        put(b, src.path(), "a.rs", "1");
+        let tree = vec![("a.rs".to_string(), "blob-1".to_string())];
+        let (slot, decl) = (slot(), target());
+        let start = |job: &str, want: &Want| {
+            let ask = Ask {
+                job,
+                attempt: 1,
+                slot: &slot,
+                decl: &decl,
+                share: "objects",
+                key: "key",
+                src: src.path(),
+                tree: &tree,
+                want,
+            };
+            store.start(b, &ask).unwrap()
+        };
+        let one = start("one", &Want::Build);
+        put(b, &one.files(), "d/lib", "1");
+        store.end(b, one, Ending::Passed, &tree).unwrap();
+        let over = Want::Over(Name::new("one", "target"));
+        for (job, want) in [("build", &Want::Build), ("tests", &over)] {
+            let s = start(job, want);
+            assert!(s.mount().is_none(), "{kind}: {job}");
+            let lib = s.files().join("d/lib");
+            assert_eq!(
+                eitri::fs::read_to_string(b, &lib).ok().as_deref(),
+                Some("1"),
+                "{kind}: {job}"
+            );
+            eitri::fs::write_in_place(b, &lib, b"2").unwrap();
+        }
+        let last = start("last", &over).files().join("d/lib");
+        assert_eq!(eitri::fs::read_to_string(b, last).unwrap(), "1", "{kind}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_job_over_a_result_works_in_a_clone_on_xfs() {
+    cloned_result("xfs");
+}
+
+#[test]
+fn a_job_over_a_result_works_in_a_clone_on_btrfs() {
+    cloned_result("btrfs");
+}
+
 #[test]
 fn the_results_of_builds_on_ext4() {
     results_of_builds("ext4");
