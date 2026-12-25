@@ -936,7 +936,7 @@ const RETURNED: &str = "returned";
 /// The job folder's file with the runner's memory peaks by command and unit (the result's `peaks`, as JSON).
 const PEAKS: &str = "peaks";
 /// What the user reads when `jobs.db` was missing at the hub's start.
-const STORE_MISSING: &str = "jobs.db was missing at this start, and the hub made an empty one: its jobs, pass records and allow-lists are not there. To get them back: `ratatoskr stop`, `ratatoskr store restore jobs.db FILE` with your last backup, then `ratatoskr ensure`. If you removed the file yourself, do nothing: this line goes with the next start of the hub";
+const STORE_MISSING: &str = "jobs.db was missing at this start, and the jobs service made an empty one: its jobs, pass records and allow-lists are not there. To get them back: `ratatoskr stop`, `ratatoskr store restore jobs.db FILE` with your last backup, then `ratatoskr ensure`. If you removed the file yourself, do nothing: this line goes with the next start of the jobs service";
 
 /// The jobs the hub runs.
 pub struct Runner {

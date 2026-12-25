@@ -848,7 +848,7 @@ impl Inner {
                 if let (Some(pid), Some(t)) = (c.pid, c.start_time)
                     && !unit::runs_async(pid, t).await
                 {
-                    tracing::info!(job = c.id, "exec: a job ended while no hub ran: its exit file says how");
+                    tracing::info!(job = c.id, "exec: a job ended while no jobs service ran: its exit file says how");
                     ending.insert(c.id.clone());
                     let me = me.clone();
                     me.clone().tasks.spawn("exec:end-left", async move {
