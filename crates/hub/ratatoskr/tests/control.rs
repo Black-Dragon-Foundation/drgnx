@@ -522,7 +522,7 @@ fn an_outside_agent_claims_the_task_it_made_without_a_card() {
         let (failed, said) = work(b, "task_create", json!({"title": "mine", "body": "b", "acceptance": "a"}));
         assert!(!failed, "{said}");
         let task = said.split_whitespace().find(|w| w.starts_with("task:")).unwrap().to_owned();
-        let (failed, said) = work(b, "claim", json!({"task": task, "seen_version": 0}));
+        let (failed, said) = work(b, "job_claim", json!({"task": task, "seen_version": 0}));
         assert!(failed && said.contains("task_claim"), "{said}");
         let (failed, said) = work(b, "task_claim", json!({"id": task}));
         assert!(!failed && !said.contains("card"), "{said}");

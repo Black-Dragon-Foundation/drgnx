@@ -53,7 +53,7 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   and the debugger's probes are an Ask for it at most (a card), whatever the matrix says for its role: an Allow in any
   layer reads as an Ask, and a Never stays a Never. Only the acceptance level and the rows no agent gets stay Never.
   It claims a task of the tracker with `work op=task_claim` with no card, and `work op=task_complete` puts
-  the task into review: you close it. `work op=claim` is for a job's task (`JOB#N`): it asks, like any change to a
+  the task into review: you close it. `work op=job_claim` is for a job's task (`JOB#N`): it asks, like any change to a
   task it did not make, and is refused while a task of the same wave that is claimed or dispatched owns a path it owns.
 - Every tier also has one tool that the bridge answers itself, from the hub's control socket: `hub`, with the ops `status` (each
   beat's age and state, the queue, the sessions, the open files) and `stacks` (one dump of the hub's threads, with

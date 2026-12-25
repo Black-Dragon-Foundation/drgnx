@@ -262,7 +262,7 @@ commits, and the caller answers with the kept answer.
   "no such task" (never "forbidden"); one a read grant shows is refused as another project's. A parsed entity (a
   plan's or a board's task, origin `parsed`) is the file's: "this comes from FILE; add a note or a task that relates
   to it", for the user too, since the next scan would overwrite it. A job's task (`data.job`) answers "use
-  work op=claim, work op=update or work op=complete".
+  work op=job_claim, work op=job_update or work op=job_complete".
 - **Versions:** `update`, `reassign` and `split` take the `ver` the caller read; a stale one answers `Conflict` with
   each field changed since (its value, who, their class, the tx). `label` (add and remove, never a whole list),
   `link`, `unlink` and the lease ops need none, so concurrent label adds lose nothing.
@@ -378,7 +378,7 @@ identity of its own (below). Messages are addressed to a session's id (or its na
 | `ack {id}` | acted on (only a message addressed to the caller); the hub is told only when the state moved |
 | `work op=decisions {since}` | the log since a version, and the current version (recorded as the agent's `seen`, written only when it moved) |
 | `work op=decide {kind, subject, task?, paths?, reason, replaces?, seen_version}` | current inside its own task, else proposed |
-| `work op=claim`, `work op=update`, `work op=complete` `{task, …, seen_version}` | the lease and the status; `work op=update` takes `running`, `needs-input`, `in-review` (and `failed` outside a job), nothing else |
+| `work op=job_claim`, `work op=job_update`, `work op=job_complete` `{task, …, seen_version}` | the lease and the status; `work op=job_update` takes `running`, `needs-input`, `in-review` (and `failed` outside a job), nothing else |
 | `work op=task_status {job?}` | the job's tasks |
 | `work op=status` | the work tracker's plans, paged: `{plans: [{id, title, path, status, counts, steps, estimate_days?, actual_days?, forecast_days?, critical_path?}], next_cursor?}` (the last four from the tasks' estimates and actuals: [records.md](records.md), "Estimates and actuals"; `path` the plan's view file, `status` its own;
 `counts` its tasks by status, `{done, in_review, blocked, waiting, running, open, all}`: `done` every closed task
@@ -435,12 +435,12 @@ never from an argument or an environment variable:
 
 **What an outside agent may write:** unbound, only its own events and messages, within the report limit. Bound by
 the user (below), also plans, specs and decision records in its project, as the matrix allows.
-- A bound agent may call `work op=claim`, `work op=update` and `work op=complete` (`job::outside_task_gate`): each asks the
-  matrix's `graph.change` on a task it did not make (`work op=complete` asks `task.done`), so an Allow reads as an Ask (a
-  card). `work op=claim` first asks `write::process::claim_overlap`, the check a dispatch asks: a task of the same wave
+- A bound agent may call `work op=job_claim`, `work op=job_update` and `work op=job_complete` (`job::outside_task_gate`): each asks the
+  matrix's `graph.change` on a task it did not make (`work op=job_complete` asks `task.done`), so an Allow reads as an Ask (a
+  card). `work op=job_claim` first asks `write::process::claim_overlap`, the check a dispatch asks: a task of the same wave
   that is claimed or dispatched, and owns a path the task owns, refuses the claim. `report_submit` answers
   `report_submit ends a drgnx job's task: …`. Jobs are started by the user and run by drgnx's own agents.
-- Unbound, `work op=claim`, `work op=update`, `work op=complete`, `work op=plan`, `work op=plan_write`, `work op=records`, `work op=records_write` and
+- Unbound, `work op=job_claim`, `work op=job_update`, `work op=job_complete`, `work op=plan`, `work op=plan_write`, `work op=records`, `work op=records_write` and
   `work op=decide` answer `T needs the user's
   binding for KIND agents in this folder (ratatoskr outside bind --kind KIND --root DIR --role worker); until then
   report with work op=report_edit and work op=note` (`norn::identity::outside_refusal`; DIR is the bridge's folder).
@@ -624,7 +624,7 @@ overrides (no fsmonitor, no hook, no pager, no `ext::`, `--no-optional-locks`), 
 (`PATH`, `HOME`, the locale, `TMPDIR`), stdin closed, killed after 3 s (manager's call 10). The worktree is looked up
 on each call.
 
-**Writes by `job.rs`** (`work op=send`, `work op=decide`, `work op=claim`, `work op=update`, `work op=complete`,
+**Writes by `job.rs`** (`work op=send`, `work op=decide`, `work op=job_claim`, `work op=job_update`, `work op=job_complete`,
 `escalate`) are one transaction each: the writer, then the agent's `held:ID` count (a held write adds one, any other
 write clears it), then `coord/notify`. A write made from an old `seen_version` is held, nothing written, and the answer
 is `HELD: …` with the decisions since (`changes`, newest first). A recipient is `user`, an agent of the caller's job,
@@ -807,7 +807,7 @@ A session's events drive it: a reviewer's verdict is the last non-empty line of 
 reviewer's review starts again on the next profile of the `review` route (a `review` card when none is left; a clash
 reviewer is left alone); a reached budget pauses the job and makes its `budget` card (`runner/fallback.rs`).
 
-`work op=complete` from an agent of a job puts the task `in-review`, not `done`, and `work op=update` there takes only
+`work op=job_complete` from an agent of a job puts the task `in-review`, not `done`, and `work op=job_update` there takes only
 `running`, `needs-input` and `in-review`; the reviewer's verdict decides. The merge is a git process of its own and the
 task shows `checking` while the gates look, then `merging`. The mark is set before the merge's task starts, so a
 `job/stop` from then on waits for it and the merge reads the job's status after it; a `BusyMark` clears it however
@@ -864,7 +864,7 @@ proposal).
 
 #### Review, merge, fallback, budget (Task 16b)
 
-- **Review hand-off.** A task that calls `work op=complete` is `in-review`. Once its worker's turn is over (the worker
+- **Review hand-off.** A task that calls `work op=job_complete` is `in-review`. Once its worker's turn is over (the worker
   ends; a turn that goes on 10 minutes after it is a `stalled` card) a task of its own looks at the task's changes in
   the trusted repository (`RunGit::prepare` writes a snapshot task's `<task folder>.bundle`, then `diffs`): none is a
   `review` card ("finished with no commits"); `clash::before_review` may hold the review (a new against-decision clash

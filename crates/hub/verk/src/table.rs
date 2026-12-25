@@ -614,7 +614,7 @@ pub const TOOL_TABLE: &[ToolRow] = &[
     op(
         "claim_task",
         "work",
-        "claim",
+        "job_claim",
         CORE,
         Writes::BoundNotChat,
         "graph.change, and the claim overlap check",
@@ -622,7 +622,7 @@ pub const TOOL_TABLE: &[ToolRow] = &[
     op(
         "update_task",
         "work",
-        "update",
+        "job_update",
         CORE,
         Writes::BoundNotChat,
         "graph.change",
@@ -630,7 +630,7 @@ pub const TOOL_TABLE: &[ToolRow] = &[
     op(
         "complete_task",
         "work",
-        "complete",
+        "job_complete",
         CORE,
         Writes::BoundNotChat,
         "task.done is an ask at most: a card",

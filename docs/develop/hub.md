@@ -4210,7 +4210,7 @@ an identity from the agent: not from a tool's arguments, and never from `DRGNX_A
   hex digits of the SHA-1 of its start time in whole seconds. A parent that is init (pid 1) is refused (`not-allowed`,
   "an outside agent needs a parent process"). After the answer line the same connection carries MCP, with
   `hello`'s `cwd` as the tools' home; whatever the bridge sent after `mcp/attach` is read as MCP. An outside identity
-  is unverified: it may report, but a job's tools (`work op=claim`, `work op=update`, `work op=complete`, `work op=decide`)
+  is unverified: it may report, but a job's tools (`work op=job_claim`, `work op=job_update`, `work op=job_complete`, `work op=decide`)
   are a tool error for it.
 - **What `status` says.** `mcp: {sessions, outside}`: the session sockets bound and the outside bridges attached.
 

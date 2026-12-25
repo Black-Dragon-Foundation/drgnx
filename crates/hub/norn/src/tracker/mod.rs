@@ -694,7 +694,8 @@ pub(crate) fn from_a_file(e: &Ent, full: bool) -> WriteError {
 /// The refusal for a job's task (call 5).
 pub(crate) fn of_a_job(job: &str) -> WriteError {
     refused(format!(
-        "this task belongs to job {job}; use claim_task, update_task or complete_task"
+        "this task belongs to job {job}: call `work` op=job_claim (not task_claim), job_update (not task_update) or job_complete \
+         (not task_complete)"
     ))
 }
 

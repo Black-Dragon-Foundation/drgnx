@@ -495,7 +495,8 @@ fn job_tasks_are_refused() {
     fx.write(TxMeta::new("hub", Class::System, "test"), |tx| {
         crate::write::jobs::job_create(tx, job, 1.0).map_err(|e| WriteError::Sql(e.to_string()))
     });
-    let want = "this task belongs to job j; use claim_task, update_task or complete_task";
+    let want = "this task belongs to job j: call `work` op=job_claim (not task_claim), job_update (not task_update) or job_complete (not \
+         task_complete)";
     assert_eq!(
         no(fx.run(
             &a,

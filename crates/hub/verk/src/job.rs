@@ -494,14 +494,15 @@ async fn task_write(
     claim_text(&result)
 }
 
-/// The ops `claim`, `update` and `complete` move a job's task (`JOB#N`): for any other TASK, the refusal that names the
-/// call to make. It comes before the matrix, so that no card is made for a call that cannot do anything.
-fn job_task(task: &str) -> Result<(), String> {
+/// The ops `job_claim`, `job_update` and `job_complete` move a job's task (`JOB#N`): for any other TASK, the refusal that
+/// names TRACKER, the op of a tracker task to call. It comes before the matrix, so that no card is made for a call that
+/// cannot do anything.
+fn job_task(task: &str, tracker: &str) -> Result<(), String> {
     if task.contains('#') {
         return Ok(());
     }
     Err(format!(
-        "{task} is not a job's task (JOB#N), which this op is for: for a task of the tracker call `work` op=task_claim, task_update or task_complete"
+        "{task} is not a job's task (JOB#N), which this op is for: for a task of the tracker call `work` op={tracker}"
     ))
 }
 
@@ -555,7 +556,7 @@ async fn outside_task_gate(
 }
 
 async fn claim_task(coord: &Coord, who: &Identity, args: ClaimArgs) -> Result<String, String> {
-    job_task(&args.task)?;
+    job_task(&args.task, "task_claim")?;
     outside_task_gate(
         coord,
         who,
@@ -620,7 +621,7 @@ impl CoordTool for UpdateTask {
 /// `update_task`: in a job a task is done when its review passed and it is merged, never by its agent's word;
 /// outside one an agent may also fail it, and `complete_task` finishes it.
 async fn update_task(coord: &Coord, who: &Identity, args: UpdateArgs) -> Result<String, String> {
-    job_task(&args.task)?;
+    job_task(&args.task, "task_update")?;
     outside_task_gate(
         coord,
         who,
@@ -676,7 +677,7 @@ impl CoordTool for CompleteTask {
         args: ClaimArgs,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            job_task(&args.task)?;
+            job_task(&args.task, "task_complete")?;
             outside_task_gate(
                 coord,
                 who,
