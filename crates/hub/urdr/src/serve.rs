@@ -309,6 +309,8 @@ pub(crate) struct Serve {
     pub(crate) acks: watch::Sender<Seq>,
     /// What the thread runs now (the handles' [`crate::Handle::running`]).
     pub(crate) running: crate::thread::Running,
+    /// The version of the file (the handles' [`crate::Handle::version`]): this thread is its one writer.
+    pub(crate) version: Arc<AtomicU64>,
     /// The file's lease: dropped after the connection closes.
     pub(crate) lease: Option<Lease>,
     /// Every write up to it has its final answer.
@@ -333,6 +335,7 @@ pub(crate) struct Parts {
     pub(crate) track: Track,
     pub(crate) acks: watch::Sender<Seq>,
     pub(crate) running: crate::thread::Running,
+    pub(crate) version: Arc<AtomicU64>,
     pub(crate) lease: Option<Lease>,
 }
 
@@ -351,6 +354,7 @@ impl Serve {
             track: p.track,
             acks: p.acks,
             running: p.running,
+            version: p.version,
             lease: p.lease,
             floor: 0,
             done: BTreeSet::new(),
@@ -551,6 +555,8 @@ impl Serve {
         };
         self.conn = conn;
         self.id = file_id(b, &self.spec.path);
+        // another file is another version of what the readers find
+        self.version.fetch_add(1, Ordering::SeqCst);
         if let Some(r) = &mut self.readers
             && let Err(e) = r.restart(b, &self.spec.path)
         {
@@ -700,6 +706,8 @@ impl Serve {
             Grouped::Committed { answered, took } => {
                 // a group that was rolled back flushed nothing and left no frame in the log: no evidence for the pressure
                 if let Some(took) = took {
+                    // before any write of the group is answered: who has an answer reads a version that counts its write
+                    self.version.fetch_add(1, Ordering::SeqCst);
                     keeper.feed(Event::Commit(took));
                     keeper.committed();
                 }

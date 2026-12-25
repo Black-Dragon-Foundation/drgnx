@@ -437,6 +437,29 @@ pub(crate) fn commit(
 /// How long a store's request may run before the watchdog counts the thread as stalled.
 const BUDGET: Duration = Duration::from_secs(5);
 
+/// The opens of the process so far: what makes the versions of two opens of one file unlike.
+static OPENS: AtomicU64 = AtomicU64::new(0);
+
+/// The version of a store's file in this process ([`Handle::version`]): the open it belongs to and the commits since. The
+/// versions of two opens say nothing about each other, so neither reaches the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Version {
+    open: u64,
+    commits: u64,
+}
+
+impl Version {
+    /// The version of the open numbered OPEN after COMMITS commits, for a test of what keeps values by version.
+    pub const fn of(open: u64, commits: u64) -> Version {
+        Version { open, commits }
+    }
+
+    /// Whether what was read at SELF holds every commit that NOW counts.
+    pub const fn reaches(self, now: Version) -> bool {
+        self.open == now.open && self.commits >= now.commits
+    }
+}
+
 /// A cheap, cloneable way to send closures to the store thread.
 #[derive(Clone)]
 pub struct Handle {
@@ -453,6 +476,10 @@ pub struct Handle {
     pooled: bool,
     /// How many checkpoints the thread has run (a fact for `doctor`).
     checkpoints: Arc<std::sync::atomic::AtomicU64>,
+    /// This open of the store, unlike each other one of the process ([`Version`]).
+    open: u64,
+    /// How many times the file changed since the store opened ([`Handle::version`]).
+    version: Arc<std::sync::atomic::AtomicU64>,
     /// The reads of the read lane that run now ([`Handle::held_readers`]).
     held: Arc<crate::readers::Log>,
     /// What the store's own thread says of its work ([`Handle::own_pressure`]): the thread is its one writer.
@@ -738,6 +765,7 @@ impl Store {
             track: track.clone(),
             wake: writes.on_acks.clone(),
         };
+        let version = Arc::new(AtomicU64::new(0));
         let serve = Serve::new(crate::serve::Parts {
             spec,
             writes,
@@ -751,6 +779,7 @@ impl Store {
             track: track.clone(),
             acks: acks_tx,
             running: running.clone(),
+            version: version.clone(),
             lease,
         });
         let asker = tx.clone();
@@ -788,6 +817,8 @@ impl Store {
             reads,
             pooled: true,
             checkpoints,
+            open: OPENS.fetch_add(1, Ordering::Relaxed),
+            version,
             held,
             own,
             pressure,
@@ -906,6 +937,24 @@ impl Handle {
     /// [`held_readers`](Self::held_readers) for reads of LIMIT or more (a test's limit, on its own clock).
     pub fn held_readers_over(&self, limit: std::time::Duration) -> Vec<crate::readers::HeldReader> {
         self.held.held(limit)
+    }
+
+    /// The version of the file in this process: it goes up with each commit of the store's thread (its one writer), before
+    /// a write of that commit is answered. What is made from a read and kept has this version as its key: take the version
+    /// first and begin the read after that, so the value is never older than its key. The commits to a file that this
+    /// process only reads are another's and are not counted here, so each call then gives a version that nothing reaches:
+    /// what is made from such a file is never kept.
+    pub fn version(&self) -> Version {
+        if !self.writable {
+            return Version {
+                open: OPENS.fetch_add(1, Ordering::SeqCst),
+                commits: 0,
+            };
+        }
+        Version {
+            open: self.open,
+            commits: self.version.load(Ordering::SeqCst),
+        }
     }
 
     /// How many checkpoints the thread has run between two requests.
