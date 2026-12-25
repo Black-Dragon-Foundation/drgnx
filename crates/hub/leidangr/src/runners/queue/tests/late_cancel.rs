@@ -734,7 +734,9 @@ fn a_restart_before_the_requeue_of_a_rows_job_places_it_again() {
                 go.send(()).unwrap();
             }
             let (q, _rx) = test_queue_unrestored(b, after.path(), None, false);
-            q.restore_owned(Kept::default(), Default::default())
+            // the job that holds this machine's one slot lives on, so the job under test goes to the runner again
+            let alive = std::iter::once("xbusy".to_string()).collect();
+            q.restore_owned(Kept::default(), alive)
                 .await
                 .expect("the restore");
             let (_link, _answer) = up_heard(&q, "r1", &[], 200);
