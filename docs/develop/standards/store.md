@@ -108,8 +108,7 @@ code line that asked) in `status.held_readers` and in the stack dump (`debug sta
 background work wait on the disk's state (`urdr::pressure::calm`), never on one store's. The hub makes one `Disks` at its
 start and opens every `urdr::Store` on it (`Store::spawn_on`): the Hrafn code stores, vector caches and histories, the
 past-sessions index, `runtime.db`, `decisions.db`, `search.db` and `work.db` (its writer and its read connection). A store opened with
-`Store::spawn` (a tool, a test) gets a private `Disks` and is alone on its disks; that costs one thread (`urdr-disks`), which
-starts with the store's first disk and ends with it. A device id is a mount's: two btrfs subvolumes of one physical disk have two
+`Store::spawn` (a tool, a test) gets a private `Disks` and is alone on its disks. A device id is a mount's: two btrfs subvolumes of one physical disk have two
 ids, so they are two disks. The runners' job store (`jobs.db`) has its own writer thread and is not a member yet; batch 6
 (step 6c) makes it one. The past-sessions scan waits for a calm disk before each scan, and a records import before each
 file. Jobs telemetry is a relay with no store and has no gate.

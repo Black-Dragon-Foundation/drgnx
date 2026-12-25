@@ -30,20 +30,24 @@ age and the depth of the background requests it takes, and its WAL's size. It pu
 `elevated` or `saturated`, with the reason and the time it last measured. The thread is the one writer; everyone else
 reads its own state (`Handle::own_pressure`). Only events move the state: a commit, a background request taken, a
 write's WAL size. No timer and no probe writes it, so an idle store keeps its last reading and `search/status` says how
-old it is (`stores`: `store`, `state`, `why`, `seen_ago_s`). Eight commits in a row under the state's level step it down.
+old it is (`stores`: `store`, `state`, `why`, `seen_ago_s`). A commit counts with its time less what its bytes take on a
+disk that is well (`Limits::disk_rate`, 32 MiB/s): a large step of the index is no slow disk by its size alone.
+
+A state ends at another limit than it begins (`Limits`), so it does not come and go at one limit, and no time holds it.
+Eight commits in a row under the state's level step it down. The WAL raises a state at 16 MiB of frames that no
+checkpoint has copied back, and the checkpoint's report ends that state under 8 MiB.
 
 **Disk pressure.** What producers wait on is the disk's state, not the store's (`urdr::disk`): a slow commit of one store
 is a slow disk for every store on it. Each store tells its disk its level at each event (`Member::report`); the disk keeps
 the highest level of its members, and a store that ends leaves. A `Disks` value maps a device id (`st_dev` of the store
 file's folder) to its disk. The hub's caches make one for the state (`Caches::disks`) and open the code stores, the vector
-caches and the histories on it; a store opened with no `Disks` is alone on a private one. A disk's state rises at once and
-falls only when it has held 10 s: a fall that comes sooner waits, and the reading's `settle_at` says when. One deadline for
-all disks, the thread `urdr-disks`, applies the fall at the hold's end; it belongs to no store and no runtime, and it ends
-when the last disk has dropped, so a waiting fall is never lost. `Handle::pressure` and `Handle::pressure_watch` give the
-disk's reading and watch (the watch sends when the pressure or the pending fall moves); when the last store of a disk ends,
-the watch closes, and `urdr::pressure::calm` returns. The state is never stored: a restart starts every disk `normal`. The
-limit: two btrfs subvolumes of one physical disk have two device ids, so they are two disks. `status.disk_pressure` lists a
-disk that left `normal`, with the store whose level holds it; the fact is `disk-pressure/<device>` on the bus.
+caches and the histories on it; a store opened with no `Disks` is alone on a private one. A disk's state moves with the
+event that moves the highest level, up and down: no timer is in it, and who waits goes on at the event that clears it.
+`Handle::pressure` and `Handle::pressure_watch` give the disk's reading and watch (the watch sends when the pressure
+moves); when the last store of a disk ends, the watch closes, and `urdr::pressure::calm` returns. The state is never
+stored: a restart starts every disk `normal`. The limit: two btrfs subvolumes of one physical disk have two device ids,
+so they are two disks. `status.disk_pressure` lists a disk that left `normal`, with the store whose level holds it; the
+fact is `disk-pressure/<device>` on the bus.
 
 Tier 2 holds while a disk of a store it writes to (the code store, a vector cache, the history) is `elevated`
 (`store-slow`, with the reason and the store that gave it); it asks each disk once, however many of its stores are on

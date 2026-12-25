@@ -2546,11 +2546,13 @@ fn the_merges_of_a_pass_wait_for_a_saturated_disk_and_never_hold_the_pass() {
         saman::Executor::new(2).unwrap().drive(async move {
             let (f, p, _trees) = with_trees(b, 0).await;
             let _tx = quiet_watch(b, &p);
-            // this test puts the store under pressure by an event: the store judges by its own limits again
+            // this test puts the store under pressure by an event: the store judges by its own limits again, and the good
+            // commits of the passes do not end the state (the checkpoint's report below does)
             p.store()
-                .observe_pressure(urdr::pressure::Event::JudgeBy(
-                    urdr::pressure::Limits::DEFAULT,
-                ))
+                .observe_pressure(urdr::pressure::Event::JudgeBy(urdr::pressure::Limits {
+                    calm: u32::MAX,
+                    ..urdr::pressure::Limits::DEFAULT
+                }))
                 .await
                 .unwrap();
             p.store()

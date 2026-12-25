@@ -708,8 +708,7 @@ impl Serve {
                 if let Some(took) = took {
                     // before any write of the group is answered: who has an answer reads a version that counts its write
                     self.version.fetch_add(1, Ordering::SeqCst);
-                    keeper.feed(Event::Commit(took));
-                    keeper.committed();
+                    keeper.committed(Some(took));
                 }
                 self.answer(answered, keeper, beat);
             }

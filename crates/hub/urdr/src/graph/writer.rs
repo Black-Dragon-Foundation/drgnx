@@ -2519,7 +2519,7 @@ pub(crate) mod tests {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let disks = crate::disk::Disks::new(None, Duration::ZERO);
+                let disks = crate::disk::Disks::default();
                 let o = WriterOpts {
                     disks: Some(disks.clone()),
                     ..opts(256)
