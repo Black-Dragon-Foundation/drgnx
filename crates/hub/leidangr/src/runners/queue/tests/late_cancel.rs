@@ -660,7 +660,8 @@ fn a_late_admission_gets_no_start() {
             let first = current(&q, "x1");
             lost(&q, "r1", 110);
             let (mut heard, _answer) = up_heard(&q, "r1", &[], 120);
-            assert_eq!(placed(&q, 121).as_deref(), Some("r1"));
+            let again = placed(&q, 121);
+            assert_eq!(again.as_deref(), Some("r1"), "{:?}", q.row_on_owner("x1"));
             let second = current(&q, "x1");
             assert_eq!(
                 second.attempt,
