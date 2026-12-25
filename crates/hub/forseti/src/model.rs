@@ -402,7 +402,7 @@ pub struct Derived {
     #[serde(default)]
     pub unpooled: bool,
     /// The stage's `outputs-share`: stages with the same word build alike, so a free folder of one is warm for another
-    /// (`build` and `nextest`; `clippy` writes other files and names another). Empty: the stages that name none.
+    /// (`build` and `nextest`; `clippy` writes other files and names another); a stage that names none is its own share. Empty: a job of no stage.
     #[serde(default)]
     pub outputs_share: String,
     /// The stage's `outputs-mode`: what it keeps of its pooled folder ([`crate::OutputsMode`]). `scratch`: a disposable view

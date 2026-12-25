@@ -881,7 +881,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         // the stage wrote it) go to the runner with the job
         outputs,
         unpooled: !e.outputs_pool,
-        outputs_share: super::scope::share(&e.outputs_share, &scope),
+        outputs_share: super::scope::share_of(e, &scope),
         outputs_mode: e.outputs_mode,
         report,
         toolchain: tc.as_ref().map(|t| t.identity.clone()),

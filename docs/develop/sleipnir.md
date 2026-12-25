@@ -1909,7 +1909,8 @@ pooled outputs works on them.
   255 bytes. The record is `results` in `register.json` (version 7), and each part is one item `part:<name>` there.
 - **A start** (`Store::start`) is one step under the register's lock: the name is checked, the locks of all parts are taken,
   the record begins and the new folder is made. No removal comes between them, and no start waits. A build (`Want::Build`)
-  starts from the closest result that leaves room for one more part. A job over a result (`Want::Over`) gets the result that
+  starts from the closest result of its share that leaves room for one more part; a stage that names no `outputs-share` is
+  its own share, so a build never starts from a lint. A job over a result (`Want::Over`) gets the result that
   it names, or `StartError::Refused` with the reason. Its folder has no record and goes after its process ends.
 - **The way** follows the file system: an overlay over the parts where it stacks (`Start::mount`), else a clone, else a copy.
   A build copies at most `share-copy-cap`; a job over a result has no limit, because it never starts empty.

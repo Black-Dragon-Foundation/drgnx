@@ -341,8 +341,8 @@ A stage that must always build from scratch sets `outputs-pool = false`. A job w
 A stage takes its own last folder first, then a folder no stage has claimed. Stages whose builds are alike can name one
 `outputs-share = "NAME"`: a free folder that a stage of the same NAME built in comes before a new, cold folder, and when it is
 closer to the job's tree than the stage's own last folder (the stage that just built this tree) the job starts a new folder
-as a copy of it, so it compiles only what its own stage adds. A new folder copies a folder of its own share only, never the
-folder of another share. Any number of jobs may copy one folder at once. drgnx's `build`,
+as a copy of it, so it compiles only what its own stage adds. A stage that names no share is its own share. A new folder copies a folder of its own
+share only, never the folder of another share. Any number of jobs may copy one folder at once. drgnx's `build`,
 `nextest` and `doctest` share `compiled`; `clippy` and `check` share `metadata`. `jobs why` names, for each attempt, the folder its runner lent and the rule that chose it.
 
 `outputs-mode = "scratch"` (default `keep`) on a stage or a command artifact that names an `outputs-share`: the job owns no

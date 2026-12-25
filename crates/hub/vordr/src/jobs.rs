@@ -276,7 +276,7 @@ pub struct Entry {
     /// The stage's declared outputs are pooled and reused (`outputs-pool`, true unless it says `false`).
     pub outputs_pool: bool,
     /// `outputs-share = "WORD"`: stages with the same word build alike, so a free pool folder of one is warm for another
-    /// (`build`, `nextest`; `clippy` names its own). Empty: none named.
+    /// (`build`, `nextest`; `clippy` names its own). Empty: none named, the stage is its own share.
     pub outputs_share: String,
     /// `outputs-mode = "keep" | "scratch"` (keep unless it says `scratch`): a scratch stage reads the newest pool folder of its
     /// `outputs-share` as a disposable view and owns no folder. A command artifact may say it too (its build is a view).

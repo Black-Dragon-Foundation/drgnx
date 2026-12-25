@@ -283,7 +283,7 @@ fn fleet_fixture_project_end_to_end_zig() {
 fn fleet_fixture_a_test_stage_starts_from_its_build_and_compiles_nothing() {
     saman::entry(|b| {
         let p = project(b, "rust");
-        let mut builds = vec![];
+        let (mut builds, mut all_jobs) = (vec![], vec![]);
         for (tag, parts) in [("from1", 1), ("from2", 2)] {
             let jobs = p.started(b, tag);
             let (rc, results, all) = p.check(b, &format!("{tag}-end"));
@@ -298,11 +298,16 @@ fn fleet_fixture_a_test_stage_starts_from_its_build_and_compiles_nothing() {
                 assert!(!log.contains(word), "{tag}: the test stage compiled: {log}");
             }
             builds.push(build);
+            all_jobs.extend(jobs);
             edit(b, &p.wt, "crates/a/src/lib.rs", "\n", "\n// changed\n");
         }
-        // the second build is warm from the first
+        // the second build is warm from the first one, not from the lint that ended after it
         let first = Some(builds[0].clone());
-        assert_eq!(p.start_of(b, &builds[1]), (first, Some(1), 1));
+        assert_eq!(
+            p.start_of(b, &builds[1]),
+            (first, Some(1), 1),
+            "{all_jobs:?}"
+        );
         p.on.end(b);
     })
     .unwrap();

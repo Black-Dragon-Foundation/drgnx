@@ -346,7 +346,7 @@ fn the_hub_hears_that_a_disk_pass_removed_a_result() {
         }
         c.out.take();
         let part = forseti::disk::plan::Evict {
-            id: "part:b1.1.target".into(),
+            id: "part:b2.1.target".into(),
             step: 0,
             why: forseti::disk::plan::Why::Ordered("the test".into()),
             score: None,
@@ -359,7 +359,7 @@ fn the_hub_hears_that_a_disk_pass_removed_a_result() {
             .iter()
             .map(|h| h.name.to_string())
             .collect();
-        assert_eq!(left, ["b2/target"]);
+        assert_eq!(left, ["b1/target"], "the part under it stays");
     })
     .unwrap();
 }

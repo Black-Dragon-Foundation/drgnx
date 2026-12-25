@@ -33,9 +33,13 @@ parser = "exit"
 }
 
 fn plan_scoped(role: Role, w: &[&str]) -> Vec<Planned> {
+    plan_of(&scoped_pack(), role, w)
+}
+
+fn plan_of(pack: &str, role: Role, w: &[&str]) -> Vec<Planned> {
     let mut out = vec![];
     saman::entry(|b| {
-        let f = jobpack::discover(b, Role::Author, &Text(scoped_pack()))
+        let f = jobpack::discover(b, Role::Author, &Text(pack.to_string()))
             .unwrap()
             .unwrap();
         out = plan_with(b, &f, role, false, "stamp-a", w).unwrap();
@@ -140,4 +144,23 @@ fn a_scoped_build_has_its_own_identity_and_pool_share() {
     assert_ne!(share(&a, "build"), "compiled");
     assert_ne!(share(&a, "build"), share(&b, "build"));
     assert_eq!(share(&a, "build"), share(&a, "nextest"));
+}
+
+// [D] pure (the fleet row of the fixture `rust`, 2026-12-25: the second build started from the first check's lint, the newest
+// result at the same distance, and had to compile every crate) stages that name no share are each their own share, so
+// neither starts from the other's output; a scope keeps them apart too
+#[test]
+fn a_stage_that_names_no_share_is_its_own_share() {
+    let no_share = scoped_pack().replace("outputs-share = \"compiled\"\n", "");
+    let ws = plan_of(&no_share, Role::Author, &["nextest"]);
+    let a = plan_of(&no_share, Role::Author, &["nextest=package(sleipnir)"]);
+    let share = |p: &[Planned], s: &str| stage(p, s).job.derived.outputs_share.clone();
+    assert_ne!(share(&ws, "build"), share(&ws, "nextest"));
+    assert_ne!(share(&ws, "build"), share(&a, "build"));
+    assert_ne!(share(&a, "build"), share(&a, "nextest"));
+    assert_eq!(
+        share(&ws, "build"),
+        share(&plan_of(&no_share, Role::Author, &["build"]), "build"),
+        "the next check's build finds the first one's"
+    );
 }
