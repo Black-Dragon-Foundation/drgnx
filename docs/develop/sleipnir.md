@@ -1940,7 +1940,7 @@ pooled outputs works on them.
   the first unit that is not fresh, and the last line of the log is `drgnx: not fresh: UNIT: REASON`. The red result is then
   `infra: not fresh`, and the hub runs the job one time as a build. The line counts only as the last one, and only for a
   stage that ran with the variable: a job can print it too.
-- **The end** (`Ctx::end_results`) comes before `finished`. After it, the settle's end syncs the parts and makes the flat folders
+- **The end** (`Ctx::end_results`) comes before `finished`. A stage with `outputs-mode = "scratch"` leaves no result. After it, the settle's end syncs the parts and makes the flat folders
   (class `serve-durable`), then the parts that no result has go (class `serve-guard`).
 - **The hub's set** (`results`) goes on record as it comes, one call at a time, and the newest set wins. The disk plan never
   takes a part of a needed result or of a build that runs. **The list for the hub** (`held`) goes after each hello and when it

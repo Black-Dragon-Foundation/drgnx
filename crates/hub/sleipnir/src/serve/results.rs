@@ -264,15 +264,18 @@ impl Ctx {
         Ok(None)
     }
 
-    /// The end of the attempt that worked on GOT, with RESULT: a build that ended by itself leaves its result. The parts that
-    /// its job wrote, for its disk line.
+    /// The end of the attempt of SPEC that worked on GOT, with RESULT: a build that ended by itself leaves its result, except
+    /// one of a stage whose folder is scratch. The parts that its job wrote, for its disk line.
     pub(super) fn end_results(
         &self,
         b: &saman::Blocking,
         got: Starts,
+        spec: &forseti::JobSpec,
         result: &serde_json::Value,
     ) -> Vec<LayerEnd> {
+        let scratch = spec.derived.outputs_mode == forseti::OutputsMode::Scratch;
         let ending = match result["verdict"].as_str() {
+            _ if scratch => Ending::Cut,
             Some("Pass") => Ending::Passed,
             Some("Red") => Ending::Red,
             _ => Ending::Cut,

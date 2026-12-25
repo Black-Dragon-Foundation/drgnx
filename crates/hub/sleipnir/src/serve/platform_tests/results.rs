@@ -162,6 +162,26 @@ fn tests_start_from_the_result_that_they_name_and_leave_none() {
     .unwrap();
 }
 
+/// [D] A test stage of a pack that names no build (`outputs-from`): it starts from the closest result, which is that of its
+/// own tree, and a stage whose folder is scratch leaves none, so it takes no space after its end.
+#[test]
+fn tests_that_name_no_build_start_from_the_closest_and_scratch_leaves_none() {
+    saman::entry(|b| {
+        let mut c = Case::new(b);
+        c.start("b1", &build("k1"));
+        c.end("b1", "Pass", "");
+        let mut spec = build("k1");
+        spec.name = "test".into();
+        spec.derived.outputs_mode = forseti::OutputsMode::Scratch;
+        c.start("t1", &spec);
+        assert_eq!(c.from("t1"), Some(Name::new("b1", "target")));
+        let (_, frames) = c.end("t1", "Pass", "");
+        assert_eq!(held(&frames), None, "the list did not change");
+        assert!(!matches!(c.state("t1"), Some(State::Ready { .. })));
+    })
+    .unwrap();
+}
+
 /// [D] A job whose named result is not here goes back to the hub with the reason, and nothing of it stays: it never starts
 /// empty. A result of other files is another reason, which starts no new build.
 #[test]
