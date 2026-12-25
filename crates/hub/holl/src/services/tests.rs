@@ -1083,3 +1083,19 @@ fn the_jobs_service_is_told_of_a_closed_connection() {
         r.end().await;
     });
 }
+
+// the queue ends its own process with a code of its own: `services/list` says what that was, for the runners alone
+#[test]
+fn the_end_that_the_queue_forces_has_its_reason_in_words() {
+    let state = ChildState::Down {
+        reason: DownReason::Intensity {
+            restarts: 3,
+            within: Duration::from_secs(60),
+            how: How::Exit(leidangr::runners::queue::FORCED_EXIT),
+        },
+    };
+    let said = why(Service::Runners, &state).expect("it is down");
+    assert!(said.contains("writer was stuck"), "{said}");
+    let other = why(Service::Index, &state).expect("it is down");
+    assert!(other.contains("exited with code"), "{other}");
+}
