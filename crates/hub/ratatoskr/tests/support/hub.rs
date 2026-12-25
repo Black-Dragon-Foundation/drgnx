@@ -344,11 +344,11 @@ impl Hub {
                 None
             },
         );
-        // the hub answers before the process of its search runs, and a question to the search is an error until then
+        // the hub answers before the processes of its services run, and a question to a service is an error until then
         skuld::wait_until(
-            "the search of the hub runs (its stderr is in the hub's log)",
+            "each service of the hub runs (its stderr is in the hub's log)",
             FAILED_AFTER.as_secs(),
-            || search_runs(b, socket).then_some(()),
+            || services_run(b, socket).then_some(()),
         );
     }
 
@@ -413,12 +413,9 @@ fn answer(reader: &mut impl BufRead, id: u64) -> Option<Value> {
     None
 }
 
-/// Whether the process of the search of the hub at SOCKET runs, or the hub keeps none.
-fn search_runs(b: &saman::Blocking, socket: &Path) -> bool {
-    services(b, socket).is_some_and(|all| {
-        all.iter()
-            .all(|s| s["service"] != "index" || s["state"] == "running")
-    })
+/// Whether the process of each service that the hub at SOCKET keeps runs.
+fn services_run(b: &saman::Blocking, socket: &Path) -> bool {
+    services(b, socket).is_some_and(|all| all.iter().all(|s| s["state"] == "running"))
 }
 
 /// What `services/list` says to a user of the hub at SOCKET; none when the hub does not answer now.
