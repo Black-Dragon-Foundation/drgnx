@@ -48,7 +48,7 @@ use super::meaning::{MEMORY_LIMIT, Meaning};
 use super::project::{Project, ProjectError, ProjectSpec, Tier2, ViewOf, Wait, project_id};
 use super::saved::Saved;
 use super::worker::WorkerEmbedder;
-use super::{DocEmbedder, Search, download, power, prefer, reads, saved, scope};
+use super::{DocEmbedder, Search, download, parts, power, prefer, reads, saved, scope};
 use crate::clock;
 use crate::embed::ProviderEmbedder;
 use crate::host::{Host, ProjectMove, Reopen};
@@ -909,10 +909,10 @@ impl Hub {
         caches.set_cap(reads::CACHE_CAP.get(&*host.reads()).map_err(internal)?);
         // the gateway has one question for all of it: its servers, and its `vectors` providers with their stamp
         let (found, names, had, touched) = tokio::join!(
-            project_id(host, root),
-            host.settings_of(root),
-            Self::providers(host),
-            host.is_touched(root),
+            parts::part("folder", project_id(host, root)),
+            parts::part("settings", host.settings_of(root)),
+            parts::part("providers", Self::providers(host)),
+            parts::part("sandbox-record", host.is_touched(root)),
         );
         let (real, id) = found.map_err(|e| {
             error(
@@ -1202,7 +1202,9 @@ impl Hub {
         host: &dyn Host,
         q: &w::QueryParams,
     ) -> Result<w::QueryAnswer, Error> {
-        self.told(|| self.query_once(host, q)).await
+        let kind = format!("query {:?}", q.mode.unwrap_or_default());
+        let asked = self.told(|| self.query_once(host, q));
+        parts::question(&kind, asked).await
     }
 
     async fn query_once(
@@ -1223,9 +1225,12 @@ impl Hub {
             mode,
             w::QueryMode::Text | w::QueryMode::Regex | w::QueryMode::Pattern
         ) {
-            let mut ex = self.exact_group(touched, &p, &of, q, mode, &narrow).await?;
+            let exact = self.exact_group(touched, &p, &of, q, mode, &narrow);
+            let mut ex = parts::part("exact", exact).await?;
             self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
-            let lag = p.rows_lag(of.view).await.map_err(project_error)?;
+            let lag = parts::part("lag", p.rows_lag(of.view))
+                .await
+                .map_err(project_error)?;
             let a = hrafn::Answer {
                 hits: Vec::new(),
                 lag,
@@ -1255,7 +1260,8 @@ impl Hub {
         if mode == w::QueryMode::Meaning {
             out.epoch = p.store().epoch().await.map_err(internal)?;
         } else {
-            let mut ex = self.exact_group(touched, &p, &of, q, mode, &narrow).await?;
+            let exact = self.exact_group(touched, &p, &of, q, mode, &narrow);
+            let mut ex = parts::part("exact", exact).await?;
             self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
             put_exact(&mut out, ex, &of, &asides);
         }
@@ -1390,10 +1396,13 @@ impl Hub {
             engine_access.as_ref().and_then(|(_, a)| a.pool().cloned());
         if let Some(e) = engine_pool.clone() {
             let id = e.identity();
-            let lag = p.lag(Some(&id)).await.map_err(project_error)?;
+            let lag = parts::part("lag", p.lag(Some(&id)))
+                .await
+                .map_err(project_error)?;
             ids.insert(id.fp, id.clone());
             let up = if covers(&lag) || builtin_id.is_none() {
-                match e.embed_query(text, Some(scope.instruction())).await {
+                let asked = e.embed_query(text, Some(scope.instruction()));
+                match parts::part("engine", asked).await {
                     Ok(v) => {
                         qvecs.insert(id.fp, v);
                         true
@@ -1526,7 +1535,9 @@ impl Hub {
                 .map_err(internal)?
                 .map_or(super::project::FRESH_MS, Duration::from_millis);
             if !within.is_zero() {
-                let fresh = p.embed_dirty(cache, within).await.map_err(project_error)?;
+                let fresh = parts::part("newer-vectors", p.embed_dirty(cache, within))
+                    .await
+                    .map_err(project_error)?;
                 newer = fresh.left;
                 // a time limit is the budget, and the lag line counts what it left; a source that is down is a notice
                 if let Some(super::project::FreshWhy::SourceDown(why)) = fresh.why {
@@ -1561,19 +1572,19 @@ impl Hub {
             )
             .await?;
         let (pr, at) = (p.clone(), of.root.clone());
-        let mut a = hrafn::rerank::search_reranked_with(
+        let now = hrafn::now_with(move |b, rel| pr.read_now_in(b, &at, rel));
+        let lists = hrafn::rerank::search_reranked_with(
             p.store(),
             &q,
             of.view,
             qvec.as_ref().map(|(c, v)| (c.as_ref(), v.as_slice())),
-            &hrafn::now_with(move |b, rel| pr.read_now_in(b, &at, rel)),
+            &now,
             Arc::new(plan.extra),
             reranker
                 .as_deref()
                 .map(|r| r as &dyn hrafn::rerank::Reranker),
-        )
-        .await
-        .map_err(internal)?;
+        );
+        let mut a = parts::part("lists", lists).await.map_err(internal)?;
         // an answer with no vectors says why, always: the reason the engine's wait or the built-in model gave, else the
         // reason of a part that was asked and did not answer (its notice), else the built-in model's own state
         if a.model.is_none() {
@@ -1635,10 +1646,12 @@ impl Hub {
         let (p, asked) = self.project_asked(host, root, false).await?;
         // the gate of the base and of the tree runs inside: the view is exact, or says what lags
         let of = if base {
-            p.base_view().await.map_err(project_error)?
+            parts::part("view", p.base_view())
+                .await
+                .map_err(project_error)?
         } else {
             // plain git never runs where a sandboxed agent worked: such a tree gets the gix door
-            p.view_for(root, asked.touched)
+            parts::part("view", p.view_for(root, asked.touched))
                 .await
                 .map_err(project_error)?
         };
@@ -2702,6 +2715,7 @@ pub(crate) async fn answer(
     p: Params,
 ) -> Result<Result<Value, Error>, Box<Params>> {
     use stofn::arm;
+    let kind = p.variant();
     /// A question: its answer is of one deny-list, and an answer that shows files (`ask!`) says when the user bypasses a
     /// problem of the list.
     macro_rules! ask {
@@ -2709,14 +2723,13 @@ pub(crate) async fn answer(
             ask!(told, $a => $ask)
         };
         ($door:ident, $a:ident => $ask:expr) => {
-            arm!(
-                hub.$door(|| {
+            arm!({
+                let asked = hub.$door(|| {
                     let $a = $a.clone();
                     $ask
-                })
-                .await
-                .map(|x| json!(x))
-            )
+                });
+                parts::question(kind, asked).await.map(|x| json!(x))
+            })
         };
     }
     Ok(match p {

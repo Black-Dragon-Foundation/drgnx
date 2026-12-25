@@ -2,6 +2,7 @@
 //! sweep; and the view that answers a query about a tree. How old a tree's rows are is its record's to say (`track`).
 
 use super::*;
+use crate::search::parts;
 
 /// The tree of ROWS that goes for another: the least recently used one that no query uses now. None: each is in use, and the
 /// cap is passed until the next opening.
@@ -485,7 +486,8 @@ impl Project {
         // from here on: the query's waits all end at this one time
         let patience = self.inner.patience();
         let (given, main) = (root.to_path_buf(), self.inner.base.clone());
-        let found = clock::blocking(move |b| tree_of(b, &given, &main))
+        let found = clock::blocking(move |b| tree_of(b, &given, &main));
+        let found = parts::part("checkout", found)
             .await
             .map_err(io::Error::other)??;
         let Some((given_root, given_git)) = found else {
@@ -509,7 +511,7 @@ impl Project {
             // checkout proves its events in the same time: after an opening that takes all of it, none is left for a proof
             inner.join_main_soon();
             ((), main_proved) = tokio::join!(
-                inner.wait_opened(&key, patience),
+                parts::part("opening", inner.wait_opened(&key, patience)),
                 inner.proof(hrafn::MAIN_TREE, patience)
             );
             registered = inner.registered(&spec, door).await?;

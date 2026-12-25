@@ -1398,6 +1398,10 @@ small reads and one `stat`).
   the file is there it is removed and the next question asks for a proof again.
 - **An answer that asked for no vectors counts no chunks** (`hrafn::rows_lag`; `lag.chunks_total` is 0): the count goes over
   the whole store after each write, which was seconds of a question on a cold disk.
+- **A question that took 1 s or more is in the log** (`search/parts.rs`), with its kind and the time of each part from 10 ms
+  up: the folder, the settings and the sandbox's record, the gate (`view`, with `checkout`, `events`, `proof-file`, `proof`,
+  `opening`, `pass` and `owed` in it), the exact matches, the lag, the engine, the newer vectors and the lists. Some parts are
+  inside others or run at the same time, so they do not add up. The line has no word of the question and no path.
 - The watcher says the truth about itself. A directory gone before its watch was added (`ENOENT`) is skipped, not a
   loss. A real loss (`ENOSPC`, another error) sends `WatchEvent::Lost{tree, why}`: the watcher drops the tree from its
   router, and the record has the loss before the event is in the queue, so a full queue (one `Overflow`) cannot drop it.

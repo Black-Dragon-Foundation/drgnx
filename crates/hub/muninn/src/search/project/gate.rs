@@ -33,6 +33,7 @@
 use super::flight::Served;
 use super::track::{Lacks, Need};
 use super::*;
+use crate::search::parts;
 use hrafn::{Freshness, LagWhy, Lagging};
 
 /// How long one query may still wait. The time is counted once, from the query's start, and each of its waits takes from
@@ -85,7 +86,7 @@ impl Project {
         let until = inner.waits_until(patience);
         // a pass is needed; it is for more than files that are known; and one of these did not end in time
         let (mut pass, mut whole, mut unlisted) = (false, false, false);
-        if let Ok(Err(e)) = before(until, inner.take_events()).await {
+        if let Ok(Err(e)) = parts::part("events", before(until, inner.take_events())).await {
             tracing::warn!(
                 "search: the events of {} before a query: {e}",
                 inner.root.display()
@@ -120,7 +121,7 @@ impl Project {
             }
         }
         if pass {
-            match before(until, inner.listed_pass()).await {
+            match parts::part("pass", before(until, inner.listed_pass())).await {
                 Ok(Some(Ok(r))) => ran = r,
                 Ok(Some(Err(e))) => {
                     tracing::warn!(
@@ -133,7 +134,7 @@ impl Project {
                 Ok(None) | Err(stund::Elapsed) => unlisted = whole,
             }
         }
-        let owed = inner.store.owed_paths().await?;
+        let owed = parts::part("owed", inner.store.owed_paths()).await?;
         if lags.is_empty() {
             // what the rows lack now: the events that no step has written, and what still waits for a pass (one that did not
             // end in time, a file that changed under its pass, a change that came meanwhile). A file whose parse is owed has
@@ -360,7 +361,7 @@ impl Inner {
                 }
             }
         }));
-        let id = match before(patience.until, &mut id).await {
+        let id = match parts::part("proof-file", before(patience.until, &mut id)).await {
             Ok(Ok(Ok(Some(id)))) => id,
             Ok(_) => return false,
             Err(stund::Elapsed) => {
@@ -388,7 +389,7 @@ impl Inner {
                 }
             }
         };
-        if let Ok(back) = before(patience.until, back).await {
+        if let Ok(back) = parts::part("proof", before(patience.until, back)).await {
             return back;
         }
         // it can have come at this moment
