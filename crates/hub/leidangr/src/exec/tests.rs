@@ -10,6 +10,7 @@ mod freeze;
 mod guard_job;
 mod job_ends;
 mod log_push;
+#[cfg(target_os = "linux")]
 mod memory;
 mod once;
 mod prepare;

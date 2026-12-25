@@ -54,7 +54,6 @@ fn fill(b: &saman::Blocking, exec: &Path, id: &str) {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn many_ended_jobs_stay_within_their_memory() {
     saman::entry(|b| {
