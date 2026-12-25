@@ -1250,9 +1250,18 @@ mod drill {
                 // under the stop floor, 2 % of the 200 GB that the folder's figures give
                 let full = QUIET_MACHINE.replace("\"disk_free_gb\": 100", "\"disk_free_gb\": 1");
                 disk(&full);
+                let mut said = None;
                 d.drive("xdisk waits for the disk", |q, _, _| {
                     let row = q.row_on_owner("xdisk")?;
-                    row.waiting.filter(|w| w.contains("disk"))
+                    if said != row.waiting {
+                        annall::eline!(
+                            "xdisk: attempt {:?}, waits: {:?}",
+                            row.attempt,
+                            row.waiting
+                        );
+                        said = row.waiting.clone();
+                    }
+                    row.waiting.filter(|w| w.contains("GB free"))
                 })
                 .await;
                 assert!(d.outcomes.is_empty(), "{:?}", d.outcomes);

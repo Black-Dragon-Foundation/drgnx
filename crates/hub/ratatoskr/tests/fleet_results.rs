@@ -74,8 +74,8 @@ fn log(b: &saman::Blocking, p: &Project, job: &str) -> String {
     p.cli(b, &["jobs", "log", job]).1
 }
 
-/// `skuld::wait_until` for P's hub: LOOK notes the last thing that it saw, and a wait that is not met fails with it and with
-/// the logs of the hub and of `serve`.
+/// `skuld::wait_until` for P's hub: LOOK notes the last thing that it saw, and a wait that is not met says it, with the logs of
+/// the hub and of `serve`. Each line goes out at once: a row that hangs after it (its end too) has said where.
 fn until<T>(
     b: &saman::Blocking,
     p: &Project,
@@ -84,16 +84,24 @@ fn until<T>(
     mut look: impl FnMut(&mut String) -> Option<T>,
 ) -> T {
     let mut last = String::new();
+    let from = stund::real::instant();
     let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         skuld::wait_until(what, secs, || look(&mut last))
     }));
-    waited.unwrap_or_else(|_| {
-        panic!(
-            "{what}: not within {secs} s\nthe last answer: {last}\n{}\n{}",
-            hub_log(b, &p.on.root),
-            serve_log(b, &p.on.runner_root)
-        )
-    })
+    match waited {
+        Ok(t) => {
+            annall::eline!("-- {what}: after {:.1} s", from.elapsed().as_secs_f64());
+            t
+        }
+        Err(_) => {
+            annall::eline!(
+                "-- {what}: not within {secs} s\nthe last answer: {last}\n{}\n{}",
+                hub_log(b, &p.on.root),
+                serve_log(b, &p.on.runner_root)
+            );
+            panic!("{what}: not within {secs} s\nthe last answer: {last}")
+        }
+    }
 }
 
 /// Waits until JOB's log has WORD.
