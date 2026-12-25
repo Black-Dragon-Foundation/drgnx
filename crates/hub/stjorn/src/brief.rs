@@ -547,7 +547,9 @@ pub async fn build(front: &dyn Host, task: &str, sid: Option<&str>) -> Result<Br
         .read(move |c| gather(c, &gate, &t, sight, now(), files))
         .await
         .map_err(|e| match e {
-            CoordError::Refused(m) => err(ErrorCode::InvalidParams, m),
+            CoordError::Refused(m) | CoordError::Missing(m) | CoordError::Conflict(m) => {
+                err(ErrorCode::InvalidParams, m)
+            }
             e => store_err(e),
         })?;
     let (text, parts, cut) = assemble(&task, parts, &pointer);
@@ -609,7 +611,9 @@ pub async fn set(f: &dyn Host, c: &Caller, p: BriefSetParams) -> Result<BriefSet
         .write(c, "brief/set", move |tx| set_in(tx, &task, text))
         .await
         .map_err(|e| match e {
-            CoordError::Refused(m) => err(ErrorCode::InvalidParams, m),
+            CoordError::Refused(m) | CoordError::Missing(m) | CoordError::Conflict(m) => {
+                err(ErrorCode::InvalidParams, m)
+            }
             e => store_err(e),
         })?;
     Ok(BriefSet { note })

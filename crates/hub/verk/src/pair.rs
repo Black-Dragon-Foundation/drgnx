@@ -4,6 +4,7 @@
 //! [`super::Hub::pair_write`]).  Every project chat has them from its start; with pair mode off the edit tools answer
 //! "pair mode is off; ask the user to turn it on".
 
+use mimir::Fail;
 use mimir::{BoxFuture, Tool};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -27,10 +28,10 @@ pub enum PairWrite {
     Whole { path: String, content: String },
 }
 
-fn session(who: &Identity) -> Result<&str, String> {
+fn session(who: &Identity) -> Result<&str, Fail> {
     match who {
         Identity::Session { sid, .. } => Ok(sid),
-        _ => Err("only a chat drgnx runs edits your checkout".into()),
+        _ => Err(Fail::refused("only a chat drgnx runs edits your checkout")),
     }
 }
 
@@ -73,7 +74,7 @@ impl CoordTool for ReadFile {
         coord: &'a Coord,
         who: &'a Identity,
         args: ReadArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move { coord.hub().pair_read(session(who)?, args.path).await })
     }
 }
@@ -91,7 +92,7 @@ impl CoordTool for EditFile {
         coord: &'a Coord,
         who: &'a Identity,
         args: EditArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let w = PairWrite::Edit {
                 path: args.path,
@@ -116,7 +117,7 @@ impl CoordTool for WriteFile {
         coord: &'a Coord,
         who: &'a Identity,
         args: WriteArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let w = PairWrite::Whole {
                 path: args.path,

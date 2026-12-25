@@ -45,6 +45,8 @@ pub mod work;
 fn writer_error(e: CoordError) -> WriteError {
     match e {
         CoordError::Refused(t) => WriteError::Refused(t),
+        CoordError::Missing(t) => WriteError::Missing(t),
+        CoordError::Conflict(t) => WriteError::Refused(t),
         other => WriteError::Sql(other.to_string()),
     }
 }

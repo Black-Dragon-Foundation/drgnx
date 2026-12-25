@@ -484,7 +484,8 @@ Ratatoskr gives it a connection.
     (`Unknown tool: NAME`) are `-32602`;
   - arguments that fail the tool's `check` are a result, `{content: [{type: "text", text: "PATH: what is wrong"}],
     isError: true, _meta: {"dev.drgnx/error": {code: "invalid-arguments", path: PATH}}}`, and the tool never runs;
-  - `ToolResult::Err(text)` is `{content: [text], isError: true}`; `Ok` is `{content: [text]}`, with
+  - `ToolResult::Err(Fail)` is `{content: [text], isError: true, _meta: {"dev.drgnx/error": {code, path, message}}}`
+    (`path` only when the error is about an argument); `Ok` is `{content: [text]}`, with
     `structuredContent` only when the tool declares an `outputSchema`;
   - a tool runs on its own task, so a panic is `-32603` (logged) and the connection goes on;
   - in a `test-hooks` build, `DRGNX_TEST_DIE_AT=mcp-call` makes the hub exit (code 9) when a call arrives, before

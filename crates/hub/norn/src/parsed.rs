@@ -621,6 +621,8 @@ fn apply_links(
 fn kv_put(tx: &mut Tx<'_>, key: &str, value: &str) -> Result<(), WriteError> {
     crate::write::meta::put_text(tx, key, value).map_err(|e| match e {
         CoordError::Refused(t) => WriteError::Refused(t),
+        CoordError::Missing(t) => WriteError::Missing(t),
+        CoordError::Conflict(t) => WriteError::Refused(t),
         other => WriteError::Sql(other.to_string()),
     })
 }

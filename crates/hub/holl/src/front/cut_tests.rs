@@ -233,7 +233,7 @@ fn a_tool_asks_each_row_of_a_service_over_its_link() {
                 if said != Ok(json!(null)) {
                     wrong.push(format!("{}: {said:?}", row.name));
                 }
-            } else if !matches!(&said, Err(why) if !why.contains("is not a job method")) {
+            } else if !matches!(&said, Err(why) if !why.message.contains("is not a job method")) {
                 // this front keeps no other service: its row is refused as that service's
                 wrong.push(format!("{}: {said:?}", row.name));
             }

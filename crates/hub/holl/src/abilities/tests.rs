@@ -239,7 +239,7 @@ async fn run(
     t.check(&args).map_err(|e| e.to_string())?;
     match t.call(ctx, args).await {
         ToolResult::Ok { structured, text } => Ok(structured.unwrap_or(json!(text))),
-        ToolResult::Err(e) => Err(e),
+        ToolResult::Err(e) => Err(e.to_string()),
         ToolResult::Rich { .. } => panic!("an ability answers plain text"),
     }
 }
@@ -402,7 +402,9 @@ fn http_to_an_undeclared_host_fails() {
                 .unwrap();
             let args = json!({"url": "https://other.example.com/x"});
             match t.call(&r.ctx("s1", &who), args).await {
-                ToolResult::Err(e) => assert!(e.contains("not a host this plugin declared"), "{e}"),
+                ToolResult::Err(e) => {
+                    assert!(e.message.contains("not a host this plugin declared"), "{e}")
+                }
                 _ => panic!("a host the manifest does not name was reached"),
             }
             r.f.end_now().await;

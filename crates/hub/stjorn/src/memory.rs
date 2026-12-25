@@ -33,7 +33,7 @@ fn refused(message: impl ToString) -> Error {
 /// A store error as the wire's: a refusal says its words.
 fn wire(e: CoordError) -> Error {
     match e {
-        CoordError::Refused(m) => refused(m),
+        CoordError::Refused(m) | CoordError::Missing(m) | CoordError::Conflict(m) => refused(m),
         e => fail(e),
     }
 }

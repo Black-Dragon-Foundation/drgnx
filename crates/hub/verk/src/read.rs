@@ -2,6 +2,7 @@
 //! `drgnx-work--status-rows`, `core/drgnx-work.el`, run read-only).
 
 use mimir::BoxFuture;
+use mimir::Fail;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -86,13 +87,13 @@ impl CoordTool for ReadInbox {
         coord: &'a Coord,
         who: &'a Identity,
         _: NoArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(read_inbox(coord, who))
     }
 }
 
 /// The caller's queued and delivered messages, which become read; the rows are as they were read.
-async fn read_inbox(coord: &Coord, who: &Identity) -> Result<String, String> {
+async fn read_inbox(coord: &Coord, who: &Identity) -> Result<String, Fail> {
     let me = who.me()?.to_owned();
     let sid = me.clone();
     let now = coord.now();
@@ -147,20 +148,20 @@ impl CoordTool for Ack {
         coord: &'a Coord,
         who: &'a Identity,
         args: AckArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(ack(coord, who, args))
     }
 }
 
 /// `ack`: the message must be the caller's; nothing changed means no news for the hub.
-async fn ack(coord: &Coord, who: &Identity, args: AckArgs) -> Result<String, String> {
+async fn ack(coord: &Coord, who: &Identity, args: AckArgs) -> Result<String, Fail> {
     let id = args.id;
     let found = coord
         .db()
         .read(move |c| message(c, id))
         .await
         .map_err(err)?;
-    let no_message = || format!("No message {id} for you");
+    let no_message = || Fail::not_found(format!("No message {id} for you"));
     let Some(m) = found else {
         return Err(no_message());
     };
@@ -206,7 +207,7 @@ impl CoordTool for ReadDecisions {
         coord: &'a Coord,
         who: &'a Identity,
         args: ReadDecisionsArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(read_decisions(coord, who, args))
     }
 }
@@ -217,7 +218,7 @@ async fn read_decisions(
     coord: &Coord,
     who: &Identity,
     args: ReadDecisionsArgs,
-) -> Result<String, String> {
+) -> Result<String, Fail> {
     let me = who.id().map(str::to_owned);
     let since = args.since.unwrap_or(0).max(0) as u64;
     let (v, last, found) = {
@@ -285,17 +286,13 @@ impl CoordTool for TaskStatus {
         coord: &'a Coord,
         who: &'a Identity,
         args: TaskStatusArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(task_status(coord, who, args))
     }
 }
 
 /// `task_status`: the named job's tasks, else the caller's job's (an outside caller has none: `null`).
-async fn task_status(
-    coord: &Coord,
-    who: &Identity,
-    args: TaskStatusArgs,
-) -> Result<String, String> {
+async fn task_status(coord: &Coord, who: &Identity, args: TaskStatusArgs) -> Result<String, Fail> {
     let Some(job) = args.job.or_else(|| who.job().map(str::to_owned)) else {
         return Ok("null".into());
     };
@@ -577,11 +574,13 @@ impl CoordTool for WorkStatus {
         coord: &'a Coord,
         who: &'a Identity,
         args: WorkStatusArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let limit = args.limit.unwrap_or(WORK_PAGE);
             if !(1..=WORK_PAGE_MAX).contains(&limit) {
-                return Err(format!("limit takes 1 to {WORK_PAGE_MAX}, not {limit}"));
+                return Err(Fail::args(format!(
+                    "limit takes 1 to {WORK_PAGE_MAX}, not {limit}"
+                )));
             }
             let offset = super::tracker::offset_of(&args.cursor)?;
             let now = coord.now();

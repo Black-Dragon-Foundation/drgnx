@@ -5,6 +5,7 @@
 //! `graph.change`), in `runstav::methods::records`'s shapes ([`super::Hub::proposal`]).
 
 use mimir::BoxFuture;
+use mimir::Fail;
 use mimir::Tool;
 use runstav::methods::exec::ById;
 use runstav::methods::graph::ParsedId;
@@ -36,10 +37,10 @@ impl CoordTool for RecordsRead {
         coord: &'a Coord,
         who: &'a Identity,
         args: RecordsReadArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let sid = actor(who, Self::NAME)?;
-            let p = serde_json::to_value(&args).map_err(|e| e.to_string())?;
+            let p = serde_json::to_value(&args).map_err(|e| Fail::failed(e.to_string()))?;
             Ok(coord.hub().exec(sid, "records/read", p).await?.to_string())
         })
     }
@@ -56,10 +57,10 @@ impl CoordTool for RecordsWrite {
         coord: &'a Coord,
         who: &'a Identity,
         args: RecordWrite,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let sid = actor(who, Self::NAME)?;
-            let p = serde_json::to_value(&args).map_err(|e| e.to_string())?;
+            let p = serde_json::to_value(&args).map_err(|e| Fail::failed(e.to_string()))?;
             Ok(coord.hub().exec(sid, "records/write", p).await?.to_string())
         })
     }
@@ -77,7 +78,7 @@ impl CoordTool for ConflictRead {
         coord: &'a Coord,
         who: &'a Identity,
         args: ById,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let who = actor(who, Self::NAME)?.to_owned();
             coord
@@ -99,7 +100,7 @@ impl CoordTool for ConflictResolve {
         coord: &'a Coord,
         who: &'a Identity,
         args: ResolveParams,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let who = actor(who, Self::NAME)?.to_owned();
             coord
@@ -201,7 +202,7 @@ mod tests {
             id: String,
             accept: Option<bool>,
             session: Option<String>,
-        ) -> BoxFuture<'_, Result<String, String>> {
+        ) -> BoxFuture<'_, Result<String, Fail>> {
             saman::lock(&self.0).push((id, accept, session));
             Box::pin(async { Ok("done".to_string()) })
         }
@@ -289,7 +290,8 @@ mod tests {
             };
             match read.call(&(coord, unbound), read_args).await {
                 ToolResult::Err(t) => assert!(
-                    t.contains("record_conflict_read needs the user's binding for codex agents"),
+                    t.message
+                        .contains("record_conflict_read needs the user's binding for codex agents"),
                     "{t}"
                 ),
                 _ => panic!("an unbound outside agent read a conflict"),

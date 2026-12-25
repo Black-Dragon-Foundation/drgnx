@@ -309,7 +309,7 @@ impl Tool<AbilityCtx> for AbilityTool {
                     text: v.to_string(),
                     structured: v.is_object().then_some(v),
                 },
-                Err(e) => ToolResult::Err(e.message().to_owned()),
+                Err(e) => ToolResult::Err(e.into()),
             }
         })
     }

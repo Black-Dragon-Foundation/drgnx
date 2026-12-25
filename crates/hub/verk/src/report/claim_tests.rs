@@ -44,7 +44,7 @@ async fn call(ctx: &super::super::Ctx, name: &str, args: Value) -> Result<Value,
         ToolResult::Ok { text, .. } | ToolResult::Rich { text, .. } => {
             Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
         }
-        ToolResult::Err(text) => Err(text),
+        ToolResult::Err(fail) => Err(fail.to_string()),
     }
 }
 

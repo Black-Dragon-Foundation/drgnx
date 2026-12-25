@@ -4,6 +4,7 @@
 use crate::front::Front;
 use crate::front::index::{for_an_agent, serve};
 use mimir::BoxFuture;
+use mimir::Fail;
 use runstav::methods::search as w;
 use runstav::wire::{Error, ErrorCode};
 use serde_json::Value;
@@ -16,14 +17,11 @@ pub use kvedja::mcp::*;
 pub struct HubBackend(pub Weak<Front>);
 
 impl HubBackend {
-    async fn structural(&self, method: &str, params: Value) -> Result<Value, String> {
-        let front = self.0.upgrade().ok_or("the hub is ending")?;
-        let text = |e: runstav::wire::Error| match e.path {
-            Some(p) => format!("{p}: {}", e.message),
-            None => e.message,
-        };
+    async fn structural(&self, method: &str, params: Value) -> Result<Value, Fail> {
+        let front = self.0.upgrade().ok_or_else(ending)?;
         // the wire's own dispatch: one place answers a method, whoever asks it
-        let m = runstav::registry::find(method).ok_or(format!("no tool method {method}"))?;
+        let m = runstav::registry::find(method)
+            .ok_or_else(|| Fail::failed(format!("no tool method {method}")))?;
         let asked = front.clone();
         let answer = for_an_agent(&front, m.writes, move || {
             let (front, params) = (asked.clone(), params.clone());
@@ -36,8 +34,13 @@ impl HubBackend {
                 serve(&front, p).await.map_err(nobody)?
             })
         });
-        answer.await.map_err(text)
+        answer.await.map_err(Fail::from)
     }
+}
+
+/// The error of a call that reaches the hub while it ends.
+fn ending() -> Fail {
+    Fail::retry("the hub is ending: call again when it runs again")
 }
 
 impl Backend for HubBackend {
@@ -45,22 +48,22 @@ impl Backend for HubBackend {
         &'a self,
         method: &'static str,
         params: Value,
-    ) -> BoxFuture<'a, Result<Value, String>> {
+    ) -> BoxFuture<'a, Result<Value, Fail>> {
         if !mcp_may_call(method) {
-            return Box::pin(async move { Err(not_for_mcp(method)) });
+            return Box::pin(async move { Err(Fail::refused(not_for_mcp(method))) });
         }
         Box::pin(self.structural(method, params))
     }
 
-    fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, String>> {
+    fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, Fail>> {
         Box::pin(async move {
-            let front = self.0.upgrade().ok_or("the hub is ending")?;
+            let front = self.0.upgrade().ok_or_else(ending)?;
             let asked = front.clone();
             let answer = for_an_agent(&front, false, move || {
                 let (front, p) = (asked.clone(), p.clone());
                 Box::pin(async move { front.search.index().query(p).await })
             });
-            answer.await.map_err(|e| e.message)
+            answer.await.map_err(Fail::from)
         })
     }
 
@@ -102,7 +105,7 @@ mod tests {
             "search/bypass-deny",
         ] {
             let e = rt.block_on(hub.call(method, json!({}))).expect_err(method);
-            assert!(e.contains("not for an MCP tool"), "{method}: {e}");
+            assert!(e.message.contains("not for an MCP tool"), "{method}: {e}");
         }
     }
 
@@ -131,12 +134,12 @@ mod tests {
         };
         let list = tools();
         match rt.block_on(code_op(&ctx, &list, "delete", json!({}))) {
-            mimir::ToolResult::Err(e) => assert!(e.contains("no op delete"), "{e}"),
+            mimir::ToolResult::Err(e) => assert!(e.message.contains("no op delete"), "{e}"),
             _ => panic!("an op that is none was answered"),
         }
         // the hub is ending (the backend's front is gone): the answer says so, from the tool
         match rt.block_on(code_op(&ctx, &list, "symbols", json!({"query": "x"}))) {
-            mimir::ToolResult::Err(e) => assert!(!e.is_empty()),
+            mimir::ToolResult::Err(e) => assert!(!e.message.is_empty()),
             _ => panic!("an answer with no hub"),
         }
     }

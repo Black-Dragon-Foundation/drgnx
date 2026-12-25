@@ -154,7 +154,7 @@ fn a_code_answer_is_marked_disposable_and_a_work_answer_keep() {
     );
     // an error stays an error with no mark
     assert!(matches!(
-        marked("code", ToolResult::Err("no".into())),
+        marked("code", ToolResult::Err(mimir::Fail::refused("no"))),
         ToolResult::Err(_)
     ));
 }

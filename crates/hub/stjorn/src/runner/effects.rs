@@ -1643,7 +1643,7 @@ pub async fn decision_accept(
         )
         .await
         .map_err(|e| match e {
-            CoordError::Refused(m) => Error::new(ErrorCode::InvalidParams, m),
+            CoordError::Refused(m) | CoordError::Missing(m) | CoordError::Conflict(m) => Error::new(ErrorCode::InvalidParams, m),
             e => fail(e),
         })?;
     Ok(Accepted {

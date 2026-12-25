@@ -6,6 +6,7 @@
 //! is `null`.
 
 use mimir::BoxFuture;
+use mimir::Fail;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -34,8 +35,8 @@ pub fn tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
 }
 
 /// A store error as the tool's error text.
-pub(super) fn err(e: CoordError) -> String {
-    e.to_string()
+pub(super) fn err(e: CoordError) -> Fail {
+    crate::fail::of_coord(e)
 }
 
 /// An answer as JSON text (`drgnx-mcp--json`).
@@ -137,7 +138,7 @@ impl CoordTool for SendMessageTool {
         coord: &'a Coord,
         who: &'a Identity,
         args: SendArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(send_message(coord, who, args))
     }
 }
@@ -145,7 +146,7 @@ impl CoordTool for SendMessageTool {
 /// The identity a message to TO is stored under (`drgnx-coord-mcp--resolve-recipient`): "user", an agent of this
 /// job's tasks, or the id of the hub session TO names (by id or name).  The hub is asked only when the cheap checks
 /// fail.
-async fn resolve_recipient(coord: &Coord, who: &Identity, to: &str) -> Result<String, String> {
+async fn resolve_recipient(coord: &Coord, who: &Identity, to: &str) -> Result<String, Fail> {
     if to == "user" {
         return Ok(to.to_owned());
     }
@@ -168,19 +169,19 @@ async fn resolve_recipient(coord: &Coord, who: &Identity, to: &str) -> Result<St
     {
         return Ok(s.id.clone());
     }
-    Err(format!(
+    Err(Fail::not_found(format!(
         "No agent \"{to}\" (list_agents names them; \"user\" is the user){}",
         if sessions.is_some() {
             ""
         } else {
             " - no hub answered, so only the job's task agents are known"
         }
-    ))
+    )))
 }
 
 /// `send_message`: an outside agent's messages count as its reports (the same limit); the recipient is resolved;
 /// the store holds the write when the log moved on.
-async fn send_message(coord: &Coord, who: &Identity, args: SendArgs) -> Result<String, String> {
+async fn send_message(coord: &Coord, who: &Identity, args: SendArgs) -> Result<String, Fail> {
     if who.outside_kind().is_some()
         && let Some(held) = coord.held_report(who.me()?, who.job()).await
     {
@@ -207,7 +208,7 @@ async fn send_text(
     who: &Identity,
     message: SendMessage,
     cut: Option<usize>,
-) -> Result<String, String> {
+) -> Result<String, Fail> {
     let (me, now) = (who.me()?.to_owned(), coord.now());
     let (sent, changes) = coord
         .db()
@@ -286,7 +287,7 @@ impl CoordTool for RecordDecision {
         coord: &'a Coord,
         who: &'a Identity,
         args: RecordDecisionArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(record_decision(coord, who, args))
     }
 }
@@ -296,7 +297,7 @@ async fn record_decision(
     coord: &Coord,
     who: &Identity,
     args: RecordDecisionArgs,
-) -> Result<String, String> {
+) -> Result<String, Fail> {
     // a bound outside agent records proposed decisions with their sources, under the matrix (MP-3); an unbound one
     // is told how to be bound
     let role = who.outside_role();
@@ -308,17 +309,16 @@ async fn record_decision(
     if let Some(o) = args.origin.as_deref()
         && !matches!(o, "from-brief" | "own" | "needs-user")
     {
-        return Err(format!(
+        return Err(Fail::args(format!(
             "origin is from-brief, own or needs-user, not {o:?}"
-        ));
+        )));
     }
     // the user's decisions are the manager's to record (work tracking §5.8), with the user's words as a source
     if args.origin.as_deref() == Some("needs-user") {
         if who.outside_role() != Some(norn::matrix::Role::Manager) {
-            return Err(
-                "only the manager records the user's decisions (needs-user): record yours from-brief, or ask the manager"
-                    .into(),
-            );
+            return Err(Fail::refused(
+                "only the manager records the user's decisions (needs-user): record yours from-brief, or ask the manager",
+            ));
         }
         if !args
             .sources
@@ -326,26 +326,24 @@ async fn record_decision(
             .flatten()
             .any(|s| matches!(s, norn::write::work::Source::Said { .. }))
         {
-            return Err(
-                "a needs-user decision quotes the user's words among its sources ({\"said\": \"…\"})".into(),
-            );
+            return Err(Fail::args(
+                "a needs-user decision quotes the user's words among its sources ({\"said\": \"…\"})",
+            ));
         }
     }
     if bound {
         match args.origin.as_deref() {
             Some("from-brief" | "needs-user") => {}
             _ => {
-                return Err(
-                    "an outside agent's decision names its origin: from-brief or needs-user (the user decides it)"
-                        .into(),
-                );
+                return Err(Fail::args(
+                    "an outside agent's decision names its origin: from-brief or needs-user (the user decides it)",
+                ));
             }
         }
         if args.sources.as_ref().is_none_or(Vec::is_empty) {
-            return Err(
-                "an outside agent's decision names its sources (the files or records it rests on)"
-                    .into(),
-            );
+            return Err(Fail::args(
+                "an outside agent's decision names its sources (the files or records it rests on)",
+            ));
         }
         // a job's task is drgnx's: a decision in one would be current, and an outside agent's is always proposed
         if let Some(t) = &args.task {
@@ -353,7 +351,7 @@ async fn record_decision(
         }
     }
     if let Some(s) = &args.sources {
-        norn::write::work::check_sources(s).map_err(|e| e.to_string())?;
+        norn::write::work::check_sources(s).map_err(|e| Fail::args(e.to_string()))?;
     }
     if let Some(role) = role {
         // it replaces only a decision it recorded itself (another's is the user's or its author's to replace), so
@@ -372,9 +370,9 @@ async fn record_decision(
                 .await
                 .map_err(err)?;
             if author.as_deref() != Some(me.as_str()) {
-                return Err(format!(
+                return Err(Fail::refused(format!(
                     "an outside agent replaces only its own decisions: #{n} is not yours (record a new one)"
-                ));
+                )));
             }
         }
         let record = args
@@ -452,20 +450,20 @@ async fn record_decision(
             version,
         }),
         DecideResult::Held(h) => held_text(h.version, &h.changes),
-        DecideResult::Error(m) => return Err(m),
+        DecideResult::Error(m) => return Err(Fail::refused(m)),
     })
 }
 
 // ---- claim_task, update_task, complete_task ----
 
 /// A claim's or status change's answer (`drgnx-coord-claim`, `drgnx-coord-set-status`).
-fn claim_text(r: &ClaimResult) -> Result<String, String> {
+fn claim_text(r: &ClaimResult) -> Result<String, Fail> {
     Ok(match r {
         ClaimResult::Ok => json!({"ok": true}).to_string(),
         ClaimResult::Held(h) => held_text(h.version, &h.changes),
         ClaimResult::Taken(a) => json!({"taken": a}).to_string(),
         ClaimResult::NotReady(deps) => json!({"not-ready": deps}).to_string(),
-        ClaimResult::Error(m) => return Err(m.clone()),
+        ClaimResult::Error(m) => return Err(Fail::refused(m.clone())),
     })
 }
 
@@ -475,7 +473,7 @@ async fn task_write(
     who: &Identity,
     tool: &str,
     f: impl FnOnce(&mut WTx<'_>, f64) -> Result<ClaimResult, CoordError> + Send + 'static,
-) -> Result<String, String> {
+) -> Result<String, Fail> {
     let (me, now) = (who.me()?.to_owned(), coord.now());
     let result = coord
         .db()
@@ -497,13 +495,13 @@ async fn task_write(
 /// The ops `job_claim`, `job_update` and `job_complete` move a job's task (`JOB#N`): for any other TASK, the refusal that
 /// names TRACKER, the op of a tracker task to call. It comes before the matrix, so that no card is made for a call that
 /// cannot do anything.
-fn job_task(task: &str, tracker: &str) -> Result<(), String> {
+fn job_task(task: &str, tracker: &str) -> Result<(), Fail> {
     if task.contains('#') {
         return Ok(());
     }
-    Err(format!(
+    Err(Fail::args(format!(
         "{task} is not a job's task (JOB#N), which this op is for: for a task of the tracker call `work` op={tracker}"
-    ))
+    )))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -526,7 +524,7 @@ impl CoordTool for ClaimTask {
         coord: &'a Coord,
         who: &'a Identity,
         args: ClaimArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(claim_task(coord, who, args))
     }
 }
@@ -541,7 +539,7 @@ async fn outside_task_gate(
     action: Action,
     task: &str,
     what: &str,
-) -> Result<(), String> {
+) -> Result<(), Fail> {
     match who {
         Identity::Outside {
             id,
@@ -555,7 +553,7 @@ async fn outside_task_gate(
     }
 }
 
-async fn claim_task(coord: &Coord, who: &Identity, args: ClaimArgs) -> Result<String, String> {
+async fn claim_task(coord: &Coord, who: &Identity, args: ClaimArgs) -> Result<String, Fail> {
     job_task(&args.task, "task_claim")?;
     outside_task_gate(
         coord,
@@ -579,10 +577,10 @@ async fn claim_task(coord: &Coord, who: &Identity, args: ClaimArgs) -> Result<St
         .await
         .map_err(err)?;
     if let Some((with, path)) = clash {
-        return Err(format!(
+        return Err(Fail::conflict(format!(
             "{} overlaps {with} (both own {path}): it is held by another agent; take another task or wait for it",
             args.task
-        ));
+        )));
     }
     let (task, seen, agent) = (args.task, args.seen_version, me.clone());
     task_write(coord, who, "mcp:claim_task", move |tx, now| {
@@ -613,14 +611,14 @@ impl CoordTool for UpdateTask {
         coord: &'a Coord,
         who: &'a Identity,
         args: UpdateArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(update_task(coord, who, args))
     }
 }
 
 /// `update_task`: in a job a task is done when its review passed and it is merged, never by its agent's word;
 /// outside one an agent may also fail it, and `complete_task` finishes it.
-async fn update_task(coord: &Coord, who: &Identity, args: UpdateArgs) -> Result<String, String> {
+async fn update_task(coord: &Coord, who: &Identity, args: UpdateArgs) -> Result<String, Fail> {
     job_task(&args.task, "task_update")?;
     outside_task_gate(
         coord,
@@ -642,7 +640,7 @@ async fn update_task(coord: &Coord, who: &Identity, args: UpdateArgs) -> Result<
         } else {
             "A task's status is running, needs-input, in-review or failed (complete_task finishes it)"
         };
-        return Err(says.into());
+        return Err(Fail::args(says));
     }
     set_task_status(coord, who, args.task, args.status, args.seen_version).await
 }
@@ -653,7 +651,7 @@ async fn set_task_status(
     task: String,
     status: String,
     seen: u64,
-) -> Result<String, String> {
+) -> Result<String, Fail> {
     let me = who.me()?.to_owned();
     let agent = me.clone();
     task_write(coord, who, "mcp:update_task", move |tx, now| {
@@ -675,7 +673,7 @@ impl CoordTool for CompleteTask {
         coord: &'a Coord,
         who: &'a Identity,
         args: ClaimArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             job_task(&args.task, "task_complete")?;
             outside_task_gate(
@@ -721,15 +719,17 @@ impl CoordTool for Escalate {
         coord: &'a Coord,
         who: &'a Identity,
         args: EscalateArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(escalate(coord, who, args))
     }
 }
 
 /// `escalate`: a question to the user (its text starts `[escalation]`, which makes the store's event a question).
-async fn escalate(coord: &Coord, who: &Identity, args: EscalateArgs) -> Result<String, String> {
+async fn escalate(coord: &Coord, who: &Identity, args: EscalateArgs) -> Result<String, Fail> {
     if who.outside_kind().is_some() {
-        return Err("escalate is for drgnx's own job agents: ask the user with ask_user".into());
+        return Err(Fail::refused(
+            "escalate is for drgnx's own job agents: ask the user with ask_user",
+        ));
     }
     let me = who.me()?.to_owned();
     let (subject, _) = text_cut(Some(args.subject.as_str()), "subject")?;

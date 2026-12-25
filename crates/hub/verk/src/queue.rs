@@ -4,6 +4,7 @@
 //! `norn::bindings::role_at`, the nearest binding of the folder or one above it).
 
 use mimir::BoxFuture;
+use mimir::Fail;
 use mimir::Tool;
 use runstav::methods::Empty;
 use runstav::methods::queue::QueueWrite;
@@ -40,14 +41,14 @@ impl CoordTool for QueueRead {
         coord: &'a Coord,
         _who: &'a Identity,
         _args: Empty,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             coord
                 .db()
                 .read(rows)
                 .await
                 .map(|v| v.to_string())
-                .map_err(|e| e.to_string())
+                .map_err(crate::fail::of_coord)
         })
     }
 }
@@ -78,8 +79,10 @@ pub struct QueueWriteArgs {
 }
 
 /// A's op as the wire's change; an add's repository is HOME (the caller's folder) when it names none.
-fn change(a: QueueWriteArgs, home: Option<&std::path::Path>) -> Result<QueueWrite, String> {
-    let need = |v: Option<String>, what: &str| v.ok_or_else(|| format!("{} needs {what}", a.op));
+fn change(a: QueueWriteArgs, home: Option<&std::path::Path>) -> Result<QueueWrite, Fail> {
+    let need = |v: Option<String>, what: &str| {
+        v.ok_or_else(|| Fail::args(format!("{} needs {what}", a.op)))
+    };
     Ok(match a.op.as_str() {
         "add" => QueueWrite::Add {
             repo: need(
@@ -96,7 +99,7 @@ fn change(a: QueueWriteArgs, home: Option<&std::path::Path>) -> Result<QueueWrit
         },
         "order" => QueueWrite::Order {
             id: need(a.id.clone(), "id")?,
-            position: a.position.ok_or("order needs position")?,
+            position: a.position.ok_or(Fail::args("order needs position"))?,
         },
         "gating" => QueueWrite::Gating {
             id: need(a.id.clone(), "id")?,
@@ -111,9 +114,9 @@ fn change(a: QueueWriteArgs, home: Option<&std::path::Path>) -> Result<QueueWrit
             reason: need(a.reason.clone(), "reason")?,
         },
         other => {
-            return Err(format!(
+            return Err(Fail::args(format!(
                 "{other:?} is not a queue op: add, order, gating, ready or refuse"
-            ));
+            )));
         }
     })
 }
@@ -129,7 +132,7 @@ impl CoordTool for QueueWriteTool {
         coord: &'a Coord,
         who: &'a Identity,
         args: QueueWriteArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let home = match who {
                 Identity::Outside { home, .. } => home.clone(),
@@ -146,10 +149,10 @@ impl CoordTool for QueueWriteTool {
                         norn::project::repo_of(b, &dir)
                     })
                     .await
-                    .map_err(|e| format!("git: {e}"))?
-                    .map_err(|e| format!("git: {e}"))?;
-                    let common =
-                        found.ok_or_else(|| format!("{repo} is not in a git repository"))?;
+                    .map_err(|e| Fail::failed(format!("git: {e}")))?
+                    .map_err(|e| Fail::failed(format!("git: {e}")))?;
+                    let common = found
+                        .ok_or_else(|| Fail::args(format!("{repo} is not in a git repository")))?;
                     (common, coord.hub().integration_branches(folder).await?)
                 }
                 _ => Default::default(),
@@ -200,7 +203,7 @@ impl CoordTool for QueueWriteTool {
                     })
                 })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(crate::fail::of_coord)?;
             coord.hub().notify();
             Ok(json!({ "id": id }).to_string())
         })
@@ -268,13 +271,13 @@ mod tests {
                         )
                         .await
                     {
-                        mimir::ToolResult::Err(text) => Err(text),
+                        mimir::ToolResult::Err(fail) => Err(fail),
                         _ => Ok(()),
                     }
                 }
             };
             let refused =
-                |r: &Result<(), String>| r.as_ref().is_err_and(|e| e.contains(MANAGERS_ONLY));
+                |r: &Result<(), Fail>| r.as_ref().is_err_and(|e| e.message.contains(MANAGERS_ONLY));
             let worker = call("w1").await;
             assert!(refused(&worker), "{worker:?}");
             let unknown = call("x9").await;
@@ -303,12 +306,12 @@ mod tests {
         fn integration_branches(
             &self,
             folder: PathBuf,
-        ) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        ) -> BoxFuture<'_, Result<Vec<String>, Fail>> {
             Box::pin(async move {
                 if folder == self.folder {
-                    self.branches.clone()
+                    self.branches.clone().map_err(Fail::refused)
                 } else {
-                    Err(format!("asked about {}", folder.display()))
+                    Err(Fail::refused(format!("asked about {}", folder.display())))
                 }
             })
         }
@@ -341,7 +344,7 @@ mod tests {
         };
         let ctx = (coord.clone(), who);
         if let mimir::ToolResult::Err(text) = guarded(QueueWriteTool).call(&ctx, args).await {
-            return Err(text);
+            return Err(text.to_string());
         }
         let queue = coord.db().read(|c| Ok(merges::list(c)?)).await.unwrap();
         Ok(queue.iter().map(|m| m.state.word()).collect())

@@ -194,7 +194,11 @@ impl World {
     }
 
     async fn exec(&self, id: &str, method: &'static str, p: Value) -> Result<Value, String> {
-        self.f.tool_hub.exec(id, method, p).await
+        self.f
+            .tool_hub
+            .exec(id, method, p)
+            .await
+            .map_err(|f| f.message)
     }
 
     /// The project of ROOT, registered as the hub does: its id.
@@ -251,7 +255,7 @@ impl World {
         t.check(&args).map_err(|e| e.to_string())?;
         match t.call(&(self.f.mcp.coord(), who.clone()), args).await {
             mimir::ToolResult::Ok { text, .. } | mimir::ToolResult::Rich { text, .. } => Ok(text),
-            mimir::ToolResult::Err(text) => Err(text),
+            mimir::ToolResult::Err(fail) => Err(fail.to_string()),
         }
     }
 
@@ -2308,7 +2312,7 @@ fn a_bound_outside_agent_reaches_the_debugger_and_an_unattached_id_does_not() {
                 )
                 .await
                 .unwrap_err();
-            assert!(probe.contains("needs the user's yes"), "{probe}");
+            assert!(probe.message.contains("needs the user's yes"), "{probe}");
             let gone =
                 w.f.tool_hub
                     .debug(
@@ -2318,7 +2322,7 @@ fn a_bound_outside_agent_reaches_the_debugger_and_an_unattached_id_does_not() {
                     )
                     .await
                     .unwrap_err();
-            assert!(gone.contains(NOT_BOUND), "{gone}");
+            assert!(gone.message.contains(NOT_BOUND), "{gone}");
             w.f.end_now().await;
         })
     })
@@ -2396,7 +2400,7 @@ fn a_conflict_tool_refuses_an_outside_id_no_bridge_holds() {
                     .proposal("record:none".into(), None, Some(id))
                     .await
                     .unwrap_err();
-            assert!(!own.contains(NOT_BOUND), "a bound agent: {own}");
+            assert!(!own.message.contains(NOT_BOUND), "a bound agent: {own}");
             let gone =
                 w.f.tool_hub
                     .proposal(
@@ -2406,7 +2410,7 @@ fn a_conflict_tool_refuses_an_outside_id_no_bridge_holds() {
                     )
                     .await
                     .unwrap_err();
-            assert!(gone.contains(NOT_BOUND), "{gone}");
+            assert!(gone.message.contains(NOT_BOUND), "{gone}");
             w.f.end_now().await;
         })
     })
@@ -2511,7 +2515,11 @@ impl World {
         op: &'static str,
         args: Value,
     ) -> Result<String, String> {
-        self.f.tool_hub.manager(id, op, args).await
+        self.f
+            .tool_hub
+            .manager(id, op, args)
+            .await
+            .map_err(|f| f.message)
     }
 }
 

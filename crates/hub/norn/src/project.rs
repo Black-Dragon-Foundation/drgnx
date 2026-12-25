@@ -1145,7 +1145,9 @@ impl Door {
             )
             .await
             .map_err(|e| match e {
-                crate::store::CoordError::Refused(text) => villa::Error::conflict(text),
+                crate::store::CoordError::Refused(text)
+                | crate::store::CoordError::Missing(text)
+                | crate::store::CoordError::Conflict(text) => villa::Error::conflict(text),
                 other => coord(other),
             })
     }
@@ -1178,7 +1180,9 @@ impl Door {
             )
             .await
             .map_err(|e| match e {
-                crate::store::CoordError::Refused(text) => villa::Error::not_found(text),
+                crate::store::CoordError::Refused(text)
+                | crate::store::CoordError::Missing(text)
+                | crate::store::CoordError::Conflict(text) => villa::Error::not_found(text),
                 other => coord(other),
             })
     }

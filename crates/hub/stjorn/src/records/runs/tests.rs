@@ -164,7 +164,7 @@ impl W {
             | ToolResult::Rich {
                 text, structured, ..
             } => (false, text, structured.unwrap_or(Value::Null)),
-            ToolResult::Err(text) => (true, text, Value::Null),
+            ToolResult::Err(fail) => (true, fail.to_string(), Value::Null),
         }
     }
 }

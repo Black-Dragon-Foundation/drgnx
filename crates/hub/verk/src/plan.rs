@@ -3,6 +3,7 @@
 //! `runstav::methods::plans`'s shapes.  The hub does the work (`plans/get`, `plans/write`) as the calling session, or
 //! as a bound outside agent (MP-3: the hub reads its binding again and applies the outside caps).
 
+use mimir::Fail;
 use mimir::{BoxFuture, Tool};
 use runstav::methods::graph::ParsedId;
 use runstav::methods::plans::WriteParams;
@@ -15,12 +16,14 @@ use super::{Coord, Ctx, Identity};
 
 /// Who the hub acts as for TOOL: a session's sid, a bound outside agent's id; an unbound outside agent gets the
 /// refusal that says how to be bound, and a caller with no identity is refused.
-pub(super) fn actor<'a>(who: &'a Identity, tool: &str) -> Result<&'a str, String> {
+pub(super) fn actor<'a>(who: &'a Identity, tool: &str) -> Result<&'a str, Fail> {
     match who {
         Identity::Session { sid, .. } => Ok(sid),
         Identity::Outside { id, .. } if who.outside_role().is_some() => Ok(id),
-        Identity::Outside { .. } => Err(outside_refusal(tool, who)),
-        Identity::None => Err("only an agent session the hub runs reads or writes plans".into()),
+        Identity::Outside { .. } => Err(Fail::needs_user(outside_refusal(tool, who))),
+        Identity::None => Err(Fail::refused(
+            "only an agent session the hub runs reads or writes plans",
+        )),
     }
 }
 
@@ -45,10 +48,10 @@ impl CoordTool for PlanRead {
         coord: &'a Coord,
         who: &'a Identity,
         args: PlanReadArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let sid = actor(who, Self::NAME)?;
-            let p = serde_json::to_value(&args).map_err(|e| e.to_string())?;
+            let p = serde_json::to_value(&args).map_err(|e| Fail::failed(e.to_string()))?;
             Ok(coord.hub().exec(sid, "plans/get", p).await?.to_string())
         })
     }
@@ -66,10 +69,10 @@ impl CoordTool for PlanWrite {
         coord: &'a Coord,
         who: &'a Identity,
         args: WriteParams,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let sid = actor(who, Self::NAME)?;
-            let p = serde_json::to_value(&args).map_err(|e| e.to_string())?;
+            let p = serde_json::to_value(&args).map_err(|e| Fail::failed(e.to_string()))?;
             Ok(coord.hub().exec(sid, "plans/write", p).await?.to_string())
         })
     }

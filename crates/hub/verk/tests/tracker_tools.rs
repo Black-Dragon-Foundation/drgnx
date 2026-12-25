@@ -197,9 +197,9 @@ mod tools {
                 meta: meta.unwrap_or(Value::Null),
                 content,
             },
-            ToolResult::Err(text) => Out {
+            ToolResult::Err(fail) => Out {
                 err: true,
-                text,
+                text: fail.to_string(),
                 structured: Value::Null,
                 meta: Value::Null,
                 content: vec![],

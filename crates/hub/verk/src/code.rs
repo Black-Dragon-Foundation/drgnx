@@ -2,6 +2,7 @@
 //! its `args`. The ops are the search tools of `kvedja::mcp`; the hub answers them ([`super::Hub::code`]) for the folder the
 //! caller works in, so the caller names no root and cannot ask about another project. Every op is a read, in every tier.
 
+use mimir::Fail;
 use std::path::PathBuf;
 
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
@@ -89,7 +90,7 @@ impl Tool<Ctx> for Code {
         Box::pin(async move {
             let (op, args) = match parts(&args) {
                 Ok(p) => p,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             };
             if op == HELP {
                 let mut lines = vec!["code: {op, args}; `*` marks a required argument.".to_owned()];
@@ -103,9 +104,9 @@ impl Tool<Ctx> for Code {
                 };
             }
             let Some(root) = root_of(&ctx.1) else {
-                return ToolResult::Err(
-                    "code is about the folder you work in, and this call has none".to_string(),
-                );
+                return ToolResult::Err(Fail::refused(
+                    "code is about the folder you work in, and this call has none",
+                ));
             };
             let file = read_of(op, &args, &root);
             let answer = ctx

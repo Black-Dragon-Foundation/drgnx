@@ -11,6 +11,7 @@
 //!   for this session · Deny, [`CARD_CHOICES`]); the hub settles it ([`card_request`]). The editor writes the file;
 //!   the hub never does.
 
+use mimir::Fail;
 use std::time::Duration;
 
 use mimir::{BoxFuture, Tool};
@@ -70,19 +71,19 @@ pub struct Change {
 
 // ---------------------------------------------------------------------------------------------------------- checks
 
-fn scope_of(text: &str) -> Result<SettingScope, String> {
+fn scope_of(text: &str) -> Result<SettingScope, Fail> {
     SettingScope::parse(text)
-        .ok_or_else(|| format!("scope: global, private or shared, not {text:?}"))
+        .ok_or_else(|| Fail::args(format!("scope: global, private or shared, not {text:?}")))
 }
 
 /// NAME as a setting's name: 1 to 256 characters, shaped as a variable's ([`deny::is_not_a_name`]: no keyword, `nil`
 /// or `t`, no whitespace, control character or one of [`deny::CHARACTERS`]), as the editor checks it.
-fn check_name(path: &str, name: &str) -> Result<(), String> {
+fn check_name(path: &str, name: &str) -> Result<(), Fail> {
     if name.is_empty() || name.len() > MAX_NAME || deny::is_not_a_name(name) {
-        return Err(format!(
+        return Err(Fail::args(format!(
             "{path}: a variable's name, 1 to {MAX_NAME} characters: not a keyword, nil or t, no spaces or any of {}",
             deny::CHARACTERS
-        ));
+        )));
     }
     Ok(())
 }
@@ -96,26 +97,29 @@ fn secret(text: &str) -> Option<&'static str> {
 /// C's name, value and reason as an agent may send them: the value one JSON value (data, never evaluated; the hub's
 /// own decoder for the setting checks its shape, [`Hub::check_value`]), no secret in the value or the reason, and the
 /// name not on the deny-list. Each refusal starts with the argument's path.
-pub(crate) fn check_change(name: &str, value: &str, reason: &str) -> Result<(), String> {
+pub(crate) fn check_change(name: &str, value: &str, reason: &str) -> Result<(), Fail> {
     check_name("name", name)?;
     if value.len() > MAX_VALUE {
-        return Err(format!("value: at most {MAX_VALUE} bytes"));
+        return Err(Fail::args(format!("value: at most {MAX_VALUE} bytes")));
     }
     // the size is checked above; serde_json's own depth limit holds too, and trailing text is an error
-    serde_json::from_str::<Value>(value)
-        .map_err(|e| format!("value: one JSON value (80, \"text\", [\"a\", \"b\"]), not {e}"))?;
+    serde_json::from_str::<Value>(value).map_err(|e| {
+        Fail::args(format!(
+            "value: one JSON value (80, \"text\", [\"a\", \"b\"]), not {e}"
+        ))
+    })?;
     if let Some(rule) = secret(value) {
-        return Err(format!(
+        return Err(Fail::refused(format!(
             "value: looks like a secret ({rule}): no secret goes through an agent's settings"
-        ));
+        )));
     }
     if let Some(rule) = looks_like_secret(reason) {
-        return Err(format!(
+        return Err(Fail::refused(format!(
             "reason: looks like a secret ({rule}); do not store credentials"
-        ));
+        )));
     }
     if deny::is_denied(name) {
-        return Err(format!("name: {name} {DENY_LISTED}"));
+        return Err(Fail::refused(format!("name: {name} {DENY_LISTED}")));
     }
     Ok(())
 }
@@ -173,7 +177,7 @@ pub async fn propose(
             Ok(tx.id())
         })
         .await
-        .map_err(|e| villa::Error::refused(err(e)))?;
+        .map_err(|e| villa::Error::refused(err(e).message))?;
     coord.hub().notify();
     let event = Proposed {
         tx,
@@ -218,29 +222,31 @@ pub const OUTSIDE_CARD_CHOICES: [&str; 2] = ["once", "refuse"];
 /// when the card is not a settings card. The caller is of class agent (`agent:<session>`), or of class ext for an
 /// outside agent's card (`class: ext`; actor and session its `ext:` name).
 pub fn card_request(data: &Value) -> Option<villa::Result<(Caller, Change)>> {
-    card_text(data).map(|r| r.map_err(villa::Error::invalid))
+    card_text(data).map(|r| r.map_err(|e| villa::Error::invalid(e.message)))
 }
 
 /// [`card_request`] with its refusal as the text the tools show.
-fn card_text(data: &Value) -> Option<Result<(Caller, Change), String>> {
+fn card_text(data: &Value) -> Option<Result<(Caller, Change), Fail>> {
     let s = data.get("setting")?;
     Some((|| {
         let session = data["session"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .ok_or("the card names no session")?;
-        let text = |v: &Value, key: &str| -> Result<String, String> {
+            .ok_or(Fail::failed("the card names no session"))?;
+        let text = |v: &Value, key: &str| -> Result<String, Fail> {
             v[key]
                 .as_str()
                 .map(str::to_owned)
-                .ok_or_else(|| format!("the card's setting has no {key}"))
+                .ok_or_else(|| Fail::failed(format!("the card's setting has no {key}")))
         };
         let scope = scope_of(&text(s, "scope")?)?;
         let (name, value, reason) = (text(s, "name")?, text(s, "value")?, text(s, "reason")?);
         check_change(&name, &value, &reason)?;
         let outside = data["class"].as_str() == Some("ext");
         if outside && !session.starts_with("ext:") {
-            return Err("an outside agent's card names no outside agent".into());
+            return Err(Fail::refused(
+                "an outside agent's card names no outside agent",
+            ));
         }
         let caller = Caller {
             class: if outside { Class::Ext } else { Class::Agent },
@@ -266,7 +272,7 @@ fn card_text(data: &Value) -> Option<Result<(Caller, Change), String>> {
 }
 
 /// The access card for CALLER's CHANGE (an open one of the same session and change is the same card).
-async fn card(coord: &Coord, caller: &Caller, change: &Change, now: f64) -> Result<Answer, String> {
+async fn card(coord: &Coord, caller: &Caller, change: &Change, now: f64) -> Result<Answer, Fail> {
     let (c, ch) = (caller.clone(), change.clone());
     let card = coord
         .db()
@@ -357,12 +363,12 @@ impl RichTool for SettingsChange {
         coord: &'a Coord,
         who: &'a Identity,
         args: ChangeArgs,
-    ) -> BoxFuture<'a, Result<Answer, String>> {
+    ) -> BoxFuture<'a, Result<Answer, Fail>> {
         Box::pin(settings_change(coord, who, args))
     }
 }
 
-async fn settings_change(coord: &Coord, who: &Identity, a: ChangeArgs) -> Result<Answer, String> {
+async fn settings_change(coord: &Coord, who: &Identity, a: ChangeArgs) -> Result<Answer, Fail> {
     who.me()?;
     let scope = scope_of(&a.scope)?;
     let value = a.value.trim().to_owned();
@@ -373,7 +379,7 @@ async fn settings_change(coord: &Coord, who: &Identity, a: ChangeArgs) -> Result
         coord
             .hub()
             .check_value(&a.name, &json)
-            .map_err(|e| format!("value: {e}"))?;
+            .map_err(|e| Fail::args(format!("value: {e}")))?;
     }
     let caller = caller_of(coord, who, true).await?;
     let change = Change {
@@ -403,11 +409,9 @@ async fn settings_change(coord: &Coord, who: &Identity, a: ChangeArgs) -> Result
         Err(WriteError::Refused(t)) if t == options::NO_GRANT => {
             return card(coord, &caller, &change, now).await;
         }
-        Err(e) => return Err(CoordError::from(e).to_string()),
+        Err(e) => return Err(crate::fail::of_coord(CoordError::from(e))),
     }
-    let (tx, answer) = propose(coord, &caller, &change, None, CONFIRM_WAIT)
-        .await
-        .map_err(|e| e.to_string())?;
+    let (tx, answer) = propose(coord, &caller, &change, None, CONFIRM_WAIT).await?;
     let name = &change.name;
     Ok(match answer {
         EditorAnswer::Confirmed { ok: true, .. } => Answer {
@@ -460,7 +464,7 @@ impl RichTool for SettingsGet {
         coord: &'a Coord,
         who: &'a Identity,
         args: GetArgs,
-    ) -> BoxFuture<'a, Result<Answer, String>> {
+    ) -> BoxFuture<'a, Result<Answer, Fail>> {
         Box::pin(settings_get(coord, who, args))
     }
 }
@@ -475,11 +479,11 @@ fn redact(v: Value) -> Value {
     }
 }
 
-async fn settings_get(coord: &Coord, who: &Identity, a: GetArgs) -> Result<Answer, String> {
+async fn settings_get(coord: &Coord, who: &Identity, a: GetArgs) -> Result<Answer, Fail> {
     let scope = scope_of(&a.scope)?;
     if let Some(names) = &a.names {
         if names.len() > MAX_NAMES {
-            return Err(format!("names: at most {MAX_NAMES}"));
+            return Err(Fail::args(format!("names: at most {MAX_NAMES}")));
         }
         for (i, n) in names.iter().enumerate() {
             check_name(&format!("names[{i}]"), n)?;
@@ -492,7 +496,7 @@ async fn settings_get(coord: &Coord, who: &Identity, a: GetArgs) -> Result<Answe
         .read(move |c| Ok(options::may_read(c, &caller, scope, now)?))
         .await
         .map_err(err)?
-        .map_err(str::to_owned)?;
+        .map_err(Fail::refused)?;
     let root = who.home().map(|h| h.display().to_string());
     let (complete, rows) = match coord.hub().explain(scope, a.names.clone(), root).await {
         Some(rows) => (true, rows),
@@ -663,9 +667,9 @@ mod tests {
                     text,
                     structured: structured.unwrap_or(Value::Null),
                 },
-                ToolResult::Err(text) => Out {
+                ToolResult::Err(fail) => Out {
                     err: true,
-                    text,
+                    text: fail.to_string(),
                     structured: Value::Null,
                 },
             }
@@ -876,6 +880,7 @@ mod tests {
                     assert!(
                         check_change(name, "nil", "r")
                             .unwrap_err()
+                            .message
                             .starts_with("name: a variable's name"),
                         "{name}"
                     );
@@ -1260,15 +1265,20 @@ mod tests {
     #[test]
     fn a_name_and_a_value_have_bounds() {
         let at = |n: usize| "a".repeat(n);
-        assert!(check_change("", "1", "r").unwrap_err().starts_with("name:"));
+        assert!(
+            check_change("", "1", "r")
+                .unwrap_err()
+                .message
+                .starts_with("name:")
+        );
         assert!(check_change(&at(MAX_NAME), "1", "r").is_ok());
         let e = check_change(&at(MAX_NAME + 1), "1", "r").unwrap_err();
-        assert!(e.starts_with("name:"), "{e}");
+        assert!(e.message.starts_with("name:"), "{e}");
         // a JSON string of exactly N bytes: the quotes count
         let text = |n: usize| format!("\"{}\"", "a".repeat(n - 2));
         assert!(check_change("x", &text(MAX_VALUE), "r").is_ok());
         let e = check_change("x", &text(MAX_VALUE + 1), "r").unwrap_err();
-        assert!(e.starts_with("value: at most"), "{e}");
+        assert!(e.message.starts_with("value: at most"), "{e}");
         assert!(check_change("a\tb", "1", "r").is_err());
     }
 

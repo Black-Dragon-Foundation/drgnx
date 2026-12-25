@@ -13,6 +13,6 @@
 {"do": "expect", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "mgr", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "send", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "agent_start", "arguments": {"profile": "mock-claude"}}}}
-{"do": "expect", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "agent_start is for an outside agent bound as a manager, while the setting agents.outside-manager is on"}], "isError": true, "_meta": {"dev.drgnx/error": {"code": "manager-only"}}}}, "within_ms": 30000}
+{"do": "expect", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "agent_start is for an outside agent bound as a manager, while the setting agents.outside-manager is on"}], "isError": true, "_meta": {"dev.drgnx/error": {"code": "needs-user"}}}}, "within_ms": 30000}
 {"do": "sql_expect", "sql": "select count(*) from card", "rows": [[0]]}
 {"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select count(*) from asession where parent is not null", "rows": [[0]]}

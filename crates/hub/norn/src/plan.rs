@@ -99,7 +99,7 @@ pub fn write(tx: &mut Tx<'_>, op: PlanOp, caller: &Caller) -> Result<Ent, WriteE
                 },
             )?;
             entity::by_n(tx.sql(), plan.n)?
-                .ok_or_else(|| WriteError::Refused(format!("no such plan: {}", plan.id)))
+                .ok_or_else(|| WriteError::Missing(format!("no such plan: {}", plan.id)))
         }
         PlanOp::Mutations { plan, rows } => {
             crate::tracker::ops::piece_writable(&plan)?;
@@ -121,7 +121,7 @@ pub fn write(tx: &mut Tx<'_>, op: PlanOp, caller: &Caller) -> Result<Ent, WriteE
                 )?;
             }
             entity::by_n(tx.sql(), plan.n)?
-                .ok_or_else(|| WriteError::Refused(format!("no such plan: {}", plan.id)))
+                .ok_or_else(|| WriteError::Missing(format!("no such plan: {}", plan.id)))
         }
         PlanOp::Status { plan, word } => {
             if plan.status.as_deref() != Some(word.as_str()) {
@@ -136,7 +136,7 @@ pub fn write(tx: &mut Tx<'_>, op: PlanOp, caller: &Caller) -> Result<Ent, WriteE
                 )?;
             }
             entity::by_n(tx.sql(), plan.n)?
-                .ok_or_else(|| WriteError::Refused(format!("no such plan: {}", plan.id)))
+                .ok_or_else(|| WriteError::Missing(format!("no such plan: {}", plan.id)))
         }
     }
 }

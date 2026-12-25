@@ -21,6 +21,7 @@
 //!   paths) and the vectors' line, e.g. "vectors: pending: 40 chunks in 12 files (…); their text is still found by exact,
 //!   keyword and symbol search".
 
+use mimir::Fail;
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
 use runstav::methods::search as w;
 use serde::Deserialize;
@@ -65,7 +66,7 @@ pub fn not_for_mcp(method: &str) -> String {
 /// Where a question goes: the hub itself.
 pub trait Backend: Send + Sync {
     /// `search/query` with P, whose root is the pinned root or a worktree of it.
-    fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, String>>;
+    fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, Fail>>;
 
     /// A structural question: the hub method METHOD (`search/symbols`, `search/outline`, `search/map`,
     /// `search/usages`) with PARAMS, which name the
@@ -74,7 +75,7 @@ pub trait Backend: Send + Sync {
         &'a self,
         method: &'static str,
         params: Value,
-    ) -> BoxFuture<'a, Result<Value, String>>;
+    ) -> BoxFuture<'a, Result<Value, Fail>>;
 
     /// The hash of the text of each of RANGES (a path relative to ROOT, its first and last line) as the files are now:
     /// a range of a file that cannot be read has none. A backend that does not read files answers none. SESSION is the
@@ -384,7 +385,7 @@ fn nested_worktree(
 
 /// Whether the hub indexes the project whose main checkout is MAIN (`search/list` names it): asked at each call, never
 /// kept.
-async fn indexed(ctx: &SearchCtx, main: PathBuf) -> Result<bool, String> {
+async fn indexed(ctx: &SearchCtx, main: PathBuf) -> Result<bool, Fail> {
     let list = ctx.backend.call("search/list", json!({})).await?;
     let roots: Vec<PathBuf> = list["roots"]
         .as_array()
@@ -403,7 +404,7 @@ async fn indexed(ctx: &SearchCtx, main: PathBuf) -> Result<bool, String> {
             .any(|r| eitri::fs::canonicalize(b, r).is_ok_and(|c| c == want))
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| Fail::failed(e.to_string()))
 }
 
 /// The root a tool answers for: the pinned root, or WORKTREE when `git worktree list` of the pinned root names it, or
@@ -411,7 +412,7 @@ async fn indexed(ctx: &SearchCtx, main: PathBuf) -> Result<bool, String> {
 /// main checkout lies inside the agent's folder. This is the one place that says which roots a session may read: an
 /// agent still cannot ask about another project or a folder outside its own. The hub gives a linked worktree's
 /// questions its overlay's view.
-async fn view_root(ctx: &SearchCtx, worktree: Option<&str>) -> Result<PathBuf, String> {
+async fn view_root(ctx: &SearchCtx, worktree: Option<&str>) -> Result<PathBuf, Fail> {
     let Some(w) = worktree else {
         return Ok(ctx.root.clone());
     };
@@ -419,27 +420,31 @@ async fn view_root(ctx: &SearchCtx, worktree: Option<&str>) -> Result<PathBuf, S
     let own = given.clone();
     let listed = eykt::clock::blocking(move |b| listed_worktree(b, &pinned, &own))
         .await
-        .map_err(|e| e.to_string())??;
+        .map_err(|e| Fail::failed(e.to_string()))?
+        .map_err(Fail::failed)?;
     if let Some(listed) = listed {
         return Ok(listed);
     }
     if let Some(home) = ctx.home.clone() {
         let found = eykt::clock::blocking(move |b| nested_worktree(b, &home, &given))
             .await
-            .map_err(|e| e.to_string())??;
+            .map_err(|e| Fail::failed(e.to_string()))?
+            .map_err(Fail::failed)?;
         if let Some((main, worktree)) = found
             && indexed(ctx, main).await?
         {
             return Ok(worktree);
         }
     }
-    Err(arg_err("worktree", WORKTREE_RULE).to_string())
+    Err(arg_err("worktree", WORKTREE_RULE).into())
 }
 
 /// The checkout that the `worktree` argument W names for CTX, judged and refused as every `code` question judges it.
 pub async fn checkout_of_worktree(ctx: &SearchCtx, w: &str) -> villa::Result<PathBuf> {
     worktree_ok(&Some(w.to_owned())).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    view_root(ctx, Some(w)).await.map_err(villa::Error::invalid)
+    view_root(ctx, Some(w))
+        .await
+        .map_err(|e| villa::Error::invalid(e.to_string()))
 }
 
 fn decode(args: &Value) -> Result<Args, ArgsError> {
@@ -687,7 +692,7 @@ impl Tool<SearchCtx> for Search {
         Box::pin(async move {
             let a = match decode(&args) {
                 Ok(a) => a,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             };
             let root = match view_root(ctx, a.worktree.as_deref()).await {
                 Ok(r) => r,
@@ -720,7 +725,7 @@ impl Tool<SearchCtx> for Search {
             });
             let params: w::QueryParams = match serde_json::from_value(strip_nulls(params)) {
                 Ok(p) => p,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(Fail::args(e.to_string())),
             };
             match ctx.backend.query(params).await {
                 Ok(answer) => {
@@ -1017,7 +1022,7 @@ impl Tool<SearchCtx> for Symbols {
         Box::pin(async move {
             let a = match decode_symbols(&args) {
                 Ok(a) => a,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             };
             let root = match view_root(ctx, a.worktree.as_deref()).await {
                 Ok(r) => r,
@@ -1058,7 +1063,7 @@ impl Tool<SearchCtx> for Symbols {
                             structured: Some(v),
                         }
                     }
-                    Err(e) => ToolResult::Err(e.to_string()),
+                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
                 },
                 Err(e) => ToolResult::Err(e),
             }
@@ -1125,7 +1130,7 @@ impl Tool<SearchCtx> for OutlineTool {
         Box::pin(async move {
             let a = match decode_outline(&args) {
                 Ok(a) => a,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             };
             let root = match view_root(ctx, a.worktree.as_deref()).await {
                 Ok(r) => r,
@@ -1152,7 +1157,7 @@ impl Tool<SearchCtx> for OutlineTool {
                             structured: Some(v),
                         }
                     }
-                    Err(e) => ToolResult::Err(e.to_string()),
+                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
                 },
                 Err(e) => ToolResult::Err(e),
             }
@@ -1320,7 +1325,7 @@ impl Tool<SearchCtx> for RepoMap {
         Box::pin(async move {
             let a = match decode_map(&args) {
                 Ok(a) => a,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             };
             let root = match view_root(ctx, a.worktree.as_deref()).await {
                 Ok(r) => r,
@@ -1344,7 +1349,7 @@ impl Tool<SearchCtx> for RepoMap {
                         text: render_map(&answer),
                         structured: Some(v),
                     },
-                    Err(e) => ToolResult::Err(e.to_string()),
+                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
                 },
                 Err(e) => ToolResult::Err(e),
             }
@@ -1427,7 +1432,7 @@ impl Tool<SearchCtx> for FindUsages {
         Box::pin(async move {
             let a = match decode_usages(&args) {
                 Ok(a) => a,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             };
             let root = match view_root(ctx, a.worktree.as_deref()).await {
                 Ok(r) => r,
@@ -1469,7 +1474,7 @@ impl Tool<SearchCtx> for FindUsages {
                             structured: Some(v),
                         }
                     }
-                    Err(e) => ToolResult::Err(e.to_string()),
+                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
                 },
                 Err(e) => ToolResult::Err(e),
             }
@@ -1514,7 +1519,7 @@ impl Tool<SearchCtx> for IndexList {
     fn call<'a>(&'a self, ctx: &'a SearchCtx, args: Value) -> BoxFuture<'a, ToolResult> {
         Box::pin(async move {
             if let Err(e) = no_args(&args) {
-                return ToolResult::Err(e.to_string());
+                return ToolResult::Err(e.into());
             }
             match ctx.backend.call("search/list", json!({})).await {
                 Ok(v) => match serde_json::from_value::<w::ListAnswer>(v.clone()) {
@@ -1522,7 +1527,7 @@ impl Tool<SearchCtx> for IndexList {
                         text: render_roots(&a.roots),
                         structured: Some(v),
                     },
-                    Err(e) => ToolResult::Err(e.to_string()),
+                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
                 },
                 Err(e) => ToolResult::Err(e),
             }
@@ -1576,7 +1581,7 @@ impl Tool<SearchCtx> for IndexStatus {
         Box::pin(async move {
             let a = match decode_status(&args) {
                 Ok(a) => a,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             };
             let root = match view_root(ctx, a.worktree.as_deref()).await {
                 Ok(r) => r,
@@ -1592,7 +1597,7 @@ impl Tool<SearchCtx> for IndexStatus {
                         text: render_status(&a),
                         structured: Some(v),
                     },
-                    Err(e) => ToolResult::Err(e.to_string()),
+                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
                 },
                 Err(e) => ToolResult::Err(e),
             }
@@ -1715,7 +1720,7 @@ async fn commits_call(ctx: &SearchCtx, params: Value) -> ToolResult {
                 text: render_commits(&answer),
                 structured: Some(v),
             },
-            Err(e) => ToolResult::Err(e.to_string()),
+            Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
         },
         Err(e) => ToolResult::Err(e),
     }
@@ -1819,7 +1824,7 @@ impl Tool<SearchCtx> for Commits {
         Box::pin(async move {
             let a = match decode_commits(&args) {
                 Ok(a) => a,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             };
             let root = match view_root(ctx, a.worktree.as_deref()).await {
                 Ok(r) => r,
@@ -1905,7 +1910,7 @@ impl Tool<SearchCtx> for CommitTool {
         Box::pin(async move {
             let a = match decode_commit(&args) {
                 Ok(a) => a,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             };
             let root = match view_root(ctx, a.worktree.as_deref()).await {
                 Ok(r) => r,
@@ -1921,7 +1926,7 @@ impl Tool<SearchCtx> for CommitTool {
                         text: render_commit(&answer),
                         structured: Some(v),
                     },
-                    Err(e) => ToolResult::Err(e.to_string()),
+                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
                 },
                 Err(e) => ToolResult::Err(e),
             }
@@ -2007,7 +2012,7 @@ impl Tool<SearchCtx> for Why {
         Box::pin(async move {
             let a = match decode_why(&args) {
                 Ok(a) => a,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             };
             let root = match view_root(ctx, a.worktree.as_deref()).await {
                 Ok(r) => r,
@@ -2020,7 +2025,7 @@ impl Tool<SearchCtx> for Why {
                         text: render_why(&a.path, &answer),
                         structured: Some(v),
                     },
-                    Err(e) => ToolResult::Err(e.to_string()),
+                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
                 },
                 Err(e) => ToolResult::Err(e),
             }
@@ -2086,7 +2091,7 @@ impl Tool<SearchCtx> for SymbolAt {
         Box::pin(async move {
             let a = match decode_symbol_at(&args) {
                 Ok(a) => a,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             };
             let root = match view_root(ctx, a.worktree.as_deref()).await {
                 Ok(r) => r,
@@ -2105,7 +2110,7 @@ impl Tool<SearchCtx> for SymbolAt {
                         ),
                         structured: Some(v),
                     },
-                    Err(e) => ToolResult::Err(e.to_string()),
+                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
                 },
                 Err(e) => ToolResult::Err(e),
             }
@@ -2165,7 +2170,7 @@ impl Tool<SearchCtx> for FilesTool {
         Box::pin(async move {
             let a = match decode_files(&args) {
                 Ok(a) => a,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             };
             let root = match view_root(ctx, a.worktree.as_deref()).await {
                 Ok(r) => r,
@@ -2186,7 +2191,7 @@ impl Tool<SearchCtx> for FilesTool {
                             structured: Some(v),
                         }
                     }
-                    Err(e) => ToolResult::Err(e.to_string()),
+                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
                 },
                 Err(e) => ToolResult::Err(e),
             }
@@ -2238,7 +2243,7 @@ impl Tool<SearchCtx> for ScopeBasesTool {
     fn call<'a>(&'a self, ctx: &'a SearchCtx, args: Value) -> BoxFuture<'a, ToolResult> {
         Box::pin(async move {
             if let Err(e) = no_args(&args) {
-                return ToolResult::Err(e.to_string());
+                return ToolResult::Err(e.into());
             }
             match ctx
                 .backend
@@ -2250,7 +2255,7 @@ impl Tool<SearchCtx> for ScopeBasesTool {
                         text: render_scope_bases(&a),
                         structured: Some(v),
                     },
-                    Err(e) => ToolResult::Err(e.to_string()),
+                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
                 },
                 Err(e) => ToolResult::Err(e),
             }
@@ -2339,7 +2344,7 @@ impl Tool<SearchCtx> for Searches {
         Box::pin(async move {
             let a: SearchesArgs = match decode_as(&args) {
                 Ok(a) => a,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             };
             let params = json!({"root": ctx.root});
             if a.kind == Some(SearchesKind::Saved) {
@@ -2366,7 +2371,7 @@ impl Tool<SearchCtx> for Searches {
                                 structured: Some(v),
                             }
                         }
-                        Err(e) => ToolResult::Err(e.to_string()),
+                        Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
                     },
                     Err(e) => ToolResult::Err(e),
                 };
@@ -2387,7 +2392,7 @@ impl Tool<SearchCtx> for Searches {
                             structured: Some(v),
                         }
                     }
-                    Err(e) => ToolResult::Err(e.to_string()),
+                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
                 },
                 Err(e) => ToolResult::Err(e),
             }
@@ -2519,7 +2524,7 @@ impl Tool<SearchCtx> for Read {
         Box::pin(async move {
             let a = match decode_read(&args) {
                 Ok(a) => a,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             };
             let root = match view_root(ctx, a.worktree.as_deref()).await {
                 Ok(r) => r,
@@ -2544,7 +2549,7 @@ impl Tool<SearchCtx> for Read {
                         },
                         structured: None,
                     },
-                    Err(e) => ToolResult::Err(e.to_string()),
+                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
                 },
                 Err(e) => ToolResult::Err(e),
             }
@@ -2627,13 +2632,15 @@ pub async fn code_op(
     args: Value,
 ) -> ToolResult {
     let Some((_, name)) = CODE_OPS.iter().find(|(o, _)| *o == op) else {
-        return ToolResult::Err(format!("code has no op {op}"));
+        return ToolResult::Err(Fail::not_found(format!("code has no op {op}")));
     };
     let Some(tool) = tools.iter().find(|t| t.name() == *name) else {
-        return ToolResult::Err(format!("code op {op}: the tool {name} is not served"));
+        return ToolResult::Err(Fail::refused(format!(
+            "code op {op}: the tool {name} is not served"
+        )));
     };
     if let Err(e) = tool.check(&args) {
-        return ToolResult::Err(e.to_string());
+        return ToolResult::Err(e.into());
     }
     tool.call(ctx, args).await
 }

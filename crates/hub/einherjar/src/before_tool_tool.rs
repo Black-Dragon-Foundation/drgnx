@@ -159,10 +159,12 @@ impl Tool<Ctx> for BeforeTool {
     fn call<'a>(&'a self, ctx: &'a Ctx, args: Value) -> BoxFuture<'a, ToolResult> {
         Box::pin(async move {
             let Identity::Session { sid, .. } = &ctx.1 else {
-                return ToolResult::Err("before_tool is a session's tool".into());
+                return ToolResult::Err(mimir::Fail::refused("before_tool is a session's tool"));
             };
             let Some(front) = self.front.upgrade() else {
-                return ToolResult::Err("the hub is stopping".into());
+                return ToolResult::Err(mimir::Fail::retry(
+                    "the hub is stopping: call again when it runs again",
+                ));
             };
             ToolResult::Ok {
                 text: run(&front, sid, &args).await.to_string(),

@@ -9,6 +9,8 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::fail::Fail;
+
 /// A boxed, sendable future (no `futures` crate in the workspace).
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -50,7 +52,7 @@ pub enum ToolResult {
         content: Vec<Value>,
         meta: Option<Value>,
     },
-    Err(String),
+    Err(Fail),
 }
 
 /// Arguments that do not fit a tool's types: where (`text`, `items[2].name`; `arguments` for the whole) and what is

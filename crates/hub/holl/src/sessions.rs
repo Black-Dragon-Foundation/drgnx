@@ -122,8 +122,8 @@ impl Tool<Ctx> for AfterTool {
                     .await
                 {
                     Ok(a) => args = a,
-                    Err(text) => {
-                        let r = mimir::ToolResult::Err(text);
+                    Err(fail) => {
+                        let r = mimir::ToolResult::Err(fail);
                         note(&r);
                         return r;
                     }
@@ -131,10 +131,10 @@ impl Tool<Ctx> for AfterTool {
                 if args != asked
                     && let Err(e) = self.0.check(&args)
                 {
-                    let r = mimir::ToolResult::Err(format!(
+                    let r = mimir::ToolResult::Err(mimir::Fail::refused(format!(
                         "drgnx refused {}: a hook's change does not fit its arguments: {e}",
                         self.0.name()
-                    ));
+                    )));
                     note(&r);
                     return r;
                 }
@@ -204,7 +204,7 @@ impl mimir::Provider<Ctx> for Offer {
         })
     }
 
-    fn refuse(&self, name: &str, args: &serde_json::Value) -> Option<(&'static str, String)> {
+    fn refuse(&self, name: &str, args: &serde_json::Value) -> Option<mimir::Fail> {
         let caller = self.state.borrow().clone();
         verk::facade::refusal_for(&caller, &self.loaded, name, args)
     }

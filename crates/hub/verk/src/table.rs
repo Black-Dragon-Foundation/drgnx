@@ -10,6 +10,7 @@
 //! The role changes what a call may do, never which tools are listed: the list depends on the tier only.
 
 use super::ToolTier;
+use mimir::Code;
 
 /// Who may call a tool with an effect. A read is open to every caller that has the tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,7 +95,22 @@ pub struct ToolRow {
     pub verb: &'static str,
     /// With a verb: the arguments the op takes, the required ones marked with `*`.
     pub args: &'static [&'static str],
+    /// The error codes the op can give.
+    pub codes: &'static [Code],
 }
+
+/// The codes of an op that writes nothing: it changes no record, so it meets no conflict.
+pub const READ_CODES: &[Code] = &[
+    Code::InvalidArguments,
+    Code::NotFound,
+    Code::NeedsUser,
+    Code::Retry,
+    Code::Refused,
+    Code::Failed,
+];
+
+/// The codes of an op that writes.
+pub const WRITE_CODES: &[Code] = &Code::ALL;
 
 impl ToolRow {
     /// The mark of the row's results (the tool's: [`result_mark`]).
@@ -130,6 +146,11 @@ const fn op(
         why,
         verb: "",
         args: &[],
+        codes: if matches!(writes, Writes::None) {
+            READ_CODES
+        } else {
+            WRITE_CODES
+        },
     }
 }
 

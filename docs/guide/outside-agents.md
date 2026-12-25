@@ -141,8 +141,20 @@ op}` shows one op's full argument schema. The first column below is the body's n
 op=OP`.
 
 A tool that only reads says so in the list (`readOnlyHint`). A refusal or a failure is a tool error, with its code, the
-argument's path when it is about one, and the text in `_meta["dev.drgnx/error"]`. A key that an op does not take is
-refused with the keys that it takes.
+argument's path when it is about one, and the message in `_meta["dev.drgnx/error"]`. A key that an op does not take is
+refused with the keys that it takes. The code says what the agent does next:
+
+| Code | Do this |
+|---|---|
+| `invalid-arguments` | repair the arguments, then call again |
+| `not-found` | what you named does not exist: look it up again |
+| `conflict` | it changed meanwhile: read it again, then decide |
+| `needs-user` | ask the user for what the message names |
+| `retry` | call again after what the message names |
+| `refused` | do not repeat the call; the message says what to do instead |
+| `failed` | a fault of the hub, which logged it |
+
+An op that only reads gives no `conflict`.
 
 - `-`: it only reads; every caller that has the tool may call it.
 - `any`: every caller, an unbound one too (a report, a question, a message).

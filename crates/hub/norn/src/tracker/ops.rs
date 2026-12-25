@@ -83,7 +83,8 @@ fn check_ver(tx: &mut Tx<'_>, e: &Ent, ver: i64) -> Result<Option<TaskAnswer>, W
 
 /// E as it is now.
 fn reload(tx: &Tx<'_>, e: &Ent) -> Result<Ent, WriteError> {
-    entity::by_n(tx.sql(), e.n)?.ok_or_else(|| refused(format!("no such task: {}", e.id)))
+    entity::by_n(tx.sql(), e.n)?
+        .ok_or_else(|| WriteError::Missing(format!("no such task: {}", e.id)))
 }
 
 /// The fence (storage §6.3): CALLER holds E's lease, LEASE is its epoch and it has not run out. `None` when it holds;
@@ -1085,7 +1086,7 @@ fn ends(
         if birth {
             let e = entity::by_id(tx.sql(), id)?
                 .filter(|e| e.retired_tx.is_none())
-                .ok_or_else(|| refused(format!("no such entity: {id}")))?;
+                .ok_or_else(|| WriteError::Missing(format!("no such entity: {id}")))?;
             Ok((e, true))
         } else {
             visible(tx, caller, id, "entity")

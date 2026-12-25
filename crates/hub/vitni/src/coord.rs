@@ -254,7 +254,9 @@ pub fn tx_meta(caller: &Caller, method: &str) -> TxMeta {
 pub fn fail(e: CoordError) -> Error {
     let (code, message) = match &e {
         CoordError::Busy => (ErrorCode::Internal, "work.db is busy; retry".into()),
-        CoordError::Refused(text) => (ErrorCode::InvalidParams, text.clone()),
+        CoordError::Refused(text) | CoordError::Missing(text) | CoordError::Conflict(text) => {
+            (ErrorCode::InvalidParams, text.clone())
+        }
         CoordError::NotReady(_) => (ErrorCode::Internal, e.to_string()),
         CoordError::Sql(_) => {
             tracing::warn!("a coordination write failed: {e}");

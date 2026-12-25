@@ -544,7 +544,7 @@ fn the_hub_never_writes_org() {
             json!({"op": "update", "id": todo, "ver": read.3, "status": "done"}),
         ] {
             let answer = match task_write.check(&args) {
-                Err(e) => ToolResult::Err(e.to_string()),
+                Err(e) => ToolResult::Err(e.into()),
                 Ok(()) => {
                     task_write
                         .call(&(Arc::clone(&ran.coord), agent.clone()), args.clone())

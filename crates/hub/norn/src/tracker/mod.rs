@@ -494,6 +494,8 @@ pub(crate) fn task_event(
     };
     event::event(tx, e).map_err(|e| match e {
         CoordError::Refused(t) => WriteError::Refused(t),
+        CoordError::Missing(t) => WriteError::Missing(t),
+        CoordError::Conflict(t) => WriteError::Refused(t),
         CoordError::Sql(t) => WriteError::Sql(t),
         other => WriteError::Sql(other.to_string()),
     })?;
@@ -659,7 +661,7 @@ pub fn visible(
     id: &str,
     what: &str,
 ) -> Result<(Ent, bool), WriteError> {
-    let no = || refused(format!("no such {what}: {id}"));
+    let no = || WriteError::Missing(format!("no such {what}: {id}"));
     let Some(e) = entity::by_id(tx.sql(), id)?.filter(|e| e.retired_tx.is_none()) else {
         return Err(no());
     };

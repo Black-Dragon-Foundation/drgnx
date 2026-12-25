@@ -813,7 +813,7 @@ pub fn mcp(sid: &str, tool: &str, args: &Value, result: &mimir::ToolResult) {
         | mimir::ToolResult::Rich {
             text, structured, ..
         } => json!({"text": text, "structured": structured}),
-        mimir::ToolResult::Err(e) => json!({"error": e}),
+        mimir::ToolResult::Err(e) => json!({"error": e.meta()}),
     };
     let msg = lock(&r.scrub).value(&json!({"tool": tool, "args": args, "result": result}));
     let seq = r.next_seq();

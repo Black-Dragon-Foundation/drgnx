@@ -8,7 +8,7 @@
 //! A refusal is one type ([`Refusal`]) with one text and one wire shape: a tool result with `isError`, never a protocol
 //! error for a name the table knows.
 
-use mimir::Tool;
+use mimir::{Code, Fail, Tool};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Mutex;
@@ -168,7 +168,7 @@ pub enum Why {
 }
 
 /// A call the surface refuses: the one type of every refusal, with one text and one wire shape (a tool result with
-/// `isError` and `_meta` code [`Refusal::code`]); never a protocol error for a name the table knows.
+/// `isError` and the `_meta` of [`Refusal::fail`]); never a protocol error for a name the table knows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     pub tool: String,
@@ -186,14 +186,21 @@ impl Refusal {
         call_text(&self.tool, &self.op)
     }
 
-    /// The code of the refusal's `_meta` on the wire.
-    pub fn code(&self) -> &'static str {
+    /// The code of the refusal's error.
+    pub fn code(&self) -> Code {
         match self.why {
-            Why::NoSuchTool => "no-such-tool",
-            Why::NoSuchOp => "no-such-op",
-            Why::Tier(_) => "other-tier",
-            Why::NotServedNow => "not-served-now",
-            Why::ManagerOnly => "manager-only",
+            Why::NoSuchTool | Why::NoSuchOp => Code::NotFound,
+            Why::Tier(_) | Why::NotServedNow => Code::Refused,
+            Why::ManagerOnly => Code::NeedsUser,
+        }
+    }
+
+    /// The refusal as a tool's error.
+    pub fn fail(&self) -> Fail {
+        Fail {
+            code: self.code(),
+            path: None,
+            message: self.to_string(),
         }
     }
 }

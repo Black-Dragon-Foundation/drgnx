@@ -12,7 +12,7 @@
 //!   op); a call of one that is not listed, an op the caller's tier lacks and every other refusal are the surface's
 //!   ([`super::surface::Refusal`]).
 
-use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
+use mimir::{ArgsError, BoxFuture, Fail, Tool, ToolResult};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -159,7 +159,7 @@ impl Facade {
                 Ok((body, resolved)) => {
                     lines.push(help::line(op, resolved.writes, &op_schema(body, &resolved)))
                 }
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             }
         }
         ok(lines.join("\n"))
@@ -271,7 +271,7 @@ impl Tool<Ctx> for Facade {
         Box::pin(async move {
             let (op, args) = match parts(&args) {
                 Ok(p) => p,
-                Err(e) => return ToolResult::Err(e.to_string()),
+                Err(e) => return ToolResult::Err(e.into()),
             };
             if op == HELP {
                 return marked(&self.tool, with_structure(self.help()));
@@ -281,7 +281,7 @@ impl Tool<Ctx> for Facade {
             });
             match asked {
                 Ok((body, args)) => marked(&self.tool, with_structure(body.call(ctx, args).await)),
-                Err(e) => ToolResult::Err(e.to_string()),
+                Err(e) => ToolResult::Err(e.into()),
             }
         })
     }
@@ -343,7 +343,7 @@ impl ToolsTool {
         }
         let resolved = match self.surface.resolve(tool, op) {
             Ok(r) => r,
-            Err(e) => return ToolResult::Err(e.to_string()),
+            Err(e) => return ToolResult::Err(e.fail()),
         };
         match body_named(&self.bodies, resolved.body) {
             Some(body) => ok(format!(
@@ -352,7 +352,7 @@ impl ToolsTool {
                 body.description(),
                 op_schema(body, &resolved)
             )),
-            None => ToolResult::Err(format!("{} has no body", call_text(tool, op))),
+            None => ToolResult::Err(Fail::failed(format!("{} has no body", call_text(tool, op)))),
         }
     }
 
@@ -428,10 +428,10 @@ impl ToolsTool {
     fn answer(&self, args: &Value) -> ToolResult {
         let (op, args) = match parts(args) {
             Ok(p) => p,
-            Err(e) => return ToolResult::Err(e.to_string()),
+            Err(e) => return ToolResult::Err(e.into()),
         };
         if let Err(e) = self.check(&json!({"op": op, "args": args})) {
-            return ToolResult::Err(e.to_string());
+            return ToolResult::Err(e.into());
         }
         match op {
             "help" => self.help(&args),
@@ -439,10 +439,10 @@ impl ToolsTool {
             _ => {
                 let tool = args["tool"].as_str().unwrap_or_default();
                 let Some(spec) = self.surface.tool(tool).filter(|t| !t.ops.is_empty()) else {
-                    return ToolResult::Err(format!(
+                    return ToolResult::Err(Fail::refused(format!(
                         "{tool} has no ops for this caller (its tier is {})",
                         table::tier_word(Some(self.surface_tier()))
-                    ));
+                    )));
                 };
                 let ops: Vec<&str> = spec.ops.iter().map(|o| o.op).collect();
                 let said = if self.loaded.add(tool) {
@@ -507,20 +507,15 @@ pub fn list_for(
     render(&surface, bodies.into(), loaded)
 }
 
-/// The code and the text of the refusal of the call NAME with ARGS by CALLER (with its tools LOADED), when the surface
+/// The tool error of the refusal of the call NAME with ARGS by CALLER (with its tools LOADED), when the surface
 /// refuses it: one place, one text, one wire shape. A call with no `op` goes on to the tool, which says what it lacks.
-pub fn refusal_for(
-    caller: &Caller,
-    loaded: &Loaded,
-    name: &str,
-    args: &Value,
-) -> Option<(&'static str, String)> {
+pub fn refusal_for(caller: &Caller, loaded: &Loaded, name: &str, args: &Value) -> Option<Fail> {
     let surface = Surface::of(&caller.clone().with_loaded(loaded.now()));
     let op = args.get("op").and_then(Value::as_str).unwrap_or_default();
     if op.is_empty() && surface.tool(name).is_some_and(|t| t.listed) {
         return None;
     }
-    surface.refuse(name, op).map(|e| (e.code(), e.to_string()))
+    surface.refuse(name, op).map(|e| e.fail())
 }
 
 /// A body of the list as one tool of the rendered list: it stays what it is.

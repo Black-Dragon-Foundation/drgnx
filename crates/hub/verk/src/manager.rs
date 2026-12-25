@@ -3,6 +3,7 @@
 //! narrow the manager's own; one level (no manager starts a manager); `transcript_slice` never returns a whole
 //! transcript; `trial_merge` and `merge` touch integration branches only.
 
+use mimir::Fail;
 use mimir::Tool;
 use runstav::methods::agents::{MoveParams, SliceParams};
 use runstav::methods::graph::ParsedId;
@@ -60,13 +61,13 @@ pub struct MergeArgs {
 
 /// The caller: a manager session the hub runs, or a bound outside agent (its `ext:` id; the hub checks its binding's
 /// role and the setting `agents.outside-manager` at the call).
-fn session(who: &Identity) -> Result<&str, String> {
+fn session(who: &Identity) -> Result<&str, Fail> {
     match who {
         Identity::Session { sid, .. } => Ok(sid),
         _ => who
             .outside_kind()
             .and(who.id())
-            .ok_or_else(|| "only a manager has these tools".into()),
+            .ok_or_else(|| Fail::needs_user("only a manager has these tools")),
     }
 }
 
@@ -84,10 +85,10 @@ macro_rules! manager_tool {
                 coord: &'a Coord,
                 who: &'a Identity,
                 args: Self::Args,
-            ) -> BoxFuture<'a, Result<String, String>> {
+            ) -> BoxFuture<'a, Result<String, Fail>> {
                 Box::pin(async move {
                     let sid = session(who)?;
-                    let v = serde_json::to_value(&args).map_err(|e| e.to_string())?;
+                    let v = serde_json::to_value(&args).map_err(|e| Fail::failed(e.to_string()))?;
                     coord.hub().manager(sid, $name, v).await
                 })
             }

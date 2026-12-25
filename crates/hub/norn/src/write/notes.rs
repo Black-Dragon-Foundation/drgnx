@@ -100,7 +100,7 @@ pub fn add(
     }
     let target = match tracker::visible(tx, caller, about, "entity") {
         Ok((e, _)) => e,
-        Err(WriteError::Refused(_)) if code => {
+        Err(WriteError::Missing(_)) if code => {
             // each kind named as a literal (skuld's `task_births` reads a row's kind)
             let symbol = EntityNew {
                 id: about.to_owned(),
@@ -127,7 +127,7 @@ pub fn add(
                 },
             )?
         }
-        Err(WriteError::Refused(_)) => return Err(tracker::refused(about_refusal(about))),
+        Err(WriteError::Missing(_)) => return Err(WriteError::Missing(about_refusal(about))),
         Err(e) => return Err(e),
     };
     let id = tracker::new_id(tx, "note", caller.project)?;

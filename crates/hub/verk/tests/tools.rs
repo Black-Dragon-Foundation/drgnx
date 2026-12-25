@@ -120,7 +120,7 @@ async fn call_on(coord: &Arc<Coord>, who: &Identity, name: &str, args: Value) ->
     let ctx = (coord.clone(), who.clone());
     match tool.call(&ctx, args).await {
         ToolResult::Ok { text, .. } | ToolResult::Rich { text, .. } => (false, text),
-        ToolResult::Err(text) => (true, text),
+        ToolResult::Err(fail) => (true, fail.to_string()),
     }
 }
 
@@ -1707,7 +1707,7 @@ impl Hub for GateHub {
         action: norn::matrix::Action,
         own_record: bool,
         change: norn::grants::Change,
-    ) -> BoxFuture<'_, Result<(), String>> {
+    ) -> BoxFuture<'_, Result<(), mimir::Fail>> {
         saman::lock(&self.calls).push(format!(
             "gate {actor} {} own={own_record} {} {}",
             action.id(),
@@ -1715,14 +1715,14 @@ impl Hub for GateHub {
             change.record
         ));
         let g = self.gate.clone();
-        Box::pin(async move { g })
+        Box::pin(async move { g.map_err(mimir::Fail::needs_user) })
     }
     fn exec(
         &self,
         sid: &str,
         method: &'static str,
         _params: Value,
-    ) -> BoxFuture<'_, Result<Value, String>> {
+    ) -> BoxFuture<'_, Result<Value, mimir::Fail>> {
         saman::lock(&self.calls).push(format!("exec {sid} {method}"));
         Box::pin(async { Ok(json!({"ok": true})) })
     }
@@ -1766,7 +1766,7 @@ async fn call_in(
     }
     match tool.call(&(coord.clone(), who.clone()), args).await {
         ToolResult::Ok { text, .. } | ToolResult::Rich { text, .. } => (false, text),
-        ToolResult::Err(text) => (true, text),
+        ToolResult::Err(fail) => (true, fail.to_string()),
     }
 }
 
@@ -2185,7 +2185,7 @@ async fn call_raw(coord: &Arc<Coord>, who: &Identity, name: &str, args: Value) -
         .unwrap_or_else(|| panic!("no tool {name}"));
     match tool.call(&(coord.clone(), who.clone()), args).await {
         ToolResult::Ok { text, .. } | ToolResult::Rich { text, .. } => (false, text),
-        ToolResult::Err(text) => (true, text),
+        ToolResult::Err(fail) => (true, fail.to_string()),
     }
 }
 
@@ -2366,6 +2366,68 @@ fn only_a_manager_records_the_users_words() {
                 "{text}"
             );
             assert_eq!(w.count("select count(*) from decision"), 3);
+        })
+    })
+    .unwrap()
+}
+
+/// Every op returns only error codes that its row lists, and a read lists no conflict.
+#[test]
+fn each_op_returns_only_the_codes_its_row_lists() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            use mimir::Code;
+            use verk::table::{TOOL_TABLE, Writes};
+            for r in TOOL_TABLE {
+                assert!(
+                    r.codes.contains(&Code::InvalidArguments),
+                    "{}",
+                    r.served_as()
+                );
+                assert_eq!(
+                    r.codes.contains(&Code::Conflict),
+                    !matches!(r.writes, Writes::None),
+                    "{}",
+                    r.served_as()
+                );
+            }
+            let w = World::new(b, &[]);
+            let mut bodies = tools();
+            bodies.extend(verk::manager_tools());
+            bodies.extend(verk::pair_tools());
+            let callers = [
+                Identity::None,
+                Identity::Session {
+                    agent: "ada".into(),
+                    sid: "s1".into(),
+                    profile: None,
+                    job: None,
+                    task: None,
+                    home: w.dir.path().to_path_buf(),
+                },
+                bound(&w, norn::matrix::Role::Worker).await,
+            ];
+            let mut wrong = Vec::new();
+            for body in &bodies {
+                // a body with ops of its own (`code`, `change`, `tx`) has no one row
+                let Some(row) = verk::table::row_of(body.name()) else {
+                    continue;
+                };
+                for args in [json!({}), json!({"no_such_key": 1})] {
+                    for who in &callers {
+                        if body.check(&args).is_err() {
+                            continue;
+                        }
+                        let ctx = (w.coord.clone(), who.clone());
+                        if let ToolResult::Err(fail) = body.call(&ctx, args.clone()).await
+                            && !row.codes.contains(&fail.code)
+                        {
+                            wrong.push(format!("{}: {} {fail}", body.name(), fail.code.word()));
+                        }
+                    }
+                }
+            }
+            assert_eq!(wrong, Vec::<String>::new());
         })
     })
     .unwrap()

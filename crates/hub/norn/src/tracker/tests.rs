@@ -215,7 +215,7 @@ pub(crate) fn ok(r: Result<TaskAnswer, WriteError>) -> TaskAnswer {
 /// The refusal's text, else a panic.
 fn no(r: Result<TaskAnswer, WriteError>) -> String {
     match r {
-        Err(WriteError::Refused(t)) => t,
+        Err(WriteError::Refused(t) | WriteError::Missing(t)) => t,
         other => panic!("not refused: {other:?}"),
     }
 }

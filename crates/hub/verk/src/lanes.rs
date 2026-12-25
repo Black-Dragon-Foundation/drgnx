@@ -3,6 +3,7 @@
 //! `flake_read` (the flake register).  The brief is the hub's (`Hub::lane_brief`, `starf::brief`).
 
 use mimir::BoxFuture;
+use mimir::Fail;
 use mimir::Tool;
 use serde_json::json;
 
@@ -32,7 +33,7 @@ impl CoordTool for LaneRead {
         coord: &'a Coord,
         _who: &'a Identity,
         args: LaneReadArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             if let Some(id) = args.lane {
                 let brief = coord.hub().lane_brief(id.clone()).await?;
@@ -40,7 +41,7 @@ impl CoordTool for LaneRead {
                     .db()
                     .read(move |c| Ok(lanes::get(c, &id)?))
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(crate::fail::of_coord)?;
                 let lane = lane.map(|l| l.to_json());
                 return Ok(json!({"lane": lane, "brief": brief}).to_string());
             }
@@ -56,7 +57,7 @@ impl CoordTool for LaneRead {
                 })
                 .await
                 .map(|v| v.to_string())
-                .map_err(|e| e.to_string())
+                .map_err(crate::fail::of_coord)
         })
     }
 }
@@ -72,7 +73,7 @@ impl CoordTool for LaneWrite {
         coord: &'a Coord,
         who: &'a Identity,
         mut args: LanePut,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             if args.agent.is_none()
                 && let Identity::Outside { id, .. } = who
@@ -85,7 +86,7 @@ impl CoordTool for LaneWrite {
                     Ok(lanes::put(tx, args)?)
                 })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(crate::fail::of_coord)?;
             coord.hub().notify();
             Ok(json!({ "id": id }).to_string())
         })
@@ -103,7 +104,7 @@ impl CoordTool for FlakeRead {
         coord: &'a Coord,
         _who: &'a Identity,
         _args: runstav::methods::Empty,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             coord
                 .db()
@@ -116,7 +117,7 @@ impl CoordTool for FlakeRead {
                 })
                 .await
                 .map(|v| v.to_string())
-                .map_err(|e| e.to_string())
+                .map_err(crate::fail::of_coord)
         })
     }
 }

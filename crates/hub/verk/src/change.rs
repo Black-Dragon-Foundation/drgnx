@@ -2,6 +2,7 @@
 //! `tx commit`. One tool with an `op` (`edit`, `patch`, `replace`, `rename`, `imports`, `signature`, `move`) and its `args`;
 //! the hub applies them to the overlay of the caller's session. The request has no field for the old text: the hash of a handle proves that the agent saw the lines.
 
+use mimir::Fail;
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
 use runstav::methods::workbench::OpArgs;
 use serde_json::{Value, json};
@@ -107,11 +108,11 @@ pub(super) fn call_of<'a>(
 ) -> BoxFuture<'a, ToolResult> {
     Box::pin(async move {
         if let Err(e) = check_of(&args, tool, ops) {
-            return ToolResult::Err(e.to_string());
+            return ToolResult::Err(e.into());
         }
         let (op, args) = match parts_of(&args, ops) {
             Ok((op, args)) => (op.to_owned(), args),
-            Err(e) => return ToolResult::Err(e.to_string()),
+            Err(e) => return ToolResult::Err(e.into()),
         };
         if op == HELP {
             return help_of(tool, ops);
@@ -123,9 +124,9 @@ pub(super) fn call_of<'a>(
             return ToolResult::Err(why);
         }
         let Some(root) = root_of(&ctx.1) else {
-            return ToolResult::Err(format!(
+            return ToolResult::Err(Fail::refused(format!(
                 "{tool} is about the folder you work in, and this call has none"
-            ));
+            )));
         };
         ctx.0
             .hub()

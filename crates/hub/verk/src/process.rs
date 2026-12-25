@@ -3,6 +3,7 @@
 //! moves only through [`norn::lifecycle::stage`], and a gate is never an argument (the hub records it from its own
 //! runs). The writes are the hub's own: the tool checks who calls, the record names what was said.
 
+use mimir::Fail;
 use mimir::{BoxFuture, Tool};
 use serde_json::{Value, json};
 use urdr::graph::{Class, TxMeta};
@@ -18,8 +19,8 @@ fn hub_meta(name: &str) -> TxMeta {
     TxMeta::new("hub", Class::System, name)
 }
 
-fn fail(e: CoordError) -> String {
-    e.to_string()
+fn fail(e: CoordError) -> Fail {
+    crate::fail::of_coord(e)
 }
 
 fn text(v: &Value) -> String {
@@ -50,13 +51,15 @@ impl CoordTool for Dispatch {
         coord: &'a Coord,
         who: &'a Identity,
         a: DispatchArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
             let tier = match a.tier.as_deref() {
                 None => None,
                 Some(t) => Some(Tier::parse(t).ok_or_else(|| {
-                    format!("{t:?} is not a model tier: mechanical, standard or capable")
+                    Fail::args(format!(
+                        "{t:?} is not a model tier: mechanical, standard or capable"
+                    ))
                 })?),
             };
             let d = proc_::DispatchIn {
@@ -106,14 +109,14 @@ impl CoordTool for ImplReport {
         coord: &'a Coord,
         who: &'a Identity,
         a: ImplReportArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
             let status = proc_::ImplStatus::parse(&a.status).ok_or_else(|| {
-                format!(
+                Fail::args(format!(
                     "{:?} is not a status: done, done_with_concerns, needs_context or blocked",
                     a.status
-                )
+                ))
             })?;
             let r = proc_::ImplReportIn {
                 task: a.task,
@@ -137,7 +140,7 @@ impl CoordTool for ImplReport {
             if matches!(after, Stage::Review { .. }) {
                 match coord.hub().review_package(task).await {
                     Ok(p) => answer["package"] = json!(p),
-                    Err(e) => answer["package_error"] = json!(e),
+                    Err(e) => answer["package_error"] = json!(e.to_string()),
                 }
             }
             coord.hub().notify();
@@ -174,20 +177,20 @@ impl CoordTool for ReviewFindingAdd {
         coord: &'a Coord,
         who: &'a Identity,
         a: FindingArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
             let severity = finding::Severity::parse(&a.severity).ok_or_else(|| {
-                format!(
+                Fail::args(format!(
                     "{:?} is not a severity: critical, important or minor",
                     a.severity
-                )
+                ))
             })?;
             let verdict = finding::Verdict::parse(&a.verdict).ok_or_else(|| {
-                format!(
+                Fail::args(format!(
                     "{:?} is not a verdict: confirmed, plausible or rejected",
                     a.verdict
-                )
+                ))
             })?;
             let new = finding::New {
                 task: a.task,
@@ -231,7 +234,7 @@ impl CoordTool for ReviewDone {
         coord: &'a Coord,
         who: &'a Identity,
         a: ReviewDoneArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let me = who.me()?.to_owned();
             let now = coord.now();
@@ -276,7 +279,7 @@ impl CoordTool for RulingAdd {
         coord: &'a Coord,
         who: &'a Identity,
         a: RulingArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
             let r = proc_::RulingIn {
@@ -345,7 +348,7 @@ impl CoordTool for WorkNext {
         coord: &'a Coord,
         who: &'a Identity,
         a: WorkNextArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
             let asked = a.task.or_else(|| who.task().map(str::to_owned));

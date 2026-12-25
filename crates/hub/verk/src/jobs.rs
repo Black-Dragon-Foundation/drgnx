@@ -7,6 +7,7 @@
 //! [`super::Hub::exec`] as the calling session).
 
 use mimir::BoxFuture;
+use mimir::Fail;
 use runstav::methods::exec::{ById, JobStartParams, LogParams};
 use serde_json::{Value, json};
 
@@ -18,19 +19,21 @@ use mimir::Tool;
 pub const WOKEN: &str = "end your turn; you will be woken";
 
 /// The session calling, and the folder it works in.
-fn session(who: &Identity) -> Result<(&str, &std::path::Path), String> {
+fn session(who: &Identity) -> Result<(&str, &std::path::Path), Fail> {
     match who {
         Identity::Session { sid, home, .. } => Ok((sid, home)),
-        _ => Err("only an agent session the hub runs starts jobs".into()),
+        _ => Err(Fail::refused(
+            "only an agent session the hub runs starts jobs",
+        )),
     }
 }
 
 /// The row of job ID, refused unless SID started it (another session's or the user's job is not the agent's to read
 /// or stop), and whether it runs: the wait refusal's case.
-async fn row(coord: &Coord, sid: &str, id: &str) -> Result<(Value, bool), String> {
+async fn row(coord: &Coord, sid: &str, id: &str) -> Result<(Value, bool), Fail> {
     let row = coord.hub().exec(sid, "exec/get", json!({"id": id})).await?;
     if row.get("session").and_then(Value::as_str) != Some(sid) {
-        return Err(format!("job {id} is not yours"));
+        return Err(Fail::refused(format!("job {id} is not yours")));
     }
     let running = matches!(
         row.get("status").and_then(Value::as_str),
@@ -40,11 +43,11 @@ async fn row(coord: &Coord, sid: &str, id: &str) -> Result<(Value, bool), String
 }
 
 /// The refusal of a wait on a job that runs: counted by the hub.
-fn refuse_wait(coord: &Coord, sid: &str, id: &str) -> String {
+fn refuse_wait(coord: &Coord, sid: &str, id: &str) -> Fail {
     coord.hub().wait_refused(sid);
-    format!(
+    Fail::retry(format!(
         "job {id} runs: end your turn, you are woken with its result (waiting or polling spends tokens for nothing)"
-    )
+    ))
 }
 
 pub struct JobStart;
@@ -59,10 +62,11 @@ impl CoordTool for JobStart {
         coord: &'a Coord,
         who: &'a Identity,
         args: JobStartParams,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let (sid, home) = session(who)?;
-            let mut params = serde_json::to_value(&args).map_err(|e| e.to_string())?;
+            let mut params =
+                serde_json::to_value(&args).map_err(|e| Fail::failed(e.to_string()))?;
             if params.get("cwd").is_none_or(Value::is_null) {
                 params["cwd"] = json!(home.to_string_lossy());
             }
@@ -87,7 +91,7 @@ impl CoordTool for JobResult {
         coord: &'a Coord,
         who: &'a Identity,
         args: ById,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let (sid, _) = session(who)?;
             let id = args.id.as_str();
@@ -113,7 +117,7 @@ impl CoordTool for JobLog {
         coord: &'a Coord,
         who: &'a Identity,
         args: LogParams,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let (sid, _) = session(who)?;
             let id = args.id.as_str().to_string();
@@ -121,7 +125,7 @@ impl CoordTool for JobLog {
             if waiting {
                 return Err(refuse_wait(coord, sid, &id));
             }
-            let params = serde_json::to_value(&args).map_err(|e| e.to_string())?;
+            let params = serde_json::to_value(&args).map_err(|e| Fail::failed(e.to_string()))?;
             Ok(coord.hub().exec(sid, "exec/log", params).await?.to_string())
         })
     }
@@ -139,7 +143,7 @@ impl CoordTool for JobStop {
         coord: &'a Coord,
         who: &'a Identity,
         args: ById,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let (sid, _) = session(who)?;
             let id = args.id.as_str();
@@ -189,7 +193,7 @@ mod tests {
             sid: &str,
             method: &'static str,
             params: Value,
-        ) -> BoxFuture<'_, Result<Value, String>> {
+        ) -> BoxFuture<'_, Result<Value, Fail>> {
             saman::lock(&self.calls).push((format!("{sid} {method}"), params.clone()));
             // an empty owner: the user's job (no session)
             let owner = (!self.owner.is_empty()).then_some(self.owner);
@@ -225,7 +229,7 @@ mod tests {
         let t = all.iter().find(|t| t.name() == tool).unwrap();
         t.check(&args).unwrap();
         match t.call(&(coord, who), args).await {
-            ToolResult::Err(text) => (true, text),
+            ToolResult::Err(fail) => (true, fail.to_string()),
             ToolResult::Ok { text, .. } | ToolResult::Rich { text, .. } => (false, text),
         }
     }
