@@ -558,7 +558,7 @@ impl<H: Host> Submits<'_, H> {
         start: Option<(forseti::StartFrom, StartOn)>,
     ) -> Result<ExecSpec, Error> {
         let mut job = pl.job.clone();
-        job.check.clone_from(self.check);
+        job.check = self.check.to_string();
         let start_on = start.map(|(from, on)| {
             job.derived.start_from = Some(from);
             on
