@@ -63,3 +63,9 @@ document's one writer, so a take is one undo step.
 `cargo bench -p vefr --bench vefr_huge` (through `drgnx-check.sh`, `measure=vefr_huge`) opens a 1 GiB file and makes
 10,000 edits; it writes a `vag::Report` with the open time, the edits' time and the PSS. The numbers are recorded, not a
 bar.
+
+`cargo bench -p spor --bench text_tree -- ROW` measures the trees under the text and under a merge: `memory` (the heap
+of 100 MB through 1M random edits), `far-edit` (one insert far into a 2 GB mapped file), `open` (first paint, full
+index, first edit near the screen), `regex` (the search over the buffer's runs against flat text), `merge` (the recorded
+traces) and `display` (the rows of 1M lines with wrap on). It uses public calls only, so it compares one tree with
+another. The job pack's `bench-text` stage runs every row on the timing lane.

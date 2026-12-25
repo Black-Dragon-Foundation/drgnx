@@ -7732,11 +7732,15 @@ dependencies = [
 name = "spor"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "eitri",
  "flate2",
  "hulda",
  "inventory",
+ "kvardi",
  "proptest",
+ "rayon",
+ "regex",
  "ring",
  "saman",
  "serde",
@@ -7744,7 +7748,9 @@ dependencies = [
  "sha2 0.11.1",
  "similar",
  "skipan",
+ "skjal",
  "skra",
+ "skuggsja",
  "skuld",
  "straumr",
  "stund",
