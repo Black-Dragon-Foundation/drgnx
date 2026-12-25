@@ -71,7 +71,6 @@ fn lock_conns(
 pub struct StoreMarks {
     pub instance: Option<String>,
     pub rebuilt: Option<String>,
-    pub unplaced: Option<String>,
 }
 
 /// What every connection shares.
@@ -561,6 +560,12 @@ impl Front {
         let search = self.search.index().state().await;
         status.embedder = search.embedder;
         status.watch = Some(search.watch);
+        // counted at this call: a stored count would go stale with the next record
+        if let Some(store) = &mut status.store
+            && let Ok(unplaced) = self.work_db.unplaced().await
+        {
+            store.unplaced = unplaced;
+        }
         status.degraded.splice(0..0, search.degraded);
         // the jobs that have not ended (a gate, a build): read from the job store at this call. `ratatoskr update` waits
         // for `busy` to be empty, so a restart never cuts a run short.
@@ -912,18 +917,14 @@ impl Front {
     /// `status.store`: with the hub's graph writer, its opening rule's last answer (why the file could not be made, in
     /// `failed`) and the WAL's size. Whether it is ready is the writer's own answer, never the schema read at the tick.
     fn store_status(&self, schema: u32, wal_bytes: Option<u64>) -> StoreStatus {
-        let StoreMarks {
-            instance,
-            rebuilt,
-            unplaced,
-        } = saman::lock(&self.store_marks).clone();
+        let StoreMarks { instance, rebuilt } = saman::lock(&self.store_marks).clone();
         let mut st = StoreStatus {
             schema: u64::from(schema),
             writer: WriterState::NotReady,
             writes: self.writer.signals.writes(),
             instance,
             rebuilt,
-            unplaced,
+            unplaced: None,
             not_ready: None,
             stores: crate::doctor::store_outcomes(),
             failed: None,

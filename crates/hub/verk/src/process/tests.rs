@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use urdr::graph::entity::Home;
 
 use mimir::ToolResult;
 use serde_json::{Value, json};
@@ -77,7 +78,7 @@ async fn new_task(coord: &Coord, id: &str, kind: WorkKind, wave: u32, paths: &[&
                 EntityNew {
                     id: id.clone(),
                     kind: "task".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some(id.clone()),
                     status: Some("open".into()),
                     body: None,

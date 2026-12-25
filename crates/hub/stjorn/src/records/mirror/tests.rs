@@ -2379,7 +2379,8 @@ fn a_mirror_whose_records_a_revert_took_leaves_the_file_as_it_is() {
                     .map_err(|e| CoordError::Refused(e.message().to_owned()))?;
                 let data: Vec<Value> = ops.iter().map(|o| data_of(o, &at, kind)).collect();
                 let acts = structure::diff(tx.sql(), &ops, &data)?;
-                structure::apply_acts(acts, &ops, &data, Some(&mut *tx), None)?;
+                let home = urdr::graph::entity::Home::found(None, "a fixture");
+                structure::apply_acts(acts, &ops, &data, Some((&mut *tx, home)))?;
                 Ok((ops[0].id.clone(), tx.id()))
             },
         )

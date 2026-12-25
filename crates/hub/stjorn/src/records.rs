@@ -29,6 +29,7 @@ use door::{file_door, if_moved, ledger_text};
 pub(crate) use gitlog::git_out;
 use gitlog::{main_repo, resolve_commits};
 use ignore::{GitIgnore, Ignore};
+use urdr::graph::entity::Home;
 // the graph-side helpers live with the seam; `write` reaches them as `super::…`
 use norn::deny::{DenyList, FileDoor, RootVerdict, SharedDeny, Verdict};
 use norn::recorded::{self, Record};
@@ -640,7 +641,7 @@ async fn import_one(
         let done = db
             .read(move |c| {
                 let acts = diff(c, &ops, &data)?;
-                apply_acts(acts, &ops, &data, None, None)
+                apply_acts(acts, &ops, &data, None)
             })
             .await
             .map_err(fail)?;
@@ -1704,14 +1705,14 @@ async fn ledger_rulings(
                     r.n
                 }
                 None => {
-                    // a ruling is of its plan's project
-                    let project = entity::by_n(tx.sql(), parent)?.and_then(|p| p.project);
+                    let home = entity::by_n(tx.sql(), parent)?
+                        .map_or_else(|| norn::project::home_of_writer(tx), |p| Home::like(&p));
                     recorded::create(
                         tx,
                         Record {
                             id,
                             kind: "ruling".into(),
-                            project,
+                            home,
                             title: Some(title.clone()),
                             status: None,
                             body: None,
@@ -1875,7 +1876,7 @@ async fn ledger_branch(
             Record {
                 id: bid,
                 kind: "branch".into(),
-                project: cur.and_then(|c| c.project),
+                home: cur.map_or_else(|| norn::project::home_of_writer(tx), |c| Home::like(&c)),
                 title: Some(name.clone()),
                 status: None,
                 body: None,
@@ -1943,7 +1944,8 @@ async fn ledger_commits(
             let Some((repo, commits)) = found else {
                 continue;
             };
-            let project = entity::by_n(tx.sql(), task)?.and_then(|t| t.project);
+            let home = entity::by_n(tx.sql(), task)?
+                .map_or_else(|| norn::project::home_of_writer(tx), |t| Home::like(&t));
             let repo_s = format!("{}/", repo.to_string_lossy().trim_end_matches('/'));
             for c in commits {
                 let id = format!("commit:{}", c.sha);
@@ -1953,7 +1955,7 @@ async fn ledger_commits(
                     Record {
                         id,
                         kind: "commit".into(),
-                        project,
+                        home,
                         title: Some(c.subject.clone()),
                         status: None,
                         body: None,

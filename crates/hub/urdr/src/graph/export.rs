@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::backup::tmp_of;
-use super::entity::{self, COLS, Ent, EntityNew, Origin, from_row};
+use super::entity::{self, COLS, Ent, EntityNew, Home, Origin, from_row};
 use super::guard;
 use super::link;
 use super::pool::ReadPool;
@@ -63,6 +63,8 @@ struct EntLine {
     id: String,
     kind: String,
     project: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hub: bool,
     title: Option<String>,
     status: Option<String>,
     body: Option<String>,
@@ -80,6 +82,7 @@ impl EntLine {
             id: e.id.clone(),
             kind: e.kind.clone(),
             project: e.project,
+            hub: e.hub,
             title: e.title.clone(),
             status: e.status.clone(),
             body: e.body.clone(),
@@ -113,6 +116,7 @@ impl EntLine {
             created_tx: 0,
             updated_tx: 0,
             retired_tx: None,
+            hub: self.hub,
         }
     }
 }
@@ -600,7 +604,7 @@ fn import_entity(tx: &mut Tx<'_>, rec: &EntLine) -> Result<Outcome, WriteError> 
             EntityNew {
                 id: rec.id.clone(),
                 kind: rec.kind.clone(),
-                project: rec.project,
+                home: Home::like(&rec.as_ent()),
                 title: rec.title.clone(),
                 status: rec.status.clone(),
                 body: rec.body.clone(),
@@ -900,7 +904,7 @@ mod tests {
                 EntityNew {
                     id,
                     kind,
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some(title),
                     status: None,
                     body: Some("body".into()),
@@ -1482,6 +1486,7 @@ mod tests {
             id: id.into(),
             kind: "option".into(),
             project: None,
+            hub: false,
             title: Some("t".into()),
             status: None,
             body: None,

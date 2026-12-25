@@ -11,6 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
+use urdr::graph::entity::Home;
 
 use mimir::{BoxFuture, ToolResult};
 use norn::deny::{DenyList, SharedDeny, may_export, may_import};
@@ -354,7 +355,7 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
                     EntityNew {
                         id: id.into(),
                         kind: "note".into(),
-                        project: None,
+                        home: Home::found(None, "a fixture"),
                         title: Some(title),
                         status: None,
                         body: None,

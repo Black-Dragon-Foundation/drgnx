@@ -5,6 +5,7 @@ mod tools {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
+    use urdr::graph::entity::Home;
 
     use mimir::{BoxFuture, ToolResult};
     use norn::deny::{DenyList, SharedDeny};
@@ -639,7 +640,7 @@ mod tools {
                             EntityNew {
                                 id: "task:stub".into(),
                                 kind: "task".into(),
-                                project: None,
+                                home: Home::found(None, "a fixture"),
                                 title: Some("a task of no project".into()),
                                 status: Some("open".into()),
                                 body: None,
@@ -687,7 +688,7 @@ mod tools {
                     EntityNew {
                         id: "task:rec-aaaa-bbbb".into(),
                         kind: "task".into(),
-                        project: None,
+                        home: Home::found(None, "a fixture"),
                         title: Some("10 settings: the TOML files".into()),
                         status: Some("in-review".into()),
                         body: Some("### Task 10: settings\n".into()),
@@ -1231,7 +1232,7 @@ mod tools {
                             EntityNew {
                                 id: id.into(),
                                 kind: kind.into(),
-                                project: Some(p),
+                                home: Home::project(p),
                                 title: Some(id.into()),
                                 status: None,
                                 body: None,
@@ -1305,7 +1306,7 @@ mod tools {
                     EntityNew {
                         id: "plan:p".into(),
                         kind: "plan".into(),
-                        project: Some(p),
+                        home: Home::project(p),
                         title: Some("P".into()),
                         status: None,
                         body: None,
@@ -1620,7 +1621,7 @@ mod tools {
             let mk = |kind: &str, id: &str, title: &str, project: Option<i64>| EntityNew {
                 id: id.into(),
                 kind: kind.into(),
-                project,
+                home: Home::found(project, "a fixture"),
                 title: Some(title.into()),
                 status: None,
                 body: Some(format!("{title} body")),
@@ -1677,7 +1678,7 @@ mod tools {
                 EntityNew {
                     id,
                     kind: "run".into(),
-                    project: Some(project),
+                    home: Home::project(project),
                     title: Some("merge gate run".into()),
                     status: Some("done".into()),
                     body: None,

@@ -58,7 +58,7 @@ pub struct Lease {
 pub struct EntityNew {
     pub id: String,
     pub kind: String,
-    pub project: Option<i64>,
+    pub home: Home,
     pub title: Option<String>,
     pub status: Option<String>,
     pub body: Option<String>,
@@ -68,6 +68,80 @@ pub struct EntityNew {
     pub data: Value,
     pub origin: Origin,
     pub source: Option<String>,
+}
+
+/// The project a new entity belongs to, which its writer says: one project, or the hub itself.  It has no default
+/// and nothing converts into it, so no writer can leave it out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Home(Of);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Of {
+    Project(i64),
+    Hub,
+    /// The entity is a project: it is its own.
+    Itself,
+    /// No fact names a project: what is made from such a record has no place either.  No caller can say it.
+    Unplaced,
+}
+
+impl Home {
+    /// A record of the hub itself, or one for every project.
+    pub const HUB: Home = Home(Of::Hub);
+
+    /// The home of a project's own entity: itself, which [`create`] writes once it has the entity's `n`.
+    pub const ITSELF: Home = Home(Of::Itself);
+
+    /// A record of the project whose entity is N.
+    pub fn project(n: i64) -> Home {
+        Home(Of::Project(n))
+    }
+
+    /// The home of a record whose project was searched for, in SOUGHT (a folder, or the writer): the one that was
+    /// found, else none, and a log line says where the search was.  Only the few places that search call it, held by
+    /// the scanner (`[[one_caller]]`); every other writer says [`Home::project`], [`Home::HUB`] or [`Home::like`].
+    pub fn found(project: Option<i64>, sought: impl std::fmt::Display) -> Home {
+        if project.is_none() {
+            tracing::info!("a record is made with no project: none was found for {sought}");
+        }
+        Home(project.map_or(Of::Unplaced, Of::Project))
+    }
+
+    /// The home that a scope's project name SLUG (an alias, or the project's id) gives; none for a name that no
+    /// project has.
+    pub fn named(conn: &Connection, slug: &str) -> rusqlite::Result<Home> {
+        let n = conn
+            .query_row(
+                "select n from entity where n = (select project from project_alias where slug = ?1) \
+                 or id = 'project:' || ?1",
+                [slug],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(Home::found(n, format_args!("the scope project:{slug}")))
+    }
+
+    /// The home of a record that is made from E, or about it: E's.
+    pub fn like(e: &Ent) -> Home {
+        Home(match (e.project, e.hub) {
+            (Some(n), _) => Of::Project(n),
+            (None, true) => Of::Hub,
+            (None, false) => Of::Unplaced,
+        })
+    }
+
+    /// The project's `n`, for a record of one.
+    pub fn project_n(self) -> Option<i64> {
+        match self.0 {
+            Of::Project(n) => Some(n),
+            Of::Hub | Of::Itself | Of::Unplaced => None,
+        }
+    }
+
+    /// Whether it is the hub's.
+    pub fn is_hub(self) -> bool {
+        self.0 == Of::Hub
+    }
 }
 
 /// An entity's current row.
@@ -93,6 +167,9 @@ pub struct Ent {
     pub created_tx: i64,
     pub updated_tx: i64,
     pub retired_tx: Option<i64>,
+    /// The hub's record, of no one project (`project` is then none).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hub: bool,
 }
 
 /// An update's fields: `None` leaves a field alone; for a nullable field `Some(None)` clears it.
@@ -135,7 +212,7 @@ pub enum Update {
 
 /// The `entity` columns [`from_row`] reads, in its order.
 pub(crate) const COLS: &str = "n, id, kind, project, title, status, body, priority, assignee, lease_holder, \
-     lease_epoch, lease_until, data, field_tx, origin, source, ver, created_tx, updated_tx, retired_tx";
+     lease_epoch, lease_until, data, field_tx, origin, source, ver, created_tx, updated_tx, retired_tx, hub";
 
 fn bad(col: usize, what: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
@@ -173,6 +250,7 @@ pub(crate) fn from_row(r: &Row<'_>) -> rusqlite::Result<Ent> {
         created_tx: r.get(17)?,
         updated_tx: r.get(18)?,
         retired_tx: r.get(19)?,
+        hub: r.get(20)?,
     })
 }
 
@@ -285,7 +363,7 @@ pub fn create(tx: &mut Tx<'_>, new: EntityNew) -> Result<Ent, WriteError> {
         &new.kind,
         Target {
             id: &new.id,
-            project: new.project,
+            project: new.home.project_n(),
             origin: Some(new.origin),
         },
     )?;
@@ -303,7 +381,7 @@ pub fn create(tx: &mut Tx<'_>, new: EntityNew) -> Result<Ent, WriteError> {
     }
     let id = tx.id();
     let mut field_tx = BTreeMap::new();
-    if new.project.is_some() {
+    if new.home.project_n().is_some() {
         field_tx.insert("project".to_string(), id);
     }
     if new.title.is_some() {
@@ -327,11 +405,12 @@ pub fn create(tx: &mut Tx<'_>, new: EntityNew) -> Result<Ent, WriteError> {
     }
     tx.sql().execute(
         "insert into entity (id, kind, project, title, status, body, priority, assignee, data, field_tx, origin, \
-         source, ver, created_tx, updated_tx) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?13)",
+         source, ver, created_tx, updated_tx, hub) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?13, \
+         ?14)",
         params![
             new.id,
             new.kind,
-            new.project,
+            new.home.project_n(),
             new.title,
             new.status,
             new.body,
@@ -342,15 +421,25 @@ pub fn create(tx: &mut Tx<'_>, new: EntityNew) -> Result<Ent, WriteError> {
             new.origin.as_str(),
             new.source,
             id,
+            new.home.is_hub(),
         ],
     )?;
     let n = tx.sql().last_insert_rowid();
+    let project = match new.home.0 {
+        Of::Itself => {
+            tx.sql()
+                .execute("update entity set project = ?1 where n = ?1", [n])?;
+            Some(n)
+        }
+        _ => new.home.project_n(),
+    };
     fts_put(tx, n, new.title.as_deref(), new.body.as_deref())?;
     Ok(Ent {
         n,
         id: new.id,
         kind: new.kind,
-        project: new.project,
+        project,
+        hub: new.home.is_hub(),
         title: new.title,
         status: new.status,
         body: new.body,
@@ -725,7 +814,7 @@ mod tests {
         EntityNew {
             id: id.into(),
             kind: "task".into(),
-            project: None,
+            home: Home::found(None, "a fixture"),
             title: Some("first title".into()),
             status: Some("open".into()),
             body: Some("first body".into()),

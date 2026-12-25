@@ -1,26 +1,34 @@
-//! Schema 25: an entity that was made without a project gets the one its own facts name (the file it was read from,
-//! its worktree, else its session), and one that no fact places stays without and is counted.  It never guesses.  The
-//! schema step leaves `meta.backfill`; the writer's opening rule runs this once, before the first request.
+//! Schema 25: an entity that was made without a project gets the one its own facts name (its scope, the record it
+//! was made from, the file it was read from, its worktree, else its session), and one that no fact places stays without
+//! and is counted ([`unplaced`]).  It never guesses.  The step itself marks the hub's own records (`hub`) and leaves
+//! `meta.backfill`; the writer's opening rule runs this once, before the first request.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use urdr::Connection;
-use urdr::graph::entity::{self, Changes};
+use urdr::graph::entity::{self, Changes, Home};
 use urdr::graph::guard::Guard;
 use urdr::graph::{Class, Tx, TxMeta};
 
 use crate::project;
 use crate::write::meta;
 
-/// The `meta` key the schema step leaves, and the one the counts are kept under.
+/// The `meta` key the schema step leaves.
 pub(crate) const PENDING: &str = "backfill";
-const UNPLACED: &str = "unplaced";
 
-/// The kinds a session's project places: one a session makes about its own work.  A memory is not one (one without a
-/// project is for every project), and a grant or a binding names its projects itself.
+/// The records that are of no project and not the hub's: how many of each kind.
+pub fn unplaced(conn: &Connection) -> Result<BTreeMap<String, i64>, urdr::SqliteError> {
+    let mut st = conn.prepare(
+        "select kind, count(*) from entity where project is null and hub = 0 and retired_tx is null group by kind",
+    )?;
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+}
+
+/// The kinds a session's project places: one a session makes about its own work.  A memory is not one: its scope names
+/// its project.
 const BY_SESSION: &[&str] = &[
     "task", "plan", "spec", "section", "decision", "ruling", "note", "run",
 ];
@@ -76,10 +84,11 @@ fn place(b: &saman::Blocking, conn: &mut Connection) -> villa::Result<()> {
     let meta = TxMeta::new("hub", Class::System, "schema:project");
     let mut tx = Tx::in_rule(conn, meta, at, Arc::new(guard)).map_err(sql)?;
     let mut folders: HashMap<PathBuf, Option<i64>> = HashMap::new();
-    let mut unplaced: BTreeMap<String, u64> = BTreeMap::new();
     for row in lost {
-        let mut found = None;
-        if let Some(dir) = folder_of(b, &row) {
+        let mut found = of_record(tx.sql(), &row).map_err(sql)?;
+        if found.is_none()
+            && let Some(dir) = folder_of(b, &row)
+        {
             found = match folders.get(&dir) {
                 Some(known) => *known,
                 None => {
@@ -92,26 +101,22 @@ fn place(b: &saman::Blocking, conn: &mut Connection) -> villa::Result<()> {
         if found.is_none() && BY_SESSION.contains(&row.kind.as_str()) {
             found = of_session(tx.sql(), row.created_tx).map_err(sql)?;
         }
-        match found {
-            Some(p) => {
-                entity::update(
-                    &mut tx,
-                    row.n,
-                    None,
-                    Changes {
-                        project: Some(Some(p)),
-                        ..Changes::default()
-                    },
-                )
-                .map_err(write)?;
-            }
-            None => *unplaced.entry(row.kind).or_default() += 1,
+        if let Some(p) = found {
+            entity::update(
+                &mut tx,
+                row.n,
+                None,
+                Changes {
+                    project: Some(Some(p)),
+                    ..Changes::default()
+                },
+            )
+            .map_err(write)?;
         }
     }
-    for (kind, count) in &unplaced {
+    for (kind, count) in unplaced(tx.sql()).map_err(sql)? {
         tracing::info!("work.db: {count} {kind} record(s) stay without a project");
     }
-    meta::upsert(&tx, UNPLACED, &json!(unplaced).to_string()).map_err(sql)?;
     meta::delete(&tx, PENDING).map_err(sql)?;
     bind_again(tx.sql()).map_err(sql)?;
     tx.release_in_rule().map_err(sql)
@@ -119,8 +124,8 @@ fn place(b: &saman::Blocking, conn: &mut Connection) -> villa::Result<()> {
 
 fn lost(conn: &Connection) -> Result<Vec<Lost>, urdr::SqliteError> {
     let mut st = conn.prepare(
-        "select n, kind, data, created_tx from entity where project is null and retired_tx is null \
-         and kind not in ('project', 'grant', 'binding') order by n",
+        "select n, kind, data, created_tx from entity where project is null and hub = 0 and retired_tx is null \
+         order by n",
     )?;
     st.query_map([], |r| {
         let data: String = r.get(2)?;
@@ -132,6 +137,21 @@ fn lost(conn: &Connection) -> Result<Vec<Lost>, urdr::SqliteError> {
         })
     })?
     .collect()
+}
+
+/// The project of the record ROW itself names: that of its scope (`project:NAME`), or of the research it was found
+/// in.  Rows come oldest first, so that record is placed before.
+fn of_record(conn: &Connection, row: &Lost) -> Result<Option<i64>, urdr::SqliteError> {
+    if let Some(name) = row.data["scope"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("project:"))
+    {
+        return Ok(Home::named(conn, name)?.project_n());
+    }
+    Ok(match row.data["research"].as_str() {
+        Some(id) => entity::by_id(conn, id)?.and_then(|e| e.project),
+        None => None,
+    })
 }
 
 /// The folder ROW's facts name: that of the file it was read from, or its worktree.  A worktree that was removed

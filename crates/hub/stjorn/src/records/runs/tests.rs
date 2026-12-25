@@ -10,6 +10,7 @@ use runstav::methods::runners::{CheckRole, TestRow, TestVerdict, Verdict};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Class, ReadPool, TxMeta};
@@ -72,7 +73,7 @@ impl W {
                     EntityNew {
                         id,
                         kind: "commit".into(),
-                        project: None,
+                        home: Home::found(None, "a fixture"),
                         title: Some("a commit".into()),
                         status: None,
                         body: None,
@@ -336,7 +337,7 @@ fn an_agent_cannot_write_a_run() {
                             EntityNew {
                                 id: "run:forged".into(),
                                 kind: "run".into(),
-                                project: None,
+                                home: Home::found(None, "a fixture"),
                                 title: Some("forged".into()),
                                 status: Some("done".into()),
                                 body: None,
@@ -379,7 +380,7 @@ fn a_run_links_to_its_commit_and_task() {
                     EntityNew {
                         id: "plan:/org/p.md".into(),
                         kind: "plan".into(),
-                        project: None,
+                        home: Home::found(None, "a fixture"),
                         title: Some("P".into()),
                         status: None,
                         body: None,
@@ -725,7 +726,7 @@ async fn open_task(w: &W, id: &str, wt: &str) {
             EntityNew {
                 id,
                 kind: "task".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some("a task".into()),
                 status: Some("open".into()),
                 body: None,
@@ -753,7 +754,7 @@ async fn feature_task(w: &W, id: &str, wt: &str) {
             EntityNew {
                 id: id.clone(),
                 kind: "task".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some("a task".into()),
                 status: Some("open".into()),
                 body: Some(TWO_RED_ROWS.into()),
@@ -957,7 +958,7 @@ async fn staged_task(
             EntityNew {
                 id: id.clone(),
                 kind: "task".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some("a task".into()),
                 status: Some("open".into()),
                 body: Some(body),

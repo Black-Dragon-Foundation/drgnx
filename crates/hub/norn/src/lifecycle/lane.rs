@@ -16,7 +16,7 @@ use crate::scope::Caller;
 pub(crate) fn create(
     tx: &mut Tx<'_>,
     id: String,
-    project: Option<i64>,
+    home: entity::Home,
     title: String,
     status: &str,
     data: Value,
@@ -26,7 +26,7 @@ pub(crate) fn create(
         entity::EntityNew {
             id,
             kind: "lane".into(),
-            project,
+            home,
             title: Some(title),
             status: Some(status.into()),
             body: None,

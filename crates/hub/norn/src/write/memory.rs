@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 use urdr::Connection;
 use urdr::graph::Tx;
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, Ent, EntityNew, Home, Origin};
 
 use super::selfcontained::self_contained;
 use crate::lifecycle::validity::{self, CandidateWhy, Event, InvalidWhy, State};
@@ -710,7 +710,7 @@ fn put(
                 EntityNew {
                     id: id.clone(),
                     kind: "memory".into(),
-                    project: None,
+                    home: scope_home(tx, &f.scope)?,
                     title: Some(title_of(&f.name, &f.description)),
                     status: None,
                     body: Some(f.body.clone()),
@@ -758,13 +758,22 @@ fn live_row(tx: &Tx<'_>, id: &str) -> Result<Ent, Refused> {
         })
 }
 
-fn ensure_end(tx: &mut Tx<'_>, kind: &str, id: &str) -> Result<i64, Refused> {
+/// The project a memory's scope names; `org` is for every project.
+fn scope_home(tx: &Tx<'_>, scope: &Scope) -> Result<Home, Refused> {
+    Ok(match scope {
+        Scope::Org => Home::HUB,
+        Scope::Project(name) => Home::named(tx.sql(), name)?,
+    })
+}
+
+/// The record at the far end of a memory's link, made when there is none: in HOME, the memory's.
+fn ensure_end(tx: &mut Tx<'_>, home: Home, kind: &str, id: &str) -> Result<i64, Refused> {
     Ok(recorded::ensure(
         tx,
         Record {
             id: id.to_owned(),
             kind: kind.to_owned(),
-            project: None,
+            home,
             title: id.split_once(':').map(|(_, t)| t.to_owned()),
             status: None,
             body: None,
@@ -793,7 +802,7 @@ fn relink(tx: &mut Tx<'_>, id: &str, f: &MemoryFields) -> Result<(), Refused> {
     }
     for a in &f.anchors {
         if let Some((kind, aid)) = a.entity() {
-            let dst = ensure_end(tx, kind, &aid)?;
+            let dst = ensure_end(tx, scope_home(tx, &f.scope)?, kind, &aid)?;
             recorded::link(tx, n, "anchors", dst, Origin::Recorded, None)?;
         }
     }
@@ -1056,7 +1065,7 @@ pub fn entity_write(
                 EntityNew {
                     id: id.clone(),
                     kind: "entity".into(),
-                    project: None,
+                    home: Home::HUB,
                     title: Some(name.to_owned()),
                     status: None,
                     body: None,
@@ -1214,7 +1223,7 @@ pub fn recap_write(tx: &mut Tx<'_>, r: Recap, caller: &Caller) -> Result<String,
         Record {
             id: id.clone(),
             kind: "recap".into(),
-            project: task.project,
+            home: Home::like(&task),
             title: Some(format!("recap of {}", r.task)),
             status: Some("recorded".into()),
             body: Some(r.objective.clone()),
@@ -1258,7 +1267,7 @@ pub fn dead_end_add(
         Record {
             id: id.clone(),
             kind: "dead_end".into(),
-            project: task_row.project,
+            home: Home::like(&task_row),
             title: Some(
                 text.lines()
                     .next()

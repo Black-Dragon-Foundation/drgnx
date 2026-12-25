@@ -6,6 +6,7 @@
 
 use proptest::prelude::*;
 use serde_json::json;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, Tx, TxMeta};
 
@@ -72,7 +73,7 @@ fn plan(fx: &mut Fx, id: &str) {
             EntityNew {
                 id: id.into(),
                 kind: "plan".into(),
-                project: Some(p),
+                home: Home::project(p),
                 title: Some("P".into()),
                 status: None,
                 body: None,
@@ -125,7 +126,7 @@ fn green_run(fx: &mut Fx, id: &str, commit: &str) -> String {
             EntityNew {
                 id: id.into(),
                 kind: "run".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: None,
                 status: None,
                 body: None,

@@ -552,6 +552,7 @@ mod tests {
     use crate::write::steps::{StepClass, StepEnd, StepNew, close, open};
     use crate::write::tasks::force_status;
     use serde_json::json;
+    use urdr::graph::entity::Home;
     use urdr::graph::entity::{self, EntityNew, Origin};
 
     /// What a forecast says of when a task starts and ends is kept with the rest of what it said, and read back for
@@ -659,7 +660,7 @@ mod tests {
             EntityNew {
                 id: format!("session:{sid}"),
                 kind: "session".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some(sid.into()),
                 status: None,
                 body: None,
@@ -785,7 +786,7 @@ mod tests {
             EntityNew {
                 id: "session:r".into(),
                 kind: "session".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some("r".into()),
                 status: None,
                 body: None,

@@ -3,6 +3,7 @@ use norn::project;
 use norn::store::CoordDb;
 use norn::write::cards::NewCard;
 use runstav::registry::Class;
+use urdr::graph::entity::Home;
 
 const MINE: &str = "project:aaaaaaaaaaaa";
 const THEIRS: &str = "project:bbbbbbbbbbbb";
@@ -237,7 +238,7 @@ impl Race {
         let new = entity::EntityNew {
             id: id.into(),
             kind: "task".into(),
-            project: None,
+            home: Home::found(None, "a fixture"),
             title: Some(title.into()),
             status: Some("open".into()),
             body: None,
@@ -654,7 +655,7 @@ fn a_record_resolved_before_a_deny_entry_stores_nothing() {
                         entity::EntityNew {
                             id: "task:t1".into(),
                             kind: "task".into(),
-                            project: None,
+                            home: Home::found(None, "a fixture"),
                             title: Some("t".into()),
                             status: Some("open".into()),
                             body: None,
@@ -1420,7 +1421,7 @@ fn the_user_accepts_and_rejects_proposed_txs() {
                         entity::EntityNew {
                             id: id.into(),
                             kind: "task".into(),
-                            project: None,
+                            home: Home::found(None, "a fixture"),
                             title: Some(id.into()),
                             status: Some("open".into()),
                             body: None,
@@ -1709,7 +1710,7 @@ fn settings_confirm_settles_only_a_proposed_settings_change() {
                     entity::EntityNew {
                         id: id.into(),
                         kind: "task".into(),
-                        project: None,
+                        home: Home::found(None, "a fixture"),
                         title: Some(id.into()),
                         status: Some("open".into()),
                         body: None,
@@ -1826,7 +1827,7 @@ async fn user_plan(w: &Writer, id: &'static str) {
             entity::EntityNew {
                 id: id.into(),
                 kind: "plan".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some("p".into()),
                 status: None,
                 body: None,

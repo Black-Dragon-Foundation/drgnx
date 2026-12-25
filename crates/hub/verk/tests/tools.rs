@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use urdr::graph::entity::Home;
 
 use mimir::{BoxFuture, ToolResult};
 use norn::identity::Identity;
@@ -861,7 +862,7 @@ impl World {
                         EntityNew {
                             id: id.clone(),
                             kind: kind.clone(),
-                            project: None,
+                            home: Home::found(None, "a fixture"),
                             title,
                             status,
                             body: None,
@@ -889,7 +890,7 @@ impl World {
                             EntityNew {
                                 id: id.clone(),
                                 kind: kind.clone(),
-                                project: None,
+                                home: Home::found(None, "a fixture"),
                                 title: None,
                                 status: None,
                                 body: None,
@@ -1606,7 +1607,7 @@ fn actual_days_sum_working_time_and_runs() {
                 EntityNew {
                     id: "run:r1".into(),
                     kind: "run".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some("gate".into()),
                     status: Some("passed".into()),
                     body: None,

@@ -16,6 +16,7 @@ mod tests {
     use serde_json::{Value, json};
     use std::path::PathBuf;
     use stjorn::records::fixture::Fix;
+    use urdr::graph::entity::Home;
 
     /// [`stjorn::records::fixture::fixed`]: one blocking hop, and the owners of the fixture start.
     async fn fix() -> Fix {
@@ -387,7 +388,7 @@ mod tests {
                     EntityNew {
                         id: "review:1".into(),
                         kind: "review".into(),
-                        project: head.project,
+                        home: Home::like(&head),
                         title: Some("panel".into()),
                         status: None,
                         body: None,

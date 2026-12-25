@@ -12,7 +12,7 @@
 //!   [`options`] (settings history: kind `option`, its ids, the settings deny-list, the `options` grant's rule).
 //! - [`hooks`]: the hook engine, which combines rules' and plugins' verdicts under the matrix (narrowing only).
 
-mod backfill;
+pub mod backfill;
 pub mod bindings;
 pub mod deny;
 pub mod forecast;

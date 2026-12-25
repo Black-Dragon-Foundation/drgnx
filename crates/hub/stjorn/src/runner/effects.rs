@@ -26,6 +26,7 @@ use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, Changes, Ent, Origin};
 use urdr::graph::schema::SENTINEL;
 
@@ -545,7 +546,7 @@ pub fn write_plan(
                 tx,
                 norn::plan::PlanOp::Create(norn::plan::PlanNew {
                     id: None,
-                    project,
+                    home: project.map_or_else(|| norn::project::home_of_writer(tx), Home::project),
                     title,
                     body: None,
                     status: None,
@@ -682,7 +683,7 @@ pub fn write_plan(
                     tx,
                     norn::lifecycle::task::Birth {
                         id,
-                        project: plan.project,
+                        home: Home::like(&plan),
                         title: Some(
                             w.title
                                 .as_ref()
@@ -1283,7 +1284,7 @@ pub async fn record_conclusion_fallback(
                 Record {
                     id: id.clone(),
                     kind: "note".into(),
-                    project: task_ent.project,
+                    home: Home::like(&task_ent),
                     title: Some(runstav::text::one_line(&block.text, 80, false)),
                     status: None,
                     body: Some(block.text.clone()),
@@ -1368,13 +1369,17 @@ pub fn link_commits_in(
         if entity::by_id(tx.sql(), &id)?.is_some() {
             continue;
         }
-        let project = tx.meta().project;
+        // the commit is its session's work; a session with no record: the repository's
+        let home = match entity::by_id(tx.sql(), &format!("session:{session}"))? {
+            Some(s) => Home::like(&s),
+            None => norn::project::home_at(tx.sql(), repo)?,
+        };
         let c = recorded::create(
             tx,
             Record {
                 id: id.clone(),
                 kind: "commit".into(),
-                project,
+                home,
                 title: Some(subject.clone()),
                 status: None,
                 body: None,

@@ -85,6 +85,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tool::ToolState;
 use turn_core::{HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent};
+use urdr::graph::entity::Home;
 
 /// Events about one session come at most this often.
 const EMIT_EVERY: Duration = Duration::from_millis(50);
@@ -689,10 +690,10 @@ async fn record_entities(front: &dyn Host, caller: &Caller, s: &Session) {
         "profile": s.profile, "role": format!("{:?}", s.role()).to_lowercase(), "cwd": s.cwd,
         "job": s.job, "about": s.about, "brainstorm": s.document.is_some(),
     });
-    let new = |id: String, kind: &str, title: String, data: Value| Record {
+    let new = |id: String, kind: &str, title: String, data: Value, home: Home| Record {
         id,
         kind: kind.into(),
-        project: None,
+        home,
         title: Some(title),
         status: None,
         body: None,
@@ -724,13 +725,17 @@ async fn record_entities(front: &dyn Host, caller: &Caller, s: &Session) {
             {
                 Some(a) => a.n,
                 None => {
-                    recorded::create(tx, new(agent_id, "agent", profile.clone(), json!({})))
-                        .map_err(refused)?
-                        .n
+                    // a profile is of no one project
+                    let agent = new(agent_id, "agent", profile.clone(), json!({}), Home::HUB);
+                    recorded::create(tx, agent).map_err(refused)?.n
                 }
             };
-            let ses = recorded::create(tx, new(format!("session:{sid}"), "session", name, data))
-                .map_err(refused)?;
+            let home = norn::project::home_of_writer(tx);
+            let ses = recorded::create(
+                tx,
+                new(format!("session:{sid}"), "session", name, data, home),
+            )
+            .map_err(refused)?;
             recorded::link(tx, ses.n, "run_by", agent, Origin::Recorded, None).map_err(refused)?;
             if let Some(t) = task
                 && let Some(te) = entity::by_id(

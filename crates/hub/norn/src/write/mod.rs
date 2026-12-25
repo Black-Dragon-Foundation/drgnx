@@ -138,6 +138,7 @@ pub fn blankers() -> Vec<Arc<dyn Blanker>> {
 mod excise_blankers {
     use super::*;
     use crate::store::tests::{db7, tx_of};
+    use urdr::graph::entity::Home;
     use urdr::graph::entity::{self, EntityNew, Origin};
 
     fn ex(entities: &[i64], txs: &[i64]) -> Excised {
@@ -159,7 +160,7 @@ mod excise_blankers {
             EntityNew {
                 id: id.into(),
                 kind: "task".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some("t".into()),
                 status: None,
                 body: None,

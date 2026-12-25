@@ -16,6 +16,7 @@ use runstav::wire::ErrorCode;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use urdr::graph::entity::Home;
 use verk::Hub as _;
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
@@ -1401,7 +1402,7 @@ async fn entity_by(
                 EntityNew {
                     id,
                     kind,
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some("t".into()),
                     status: Some("active".into()),
                     body: None,
@@ -1537,7 +1538,7 @@ fn bind_refuses_a_binding_another_writer_made() {
                         urdr::graph::entity::EntityNew {
                             id: bid,
                             kind: "binding".into(),
-                            project: None,
+                            home: Home::found(None, "a fixture"),
                             title: None,
                             status: Some("active".into()),
                             body: None,

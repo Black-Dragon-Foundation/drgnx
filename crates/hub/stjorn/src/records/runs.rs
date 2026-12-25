@@ -9,6 +9,7 @@ use norn::store::{CoordDb, CoordError, WTx};
 use runstav::methods::runners::{CheckEnded, CheckRole, StageEnded};
 use serde_json::{Map, Value, json};
 use std::path::Path;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, Changes, Origin};
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Class, TxMeta, compact::BATCH};
@@ -302,12 +303,18 @@ fn put(
     old: Option<&entity::Ent>,
 ) -> Result<i64, CoordError> {
     let Some(e) = old else {
+        // a run that names no project is of its worktree's folder
+        let home = match (project, data.get("worktree").and_then(Value::as_str)) {
+            (Some(n), _) => Home::project(n),
+            (None, Some(wt)) => norn::project::home_at(tx.sql(), Path::new(wt))?,
+            (None, None) => norn::project::home_of_writer(tx),
+        };
         return Ok(recorded::create(
             tx,
             Record {
                 id: id.into(),
                 kind: "run".into(),
-                project,
+                home,
                 title: Some(title.into()),
                 status: Some("done".into()),
                 body: None,

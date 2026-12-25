@@ -3,6 +3,7 @@
 //! computed per call.
 
 use urdr::Connection;
+use urdr::graph::entity::Home;
 use urdr::graph::walk::{Scope, Seen};
 use urdr::graph::{Class, TxMeta};
 
@@ -24,6 +25,11 @@ pub struct Caller {
 }
 
 impl Caller {
+    /// The home of what this caller makes about its own work: the project of its folder.
+    pub fn home(&self) -> Home {
+        Home::found(self.project, format_args!("the caller {}", self.actor))
+    }
+
     /// From a tool connection's identity, the project through CACHE (filled outside any write transaction, so this
     /// runs no git and reads no file):
     /// - a session drgnx runs (a job's agent included: its cwd is the job's worktree, which shares the repository's
@@ -371,7 +377,7 @@ mod tests {
                     EntityNew {
                         id: format!("grant:t{i}"),
                         kind: "grant".into(),
-                        project: None,
+                        home: Home::found(None, "a fixture"),
                         title: None,
                         status: Some("active".into()),
                         body: None,

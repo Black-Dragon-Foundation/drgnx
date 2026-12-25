@@ -5,7 +5,7 @@
 
 use crate::store::{CoordError, WTx};
 use serde_json::Value;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin};
 use urdr::graph::guard::{self, Guard};
 use urdr::graph::tx::Class;
 
@@ -81,7 +81,7 @@ pub(crate) fn put_record(
                 EntityNew {
                     id: id.clone(),
                     kind: kind.into(),
-                    project: None,
+                    home: Home::HUB,
                     title: Some(name.into()),
                     status: None,
                     body: None,
@@ -152,7 +152,7 @@ mod tests {
                     EntityNew {
                         id: format!("{kind}:direct"),
                         kind: (*kind).into(),
-                        project: None,
+                        home: Home::HUB,
                         title: None,
                         status: None,
                         body: None,

@@ -809,7 +809,6 @@ impl Shell {
                     channel,
                     session: Some(session),
                     message_id,
-                    project: None,
                 };
                 match w
                     .write(&hub(), "work/ask", move |tx| {

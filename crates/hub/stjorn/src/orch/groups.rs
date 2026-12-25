@@ -415,9 +415,7 @@ pub async fn follow(front: &dyn Host, title: &str, data: serde_json::Value) {
     let r = front
         .writer()
         .db
-        .write(tx, move |tx| {
-            norn::write::evidence::followup(tx, &t, data, None)
-        })
+        .write(tx, move |tx| norn::write::evidence::followup(tx, &t, data))
         .await;
     match r {
         Ok(_) => front.writer().signals.wrote(),

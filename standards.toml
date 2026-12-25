@@ -1143,6 +1143,32 @@ file = "crates/hub/sleipnir/src/sync/outputs/durable.rs"
 caller = "sync_durable"
 why = "the quiet-band sync, where a folder's files can't be flushed one by one: a syncfs waits for every other job's dirty pages"
 
+# `Home::found` is the one way to an unplaced record that takes an `Option` (docs/develop/records.md, "The project of
+# a record"): the four searches call it, and every other writer says a project, the hub or another record.
+[[one_caller]]
+api = "Home::found"
+file = "crates/hub/urdr/src/graph/entity.rs"
+caller = "named"
+why = "a search for a project: what it does not find makes a record that no agent sees"
+
+[[one_caller]]
+api = "Home::found"
+file = "crates/hub/norn/src/project.rs"
+caller = "home_at"
+why = "a search for a project: what it does not find makes a record that no agent sees"
+
+[[one_caller]]
+api = "Home::found"
+file = "crates/hub/norn/src/project.rs"
+caller = "home_of_writer"
+why = "a search for a project: what it does not find makes a record that no agent sees"
+
+[[one_caller]]
+api = "Home::found"
+file = "crates/hub/norn/src/scope.rs"
+caller = "home"
+why = "a search for a project: what it does not find makes a record that no agent sees"
+
 # The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
 # Settings files are read through skipan and key profiles through lykill: the UI crates do not edit TOML files
 # themselves (no `toml_edit`).

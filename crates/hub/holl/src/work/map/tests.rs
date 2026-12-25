@@ -2,6 +2,7 @@
 //! field deltas go out at most once per 100 ms, a quiet second reflows once unless the selection's chain would move,
 //! and the user's own change relayouts at once.
 
+use urdr::graph::entity::Home;
 use super::*;
 use skuld::{Bound, Partial, every_order};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1623,7 +1624,7 @@ fn the_target_of_a_plan_is_written_and_null_clears_it() {
                     urdr::graph::entity::EntityNew {
                         id: "plan:p1".into(),
                         kind: "plan".into(),
-                        project: None,
+                        home: Home::found(None, "a fixture"),
                         title: Some("p".into()),
                         status: None,
                         body: None,
@@ -1778,7 +1779,7 @@ fn a_task_without_a_plan_sits_under_no_plan() {
                         EntityNew {
                             id: id.into(),
                             kind: kind.into(),
-                            project: None,
+                            home: Home::found(None, "a fixture"),
                             title: Some(id.into()),
                             status: None,
                             body: None,

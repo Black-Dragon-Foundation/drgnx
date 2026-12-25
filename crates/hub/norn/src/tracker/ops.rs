@@ -2,7 +2,7 @@
 //! adds the op's event. Times are the tx's (`tx.at()`).
 
 use serde_json::{Value, json};
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin, Update};
+use urdr::graph::entity::{self, Changes, Ent, EntityNew, Home, Origin, Update};
 use urdr::graph::link;
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Class, Tx, WriteError};
@@ -156,7 +156,7 @@ pub fn add_note(
         EntityNew {
             id: id.clone(),
             kind: "note".into(),
-            project: e.project,
+            home: Home::like(e),
             title: Some(runstav::text::one_line(&body, 80, false)),
             status: None,
             body: Some(body),
@@ -362,7 +362,7 @@ fn session_entity(tx: &mut Tx<'_>, caller: &Caller) -> Result<Option<i64>, Write
         EntityNew {
             id,
             kind: "session".into(),
-            project: caller.project,
+            home: caller.home(),
             title: Some(sid.to_owned()),
             status: None,
             body: None,
@@ -459,7 +459,7 @@ pub fn create(tx: &mut Tx<'_>, caller: &Caller, t: NewTask) -> Result<TaskAnswer
         tx,
         task::Birth {
             id,
-            project: Some(project),
+            home: Home::project(project),
             title: Some(title),
             body,
             priority: t.priority,
@@ -902,7 +902,7 @@ pub fn split(
             tx,
             task::Birth {
                 id: part_id,
-                project: e.project,
+                home: Home::like(&e),
                 title: Some(title),
                 body: None,
                 priority: e.priority,

@@ -13,9 +13,18 @@ project is one that no agent sees. Where it comes from:
 - `outside/bind` of a repository under a registered project folder makes a read grant for that folder
   (`norn::project::around`, the folder's main checkout). Nothing is read the other way, or across sister
   repositories.
-- work.db schema 25 placed the records that were made without one (`norn::backfill`): by the file they were read from,
-  their worktree (a removed one: its checkout), else the one project their session wrote in. It never guesses: what
-  stays without is counted by kind (`status.store.unplaced`). Run once by the writer's opening rule.
+- A writer says the home of a new entity (`urdr::graph::entity::Home`): a project (`Home::project`), the hub
+  (`Home::HUB`: `entity.hub`, a record of no one project), or what a fact gives (`like` another record, `named` by a
+  scope). There is no default and no conversion from `Option`. Only a fact gives an unplaced record.
+- Only a search for a project calls `Home::found`, which takes the `Option` and what was searched, and logs a search
+  that found none. The scanner holds the list (`standards.toml`, `[[one_caller]]`): `Home::named` (a scope's name),
+  `norn::project::home_at` (a folder: its own project, else the one around it), `norn::project::home_of_writer` (the
+  writer's project) and `norn::scope::Caller::home`. A row never has a project and `hub` together.
+- work.db schema 25 marked the hub's old records and placed those that were made without a project
+  (`norn::backfill`): by their scope or their research, the file they were read from, their worktree (a removed one:
+  its checkout), else the one project their session wrote in. It never guesses: what stays without is counted by kind
+  at each `status` call (`status.store.unplaced`). Run once by the writer's opening rule. A record made from an unplaced
+  one is unplaced too, and does not follow it later.
 
 ## Plans and ledgers
 

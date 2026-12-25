@@ -2,6 +2,7 @@
 //! own committed tx as the tools will run them.
 
 use std::collections::HashMap;
+use urdr::graph::entity::Home;
 
 use proptest::prelude::*;
 use serde_json::json;
@@ -359,7 +360,7 @@ fn parsed_and_board_are_refused() {
     let parsed = |id: &str, kind: &str, project: Option<i64>, path: &str| EntityNew {
         id: id.into(),
         kind: kind.into(),
-        project,
+        home: Home::found(project, "a fixture"),
         title: Some("parsed".into()),
         status: Some("open".into()),
         body: None,
@@ -441,7 +442,7 @@ fn a_task_of_an_imported_plan_file_changes_only_through_plans_write() {
             EntityNew {
                 id: "task:aa-00001".into(),
                 kind: "task".into(),
-                project: Some(pa),
+                home: Home::project(pa),
                 title: Some("1 first".into()),
                 status: Some("open".into()),
                 body: None,
@@ -2061,7 +2062,7 @@ impl Fx {
                 EntityNew {
                     id: id.clone(),
                     kind: "task".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some(id),
                     status: Some(status),
                     body: Some("### Task 1: x\n".into()),

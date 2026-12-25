@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
+use urdr::graph::entity::Home;
 use urdr::graph::search::Embedder;
 
 const BUILTIN: &str = "granite-embedding-small-english-r2";
@@ -410,7 +411,7 @@ async fn put_data(db: &CoordDb, id: &str, title: &str, data: serde_json::Value) 
                 urdr::graph::entity::EntityNew {
                     id,
                     kind: "task".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some(title),
                     status: None,
                     body: None,

@@ -13,6 +13,7 @@ mod tests {
     use runstav::methods::matrix::{Role, Unit};
     use runstav::types::Id;
     use serde_json::{Value, json};
+    use urdr::graph::entity::Home;
 
     fn profile(model: Option<&str>, command: &str, ai: Option<&str>) -> AgentProfile {
         AgentProfile {
@@ -181,7 +182,7 @@ mod tests {
                     EntityNew {
                         id: id.clone(),
                         kind: "session".into(),
-                        project: None,
+                        home: Home::found(None, "a fixture"),
                         title: Some("s".into()),
                         status: None,
                         body: None,

@@ -12,7 +12,7 @@
 use serde_json::{Value, json};
 use urdr::Connection;
 use urdr::graph::Tx;
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, Ent, EntityNew, Home, Origin};
 
 use super::memory::{Scope, no_secret};
 use super::selfcontained::self_contained;
@@ -194,7 +194,7 @@ pub fn source_add(
         EntityNew {
             id: id.clone(),
             kind: "source".into(),
-            project: None,
+            home: Home::HUB,
             title: Some(f.title.clone().unwrap_or_else(|| f.locator.clone())),
             status: None,
             body: None,
@@ -404,7 +404,7 @@ pub fn research_write(
                 Record {
                     id: id.clone(),
                     kind: "research".into(),
-                    project: None,
+                    home: research_home(tx, &f.scope)?,
                     title: Some(f.title.clone()),
                     status: None,
                     body: Some(f.head.clone()),
@@ -427,6 +427,23 @@ pub fn research_write(
         }
     }
     Ok((id, created))
+}
+
+/// The project a research's scope names; `org` is for every project.
+fn research_home(tx: &Tx<'_>, scope: &Scope) -> Result<Home, Refused> {
+    Ok(match scope {
+        Scope::Org => Home::HUB,
+        Scope::Project(name) => Home::named(tx.sql(), name)?,
+    })
+}
+
+/// The project of a finding: that of the research it was found in; one found in none is for every project.
+fn finding_home(tx: &Tx<'_>, research: Option<&str>) -> Result<Home, Refused> {
+    let found = match research {
+        Some(id) => entity::by_id(tx.sql(), id)?,
+        None => None,
+    };
+    Ok(found.as_ref().map_or(Home::HUB, Home::like))
 }
 
 fn research_of(e: &Ent) -> Result<Research, Refused> {
@@ -600,7 +617,7 @@ pub fn finding_add(
                 EntityNew {
                     id: id.clone(),
                     kind: "finding".into(),
-                    project: None,
+                    home: finding_home(tx, f.research.as_deref())?,
                     title: Some(title_of(&f.claim)),
                     status: None,
                     body: Some(f.claim.clone()),

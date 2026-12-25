@@ -555,6 +555,7 @@ pub fn redact(
 
 #[cfg(test)]
 mod tests {
+    use crate::graph::entity::Home;
     use std::hash::{BuildHasher, Hasher};
 
     use super::*;
@@ -595,7 +596,7 @@ mod tests {
         EntityNew {
             id: id.into(),
             kind: "task".into(),
-            project: None,
+            home: Home::found(None, "a fixture"),
             title: Some(title.into()),
             status: Some("open".into()),
             body: Some(body.into()),

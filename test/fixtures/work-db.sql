@@ -31,7 +31,8 @@ create table entity (
   origin text not null,
   source text,
   ver integer not null,
-  created_tx integer not null, updated_tx integer not null, retired_tx integer);
+  created_tx integer not null, updated_tx integer not null, retired_tx integer,
+  hub integer not null default 0 check (hub = 0 or (hub = 1 and project is null)));
 create index entity_kind on entity(project, kind, status);
 create index entity_assignee on entity(assignee) where assignee is not null;
 create index entity_source on entity(source);

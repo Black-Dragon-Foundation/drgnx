@@ -20,7 +20,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use urdr::Connection;
-use urdr::graph::entity::{self, Origin};
+use urdr::graph::entity::{self, Home, Origin};
 use urdr::graph::guard::Target;
 use urdr::graph::{Class, TxState, WriteError};
 
@@ -164,7 +164,12 @@ pub async fn propose(
         .db()
         .write(meta, move |tx| {
             let (id, project) = id_for(tx.sql(), &c, ch.scope, &ch.name)?;
-            norn::write::options::put_value(tx, &id, project, &ch.value)?;
+            norn::write::options::put_value(
+                tx,
+                &id,
+                project.map_or(Home::HUB, Home::project),
+                &ch.value,
+            )?;
             Ok(tx.id())
         })
         .await

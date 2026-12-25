@@ -17,6 +17,7 @@ use runstav::methods::plans::{Brief, BriefPart, BriefPartText, BriefSet, BriefSe
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
 use std::path::Path;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, Origin};
 
 /// What a brief may hold in all.
@@ -586,7 +587,7 @@ pub fn set_in(tx: &mut norn::store::WTx<'_>, t: &str, text: String) -> Result<St
                 Record {
                     id: id.clone(),
                     kind: "note".into(),
-                    project: task.project,
+                    home: Home::like(&task),
                     title: Some(format!("brief for {t}")),
                     status: None,
                     body: Some(text),

@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use urdr::graph::entity::Home;
 
 use mimir::ToolResult;
 use serde_json::{Value, json};
@@ -55,7 +56,7 @@ fn new(id: &str, kind: &str) -> EntityNew {
     EntityNew {
         id: id.into(),
         kind: kind.into(),
-        project: None,
+        home: Home::found(None, "a fixture"),
         title: Some(id.into()),
         status: Some(if kind == "task" { "open" } else { "done" }.into()),
         body: None,

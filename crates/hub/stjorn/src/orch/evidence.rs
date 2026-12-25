@@ -16,7 +16,7 @@ pub async fn record(front: &dyn Host, e: Evidence) -> Result<(), Error> {
     front
         .writer()
         .db
-        .write(tx, move |tx| norn::write::evidence::record(tx, &e, None))
+        .write(tx, move |tx| norn::write::evidence::record(tx, &e))
         .await
         .map_err(crate::coord::fail)?;
     // the evidence is kept whatever the register makes of it

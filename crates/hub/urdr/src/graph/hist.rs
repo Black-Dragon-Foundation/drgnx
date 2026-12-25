@@ -183,6 +183,8 @@ pub fn entity_as_of(conn: &Connection, n: i64, tx: i64) -> rusqlite::Result<Opti
         created_tx: cur.created_tx,
         updated_tx: h.tx_from,
         retired_tx: h.retired_tx,
+        // a record does not move between the hub and a project
+        hub: cur.hub,
     }))
 }
 
@@ -605,6 +607,7 @@ pub fn settle_proposed(tx: &mut Tx<'_>, txs: &[i64], accept: bool) -> Result<Rev
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::entity::Home;
     use crate::graph::entity::{Changes, EntityNew};
     use crate::graph::guard::Guard;
     use crate::graph::schema::GRAPH_DDL;
@@ -647,7 +650,7 @@ mod tests {
         EntityNew {
             id: id.into(),
             kind: "task".into(),
-            project: None,
+            home: Home::found(None, "a fixture"),
             title: Some(title.into()),
             status: Some("open".into()),
             body: None,

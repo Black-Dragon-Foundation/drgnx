@@ -8,6 +8,7 @@
 //! - Recall, the brief and the check with a recall set need Hrafn: they go through [`verk::Hub::memory_op`].
 
 use std::path::{Path, PathBuf};
+use urdr::graph::entity::Home;
 
 use norn::store::CoordError;
 use norn::write::memory::{self as mem, Authority};
@@ -255,7 +256,7 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
                         norn::recorded::Record {
                             id: format!("note:boundary:{session}"),
                             kind: "note".into(),
-                            project: None,
+                            home: Home::HUB,
                             title: Some("a recap boundary".into()),
                             status: None,
                             body: None,

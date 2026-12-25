@@ -7,6 +7,7 @@ use crate::records::adopt::tests::put;
 use crate::records::fixture::{Fix, fixed};
 use norn::lifecycle::validity::State;
 use norn::write::memory::{MemoryFields, Source, entity_write};
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta};
 
@@ -160,7 +161,7 @@ fn a_tasks_dead_end_is_its_first_recall_hit() {
                 EntityNew {
                     id: "task:t1".into(),
                     kind: "task".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some("memory".into()),
                     status: None,
                     body: None,

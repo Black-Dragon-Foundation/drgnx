@@ -2693,7 +2693,7 @@ fn a_tasks_jobs_are_its_evidence() {
             let db = blocking(b2, move |b| norn::store::CoordDb::spawn(b, file));
             for e in [ev.clone(), gev] {
                 let tx = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "evidence");
-                db.write(tx, move |tx| norn::write::evidence::record(tx, &e, None))
+                db.write(tx, move |tx| norn::write::evidence::record(tx, &e))
                     .await
                     .unwrap();
             }

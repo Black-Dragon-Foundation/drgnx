@@ -29,7 +29,7 @@ use runstav::methods::graph::{
 };
 use serde_json::{Map, Value, json};
 use urdr::Connection;
-use urdr::graph::entity::{self, Changes, EntityNew, Origin, Update};
+use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin, Update};
 use urdr::graph::link;
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Tx, WriteError};
@@ -486,6 +486,20 @@ fn retire_source(tx: &mut Tx<'_>, source: &str, keep: &HashSet<&str>) -> Result<
     Ok(retired)
 }
 
+/// The home of a record read from the folder DIR, whose project the session's cache gave: that one, else what the
+/// folder itself shows.
+fn folder_home(
+    tx: &urdr::graph::Tx<'_>,
+    project: Option<i64>,
+    dir: Option<&Path>,
+) -> Result<Home, urdr::SqliteError> {
+    Ok(match (project, dir) {
+        (Some(n), _) => Home::project(n),
+        (None, Some(dir)) => crate::project::home_at(tx.sql(), dir)?,
+        (None, None) => crate::project::home_of_writer(tx),
+    })
+}
+
 /// Write WANT for ID: made, brought back, or given a new version when it differs; whether anything was written.
 fn apply_want(
     tx: &mut Tx<'_>,
@@ -495,12 +509,13 @@ fn apply_want(
 ) -> Result<bool, WriteError> {
     let project = want.dir.as_deref().and_then(|d| projects.project_n(d));
     let Some(cur) = entity::by_id(tx.sql(), id)? else {
+        let home = folder_home(tx, project, want.dir.as_deref())?;
         entity::create(
             tx,
             EntityNew {
                 id: id.to_string(),
                 kind: want.kind.clone(),
-                project,
+                home,
                 title: want.title.clone(),
                 status: want.status.clone(),
                 body: None,
@@ -1005,12 +1020,13 @@ pub fn record(
                 cur.n
             }
             None => {
+                let home = folder_home(tx, project, Some(Path::new(&repo)))?;
                 entity::create(
                     tx,
                     EntityNew {
                         id: id.clone(),
                         kind: "commit".into(),
-                        project,
+                        home,
                         title: Some(c.subject.as_str().to_string()),
                         status: None,
                         body: None,

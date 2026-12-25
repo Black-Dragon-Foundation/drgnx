@@ -4,7 +4,7 @@
 
 use crate::store::{CoordError, WTx};
 use serde_json::{Value, json};
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin};
 
 /// The statuses an exec ends in.
 pub const END_STATUSES: &[&str] = &["done", "stopped", "timed-out", "lost", "infra"];
@@ -48,7 +48,10 @@ pub fn create(tx: &mut WTx<'_>, new: ExecNew) -> Result<String, CoordError> {
         EntityNew {
             id: id.clone(),
             kind: "exec".into(),
-            project: new.project,
+            home: match new.project {
+                Some(n) => Home::project(n),
+                None => crate::project::home_at(tx.sql(), std::path::Path::new(&new.cwd))?,
+            },
             title: Some(title),
             status: Some("running".into()),
             body: None,
@@ -168,7 +171,7 @@ mod tests {
             EntityNew {
                 id: "session:s1".into(),
                 kind: "session".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: None,
                 status: None,
                 body: None,

@@ -767,12 +767,15 @@ fn scan_file(
     hits.extend(allows::check(&parsed, table, krate));
     hits.extend(feature_off::check(&parsed, table, krate));
     hits.extend(platform_boundary::check(&parsed, table, krate, &relative));
-    hits.extend(one_caller::check(
-        &table.one_caller,
-        &relative,
-        krate,
-        &parsed,
-    ));
+    // a test file's calls are tests' calls (its module is under `#[cfg(test)]` in its parent)
+    if !is_test_path(&relative) {
+        hits.extend(one_caller::check(
+            &table.one_caller,
+            &relative,
+            krate,
+            &parsed,
+        ));
+    }
     hits.into_iter()
         .map(|h| Finding {
             file: rel.clone(),

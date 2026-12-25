@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use urdr::graph::entity::{self, Changes, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, EntityNew, Home, Origin};
 use urdr::graph::{Class, Tx, TxMeta, WriteError};
 
 pub mod binding;
@@ -476,7 +476,7 @@ fn place_with(
                 EntityNew {
                     id: format!("project:{}", row.id),
                     kind: "project".into(),
-                    project: None,
+                    home: Home::ITSELF,
                     title: Some(title.to_owned()),
                     status: None,
                     body: None,
@@ -485,15 +485,6 @@ fn place_with(
                     data: with_path(row.to_data(), main),
                     origin: Origin::Recorded,
                     source: None,
-                },
-            )?;
-            entity::update(
-                tx,
-                ent.n,
-                None,
-                Changes {
-                    project: Some(Some(ent.n)),
-                    ..Changes::default()
                 },
             )?;
             ns.push(ent.n);
@@ -598,6 +589,38 @@ fn alias(tx: &mut Tx<'_>, slug: &str, n: i64) -> Result<(), WriteError> {
         entity::set_alias(tx, slug, n)?;
     }
     Ok(())
+}
+
+/// The `n` of the project whose main checkout is DIR.
+pub fn at(conn: &urdr::Connection, dir: &Path) -> Result<Option<i64>, urdr::SqliteError> {
+    conn.query_row(
+        "select n from entity where kind = 'project' and retired_tx is null and json_extract(data, '$.path') = ?1",
+        [dir.to_string_lossy()],
+        |r| r.get(0),
+    )
+    .map(Some)
+    .or_else(|e| match e {
+        urdr::SqliteError::QueryReturnedNoRows => Ok(None),
+        e => Err(e),
+    })
+}
+
+/// The home of what is about the folder DIR: the project whose main checkout it is, else the one around it.
+pub fn home_at(conn: &urdr::Connection, dir: &Path) -> Result<Home, urdr::SqliteError> {
+    let found = match at(conn, dir)? {
+        Some(n) => Some(n),
+        None => around(conn, dir)?,
+    };
+    Ok(Home::found(
+        found,
+        format_args!("the folder {}", dir.display()),
+    ))
+}
+
+/// The home of what the writer of TX makes about its own work: the project it works in.
+pub fn home_of_writer(tx: &urdr::graph::Tx<'_>) -> Home {
+    let meta = tx.meta();
+    Home::found(meta.project, format_args!("the writer {}", meta.actor))
 }
 
 /// The entity `n` of the project ROOT is in, read only: none while it is in none (or is refused).
@@ -1242,6 +1265,23 @@ pub(crate) mod tests {
 
     fn repo_of_ref(b: &saman::Blocking, dir: &Path) -> ProjectRef {
         resolve(b, dir).unwrap().expect("a repository")
+    }
+
+    #[test]
+    fn a_folder_inside_a_registered_project_is_that_projects() {
+        let (_d, _p, mut conn) = testkit::db();
+        let org = ProjectRef::fixture("/w/org", "org", &["a"]);
+        let n = testkit::write(&mut conn, hub(), |tx| register(tx, &org)).unwrap();
+        for dir in ["/w/org", "/w/org/docs/plans"] {
+            let home = home_at(&conn, Path::new(dir)).unwrap();
+            assert_eq!(home.project_n(), Some(n), "{dir}");
+        }
+        assert_eq!(
+            home_at(&conn, Path::new("/w/other")).unwrap().project_n(),
+            None
+        );
+        // a project's own entity is its own
+        assert_eq!(entity::by_n(&conn, n).unwrap().unwrap().project, Some(n));
     }
 
     #[test]

@@ -219,11 +219,11 @@ async fn apply_text(
         .map_err(super::structure::wire_of)?
         .is_some();
     let (ops, data) = graph_of(path, rk, parse, text, mirror)?;
-    let project = super::structure::project_of(db, path)
+    let home = super::structure::home_of(db, path)
         .await
         .map_err(super::structure::wire_of)?;
     db.write(actor.meta.clone(), move |tx| {
-        apply_in(tx, &ops, &data, project)
+        apply_in(tx, &ops, &data, home)
     })
     .await
     .map_err(fail)
@@ -257,10 +257,10 @@ fn apply_in(
     tx: &mut WTx<'_>,
     ops: &[GraphOp],
     data: &[serde_json::Value],
-    project: Option<i64>,
+    home: urdr::graph::entity::Home,
 ) -> Result<u64, CoordError> {
     let acts = diff(tx.sql(), ops, data)?;
-    apply_acts(acts, ops, data, Some(&mut *tx), project)?;
+    apply_acts(acts, ops, data, Some((&mut *tx, home)))?;
     link_structure(tx, ops)?;
     Ok(tx.id() as u64)
 }
@@ -298,7 +298,7 @@ async fn create_file(
         .await
         .map_err(|e| invalid(format!("the record file was not made: {e}")))?
         .map_err(invalid)?;
-    let project = super::structure::project_of(db, &file)
+    let home = super::structure::home_of(db, &file)
         .await
         .map_err(super::structure::wire_of)?;
     let at = file.clone();
@@ -310,7 +310,7 @@ async fn create_file(
         Some(root),
         actor.meta.clone(),
         move |tx| {
-            let id = apply_in(tx, &ops, &data, project)?;
+            let id = apply_in(tx, &ops, &data, home)?;
             let head = pieces_in(tx.sql(), &at)?
                 .first()
                 .map(|p| p.id.clone())

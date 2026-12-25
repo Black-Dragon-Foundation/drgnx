@@ -6,22 +6,22 @@ Every piece of hub state has one store, and one module that writes it (the data-
 
 | Store | Owner | Class | Database | Schema | Tables or graph kinds | Writers | Version | Restart |
 |---|---|---|---|---|---|---|---|---|
-| `graph` | `urdr` | source | `work.db` | 24 | `entity`, `entity_hist`, `entity_fts`, `entity_vec`, `entity_vec_skip`, `link`, `link_stat`, `tx`, `excise_log`, `project_alias`, `meta` | `crates/hub/urdr/src/graph/`, `crates/hub/urdr/src/open.rs`, `crates/hub/urdr/src/migrate.rs`, `crates/hub/urdr/src/schema.rs`, `crates/hub/urdr/src/schema/`, `crates/hub/norn/src/write/meta.rs` | tx.id, one per committed write transaction | read from the file; the writer thread starts empty |
+| `graph` | `urdr` | source | `work.db` | 25 | `entity`, `entity_hist`, `entity_fts`, `entity_vec`, `entity_vec_skip`, `link`, `link_stat`, `tx`, `excise_log`, `project_alias`, `meta` | `crates/hub/urdr/src/graph/`, `crates/hub/urdr/src/open.rs`, `crates/hub/urdr/src/migrate.rs`, `crates/hub/urdr/src/schema.rs`, `crates/hub/urdr/src/schema/`, `crates/hub/norn/src/write/meta.rs` | tx.id, one per committed write transaction | read from the file; the writer thread starts empty |
 | `outbox` | `urdr` | live | `runtime.db, jobs.db and history.db` |  | `outbox` | `crates/hub/urdr/src/outbox.rs` | the row id | unsent rows are sent again, in order |
 | `versions` | `urdr` | source | `runtime.db, jobs.db and history.db` |  | `version` | `crates/hub/urdr/src/version.rs` | the counter itself: one more for each commit of the store it names | read from the file |
 | `commands` | `urdr` | source | `runtime.db, jobs.db and history.db` |  | `req` | `crates/hub/urdr/src/req.rs` | the (store, actor, req) key | read from the file; a duplicate command finds its first outcome |
-| `cards` | `norn` | source | `work.db` | 24 | `card` | `crates/hub/norn/src/lifecycle/card.rs` | tx.id of the graph write that made the card | read from the file |
-| `messages` | `norn` | source | `work.db` | 24 | `message` | `crates/hub/norn/src/write/messages.rs` | the row id | read from the file |
-| `events` | `norn` | source | `work.db` | 24 | `event` | `crates/hub/norn/src/write/event.rs` | the row id (the events feed's cursor) | read from the file; a feed resumes from its cursor |
-| `parsed-files` | `norn` | derived | `work.db` | 24 | `parsed_file` | `crates/hub/norn/src/parsed.rs` | the file's content hash | rebuilt from the files when the hash differs |
-| `held-copies` | `norn` | source | `work.db` | 24 | `held_copy` | `crates/hub/norn/src/privacy.rs` | the row id | read from the file |
-| `steps` | `norn` | source | `work.db` | 24 | `step`, `step_detail`, `worktree_base` | `crates/hub/norn/src/write/steps.rs`, `crates/hub/norn/src/write/work.rs` | the step's key | read from the file; an open step of a lost session is closed |
-| `work-jobs` | `norn` | source | `work.db` | 24 | `job` | `crates/hub/norn/src/write/jobs.rs` | the row id | read from the file |
-| `agents` | `norn` | source | `work.db` | 24 | `agent` | `crates/hub/norn/src/write/agents.rs` | the row id | read from the file |
-| `spend` | `norn` | source | `work.db` | 24 | `spend`, `spend_day` | `crates/hub/norn/src/write/spend.rs` | the row id | read from the file |
-| `review-marks` | `norn` | source | `work.db` | 24 | `review_mark` | `crates/hub/norn/src/write/review.rs` | the row id | read from the file |
-| `forecast-samples` | `norn` | derived | `work.db` | 24 | `forecast_made`, `forecast_sample` | `crates/hub/norn/src/forecast/sample.rs` | the runs' version (the last spend row) | rebuilt from the runs and the spend |
-| `mirror` | `stjorn` | derived | `work.db` | 24 | `mirror`, `mirror_claim`, `mirror_edit` | `crates/hub/stjorn/src/records/mirror.rs` | the record's version | rebuilt from the records; a hand edit comes back as a command |
+| `cards` | `norn` | source | `work.db` | 25 | `card` | `crates/hub/norn/src/lifecycle/card.rs` | tx.id of the graph write that made the card | read from the file |
+| `messages` | `norn` | source | `work.db` | 25 | `message` | `crates/hub/norn/src/write/messages.rs` | the row id | read from the file |
+| `events` | `norn` | source | `work.db` | 25 | `event` | `crates/hub/norn/src/write/event.rs` | the row id (the events feed's cursor) | read from the file; a feed resumes from its cursor |
+| `parsed-files` | `norn` | derived | `work.db` | 25 | `parsed_file` | `crates/hub/norn/src/parsed.rs` | the file's content hash | rebuilt from the files when the hash differs |
+| `held-copies` | `norn` | source | `work.db` | 25 | `held_copy` | `crates/hub/norn/src/privacy.rs` | the row id | read from the file |
+| `steps` | `norn` | source | `work.db` | 25 | `step`, `step_detail`, `worktree_base` | `crates/hub/norn/src/write/steps.rs`, `crates/hub/norn/src/write/work.rs` | the step's key | read from the file; an open step of a lost session is closed |
+| `work-jobs` | `norn` | source | `work.db` | 25 | `job` | `crates/hub/norn/src/write/jobs.rs` | the row id | read from the file |
+| `agents` | `norn` | source | `work.db` | 25 | `agent` | `crates/hub/norn/src/write/agents.rs` | the row id | read from the file |
+| `spend` | `norn` | source | `work.db` | 25 | `spend`, `spend_day` | `crates/hub/norn/src/write/spend.rs` | the row id | read from the file |
+| `review-marks` | `norn` | source | `work.db` | 25 | `review_mark` | `crates/hub/norn/src/write/review.rs` | the row id | read from the file |
+| `forecast-samples` | `norn` | derived | `work.db` | 25 | `forecast_made`, `forecast_sample` | `crates/hub/norn/src/forecast/sample.rs` | the runs' version (the last spend row) | rebuilt from the runs and the spend |
+| `mirror` | `stjorn` | derived | `work.db` | 25 | `mirror`, `mirror_claim`, `mirror_edit` | `crates/hub/stjorn/src/records/mirror.rs` | the record's version | rebuilt from the records; a hand edit comes back as a command |
 | `task` | `norn` | source |  |  | kind `task` | `crates/hub/norn/src/lifecycle/task.rs` | the graph's tx.id | read from the graph |
 | `flake` | `norn` | source |  |  | kind `flake` | `crates/hub/norn/src/lifecycle/flake.rs` | the graph's tx.id | read from the graph |
 | `grant` | `norn` | source |  |  | kind `grant` | `crates/hub/norn/src/lifecycle/grant.rs` | the graph's tx.id | read from the graph; an expired grant stays expired |

@@ -57,7 +57,8 @@ create table entity (
   origin text not null,
   source text,
   ver integer not null,
-  created_tx integer not null, updated_tx integer not null, retired_tx integer);
+  created_tx integer not null, updated_tx integer not null, retired_tx integer,
+  hub integer not null default 0 check (hub = 0 or (hub = 1 and project is null)));
 create index entity_kind on entity(project, kind, status);
 create index entity_assignee on entity(assignee) where assignee is not null;
 create index entity_source on entity(source);
@@ -111,6 +112,18 @@ update entity set data = json_remove(
         case json_extract(data, '$.profile') when 'workstation' then 'shared' else 'dedicated' end),
     '$.profile')
 where kind = 'runner' and json_extract(data, '$.profile') is not null;
+";
+
+/// The `work.db` step of schema 25 (run by norn's schema chain): an entity may be the hub's own, which is not the
+/// same as one whose project no fact says; and the records made without a project are to be placed, which the mark
+/// asks of the writer's opening rule.
+pub const PROJECT_HOME_STEP: &str = "
+alter table entity add column hub integer not null default 0 check (hub = 0 or (hub = 1 and project is null));
+update entity set hub = 1 where project is null and (
+    kind in ('project', 'grant', 'binding', 'flake', 'runner', 'cloud_spend', 'key_sent', 'key_use', 'key_lease',
+             'source', 'entity', 'agent', 'anchor')
+    or (kind in ('memory', 'research', 'finding') and json_extract(data, '$.scope') = 'org'));
+insert into meta (key, value) values ('backfill', 'project');
 ";
 
 #[cfg(test)]

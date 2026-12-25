@@ -2,6 +2,7 @@ use super::*;
 use crate::matrix_gate::MatrixGate;
 use norn::matrix::Widening;
 use runstav::methods::matrix::Verdict;
+use urdr::graph::entity::Home;
 
 fn mgr() -> Who {
     Who {
@@ -117,7 +118,7 @@ fn write_entities(
             entity::EntityNew {
                 id: id.clone(),
                 kind: (*kind).to_owned(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some(title.clone()),
                 status: Some((*status).to_owned()),
                 body: None,
@@ -174,7 +175,7 @@ fn a_cleared_wait_is_in_the_managers_digest() {
             entity::EntityNew {
                 id: id.into(),
                 kind: "note".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: None,
                 status: None,
                 body: Some(body.into()),

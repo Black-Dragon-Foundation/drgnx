@@ -172,9 +172,9 @@ where l.tx_to = 4611686018427387904 and s.retired_tx is null and d.retired_tx is
 /// record, and the runner is gone from its list. The write is the graph's ([`urdr::graph::schema::RUNNER_ROLE_STEP`]).
 const RUNNER_ROLE: &str = urdr::graph::schema::RUNNER_ROLE_STEP;
 
-/// 24 to 25: the records made without a project are placed ([`crate::backfill`]). Placing them asks git and writes
-/// through the graph, so the step only leaves the mark that the opening rule runs.
-const PROJECTS_PENDING: &str = "insert into meta (key, value) values ('backfill', 'project');";
+/// 24 to 25: the hub's own entities are told apart from the unplaced, and the unplaced are placed
+/// ([`crate::backfill`]): placing asks git and writes through the graph, so the step only leaves the mark.
+const PROJECT_HOME: &str = urdr::graph::schema::PROJECT_HOME_STEP;
 
 /// 21 to 22 (no migration-era data is left to keep): the `imported` flag of `tx` (txs synthesized at a migration) goes,
 /// and so does the `ledger-of` kept as `relates` with `data.was`, which the view `edge` read.
@@ -309,7 +309,7 @@ pub static CHAIN: urdr::Schema = urdr::Schema {
         },
         urdr::schema::Step {
             to: 25,
-            up: urdr::schema::Up::Sql(PROJECTS_PENDING),
+            up: urdr::schema::Up::Sql(PROJECT_HOME),
             foreign_keys_off: false,
         },
     ],
@@ -490,6 +490,7 @@ pub(crate) fn make_fresh(conn: &mut Connection) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use urdr::graph::entity::Home;
 
     /// The keys of a fresh file as schema 22 kept them: a table `kv`, and `meta` a read-only view over it. A test puts a
     /// fresh file back in the shape of an older schema with this and the older shape's other changes.
@@ -563,7 +564,7 @@ mod tests {
                             EntityNew {
                                 id: id.into(),
                                 kind: kind.into(),
-                                project: None,
+                                home: Home::found(None, "a fixture"),
                                 title: Some(id.into()),
                                 status: None,
                                 body: None,
@@ -637,8 +638,8 @@ mod tests {
                 assert_eq!(project_of(id), None, "{id}");
             }
             assert_eq!(
-                urdr::meta(&conn, "unplaced").unwrap().as_deref(),
-                Some(r#"{"memory":1,"note":1,"plan":1}"#)
+                serde_json::json!(crate::backfill::unplaced(&conn).unwrap()).to_string(),
+                r#"{"memory":1,"note":1,"plan":1}"#
             );
             assert_eq!(urdr::meta(&conn, "backfill").unwrap(), None);
         })

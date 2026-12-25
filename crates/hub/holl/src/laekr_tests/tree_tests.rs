@@ -11,6 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 use stjorn::runner::TaskTree;
+use urdr::graph::entity::Home;
 
 fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = crate::proc::Command::new("git")
@@ -373,7 +374,7 @@ async fn source(f: &Front, root: &Path, wt: &Path, bogus_head: bool) -> (String,
                     urdr::graph::entity::EntityNew {
                         id: "session:s1".into(),
                         kind: "session".into(),
-                        project,
+                        home: Home::found(project, "a fixture"),
                         title: None,
                         status: None,
                         body: None,
@@ -574,7 +575,7 @@ fn fork_of_a_snapshot_task_imports_through_the_bundle() {
                     urdr::graph::entity::EntityNew {
                         id: "session:s1".into(),
                         kind: "session".into(),
-                        project,
+                        home: Home::found(project, "a fixture"),
                         title: None,
                         status: None,
                         body: None,
