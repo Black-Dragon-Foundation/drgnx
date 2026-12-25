@@ -112,6 +112,9 @@ pub struct Context {
     /// Files under a served root that Hrafn does not hold (git ignores them, they hold a secret, they are binary): the
     /// search rules leave them alone. The hook asks the hub before a refusal and fills this in ([`command_files`]).
     pub unheld: Vec<String>,
+    /// The `worktree` and the path that `change` takes for the file of an edit refusal, as the hub named them; none:
+    /// the path below the served root.
+    pub writes: Option<(Option<String>, String)>,
     /// How the agent names an MCP tool: `claude` (`mcp__S__T`) or `opencode` (`S_T`).
     pub kind: String,
     /// `agents.hook-search` is `relaxed`: the search verdicts allow (and the log says so); the edit ones still refuse.
@@ -1331,9 +1334,16 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
             let rel = t
                 .and_then(|s| Path::new(&path).strip_prefix(&s.root).ok())
                 .map_or_else(|| path.clone(), |p| p.display().to_string());
-            let changes = format!(
-                "{{\"changes\":[{{\"path\":{},\"lines\":\"A-B\",\"new\":\"…\"}}]}}",
-                jstr(&rel)
+            let (worktree, rel) = match &cx.writes {
+                Some((w, p)) => (w.as_deref(), p.clone()),
+                None => (None, rel),
+            };
+            let changes = args(
+                &[(
+                    "changes",
+                    format!("[{{\"path\":{},\"lines\":\"A-B\",\"new\":\"…\"}}]", jstr(&rel)),
+                )],
+                worktree,
             );
             let tool = match cx.kind.as_str() {
                 "opencode" => "drgnx_change",

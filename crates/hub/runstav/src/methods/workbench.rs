@@ -151,8 +151,58 @@ pub struct HoldsAnswer {
     pub held: bool,
 }
 
+/// The call that a hook's refusal names (`agents/can-answer`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AnswerOp {
+    Read,
+    Symbols,
+    Usages,
+    Outline,
+    Search,
+    /// `change` and then `tx commit`.
+    Edit,
+}
+
+/// The question of an outside agent's hook before it refuses: does the call that the refusal names answer this agent now?
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CanAnswerParams {
+    /// The agent's kind (`claude`).
+    pub kind: String,
+    /// The hook's parent processes: the agent's own process is one of them.
+    pub pids: Vec<u32>,
+    pub op: AnswerOp,
+    /// The files and folders the refusal is about, absolute.
+    pub paths: Vec<String>,
+    /// The names a definition or use lookup asks for.
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CanAnswer {
+    pub answers: bool,
+    /// Why not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The `worktree` the call passes; none for the checkout the agent's server works in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    /// The paths, relative to that checkout.
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
 pub(crate) fn methods() -> Vec<Method> {
     vec![
+        method!(
+            "agents/can-answer", AgentsCanAnswer(CanAnswerParams) -> CanAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "whether the call that a hook's refusal names answers this outside agent for these files now",
+        ),
         method!(
             "tx/holds", TxHolds(HoldsParams) -> HoldsAnswer,
             size: Small,

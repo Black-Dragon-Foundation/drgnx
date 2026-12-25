@@ -680,8 +680,13 @@ impl Hub for ToolHub {
                 handles: true,
                 session,
             };
+            let asked = args
+                .get("worktree")
+                .and_then(|w| w.as_str())
+                .map(str::to_owned);
             let tools = crate::search_mcp::code_tools();
-            crate::search_mcp::code_op(&ctx, &tools, &op, args).await
+            let answer = crate::search_mcp::code_op(&ctx, &tools, &op, args).await;
+            crate::workbench::tree::tag_answer(answer, asked).await
         })
     }
 
@@ -699,16 +704,8 @@ impl Hub for ToolHub {
             let Some(f) = front else {
                 return mimir::ToolResult::Err("the hub is starting".into());
             };
-            let done = laekr::overlay::serve::serve(
-                &*f,
-                laekr::overlay::serve::By::Agent,
-                root,
-                session,
-                &tool,
-                &op,
-                args,
-            )
-            .await;
+            let done =
+                crate::workbench::tree::agent_call(&f, root, session, &tool, &op, args).await;
             match done.refused {
                 true => mimir::ToolResult::Err(done.text),
                 false => mimir::ToolResult::Ok {

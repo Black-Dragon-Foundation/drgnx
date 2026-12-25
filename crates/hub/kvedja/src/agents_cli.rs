@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use runstav::methods::mcp::ToolTier;
+use runstav::methods::workbench::{AnswerOp, CanAnswer};
 use runstav::paths::Env;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -432,6 +433,11 @@ fn hook_call(
 /// one implementation; the wiring tests hold a hub that records what it was asked.
 trait Calls {
     fn call(&mut self, method: &str, params: Value, slice: Duration) -> villa::Result<Value>;
+
+    /// One call with WITHIN as its whole time: no answer by then is an error.
+    fn ask(&mut self, method: &str, params: Value, within: Duration) -> villa::Result<Value> {
+        self.call(method, params, within)
+    }
 }
 
 /// The user's `setup`, which asks for the served roots once: the call is bounded by SLICE, and a wait that ran out is a
@@ -457,6 +463,55 @@ impl Calls for Patient<'_> {
         self.client
             .call_waiting(method, params, &mut wait, &mut |_, _| {})
     }
+
+    fn ask(&mut self, method: &str, params: Value, within: Duration) -> villa::Result<Value> {
+        self.client.call(method, params, within)
+    }
+}
+
+/// The most a refusal waits for the hub to say that the call it names answers. A deadline and no event: a busy hub is
+/// alive and answers late, and a hook holds the agent's tool call until then, so a late answer is "no".
+const ANSWER_WITHIN: Duration = Duration::from_secs(2);
+
+/// The call that a refusal of RULE names; none for a refusal that names no call of the hub.
+fn call_of(rule: &str) -> Option<AnswerOp> {
+    Some(match rule {
+        "deny-def" => AnswerOp::Symbols,
+        "deny-name" => AnswerOp::Usages,
+        "deny-regex" => AnswerOp::Search,
+        "deny-body" | "deny-headings" | "deny-pipe" => AnswerOp::Outline,
+        "deny-read-file" => AnswerOp::Read,
+        "deny-edit-file" => AnswerOp::Edit,
+        _ => return None,
+    })
+}
+
+/// Whether the hub says that the call which the refusal V names answers now: Err for "no", for no answer and for a hub
+/// that has no such question. A refusal that names no call needs no word of the hub.
+fn answered(c: &mut dyn Calls, kind: &str, v: &hook::Verdict) -> Result<Option<CanAnswer>, ()> {
+    let Some(op) = call_of(&v.rule) else {
+        return Ok(None);
+    };
+    let params = json!({
+        "kind": kind, "pids": events::agent_pids(), "op": op, "paths": v.paths, "names": v.names,
+    });
+    let said = c
+        .ask("agents/can-answer", params, ANSWER_WITHIN)
+        .map_err(drop)?;
+    let answer: CanAnswer = serde_json::from_value(said).map_err(drop)?;
+    if answer.answers {
+        Ok(Some(answer))
+    } else {
+        Err(())
+    }
+}
+
+/// The refusal DONE, or an allow that names why: the call it names does not answer now.
+fn unanswerable(mut done: Done) -> Done {
+    done.rule = "allow-unanswerable".into();
+    done.fired.push("unanswerable".into());
+    done.out = None;
+    done
 }
 
 /// The setting KEY as the hub holds it for PROJECT.
@@ -577,7 +632,11 @@ fn handle_with(
                     (v, out) = hook::decide(input, &cx);
                 }
             }
+            let answers = out.is_none() || answered(c, kind, &v).is_ok();
             let mut done = Done::of(v, out);
+            if !answers {
+                done = unanswerable(done);
+            }
             // the command will run: the mirrors it names are claimed before it does
             if done.out.is_none()
                 && let Some(a) = &agent
@@ -702,6 +761,18 @@ fn handle_with(
                     (v, out) = hook::decide_edit(input, &full);
                 }
             }
+            if out.is_some() {
+                match answered(c, kind, &v) {
+                    Ok(found) => {
+                        full.writes = found.and_then(|a| {
+                            let path = a.paths.into_iter().next()?;
+                            Some((a.worktree, path))
+                        });
+                        (v, out) = hook::decide_edit(input, &full);
+                    }
+                    Err(()) => return Ok(unanswerable(Done::of(v, out))),
+                }
+            }
             Ok(Done::of(v, out))
         }
         HookEvent::SessionStart => {
@@ -810,6 +881,9 @@ fn handle_with(
                 if !cx.unheld.is_empty() {
                     (v, out) = hook::decide_grep(input, &cx);
                 }
+            }
+            if out.is_some() && answered(c, kind, &v).is_err() {
+                return Ok(unanswerable(Done::of(v, out)));
             }
             Ok(Done::of(v, out))
         }
@@ -952,6 +1026,7 @@ fn context(
         served,
         exempt: Exempt::new(&globs)?,
         unheld: Vec::new(),
+        writes: None,
         kind: kind.to_owned(),
         search_relaxed: relaxed == "relaxed",
         local_builds_denied: builds == "deny",

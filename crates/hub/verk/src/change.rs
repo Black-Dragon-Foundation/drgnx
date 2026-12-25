@@ -38,7 +38,7 @@ impl Tool<Ctx> for Change {
                 "op": {"type": "string", "enum": OPS},
                 "args": {
                     "type": "object",
-                    "description": "edit: changes (handle or path+lines/after/create, new). patch. replace: handles|glob:all, old,new,word|pattern,rewrite. rename/move: def (path:line), to (name/file), include, skip. imports: add,remove [{path,item}], prune. signature: def, edits [{add:{at,decl,value}}|{remove:{at}}|{move:{from,to}}]."
+                    "description": "every op: worktree (absolute), as in `code`. edit: changes (handle or path+lines/after/create, new). patch. replace: handles|glob:all, old,new,word|pattern,rewrite. rename/move: def (path:line), to (name/file), include, skip. imports: add,remove [{path,item}], prune. signature: def, edits [{add:{at,decl,value}}|{remove:{at}}|{move:{from,to}}]."
                 }
             },
             "required": ["op"],

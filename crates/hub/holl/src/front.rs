@@ -1657,7 +1657,8 @@ impl Front {
             | Params::TxDiscard(_)
             | Params::TxRebase(_)
             | Params::TxStatus(_)
-            | Params::TxHolds(_)) => arm!(
+            | Params::TxHolds(_)
+            | Params::AgentsCanAnswer(_)) => arm!(
                 crate::agent_core::serve(self, &caller, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))

@@ -313,3 +313,5 @@ pub(crate) async fn restore(s: &Sessions) {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) mod tree;

@@ -130,6 +130,22 @@ impl Bound {
             .and_then(|l| l.last())
             .map(|(_, a)| a.clone())
     }
+
+    /// The attached bridge of an agent of KIND whose process is the first of PIDS that has one (`ext:KIND:PID[-HASH]`).
+    pub fn of_process(&self, kind: &str, pids: &[u32]) -> Option<OutsideActor> {
+        let live = saman::lock(&self.live);
+        pids.iter().find_map(|pid| {
+            let tag = format!("ext:{kind}:{pid}");
+            live.by_id
+                .iter()
+                .find(|(id, _)| {
+                    id.strip_prefix(tag.as_str())
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+                })
+                .and_then(|(_, bridges)| bridges.last())
+                .map(|(_, a)| a.clone())
+        })
+    }
 }
 
 /// Whether the bridge process PEER works in HOME, the folder its hello named (both as truenames): `Err` names both

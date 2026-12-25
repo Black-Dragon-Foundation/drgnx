@@ -3,7 +3,7 @@
 //! ([`verk::Hub::workbench`]); the hub's CLI and its methods call the same function.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hefill::apply::Change;
 use runstav::methods::workbench::{
@@ -133,6 +133,22 @@ pub async fn holds(f: &dyn Host, p: HoldsParams) -> Result<HoldsAnswer, Error> {
         .await
         .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?;
     Ok(HoldsAnswer { held })
+}
+
+/// Whether `change` can write each of PATHS of ROOT and `tx commit` take it: ROOT is on a branch the hub knows and no
+/// path is one the hub never writes for an agent or one of the deny list.
+pub async fn writable(f: &dyn Host, root: &Path, paths: Vec<String>) -> villa::Result<()> {
+    let svc = crate::streams::service_of(f)
+        .ok_or_else(|| villa::Error::unavailable("the hub is starting"))?;
+    if svc.branch_at(root).await.is_none() {
+        return Err(villa::Error::invalid(format!(
+            "{} is on no branch the hub knows",
+            root.display()
+        )));
+    }
+    super::door::paths(f, root, paths)
+        .await
+        .map_err(villa::Error::invalid)
 }
 
 /// `change/*` and `tx/*`: the op of TOOL as the user's call of P (the wire's door to the same answer the tools give).

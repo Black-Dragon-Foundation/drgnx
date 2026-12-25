@@ -115,6 +115,13 @@ changed entry as drift.
 | `prompt` | when the user sends a prompt | prints what memory recalls for it |
 | `pre-compact` | before the agent compacts | records the transcript's end as the next recap's boundary |
 
+**A hook refuses only when the named call can answer.** Before a refusal that names a call of the hub, the hook asks the
+hub (`agents/can-answer`) about these files. For an edit, the answer is yes when the agent's `change` and `tx commit`
+reach the file: its server is attached, its project is bound, and the file is in a checkout that `change` can write. The
+refusal then names the `worktree` and the path. With no, no answer in 2 seconds, or a hub that does not know the
+question, the command runs and the log says `unanswerable`. Until the search can tell whether a `code` call answers, the
+hook refuses no search or read.
+
 A write of a memory or research file with Edit or Write is not refused: the hub makes it a record write, and the hook
 tells the agent so (`route-memory`): a memory file as "memories are records; use `memory op=write` next time", a file
 under `docs/research/` as written as a record, with `memory op=research_write` for next time. Its `stop` also asks once

@@ -161,6 +161,21 @@ that drgnx runs): commit or discard first.
   of the disk on the same lines keeps the overlay text, and the overlay is `diverged` until the agent changes it.
 - **`tx discard`** ends the overlay and drops its texts. **`tx status`** names its state and its files.
 
+### Worktrees
+
+`change` and `tx` take `worktree` as `code` does: an absolute path of a worktree that `git worktree list` names, with
+the same checks and refusals. There is one overlay for each session and checkout.
+
+- A path that lies in another checkout, relative or absolute, is refused. The refusal names the `worktree` and the path
+  to pass. The same relative path is never written in another tree.
+- A handle in an answer for a linked worktree ends in `~TAG`. A call for another checkout refuses it, and a call for a
+  worktree refuses a handle of the base checkout.
+
+### Binding
+
+An outside agent's `change`, `tx check` and `tx commit` need your binding for its project (`ratatoskr outside bind`).
+Without one, the first `change` is refused with the command to run, not the commit at the end.
+
 ### What the hub does not write for an agent
 
 `change` and `tx` ask what the agent's own edit tool asks, before the hub reads or writes a file:

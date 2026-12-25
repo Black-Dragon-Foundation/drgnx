@@ -25,7 +25,9 @@ token; `tx op=commit args={token}` writes the files. `tx op=discard` drops them.
 
 ## One place
 
-- Change a file with Read, then Edit (the exact old and new text), or Write for a new file.
+- Change a file with Read, then Edit (the exact old and new text), or Write for a new file. When the edit hook refuses
+  it, make the `change` call that the refusal names, then `tx op=check` and `tx op=commit`.
+- In a git worktree, pass `worktree` (its absolute path) in `args` of `change` and `tx`, as for `code`.
 - Never write a `sed -i`, `perl -pi` or `python3` script to change one file or a few, and never a heredoc into a
   project file: the shell hook refuses them.
 - **One exception:** a codemod for one mechanical change across many files, where Edit would take dozens of calls.

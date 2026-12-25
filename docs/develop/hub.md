@@ -6590,7 +6590,9 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   such an overlay `open` again. No timer ends an overlay. The agent's other edit tools are refused for a
   file that the overlay holds: the hook of an outside agent asks `tx/holds` (the file, the agent's kind and the process
   ids of the hook's parents), and the file requests of a hub-run session ask the same of their own session key through
-  `einherjar::host::Host::overlay_holds`.
+  `einherjar::host::Host::overlay_holds`. Before a refusal that names a call, the hook asks `agents/can-answer`
+(`holl/src/workbench/tree.rs`, which also resolves the `worktree` of `change` and `tx` and tags the handles of a linked
+worktree).
   - **Replace** (`laekr::overlay::replace`): the places are resolved on the overlay's texts in the same store job that
     applies the changes, and the matches on shared lines become one change of those lines, so it goes through the same
     `hefill::apply` as an edit. A handle carries the hash of its text, and a `path:line@hash` place the hash of its line

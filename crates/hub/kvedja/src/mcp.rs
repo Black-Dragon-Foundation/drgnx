@@ -435,6 +435,12 @@ async fn view_root(ctx: &SearchCtx, worktree: Option<&str>) -> Result<PathBuf, S
     Err(arg_err("worktree", WORKTREE_RULE).to_string())
 }
 
+/// The checkout that the `worktree` argument W names for CTX, judged and refused as every `code` question judges it.
+pub async fn checkout_of_worktree(ctx: &SearchCtx, w: &str) -> villa::Result<PathBuf> {
+    worktree_ok(&Some(w.to_owned())).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    view_root(ctx, Some(w)).await.map_err(villa::Error::invalid)
+}
+
 fn decode(args: &Value) -> Result<Args, ArgsError> {
     let a: Args = serde_path_to_error::deserialize(args).map_err(|e| {
         let path = e.path().to_string();
