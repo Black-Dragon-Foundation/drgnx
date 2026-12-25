@@ -115,7 +115,7 @@ fn compressed_and_shared_items_under_the_limit_stay() {
         assert_eq!(removed(&items, &rates, &none, &p), Vec::<String>::new());
         let over = |items: &[DiskItem]| {
             matches!(
-                why_due(items, &p, df, 0),
+                why_due(items, &p, df, 0, &|_| true),
                 Some(crate::disk::pass::Why::Quota { .. })
             )
         };

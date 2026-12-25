@@ -450,7 +450,7 @@ pub fn needs_pass(
     df: forseti::disk::plan::Df,
     need: u64,
 ) -> bool {
-    fpass::why_due(items, policy, df, need).is_some()
+    fpass::why_due(items, policy, df, need, &|_| true).is_some()
 }
 
 /// When the free-space check reads the disk next (spec §6.3), for writers outside drgnx: `auto` at
@@ -744,16 +744,40 @@ impl Ctx {
         )
     }
 
+    /// Why a pass for REG's items is due, if it is: a share is a reason only when an item of its class may go, with what
+    /// the hub's PINS keep and what HELD says runs here.
+    fn why_due(
+        &self,
+        b: &saman::Blocking,
+        reg: &Register,
+        policy: &DiskPolicy,
+        df: Df,
+        pins: &Pins,
+        held: BTreeSet<String>,
+    ) -> Option<fpass::Why> {
+        let root = &self.cfg.root;
+        let pins = plan_pins(b, root, pins, live_ids(b, root, pins, held));
+        let now = epoch_s();
+        fpass::why_due(&self.real_items(b, reg), policy, df, 0, &|i| {
+            fpass::may_go(i, now, &pins.active, &pins.queued, policy)
+        })
+    }
+
     /// An event's reads, on the guard class: the items whose size is not known are read (a job ended in them, they are
     /// new), then why a pass is due, if it is. Also how many sizes it read.
-    fn event_read(&self, b: &saman::Blocking) -> (Option<fpass::Why>, usize) {
+    fn event_read(
+        &self,
+        b: &saman::Blocking,
+        pins: &Pins,
+        held: BTreeSet<String>,
+    ) -> (Option<fpass::Why>, usize) {
         let root = &self.cfg.root;
         let (Ok(mut reg), Ok(df)) = (Register::open(b, root), self.platform.df(b, root)) else {
             return (None, 0);
         };
         let policy = self.pass_policy(b, df.total);
         let measured = reg.measure(b, Duration::from_secs(policy.measure_budget_s));
-        let why = fpass::why_due(&self.real_items(b, &reg), &policy, df, 0);
+        let why = self.why_due(b, &reg, &policy, df, pins, held);
         (why, measured)
     }
 
@@ -941,7 +965,7 @@ struct TimerRead {
 
 impl Ctx {
     /// The free-space check's reads: `df`, the register reconciled with the folder and sized (a bounded walk).
-    fn guard_read(&self, b: &saman::Blocking) -> TimerRead {
+    fn guard_read(&self, b: &saman::Blocking, pins: &Pins, held: BTreeSet<String>) -> TimerRead {
         let root = &self.cfg.root;
         let df = self.platform.df(b, root).ok();
         let mut why = None;
@@ -957,7 +981,7 @@ impl Ctx {
             let policy = self.pass_policy(b, df.as_ref().map_or(0, |d| d.total));
             reg.measure(b, Duration::from_secs(policy.measure_budget_s));
             if let Some(df) = df {
-                why = fpass::why_due(&self.real_items(b, &reg), &policy, df, 0);
+                why = self.why_due(b, &reg, &policy, df, pins, held);
             }
         }
         TimerRead { df, why }
@@ -1389,12 +1413,12 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         }
         self.disk.event_owed = false;
-        let ctx = self.ctx();
+        let (ctx, pins, held) = (self.ctx(), self.disk.pins.clone(), self.live_held());
         self.call(
             &calls::GUARD,
             "disk-event",
             None,
-            move |b| ctx.event_read(b),
+            move |b| ctx.event_read(b, &pins, held),
             |s, _b, read| match read {
                 Ok((why, measured)) => {
                     // a size that was read is a change the hub hears whole, with or without a pass
@@ -1433,13 +1457,13 @@ impl<W: Write + 'static> Serve<W> {
         if self.running("guard-timer") {
             return Next::Go;
         }
-        let ctx = self.ctx();
+        let (ctx, pins, held) = (self.ctx(), self.disk.pins.clone(), self.live_held());
         self.call(
             &calls::GUARD,
             "guard-timer",
             None,
             move |b| {
-                let read = ctx.guard_read(b);
+                let read = ctx.guard_read(b, &pins, held);
                 let policy = read.df.map(|df| ctx.pass_policy(b, df.total));
                 (read, policy)
             },
@@ -1470,9 +1494,8 @@ impl<W: Write + 'static> Serve<W> {
         if let Some(
             why @ (fpass::Why::Floor { .. } | fpass::Why::Clean { .. } | fpass::Why::Budget { .. }),
         ) = read.why
-            && self.guard_pass_by(None, true, why) == Next::Stop
         {
-            return Next::Stop;
+            return self.guard_pass_by(None, true, why);
         }
         self.disk_report()
     }
@@ -1633,6 +1656,10 @@ impl<W: Write + 'static> Serve<W> {
             fpass::PassState::Freeing { .. } => self.pass_step(fpass::Event::Ended),
             fpass::PassState::Idle => {}
         }
+        // every pass ends here, also one that planned nothing: the one report of what a pass leaves
+        if self.disk_report() == Next::Stop {
+            return Next::Stop;
+        }
         if self.disk.pending.is_empty() {
             return self.owed_event();
         }
@@ -1658,9 +1685,6 @@ impl<W: Write + 'static> Serve<W> {
                 done,
             }) == Next::Stop
         {
-            return Next::Stop;
-        }
-        if self.disk_report() == Next::Stop {
             return Next::Stop;
         }
         self.guard_idle()
@@ -2458,7 +2482,7 @@ mod tests {
             let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
             let s = Serve::with_platform(b, cfg, std::io::sink(), Box::new(fake)).unwrap();
             assert_eq!(s.disk.next_check, Some(Duration::from_secs(7)));
-            let (_, measured) = s.ctx().event_read(b);
+            let (_, measured) = s.ctx().event_read(b, &Pins::default(), BTreeSet::new());
             assert_eq!(measured, 1, "a budget of 0 sizes one item, not both");
             let read = s.ctx().disk_read(b, false, &BTreeMap::new()).unwrap();
             assert!(

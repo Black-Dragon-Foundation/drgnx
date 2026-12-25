@@ -2047,7 +2047,11 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   5 s, registers the bundles and the telemetry days, pins the job folders not yet collected and the bundles in use,
   adds the old bundles past `keep-newest`, plans, carries out, then sends a `disk` report of what changed.
 - **At a job's end.** The pass runs only when it is needed (`needs_pass`: free space below `clean_below` and the next
-  job's need, ours over `total`, or a kind over its budget).
+  job's need, ours over `total`, or a kind over its budget). A budget is a reason only when an item of its class may go
+  (`pass::may_go`: not in use, not kept, and idle, past its `keep` or `max-age`, or of a kind with a `max`): a share of
+  which nothing may go would start a pass at each job's end. The report of a job's end goes once: at the end of the pass
+  when one starts, else at the end of the reads.
+- **Every pass ends with a `disk` report** (`Serve::guard_idle`), also one that planned nothing.
 - **On an order.** `evict` from the hub (only the user's `runner reclaim`) is planned again on the runner: each item
   goes through `apply`, which re-checks it (in use, not in the register, unknown) and answers in `evicted` with the
   order's number.
@@ -2070,7 +2074,9 @@ Its log, its result, its records and what it gives back (`returned.*`) stay for 
 outputs of collected jobs held 75 GiB for a day; 2026-12-25: seven `tmp` folders held 16 GB each.) The closed record is the
 memory: a `serve` that starts owes the scratch of every closed attempt, and its first look removes it. A removal that
 the guard's class refuses is owed (`Serve::scratch_owed`) to the look after the next call's end; one that fails on a file is
-logged, and a look tries again after 60 s. Tests: `a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records`,
+logged, and a look tries again after 60 s. The job's end read the folder's size with its scratch there, so the register
+reads it again when the scratch goes and the runner reports it (test: `a_job_folder_is_sized_again_when_its_scratch_goes`).
+Tests: `a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records`,
 `the_scratch_of_an_attempt_goes_when_the_hub_collects_it`, `the_scratch_of_a_closed_attempt_goes_after_a_restart`,
 `the_scratch_of_an_attempt_that_the_hub_dropped_goes`, `a_refused_removal_is_owed_and_runs_when_a_call_ends`.
 An admitted attempt joins the register as a job folder; a checkout as its slot and build dir. The admission writes the

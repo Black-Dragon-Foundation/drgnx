@@ -2639,3 +2639,97 @@ fn the_credit_window_stops_log_frames_while_pings_and_events_pass() {
     })
     .unwrap();
 }
+
+/// The disk reports among FRAMES.
+fn reports(frames: Vec<Frame>) -> Vec<forseti::disk::DiskReport> {
+    frames
+        .into_iter()
+        .filter_map(|f| match f {
+            Frame::Disk(r) => Some(*r),
+            _ => None,
+        })
+        .collect()
+}
+
+/// [D] (spec §6.3) A job's end reads the new sizes and the hub hears them, also when a class is over its budget and the
+/// pass that starts for it may remove nothing: the pass ends with a report too.
+#[test]
+fn a_pass_that_frees_nothing_still_reports_the_disk() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        let mut policy = forseti::disk::policy::builtin(1000 * GB, MachineRole::Dedicated);
+        policy.stop_floor = 1;
+        policy.clean_below = 1;
+        policy.quota = None;
+        policy.hash = "feed".into();
+        // a budget of 1000 bytes: any job folder is over it
+        policy.kinds.get_mut(&ItemKind::JobFolder).unwrap().share = 1e-9;
+        s.handle(
+            b,
+            Frame::DiskPolicy {
+                hash: "feed".into(),
+                policy: Box::new(policy),
+            },
+        );
+        // the folder is in use: no pass may remove it
+        s.handle(
+            b,
+            Frame::Pins {
+                pins: forseti::disk::Pins {
+                    active: ["jobs/x.1".to_string()].into(),
+                    ..Default::default()
+                },
+            },
+        );
+        put_of(b, d.path(), "jobs/x.1", ItemKind::JobFolder, 0, 0);
+        out.take();
+        assert!(s.disk_event() == Next::Go);
+        let sent = reports(out.take());
+        assert_eq!(sent.len(), 1, "a job's end reports once");
+        let last = sent.last().expect("a disk frame");
+        assert!(
+            last.items.iter().any(|i| i.id == "jobs/x.1" && i.bytes > 0),
+            "{:?}",
+            last.items
+        );
+        // a pass that starts all the same and plans nothing ends with a report too
+        assert!(s.guard_pass_now() == Next::Go);
+        assert_eq!(reports(out.take()).len(), 1, "the end of a pass");
+        assert!(
+            eitri::fs::is_dir(b, d.path().join("root/jobs/x.1")),
+            "nothing went"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] A job folder's size is read again when its scratch goes: it was read at the job's end, with the scratch there,
+/// and the hub hears the size that stays.
+#[test]
+fn a_job_folder_is_sized_again_when_its_scratch_goes() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        let folder = d.path().join("root/jobs/y.1");
+        put_of(b, d.path(), "jobs/y.1", ItemKind::JobFolder, 0, 0);
+        eitri::fs::create_dir_all(b, folder.join("tmp")).unwrap();
+        let big = vec![7u8; 4 << 20];
+        eitri::replace_file(b, &folder.join("tmp/big"), &big).unwrap();
+        assert!(s.disk_event() == Next::Go);
+        let size = |sent: Vec<forseti::disk::DiskReport>| {
+            sent.last()
+                .and_then(|r| r.items.iter().find(|i| i.id == "jobs/y.1"))
+                .map(|i| i.bytes)
+        };
+        let before = size(reports(out.take())).expect("the folder is reported");
+        assert!(before >= 4 << 20, "{before}");
+        s.scratch_owed.insert(folder, vec!["tmp".into()]);
+        assert!(s.remove_gone() == Next::Go);
+        let after = size(reports(out.take())).expect("the folder is reported again");
+        assert!(after < 1 << 20, "{after}");
+    })
+    .unwrap();
+}
