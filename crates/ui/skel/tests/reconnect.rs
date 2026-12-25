@@ -268,12 +268,13 @@ mod reconnect_cases {
             let rec = Recorder::start(b, "sway");
             let mut shell = open(b, &rec);
             mapped_window(&mut shell, 64, 48);
+            // before the call: the recorder's down time starts inside it, and its answer can come late
+            let restarted_at = Instant::now();
             restart(
                 b,
                 &rec,
                 r#"{"cmd":"restart","mode":"keep-socket","down_ms":300}"#,
             );
-            let lost_at = Instant::now();
             until_reconnecting(&mut shell);
             // the connect succeeds and waits in the backlog: the bounded steps say not yet until it is served
             let mut timeouts = 0;
@@ -283,16 +284,19 @@ mod reconnect_cases {
                     Err(ShellError::Timeout) => timeouts += 1,
                     Err(e) => panic!("reconnect: {e:?}"),
                 }
-                assert!(lost_at.elapsed() < Duration::from_secs(3), "never served");
+                assert!(
+                    restarted_at.elapsed() < Duration::from_secs(3),
+                    "never served"
+                );
             }
             assert!(
                 timeouts >= 2,
                 "only {timeouts} steps waited for the backlog"
             );
             assert!(
-                lost_at.elapsed() >= Duration::from_millis(250),
+                restarted_at.elapsed() >= Duration::from_millis(250),
                 "{:?}",
-                lost_at.elapsed()
+                restarted_at.elapsed()
             );
             wait_event(&mut shell, Kind::Reconnected);
             // one connection for the shell, one for its reconnect
