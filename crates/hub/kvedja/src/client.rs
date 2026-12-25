@@ -8,6 +8,7 @@ use runstav::methods::services::{ServiceEntry, ServicesList};
 use runstav::paths::{self, Env};
 use runstav::proof::{self, Cap};
 use runstav::service::{Service, ServiceState};
+use runstav::wire::ErrorCode;
 use serde_json::{Value, json};
 use std::io::{BufReader, Write};
 use std::os::fd::OwnedFd;
@@ -394,6 +395,24 @@ impl Client {
         self.call(method, params, within)
     }
 
+    /// The services that the hub keeps. A hub from before the services does not know the question: it keeps none.
+    fn services(
+        &mut self,
+        wait: &mut Wait<'_>,
+        keep: &mut dyn FnMut(String, Value),
+    ) -> villa::Result<ServicesList> {
+        match self.answer("services/list", json!({}), wait, keep)? {
+            Ok(listed) => {
+                serde_json::from_value(listed).map_err(|e| villa::Error::invalid(e.to_string()))
+            }
+            Err(e) if e["code"] == json!(ErrorCode::NoMethod) => Ok(ServicesList {
+                services: Vec::new(),
+                cursor: None,
+            }),
+            Err(e) => Err(hub_error(&e)),
+        }
+    }
+
     /// Waits as WAIT says while SERVICE starts: its row then, or none when the hub keeps no such service; and the place of
     /// the store `services` on the bus before that row was read.
     fn while_it_starts(
@@ -406,9 +425,7 @@ impl Client {
             // a change that comes before an answer is a change too
             let mut moved = false;
             let mut keep = |name: String, _: Value| moved |= is_change(&name);
-            let listed = self.call_waiting("services/list", json!({}), wait, &mut keep)?;
-            let listed: ServicesList =
-                serde_json::from_value(listed).map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let listed = self.services(wait, &mut keep)?;
             let entry = listed.services.into_iter().find(|s| s.service == service);
             let comes = |state| matches!(state, ServiceState::Starting | ServiceState::Backoff);
             if !entry.as_ref().is_some_and(|s| comes(s.state)) {
@@ -491,10 +508,8 @@ impl Client {
         wait: &mut Wait<'_>,
         keep: &mut dyn FnMut(String, Value),
     ) -> villa::Result<()> {
-        let listed = self.call_waiting("services/list", json!({}), wait, keep)?;
-        let listed: ServicesList =
-            serde_json::from_value(listed).map_err(|e| villa::Error::invalid(e.to_string()))?;
-        let now = listed
+        let now = self
+            .services(wait, keep)?
             .services
             .into_iter()
             .find(|s| s.service == process.service);
@@ -532,6 +547,18 @@ impl Client {
         wait: &mut Wait<'_>,
         keep: &mut dyn FnMut(String, Value),
     ) -> villa::Result<Value> {
+        self.answer(method, params, wait, keep)?
+            .map_err(|e| hub_error(&e))
+    }
+
+    /// [`Client::call_waiting`], with the hub's own error (the `error` member of its answer) as it came.
+    fn answer(
+        &mut self,
+        method: &str,
+        params: Value,
+        wait: &mut Wait<'_>,
+        keep: &mut dyn FnMut(String, Value),
+    ) -> villa::Result<Result<Value, Value>> {
         let id = self.next;
         self.next += 1;
         let line = json!({"id": id, "method": method, "params": params}).to_string();
@@ -549,9 +576,9 @@ impl Client {
                 continue;
             }
             if let Some(e) = v.get("error") {
-                return Err(hub_error(e));
+                return Ok(Err(e.clone()));
             }
-            return Ok(v["result"].clone());
+            return Ok(Ok(v["result"].clone()));
         }
     }
 }
