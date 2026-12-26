@@ -107,6 +107,18 @@ bod::command! {
     },
 }
 
+/// The documents the editor itself registers beside the chrome's shipped parts: every set of documents gets them, the
+/// first one and each one made again.
+pub(crate) fn install_documents(
+    docs: &mut mynd::Documents,
+    welcome: &crate::start::Welcome,
+    palette: &crate::palette::Models,
+) {
+    welcome.install(docs);
+    palette.install(docs);
+    crate::views::install_agents(docs);
+}
+
 impl App {
     /// The chrome's documents are made again for MODE, and every window opens them again: the shipped parts and, in
     /// [`Mode::Overrides`], the overrides of the folder (`--default-chrome` is [`Mode::Shipped`]).
@@ -118,8 +130,7 @@ impl App {
         self.docs =
             crate::chrome::ChromeDocs::new(b, &mut self.engine, mode, self.notices.clone())?;
         self.install_explorer();
-        self.welcome.install(self.docs.documents());
-        crate::views::install_agents(self.docs.documents());
+        install_documents(self.docs.documents(), &self.welcome, &self.palette);
         for id in ids {
             let size = self.windows.get(&id).map_or((1, 1), |w| w.size);
             self.open_docs(id, size)?;

@@ -133,8 +133,8 @@ fn an_unchanged_window_commits_no_frame() {
         let mut app = shown(b, (1440, 900));
         assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
         assert!(app.commit(b).is_none());
-        // the next real change (a project opens) damages its own bounds, not the whole window: the title, the left
-        // dock, which shows the project's Explorer, and the editor card, where the start page was
+        // the next real change (a project opens) brings the two dock cards, so the whole row of cards is drawn again; the
+        // title row changes its name, and the status row below the cards keeps its words
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
@@ -142,33 +142,16 @@ fn an_unchanged_window_commits_no_frame() {
         let f = app.commit(b).expect("a frame for the new title");
         let damage = &damage(&f);
         assert!(!damage.is_empty(), "the title changed: no damage");
-        let title_h = theme("dark")
-            .metric(Token::TitleH)
-            .to_px(&Scale::default())
-            .0;
-        let dock = app.cards(W)[0];
-        let (dock_x, dock_w) = (dock.x.0 as i32, dock.w.0 as i32);
-        let editor = app.cards(W)[1];
-        let agent = app.cards(W)[2];
-        let (ag_x, ag_w) = (agent.x.0 as i32, agent.w.0 as i32);
-        let (ed_x, ed_w) = (editor.x.0 as i32, editor.w.0 as i32);
+        assert_eq!(app.cards(W).len(), 3);
         for r in damage {
-            let in_title = r.y >= 0 && r.y + r.h <= title_h && r.area() < 1440 * title_h as u64;
-            let in_dock =
-                r.x >= dock_x && r.x + r.w <= dock_x + dock_w && r.area() < (dock_w as u64) * 900;
-            let in_editor =
-                r.x >= ed_x && r.x + r.w <= ed_x + ed_w && r.area() < (ed_w as u64) * 900;
-            let in_agent =
-                r.x >= ag_x && r.x + r.w <= ag_x + ag_w && r.area() < (ag_w as u64) * 900;
             assert!(
-                in_title || in_dock || in_editor || in_agent,
-                "damage {r:?} is outside the title row, the docks and the editor card {editor:?}"
+                r.y + r.h < 900 - 12,
+                "damage {r:?} reaches the status row's words"
             );
         }
     })
     .unwrap();
 }
-
 /// The scene `drgnx scene window-dark` draws at scale M: its pixels.
 fn scene_px(b: &saman::Blocking, m: u32) -> Vec<u32> {
     drgnx::scene::render(b, "window-dark", m, None).unwrap().px
@@ -377,11 +360,13 @@ mod live_frame_path {
                     ..Scale::default()
                 };
                 let (w, h) = (1440 * m as i32, 900 * m as i32);
-                let (_, px) = live(b, m, None);
+                // the dock cards stand only with a project
+                let project = tempfile::tempdir().unwrap();
+                let (_, px) = live(b, m, Some(project.path()));
                 assert_eq!(px.len(), (w * h) as usize, "s{m}: the output's size");
                 let at = |x: i64, y: i64| px[(y * i64::from(w) + x) as usize];
-                // the cards of the scene (the same documents draw the live window)
-                let facts = drgnx::scene::render(b, "window-dark", m, None)
+                // the cards of the scene of an open project (the same documents draw the live window)
+                let facts = drgnx::scene::render(b, "explorer-ready", m, None)
                     .unwrap()
                     .facts;
                 let all = facts["cards"].as_array().unwrap();

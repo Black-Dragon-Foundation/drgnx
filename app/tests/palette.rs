@@ -106,6 +106,20 @@ fn with_nothing_typed_recent_first_then_by_name(b) {
     (app, rt)
 }
 
+fn the_palette_is_there_after_the_chrome_is_made_again(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    app.start_chrome(b, drgnx::chrome::Mode::Shipped).unwrap();
+    frame(b, &mut app);
+    app.key(b, W, ctrl_shift('p'));
+    frame(b, &mut app);
+    type_text(b, &mut app, "zoom");
+    let text = app.palette_text(W);
+    assert!(text.contains("Zoom"), "the palette shows no command: {text:?}");
+    (app, rt)
+}
+
 fn quick_open_is_the_palettes_files_mode(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
