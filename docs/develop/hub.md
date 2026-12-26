@@ -6557,7 +6557,9 @@ writes the rows in one transaction; nothing else writes them (the scanner's stor
   (`Held::Inputs`) and the queue starts the ways: a build job pinned to that machine
   (`queue::artifact_build_id`), or a copy job the hub relays (`artifact::copy::Relay`: `import-begin`, `export`, 1 MiB
   chunks, `imported`). Two consumers share one way. A consumer is let go when its inputs are present; one whose input no
-  machine may make waits with the reason (`InputUnreachable`, its command when the user must act) or ends.
+  machine may make waits with the reason (`InputUnreachable`, its command when the user must act) or ends. A held consumer
+  says each input's way, read from the copies when it is asked (`Queue::ways_of`): "held on M until its inputs are there: X
+  is copied from S (…)". The words have one writer, `queue::words::inputs_text`; a phase alone has the names only.
 - **Sources.** A runner is a source and hears pins only after its `hello-ok` on its current link
   (`Remote::hello_link`); a frame of an older link changes nothing. A source whose copy gave another digest is never a
   source of that artifact again while the hub runs (`Core::suspects`).

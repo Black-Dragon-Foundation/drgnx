@@ -91,6 +91,7 @@ pub use slot::Slot;
 use slot::{OWNER_THREADS, OwnerCount};
 pub use tests_feed::{Sink as TestsSink, TestsFeed};
 pub use watch::RECENT_FRAMES;
+pub(super) use words::inputs_text;
 pub(super) use words::turned_down_words;
 pub use words::wait_text;
 use words::{frame_control, frame_terms, unreach_class};
@@ -2690,14 +2691,14 @@ impl Queue {
         st.store.green_by_tree_later(id, tree_key, files, facts)
     }
 
-    /// The job and time of the pass that answers stage ID at TREE_KEY whole ([`jb::Store::reuse_later`]).
+    /// The passes that answer stage ID at TREE_KEY whole ([`jb::Store::reuse_later`]).
     pub(super) fn reuse_in(
         &self,
         st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
         files: &[forseti::passkey::TreeFile],
-    ) -> jb::Later<Option<(String, u64)>> {
+    ) -> jb::Later<Option<jb::Reused>> {
         let facts = Self::key_facts_of(st, &id.arch);
         st.store.reuse_later(id, tree_key, files, facts)
     }
@@ -2713,7 +2714,7 @@ impl Queue {
         files: &[forseti::passkey::TreeFile],
         fresh: bool,
         timing: bool,
-    ) -> jb::Later<Option<(String, u64)>> {
+    ) -> jb::Later<Option<jb::Reused>> {
         if fresh || timing {
             let (tx, rx) = tokio::sync::oneshot::channel();
             saman::delivered(tx.send(None), "a pass that is not asked");

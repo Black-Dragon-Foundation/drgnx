@@ -199,11 +199,11 @@ pub fn wait_text(r: &WaitReason) -> String {
             "the runner's work disk went read-only (a remount after errors): it waits".into()
         }
         WaitReason::InputsMaking { machine, inputs } => {
-            let each: Vec<String> = inputs
+            let each: Vec<_> = inputs
                 .iter()
-                .map(|(name, w)| format!("{name} {}", way_text(w)))
+                .map(|(name, w)| (name.clone(), Some(w.clone())))
                 .collect();
-            format!("held on {machine} while its inputs are made there: {}", each.join("; "))
+            inputs_text(machine, &each)
         }
         WaitReason::InputUnreachable { name, why } => {
             format!("its input {name} can't be made: {}", unreach_text(why))
@@ -216,6 +216,24 @@ pub fn wait_text(r: &WaitReason) -> String {
             age_ms / 1000
         ),
     }
+}
+
+/// A job is held on MACHINE until EACH input is there: its name, and its way when it is known.
+pub(in crate::runners) fn inputs_text(
+    machine: &str,
+    each: &[(String, Option<forseti::Way>)],
+) -> String {
+    let each: Vec<String> = each
+        .iter()
+        .map(|(name, way)| match way {
+            Some(w) => format!("{name} {}", way_text(w)),
+            None => name.clone(),
+        })
+        .collect();
+    format!(
+        "held on {machine} until its inputs are there: {}",
+        each.join("; ")
+    )
 }
 
 /// How one input is made present, in words.

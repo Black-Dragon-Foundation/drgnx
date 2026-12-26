@@ -9,7 +9,7 @@ fn clock(at: u64) -> String {
     format!("{:02}:{:02} UTC", day / 3600, day % 3600 / 60)
 }
 
-/// One machine's refusal: `r1: benched (`ratatoskr runner unbench r1`)`, with when it was last heard from.
+/// One machine's refusal: `r1: benched (`drgnx runner unbench r1`)`, with when it was last heard from.
 pub fn refusal(r: &Refusal) -> String {
     let mut s = format!(
         "{}: {}",
@@ -134,7 +134,9 @@ pub fn phase(p: &Phase) -> String {
             needs.join(", job ")
         ),
         Phase::Held(Held::Inputs { machine, waits }) => {
-            format!("held on {machine} while {} is made there", waits.join(", "))
+            // the phase has the names only; the queue, which has the copies, says each one's way with the same words
+            let each: Vec<_> = waits.iter().map(|name| (name.clone(), None)).collect();
+            super::super::queue::inputs_text(machine, &each)
         }
         Phase::Ready { why: w, .. } => format!("queued: {}", why(w)),
         Phase::Starting { site, .. } => format!("starting on {}", site.name()),

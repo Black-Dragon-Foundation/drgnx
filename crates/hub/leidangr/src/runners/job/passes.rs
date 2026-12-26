@@ -487,14 +487,14 @@ impl Store {
         self.later(move |c| by_tree_in(c, &id, &tree, &files, &facts))
     }
 
-    /// The job and time of the pass that answers stage ID at TREE whole, when every unit of it has a pass at its key.
+    /// The passes that answer stage ID at TREE whole, when every unit of it has a pass at its key.
     pub fn reuse_later(
         &mut self,
         id: &StageId,
         tree: &str,
         files: &[forseti::passkey::TreeFile],
         facts: Vec<BTreeMap<String, String>>,
-    ) -> super::store::Later<Option<(String, u64)>> {
+    ) -> super::store::Later<Option<Reused>> {
         let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
         self.later(move |c| reuse_in(c, &id, &tree, &files, &facts))
     }
@@ -581,7 +581,7 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// See [`Store::reuse_later`].
+    /// See [`Store::reuse_later`]: the job and the time of the newest pass.
     pub fn reuse(
         &self,
         id: &StageId,
@@ -602,6 +602,7 @@ impl Store {
         let (id, tree, files, facts) =
             (id.clone(), tree.to_string(), files.to_vec(), facts.to_vec());
         self.read_sync(move |c| reuse_in(c, &id, &tree, &files, &facts))
+            .map(|r| (r.job, r.at))
     }
 
     /// The manifest of UNIT of STAGE at FIXED that holds at TREE: its job and time (see [`manifest_hit_in`]).
@@ -1080,44 +1081,44 @@ pub(super) fn green_in(
     )
 }
 
-/// The job and time of the pass that answers stage ID at TREE whole, on C.
+/// The passes that answer a stage whole in place of a run: each unit has its own, which can be of another job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reused {
+    /// The job of the newest pass, and its time.
+    pub job: String,
+    pub at: u64,
+    /// How many other jobs the passes of the other units are of.
+    pub others: usize,
+}
+
+/// The passes that answer stage ID at TREE whole, on C.
 pub(super) fn reuse_in(
     c: &urdr::Connection,
     id: &StageId,
     tree: &str,
     files: &[forseti::passkey::TreeFile],
     facts: &[BTreeMap<String, String>],
-) -> Option<(String, u64)> {
-    if id.recorded.is_some() {
-        let mut latest: Option<(String, u64)> = None;
-        for (_, hit) in traced_hits(c, id, tree, files, facts)? {
-            let p = hit?;
-            if latest.as_ref().is_none_or(|l| p.1 > l.1) {
-                latest = Some(p);
-            }
-        }
-        return latest;
-    }
-    if id.output.is_some() {
-        let mut latest: Option<(String, u64)> = None;
-        for (_, hit) in output_hits(c, id, tree, facts)? {
-            let p = hit?;
-            if latest.as_ref().is_none_or(|l| p.1 > l.1) {
-                latest = Some(p);
-            }
-        }
-        return latest;
-    }
-    let keys = keys_at(c, id, tree, files, false)?;
-    let stage = id.digest();
-    let mut latest: Option<(String, u64)> = None;
-    for (unit, key) in &keys {
-        let p = pass_in(c, &stage, unit, key)?;
-        if latest.as_ref().is_none_or(|l| p.1 > l.1) {
-            latest = Some(p);
-        }
-    }
-    latest
+) -> Option<Reused> {
+    let hits: Vec<(String, u64)> = if id.recorded.is_some() {
+        traced_hits(c, id, tree, files, facts)?
+            .into_values()
+            .collect::<Option<_>>()?
+    } else if id.output.is_some() {
+        output_hits(c, id, tree, facts)?
+            .into_values()
+            .collect::<Option<_>>()?
+    } else {
+        let stage = id.digest();
+        keys_at(c, id, tree, files, false)?
+            .iter()
+            .map(|(unit, key)| pass_in(c, &stage, unit, key))
+            .collect::<Option<_>>()?
+    };
+    // the first of the newest (`max_by_key` gives the last)
+    let (job, at) = hits.iter().rev().max_by_key(|(_, at)| *at)?.clone();
+    let jobs: std::collections::BTreeSet<&str> = hits.iter().map(|(j, _)| j.as_str()).collect();
+    let others = jobs.len() - 1;
+    Some(Reused { job, at, others })
 }
 
 #[cfg(test)]
@@ -1307,6 +1308,30 @@ mod tests {
             assert_eq!(s.reuse(&other, "t1", &f), None);
             // and a tree no job ran at has no listing, so it cannot be answered
             assert_eq!(s.reuse(&id, "t9", &f), None);
+        })
+        .unwrap();
+    }
+
+    // [D] pure (a file): the units' passes can be of two jobs: the answer names the newest and counts the other
+    #[test]
+    fn a_reuse_counts_the_other_jobs_whose_passes_answer() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            let id = stage(Role::Author);
+            let (f, g) = (files("a1", "b1"), files("a1", "b2"));
+            let both = (Verdict::Pass, true, true);
+            ran(&mut s, "xj0", &id, "t1", &f, both, 200);
+            // only b's file changed, and only b ran
+            let b_only = (Verdict::Pass, false, true);
+            ran(&mut s, "xj1", &id, "t2", &g, b_only, 300);
+            let ask = |tree: &str, files: &[forseti::passkey::TreeFile]| {
+                let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
+                s.read_sync(move |c| reuse_in(c, &id, &tree, &files, &[]))
+                    .map(|r| (r.job, r.at, r.others))
+            };
+            assert_eq!(ask("t1", &f), Some(("xj0".into(), 200, 0)));
+            assert_eq!(ask("t2", &g), Some(("xj1".into(), 300, 1)));
         })
         .unwrap();
     }

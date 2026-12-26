@@ -252,8 +252,8 @@ pub const STORE_TOO_SLOW: &str =
 /// installed (the hub's, virtual in its tests; a unit test's `stund::Manual`), else the system's. Progress is a message
 /// that the owner ended ([`kinds::Kinds::ended`]): an owner that works through its messages keeps the ask waiting, as the
 /// bound is on silence, not on the whole time. The error names what the owner is busy with ([`owner_busy`]), or is
-/// [`STORE_TOO_SLOW`] when the owner is idle and the answer waits for the writer's ack. The ask's transition stays in its
-/// batch: the same request asked again finds its first outcome.
+/// [`STORE_TOO_SLOW`] when the owner was idle for most of the bound and the answer waits for the writer's ack. The ask's
+/// transition stays in its batch: the same request asked again finds its first outcome.
 /// The wait is on the heap: every method of the hub awaits an ask, and a timer beside each would grow their futures past
 /// a small stack.
 fn acked_within<'a, R: 'a>(
@@ -281,15 +281,16 @@ fn acked_within<'a, R: 'a>(
 }
 
 /// What an ask that the owner did not answer in its bound says: a `timeout` error that names the message the owner is in,
-/// and for how long, or [`STORE_TOO_SLOW`] when the owner waits for a message (the answer waits for the writer).
+/// and for how long, or [`STORE_TOO_SLOW`] when that message is not the reason of the silence: the owner waits for one, or
+/// it took this one in the later half of the bound (the answer waits for the writer).
 fn owner_busy(kinds: &kinds::Kinds, bound: std::time::Duration) -> villa::Error {
     match kinds.in_hand() {
-        Some((kind, took)) => villa::Error::timeout(format!(
+        Some((kind, took)) if took >= bound / 2 => villa::Error::timeout(format!(
             "the queue's owner made no progress for {} s: it is busy with a `{kind}` message for {} s",
             bound.as_secs(),
             took.as_secs()
         )),
-        None => store_too_slow(),
+        _ => store_too_slow(),
     }
 }
 

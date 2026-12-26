@@ -529,7 +529,7 @@ impl Queue {
         let later =
             self.hand(move |_, q, st| q.reusable_in(st, &id, &tree_key, &files, fresh, timing));
         match block(jb::answered(later)) {
-            Ok(r) => r,
+            Ok(r) => r.map(|r| (r.job, r.at)),
             Err(e) => panic!("the job store's writer did not answer: {}", e.message()),
         }
     }

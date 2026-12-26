@@ -922,7 +922,8 @@ pub struct CheckParams {
 pub struct StageStarted {
     pub stage: String,
     pub job: String,
-    /// `joined job J (started by WHO at T)` or `reused pass from T`.
+    /// `joined job J (started by WHO at T)`, or `reused pass from job J at T`, with the number of the other jobs whose
+    /// passes answer the stage's other units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }

@@ -69,7 +69,8 @@ struct State {
     gates: HashMap<String, i64>,
     /// Task id → when it began to wait for its agent's turn to end.
     since: HashMap<String, f64>,
-    /// Task id → what the gates last said of it, waiting or holding (logged once each time it changes).
+    /// Task id → what the gates last said of it, waiting or holding (logged once each time it changes, and shown with the
+    /// task: `Hooks::waits`).
     waits: HashMap<String, String>,
 }
 
@@ -124,7 +125,12 @@ impl Hooks for PlanHooks {
             let mut st = self.st();
             st.reviewers.retain(|t, _| !t.starts_with(&prefix));
             st.gates.retain(|t, _| !t.starts_with(&prefix));
+            st.waits.retain(|t, _| !t.starts_with(&prefix));
         })
+    }
+
+    fn waits(&self, task: &str) -> Option<String> {
+        self.st().waits.get(task).cloned()
     }
 
     fn carded<'a>(
@@ -669,6 +675,8 @@ impl PlanHooks {
     /// Start the reviewer of task TID of job JOB: the task's changes are looked at in the trusted repository (none:
     /// a card), the clash rules may hold the review, then an agent of the `review` route reads the work.
     async fn begin_review(&self, front: &Arc<dyn Host>, job: &str, tid: &str) -> Result<(), Error> {
+        // a new round of review: what the gates said of the round before is over
+        self.st().waits.remove(tid);
         let Some(l) = load(front, job, true).await? else {
             return Ok(());
         };
@@ -2437,6 +2445,19 @@ mod tests {
             Some((None, "ask the user".into()))
         );
         assert_eq!(recommendation("I recommend A"), None);
+    }
+
+    // [D] pure: what the gates say of a task in review is shown with it; a task that is not in review waits for no gate
+    #[test]
+    fn a_task_whose_gates_wait_shows_the_reason() {
+        let (runs, hooks) = (super::super::Runs::default(), PlanHooks::default());
+        runs.set_hooks(Arc::new(hooks.clone()));
+        let shown = |status: &str| super::super::gate_wait(&runs, "j1#1", Some(status));
+        assert_eq!(shown("in-review"), None, "the gates said nothing yet");
+        let why = "the gates wait: a run in the task's tree has no result yet";
+        hooks.said("j1", "j1#1", why.into());
+        assert_eq!(shown("in-review").as_deref(), Some(why));
+        assert_eq!(shown("running"), None, "its agent works on it again");
     }
 
     /// git ARGS in DIR, on a blocking thread.

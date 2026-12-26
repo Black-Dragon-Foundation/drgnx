@@ -133,6 +133,11 @@ wait: …", "the gates hold the merge: …", "the gates pass the merge: …"; a 
 each run they start: "the gate runs CMD at COMMIT" with its job and tree (a start refused: a warning naming why),
 then "the gate's run ended: red|green", or a warning when it ended as no evidence and why (`orch::evidence::settle`).
 
+**The task shows why it waits.** While a task is `in-review`, `job/status` gives what the gates said of it last in the
+task's `waits` ("the gates wait: …", "the gates hold the merge: …"), and `drgnx job status` prints it under the task. The
+text is read from its one owner (`review::PlanHooks`, `Hooks::waits`); a pass, a new round of review and a stop of the
+job end it, and a change of it is a `job` event.
+
 **Runs the gates start** are an agent's command, or the pack's over the tree an agent wrote, so they run as an agent's
 job does, as a **sealed job** (`exec::start_sealed`, starter `Starter::Sealed`): in the session's launch shape, on
 this machine, with the detached tree the only folder they can write, the network a session's job has (the provider
