@@ -121,39 +121,56 @@ impl Documents {
         let Some(heights) = self.lay.heights.get(&b) else {
             return false;
         };
+        let Some(room) = self.lay.placed.get(&b).map(|p| p.rect.h.0) else {
+            return false;
+        };
         let est = heights.estimate().0.max(1.0);
         let h = |i: usize| {
             list.key_now(e, i)
                 .map_or(est, |k| heights.get(k).0)
                 .max(1.0)
         };
-        let was = self
+        // one position said one way: the row that stands at the top and how far above the top it starts
+        let at_top = |mut a: usize, mut off: f32| {
+            while off > 0.0 && a > 0 {
+                a -= 1;
+                off -= h(a);
+            }
+            while a + 1 < len && off <= -h(a) {
+                off += h(a);
+                a += 1;
+            }
+            if a == 0 {
+                off = off.min(0.0);
+            }
+            (a, off)
+        };
+        let held = self
             .lay
             .anchors
             .get(&b)
             .and_then(|a| list.index_now(e, a.key).map(|i| (i, a.offset.0)))
             .unwrap_or((0, 0.0));
+        let was = at_top(held.0, held.1);
         let dy = match by {
             Wheel::Px(px) => px,
             Wheel::Rows(n) => n * est,
         };
-        let (mut a, mut off) = (was.0, was.1 - dy);
-        // the anchor is the row that stands at the top; the layout limits it at the list's two ends
-        while off > 0.0 && a > 0 {
-            a -= 1;
-            off -= h(a);
+        let (mut a, mut off) = at_top(was.0, was.1 - dy);
+        // no room is left below the last row: a list as tall as its rows does not move at all
+        let (mut i, mut y) = (a, off);
+        while i < len && y < room {
+            y += h(i);
+            i += 1;
         }
-        while a + 1 < len && off <= -h(a) {
-            off += h(a);
-            a += 1;
-        }
-        if a == 0 {
-            off = off.min(0.0);
+        if y < room {
+            (a, off) = at_top(a, off + room - y);
         }
         let Some(key) = list.key_now(e, a) else {
             return false;
         };
-        if (a, off) == was {
+        // (the sums are of floats: a hundredth of a pixel is no move)
+        if a == was.0 && (off - was.1).abs() < 0.01 {
             return false;
         }
         self.scroll_to(

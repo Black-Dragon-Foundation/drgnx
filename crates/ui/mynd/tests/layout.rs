@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use common::{File, at, engine, files, frame, win};
 use kvardi::{Lp, Px, Scale};
-use mynd::{Anchor, Args, BlockId, Documents, LpRect, Size};
+use mynd::{Anchor, Args, BlockId, Documents, LpRect, Size, Wheel};
 use tafl::{InstanceKey, Origin, Splice};
 
 fn slab(e: &mut tafl::Engine) -> tafl::SlabId {
@@ -550,4 +550,48 @@ fn a_column_with_centre_puts_its_blocks_in_the_middle() {
         (at["a"].x, at["a"].y, at["b"].x, at["b"].y),
         (Lp(150.0), Lp(30.0), Lp(170.0), Lp(50.0))
     );
+}
+
+#[test]
+fn a_wheel_at_the_end_of_a_list_moves_nothing() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _) = files(&mut e, 1000);
+        let mut docs = Documents::new();
+        list_doc(&mut docs, None);
+        let i = docs
+            .open(&mut e, "list", Args::new().with_list(l), at(400.0, 600.0))
+            .expect("open");
+        let at = (Lp(10.0), Lp(10.0));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert!(docs.wheel(&mut e, 1, at, Wheel::Px(1.0e7)), "to the end");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert!(!docs.wheel(&mut e, 1, at, Wheel::Px(100.0)), "past the end");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_list_given_no_height_does_not_move_under_the_wheel() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _) = files(&mut e, 40);
+        let mut docs = Documents::new();
+        docs.register("whole", |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.list(l, |ui, f| {
+                ui.text(move |r| f.name(r).to_string());
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "whole", Args::new().with_list(l), at(400.0, 600.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let at = (Lp(10.0), Lp(10.0));
+        assert!(!docs.wheel(&mut e, 1, at, Wheel::Px(100.0)));
+    })
+    .unwrap();
 }
