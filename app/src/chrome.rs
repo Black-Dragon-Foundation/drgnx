@@ -180,6 +180,7 @@ impl ChromeDocs {
         expose_all(&mut docs);
         let mut builtin = Lua::new(e, &mut docs, Trust::Builtin)?;
         let titles = command_titles()?;
+        docs.set_command_titles(titles.clone());
         builtin.set_command_titles(titles.clone());
         for (part, src) in PARTS {
             builtin.load_source(e, &mut docs, &source_name(part), src)?;

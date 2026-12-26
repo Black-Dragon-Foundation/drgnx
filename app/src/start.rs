@@ -55,39 +55,55 @@ tafl::model! {
 impl mynd::Present for Recent {
     fn present(ui: &mut mynd::Ui, it: Obj<Self>) {
         use mot::Token as T;
-        ui.list_row(move |ui| {
-            ui.icon(|_| mynd::Icon("folder"))
-                .width(Lp(mynd::kit::size::CHEVRON))
-                .colour(T::Subtle);
-            ui.text(move |r| it.name(r)).style(mynd::Style::Strong);
-            ui.text(move |r| {
-                if it.missing(r) {
-                    "Folder not found".to_owned()
-                } else {
-                    it.dir(r)
+        // the first recent project has the focus when the page opens; one whose folder is gone is dimmed
+        const FIRST: u32 = 1;
+        const GONE: u32 = 2;
+        ui.switch(
+            move |r| (u32::from(it.index(r) == 0) * FIRST) | (u32::from(it.missing(r)) * GONE),
+            move |ui, state| {
+                let mut row = ui.list_row(move |ui| {
+                    ui.icon(|_| mynd::Icon("folder"))
+                        .width(Lp(mynd::kit::size::CHEVRON))
+                        .colour(T::Subtle);
+                    ui.text(move |r| it.name(r)).style(mynd::Style::LabelStrong);
+                    ui.text(move |r| {
+                        if it.missing(r) {
+                            "Folder not found".to_owned()
+                        } else {
+                            it.dir(r)
+                        }
+                    })
+                    .width(mynd::Size::Fill(1.0))
+                    .style(mynd::Style::Small)
+                    .cut();
+                    ui.when(
+                        move |r| !it.missing(r) && !it.chord(r).is_empty(),
+                        move |ui| {
+                            ui.keycap_of(move |r| it.chord(r));
+                        },
+                    );
+                    // a folder that is gone can be taken out of the list: the X
+                    ui.when(
+                        move |r| it.missing(r),
+                        move |ui| {
+                            ui.icon(|_| mynd::Icon("x"))
+                                .width(Lp(mynd::kit::size::CHEVRON))
+                                .colour(T::Subtle)
+                                .press("welcome.forget", Some(it.erase()));
+                        },
+                    );
+                });
+                // a click on the row runs the type's default command (the app takes it: `App::press`)
+                row.press("welcome.open-recent", Some(it.erase()));
+                if state & FIRST != 0 {
+                    row.autofocus();
                 }
-            })
-            .width(mynd::Size::Fill(1.0))
-            .style(mynd::Style::Subtle)
-            .colour(T::Muted);
-            ui.when(
-                move |r| !it.missing(r) && !it.chord(r).is_empty(),
-                move |ui| {
-                    ui.keycap_of(move |r| it.chord(r));
-                },
-            );
-            // a folder that is gone can be taken out of the list: the X
-            ui.when(
-                move |r| it.missing(r),
-                move |ui| {
-                    ui.icon(|_| mynd::Icon("x"))
-                        .colour(T::Subtle)
-                        .press("welcome.forget", Some(it.erase()));
-                },
-            );
-        })
-        // a click on the row runs the type's default command (the app takes it: `App::press`)
-        .press("welcome.open-recent", Some(it.erase()));
+                // a folder that is gone is dimmed: it is there, but not to open
+                if state & GONE != 0 {
+                    row.dim();
+                }
+            },
+        );
     }
 
     fn commands(c: &mut mynd::Commands<Self>) {

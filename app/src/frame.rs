@@ -839,13 +839,16 @@ impl App {
                 }
                 false
             }
-            // a key waits for the run loop's turn (no I/O here): [`App::run_keys`]
+            // a key waits for the run loop's turn (no I/O here): [`App::run_keys`]. It can move what is under the
+            // pointer (a list scrolls), so the hover surface goes until the pointer moves again
             ShellEvent::Key(k) => {
+                self.docs.documents().hover(ev.window, None);
                 if let Some(key) = lykill::KeyEvent::from_skel(&k) {
                     self.queue_key(ev.window, key);
                 }
                 return Ok(scaled);
             }
+            ShellEvent::PointerLeave(_) => self.docs.documents().hover(ev.window, None),
             ShellEvent::FrameDone(_) => {
                 w.in_flight = false;
                 if !self.presented {

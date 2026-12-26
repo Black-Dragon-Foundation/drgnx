@@ -137,6 +137,11 @@ impl Documents {
         }
     }
 
+    /// The commands' titles by id (the host's registry): a button built in Rust says its command's title.
+    pub fn set_command_titles(&mut self, titles: std::collections::HashMap<String, String>) {
+        self.shared.titles = titles;
+    }
+
     /// Document NAME is built by F (an error, such as an argument of the wrong type, fails the open). A later
     /// registration of the same name replaces it for new instances.
     pub fn register(

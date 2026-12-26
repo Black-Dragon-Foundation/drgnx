@@ -14,7 +14,7 @@ use kvardi::{Lp, Px, Scale};
 use mot::{Theme, Token};
 use stafr::{Fonts, LineCache, Role as TextRole};
 
-use crate::block::{BlockId, Kind, Tree};
+use crate::block::{BlockId, Kind, Size, Tree};
 use crate::form::Level;
 use crate::layout::pass::{ICON, PAD, text_style};
 use crate::layout::text::{ellipsize, wrap_lines};
@@ -47,12 +47,12 @@ pub(crate) struct Emit<'a> {
     pub linked: &'a [BlockId],
     /// The window's focus, and the selected row of each list (the row's block, and whether its list has the focus): the
     /// focus ring and the selection surface are drawn from these, for every list and every block that takes the focus.
-    /// The window's focus, and the selected row of each list (the row's block, and whether its list has the focus): the
-    /// same focus state for every list and for every block that takes it.
     pub focus: Option<BlockId>,
     pub selected: &'a std::collections::HashMap<BlockId, bool>,
     /// The block under the pointer that a click runs something on.
     pub hover: Option<BlockId>,
+    /// Whether the block being emitted is dimmed.
+    pub dim: bool,
 }
 
 /// A floating layer's block, its items and its origin in the window (device px).
@@ -182,8 +182,28 @@ impl Emit<'_> {
 
     /// Whether B, or a block above it, is disabled.
     fn disabled(&self, b: BlockId) -> bool {
+        self.above(b, |n, _| n.mods.disabled)
+    }
+
+    /// Whether B, or a block above it, is dimmed.
+    fn dimmed(&self, b: BlockId) -> bool {
+        self.above(b, |n, _| n.mods.dim)
+    }
+
+    /// Whether B, or a block above it, is drawn on a selection's surface.
+    fn selected_under(&self, b: BlockId) -> bool {
+        use crate::kit::State;
+        self.above(b, |n, id| {
+            self.selected.contains_key(&id)
+                || matches!(n.mods.shows, Some(State::Selected | State::SelectedQuiet))
+                || (self.focus == Some(id) && n.mods.press.is_some())
+        })
+    }
+
+    /// Whether F holds for B or a block above it.
+    fn above(&self, b: BlockId, f: impl Fn(&crate::block::Node, BlockId) -> bool) -> bool {
         std::iter::successors(Some(b), |x| self.tree.get(*x).and_then(|n| n.parent))
-            .any(|x| self.tree.get(x).is_some_and(|n| n.mods.disabled))
+            .any(|x| self.tree.get(x).is_some_and(|n| f(n, x)))
     }
 
     /// Block B's items at R (device px), inside CLIP; TEXT is what it shows.
@@ -221,6 +241,22 @@ impl Emit<'_> {
                 width: hairline(s),
                 argb: t.colour(ring).to_argb(),
             });
+            if n.mods.lifted {
+                // the lower hairline, a px above the ring's own
+                let line = hairline(s) as i32;
+                let corner = radius.round() as i32;
+                self.push(Prim::Quad {
+                    id: name.item(11),
+                    rect: Rect::new(
+                        Px(r.x + corner),
+                        Px(r.y + r.h - 2 * line),
+                        Px((r.w - 2 * corner).max(0)),
+                        Px(line),
+                    ),
+                    radius: 0.0,
+                    fill: t.colour(ring).to_argb(),
+                });
+            }
         }
         // the look's `currentColor` ring on a tinted item: the block's own colour, in a theme that has such rings
         if n.mods.ring_current && own && t.current_rings() {
@@ -241,7 +277,10 @@ impl Emit<'_> {
             crate::kit::State::Hover => (Some(Token::Hover), false),
             crate::kit::State::Selected => (Some(Token::Sel), true),
             crate::kit::State::SelectedQuiet => (Some(Token::SelQuiet), false),
+            crate::kit::State::Focus => (None, true),
         });
+        // a button draws its own states (its surface would cover these)
+        let button = matches!(n.kind, Kind::Button { .. });
         let (surface, ring) = shown.unwrap_or_else(|| match self.selected.get(&b) {
             Some(true) => (Some(Token::Sel), true),
             Some(false) => (Some(Token::SelQuiet), false),
@@ -256,8 +295,22 @@ impl Emit<'_> {
             // a selection's surface is stronger than hover, so a selected block has no hover surface
             None => ((self.hover == Some(b)).then_some(Token::Hover), false),
         });
+        let (surface, ring) = if button {
+            (None, false)
+        } else {
+            (surface, ring)
+        };
         let off = self.disabled(b);
-        let ink = |colour: Token| if off { Token::Disabled } else { colour };
+        let selected = self.selected_under(b);
+        self.dim = self.dimmed(b);
+        // on a selection, high contrast has one ink (the selection's own); a key hint is muted, not subtle
+        let hc = t.current_rings();
+        let ink = |colour: Token| match colour {
+            _ if off => Token::Disabled,
+            _ if selected && hc => Token::Fg,
+            Token::Subtle if selected && matches!(n.kind, Kind::Text { .. }) => Token::Muted,
+            c => c,
+        };
         if let Some(fill) = surface {
             self.push(Prim::Quad {
                 id: name.item(7),
@@ -338,7 +391,7 @@ impl Emit<'_> {
                         rect: r,
                         radius,
                         width: hairline(s) * 2,
-                        argb: t.colour(own_ring).to_argb(),
+                        width: hairline(s),
                     });
                 }
             }
@@ -368,34 +421,78 @@ impl Emit<'_> {
                     self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
                 }
             }
-            Kind::Icon(_) => self.icon(
-                name.item(0),
-                text,
-                r,
-                ink(n.mods.colour.unwrap_or(Token::Subtle)),
-            ),
-            Kind::Button { icon, .. } => {
-                let (surface, fg) = if n.mods.primary && !off {
-                    (Token::AccentFill, Token::OnAccent)
-                } else {
-                    (Token::Raised, ink(n.mods.colour.unwrap_or(Token::Fg)))
+            Kind::Icon(_) => {
+                let size = match n.mods.width {
+                    Some(Size::Fixed(w)) => w.0,
+                    _ => ICON,
                 };
-                if !n.mods.flat {
+                let colour = n.mods.colour.unwrap_or(Token::Subtle);
+                self.icon(name.item(0), text, size, r, ink(colour));
+            }
+            Kind::Button { icon, .. } => {
+                // the look's button: a quiet surface with a hairline ring; the primary one the accent; an icon button
+                // and a flat one no surface; hover is the hover surface; focus two px inside, one px of editor in it
+                let hovered = !off
+                    && (self.hover == Some(b) || n.mods.shows == Some(crate::kit::State::Hover));
+                let focused =
+                    self.focus == Some(b) || n.mods.shows == Some(crate::kit::State::Focus);
+                let primary = n.mods.primary && !off;
+                let bare = icon.is_some() || n.mods.flat;
+                let (surface, fg) = if primary {
+                    (Some(Token::AccentFill), Token::OnAccent)
+                } else if hovered {
+                    (Some(Token::Hover), Token::Fg)
+                } else if bare {
+                    let fg = if icon.is_some() {
+                        Token::Subtle
+                    } else {
+                        Token::Fg
+                    };
+                    (None, fg)
+                } else {
+                    (Some(Token::SelQuiet), Token::Fg)
+                };
+                let fg = ink(n.mods.colour.unwrap_or(fg));
+                let radius = t.metric(Token::RBtn).to_px_f32(s);
+                if let Some(surface) = surface {
                     self.push(Prim::Quad {
                         id: name.item(0),
                         rect: r,
-                        radius: t.metric(Token::RBtn).to_px_f32(s),
+                        radius,
                         fill: t.colour(surface).to_argb(),
                     });
                 }
+                if !primary && !bare {
+                    self.push(Prim::Ring {
+                        id: name.item(2),
+                        rect: r,
+                        radius,
+                        width: hairline(s),
+                        argb: t.colour(Token::Border).to_argb(),
+                    });
+                }
+                if focused {
+                    for (id, width, colour) in [(9, 3, Token::Editor), (10, 2, Token::Focus)] {
+                        self.push(Prim::Ring {
+                            id: name.item(id),
+                            rect: r,
+                            radius,
+                            width: hairline(s) * width,
+                            argb: t.colour(colour).to_argb(),
+                        });
+                    }
+                }
                 match icon {
-                    Some(i) => self.icon(name.item(1), i.0, r, fg),
+                    Some(i) => {
+                        let side = n.mods.glyph.unwrap_or(ICON);
+                        self.icon(name.item(1), i.0, side, r, fg);
+                    }
                     None => {
-                        let pad = Lp(PAD).to_px(s).0;
+                        let pad = Lp(crate::kit::size::S3).to_px(s).0;
                         self.text(
                             b2,
                             name.item(1),
-                            (TextRole::Ui, fg),
+                            (TextRole::Button, fg),
                             text,
                             Placed { r, clip },
                             pad,
@@ -593,14 +690,14 @@ impl Emit<'_> {
         let mut run = (*run).clone();
         run.x = r.x + inset;
         run.baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
-        run.color = self.theme.colour(colour).to_argb();
+        run.color = self.ink(colour);
         run.clip = r.intersect(&clip);
         Ok(Some(Prim::Text { id, run }))
     }
 
-    /// Icon NAME as item ID, centred in R, tinted with COLOUR.
-    fn icon(&mut self, id: u64, name: &str, r: Rect, colour: Token) {
-        let size = Lp(ICON).to_px(self.scale).0.max(1);
+    /// Icon NAME as item ID, SIZE logical px, centred in R, tinted with COLOUR.
+    fn icon(&mut self, id: u64, name: &str, size: f32, r: Rect, colour: Token) {
+        let size = Lp(size).to_px(self.scale).0.max(1);
         let key = glitnir::icon::key(
             name,
             u32::try_from(size).unwrap_or(1),
@@ -609,12 +706,23 @@ impl Emit<'_> {
         if !glitnir::icon::ensure(self.atlases, &key) {
             return;
         }
+        let tint = self.ink(colour);
         self.push(Prim::Sprite {
             id,
             at: (r.x + (r.w - size) / 2, r.y + (r.h - size) / 2),
             key,
-            tint: self.theme.colour(colour).to_argb(),
+            tint,
         });
+    }
+
+    /// COLOUR as the block being emitted draws it: a dimmed block's ink is 55 % (the look's `.dim`).
+    fn ink(&self, colour: Token) -> u32 {
+        let argb = self.theme.colour(colour).to_argb();
+        if !self.dim {
+            return argb;
+        }
+        let alpha = (argb >> 24) * 55 / 100;
+        (argb & 0x00ff_ffff) | (alpha << 24)
     }
 }
 

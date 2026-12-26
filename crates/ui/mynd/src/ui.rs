@@ -24,6 +24,8 @@ use crate::value::{Icon, Val};
 pub(crate) struct Shared {
     pub slabs: std::collections::HashMap<Arc<str>, SlabId>,
     pub cells: std::collections::HashMap<(Arc<str>, Arc<str>), Box<dyn std::any::Any>>,
+    /// The commands' titles by id (`Documents::set_command_titles`).
+    pub titles: std::collections::HashMap<String, String>,
 }
 
 /// The builder of one instance: its engine, its slab and the block under construction.
@@ -130,6 +132,20 @@ impl BlockRef<'_> {
         self.mods(|m| m.disabled = true)
     }
 
+    /// Its ink is dimmed: what it holds is there and works, but it is not now.
+    pub fn dim(&mut self) -> &mut Self {
+        self.mods(|m| m.dim = true)
+    }
+
+    /// A second hairline at the bottom of its ring (a key cap).
+    pub fn lifted(&mut self) -> &mut Self {
+        self.mods(|m| m.lifted = true)
+    }
+
+    /// An icon button whose picture has a side of LP (a window's maximise is smaller than its cross).
+    pub fn glyph(&mut self, lp: f32) -> &mut Self {
+        self.mods(|m| m.glyph = Some(lp))
+    }
     /// Draw the block in STATE whatever the pointer and the focus say (a picture of the kit).
     pub fn shows(&mut self, state: crate::kit::State) -> &mut Self {
         self.mods(|m| m.shows = Some(state))
@@ -300,11 +316,12 @@ impl<'a> Ui<'a> {
         let mut b = self.row(move |ui| {
             ui.text(f).style(Style::Subtle);
         });
-        b.pad(crate::block::Pad::xy(5.0, 0.0))
+        b.pad(crate::block::Pad::xy(crate::kit::size::KEY_PAD, 0.0))
             .height(Lp(crate::kit::size::KEY))
             .centre()
             .ring(mot::Token::BorderStrong)
-            .round(mot::Token::RChip);
+            .round(mot::Token::RChip)
+            .lifted();
         b
     }
 
@@ -343,20 +360,21 @@ impl<'a> Ui<'a> {
 
     /// A button that runs CMD with ARG; its text is the command's title (the host's registry) or its id.
     pub fn button<T: Model>(&mut self, cmd: &str, arg: Obj<T>) -> BlockRef<'_> {
-        self.add(Kind::Button {
-            cmd: bod::CommandId::from(cmd),
-            arg: Some(arg.erase()),
-            label: cmd.to_string(),
-            icon: None,
-        })
+        self.button_any(cmd, Some(arg.erase()))
     }
 
     /// A button that runs CMD with ARG, whose type is known by name only (Luau's).
     pub(crate) fn button_any(&mut self, cmd: &str, arg: Option<AnyObj>) -> BlockRef<'_> {
+        let label = self
+            .shared
+            .titles
+            .get(cmd)
+            .cloned()
+            .unwrap_or_else(|| cmd.to_string());
         self.add(Kind::Button {
             cmd: bod::CommandId::from(cmd),
             arg,
-            label: cmd.to_string(),
+            label,
             icon: None,
         })
     }

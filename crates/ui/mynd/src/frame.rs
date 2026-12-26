@@ -207,6 +207,7 @@ impl Documents {
             focus,
             selected: &selected,
             hover: self.inp.hover.get(&window).copied(),
+            dim: false,
         };
         let mut full = Rect::default();
         for r in &mine {

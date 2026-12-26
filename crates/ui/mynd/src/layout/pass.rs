@@ -93,6 +93,11 @@ pub(crate) fn text_style(style: Style, heading: bool) -> (TextRole, mot::Token) 
         Style::Heading => (TextRole::Heading, mot::Token::Fg),
         Style::Display => (TextRole::Display, mot::Token::Fg),
         Style::Italic => (TextRole::UiItalic, mot::Token::Fg),
+        Style::Label => (TextRole::Label, mot::Token::Fg),
+        Style::LabelStrong => (TextRole::LabelStrong, mot::Token::Fg),
+        Style::Small => (TextRole::Small, mot::Token::Muted),
+        Style::Section => (TextRole::Section, mot::Token::Subtle),
+        Style::Mark => (TextRole::Mark, mot::Token::Fg),
     }
 }
 
@@ -310,6 +315,9 @@ impl<'a> Pass<'a> {
             && m.press.is_none()
             && m.label.is_none()
             && m.role.is_none()
+            && m.round.is_none()
+            && !m.centre
+            && !m.ring_current
     }
 
     /// The blocks B lays out: its children, a holder among them replaced by what it holds. A stack, a split and a
@@ -439,6 +447,10 @@ impl<'a> Pass<'a> {
         };
         let text = self.content.get(&b).cloned().unwrap_or_default();
         match &n.kind {
+            // an empty text of no given size takes no room, so no gap either
+            Kind::Text { .. } if text.is_empty() && c.w.is_none() && c.h.is_none() => {
+                Out::leaf((0.0, 0.0))
+            }
             Kind::Text { heading, .. } => {
                 let (role, _) = text_style(n.mods.style, *heading);
                 let w = self.measure(b2, role, &text);
@@ -465,9 +477,8 @@ impl<'a> Pass<'a> {
                 Out::leaf((c.w.unwrap_or(ICON + PAD), c.h.unwrap_or(ICON + PAD)))
             }
             Kind::Button { .. } => {
-                let w = self.measure(b2, TextRole::Ui, &text) + 2.0 * PAD;
-                let h = self.line(b2, TextRole::Ui) + PAD;
-                Out::leaf((c.w.unwrap_or(w), c.h.unwrap_or(h)))
+                let w = self.measure(b2, TextRole::Button, &text) + 2.0 * crate::kit::size::S3;
+                Out::leaf((c.w.unwrap_or(w), c.h.unwrap_or(crate::kit::size::BUTTON)))
             }
             Kind::Input { .. } => {
                 let h = self.line(b2, TextRole::Ui) + PAD;

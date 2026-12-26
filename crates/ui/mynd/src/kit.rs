@@ -24,11 +24,25 @@ pub mod size {
     pub const HEAD: f32 = 34.0;
     pub const SECTION: f32 = 24.0;
     pub const KEY: f32 = 18.0;
+    pub const BUTTON: f32 = 26.0;
     /// A tree row's room at its ends, the room between its parts, one level's indent and its chevron column.
     pub const TREE_PAD: f32 = 6.0;
     pub const TREE_GAP: f32 = 6.0;
     pub const INDENT: f32 = 12.0;
     pub const CHEVRON: f32 = 14.0;
+    /// The room a key cap has at its ends, a menu row's and a tree list's gap, a notice's room above and below, and an
+    /// empty state's icon.
+    pub const KEY_PAD: f32 = 5.0;
+    pub const MENU_GAP: f32 = 10.0;
+    pub const NOTICE_PAD: f32 = 7.0;
+    pub const NOTICE_SIDE: f32 = 9.0;
+    pub const BIG_ICON: f32 = 28.0;
+    pub const GIT_MARK: f32 = 12.0;
+    /// A chip, a field inside a card, and an empty state's room at its sides and above.
+    pub const CHIP: f32 = 20.0;
+    pub const FIELD: f32 = 28.0;
+    pub const EMPTY_SIDE: f32 = 18.0;
+    pub const EMPTY_TOP: f32 = 40.0;
 }
 
 /// A state a part is drawn in whatever the pointer and the focus say: a picture of the kit shows each.
@@ -37,6 +51,8 @@ pub enum State {
     Hover,
     Selected,
     SelectedQuiet,
+    /// A button's focus.
+    Focus,
 }
 
 /// The tone of a notice.
@@ -121,7 +137,7 @@ impl Ui<'_> {
     pub fn menu_row(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         let mut b = self.row(f);
         b.pad(Pad::xy(size::S2, 0.0))
-            .gap(Lp(10.0))
+            .gap(Lp(size::MENU_GAP))
             .height(Lp(size::MENU_ROW))
             .centre()
             .round(Token::RBtn);
@@ -137,7 +153,7 @@ impl Ui<'_> {
             right: size::S2,
             bottom: 0.0,
         })
-        .gap(Lp(6.0))
+        .gap(Lp(size::TREE_GAP))
         .height(Lp(size::HEAD))
         .centre();
         b
@@ -147,7 +163,7 @@ impl Ui<'_> {
     pub fn section_title(&mut self, title: &str) -> BlockRef<'_> {
         let title = title.to_owned();
         let mut b = self.row(move |ui| {
-            ui.label(&title).style(Style::Subtle).colour(Token::Subtle);
+            ui.label(&title).style(Style::Section);
         });
         b.pad(Pad::xy(size::S2, size::S1))
             .height(Lp(size::SECTION))
@@ -155,7 +171,7 @@ impl Ui<'_> {
         b
     }
 
-    /// A line in a tinted box: what is so and why, in TONE's colour.
+    /// A line in a tinted box: what is so and why, in TONE's colour; the icon stands at the first line.
     pub fn notice(
         &mut self,
         icon: &'static str,
@@ -164,23 +180,70 @@ impl Ui<'_> {
     ) -> BlockRef<'_> {
         let (colour, tint) = tone.colours();
         let mut b = self.row(move |ui| {
-            ui.icon(move |_| Icon(icon)).colour(colour);
+            ui.icon(move |_| Icon(icon))
+                .width(Lp(size::CHEVRON))
+                .height(Lp(size::KEY))
+                .colour(colour);
             ui.text(text)
-                .style(Style::Subtle)
-                .colour(Token::Fg)
+                .style(Style::Label)
                 .width(Size::Fill(1.0))
                 .wrap();
         });
-        b.pad(Pad::xy(9.0, 7.0))
+        b.pad(Pad::xy(size::NOTICE_SIDE, size::NOTICE_PAD))
             .gap(Lp(size::S2))
-            .centre()
             .fill(tint)
             .ring_current()
             .round(Token::RBtn);
         b
     }
 
-    /// Nothing to show: an icon, a title, a sentence and what to do (ACTIONS).
+    /// A chip: a short word on a tint (the look's `.chip`); TONE `None` is the quiet one.
+    pub fn chip(
+        &mut self,
+        tone: Option<Tone>,
+        icon: Option<&'static str>,
+        text: &str,
+    ) -> BlockRef<'_> {
+        let (colour, tint) = tone.map_or((Token::Muted, Token::SelQuiet), Tone::colours);
+        let text = text.to_owned();
+        let mut b = self.row(move |ui| {
+            if let Some(icon) = icon {
+                ui.icon(move |_| Icon(icon))
+                    .width(Lp(size::CHEVRON))
+                    .colour(colour);
+            }
+            ui.label(&text).style(Style::Small).colour(colour);
+        });
+        b.pad(Pad::xy(size::NOTICE_PAD, 0.0))
+            .gap(Lp(size::KEY_PAD))
+            .height(Lp(size::CHIP))
+            .centre()
+            .fill(tint)
+            .ring_current()
+            .colour(colour)
+            .round(Token::RCard);
+        b
+    }
+
+    /// A field's box inside a card (a filter, a query): F puts what is in it.
+    pub fn field_box(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+        let mut b = self.row(f);
+        b.pad(Pad {
+            left: size::S2,
+            top: 0.0,
+            right: size::S1,
+            bottom: 0.0,
+        })
+        .gap(Lp(size::TREE_GAP))
+        .height(Lp(size::FIELD))
+        .centre()
+        .fill(Token::Editor)
+        .ring(Token::BorderStrong)
+        .round(Token::RBtn);
+        b
+    }
+
+    /// Nothing to show: an icon, a title, a sentence and what to do (ACTIONS), at the start edge.
     pub fn empty_state(
         &mut self,
         icon: &'static str,
@@ -190,18 +253,31 @@ impl Ui<'_> {
     ) -> BlockRef<'_> {
         let title = title.to_owned();
         let mut b = self.column(move |ui| {
-            ui.icon(move |_| Icon(icon)).colour(Token::Subtle);
+            ui.row(move |ui| {
+                ui.icon(move |_| Icon(icon))
+                    .width(Lp(size::BIG_ICON))
+                    .height(Lp(size::BIG_ICON))
+                    .colour(Token::Subtle);
+            });
             if !title.is_empty() {
                 ui.label(&title).style(Style::Strong);
             }
-            ui.text(sentence).style(Style::Muted).wrap();
-            ui.row(actions).gap(Lp(6.0));
+            ui.text(sentence)
+                .style(Style::Label)
+                .colour(Token::Muted)
+                .wrap();
+            ui.row(actions).gap(Lp(size::TREE_GAP)).pad(Pad {
+                left: 0.0,
+                top: size::S1,
+                right: 0.0,
+                bottom: 0.0,
+            });
         });
         b.pad(Pad {
-            left: size::S4,
-            top: size::S6,
-            right: size::S4,
-            bottom: size::S4,
+            left: size::EMPTY_SIDE,
+            top: size::EMPTY_TOP,
+            right: size::EMPTY_SIDE,
+            bottom: 0.0,
         })
         .gap(Lp(size::S2));
         b

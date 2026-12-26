@@ -72,6 +72,16 @@ pub enum Style {
     Display,
     /// The UI font in italic (a preview tab's title).
     Italic,
+    /// A row or a notice (12.5 px).
+    Label,
+    /// A row's name (12.5 px, 600).
+    LabelStrong,
+    /// A path or the status bar (12 px, muted).
+    Small,
+    /// A section's title (11.5 px, 600, subtle).
+    Section,
+    /// A git letter (code font, 11 px, 600).
+    Mark,
 }
 
 /// A track's padding, logical px.
@@ -266,6 +276,12 @@ pub(crate) struct Mods {
     pub disabled: bool,
     /// The state the block is drawn in whatever the pointer and the focus say (a picture of the kit).
     pub shows: Option<crate::kit::State>,
+    /// Its ink at 55 % (the look's `.dim`): what the block holds is there and works, but it is not now.
+    pub dim: bool,
+    /// A second hairline at the bottom of its ring (the look's key cap).
+    pub lifted: bool,
+    /// The side of an icon button's picture, when it is not the kit's own.
+    pub glyph: Option<f32>,
     /// A click on the block (or on what it holds) runs this command on this object, as a button does.
     pub press: Option<(bod::CommandId, Option<AnyObj>)>,
 }

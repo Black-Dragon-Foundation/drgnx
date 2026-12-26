@@ -6,6 +6,7 @@
 //! reads it through [`Head`]'s presentation. It holds no truth of its own: the title is the project's, the away text is
 //! [`away_text`] of the hub link's state, and the count is the owner's.
 
+use kvardi::Lp;
 use tafl::Obj;
 
 tafl::model! {
@@ -73,39 +74,32 @@ impl mynd::Present for Head {
     /// The title row (name, chips, "Listing…", the buttons), the filter field and the hub-away note.
     fn present(ui: &mut mynd::Ui, h: Obj<Self>) {
         use mot::Token as T;
+        use mynd::Pad;
+        use mynd::kit::{Tone, size};
         ui.column(move |ui| {
             ui.pane_head(move |ui| {
                 ui.text(move |r| h.get(r).title).style(mynd::Style::Strong);
                 ui.when(
                     move |r| h.get(r).changed_on,
                     move |ui| {
-                        ui.label("Changed")
-                            .fill(T::AccentTint)
-                            .colour(T::Accent)
-                            .ring_current()
-                            .round(T::RChip);
+                        ui.chip(None, None, "Changed");
                     },
                 );
                 ui.when(
                     move |r| !h.get(r).away.is_empty(),
                     move |ui| {
-                        ui.label("Hub away")
-                            .fill(T::WarnTint)
-                            .colour(T::Warn)
-                            .ring_current()
-                            .round(T::RChip);
+                        ui.chip(Some(Tone::Warn), Some("unplug"), "Hub away");
                     },
                 );
                 ui.spacer();
                 ui.when(
                     move |r| h.get(r).listing,
                     move |ui| {
-                        ui.label("Listing\u{2026}").style(mynd::Style::Subtle);
+                        ui.label("Listing\u{2026}").style(mynd::Style::Small);
                     },
                 );
                 ui.icon_button(mynd::Icon("file-plus"), "New file", "file.new");
                 ui.icon_button(mynd::Icon("filter"), "Filter", "explorer.filter");
-                ui.icon_button(mynd::Icon("list"), "Collapse all", "explorer.collapse-all");
                 ui.icon_button(
                     mynd::Icon("ellipsis"),
                     "Changed files only",
@@ -115,30 +109,30 @@ impl mynd::Present for Head {
             ui.when(
                 move |r| h.get(r).filtering,
                 move |ui| {
-                    ui.row(move |ui| {
-                        ui.icon(|_| mynd::Icon("filter")).colour(T::Subtle);
-                        ui.text(move |r| h.get(r).filter);
-                        ui.spacer();
-                        ui.text(move |r| {
-                            let h = h.get(r);
-                            count_line(h.found, h.of)
-                        })
-                        .style(mynd::Style::Subtle);
+                    ui.column(move |ui| {
+                        ui.field_box(move |ui| {
+                            ui.icon(|_| mynd::Icon("filter"))
+                                .width(Lp(size::CHEVRON))
+                                .colour(T::Subtle);
+                            ui.text(move |r| h.get(r).filter);
+                            ui.spacer();
+                            ui.text(move |r| {
+                                let h = h.get(r);
+                                count_line(h.found, h.of)
+                            })
+                            .style(mynd::Style::Small);
+                        });
                     })
-                    .fill(T::Raised)
-                    .round(T::RBtn);
+                    .pad(Pad::xy(size::S2, 0.0));
                 },
             );
             ui.when(
                 move |r| !h.get(r).away.is_empty(),
                 move |ui| {
-                    ui.row(move |ui| {
-                        ui.icon(|_| mynd::Icon("unplug")).colour(T::Warn);
-                        ui.text(move |r| h.get(r).away);
+                    ui.column(move |ui| {
+                        ui.notice("unplug", Tone::Warn, move |r| h.get(r).away);
                     })
-                    .fill(T::WarnTint)
-                    .ring_current()
-                    .round(T::RBtn);
+                    .pad(Pad::xy(size::TREE_PAD, size::S1));
                 },
             );
         });
@@ -146,7 +140,7 @@ impl mynd::Present for Head {
 }
 
 /// The icons the head draws (Lucide, the look's set): `tests::the_icons_of_the_head_are_in_the_look_set` holds each to it.
-pub const ICONS: [&str; 5] = ["file-plus", "filter", "list", "ellipsis", "unplug"];
+pub const ICONS: [&str; 4] = ["file-plus", "filter", "ellipsis", "unplug"];
 
 #[cfg(test)]
 mod tests;

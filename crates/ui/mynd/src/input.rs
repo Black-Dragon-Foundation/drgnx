@@ -187,9 +187,17 @@ impl Documents {
     }
 
     /// The pointer is at AT in window WINDOW, or left it (`None`): the block it is over that a click runs something on
-    /// gets the hover surface. Whether that block changed, so that the window must be drawn again.
+    /// gets the hover surface (a disabled one does not). Whether that block changed, so that the window must be drawn
+    /// again.
     pub fn hover(&mut self, window: u64, at: Option<(Lp, Lp)>) -> bool {
         let over = at.and_then(|at| self.hit(window, at)).and_then(|h| {
+            let off = h
+                .blocks
+                .iter()
+                .any(|x| self.tree.get(*x).is_some_and(|n| n.mods.disabled));
+            if off {
+                return None;
+            }
             h.blocks.iter().copied().find(|x| {
                 self.tree.get(*x).is_some_and(|n| {
                     matches!(n.kind, Kind::Button { .. }) || n.mods.press.is_some()

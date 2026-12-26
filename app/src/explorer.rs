@@ -122,7 +122,8 @@ impl File {
                 self.name,
                 self.end()
             ),
-            "note" | "skeleton" | "more" | "empty" => format!("{indent}  {}", self.name),
+            "empty" => format!("{indent}  This folder is empty. {}", self.name),
+            "note" | "skeleton" | "more" => format!("{indent}  {}", self.name),
             _ => format!("{indent}  {}{}", self.name, self.end()),
         }
     }
@@ -131,7 +132,8 @@ impl File {
 fn mark_letter(git: &str) -> &'static str {
     match git {
         "modified" => "  M",
-        "added" | "untracked" => "  A",
+        "added" => "  A",
+        "untracked" => "  U",
         "deleted" => "  D",
         "renamed" => "  R",
         "conflict" => "  C",
@@ -173,7 +175,17 @@ fn file_icon(name: &str) -> &'static str {
     }
 }
 
-/// A git letter after the row's name, in the colour of its meaning (`window-dark.html`'s `gm` letters).
+/// A git mark at the row's end: 12 px wide, centred, in the code font (the look's `.gm`).
+fn mark(ui: &mut mynd::Ui, text: &'static str, tone: mot::Token) {
+    ui.row(move |ui| {
+        ui.spacer();
+        ui.label(text).style(mynd::Style::Mark).colour(tone);
+        ui.spacer();
+    })
+    .width(Lp(mynd::kit::size::GIT_MARK));
+}
+
+/// A git letter after a file's name, in the colour of its meaning (`window-dark.html`'s `gm` letters).
 fn letter(
     ui: &mut mynd::Ui,
     f: Obj<File>,
@@ -182,10 +194,11 @@ fn letter(
     tone: mot::Token,
 ) {
     ui.when(
-        move |r| marks.contains(&f.get(r).git.as_str()),
-        move |ui| {
-            ui.label(text).colour(tone);
+        move |r| {
+            let f = f.get(r);
+            f.kind != "folder" && marks.contains(&f.git.as_str())
         },
+        move |ui| mark(ui, text, tone),
     );
 }
 
@@ -194,11 +207,13 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>) {
     use mot::Token as T;
     ui.tree_row(move |ui| {
         ui.tree_indent(move |r| f.get(r).depth);
-        // the chevron's column: a folder's chevron, else its room
+        // the chevron's column: a folder's chevron at every depth; a file keeps the column only at the top (the
+        // design's `.ind1` rows of files have none)
         ui.when(
             move |r| {
-                let k = f.get(r).kind;
-                is_entry(&k) || k == "skeleton" || k == "note"
+                let f = f.get(r);
+                f.kind == "folder"
+                    || f.depth == 0 && matches!(f.kind.as_str(), "file" | "skeleton" | "note")
             },
             move |ui| {
                 ui.tree_chevron(move |r| {
@@ -230,7 +245,11 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>) {
         ui.when(
             move |r| f.get(r).kind == "skeleton",
             move |ui| {
-                ui.row(|_| {}).width(Lp(16.0));
+                ui.row(|_| {})
+                    .width(Lp(16.0))
+                    .height(Lp(9.0))
+                    .fill(T::Hover)
+                    .round(T::RChip);
                 for w in [92u32, 120, 74] {
                     ui.when(
                         move |r| f.get(r).bar == w,
@@ -270,7 +289,7 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>) {
                         _ => file_icon(&f.name),
                     })
                 })
-                .colour(T::Muted);
+                .colour(T::Subtle);
                 ui.text(move |r| f.get(r).name).cut();
             },
         );
@@ -283,13 +302,18 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>) {
                     .colour(T::Error);
             },
         );
+        // a folder that holds changes has a dot; a file has its letter
+        ui.when(
+            move |r| f.get(r).kind == "folder" && !f.get(r).git.is_empty(),
+            move |ui| mark(ui, "\u{25cf}", T::Warn),
+        );
         letter(ui, f, &["modified"], "M", T::Warn);
-        letter(ui, f, &["added", "untracked"], "A", T::Ok);
+        letter(ui, f, &["added"], "A", T::Ok);
+        letter(ui, f, &["untracked"], "U", T::Ok);
         letter(ui, f, &["deleted"], "D", T::Error);
         letter(ui, f, &["conflict"], "C", T::Error);
         letter(ui, f, &["renamed"], "R", T::Info);
-        ui.text(move |r| f.get(r).git_age)
-            .style(mynd::Style::Subtle);
+        ui.text(move |r| f.get(r).git_age).style(mynd::Style::Small);
     })
     // a click on the row runs the type's default command (the app takes it: `App::press`)
     .press("file.preview", Some(f.erase()));
@@ -311,7 +335,7 @@ impl mynd::Present for File {
                 if *empty {
                     ui.empty_state(
                         "folder-open",
-                        "",
+                        "This folder is empty",
                         move |r| f.get(r).name,
                         move |ui| {
                             ui.button("file.new", f).primary();
@@ -603,8 +627,17 @@ impl Explorer {
         docs.register("explorer", move |ui, _| {
             ui.column(move |ui| {
                 ui.show(head);
-                ui.list(rows, |ui, f| {
-                    ui.show(f);
+                // the rows stand 6 px inside the card (the look's `.tree`), so a selection touches no edge
+                ui.column(move |ui| {
+                    ui.list(rows, |ui, f| {
+                        ui.show(f);
+                    });
+                })
+                .pad(mynd::Pad {
+                    left: mynd::kit::size::TREE_PAD,
+                    top: 2.0,
+                    right: mynd::kit::size::TREE_PAD,
+                    bottom: mynd::kit::size::S2,
                 });
             });
             Ok(())
@@ -819,7 +852,7 @@ impl Explorer {
                 if entries.is_empty() && !self.narrowed() {
                     if dir == self.root {
                         // the project's own folder: the card with its two actions
-                        let text = "This folder is empty. Make the first file here, or open another folder.";
+                        let text = "Make the first file here, or open another folder.";
                         out.push(File::row(
                             "empty",
                             &dir.join("#empty"),

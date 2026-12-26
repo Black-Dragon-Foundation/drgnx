@@ -755,6 +755,221 @@ max = 400.0
 doc = "The height of a line of a page title, in logical pixels."
 
 [[setting]]
+name = "font.label.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of rows and notices."
+
+[[setting]]
+name = "font.label.size"
+kind = "float"
+default = 12.5
+min = 4.0
+max = 200.0
+doc = "The size of rows and notices, in logical pixels."
+
+[[setting]]
+name = "font.label.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of rows and notices, 100 to 900."
+
+[[setting]]
+name = "font.label.italic"
+kind = "bool"
+default = false
+doc = "Whether rows and notices are italic."
+
+[[setting]]
+name = "font.label.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a row or a notice, in logical pixels."
+
+[[setting]]
+name = "font.label-strong.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of a row's name."
+
+[[setting]]
+name = "font.label-strong.size"
+kind = "float"
+default = 12.5
+min = 4.0
+max = 200.0
+doc = "The size of a row's name, in logical pixels."
+
+[[setting]]
+name = "font.label-strong.weight"
+kind = "int"
+default = 600
+min = 100
+max = 900
+doc = "The weight of a row's name, 100 to 900."
+
+[[setting]]
+name = "font.label-strong.italic"
+kind = "bool"
+default = false
+doc = "Whether a row's name is italic."
+
+[[setting]]
+name = "font.label-strong.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a row's name, in logical pixels."
+
+[[setting]]
+name = "font.button.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of buttons."
+
+[[setting]]
+name = "font.button.size"
+kind = "float"
+default = 12.5
+min = 4.0
+max = 200.0
+doc = "The size of button text, in logical pixels."
+
+[[setting]]
+name = "font.button.weight"
+kind = "int"
+default = 500
+min = 100
+max = 900
+doc = "The weight of button text, 100 to 900."
+
+[[setting]]
+name = "font.button.italic"
+kind = "bool"
+default = false
+doc = "Whether button text is italic."
+
+[[setting]]
+name = "font.button.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of button text, in logical pixels."
+
+[[setting]]
+name = "font.small.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of paths and the status bar."
+
+[[setting]]
+name = "font.small.size"
+kind = "float"
+default = 12.0
+min = 4.0
+max = 200.0
+doc = "The size of paths and the status bar, in logical pixels."
+
+[[setting]]
+name = "font.small.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of paths and the status bar, 100 to 900."
+
+[[setting]]
+name = "font.small.italic"
+kind = "bool"
+default = false
+doc = "Whether paths and the status bar are italic."
+
+[[setting]]
+name = "font.small.line-height"
+kind = "float"
+default = 16.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a path or the status bar, in logical pixels."
+
+[[setting]]
+name = "font.section.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of section titles."
+
+[[setting]]
+name = "font.section.size"
+kind = "float"
+default = 11.5
+min = 4.0
+max = 200.0
+doc = "The size of section titles, in logical pixels."
+
+[[setting]]
+name = "font.section.weight"
+kind = "int"
+default = 600
+min = 100
+max = 900
+doc = "The weight of section titles, 100 to 900."
+
+[[setting]]
+name = "font.section.italic"
+kind = "bool"
+default = false
+doc = "Whether section titles are italic."
+
+[[setting]]
+name = "font.section.line-height"
+kind = "float"
+default = 16.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a section title, in logical pixels."
+
+[[setting]]
+name = "font.mark.family"
+kind = "str"
+default = "JetBrains Mono"
+doc = "The family of git letters."
+
+[[setting]]
+name = "font.mark.size"
+kind = "float"
+default = 11.0
+min = 4.0
+max = 200.0
+doc = "The size of git letters, in logical pixels."
+
+[[setting]]
+name = "font.mark.weight"
+kind = "int"
+default = 600
+min = 100
+max = 900
+doc = "The weight of git letters, 100 to 900."
+
+[[setting]]
+name = "font.mark.italic"
+kind = "bool"
+default = false
+doc = "Whether git letters are italic."
+
+[[setting]]
+name = "font.mark.line-height"
+kind = "float"
+default = 15.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a git letter, in logical pixels."
+[[setting]]
 name = "text.antialias"
 kind = "str"
 default = "auto"

@@ -29,7 +29,8 @@ local d = ...
 local t = {}
 for _, n in ipairs({ "text", "label", "heading", "input", "row", "column", "card", "spacer", "list", "each",
     "show", "state", "shared", "match", "filter", "canvas", "when", "button", "icon_button", "stack", "split", "view",
-    "excerpts", "minimap", "icon", "switch", "field", "items", "embed", "keycap", "list_row", "section", "notice" }) do
+    "excerpts", "minimap", "icon", "switch", "field", "items", "embed", "keycap", "list_row", "section", "notice",
+    "pane_head" }) do
   t[n] = function(...) return d(n, ...) end
 end
 return t
@@ -230,6 +231,9 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
             "drop" => {
                 b.drop_order(num(&v).ok_or_else(|| err("`drop` is a number"))? as u32);
             }
+            "glyph" => {
+                b.glyph(num(&v).ok_or_else(|| err("`glyph` is a number"))? as f32);
+            }
             "role" => {
                 b.role(match s()?.as_str() {
                     "status" => Role::Status,
@@ -250,6 +254,10 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     "heading" => Style::Heading,
                     "display" => Style::Display,
                     "italic" => Style::Italic,
+                    "label" => Style::Label,
+                    "name" => Style::LabelStrong,
+                    "small" => Style::Small,
+                    "section" => Style::Section,
                     st => return Err(err(format!("there is no style `{st}`"))),
                 });
             }
@@ -478,7 +486,7 @@ fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::R
             apply(ctx, &mut b, opts(&args, 2))?;
             none()
         }
-        "row" | "column" | "card" | "stack" | "list_row" => {
+        "row" | "column" | "card" | "stack" | "list_row" | "pane_head" => {
             let f = func(&args, name)?;
             let o = opts(&args, 0);
             let lv = level(&o)?;
@@ -489,6 +497,7 @@ fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::R
                     "column" => ui.column(|u| inner(u)),
                     "stack" => ui.stack(|u| inner(u)),
                     "list_row" => ui.list_row(|u| inner(u)),
+                    "pane_head" => ui.pane_head(|u| inner(u)),
                     _ => ui.card(lv, |u| inner(u)),
                 };
                 id = Some(b.id());

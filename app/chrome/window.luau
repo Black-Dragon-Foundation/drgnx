@@ -16,7 +16,7 @@ local function centre(ui, s, axis, v)
   if axis == "column" then size.height = { fill = weight } end
   local group = ui.field(s, "group")
   if group ~= nil then
-    local opts = { level = "raised", width = size.width, height = size.height }
+    local opts = { level = "raised", fill = "editor", width = size.width, height = size.height }
     if ui.field(s, "focused") then opts.ring = "accent" end
     ui.card(opts, function(ui)
       ui.show(group)
@@ -42,14 +42,16 @@ local function dock(ui, header, width, focused, body)
   local opts = { level = "raised", width = width, height = "fill" }
   if focused then opts.ring = "accent" end
   ui.card(opts, function(ui)
-    ui.show(header)
     if body then
       ui.switch(body, function(ui, key)
-        -- BODY's key is the view's name, a bar, and the count of times its objects were made again; no name (the view
-        -- is not made yet: no project is open) leaves the card with its header only. A view that fails shows why.
+        -- BODY's key is the view's name, a bar, and the count of times its objects were made again. A view has a head
+        -- of its own, so the dock shows no second one; with no name (the view is not made yet) it shows its header.
+        -- A view that fails shows why.
         local name = string.match(key, "^[^|]*")
-        if name ~= "" then ui.embed(name) end
+        if name ~= "" then ui.embed(name) else ui.show(header) end
       end)
+    else
+      ui.show(header)
     end
   end)
 end
@@ -65,7 +67,8 @@ ui.doc("window", function(ui, v)
     ui.show(ui.field(v, "title"))
     ui.row({ width = "fill", height = "fill", gap = GAP, pad = { x = GAP } }, function(ui)
       ui.when(function() return v.rail end, function(ui) rail(ui) end)
-      ui.switch(function() return v.left and v.left_width or 0 end, function(ui, w)
+      -- with no project (the start page) a dock with no view of its own is not shown: never a blank card
+      ui.switch(function() return v.left and not (v.welcome and v.left_view == "") and v.left_width or 0 end, function(ui, w)
         if tonumber(w) > 0 then
           dock(ui, ui.field(v, "left_header"), tonumber(w), ui.field(v, "left_focus"), function() return v.left_view .. "|" .. v.left_gen end)
         end

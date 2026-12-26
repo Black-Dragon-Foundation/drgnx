@@ -17,10 +17,22 @@ pub enum Role {
     Title,
     /// A page's title (the look's page `h1`: 20 px, weight 650): the start page's name.
     Display,
+    /// A list's row, a notice and a sentence (12.5 px).
+    Label,
+    /// The name of a list's row (12.5 px, weight 600).
+    LabelStrong,
+    /// A button's text (12.5 px, weight 500).
+    Button,
+    /// A path, a detail and the status bar (12 px).
+    Small,
+    /// A section's title (11.5 px, weight 600).
+    Section,
+    /// A git letter (the code font, 11 px, weight 600).
+    Mark,
 }
 
 impl Role {
-    pub const ALL: [Role; 9] = [
+    pub const ALL: [Role; 15] = [
         Role::Ui,
         Role::UiStrong,
         Role::UiItalic,
@@ -30,6 +42,12 @@ impl Role {
         Role::Caption,
         Role::Title,
         Role::Display,
+        Role::Label,
+        Role::LabelStrong,
+        Role::Button,
+        Role::Small,
+        Role::Section,
+        Role::Mark,
     ];
 
     /// The role's name in a setting key (`font.<name>.family`).
@@ -44,6 +62,12 @@ impl Role {
             Role::Caption => "caption",
             Role::Title => "title",
             Role::Display => "display",
+            Role::Label => "label",
+            Role::LabelStrong => "label-strong",
+            Role::Button => "button",
+            Role::Small => "small",
+            Role::Section => "section",
+            Role::Mark => "mark",
         }
     }
 
@@ -81,7 +105,7 @@ impl RoleFont {
 /// A font for every role.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontSettings {
-    roles: [RoleFont; 9],
+    roles: [RoleFont; 15],
     quality: TextQuality,
 }
 
@@ -105,6 +129,12 @@ impl Default for FontSettings {
                 ui(11.0, 400, 15.0),
                 ui(13.0, 600, 18.0),
                 ui(20.0, 650, 28.0),
+                ui(12.5, 400, 18.0),
+                ui(12.5, 600, 18.0),
+                ui(12.5, 500, 18.0),
+                ui(12.0, 400, 16.0),
+                ui(11.5, 600, 16.0),
+                RoleFont::new("JetBrains Mono", 11.0, 600, 15.0),
             ],
             quality: TextQuality::default(),
         }
