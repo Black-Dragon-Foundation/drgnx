@@ -86,6 +86,23 @@ fn row_edges(app: &mut App, name: &str) -> Option<(f32, f32)> {
         })
 }
 
+/// The left edge of the icon of the tree row that says NAME: the last icon before the name (a chevron stands before it).
+fn icon_x(app: &mut App, name: &str) -> f32 {
+    let (top, bottom) =
+        row_edges(app, name).unwrap_or_else(|| panic!("no row {name}: {}", app.window_text(1)));
+    let boxes = app.window_boxes(1);
+    let text = boxes.iter().find(|x| x.text == name && x.rect.x.0 < 254.0);
+    let left_of = text.expect("the name").rect.x.0;
+    boxes
+        .iter()
+        .filter(|x| {
+            let middle = x.rect.y.0 + x.rect.h.0 / 2.0;
+            x.kind == "icon" && x.rect.x.0 < left_of && middle > top && middle < bottom
+        })
+        .map(|x| x.rect.x.0)
+        .fold(0.0, f32::max)
+}
+
 fn key_named(b: &saman::Blocking, app: &mut App, n: lykill::Named) {
     common::key(
         app,
@@ -1115,6 +1132,36 @@ fn the_selected_file_stays_in_view_when_the_filter_ends(b) {
     let (top, bottom) = row_edges(&mut app, "f99.rs")
         .unwrap_or_else(|| panic!("the selected row is not built: {}", app.window_text(1)));
     assert!(top >= view.0 && bottom <= view.1 + 1.0, "{top}..{bottom} in {view:?}");
+    (stub, app, rt)
+}
+
+fn the_icon_of_a_child_row_stands_one_step_right_of_its_folders_icon(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&["a"], &["r.rs"]));
+    click_row(b, &mut app, "a");
+    let a = root.join("a");
+    let under_a = tree(&["b", "e", "z"], &["d.rs"]);
+    answered(b, &rt, &mut stub, &mut app, &a, Some(under_a));
+    click_row(b, &mut app, "b");
+    answered(b, &rt, &mut stub, &mut app, &a.join("b"), Some(tree(&[], &["c.rs"])));
+    click_row(b, &mut app, "e");
+    answered(b, &rt, &mut stub, &mut app, &a.join("e"), Some(tree(&[], &[])));
+    click_row(b, &mut app, "z");
+    answered(b, &rt, &mut stub, &mut app, &a.join("z"), None);
+    let top = icon_x(&mut app, "a");
+    assert_eq!(icon_x(&mut app, "r.rs"), top, "a file of the root");
+    for name in ["b", "d.rs", "e", "z"] {
+        assert_eq!(icon_x(&mut app, name), top + 16.0, "{name}");
+    }
+    assert_eq!(icon_x(&mut app, "c.rs"), top + 32.0);
+    assert_eq!(icon_x(&mut app, "This folder is empty."), top + 32.0);
+    let refused = app
+        .window_boxes(1)
+        .into_iter()
+        .find(|x| x.text == "circle-alert")
+        .expect("the refused folder's box");
+    assert!(refused.rect.x.0 > top + 32.0, "{:?}", refused.rect);
     (stub, app, rt)
 }
 }

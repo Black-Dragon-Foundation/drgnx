@@ -28,7 +28,7 @@ fn left(ui: &mut Ui) {
         ui.section_title("Tree row");
         for (name, s) in STATES {
             let mut row = ui.tree_row(move |ui| {
-                ui.tree_chevron(|_| 1);
+                ui.tree_lead(|_| 0, |_| 1);
                 icon(ui, "folder");
                 ui.label(name).cut();
                 ui.spacer();
@@ -40,8 +40,7 @@ fn left(ui: &mut Ui) {
             state(&mut row, s);
         }
         ui.tree_row(|ui| {
-            ui.tree_indent(|_| 1);
-            ui.tree_chevron(|_| 0);
+            ui.tree_lead(|_| 1, |_| 0);
             icon(ui, "file-code");
             ui.label("a_name_far_too_long_for_its_row_in_a_narrow_pane.rs")
                 .cut();

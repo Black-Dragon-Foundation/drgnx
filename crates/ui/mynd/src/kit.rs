@@ -28,7 +28,7 @@ pub mod size {
     /// A tree row's room at its ends, the room between its parts, one level's indent and its chevron column.
     pub const TREE_PAD: f32 = 6.0;
     pub const TREE_GAP: f32 = 6.0;
-    pub const INDENT: f32 = 12.0;
+    pub const INDENT: f32 = 16.0;
     pub const CHEVRON: f32 = 14.0;
     /// The room a key cap has at its ends, a menu row's and a tree list's gap, a notice's room above and below, and an
     /// empty state's icon.
@@ -92,8 +92,19 @@ impl Ui<'_> {
         b
     }
 
-    /// The room before a tree row of the depth that DEPTH computes.
-    pub fn tree_indent(&mut self, depth: impl Fn(&Rd) -> u32 + 'static) {
+    /// What every tree row has before its icon: the room of the depth that DEPTH computes and the chevron's column,
+    /// where OPEN computes 0 (no chevron, the room stays), 1 (closed) or 2 (open). So the icons of one depth are in one
+    /// column, a file's under a folder's, and each level moves them one step to the right.
+    pub fn tree_lead(
+        &mut self,
+        depth: impl Fn(&Rd) -> u32 + 'static,
+        open: impl Fn(&Rd) -> u32 + 'static,
+    ) {
+        self.tree_indent(depth);
+        self.tree_chevron(open);
+    }
+
+    fn tree_indent(&mut self, depth: impl Fn(&Rd) -> u32 + 'static) {
         self.switch(depth, |ui, d| {
             if *d > 0 {
                 // the row's gap follows this block
@@ -103,8 +114,7 @@ impl Ui<'_> {
         });
     }
 
-    /// A tree row's chevron column: OPEN computes 0 (no chevron, the room stays), 1 (closed) or 2 (open).
-    pub fn tree_chevron(&mut self, open: impl Fn(&Rd) -> u32 + 'static) {
+    fn tree_chevron(&mut self, open: impl Fn(&Rd) -> u32 + 'static) {
         self.switch(open, |ui, k| match *k {
             0 => {
                 ui.row(|_| {}).width(Lp(size::CHEVRON));

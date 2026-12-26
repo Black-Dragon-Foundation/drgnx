@@ -207,7 +207,7 @@ fn letter(
 fn refused(ui: &mut mynd::Ui, f: Obj<File>) {
     use mynd::kit::{Tone, size};
     ui.row(move |ui| {
-        ui.tree_indent(move |r| f.get(r).depth);
+        ui.tree_lead(move |r| f.get(r).depth, |_| 0);
         ui.switch(
             move |r| f.get(r).name.to_ascii_lowercase().contains("denied"),
             move |ui, denied| {
@@ -224,31 +224,23 @@ fn refused(ui: &mut mynd::Ui, f: Obj<File>) {
             },
         );
     })
-    .pad(mynd::Pad::xy(size::TREE_PAD, size::S1));
+    .pad(mynd::Pad::xy(size::TREE_PAD, size::S1))
+    .gap(Lp(size::TREE_GAP));
 }
 
 /// The row of one entry, one line; DIM for one that git ignores.
 fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, dim: bool, entry: bool) {
     use mot::Token as T;
     let mut row = ui.tree_row(move |ui| {
-        ui.tree_indent(move |r| f.get(r).depth);
-        // the chevron's column: a folder's chevron at every depth; a file keeps the column only at the top (the
-        // design's `.ind1` rows of files have none)
-        ui.when(
+        ui.tree_lead(
+            move |r| f.get(r).depth,
             move |r| {
                 let f = f.get(r);
-                f.kind == "folder"
-                    || f.depth == 0 && matches!(f.kind.as_str(), "file" | "skeleton" | "note")
-            },
-            move |ui| {
-                ui.tree_chevron(move |r| {
-                    let f = f.get(r);
-                    match (f.kind.as_str(), f.open) {
-                        ("folder", true) => 2,
-                        ("folder", false) => 1,
-                        _ => 0,
-                    }
-                });
+                match (f.kind.as_str(), f.open) {
+                    ("folder", true) => 2,
+                    ("folder", false) => 1,
+                    _ => 0,
+                }
             },
         );
         ui.when(

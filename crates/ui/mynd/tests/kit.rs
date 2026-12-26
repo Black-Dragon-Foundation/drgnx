@@ -77,8 +77,7 @@ fn a_tree_row_indents_its_depth_and_keeps_the_chevrons_column_of_a_file() {
     let all = boxes(|ui| {
         for (depth, open, name) in [(0, 1, "dir"), (0, 0, "file"), (1, 0, "deep")] {
             ui.tree_row(move |ui| {
-                ui.tree_indent(move |_| depth);
-                ui.tree_chevron(move |_| open);
+                ui.tree_lead(move |_| depth, move |_| open);
                 ui.label(name);
             });
         }

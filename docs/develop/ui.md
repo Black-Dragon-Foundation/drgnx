@@ -52,7 +52,7 @@ and `ui.keycap`.
 
 | Part | Size | What it is |
 |---|---|---|
-| `tree_row`, `tree_indent`, `tree_chevron` | 26 high; 12 per level; chevron column 14 | A tree's row. A folder has a chevron column at every depth; a file has one only at the top, as the design has it |
+| `tree_row`, `tree_lead` | 26 high; 16 per level; chevron column 14 | A tree's row. `tree_lead` is the depth's room and the chevron column; a row with no chevron leaves it empty, so the icons of one depth are in one column |
 | `list_row` | 30 | An icon, a name, what it is, a key at the end |
 | `menu_row` | 32 | A row of the palette or a menu |
 | `pane_head` | 34 | A pane's title and its buttons |
