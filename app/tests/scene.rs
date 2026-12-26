@@ -395,7 +395,7 @@ fn the_explorer_rows_and_head_have_the_mockups_sizes() {
             near(&format!("{what} row width"), all[row].w, m("row", 0, "w"));
             near(&format!("{what} row height"), all[row].h, m("row", 0, "h"));
         }
-        // the columns, from the card's edge: a file one folder deep has no chevron column
+        // the columns, from the card's edge: a file leaves the chevron's column empty
         let parts = leaves(&all, folder);
         let (chevron, icon, name) = (parts[0], parts[1], parts[2]);
         near("chevron x", all[chevron].x - card.0, m("chevron", 0, "x"));
