@@ -11,6 +11,7 @@
 
 mod graph;
 mod state;
+mod tree;
 mod walk;
 
 pub use graph::{CharId, Frontier, Graph, ListOp, Lv};
