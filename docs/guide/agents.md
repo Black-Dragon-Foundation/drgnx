@@ -222,7 +222,8 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 The log is `<state>/hub/agents-hook.jsonl`, one line per judged event: the time, the `event`, the answering `rule`,
 every rule that `fired`, the agent CLI, a subagent's type, the session id, the folder, the first 400 characters of the
 shell command (or the file) that was judged, the agent's tool name, and the error of an allow that came from a failure.
-A command can carry whatever was typed into it, so the file is as private as your shell history. A `pre-mcp` line counts
+A secret that the hub can see in a command is replaced by `[redacted: KIND]`; other text is kept as typed, so the
+file is as private as your shell history. A `pre-mcp` line counts
 a call of a drgnx tool. This log and the bridge's keep at most 16 MiB each: at 8 MiB a file moves to `NAME.1`, in place
 of the one before. `drgnx agents hook stats
 [--since 2d | 24h | 2026-11-28] [--json]` shows:

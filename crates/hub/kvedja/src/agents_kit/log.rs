@@ -63,11 +63,16 @@ pub const CMD_CHARS: usize = 400;
 /// starts a new one. So each log keeps between one and two times this much.
 pub const LOG_MAX: u64 = 8 << 20;
 
+/// PATH with END after its name.
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    PathBuf::from(name)
+}
+
 /// The file that holds the older half of the log at PATH.
 fn older(path: &Path) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".1");
-    PathBuf::from(name)
+    beside(path, ".1")
 }
 
 /// The log at PATH, the older half first; empty when there is none.
@@ -83,9 +88,11 @@ pub fn read(b: &saman::Blocking, path: &Path) -> std::io::Result<String> {
     Ok(out)
 }
 
-/// Appends ENTRY to the log at PATH (its folder made when missing).
+/// Appends ENTRY to the log at PATH (its folder made when missing). A secret in the command is not kept.
 pub fn append(b: &saman::Blocking, path: &Path, entry: &Entry) -> villa::Result<()> {
     let mut entry = entry.clone();
+    // before the cut: a secret that is cut short may not look like one
+    entry.cmd = runstav::secrets::redact(&entry.cmd);
     if entry.cmd.chars().count() > CMD_CHARS {
         entry.cmd = entry.cmd.chars().take(CMD_CHARS).collect();
     }
@@ -104,12 +111,11 @@ fn append_line(b: &saman::Blocking, path: &Path, value: &impl Serialize) -> vill
     let mut line = serde_json::to_string(value)
         .map_err(|e| villa::Error::internal("the log line does not write").with_source(e))?;
     line.push('\n');
+    // one writer at a time looks at the size, moves and writes: two that both move a full log lose its older half
+    let lock = eitri::open_lock(b, &beside(path, ".lock"), 0o600)?;
+    lock.lock()?;
     if eitri::fs::metadata(b, path).is_ok_and(|m| m.len() >= LOG_MAX) {
-        match eitri::fs::rename_unsynced(b, path, older(path)) {
-            // another hook moved it first
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
+        eitri::fs::rename_unsynced(b, path, older(path))?;
     }
     let mut f = eitri::fs::append(b, path, true)?;
     f.write_all(line.as_bytes())?;
@@ -344,6 +350,61 @@ mod tests {
             assert!(held.len() < 2 * super::LOG_MAX as usize);
         })
         .unwrap();
+    }
+
+    /// Many hooks at one full log: one moves it, and no line and no half is lost.
+    #[test]
+    fn hooks_that_meet_at_a_full_log_lose_nothing() {
+        const HOOKS: usize = 8;
+        for _ in 0..40 {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join("x.jsonl");
+            let full = "x".repeat(super::LOG_MAX as usize);
+            let path = p.clone();
+            saman::entry(|b| eitri::fs::write(b, &path, &full).unwrap()).unwrap();
+            let start = std::sync::Arc::new(std::sync::Barrier::new(HOOKS));
+            let (done, ended) = std::sync::mpsc::channel();
+            for i in 0..HOOKS {
+                let (p, start, done) = (p.clone(), start.clone(), done.clone());
+                saman::spawn_thread("log-hook", move |b| {
+                    start.wait();
+                    done.send(append_line(b, &p, &i)).unwrap();
+                })
+                .unwrap();
+            }
+            drop(done);
+            for r in ended {
+                r.unwrap();
+            }
+            let held = saman::entry(|b| super::read(b, &p).unwrap()).unwrap();
+            assert!(
+                held.starts_with(&full),
+                "the full log is gone: {}",
+                held.len()
+            );
+            assert_eq!(held[full.len()..].lines().count(), HOOKS);
+        }
+    }
+
+    #[test]
+    fn a_secret_of_a_command_is_not_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x.jsonl");
+        let secret = ["sk-", "A1b2C3d4E5f6G7h8I9j0"].concat();
+        let entry = Entry {
+            cmd: format!("curl -H 'x: {secret}' https://example.org"),
+            ..Entry::default()
+        };
+        let held = saman::entry(|b| {
+            super::append(b, &p, &entry).unwrap();
+            super::read(b, &p).unwrap()
+        })
+        .unwrap();
+        assert!(
+            !held.contains(&secret) && held.contains("[redacted:"),
+            "{held}"
+        );
+        assert!(held.contains("https://example.org"), "{held}");
     }
 
     fn line(event: &str, tool: &str, agent: Option<&str>) -> String {
