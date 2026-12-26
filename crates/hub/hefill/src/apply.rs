@@ -12,13 +12,20 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::handle::{Handle, hash_of};
-use crate::ledger::diff;
+use crate::ledger::{diff, numbered};
 
 /// What a change is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     /// The lines a handle names (its hash must be the hash of those lines now).
     Handle(Handle),
+    /// The lines START to END of the file, inside the range of HELD, whose hash is the proof.
+    Within { held: Handle, start: u32, end: u32 },
+    /// New lines after line AFTER of the file, a line of the range of HELD, whose hash is the proof.
+    WithinAfter { held: Handle, after: u32 },
+    /// The lines START to END of a file that a caller named with no proof, and that it cannot be trusted to have seen
+    /// as they are ([`crate::ledger::may_serve_many`]): refused, and the answer gives their handle and their text.
+    Bare { path: String, start: u32, end: u32 },
     /// The lines START to END of a file (1-based, both in), with no hash.
     Range { path: String, start: u32, end: u32 },
     /// New lines after line AFTER of a file (0: at the start).
@@ -51,14 +58,21 @@ pub enum RefuseWhy {
     PastEnd,
     /// The handle is of text that the user's editor holds and has not saved.
     Unsaved,
+    /// The place has no hash.
+    NoHash,
+    /// The lines are not of the handle's range, which is these two lines.
+    OutsideHandle(u32, u32),
 }
 
 /// Names the refusal of a handle that is of UNSAVED text: of the outcomes of CHANGES that say the hash differs, those whose
 /// handle is of the editor's lines of the file.
 pub fn name_unsaved(changes: &[Change], out: &mut [Outcome], unsaved: &[(String, Arc<[u8]>)]) {
     for (ch, o) in changes.iter().zip(out) {
-        let Target::Handle(h) = &ch.at else {
-            continue;
+        let h = match &ch.at {
+            Target::Handle(h)
+            | Target::Within { held: h, .. }
+            | Target::WithinAfter { held: h, .. } => h,
+            _ => continue,
         };
         let Outcome::Refused {
             why: why @ RefuseWhy::HashDiffers,
@@ -87,7 +101,7 @@ pub enum Outcome {
     /// The change went in; HANDLE names its new lines as the call leaves them (a deletion names an empty range at its place).
     In { handle: Handle },
     /// The change did not go in. CURRENT is the handle of the lines now (for a stale handle), DIFF what changed since the
-    /// text the agent was sent (when the hub still has it).
+    /// text the agent was sent (when the hub still has it); for a place with no hash, the lines as they are.
     Refused {
         why: RefuseWhy,
         current: Option<Handle>,
@@ -106,6 +120,10 @@ impl RefuseWhy {
             RefuseWhy::FileExists => "file exists".to_owned(),
             RefuseWhy::Unsaved => "the handle is of unsaved editor text: save it first".to_owned(),
             RefuseWhy::PastEnd => "past the end of the file".to_owned(),
+            RefuseWhy::NoHash => {
+                "no hash: give the handle, with `lines` or `after` for a part of it".to_owned()
+            }
+            RefuseWhy::OutsideHandle(a, b) => format!("outside the handle's range {a}-{b}"),
         }
     }
 }
@@ -165,6 +183,8 @@ struct Edit {
     start: usize,
     end: usize,
     new: Vec<String>,
+    /// The range of the handle that proved the place, when the place is a part of it: the outcome names that range.
+    held: Option<(usize, usize)>,
 }
 
 /// A file as the call found it, and the changes accepted so far.
@@ -186,6 +206,49 @@ fn meets(s: usize, e: usize, prev: &Edit) -> bool {
     }
 }
 
+/// The lines `start..end` of LINES that H names, when they are still what its hash says; else the refusal of the change.
+fn held_by(
+    lines: &[String],
+    path: &str,
+    h: &Handle,
+    seen: &dyn Fn(&Handle) -> Option<String>,
+) -> Result<(usize, usize), Outcome> {
+    if h.end as usize > lines.len() || h.start == 0 {
+        return Err(refused(RefuseWhy::PastEnd));
+    }
+    let (s, e) = (h.start as usize - 1, h.end as usize);
+    let current: String = lines[s..e].concat();
+    if hash_of(&current) != h.hash {
+        return Err(Outcome::Refused {
+            why: RefuseWhy::HashDiffers,
+            current: Some(Handle::of(
+                path,
+                h.symbol.as_deref(),
+                &current,
+                h.start,
+                h.end,
+            )),
+            diff: seen(h).map(|old| diff(&old, &current, h.start)),
+        });
+    }
+    Ok((s, e))
+}
+
+/// Where the line boundary AT of the file as the call found it is after EDITS, which are in the file's order: the start
+/// of a range (END false) or its end. An edit that lies across the boundary takes it to its own start or end.
+fn moved(edits: &[(usize, usize, usize, usize)], at: usize, end: bool) -> usize {
+    let mut now = at;
+    for &(s, e, from, to) in edits {
+        if s < at && at < e {
+            return if end { to } else { from };
+        }
+        if e <= at {
+            now = now + (to - from) - (e - s);
+        }
+    }
+    now
+}
+
 /// Applies CHANGES, in order, to TEXTS (path to the text the call found): a file that a change made new is added. SEEN gives
 /// the text that was sent for a handle, so that a refusal can show what changed. One outcome for each change.
 pub fn apply(
@@ -198,10 +261,13 @@ pub fn apply(
     let mut created: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for (i, ch) in changes.iter().enumerate() {
         let path = match &ch.at {
-            Target::Handle(h) => h.path.as_str(),
-            Target::Range { path, .. } | Target::Insert { path, .. } | Target::NewFile { path } => {
-                path.as_str()
-            }
+            Target::Handle(h)
+            | Target::Within { held: h, .. }
+            | Target::WithinAfter { held: h, .. } => h.path.as_str(),
+            Target::Range { path, .. }
+            | Target::Bare { path, .. }
+            | Target::Insert { path, .. }
+            | Target::NewFile { path } => path.as_str(),
         };
         if outside(path) {
             out[i] = Some(refused(RefuseWhy::PathOutsideWorktree));
@@ -232,29 +298,59 @@ pub fn apply(
             continue;
         };
         let n = file.lines.len();
+        let mut held = None;
         let (s, e) = match &ch.at {
-            Target::Handle(h) => {
-                if h.end as usize > n || h.start == 0 {
+            Target::Handle(h) => match held_by(&file.lines, path, h, seen) {
+                Ok(range) => range,
+                Err(refusal) => {
+                    out[i] = Some(refusal);
+                    continue;
+                }
+            },
+            Target::Within {
+                held: h,
+                start,
+                end,
+            } => match held_by(&file.lines, path, h, seen) {
+                Ok(range) => {
+                    if *start < h.start || *end > h.end || end < start {
+                        out[i] = Some(refused(RefuseWhy::OutsideHandle(h.start, h.end)));
+                        continue;
+                    }
+                    held = Some(range);
+                    (*start as usize - 1, *end as usize)
+                }
+                Err(refusal) => {
+                    out[i] = Some(refusal);
+                    continue;
+                }
+            },
+            Target::WithinAfter { held: h, after } => match held_by(&file.lines, path, h, seen) {
+                Ok(range) => {
+                    if *after < h.start || *after > h.end {
+                        out[i] = Some(refused(RefuseWhy::OutsideHandle(h.start, h.end)));
+                        continue;
+                    }
+                    held = Some(range);
+                    (*after as usize, *after as usize)
+                }
+                Err(refusal) => {
+                    out[i] = Some(refusal);
+                    continue;
+                }
+            },
+            Target::Bare { start, end, .. } => {
+                if *start < 1 || end < start || *end as usize > n {
                     out[i] = Some(refused(RefuseWhy::PastEnd));
                     continue;
                 }
-                let (s, e) = (h.start as usize - 1, h.end as usize);
-                let current: String = file.lines[s..e].concat();
-                if hash_of(&current) != h.hash {
-                    out[i] = Some(Outcome::Refused {
-                        why: RefuseWhy::HashDiffers,
-                        current: Some(Handle::of(
-                            path,
-                            h.symbol.as_deref(),
-                            &current,
-                            h.start,
-                            h.end,
-                        )),
-                        diff: seen(h).map(|old| diff(&old, &current, h.start)),
-                    });
-                    continue;
-                }
-                (s, e)
+                let current = file.lines[*start as usize - 1..*end as usize].concat();
+                out[i] = Some(Outcome::Refused {
+                    why: RefuseWhy::NoHash,
+                    current: Some(Handle::of(path, None, &current, *start, *end)),
+                    diff: Some(numbered(&current, *start)),
+                });
+                continue;
             }
             Target::Range { start, end, .. } => {
                 if *start < 1 || end < start || *end as usize > n {
@@ -290,6 +386,7 @@ pub fn apply(
             start: s,
             end: e,
             new,
+            held,
         });
     }
     for (path, mut file) in files {
@@ -299,6 +396,8 @@ pub fn apply(
         file.edits.sort_by_key(|e| (e.start, e.change));
         let mut result: Vec<String> = Vec::new();
         let mut cursor = 0;
+        // of each edit: its lines of the file as it was (start, end) and of the result (from, to)
+        let mut placed: Vec<(usize, usize, usize, usize)> = Vec::new();
         for edit in &file.edits {
             result.extend_from_slice(&file.lines[cursor.min(edit.start)..edit.start]);
             // lines put after a last line with no line end do not join it
@@ -311,13 +410,26 @@ pub fn apply(
             }
             let first = result.len() as u32 + 1;
             let last = result.len() as u32 + edit.new.len() as u32;
+            let from = result.len();
             result.extend(edit.new.iter().cloned());
+            placed.push((edit.start, edit.end, from, result.len()));
             cursor = cursor.max(edit.end);
             out[edit.change] = Some(Outcome::In {
                 handle: Handle::of(&path, None, &edit.new.concat(), first, last),
             });
         }
         result.extend_from_slice(&file.lines[cursor.min(file.lines.len())..]);
+        // a part of a handle's range answers with the whole range, which the next change can name
+        for edit in &file.edits {
+            let Some((s, e)) = edit.held else {
+                continue;
+            };
+            let (from, to) = (moved(&placed, s, false), moved(&placed, e, true));
+            let text = result[from..to].concat();
+            out[edit.change] = Some(Outcome::In {
+                handle: Handle::of(&path, None, &text, from as u32 + 1, to as u32),
+            });
+        }
         texts.insert(path, result.concat());
     }
     for (path, (i, new)) in created {
@@ -527,10 +639,10 @@ pub fn edit_args_schema() -> serde_json::Value {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "handle": {"type": "string", "description": "a handle from `code read`: the lines it names are replaced"},
-                        "path": {"type": "string", "description": "with lines, after or create: the file"},
-                        "lines": {"type": "string", "description": "START-END, both in: the lines to replace"},
-                        "after": {"type": "integer", "description": "new lines go after this line (0: at the start)"},
+                        "handle": {"type": "string", "description": "the handle of a code answer: the proof that you saw its lines. Alone, its whole range is replaced"},
+                        "lines": {"type": "string", "description": "with handle: START-END, the part of the handle's range to replace, in the file's line numbers"},
+                        "after": {"type": "integer", "description": "with handle: new lines go after this line of its range, in the file's line numbers; with path: 0 only, at the start"},
+                        "path": {"type": "string", "description": "with create or after 0: the file"},
                         "create": {"type": "boolean", "description": "a new file"},
                         "new": {"type": "string", "description": "the new text; empty deletes the lines"}
                     },
@@ -544,8 +656,9 @@ pub fn edit_args_schema() -> serde_json::Value {
     })
 }
 
-/// The changes that the `args` of `change op=edit` name, in the order given. A change names exactly one place (`handle`, or
-/// `path` with `lines`, `after` or `create`) and has its `new` text; any other key is an error that names it.
+/// The changes that the `args` of `change op=edit` name, in the order given. A change names exactly one place (`handle`
+/// alone or with `lines` or `after` for a part of it, or `path` with `lines`, `after` or `create`) and has its `new`
+/// text; any other key is an error that names it.
 pub fn changes_from_args(args: &serde_json::Value) -> villa::Result<Vec<Change>> {
     use serde_json::Value;
     let bad = |m: String| villa::Error::invalid(m);
@@ -584,29 +697,47 @@ pub fn changes_from_args(args: &serde_json::Value) -> villa::Result<Vec<Change>>
             .iter()
             .filter(|k| c.contains_key(**k))
             .count();
-        if places != 1 {
+        let part = c.contains_key("handle") && c.contains_key("lines") != c.contains_key("after");
+        if places != 1 + usize::from(part) || (part && c.contains_key("create")) {
             return Err(bad(format!(
-                "change {n}: name one place: `handle`, or `path` with `lines`, `after` or `create`"
+                "change {n}: name one place: `handle` (with `lines` or `after` for a part of it), or `path` with `create` or `after`"
             )));
         }
+        let range = |l: &str| {
+            let (a, b) = l.split_once('-').unwrap_or((l, l));
+            match (a.trim().parse::<u32>(), b.trim().parse::<u32>()) {
+                (Ok(start), Ok(end)) => Ok((start, end)),
+                _ => Err(bad(format!("change {n}: `lines` is START-END"))),
+            }
+        };
         let at = if let Some(h) = text("handle") {
             if path.is_some() {
                 return Err(bad(format!("change {n}: a handle has its own path")));
             }
-            let Some(h) = Handle::parse(h) else {
+            let Some(held) = Handle::parse(h) else {
                 return Err(bad(format!("change {n}: `{h}` is not a handle")));
             };
-            Target::Handle(h)
+            if let Some(l) = c.get("lines") {
+                let (start, end) = range(l.as_str().unwrap_or_default())?;
+                Target::Within { held, start, end }
+            } else if let Some(after) = c.get("after") {
+                let Some(after) = after.as_u64() else {
+                    return Err(bad(format!("change {n}: `after` is a line number")));
+                };
+                Target::WithinAfter {
+                    held,
+                    after: after as u32,
+                }
+            } else {
+                Target::Handle(held)
+            }
         } else {
             let Some(path) = path else {
                 return Err(bad(format!("change {n}: `path` is needed")));
             };
             if let Some(l) = text("lines") {
-                let (a, b) = l.split_once('-').unwrap_or((l, l));
-                match (a.trim().parse::<u32>(), b.trim().parse::<u32>()) {
-                    (Ok(start), Ok(end)) => Target::Range { path, start, end },
-                    _ => return Err(bad(format!("change {n}: `lines` is START-END"))),
-                }
+                let (start, end) = range(l)?;
+                Target::Range { path, start, end }
             } else if let Some(after) = c.get("after").and_then(Value::as_u64) {
                 Target::Insert {
                     path,

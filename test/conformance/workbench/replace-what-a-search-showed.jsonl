@@ -12,7 +12,7 @@
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "poll", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "search", "args": {"query": "old_name", "mode": "text"}}}}, "expect": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["src/a.rs:1@356d22: old_name();"]}}]}}, "within_ms": 20000}
-{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"path": "src/a.rs", "lines": "1-1", "new": "    old_name();\nold_name();\n"}]}}}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:src/a.rs:1-1@fa7615142356", "new": "    old_name();\nold_name();\n"}]}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["1. "]}}], "isError": "$absent"}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "replace", "args": {"old": "old_name", "new": "new_name", "handles": ["src/a.rs:1@356d22"]}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["src/a.rs:1", "search again", "Nothing is changed"]}}], "isError": true}}, "within_ms": 20000}

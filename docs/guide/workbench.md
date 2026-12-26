@@ -41,7 +41,7 @@ the one rule for every kind.
 - **A read that names no lines and no symbol** answers at most 100 lines, and the last line says `more: lines 101-300`.
 - `fresh=true` also makes the hub forget what it sent up to the call that sent the range.
 
-The ledger is the proof that `change` uses for a place with no hash (below). A `clear` or a compaction of the agent's
+The ledger is no proof for `change`: an agent's place carries its own (below). A `clear` or a compaction of the agent's
 context empties it, and so does the end of the agent process. A hub restart keeps the ledger; a power loss may drop the
 last rows. A range sent `workbench.seen-max-calls` calls ago or more (default 40) is no longer in it.
 
@@ -52,14 +52,26 @@ session and worktree. The files on the disk stay as they are until a commit. Whi
 in an overlay, the agent's own edit of it is refused (the hook of an outside agent, and the file requests of a session
 that drgnx runs): commit or discard first.
 
-- **`change`** puts changes into the overlay. Op `edit` takes `changes`: each one names a range by `handle`, or by `path`
-  and `lines` (`"3-3"`), or `after` a line, or `create` for a new file, and gives the `new` text. Op `patch` takes a
-  patch with context lines and no line numbers. Each change has its own outcome line (`1. in H:…` or `1. refused (…)`).
+- **`change`** puts changes into the overlay. Op `edit` takes `changes`: each one names its place and gives the `new`
+  text. The place is `{handle, lines: "A-B"}` (those lines of the handle's range), `{handle, after: N}` (new lines after
+  line N of its range), `{handle}` (all of its range), `{path, after: 0}` (at the start of a file) or
+  `{path, create: true}` (a new file). `lines` and `after` are the file's line numbers, as `code op=read` shows them; a
+  line outside the handle's range is refused. The handle proves all of its range: when one of its lines changed, the
+  place is refused with the current handle, also when the part you named did not change. Several changes of one call
+  can name parts of one handle; they are judged against the text as the call found it, and parts that overlap are
+  refused. The answer gives a handle of the whole range you held, as the call leaves it, so the next change needs no
+  read. Op `patch` takes a patch with context lines and no line numbers. Each change has its own outcome line
+  (`1. in H:…` or `1. refused (…)`).
+- **A place with no hash is refused** for an agent: `path` with `lines` or with `after` above 0, and `path:line` or
+  `path:A-B` of `replace` and of the `def` of `rename`, `signature` and `move`. Line numbers prove nothing about the text,
+  and the agents of one session share one key, so the hub cannot know which of them saw the lines. The refusal writes
+  nothing and gives the form that goes in (the handle, or `path:line@hash`) with the current text of the lines, so one
+  more call is enough. The editor's own calls keep these forms.
   A handle that a `code` answer gave for a file of the overlay is a handle of the overlay's text, so it is accepted by
   an edit in that overlay. A handle of text that your editor holds and has not saved is refused by that name: save the
   file first.
 - **`change replace`** makes one replacement in a list of places. `handles` names them: each entry is a handle, a
-  `path:line@hash` as a search answer gives it, a `path:line`, `path:12-40` (at most 50 lines), or `path:all` for a
+  `path:line@hash` as a search answer gives it, or `path:all` for a
   whole file. A path with `*` and `:all` (`crates/**/*.rs:all`) names each file of the worktree that the glob matches:
   no file on the deny-list, at most 500 files, and a file with no match is not an error. A glob with no `/` matches at any
   depth. An exact line of a `code search` answer to an agent reads `path:line@hash: text`; the hash is of that line.
@@ -71,9 +83,8 @@ that drgnx runs): commit or discard first.
     with different lines that share a line are refused.
   - When one place has no match, nothing changes and the answer names each such place. With `partial: true`, the other
     places change.
-  - A handle of other text is refused. A `path:line` place with no hash is refused when the session read other text at
-    one of its lines: read the file again, or give a handle. It proves less than a handle or a hash: the lines can move
-    after the search, so look at the lines that the answer shows.
+  - A handle of other text is refused. A `path:line` or `path:12-40` place (at most 50 lines) has no hash: an agent's
+    call is refused (above), and the editor's call is refused when its session read other text at one of the lines.
   - The answer shows each changed line before and after, in short form (at most 30), and names each file that changed
     since the session read it.
 - **`change rename`** renames one Rust definition and its uses in one call. `def` is the place of the definition

@@ -57,10 +57,10 @@ pub(crate) async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> 
                 .gate
                 .runtime_db()
                 .ok_or_else(|| internal("runtime.db is not open"))?;
-            // The one rule for "unchanged" and for a diff: only where one agent asks under a key. No kind of agent is
-            // known to be alone: a session and its subagents send their calls under one key, and no MCP request names
-            // the agent (a `tools/call` of Claude Code names only the tool use). So every line is answered.
-            let whole = true;
+            // "unchanged" and a diff only where one agent asks under a key, the same rule that says whether a change
+            // takes a place with no hash: a session and its subagents send their calls under one key, and no MCP
+            // request names the agent (a `tools/call` of Claude Code names only the tool use).
+            let whole = hefill::ledger::may_serve_many(&key);
             let done = db
                 .write(move |c| {
                     let read = hefill::read::through(

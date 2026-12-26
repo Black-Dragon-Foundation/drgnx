@@ -23,6 +23,11 @@ pub const OPS: [&str; 7] = [
     "move",
 ];
 
+/// The places of `change op=edit`, the one to use first.
+const PLACES: &str = "A change of edit: {handle, lines: \"A-B\", new} replaces those lines of a handle's range; also \
+{handle, new} (all of it), {handle, after: N, new}, {path, after: 0, new} and {path, create: true, new}. The handle is \
+that of a code answer; A, B and N are the file's line numbers. path:line and {path, lines} have no hash and are refused.";
+
 /// The ops of a workbench tool's schema: its own, and `help`.
 pub(super) fn with_help<'a>(ops: &[&'a str]) -> Vec<&'a str> {
     ops.iter().copied().chain([HELP]).collect()
@@ -95,6 +100,10 @@ fn help_of(tool: &str, ops: &[&str], only: Option<&str>) -> ToolResult {
     let mut lines = vec![format!(
         "{tool}: {{op, args}}; `*` marks a required argument."
     )];
+    // the places of `edit` are one of several forms, which the types of the schema cannot say
+    if tool == "change" && only.is_none_or(|n| n == "edit") {
+        lines.push(PLACES.to_owned());
+    }
     lines.extend(
         ops.iter()
             .filter(|op| only.is_none_or(|n| n == **op))

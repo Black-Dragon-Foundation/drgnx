@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hefill::apply::Change;
+use hefill::apply::{Change, Target};
 use runstav::methods::workbench::{
     HoldsAnswer, HoldsParams, ImportSpec, WorkbenchAnswer, WorkbenchParams,
 };
@@ -17,6 +17,7 @@ use stofn::caller::Caller;
 use super::Seat;
 use super::check::Commands;
 use super::commit::Refusal;
+use super::replace::{Lines, Proof};
 use crate::host::Host;
 use crate::streams::Service;
 
@@ -67,14 +68,16 @@ pub async fn serve(
         return refused(format!("{} is on no branch the hub knows", root.display()));
     };
     let seat = Seat { key, root, branch };
+    // what the key was sent is no proof of what this caller saw: a place must carry its own
+    let shared = by == By::Agent && hefill::ledger::may_serve_many(&seat.key);
     let done = match (tool, op) {
-        ("change", "edit") => edit(f, &svc, &seat, &args).await,
+        ("change", "edit") => edit(f, &svc, &seat, &args, shared).await,
         ("change", "patch") => patch(f, &svc, &seat, &args).await,
-        ("change", "replace") => replace(f, &svc, &seat, &args).await,
-        ("change", "rename") => rename(f, &svc, &seat, &args).await,
+        ("change", "replace") => replace(f, &svc, &seat, &args, shared).await,
+        ("change", "rename") => rename(f, &svc, &seat, &args, shared).await,
         ("change", "imports") => imports(f, &svc, &seat, &args).await,
-        ("change", "signature") => signature(f, &svc, &seat, &args).await,
-        ("change", "move") => move_item(f, &svc, &seat, &args).await,
+        ("change", "signature") => signature(f, &svc, &seat, &args, shared).await,
+        ("change", "move") => move_item(f, &svc, &seat, &args, shared).await,
         ("tx", "check") => check(f, &svc, &seat, &args).await,
         ("tx", "commit") => commit(f, by, &svc, &seat, &args).await,
         ("tx", "discard") => discard(&svc, &seat, &args).await,
@@ -243,9 +246,35 @@ async fn edit(
     svc: &Service,
     seat: &Seat,
     args: &Value,
+    shared: bool,
 ) -> villa::Result<WorkbenchAnswer> {
-    let changes = hefill::apply::changes_from_args(args)?;
+    let mut changes = hefill::apply::changes_from_args(args)?;
+    if shared {
+        for change in &mut changes {
+            let bare = match &change.at {
+                Target::Range { path, start, end } => Some((path.clone(), *start, *end)),
+                // the start of a file is a place that cannot be stale
+                Target::Insert { path, after } if *after > 0 => {
+                    Some((path.clone(), *after, *after))
+                }
+                _ => None,
+            };
+            if let Some((path, start, end)) = bare {
+                change.at = Target::Bare { path, start, end };
+            }
+        }
+    }
     outcomes(f, svc, seat, changes).await
+}
+
+/// A place of `replace`, or the `def` of another op, with no hash needs one when its caller's key is shared.
+fn need_hash(lines: &mut Lines, shared: bool) {
+    if shared
+        && let Lines::Range { proof, .. } = lines
+        && *proof == Proof::None
+    {
+        *proof = Proof::Needed;
+    }
 }
 
 async fn replace(
@@ -253,8 +282,12 @@ async fn replace(
     svc: &Service,
     seat: &Seat,
     args: &Value,
+    shared: bool,
 ) -> villa::Result<WorkbenchAnswer> {
     let mut replace = super::replace::from_args(args)?;
+    for place in &mut replace.places {
+        need_hash(&mut place.lines, shared);
+    }
     if replace.places.iter().any(super::replace::Place::is_glob) {
         replace = super::replace::expand(replace, &allowed_files(f, svc, seat).await?)?;
     }
@@ -285,8 +318,10 @@ async fn rename(
     svc: &Service,
     seat: &Seat,
     args: &Value,
+    shared: bool,
 ) -> villa::Result<WorkbenchAnswer> {
-    let rename = super::rename::from_args(args)?;
+    let mut rename = super::rename::from_args(args)?;
+    need_hash(&mut rename.def.lines, shared);
     if let Err(why) = super::door::paths(f, &seat.root, [rename.def.path.clone()]).await {
         return Ok(refused(why));
     }
@@ -335,8 +370,10 @@ async fn signature(
     svc: &Service,
     seat: &Seat,
     args: &Value,
+    shared: bool,
 ) -> villa::Result<WorkbenchAnswer> {
-    let signature = super::signature::from_args(args)?;
+    let mut signature = super::signature::from_args(args)?;
+    need_hash(&mut signature.def.lines, shared);
     if let Err(why) = super::door::paths(f, &seat.root, [signature.def.path.clone()]).await {
         return Ok(refused(why));
     }
@@ -353,8 +390,10 @@ async fn move_item(
     svc: &Service,
     seat: &Seat,
     args: &Value,
+    shared: bool,
 ) -> villa::Result<WorkbenchAnswer> {
-    let moving = super::moving::from_args(args)?;
+    let mut moving = super::moving::from_args(args)?;
+    need_hash(&mut moving.def.lines, shared);
     let named = [moving.def.path.clone(), moving.to.clone()];
     if let Err(why) = super::door::paths(f, &seat.root, named).await {
         return Ok(refused(why));

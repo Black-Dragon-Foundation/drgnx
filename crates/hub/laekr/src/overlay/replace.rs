@@ -52,6 +52,9 @@ pub enum Lines {
 pub enum Proof {
     /// Nothing: only the read ledger and the matcher can speak against the place.
     None,
+    /// Nothing, from a caller whose reads are no proof ([`hefill::ledger::may_serve_many`]): refused, and the answer
+    /// gives the form that goes in.
+    Needed,
     /// The hash of a handle: of all its lines.
     Handle(String),
     /// The hash of one line as a search showed it (`PATH:LINE@HASH`).
@@ -329,6 +332,23 @@ pub(super) fn plan(
     for place in &replace.places {
         by_path.entry(&place.path).or_default().push(&place.lines);
     }
+    // every place that needs a hash at once, so that one more call is enough
+    let need: Vec<String> = by_path
+        .iter()
+        .filter_map(|(path, places)| Some((File::new(path, texts.get(*path)?), places)))
+        .flat_map(|(file, places)| {
+            places
+                .iter()
+                .filter_map(|l| file.needs_hash(l))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    if !need.is_empty() {
+        return Err(villa::Error::invalid(format!(
+            "{}\nNothing is changed",
+            need.join("\n")
+        )));
+    }
     let mut changes = Vec::new();
     let mut done = Replaced::default();
     for (path, places) in by_path {
@@ -445,6 +465,34 @@ impl<'a> File<'a> {
             })
     }
 
+    /// Why LINES cannot go in as named, when they are a place that needs a hash: the place as it goes in, and its text.
+    fn needs_hash(&self, lines: &Lines) -> Option<String> {
+        let Lines::Range {
+            start,
+            end,
+            proof: Proof::Needed,
+        } = lines
+        else {
+            return None;
+        };
+        let (start, end) = (*start as usize, *end as usize);
+        if end > self.count() {
+            return None;
+        }
+        let text = &self.text[self.at[start - 1]..self.at[end]];
+        let form = if start == end {
+            let hash = hefill::handle::line_hash(self.line(start));
+            format!("{}:{start}@{hash}", self.path)
+        } else {
+            hefill::handle::Handle::of(self.path, None, text, start as u32, end as u32).fmt()
+        };
+        Some(format!(
+            "{}: a place with no hash: give {form}\n{}",
+            label(self.path, start, end),
+            hefill::ledger::numbered(text, start as u32)
+        ))
+    }
+
     /// The line ranges that PLACES name, in order, each proved as far as it can be: no two share a line.
     pub(super) fn resolve(
         &self,
@@ -469,6 +517,11 @@ impl<'a> File<'a> {
             match proof {
                 // the whole file: no line number to be wrong
                 None => {}
+                Some(Proof::Needed) => {
+                    if let Some(why) = self.needs_hash(place) {
+                        return refuse(why);
+                    }
+                }
                 Some(Proof::Handle(hash)) => {
                     let lines = &self.text[self.at[start - 1]..self.at[end]];
                     if hefill::handle::hash_of(lines) != *hash {

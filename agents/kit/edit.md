@@ -15,7 +15,8 @@ files to `tx op=check` and `tx op=discard`: then your commit writes only your fi
 
 | You want | Use |
 |---|---|
-| edit ranges that `code` showed | `change op=edit args={changes: [{handle, new}]}`; no read between: every hit ends with its handle |
+| edit lines that `code` showed | `change op=edit args={changes: [{handle, lines: "A-B", new}]}`; `lines` is a part of the handle's range in the file's line numbers, and `{handle, new}` replaces it all. No read between: every hit ends with its handle |
+| new lines at a place | `{handle, after: N, new}` (N a line of the handle's range), `{path, after: 0, new}` at the start, or `{path, create: true, new}` |
 | one replacement in a list of places | `change op=replace args={handles, old, new, word}` or `{handles, pattern, rewrite}`; a place is a handle, `path:line@hash` from a search, `path:12-40`, `path:all` or `crates/**/*.rs:all` |
 | rename a Rust definition and its uses | `change op=rename args={def: "path:line", to}` |
 | add, remove or move parameters, with every call | `change op=signature args={def, edits: [{add: {at, decl, value}}, {remove: {at}}, {move: {from, to}}]}` |
@@ -25,6 +26,9 @@ files to `tx op=check` and `tx op=discard`: then your commit writes only your fi
 - `rename`, `signature` and `move` change only what they prove. For each other use the call refuses and lists it: put it
   in `include` or `skip`. A line "not proven" in an answer is yours to check.
 - The answer shows what changed: do not read the files again to see it.
+- A place needs its handle (or `path:line@hash`): `path:line` and `path` with `lines` are refused, because another
+  agent of your session can have read the file after you. The refusal gives the handle and the text to call again with.
+- The answer of an `edit` gives a handle for the range you held: use it for the next change there.
 
 ## One place
 

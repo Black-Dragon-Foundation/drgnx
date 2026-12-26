@@ -1337,10 +1337,11 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
                 Some((w, p)) => (w.as_deref(), p.clone()),
                 None => (None, rel.clone()),
             };
+            // the hook knows the file and no handle: the form it proposes takes the handle of the read it names
             let changes = args(
                 &[(
                     "changes",
-                    format!("[{{\"path\":{},\"lines\":\"A-B\",\"new\":\"…\"}}]", jstr(&rel)),
+                    "[{\"handle\":\"H:…\",\"lines\":\"A-B\",\"new\":\"…\"}]".to_owned(),
                 )],
                 worktree,
             );
@@ -1350,8 +1351,10 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
             };
             format!(
                 "Refused: a project file edited by your edit tool. One call changes many places in many files and \
-                 writes nothing until you commit: {tool} op=edit args={changes} (a handle of a code answer names a \
-                 place too). Then tx op=check and tx op=commit."
+                 writes nothing until you commit: {tool} op=edit args={changes}. The handle is that of a code answer \
+                 that showed the lines ({}); `lines`, in the file's line numbers, names a part of it, and no `lines` \
+                 the whole. Then tx op=check and tx op=commit.",
+                code_call(cx, "read", &args(&[("path", jstr(&rel))], worktree)),
             )
         }
         "deny-overlay" => {
