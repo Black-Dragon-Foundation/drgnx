@@ -63,6 +63,19 @@ fn answer(
     request: &Value,
     files: &[String],
 ) {
+    hold_answer(b, rt, stub, app, request, files);
+    common::turn(app, b, 1);
+}
+
+/// The answer reaches the editor; no turn runs and no frame is drawn.
+fn hold_answer(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    stub: &Wire,
+    app: &mut App,
+    request: &Value,
+    files: &[String],
+) {
     stub.push(&json!({"id": request["id"], "result": {"files": files}}));
     rt.drive(async {
         stund::timeout(std::time::Duration::from_secs(10), async {
@@ -77,7 +90,6 @@ fn answer(
         .await
         .expect("the answer never reached the UI thread");
     });
-    common::turn(app, b, 1);
 }
 
 fn names(files: &[&str]) -> Vec<String> {
@@ -299,6 +311,20 @@ fn quick_open_over_the_command_palette_starts_with_an_empty_field(b) {
     let third = asked(&rt, &mut stub);
     assert_eq!(third["params"]["query"], json!("h"), "{}", app.palette_text(1));
     assert!(!app.palette_text(1).contains("open"), "{}", app.palette_text(1));
+    (stub, app, rt)
+}
+
+fn enter_right_after_the_answer_runs_a_row_of_the_answer(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, _root) = open(b, &rt, dir.path());
+    let first = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &first, &names(&["old.rs"]));
+    type_keys(&mut app, b, 1, "n");
+    let second = asked(&rt, &mut stub);
+    hold_answer(b, &rt, &stub, &mut app, &second, &names(&["new.rs"]));
+    key(&mut app, b, 1, named(Named::Enter));
+    assert!(opened(&mut app, "new.rs"), "{}", app.window_text(1));
     (stub, app, rt)
 }
 }

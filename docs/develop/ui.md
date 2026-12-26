@@ -388,7 +388,9 @@ does the work with the blocking token (`App::run_keys`, `App::key`). A key goes:
 (`Documents::key`: Tab, a list's keys, a field's Backspace, a field's Up, Down and Enter in a list's group), the keymap
 (`keys::default_keymap`, the profile `vscode`; `App::run_id` is the one place that knows which handler a command id has),
 Enter on the focused block's `press` (`Documents::focus_press`), `1` to `9` on the start page, and last a character as the
-text of a focused field. The focus state is mynd's: a selected row of a list has a surface, and the focus ring when its list
+text of a focused field. A list key, Enter and the wheel first bring a
+filtered or sorted list up to date (`AnyList::pull`): they act on the rows of the text as it is now, also when no frame
+ran since it changed. The focus state is mynd's: a selected row of a list has a surface, and the focus ring when its list
 (or a field of its group) has the focus; a focused block with a `press` has the ring. A block with `autofocus` takes the
 focus of a window that has none.
 

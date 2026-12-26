@@ -142,6 +142,8 @@ impl Documents {
             return false;
         };
         let (list, items) = (*list, items.clone());
+        // the text may have changed since the last frame: the row is one of the list as it is now
+        list.pull(e);
         let Some(key) = self.selection(e, l).or_else(|| list.key_now(e, 0)) else {
             return false;
         };
@@ -178,6 +180,7 @@ impl Documents {
             return false;
         };
         let (list, view) = (*list, *view);
+        list.pull(e);
         let len = list.len_now(e);
         if len == 0 {
             return false;
@@ -290,6 +293,8 @@ impl Documents {
         let Some(Kind::Each { list, .. }) = self.tree.get(l).map(|n| &n.kind) else {
             return;
         };
+        let list = *list;
+        list.pull(e);
         if let Some(k) = list.key_now(e, i) {
             self.select(l, k);
             // a selected row is one the user sees

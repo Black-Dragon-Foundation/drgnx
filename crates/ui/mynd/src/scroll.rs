@@ -116,6 +116,7 @@ impl Documents {
         let Some((b, list)) = found else {
             return false;
         };
+        list.pull(e);
         let len = list.len_now(e);
         let Some(heights) = self.lay.heights.get(&b) else {
             return false;

@@ -525,4 +525,19 @@ fn a_chooser_that_does_not_answer_is_one_notice_that_says_what_to_do(b) {
     assert!(said.iter().any(|n| n.notice.text.contains("drgnx PATH")), "{said:?}");
     (app, rt)
 }
+
+fn a_letter_and_enter_in_one_turn_run_the_row_of_the_new_text(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    key(&mut app, b, W, named(Named::F(1)));
+    crate::common::acts();
+    for c in "minimise".chars() {
+        app.queue_key(W, KeyEvent::ch(c));
+    }
+    app.queue_key(W, named(Named::Enter));
+    crate::common::turn(&mut app, b, W);
+    assert_eq!(crate::common::acts(), [(W, WindowAct::Minimise)]);
+    (app, rt)
+}
 }

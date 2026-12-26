@@ -96,6 +96,13 @@ impl AnyList {
         items
     }
 
+    /// Bring a derived collection (a filter, a sort) up to date outside a formula: before a key or a wheel reads it, as
+    /// the frame that would compute it may not have run since its sources changed.
+    pub fn pull(self, e: &mut crate::engine::Engine) {
+        e.core.touch(e, self.r.cell);
+        e.after();
+    }
+
     /// The collection's length now, read outside a formula (nothing records the read): the layout's look.
     pub fn len_now(self, e: &crate::engine::Engine) -> usize {
         e.core.lists.borrow()[self.r.aux as usize].len()
