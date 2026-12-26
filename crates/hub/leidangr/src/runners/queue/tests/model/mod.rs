@@ -94,23 +94,24 @@ fn model_runs_a_job_to_its_end() {
 // its own records never hold two attempts of the job that live, and the job runs again there after the first one ended
 #[test]
 fn case_a_runner_that_was_away_ends_the_old_attempt_before_it_gets_the_next() {
-    // each machine first runs its health canary, and one that was away for long runs another: x0 starts after it
-    let canary_ends = Op::UnitEnds {
+    // each machine first runs its health canary, and one that was away for long runs another: x0 starts after it. Units are
+    // in launch order: the second canary comes after the x0 that still runs, and is the only one when that x0 was stopped
+    let canary_ends = |nth| Op::UnitEnds {
         r: 0,
-        nth: 0,
+        nth,
         pass: true,
     };
     let trace = run(&[
         Op::Cut(1),
         Op::Submit { mem: 512 },
         Op::Settle,
-        canary_ends.clone(),
+        canary_ends(0),
         Op::Settle,
         Op::Advance(10),
         Op::Settle,
         Op::Away(0),
         Op::Settle,
-        canary_ends,
+        canary_ends(1),
         Op::Settle,
         Op::Advance(10),
         Op::Settle,
