@@ -107,7 +107,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `work.loop-records-need-manager` | no | decides who may write the loop's records |
 | `work.integration-branches` | yes | a team's choice of the branches its merges land in |
 | `work.flake-proof-runs` | yes | how many green runs prove a flake fixed |
-| `workbench.seen-max-calls` | no | how many calls the hub trusts what it told an agent |
+| `workbench.seen-max-calls` | no | how many calls the hub keeps what it told an agent |
 | `workbench.format-command` | no | a command the hub runs on your machine |
 | `workbench.file-rules-command` | no | a command the hub runs on your machine |
 | `merge.coarse-above` | yes | a team's choice of the size above which a merge is judged by lines |
@@ -194,10 +194,10 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
   flake fixed. A failure before then opens it again. Each project has its own value. While the project's settings file
   cannot be read, a green run does not count, and a failure is still kept.
 
-- **`workbench.seen-max-calls`** (default `40`): the hub tells each agent which ranges of code it sent, so that a second
-  `code op=read` of a range that did not change answers one short line. An agent's context may drop old answers with
-  no sign. So a range that was sent this many calls ago (or more) is sent in full again. Every short answer also says
-  how to ask for the full text (`fresh=true`).
+- **`workbench.seen-max-calls`** (default `40`): the hub keeps which ranges of code it sent under each agent key, and
+  drops a range that was sent this many calls ago (or more). A `code op=read` answers the text every time, because the
+  agents of one session share one key ([the workbench](workbench.md)). So an agent's read does not change with this
+  value.
 
 - **`workbench.format-command`** and **`workbench.file-rules-command`** (default none): a command line that `tx check`
   runs over the files that the agent's overlay changed, in the worktree's folder. The format command gets the file's

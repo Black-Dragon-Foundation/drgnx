@@ -68,6 +68,7 @@ pub(crate) fn asked<'a>(args: &Value, ops: &[&'a str]) -> Result<Option<&'a str>
             message: format!("an op of this tool: {}", ops.join(", ")),
         })
 }
+
 /// The type of the property P of the schema ROOT, in a few words: the words of a closed list, `[T]` for a list, the keys
 /// of an object.
 fn kind_of(root: &Value, p: &Value) -> String {

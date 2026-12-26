@@ -22,8 +22,8 @@ const CALL: Duration = Duration::from_secs(120);
 pub const USAGE: &str = "usage: drgnx change edit --session KEY [--root DIR] CHANGES.json\n\
     \x20      drgnx change patch --session KEY [--root DIR] PATCH.txt\n\
     \x20      drgnx change replace|rename|imports|signature|move --session KEY [--root DIR] ARGS.json\n\
-     \x20      drgnx tx check|rebase|discard|status --session KEY [--root DIR] [--path FILE]...\n\
-     \x20      drgnx tx commit --session KEY [--root DIR] --token TOKEN [--message TEXT]";
+    \x20      drgnx tx check|rebase|discard|status --session KEY [--root DIR] [--path FILE]...\n\
+    \x20      drgnx tx commit --session KEY [--root DIR] --token TOKEN [--message TEXT] [--path FILE]...";
 
 #[derive(Debug, PartialEq)]
 pub struct WorkbenchCommand {
