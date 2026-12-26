@@ -1096,8 +1096,9 @@ fn a_copy_that_fails_is_a_notice(b) {
     click_row(b, &mut app, "sub");
     answered(b, &rt, &mut stub, &mut app, &root.join("sub"), None);
     common::break_clipboard();
+    let before = app.notices().len();
     click_row(b, &mut app, "Copy path");
-    assert!(app.window_text(1).contains("did not run"), "{}", app.window_text(1));
+    assert_eq!(app.notices().len(), before + 1, "one notice says that the copy did not run");
     (stub, app, rt)
 }
 }

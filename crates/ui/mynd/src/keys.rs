@@ -182,7 +182,7 @@ impl Documents {
         if len == 0 {
             return false;
         }
-        let (first, count) = e.peek(view);
+        let (_, count) = e.peek(view);
         let page = count.max(1);
         // with no selection the first row is drawn as the selected one: the keys move from it
         let cur = self

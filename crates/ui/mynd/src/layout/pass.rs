@@ -878,12 +878,9 @@ impl<'a> Pass<'a> {
             if under > 0.0 {
                 off += under;
             }
-            while off > 0.0 && a > 0 {
-                a -= 1;
-                off -= h_of(a).max(1.0);
-            }
-            if a == 0 {
-                off = off.min(0.0);
+            // the first row would stand below the top: the list starts there
+            if off - sum(0, a) > 0.0 {
+                (a, off) = (0, 0.0);
             }
             if (a, off) != was
                 && let Some(key) = list.key_now(self.e, a)
