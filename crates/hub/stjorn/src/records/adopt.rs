@@ -13,6 +13,7 @@ use norn::recorded;
 use norn::store::CoordDb;
 use saga::record::{self, ParseProblem};
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use urdr::graph::{Class, TxMeta};
 
@@ -24,6 +25,10 @@ pub struct Adopted {
     pub pieces: u64,
     /// The keys of a memory file's header that the record does not keep.
     pub not_kept: Vec<String>,
+    /// The ids of the records that the file makes, changes and retires.
+    pub created: Vec<String>,
+    pub updated: Vec<String>,
+    pub retired: Vec<String>,
 }
 
 impl From<Adopted> for runstav::methods::records::AdoptedFile {
@@ -33,6 +38,9 @@ impl From<Adopted> for runstav::methods::records::AdoptedFile {
             entity: a.entity,
             pieces: a.pieces,
             not_kept: a.not_kept,
+            created: a.created,
+            updated: a.updated,
+            retired: a.retired,
         }
     }
 }
@@ -99,16 +107,96 @@ pub async fn adopt(
     ledgers: bool,
 ) -> villa::Result<AdoptReport> {
     let mut report = AdoptReport::default();
+    // the records that an earlier file of this run writes: a dry run writes nothing, so both runs ask this
+    let mut claimed = BTreeSet::new();
     for path in paths {
+        let one = Run {
+            lane,
+            db,
+            root,
+            dry_run,
+            ledgers,
+        };
+        if let Err(e) = one.file(path, &mut claimed, &mut report).await {
+            // the report of the files before this one is not lost
+            report.problems.push(whole(path, format!("failed: {e}")));
+        }
+    }
+    Ok(report)
+}
+
+/// Why SEEN's records are another file's in this run; none when they are not.
+fn taken(seen: &structure::Foreseen, claimed: &BTreeSet<String>) -> Option<String> {
+    let other: Vec<&str> = seen
+        .ids
+        .iter()
+        .filter(|id| claimed.contains(*id))
+        .map(String::as_str)
+        .collect();
+    (!other.is_empty()).then(|| {
+        format!(
+            "left out: another file of this run writes the records {}",
+            other.join(", ")
+        )
+    })
+}
+
+/// The time that the records are compared with: the file's last change, or the last move of its mirror when that is
+/// earlier (seconds since the epoch).
+async fn time_of(db: &CoordDb, path: &Path) -> villa::Result<f64> {
+    let changed = eitri::fs::metadata_async(path)
+        .await
+        .and_then(|m| m.modified())?;
+    let changed = changed
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let shown = path.to_string_lossy().into_owned();
+    let mirrored: Option<f64> = db
+        .read(move |c| {
+            Ok(
+                c.query_row("select max(at) from mirror where path = ?1", [shown], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+        .await
+        .map_err(|e| villa_err(fail(e)))?;
+    Ok(mirrored.map_or(changed, |at| changed.min(at)))
+}
+
+/// What one run of the adoption works with.
+struct Run<'a> {
+    lane: &'a super::mirror::MirrorLane,
+    db: &'a CoordDb,
+    root: &'a Path,
+    dry_run: bool,
+    ledgers: bool,
+}
+
+impl Run<'_> {
+    /// The file at PATH adopted, or named in REPORT with why not. CLAIMED gains the records that it writes.
+    async fn file(
+        &self,
+        path: &PathBuf,
+        claimed: &mut BTreeSet<String>,
+        report: &mut AdoptReport,
+    ) -> villa::Result<()> {
+        let Run {
+            lane,
+            db,
+            root,
+            dry_run,
+            ledgers,
+        } = *self;
         if !path.starts_with(root) {
             report
                 .problems
                 .push(whole(path, format!("not under {}", root.display())));
-            continue;
+            return Ok(());
         }
         if let Some(why) = lane.refusal(path).await? {
             report.problems.push(whole(path, why));
-            continue;
+            return Ok(());
         }
         let ledger_name = path
             .file_name()
@@ -121,7 +209,7 @@ pub async fn adopt(
                  (`drgnx records adopt --ledgers`)"
                     .into(),
             ));
-            continue;
+            return Ok(());
         }
         // a memory file or a research file: one record per file (and the research's sources and findings), then a mirror
         if let Some(row_kind) = super::memories::mirror_kind_of(root, path) {
@@ -129,13 +217,25 @@ pub async fn adopt(
                 Ok(t) => t,
                 Err(e) => {
                     report.problems.push(whole(path, e.to_string()));
-                    continue;
+                    return Ok(());
                 }
             };
             let found = super::memories::problems(row_kind, path, &text);
             if !found.is_empty() {
                 report.problems.extend(found);
-                continue;
+                return Ok(());
+            }
+            let since = time_of(db, path).await?;
+            let seen = match super::memories::foresee(db, path, row_kind, &text, since).await {
+                Ok(seen) => seen,
+                Err(e) => {
+                    report.problems.push(left_out(path, e)?);
+                    return Ok(());
+                }
+            };
+            if let Some(why) = taken(&seen, claimed).or_else(|| structure::kept_out(&seen)) {
+                report.problems.push(whole(path, why));
+                return Ok(());
             }
             let not_kept = super::memories::not_kept(row_kind, &text);
             let keep = !dry_run;
@@ -145,7 +245,7 @@ pub async fn adopt(
                 Ok(made) => made,
                 Err(e) => {
                     report.problems.push(left_out(path, e)?);
-                    continue;
+                    return Ok(());
                 }
             };
             report.adopted.push(Adopted {
@@ -153,34 +253,37 @@ pub async fn adopt(
                 entity: keep.then_some(made.entity),
                 pieces: if keep { made.pieces } else { 0 },
                 not_kept,
+                created: seen.created,
+                updated: seen.updated,
+                retired: seen.retired,
             });
-            continue;
+            claimed.extend(seen.ids);
+            return Ok(());
         }
         let Some(kind) = structure::kind_by_path(path) else {
             report.problems.push(whole(
                 path,
                 "not a plan, spec or decision record (by its path)".into(),
             ));
-            continue;
+            return Ok(());
         };
         let text = match eitri::fs::read_to_string_async(path).await {
             Ok(t) => t,
             Err(e) => {
                 report.problems.push(whole(path, e.to_string()));
-                continue;
+                return Ok(());
             }
         };
         let found = problems(kind, path, &text);
         if !found.is_empty() {
             report.problems.extend(found);
-            continue;
+            return Ok(());
         }
-        if structure::all_deleted(db, path, kind, &text).await? {
-            report.problems.push(whole(
-                path,
-                "left out: its records are deleted, and a deleted record is not made again".into(),
-            ));
-            continue;
+        let since = time_of(db, path).await?;
+        let seen = structure::foresee(db, path, kind, &text, since).await?;
+        if let Some(why) = taken(&seen, claimed).or_else(|| structure::kept_out(&seen)) {
+            report.problems.push(whole(path, why));
+            return Ok(());
         }
         let applied = structure::apply_or_rehearse(
             db,
@@ -193,7 +296,7 @@ pub async fn adopt(
         .await;
         if let Err(e) = applied {
             report.problems.push(left_out(path, e)?);
-            continue;
+            return Ok(());
         }
         if dry_run {
             report.adopted.push(Adopted {
@@ -201,8 +304,12 @@ pub async fn adopt(
                 entity: None,
                 pieces: 0,
                 not_kept: Vec::new(),
+                created: seen.created,
+                updated: seen.updated,
+                retired: seen.retired,
             });
-            continue;
+            claimed.extend(seen.ids);
+            return Ok(());
         }
         let live = pieces(db, path).await.map_err(villa_err)?;
         let ledger = kind == RecordKind::Ledgers;
@@ -265,9 +372,13 @@ pub async fn adopt(
             entity: head,
             pieces: live.len() as u64,
             not_kept: Vec::new(),
+            created: seen.created,
+            updated: seen.updated,
+            retired: seen.retired,
         });
+        claimed.extend(seen.ids);
+        Ok(())
     }
-    Ok(report)
 }
 
 /// Whether the file at PATH is a mirror (a row that is not detached).

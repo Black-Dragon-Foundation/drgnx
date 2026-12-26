@@ -501,3 +501,114 @@ fn a_plan_whose_records_are_deleted_is_left_out_of_both_runs() {
         }
     })
 }
+
+/// The mtime of the file at PATH set to an hour before now: the file is older than any record made in this test.
+pub(crate) async fn backdate(path: &Path) {
+    let hour = std::time::Duration::from_secs(3600);
+    let before = eitri::fs::metadata_async(path)
+        .await
+        .unwrap()
+        .modified()
+        .unwrap()
+        - hour;
+    eitri::open_existing_async(path)
+        .await
+        .map_err(std::io::Error::from)
+        .unwrap()
+        .set_modified(before)
+        .unwrap();
+}
+
+/// PATH, adopted or rehearsed: nothing is adopted, one problem names PIECE and says WHY, and the file keeps TEXT.
+async fn left_alone(f: &Fix, p: &Path, text: &str, piece: &str, why: &str) {
+    for dry in [true, false] {
+        let r = adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &f.root,
+            &[p.to_path_buf()],
+            dry,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(r.adopted.is_empty(), "dry {dry}: {:?}", r.adopted);
+        assert_eq!(r.problems.len(), 1, "dry {dry}: {:?}", r.problems);
+        let said = &r.problems[0].message;
+        assert!(said.contains(why) && said.contains(piece), "{said}");
+        assert_eq!(eitri::fs::read_to_string_async(p).await.unwrap(), text);
+    }
+}
+
+/// SMALL at `w.md` with its records made and no mirror, as the import of the docs leaves a plan.
+async fn imported(f: &Fix) -> PathBuf {
+    let p = put(f, "docs/plans/drgnx/w.md", SMALL).await;
+    let meta = TxMeta::new("user", Class::User, "test");
+    crate::records::structure::apply_text(&f.db, &p, SMALL, meta)
+        .await
+        .unwrap();
+    p
+}
+
+#[test]
+fn a_plan_with_a_deleted_task_keeps_its_file_and_both_runs_name_the_task() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = imported(&f).await;
+        let id = task_id(&f, &p, "2").await;
+        let gone = id.clone();
+        f.db.write(TxMeta::new("user", Class::User, "test"), move |tx| {
+            let n = entity::by_id(tx.sql(), &gone)?
+                .ok_or_else(|| norn::store::CoordError::Refused("no piece".into()))?
+                .n;
+            norn::recorded::retire(tx, n)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        left_alone(&f, &p, SMALL, &id, "deleted").await;
+    })
+}
+
+#[test]
+fn a_record_newer_than_the_plan_file_is_not_overwritten() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = imported(&f).await;
+        backdate(&p).await;
+        set_status(&f, &p, "2", "done").await;
+        let id = task_id(&f, &p, "2").await;
+        left_alone(&f, &p, SMALL, &id, "newer").await;
+        assert_eq!(status(&f, &p, "2").await, "done");
+    })
+}
+
+/// The guard of the rule: a file that was edited after its records were made is taken.
+#[test]
+fn a_file_newer_than_its_records_is_adopted() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = imported(&f).await;
+        let edited = SMALL.replace("Task 2: b", "Task 2: c");
+        eitri::fs::write_async(&p, edited).await.unwrap();
+        let hour = std::time::Duration::from_secs(3600);
+        let later = eitri::fs::metadata_async(&p)
+            .await
+            .unwrap()
+            .modified()
+            .unwrap()
+            + hour;
+        eitri::open_existing_async(&p)
+            .await
+            .map_err(std::io::Error::from)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        adopted(
+            &f,
+            "docs/plans/drgnx/w.md",
+            &SMALL.replace("Task 2: b", "Task 2: c"),
+        )
+        .await;
+    })
+}

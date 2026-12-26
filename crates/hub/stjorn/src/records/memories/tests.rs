@@ -2,7 +2,7 @@
 //! test-pattern: D (a temp org folder and work.db; the records as the hub reads them).
 
 use super::*;
-use crate::records::adopt::tests::{one, put};
+use crate::records::adopt::tests::{backdate, one, put};
 use crate::records::fixture::{Fix, fixed};
 use crate::records::{adopt::adopt, adopt::mirror_refusal};
 use serde_json::json;
@@ -484,5 +484,34 @@ fn a_dry_run_names_each_file_the_real_run_leaves_out_and_why() {
         let real = run(false, &paths).await;
         assert_eq!(real.as_ref().map(outcome), Ok((adopted, left_out)));
         assert_eq!(count(&f, "memory").await, "2");
+    })
+}
+
+#[test]
+fn a_memory_record_newer_than_its_file_is_not_overwritten() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let rel = "kb/memory/desktop-builder.md";
+        let newer = FACT.replace("slow link", "fast link");
+        let (p, r) = adopt_one(&f, rel, &newer).await;
+        assert_eq!(r.adopted.len(), 1, "{r:?}");
+        let old = put(&f, rel, FACT).await;
+        backdate(&old).await;
+        for dry in [true, false] {
+            let r = adopt(
+                f.mirrors.lane(),
+                &f.db,
+                &f.root,
+                std::slice::from_ref(&p),
+                dry,
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(r.adopted.is_empty(), "dry {dry}: {:?}", r.adopted);
+            assert!(r.problems[0].message.contains("newer"), "{:?}", r.problems);
+        }
+        let body = one(&f, "select body from entity where kind = 'memory'", vec![]).await;
+        assert!(body.contains("fast link"), "{body}");
     })
 }

@@ -16,7 +16,7 @@ use saga::memory::Front;
 use saga::record::ParseProblem;
 
 use super::mirror::MirrorLane;
-use super::structure::villa_of;
+use super::structure::{Foreseen, changed_after, villa_of};
 use crate::coord::fail;
 
 /// The row kind of a memory's mirror.
@@ -243,6 +243,63 @@ pub(super) fn text_of(
 pub(super) struct Made {
     pub entity: String,
     pub pieces: u64,
+}
+
+/// The [`Foreseen`] of TEXT, the memory or research file at PATH; SINCE is the time of the file.
+pub(super) async fn foresee(
+    db: &CoordDb,
+    path: &Path,
+    kind: &str,
+    text: &str,
+    since: f64,
+) -> villa::Result<Foreseen> {
+    let shown = path.to_string_lossy().into_owned();
+    let first = |p: Vec<ParseProblem>| {
+        villa::Error::invalid(p.first().map(ToString::to_string).unwrap_or_default())
+    };
+    // the id, and for a memory what it would hold
+    let (id, fields) = if kind == MEMORY {
+        let parsed = saga::memory::parse_memory(text, &shown).map_err(first)?;
+        let f = memory_fields(&parsed).map_err(villa::Error::invalid)?;
+        (mem::memory_id(&f.scope, &f.name), Some(f))
+    } else {
+        let parsed = saga::research::parse_research(text, &shown).map_err(first)?;
+        (res::research_id(&Scope::Org, &parsed.title), None)
+    };
+    db.read(move |c| {
+        let mut out = Foreseen {
+            ids: vec![id.clone()],
+            ..Default::default()
+        };
+        // the record of this memory, when it holds what the file holds: nothing to write
+        let held = match &fields {
+            Some(f) => mem::find(c, &f.scope, &f.name).map_err(co)?.map(|cur| {
+                let same = cur.fields.description == f.description
+                    && cur.fields.body == f.body
+                    && cur.fields.mem_type == f.mem_type
+                    && cur.state.is_active();
+                (cur.id, same)
+            }),
+            None => Some((id.clone(), false)),
+        };
+        let row = match &held {
+            Some((id, _)) => urdr::graph::entity::by_id(c, id)?.filter(|e| e.retired_tx.is_none()),
+            None => None,
+        };
+        match (held, row) {
+            (Some((_, true)), _) => {}
+            (Some((id, false)), Some(e)) => {
+                if changed_after(c, e.n, since)? {
+                    out.newer.push(id.clone());
+                }
+                out.updated.push(id);
+            }
+            _ => out.created.push(id),
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| villa_of(fail(e)))
 }
 
 /// The memory or research file at PATH (TEXT, already checked) adopted: its records written, its file a mirror, in

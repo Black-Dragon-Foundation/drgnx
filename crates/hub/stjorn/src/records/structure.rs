@@ -151,31 +151,113 @@ pub(super) fn kind_by_path(file: &Path) -> Option<RecordKind> {
     }
 }
 
-/// Whether every piece that TEXT of FILE makes is deleted in the graph, and FILE has none left: the user deleted its
-/// records, so it is not adopted again.
-pub(super) async fn all_deleted(
+/// What adopting one file does to the records, read before it is done: the real run and the dry run both decide by it.
+#[derive(Debug, Default)]
+pub(super) struct Foreseen {
+    /// The ids of the file's records.
+    pub ids: Vec<String>,
+    pub created: Vec<String>,
+    pub updated: Vec<String>,
+    pub retired: Vec<String>,
+    /// Pieces of the file that the graph holds as deleted: a deleted record is not made again, and the first mirror
+    /// render would drop their text.
+    pub deleted: Vec<String>,
+    /// Records that the file would change or retire, and that changed after it: its text is the older one.
+    pub newer: Vec<String>,
+}
+
+/// Why the records of FORESEEN keep its file from being adopted; none when nothing does.
+pub(super) fn kept_out(f: &Foreseen) -> Option<String> {
+    let mut why = Vec::new();
+    if !f.deleted.is_empty() {
+        why.push(format!(
+            "its records {} are deleted, and a deleted record is not made again",
+            f.deleted.join(", ")
+        ));
+    }
+    if !f.newer.is_empty() {
+        why.push(format!(
+            "the records {} are newer than the file or changed since its last mirror, and are not overwritten",
+            f.newer.join(", ")
+        ));
+    }
+    (!why.is_empty()).then(|| format!("left out: {}", why.join("; ")))
+}
+
+/// Whether the record N changed after SINCE (seconds since the epoch).
+pub(super) fn changed_after(
+    c: &urdr::Connection,
+    n: i64,
+    since: f64,
+) -> Result<bool, urdr::SqliteError> {
+    c.query_row(
+        "select t.at > ?2 from entity e join tx t on t.id = e.updated_tx where e.n = ?1",
+        (n, since),
+        |r| r.get(0),
+    )
+}
+
+/// The [`Foreseen`] of TEXT, the file of KIND at FILE, against the records as they are; SINCE is the time of the file.
+pub(super) async fn foresee(
     db: &CoordDb,
     file: &Path,
     kind: RecordKind,
     text: &str,
-) -> villa::Result<bool> {
-    if !super::pieces(db, file).await.map_err(villa_of)?.is_empty() {
-        return Ok(false);
-    }
-    let ops = ops_of(kind, file, text, &[])?;
-    if ops.is_empty() {
-        return Ok(false);
-    }
+    since: f64,
+) -> villa::Result<Foreseen> {
+    let live = super::pieces(db, file).await.map_err(villa_of)?;
+    let ops = ops_of(kind, file, text, &live)?;
+    let data = pieces_data(&ops, &live, file, kind);
     db.read(move |c| {
+        let mut out = Foreseen {
+            ids: ops.iter().map(|o| o.id.clone()).collect(),
+            ..Default::default()
+        };
         for op in &ops {
-            if !urdr::graph::entity::by_id(c, &op.id)?.is_some_and(|e| e.retired_tx.is_some()) {
-                return Ok(false);
+            if urdr::graph::entity::by_id(c, &op.id)?.is_some_and(|e| e.retired_tx.is_some()) {
+                out.deleted.push(op.id.clone());
             }
         }
-        Ok(true)
+        for act in diff(c, &ops, &data)? {
+            let (n, id) = match act {
+                Act::Create(i) => {
+                    out.created.push(ops[i].id.clone());
+                    continue;
+                }
+                Act::Update(n, i) => {
+                    out.updated.push(ops[i].id.clone());
+                    (n, ops[i].id.clone())
+                }
+                Act::Retire(n, id) => {
+                    out.retired.push(id.clone());
+                    (n, id)
+                }
+            };
+            if changed_after(c, n, since)? {
+                out.newer.push(id);
+            }
+        }
+        Ok(out)
     })
     .await
     .map_err(coord)
+}
+
+/// The data of each piece of OPS, as the write stores it.
+fn pieces_data(ops: &[GraphOp], live: &[Piece], file: &Path, kind: RecordKind) -> Vec<Value> {
+    // a mirror's pieces keep its mark (`records.mirror`), new ones get it
+    let mirror = live
+        .iter()
+        .any(|p| p.data["records"]["mirror"] == json!(true));
+    ops.iter()
+        .map(|o| {
+            let mut d = data_of(o, file, kind);
+            if mirror {
+                d["records"]["mirror"] = json!(true);
+            }
+            d
+        })
+        .collect()
 }
 
 /// [`apply_text`] for a file of KIND.
@@ -201,20 +283,7 @@ pub(super) async fn apply_or_rehearse(
 ) -> villa::Result<Applied> {
     let live = super::pieces(db, file).await.map_err(villa_of)?;
     let ops = ops_of(kind, file, text, &live)?;
-    // a mirror's pieces keep its mark (`records.mirror`), new ones get it
-    let mirror = live
-        .iter()
-        .any(|p| p.data["records"]["mirror"] == json!(true));
-    let data: Vec<Value> = ops
-        .iter()
-        .map(|o| {
-            let mut d = data_of(o, file, kind);
-            if mirror {
-                d["records"]["mirror"] = json!(true);
-            }
-            d
-        })
-        .collect();
+    let data = pieces_data(&ops, &live, file, kind);
     let class = meta.class;
     let (ops, data) = (Arc::new(ops), Arc::new(data));
     // read first: a write with nothing to do would still add a `tx` row
