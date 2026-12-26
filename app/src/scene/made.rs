@@ -147,7 +147,8 @@ fn explorer(app: &mut App, name: &str) {
             }
         }
         if name == "explorer-filter" {
-            x.set_filter(&mut app.engine, "rs");
+            // the field shows; the text is typed after the first frame, as the user types it
+            x.start_filter();
         }
         // the Explorer takes this from the cell when there is a link, and a scene's app has none: put in here
         if away.is_some() {

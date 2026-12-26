@@ -32,7 +32,10 @@ fn left(ui: &mut Ui) {
                 icon(ui, "folder");
                 ui.label(name).cut();
                 ui.spacer();
+                // the three git letters, so that each is seen on each surface
                 ui.label("M").colour(T::Warn);
+                ui.label("U").colour(T::Ok);
+                ui.label("D").colour(T::Error);
             });
             state(&mut row, s);
         }

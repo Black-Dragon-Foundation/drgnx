@@ -229,6 +229,13 @@ pub fn render(
             app.key(b, WINDOW, lykill::KeyEvent::ch(c));
         }
     }
+    if name == "explorer-filter" {
+        // the filter's field takes the focus at the first frame, and typing selects the first file that passes
+        app.scene_frame(b, WINDOW, &theme)?;
+        for c in "rs".chars() {
+            app.key(b, WINDOW, lykill::KeyEvent::ch(c));
+        }
+    }
     // a selected row or a focused button: the first frame places the blocks, then the focus goes where the scene says
     let row = name == "explorer-selected" || name.starts_with("explorer-away-");
     if row || name == "explorer-focus" {
