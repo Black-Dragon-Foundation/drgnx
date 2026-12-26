@@ -138,8 +138,8 @@ left a log of 34 GB. So a commit that leaves the log at the limit asks for a cut
   is left, a question is on an older state, and the try ends there. Else its `TRUNCATE` waits 5 ms at most (`CUT_GLANCE`).
   When the holder stands still while all questions of before have ended, it is a reader in another process, and the tries
   end. A question or a write of the hub that ran during the `TRUNCATE` is never taken for one.
-- When questions follow each other without a gap, no try succeeds, and the log grows until a gap comes (5 ms is enough on a
-  usual SSD). The hub's log counts it: "cuts of the log failed because questions left no gap", with the number of cuts
+- When questions follow each other without a gap, no try succeeds, and the log grows until a gap comes. On a usual SSD, with
+  questions of 60 ms, a gap of 20 ms was enough at once and one of 5 ms was not. The hub's log counts it: "cuts of the log failed because questions left no gap", with the number of cuts
   (`failed`) and the largest size (`largest`), at the 1st, 2nd, 4th, 8th … cut and when the log is cut at last.
 - A reader in another process gives no event. The next cut is asked when the log has grown by a quarter of its limit
   (16 MiB), and so it is after an error of the disk. So the log has no upper bound while that reader stays open: it grows by
