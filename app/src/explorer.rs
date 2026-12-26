@@ -631,7 +631,8 @@ impl Explorer {
         }
     }
 
-    fn open_folder(&mut self, dir: PathBuf) {
+    /// Open DIR: it is listed once, then watched.
+    pub(crate) fn open_folder(&mut self, dir: PathBuf) {
         if !self.open.insert(dir.clone()) {
             return;
         }

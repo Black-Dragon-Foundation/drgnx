@@ -1,0 +1,132 @@
+//! The made-up state of the `start` and `explorer` scenes, put into the app's own stores (the hub's answers as the link
+//! would post them): nothing is read from disk and no hub is asked.
+
+use crate::explorer::Item;
+use crate::frame::App;
+use crate::index::View;
+use crate::project::Project;
+use runstav::methods::hub::{EmbedderState, EmbedderStatus};
+use runstav::methods::search::{Device, IndexState, PauseWhy};
+use std::path::PathBuf;
+
+/// The project of the `explorer` scenes. It is a name only.
+const ROOT: &str = "/projects/aurora";
+
+/// A hub that answers, with no detail a scene shows.
+fn ready() -> villa::Result<erindi::State> {
+    let hello = serde_json::from_value(serde_json::json!({"proto": 1, "proto_min": 1}))
+        .map_err(|e| villa::Error::internal("The scene's hello is not one.").with_source(e))?;
+    Ok(erindi::State::Ready {
+        hello: Box::new(hello),
+    })
+}
+
+/// Put the state of the scene NAME into APP.
+pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
+    let hub = ready()?;
+    app.hub_state.set(&mut app.engine, hub);
+    if name.starts_with("start") {
+        start(app, name);
+    } else {
+        explorer(app, name);
+    }
+    app.sync_chrome();
+    Ok(())
+}
+
+/// The start page: three recent projects, one of them gone, and the embedder of NAME.
+fn start(app: &mut App, name: &str) {
+    let roots =
+        ["aurora", "harbour-tools", "old-notes"].map(|n| PathBuf::from("/projects").join(n));
+    let embedder = match name {
+        "start-ready" => EmbedderStatus {
+            state: EmbedderState::Running,
+            device: Some(Device {
+                kind: "gpu".into(),
+                name: "CUDA0".into(),
+                why: String::new(),
+            }),
+            why: None,
+            fallback: None,
+        },
+        "start-waiting" => EmbedderStatus {
+            state: EmbedderState::Waiting,
+            device: None,
+            why: Some("the model is being downloaded.".into()),
+            fallback: None,
+        },
+        _ => EmbedderStatus {
+            state: EmbedderState::None,
+            device: None,
+            why: Some("No GPU with Vulkan or CUDA was found.".into()),
+            fallback: None,
+        },
+    };
+    app.embedder = Some(embedder);
+}
+
+fn item(name: &str, folder: bool, git: &str) -> Item {
+    Item {
+        name: name.into(),
+        folder,
+        git: git.into(),
+    }
+}
+
+/// A project with its Explorer, and its index in the state of NAME.
+fn explorer(app: &mut App, name: &str) {
+    let root = PathBuf::from(ROOT);
+    app.project = Some(Project::unread(root.clone()));
+    app.open_explorer();
+    let folders = [
+        (
+            root.clone(),
+            vec![
+                item("assets", true, ""),
+                item("docs", true, ""),
+                item("src", true, "modified"),
+                item(
+                    "a-file-with-a-name-far-too-long-for-the-width-of-the-explorer-card.rs",
+                    false,
+                    "untracked",
+                ),
+                item("Cargo.toml", false, "modified"),
+                item("README.md", false, ""),
+            ],
+        ),
+        (root.join("docs"), Vec::new()),
+        (
+            root.join("src"),
+            vec![
+                item("lib.rs", false, ""),
+                item("main.rs", false, "modified"),
+            ],
+        ),
+    ];
+    if let Some(x) = app.explorer.as_mut() {
+        for (dir, entries) in folders {
+            x.open_folder(dir.clone());
+            let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+            x.listed(dir, Ok((entries, total)));
+        }
+        x.sync(&mut app.engine);
+    }
+    let state = match name {
+        "explorer-at-work" => IndexState::Running,
+        "explorer-paused" => IndexState::Paused {
+            why: PauseWhy::User,
+            text: String::new(),
+        },
+        _ => IndexState::Idle,
+    };
+    app.held.accept(
+        &mut app.engine,
+        View {
+            root: ROOT.into(),
+            state,
+            files: 1_248,
+            chunks: 9_310,
+            version: None,
+        },
+    );
+}

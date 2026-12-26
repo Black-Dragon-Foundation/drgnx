@@ -56,6 +56,11 @@ impl Project {
         })
     }
 
+    /// A project of ROOT that nothing was read of: a scene's (`drgnx scene`), where the listing is made up.
+    pub(crate) fn unread(root: PathBuf) -> Project {
+        Project { root, file: None }
+    }
+
     /// The project's folder.
     pub fn root(&self) -> &Path {
         &self.root

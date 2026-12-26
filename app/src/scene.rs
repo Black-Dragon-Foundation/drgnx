@@ -5,6 +5,8 @@
 //! the shipped chrome parts) and the same compose puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a
 //! statement about the live window. The scenes are the window scene and the palette scene, one per theme.
 
+mod made;
+
 use crate::frame::App;
 use glitnir::backing::Backing;
 use glitnir::committed::Committed;
@@ -16,15 +18,23 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-/// The scenes, each with the theme it shows. A `window` scene is the editor with no project; a `palette` scene is the same
-/// window with the palette open over it and [`PALETTE_QUERY`] typed.
-pub const SCENES: [(&str, &str); 6] = [
+/// The scenes, each with the theme it shows. A `window` scene is the editor with no project and a hub that is not there; a
+/// `palette` scene is the same window with the palette open over it and [`PALETTE_QUERY`] typed. A `start` scene is the
+/// start page of a hub that answers, with recent projects and what indexing runs on. An `explorer` scene is a project
+/// with its Explorer (folders, a long name, change marks, an empty folder) and the index in the state of the name.
+pub const SCENES: [(&str, &str); 12] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
     ("palette-dark", "dark"),
     ("palette-light", "light"),
     ("palette-hc", "high-contrast"),
+    ("start-ready", "dark"),
+    ("start-waiting", "dark"),
+    ("start-no-gpu", "dark"),
+    ("explorer-ready", "dark"),
+    ("explorer-at-work", "dark"),
+    ("explorer-paused", "dark"),
 ];
 
 /// What a `palette` scene has typed in the palette's field.
@@ -132,26 +142,37 @@ pub fn render(
         ..Scale::default()
     };
     let size = (Lp(SIZE.0 as f32).to_px(&s).0, Lp(SIZE.1 as f32).to_px(&s).0);
-    // the live window's frame function and compose: the editor with no project, its shipped chrome and the shipped fonts,
-    // and a hub that is not there (the live editor of the same look dials one that is not there), so that the start page's
-    // hub line and the status bar's hub segment say what the live window says
+    // the live window's frame function and compose, with its shipped chrome and the shipped fonts.
     let rt = saman::Executor::new(1)
         .map_err(|e| villa::Error::internal("The scene's pool did not start.").with_source(e))?;
-    let pool = rt.handle();
-    let hub = erindi::Hub::open_at(
-        PathBuf::from("/nonexistent-drgnx-scene/hub.sock"),
-        erindi::Opts::default(),
-        &pool,
-    );
-    let mut app = App::with_hub(b, hub, pool)?;
-    // the link's first failure comes at once: wait for it (5 s at most), so that the frame holds the hub's state
-    let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
-    while app.hub_state().is_some_and(|s| s.failure().is_none()) && stund::Instant::now() < deadline
-    {
-        app.poll_hub(b)?;
-        stund::sleep_blocking(std::time::Duration::from_millis(10));
-    }
+    let made_up = name.starts_with("start") || name.starts_with("explorer");
+    let mut app = if made_up {
+        // the state is set by hand: no hub, nothing read from disk
+        App::new(b)?
+    } else {
+        // a hub that is not there (the live editor of the same look dials one that is not there), so that the start
+        // page's hub line and the status bar's hub segment say what the live window says
+        let pool = rt.handle();
+        let hub = erindi::Hub::open_at(
+            PathBuf::from("/nonexistent-drgnx-scene/hub.sock"),
+            erindi::Opts::default(),
+            &pool,
+        );
+        let mut app = App::with_hub(b, hub, pool)?;
+        // the link's first failure comes at once: wait for it (5 s at most), so that the frame holds the hub's state
+        let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
+        while app.hub_state().is_some_and(|s| s.failure().is_none())
+            && stund::Instant::now() < deadline
+        {
+            app.poll_hub(b)?;
+            stund::sleep_blocking(std::time::Duration::from_millis(10));
+        }
+        app
+    };
     app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
+    if made_up {
+        made::state(&mut app, name)?;
+    }
     if name.starts_with("palette") {
         // the palette opens, its field takes the focus at the first frame, and the query is typed as the keys come
         app.palette_open(WINDOW, crate::palette::Mode::Commands);

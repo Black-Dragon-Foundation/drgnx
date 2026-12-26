@@ -63,6 +63,26 @@ fn every_scene_renders_at_s1_and_s2() {
     .unwrap();
 }
 
+/// The made-up scenes say their state in the frame's text.
+#[test]
+fn a_start_or_explorer_scene_shows_its_state() {
+    saman::entry(|b| {
+        for (name, shown) in [
+            ("start-ready", "Indexing runs on the GPU"),
+            ("start-waiting", "Indexing waits for its engine"),
+            ("start-no-gpu", "No GPU for indexing"),
+            ("explorer-ready", "index idle"),
+            ("explorer-at-work", "index running"),
+            ("explorer-paused", "index paused"),
+            ("explorer-ready", "main.rs"),
+            ("explorer-ready", "docs"),
+        ] {
+            let text = render(b, name, 1, None).unwrap().facts["text"].to_string();
+            assert!(text.contains(shown), "{name} does not say {shown}: {text}");
+        }
+    })
+    .unwrap();
+}
 #[test]
 fn a_scene_takes_its_theme_from_its_name_or_the_option() {
     saman::entry(|b| {
