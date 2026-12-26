@@ -109,6 +109,83 @@ fn widths_flow_down_heights_flow_up() {
 }
 
 #[test]
+fn a_when_in_a_row_lays_its_blocks_along_the_row() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let ids = Rc::new(Cell::new([None::<BlockId>; 3]));
+        let mut docs = Documents::new();
+        let out = ids.clone();
+        docs.register("row", move |ui, _| {
+            let got = Rc::new(Cell::new([None::<BlockId>; 3]));
+            let inner = got.clone();
+            let first = ui.row(|ui| {
+                let inner = inner.clone();
+                ui.when(
+                    |_| true,
+                    move |ui| {
+                        let a = ui.label("a").id();
+                        let b = ui.label("b").id();
+                        inner.set([None, Some(a), Some(b)]);
+                    },
+                );
+            });
+            let first = first.id();
+            out.set([Some(first), got.get()[1], got.get()[2]]);
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "row", Args::new(), at(800.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let boxes = docs.boxes(docs.root(i).expect("a root"));
+        let at_text = |t: &str| {
+            boxes
+                .iter()
+                .find(|x| x.text == t)
+                .map(|x| x.rect)
+                .expect("placed")
+        };
+        let (a, b) = (at_text("a"), at_text("b"));
+        assert_eq!(a.y, b.y, "one line");
+        assert!(b.x.0 >= a.x.0 + a.w.0, "side by side: {a:?} {b:?}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_cut_text_gives_up_width_so_the_row_holds_it() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("cut", move |ui, _| {
+            ui.row(|ui| {
+                ui.label("a name far too long for a row of one hundred and twenty")
+                    .cut();
+                ui.spacer();
+                ui.label("M").width(Lp(20.0));
+            })
+            .width(Lp(120.0));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "cut", Args::new(), at(800.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let boxes = docs.boxes(docs.root(i).expect("a root"));
+        let mark = boxes.iter().find(|x| x.text == "M").expect("the mark");
+        let name = boxes
+            .iter()
+            .find(|x| x.text.starts_with("a name"))
+            .expect("the name");
+        assert!(name.rect.x.0 + name.rect.w.0 <= mark.rect.x.0);
+        assert!(mark.rect.x.0 + mark.rect.w.0 <= 120.0, "the mark stays in");
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_change_inside_a_fixed_pane_lays_out_nothing_outside() {
     saman::entry(|b2| {
         let (_sb, mut e) = engine();

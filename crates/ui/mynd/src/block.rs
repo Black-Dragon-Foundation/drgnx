@@ -256,6 +256,10 @@ pub(crate) struct Mods {
     pub colour: Option<mot::Token>,
     /// A button with no surface of its own (the chrome's icon buttons: only the glyph, and a hover surface).
     pub flat: bool,
+    /// A text that a row may make narrower than its words; it then ends in an ellipsis.
+    pub cut: bool,
+    /// A text that breaks into lines at its width.
+    pub wrap: bool,
     /// A click on the block (or on what it holds) runs this command on this object, as a button does.
     pub press: Option<(bod::CommandId, Option<AnyObj>)>,
 }

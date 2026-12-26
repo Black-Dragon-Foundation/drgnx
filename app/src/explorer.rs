@@ -189,6 +189,15 @@ fn letter(
     );
 }
 
+/// A row of a file or a folder.
+fn is_entry(kind: &str) -> bool {
+    kind == "folder" || kind == "file"
+}
+
+/// A row's height, and the room a chevron takes (logical px).
+const ROW: f32 = 26.0;
+const CHEVRON: f32 = 16.0;
+
 impl mynd::Present for File {
     /// The row of the approved look: indent, chevron (a folder's), icon, name, then the end column (agents, error count,
     /// git letter, its age); a note is an icon and a sentence in the tone of its state.
@@ -251,6 +260,7 @@ impl mynd::Present for File {
                     ui.button("file.open-folder", f);
                 },
             );
+            // one line for a folder and a file: the chevron (a file keeps its room), the icon, the name
             ui.when(
                 move |r| f.get(r).kind == "folder",
                 move |ui| {
@@ -262,23 +272,32 @@ impl mynd::Present for File {
                         })
                     })
                     .colour(T::Subtle);
-                    ui.icon(move |r| {
-                        mynd::Icon(if f.get(r).open {
-                            "folder-open"
-                        } else {
-                            "folder"
-                        })
-                    })
-                    .colour(T::Muted);
-                    ui.text(move |r| f.get(r).name);
                 },
             );
             ui.when(
                 move |r| f.get(r).kind == "file",
+                |ui| {
+                    ui.row(|_| {}).width(Lp(CHEVRON));
+                },
+            );
+            ui.when(
+                move |r| is_entry(&f.get(r).kind),
                 move |ui| {
-                    ui.icon(move |r| mynd::Icon(file_icon(&f.get(r).name)))
-                        .colour(T::Muted);
-                    ui.text(move |r| f.get(r).name);
+                    ui.icon(move |r| {
+                        let f = f.get(r);
+                        mynd::Icon(match (f.kind.as_str(), f.open) {
+                            ("folder", true) => "folder-open",
+                            ("folder", false) => "folder",
+                            _ => file_icon(&f.name),
+                        })
+                    })
+                    .colour(T::Muted);
+                },
+            );
+            ui.when(
+                move |r| is_entry(&f.get(r).kind),
+                move |ui| {
+                    ui.text(move |r| f.get(r).name).cut();
                 },
             );
             ui.spacer();
@@ -298,10 +317,13 @@ impl mynd::Present for File {
             ui.text(move |r| f.get(r).git_age)
                 .style(mynd::Style::Subtle);
         })
+        .pad(mynd::Pad::xy(8.0, 0.0))
+        .gap(Lp(6.0))
+        .height(Lp(ROW))
+        .centre()
         // a click on the row runs the type's default command (the app takes it: `App::press`)
         .press("file.preview", Some(f.erase()));
     }
-
     fn commands(c: &mut mynd::Commands<Self>) {
         c.default("file.preview")
             .add("file.open")

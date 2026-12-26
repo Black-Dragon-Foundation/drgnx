@@ -122,3 +122,162 @@ fn the_command_line_knows_scene_and_refuses_the_rest() {
     })
     .unwrap();
 }
+
+/// The made-up scenes: what they show is set by hand.
+const MADE: [&str; 6] = [
+    "start-ready",
+    "start-waiting",
+    "start-no-gpu",
+    "explorer-ready",
+    "explorer-at-work",
+    "explorer-paused",
+];
+
+/// A placed block of a scene's facts.
+#[derive(Debug)]
+struct Bx {
+    parent: Option<usize>,
+    kind: String,
+    text: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+fn boxes(b: &saman::Blocking, name: &str) -> Vec<Bx> {
+    let facts = render(b, name, 1, None).unwrap().facts;
+    facts["boxes"]
+        .as_array()
+        .expect("the facts list the boxes")
+        .iter()
+        .map(|v| {
+            let n = |k: &str| v[k].as_f64().expect(k);
+            let s = |k: &str| v[k].as_str().expect(k).to_owned();
+            Bx {
+                parent: v["parent"].as_u64().map(|p| p as usize),
+                kind: s("kind"),
+                text: s("text"),
+                x: n("x"),
+                y: n("y"),
+                w: n("w"),
+                h: n("h"),
+            }
+        })
+        .collect()
+}
+
+/// The box of the text that reads TEXT.
+fn text(all: &[Bx], text: &str) -> usize {
+    all.iter()
+        .position(|x| x.kind == "text" && x.text == text)
+        .unwrap_or_else(|| panic!("no text {text}"))
+}
+
+/// The nearest row at or above box I.
+fn row_of(all: &[Bx], mut i: usize) -> usize {
+    while all[i].kind != "row" {
+        i = all[i].parent.expect("a row above");
+    }
+    i
+}
+
+/// The texts and icons under box TOP.
+fn leaves(all: &[Bx], top: usize) -> Vec<usize> {
+    (0..all.len())
+        .filter(|&i| matches!(all[i].kind.as_str(), "text" | "icon") && !all[i].text.is_empty())
+        .filter(|&i| std::iter::successors(Some(i), |&j| all[j].parent).any(|j| j == top))
+        .collect()
+}
+
+#[test]
+fn no_text_leaves_its_box_in_a_made_scene() {
+    saman::entry(|b| {
+        let mut out = Vec::new();
+        for name in MADE {
+            let all = boxes(b, name);
+            for x in all
+                .iter()
+                .filter(|x| x.kind == "text" && !x.text.is_empty())
+            {
+                let p = &all[x.parent.expect("a text has a parent")];
+                if x.x < p.x - 0.5
+                    || x.y < p.y - 0.5
+                    || x.x + x.w > p.x + p.w + 0.5
+                    || x.y + x.h > p.y + p.h + 0.5
+                {
+                    out.push(format!("{name}: {:?} leaves {p:?}", x));
+                }
+            }
+        }
+        assert!(out.is_empty(), "{out:#?}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_explorer_row_is_one_line_with_its_mark_after_the_name() {
+    saman::entry(|b| {
+        let all = boxes(b, "explorer-ready");
+        let names = [
+            "assets",
+            "docs",
+            "src",
+            "lib.rs",
+            "main.rs",
+            "Cargo.toml",
+            "README.md",
+        ];
+        let mut heights = Vec::new();
+        for name in names {
+            let n = text(&all, name);
+            let row = row_of(&all, n);
+            let line = &all[n];
+            for i in leaves(&all, row) {
+                let x = &all[i];
+                assert!(
+                    x.y < line.y + line.h && line.y < x.y + x.h,
+                    "{name}: {x:?} is not on the line of {line:?}"
+                );
+            }
+            heights.push(all[row].h);
+            // nothing of the row touches the pane's edge
+            let left = leaves(&all, row)
+                .iter()
+                .fold(f64::MAX, |m, &i| m.min(all[i].x));
+            assert!(left >= all[row].x + 8.0, "{name}: no padding at the left");
+        }
+        assert!(
+            heights.iter().all(|h| *h == heights[0]),
+            "one row height: {heights:?}"
+        );
+        // names of one level stand in one column, files and folders alike
+        let x = |n: &str| all[text(&all, n)].x;
+        assert_eq!(x("assets"), x("README.md"));
+        assert_eq!(x("lib.rs"), x("main.rs"));
+        // the mark is after the name
+        let main = text(&all, "main.rs");
+        let mark = leaves(&all, row_of(&all, main))
+            .into_iter()
+            .find(|&i| all[i].text == "M")
+            .expect("main.rs is modified");
+        assert!(all[main].x + all[main].w <= all[mark].x);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_recent_row_has_room_between_its_parts() {
+    saman::entry(|b| {
+        let all = boxes(b, "start-ready");
+        let name = text(&all, "aurora");
+        let row = row_of(&all, name);
+        let parts = leaves(&all, row);
+        for w in parts.windows(2) {
+            let (l, r) = (&all[w[0]], &all[w[1]]);
+            assert!(l.x + l.w + 4.0 <= r.x, "{l:?} touches {r:?}");
+        }
+        assert_eq!(all[row].h, 28.0);
+    })
+    .unwrap();
+}

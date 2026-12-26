@@ -121,6 +121,24 @@ fn theme_named(name: &str) -> villa::Result<Theme> {
         .find(|t| t.name() == full)
         .ok_or_else(|| villa::Error::invalid(format!("There is no theme {name}.")))
 }
+/// The placed blocks of the scene's window: a block's number is its place in the list, its parent is a number too.
+fn boxes(app: &mut App) -> Vec<Value> {
+    let boxes = app.window_boxes(WINDOW);
+    let number: std::collections::HashMap<mynd::BlockId, usize> =
+        boxes.iter().enumerate().map(|(i, x)| (x.id, i)).collect();
+    boxes
+        .iter()
+        .map(|x| {
+            let r = x.rect;
+            json!({
+                "parent": x.parent.and_then(|p| number.get(&p)),
+                "kind": x.kind,
+                "text": x.text,
+                "x": r.x.0, "y": r.y.0, "w": r.w.0, "h": r.h.0,
+            })
+        })
+        .collect()
+}
 
 /// Draw scene NAME at SCALE (1 or 2) in THEME (the scene's own when none).
 pub fn render(
@@ -205,6 +223,7 @@ pub fn render(
             json!({ "id": i, "name": card_name(i), "x": r.x, "y": r.y, "w": r.w, "h": r.h })
         }).collect::<Vec<_>>(),
         "text": app.window_text(WINDOW),
+        "boxes": boxes(&mut app),
     });
     Ok(Rendered { size, px, facts })
 }

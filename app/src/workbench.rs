@@ -462,6 +462,15 @@ impl App {
         }
     }
 
+    /// The placed blocks of window ID's `window` document, in document order (the last frame's).
+    pub fn window_boxes(&mut self, id: u64) -> Vec<mynd::BoxFact> {
+        let Some(root) = self.docs.window_root(id) else {
+            return Vec::new();
+        };
+        let docs = self.docs.documents();
+        docs.root(root).map_or_else(Vec::new, |b| docs.boxes(b))
+    }
+
     /// The cards on window ID in reading order, each with the rectangle it was placed at in the last frame (logical px of
     /// the document).
     pub fn cards(&self, id: u64) -> Vec<mynd::LpRect> {

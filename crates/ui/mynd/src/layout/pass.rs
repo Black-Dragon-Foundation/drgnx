@@ -13,6 +13,7 @@ use kvardi::{Lp, Scale};
 use stafr::{Fonts, LineCache, Role as TextRole};
 use tafl::Engine;
 
+use super::text::wrap_lines;
 use super::{Anchor, Heights, Layout, LpRect};
 use crate::block::{Axis, BlockId, Kind, Size, Style, Tree};
 
@@ -74,6 +75,8 @@ struct Sizing {
     height: Option<Size>,
     drop: Option<u32>,
     spacer: bool,
+    /// A text the row may make narrower than its words.
+    cut: bool,
 }
 
 /// The text role and colour of a text in STYLE (HEADING: a heading's text).
@@ -241,6 +244,7 @@ impl<'a> Pass<'a> {
             height: n.and_then(|n| n.mods.height),
             drop: n.and_then(|n| n.mods.drop_order),
             spacer: n.is_some_and(|n| matches!(n.kind, Kind::Spacer)),
+            cut: n.is_some_and(|n| n.mods.cut),
         };
         // a branch (a `when`, a `switch`) with one block takes that block's sizes: a fill inside it fills the parent's room
         if n.is_some_and(|n| matches!(n.kind, Kind::Branch { .. }))
@@ -256,6 +260,25 @@ impl<'a> Pass<'a> {
             };
         }
         own
+    }
+
+    /// The row a `when` or a `switch` (B) stands in, through the ones above it: it lays its blocks along that row, with
+    /// its gap, not under each other. `None`: B is no such block, or stands in no row.
+    fn row_above(&self, b: BlockId) -> Option<BlockId> {
+        let n = self.tree.get(b)?;
+        if !matches!(n.kind, Kind::Branch { .. }) {
+            return None;
+        }
+        let mut at = n.parent;
+        while let Some(p) = at {
+            let up = self.tree.get(p)?;
+            match up.kind {
+                Kind::Branch { .. } => at = up.parent,
+                Kind::Track(Axis::Row) => return Some(p),
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// The line height of ROLE, logical px.
@@ -306,6 +329,7 @@ impl<'a> Pass<'a> {
             | Kind::Minimap { .. }
             | Kind::Spacer => self.leaf(b2, b, c),
             Kind::Track(Axis::Row) => self.row(b2, b, c),
+            Kind::Branch { .. } if self.row_above(b).is_some() => self.row(b2, b, c),
             Kind::Split { .. } => self.split(b2, b, c),
             Kind::Stack => self.stack(b2, b, c),
             Kind::Each { windowed: true, .. } => self.list(b2, b, c),
@@ -340,7 +364,15 @@ impl<'a> Pass<'a> {
                 let w = self.measure(b2, role, &text);
                 let m = self.fonts.metrics(b2, role, self.scale);
                 let eff = self.scale.effective();
-                let h = c.h.unwrap_or(m.line_height.0 as f32 / eff);
+                let line = m.line_height.0 as f32 / eff;
+                let lines = match c.w {
+                    Some(room) if n.mods.wrap => {
+                        let room = Lp(room).to_px(self.scale).0;
+                        wrap_lines(b2, self.fonts, role, &text, room, self.scale).len()
+                    }
+                    _ => 1,
+                };
+                let h = c.h.unwrap_or(line * lines.max(1) as f32);
                 Out {
                     size: (c.w.unwrap_or(w), h),
                     kids: Vec::new(),
@@ -371,9 +403,11 @@ impl<'a> Pass<'a> {
         let tree = self.tree;
         let p = pad_of(tree, b);
         let c = inner(outer, p);
-        let centre = tree.get(b).is_some_and(|n| n.mods.centre);
+        // a `when` or a `switch` in a row centres and spaces its blocks as that row does
+        let like = tree.get(self.row_above(b).unwrap_or(b));
+        let centre = like.is_some_and(|n| n.mods.centre);
         let kids = tree.children(b);
-        let gap = tree.get(b).and_then(|n| n.mods.gap).map_or(0.0, |g| g.0);
+        let gap = like.and_then(|n| n.mods.gap).map_or(0.0, |g| g.0);
         let n = kids.len();
         let mut size = vec![(0.0f32, 0.0f32); n];
         let mut fill: Vec<Option<f32>> = vec![None; n];
@@ -423,6 +457,19 @@ impl<'a> Pass<'a> {
                         hidden[i] = true;
                     }
                 }
+            }
+        }
+        // still too wide: the texts that may be cut give up what is over, first first
+        if let Some(room) = c.w {
+            let mut over = used(&hidden, &size) - room;
+            for (i, k) in kids.iter().enumerate() {
+                if over <= 0.0 || hidden[i] || fill[i].is_some() || !sizings[i].cut {
+                    continue;
+                }
+                let w = (size[i].0 - over).max(0.0);
+                over -= size[i].0 - w;
+                let h = cross(&sizings[i]);
+                size[i] = self.lay(b2, *k, Cons { w: Some(w), h });
             }
         }
         let free = c.w.map(|room| (room - used(&hidden, &size)).max(0.0));

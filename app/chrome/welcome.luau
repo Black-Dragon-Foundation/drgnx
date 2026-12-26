@@ -29,7 +29,7 @@ end
 local function note(ui, icon, tint, colour, text)
   ui.row({ center = true, gap = 8, pad = { x = 9, y = 7 }, fill = tint, ring = "current", round = "r-btn" }, function(ui)
     ui.icon(icon, { colour = colour })
-    ui.text(text, { style = "subtle", colour = "fg" })
+    ui.text(text, { style = "subtle", colour = "fg", width = "fill", wrap = true })
   end)
 end
 

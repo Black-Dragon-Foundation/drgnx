@@ -40,7 +40,7 @@ pub use agent::{Address, Event, Grants, Mark, ObjRef, PaneInfo, Projection, SubI
 pub use block::{Axis, BlockId, BlockName, InstanceId, Pad, Role, Size, Style};
 pub use drag::{Drag, ShapeDrag};
 pub use form::{Form, Level};
-pub use frame::{Counters, WindowFrame};
+pub use frame::{BoxFact, Counters, WindowFrame};
 pub use host::{Args, Documents, Placement};
 pub use input::{Button, Handled, PointerEv, TextEv};
 pub use keys::context_terms;

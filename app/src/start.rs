@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use kvardi::Lp;
 use tafl::{Engine, Formula, InstanceKey, List, Obj, Origin, Stage};
 
 #[cfg(test)]
@@ -65,6 +66,7 @@ impl mynd::Present for Recent {
                     it.dir(r)
                 }
             })
+            .cut()
             .style(mynd::Style::Subtle)
             .colour(T::Muted);
             ui.text(move |r| it.chord(r)).style(mynd::Style::Subtle);
@@ -78,6 +80,10 @@ impl mynd::Present for Recent {
                 },
             );
         })
+        .pad(mynd::Pad::xy(8.0, 0.0))
+        .gap(Lp(8.0))
+        .height(Lp(28.0))
+        .centre()
         // a click on the row runs the type's default command (the app takes it: `App::press`)
         .press("welcome.open-recent", Some(it.erase()));
     }

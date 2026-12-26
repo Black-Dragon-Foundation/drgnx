@@ -261,6 +261,11 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     b.centre();
                 }
             }
+            "wrap" => {
+                if truthy(&v) {
+                    b.wrap();
+                }
+            }
             "flat" => {
                 if truthy(&v) {
                     b.flat();

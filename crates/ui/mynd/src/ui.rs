@@ -123,6 +123,14 @@ impl BlockRef<'_> {
     pub fn centre(&mut self) -> &mut Self {
         self.mods(|m| m.centre = true)
     }
+    /// A text a row may make narrower than its words, so that it ends in an ellipsis.
+    pub fn cut(&mut self) -> &mut Self {
+        self.mods(|m| m.cut = true)
+    }
+    /// A text that breaks into lines at its width.
+    pub fn wrap(&mut self) -> &mut Self {
+        self.mods(|m| m.wrap = true)
+    }
     /// The block's surface: a colour token.
     pub fn fill(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.fill = Some(colour))

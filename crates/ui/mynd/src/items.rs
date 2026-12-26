@@ -17,6 +17,7 @@ use stafr::{Fonts, LineCache, Role as TextRole};
 use crate::block::{BlockId, Kind, Tree};
 use crate::form::Level;
 use crate::layout::pass::{ICON, PAD, text_style};
+use crate::layout::text::wrap_lines;
 use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
 use crate::spatial::Geom;
 
@@ -299,7 +300,21 @@ impl Emit<'_> {
             Kind::Text { heading, .. } => {
                 let (role, colour) = text_style(n.mods.style, *heading);
                 let style = (role, n.mods.colour.unwrap_or(colour));
-                self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
+                if n.mods.wrap {
+                    let line = self.fonts.metrics(b2, role, s).line_height.0;
+                    let lines = wrap_lines(b2, self.fonts, role, text, r.w, s);
+                    // the sub ids 16.. are the lines'; a text of more lines than the ids hold shows the first
+                    for (i, words) in (0u8..200).zip(&lines) {
+                        let y = r.y + i32::from(i) * line;
+                        let at = Placed {
+                            r: Rect { y, h: line, ..r },
+                            clip,
+                        };
+                        self.text(b2, name.item(16 + i), style, words, at, 0)?;
+                    }
+                } else {
+                    self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
+                }
             }
             Kind::Icon(_) => self.icon(
                 name.item(0),

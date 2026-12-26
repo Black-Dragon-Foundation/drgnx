@@ -28,7 +28,11 @@ pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
 - Controls: `icon_button(icon, label, cmd)`, `button(cmd, obj)`, `input(state)`. Tracks and cards: `row`, `column`,
   `card(level, …)`, `spacer`.
 - Modifiers on the returned `BlockRef`: `width`, `height` (`Size::Fixed`, `Fit`, `Fill`, `Percent`), `style`, `role`,
-  `drop_order`, `hint`, `label`, `gap`, `focused`, `max_rows`, `group`.
+  `drop_order`, `hint`, `label`, `gap`, `focused`, `max_rows`, `group`, `pad`, `centre`, `cut`, `wrap`.
+- Text in too little room: in a row, a `cut` text gives up width when the row does not hold its blocks. A text that is
+  narrower than its words ends in an ellipsis. A `wrap` text breaks into lines at spaces and grows in height.
+- `when` and `switch` in a row lay their blocks along that row, with its gap and its centring. In a column they
+  stack them.
 - `ui.state(name, init)` is a state found by its name and the instance's key path: a list item scrolled out and back,
   or a document closed and opened again, finds it.
 - Structure: `when(cond, f)` builds F's blocks when COND becomes true and drops them, with their own slab of cells,

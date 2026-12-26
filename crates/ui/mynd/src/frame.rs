@@ -31,6 +31,19 @@ pub struct WindowFrame<'a> {
     pub theme: &'a mot::Theme,
 }
 
+/// One placed block as [`Documents::boxes`] gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoxFact {
+    pub id: BlockId,
+    pub parent: Option<BlockId>,
+    /// The block's kind: `text`, `icon`, `row`, `column`, `branch`, `show`, ...
+    pub kind: &'static str,
+    /// A text block's words, an icon's name; empty for a track.
+    pub text: String,
+    /// Where it was placed, logical px of its window.
+    pub rect: crate::layout::LpRect,
+}
+
 /// The frame's counters since the documents were made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
@@ -238,6 +251,32 @@ impl Documents {
     /// its list's window, or gone).
     pub fn placed(&self, b: BlockId) -> Option<Placed> {
         self.lay.placed.get(&b).copied()
+    }
+
+    /// Every block under ROOT that the last frame placed, in document order, with its parent and its text: for a test of
+    /// the geometry and for a scene's facts.
+    pub fn boxes(&self, root: BlockId) -> Vec<BoxFact> {
+        self.tree
+            .subtree(root)
+            .into_iter()
+            .filter_map(|b| {
+                let rect = self.lay.placed.get(&b)?.rect;
+                let n = self.tree.get(b)?;
+                Some(BoxFact {
+                    id: b,
+                    parent: n.parent,
+                    kind: n.kind.name(),
+                    text: self
+                        .lay
+                        .cache
+                        .get(&b)
+                        .and_then(|e| e.content.as_deref())
+                        .unwrap_or_default()
+                        .to_owned(),
+                    rect,
+                })
+            })
+            .collect()
     }
 
     /// What window WINDOW's point AT hits in the last frame's layout: from the last instance opened down, the last
