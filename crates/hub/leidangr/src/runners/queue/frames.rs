@@ -1256,7 +1256,7 @@ impl Queue {
                 // a row counts for an attempt the hub placed there with that nonce, its job's current one or a late
                 // one, until the job's verdict is recorded
                 if st.attempts.frame_ok(runner, &r).is_some() && st.job(&r.job).is_some() {
-                    self.record_row(st, &r, &name, &verdict, runner);
+                    self.record_row(st, (&r.job, r.attempt), &name, &verdict, runner);
                 }
                 AEvent::FrameFrom {
                     runner: runner.into(),
@@ -1532,7 +1532,10 @@ impl Queue {
             self.apply(b, st, effects, now, &mut out);
             return out;
         }
-        self.rows_from_log(st, job, n, &suite.parser, log);
+        // the store names the runner of the attempt, also when the hub stopped before the attempt's own row was written
+        if let Some(runner) = j.phase.runner() {
+            self.rows_from_log(st, (job, n), runner, &suite.parser, log);
+        }
         if selects_rows(&j.spec, Some(suite)) {
             let done = st.rows.get(job).map(Rows::done).unwrap_or_default();
             if forseti::split::remaining_rows(&suite.listed, &done).is_empty() {

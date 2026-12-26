@@ -2511,15 +2511,22 @@ impl Queue {
         }
     }
 
-    /// Attempt R on RUNNER gave ROW the result VERDICT: kept with its job's rows, and in `rq_rows`.
-    fn record_row(&self, st: &mut Core, r: &JobRef, row: &str, verdict: &str, runner: &str) {
+    /// Attempt N of JOB on RUNNER gave ROW the result VERDICT: kept with its job's rows, and in `rq_rows`.
+    fn record_row(
+        &self,
+        st: &mut Core,
+        (job, n): (&str, u32),
+        row: &str,
+        verdict: &str,
+        runner: &str,
+    ) {
         st.rows
-            .entry(r.job.clone())
+            .entry(job.to_string())
             .or_default()
-            .record(r.attempt, row, verdict, runner);
+            .record(n, row, verdict, runner);
         let (job, attempt, row, verdict, machine) = (
-            r.job.clone(),
-            r.attempt,
+            job.to_string(),
+            n,
             row.to_string(),
             verdict.to_string(),
             runner.to_string(),
@@ -2536,22 +2543,18 @@ impl Queue {
         );
     }
 
-    /// The rows the hub's copy of attempt N's LOG shows (up to its last whole line, read on the queue's file thread), read
-    /// with PARSER and recorded as that attempt's: a runner sends its `row` frames at an attempt's end, and a lost attempt
-    /// sends none.
-    fn rows_from_log(&self, st: &mut Core, job: &str, n: u32, parser: &str, log: &[u8]) {
+    /// The rows the hub's copy of the LOG of attempt N on RUNNER shows (up to its last whole line, read on the queue's file
+    /// thread), read with PARSER and recorded as that attempt's: a runner sends its `row` frames at an attempt's end, and a
+    /// lost attempt sends none.
+    fn rows_from_log(
+        &self,
+        st: &mut Core,
+        (job, n): (&str, u32),
+        runner: &str,
+        parser: &str,
+        log: &[u8],
+    ) {
         use sleipnir::jobs::parse;
-        let Some(a) = st.attempts.attempt(job, n) else {
-            return;
-        };
-        let (r, runner) = (
-            JobRef {
-                job: job.into(),
-                attempt: n,
-                nonce: a.nonce,
-            },
-            a.runner.clone(),
-        );
         let Ok(parser) = parse::Parser::from_name(parser) else {
             return;
         };
@@ -2560,7 +2563,7 @@ impl Queue {
                 .ok()
                 .and_then(|v| v.as_str().map(String::from))
                 .unwrap_or_default();
-            self.record_row(st, &r, &row.name, &verdict, &runner);
+            self.record_row(st, (job, n), &row.name, &verdict, runner);
         }
     }
 
