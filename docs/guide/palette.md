@@ -5,7 +5,7 @@ a field and a list.
 
 | Key | What it does |
 |---|---|
-| `Ctrl+Shift+P`, `F1` (Emacs profile: `M-x`) | opens the palette with the commands (`palette.open`) |
+| `Ctrl+Shift+P`, `F1` | opens the palette with the commands (`palette.open`) |
 | `Ctrl+P` | opens quick open with the project's files (`palette.quick-open`) |
 | `Up`, `Down` | moves the selected row; the focus stays in the field |
 | `Enter` | runs the selected row (the first one when none is selected) |
@@ -34,4 +34,5 @@ field filters by the name of the file. Enter opens the file, and its project ope
 ## Keys on the start page
 
 `1` to `9` open the recent projects of the start page, and `Ctrl+O` asks for a folder. Enter runs the row that has the
-focus (the first action has it when the page shows); Tab moves it. A digit you type in the palette's field is text.
+focus: when the page shows, that is the first recent project whose folder is there, else the first action. Tab moves it.
+A digit you type in the palette's field is text.

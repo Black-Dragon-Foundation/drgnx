@@ -3780,8 +3780,8 @@ and the ranking are `hrafn::rank`).
 
 ### The Explorer's listing (`explorer/list`)
 
-One folder's entries as plain values, for the Explorer's models in the editor (`crates/hub/ratatoskr/src/explorer.rs`;
-the editor side is `app/src/models/file.rs` and `app/src/views/explorer.rs`, [the UI](ui.md)). The hub makes no model or
+One folder's entries as plain values, for the Explorer's models in the editor (`crates/hub/holl/src/explorer.rs`;
+the editor side is `app/src/explorer.rs`, [the UI](ui.md)). The hub makes no model or
 row: the editor owns the open folders, the order it shows and its compact folders.
 
 - `explorer/list {dir, offset?, limit?, exclude?, repo?, watch?}` answers `{entries, total}`. `entries` is the window

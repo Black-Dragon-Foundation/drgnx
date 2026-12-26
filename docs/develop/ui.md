@@ -426,9 +426,9 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   `explorer` (delta kind `folders`), and the editor lists that folder again; the old rows stay until the new listing
   comes. A resync of the store lists every folder again, which also puts the watches back after a redial. A closed folder
   stays listed and watched, up to 64 of them (`KEPT`); the oldest past that is dropped and its watch ends.
-- **States in place.** A loading folder shows `Loading`, an empty one `This folder is empty.`, and one the hub could
-  not read shows the reason, each as a row under the folder. A folder with more entries than one window shows how many
-  are left.
+- **States in place.** A loading folder shows grey bars where its rows will be, an empty one `This folder is empty.`,
+  and one the hub could not read a box with the reason and "Copy path" (a listing that fails after one that did not
+  keeps the old rows). A folder with more entries than one window shows how many are left.
 - **Compact folders.** An open folder whose only entry is a folder shares its row (`src/app`).
 - **The head, shared.** `app/src/views.rs` holds what every view of the left dock and the panes reads the same way: the
   `Head` model (the card's title row, the "Changed" chip, "Listing…", the buttons, the filter field with its count, the
