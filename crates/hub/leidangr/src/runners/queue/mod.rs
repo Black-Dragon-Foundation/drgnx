@@ -57,6 +57,7 @@ mod jobs;
 mod keyed;
 mod kinds;
 mod live;
+mod log_aside;
 mod owner;
 mod pins;
 mod place;

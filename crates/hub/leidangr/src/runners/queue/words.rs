@@ -227,6 +227,9 @@ pub fn wait_text(r: &WaitReason) -> String {
             "waits until its last attempt has ended there ({} minutes at most)",
             super::super::attempts::LAST_ATTEMPT_WAIT_S / 60
         ),
+        WaitReason::LogAside => {
+            "waits until the hub has put the log of its last attempt aside".into()
+        }
     }
 }
 

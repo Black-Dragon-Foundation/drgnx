@@ -1,4 +1,3 @@
-use super::super::link;
 use super::*;
 
 /// One effect of one job, as the store's outbox holds it: what [`Queue::carry_one`] carries out.
@@ -180,7 +179,7 @@ impl Queue {
 
     /// Attempt ATTEMPT of job ID left its job (requeued, or the job ended): what the queue kept for it goes. The
     /// attempt protocol keeps a requeued attempt, whose late result is kept as that attempt's. A job that goes back to the
-    /// queue, for whatever reason, keeps this attempt's log apart ([`Queue::keep_log`]); a job that ended keeps its `log`.
+    /// queue, for whatever reason, keeps this attempt's log apart ([`super::log_aside`]); a job that ended keeps its `log`.
     fn forget(&self, b: &saman::Blocking, st: &mut Core, id: &str, attempt: u32) {
         let key = (id.to_string(), attempt);
         if let Some(bundle) = st.syncs.remove(&key).and_then(|s| s.bundle) {
@@ -196,26 +195,6 @@ impl Queue {
             // what its runner still sends of it is a late attempt's log, never the start of the next attempt's
             st.refresh_routes(id);
         }
-    }
-
-    /// Job ID's `log` is attempt ATTEMPT's, which ran its last: it becomes `log.<attempt>`, with its times, so the next
-    /// attempt's log starts empty. The file thread does it before it hands on what this turn gives the job layer (the next
-    /// start of the job here among it). An attempt that wrote nothing has no log, and a second call finds none.
-    fn keep_log(&self, st: &mut Core, id: &str, attempt: u32) {
-        let dir = self.exec_root.join(id);
-        let work = move |b: &saman::Blocking| {
-            let (log, kept) = (dir.join("log"), dir.join(format!("log.{attempt}")));
-            let times = (link::times_file(&log), link::times_file(&kept));
-            for (from, to) in [times, (log, kept)] {
-                match eitri::fs::rename(b, &from, &to) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        tracing::warn!("runners: {} is not kept: {e}", to.display());
-                    }
-                    _ => {}
-                }
-            }
-        };
-        Self::file_effect(st, "a requeued attempt's log kept", work, None);
     }
 
     /// The result the job layer is told of END, an end the store gave (a runner's verdict is told with its own
@@ -269,6 +248,7 @@ impl Queue {
             Err(e) => tracing::warn!("runners: the job store's restart: {}", e.message()),
         }
         self.end_unheld(b, st, now, &mut out);
+        self.logs_aside(st);
         self.rebuild_on(st, now);
         // the artifact copies' restart story follows their jobs' (spec §12)
         self.copies_restart(b, st, now);

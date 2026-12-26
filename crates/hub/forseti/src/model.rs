@@ -824,6 +824,9 @@ pub enum WaitReason {
         attempt: u32,
         until: u64,
     },
+    /// The hub has not put the log of the job's last attempt aside yet: no machine gets the job before, so the next attempt
+    /// never writes into that log.
+    LogAside,
 }
 
 /// One entry a project's allow-list lacks for a job: CLASS (`net`, `host`, `image`) and VALUE as `ratatoskr jobs allow` takes

@@ -1330,6 +1330,9 @@ impl Queue {
             self.carry(b, st, fx, None, now, &mut t.outcomes);
             return;
         }
+        if self.log_not_aside(b, st, &id, now, &mut t.outcomes) {
+            return;
+        }
         let Some(q) = st.job(&id) else {
             return;
         };

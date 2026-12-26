@@ -87,7 +87,7 @@ pub use testprogress::{RunningTest, TestProgress};
 /// `derived.io_heavy`, and the wait reasons `DiskAlloc` and `DiskNetwork` are gone.
 /// 30: the frame `returned-taken` (hub → runner: the credit of the returned files); the wait reason `OverCeiling` and the
 /// controller's reason of the same name in the `state` frame (the machine's ceiling for jobs refuses, not its free memory),
-/// and the wait reason `LastAttempt`.
+/// and the wait reasons `LastAttempt` and `LogAside`.
 pub const PROTO_VERSION: u32 = 30;
 /// A job's returned outputs larger than this stay on the runner, for a `fetch`; the hub's limit and the runner's are this
 /// one. The install package is 276 MB; both sides hold the archive in memory while they move it.

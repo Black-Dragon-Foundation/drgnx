@@ -47,7 +47,8 @@ pub struct Refusal {
 impl Refusal {
     /// The machine refuses only while the jobs it runs or holds for take its room (memory, slots, the head's
     /// reservation, a drain, its island, threads, disk bandwidth, an output folder, the job's last attempt): each of
-    /// those has its own time box, and their ends free it, so the wait needs no limit of its own.
+    /// those has its own time box, and their ends free it, so the wait needs no limit of its own. The same holds while the
+    /// hub's own store or file work is behind.
     pub fn bounded_by_others(&self) -> bool {
         self.class == Class::Transient
             && matches!(
@@ -66,6 +67,7 @@ impl Refusal {
                     | WaitReason::MergeWaiting { .. }
                     | WaitReason::StoreBehind { .. }
                     | WaitReason::LastAttempt { .. }
+                    | WaitReason::LogAside
             )
     }
 }

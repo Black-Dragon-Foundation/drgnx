@@ -5754,7 +5754,10 @@ through the attempt state machine, whose verdicts, losses and late results becom
 verdict as the job's `exit` (or `why`) and ends it as a job here ends. The session's `Route` writes a runner's log
 frames to `<id>/log` for the current attempt and `<id>/log.<n>` for a late one. Every requeue, whatever its reason, moves
 the log and its times aside as `log.<n>` and `log.<n>.at` (`Queue::keep_log`, from the job's own `Forget` effect), so an
-attempt's log starts empty and no attempt's bytes are read as another's.
+attempt's log starts empty and no attempt's bytes are read as another's. The rename is work of the queue's file thread, which
+may stand behind a read of a slow disk, so no machine gets the job before it has ended (`queue/log_aside.rs`): the job waits in
+the queue with the reason `WaitReason::LogAside`, and the end of the rename is the event that places it. A hub that starts again
+puts the log of each queued job aside again before it gives any out (`Queue::logs_aside`).
 
 **Dialing** (`Queue::dial`, which the registry's `connect` calls): the transport opens the runner, its session starts
 and the queue takes it (adding a runner it doesn't know yet). A dial refused for a login the user must do, or for a

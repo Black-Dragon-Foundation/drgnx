@@ -158,6 +158,8 @@ pub(crate) struct Core {
     pub(super) rows: BTreeMap<String, Rows>,
     /// The logs that are being read before their jobs go back to the queue ([`super::row_reads`]).
     pub(super) row_reads: super::row_reads::RowReads,
+    /// The jobs whose last log is not aside yet: no machine gets them before ([`super::log_aside`]).
+    pub(super) logs_aside: super::log_aside::LogsAside,
     /// The last runs of each history key on each machine (`rq_history`), and what placement learned from all of them.
     pub(super) history: BTreeMap<String, BTreeMap<String, Vec<HistRow>>>,
     pub(super) learned: Learned,
@@ -322,6 +324,7 @@ impl Core {
             keyed: Default::default(),
             rows: Default::default(),
             row_reads: Default::default(),
+            logs_aside: Default::default(),
             history: Default::default(),
             learned: Default::default(),
             on: Default::default(),
