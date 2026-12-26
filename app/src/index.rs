@@ -52,6 +52,7 @@ pub fn why_words(why: PauseWhy) -> &'static str {
         PauseWhy::Engine => "The index waits for the local engine.",
         PauseWhy::Failed => "The last pass failed; the index tries again when due.",
         PauseWhy::StoreSlow => "The index waits because a store's disk is slow.",
+        PauseWhy::DenyList => "The index waits until the deny list file is right.",
     }
 }
 
