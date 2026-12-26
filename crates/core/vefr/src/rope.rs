@@ -343,8 +343,8 @@ impl Rope {
         let chars = f.before.chars;
         let b = f.bytes(self.cx());
         let upto = (off - f.before.bytes).min(b.len());
-        let head = &b[..upto];
-        if head.is_ascii() {
+        // the sums say that each byte of the entry is a char: no scan is then necessary
+        if f.sum.chars == f.sum.bytes || b[..upto].is_ascii() {
             return chars + upto;
         }
         let started = (0..upto).filter(|&i| is_boundary(b, i)).count();
@@ -358,7 +358,11 @@ impl Rope {
         let Some(f) = self.tree.find(By::Chars, ch) else {
             return self.len();
         };
-        f.before.bytes + skip_chars(f.bytes(self.cx()), ch - f.before.chars)
+        let skip = ch - f.before.chars;
+        if f.sum.chars == f.sum.bytes {
+            return f.before.bytes + skip;
+        }
+        f.before.bytes + skip_chars(f.bytes(self.cx()), skip)
     }
 }
 
