@@ -163,8 +163,8 @@ pub trait Hub: Send + Sync {
         _command: String,
         _args: serde_json::Value,
         _wait: std::time::Duration,
-    ) -> BoxFuture<'_, Result<serde_json::Value, String>> {
-        Box::pin(async { Err(crate::ui::NO_EDITOR.to_string()) })
+    ) -> BoxFuture<'_, Result<serde_json::Value, Fail>> {
+        Box::pin(async { Err(Fail::retry(crate::ui::NO_EDITOR)) })
     }
 
     /// A view proposal (Task 14b): ID read (`accept` none) or decided; SESSION is the agent asking.  The answer is

@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use mimir::BoxFuture;
+use mimir::{BoxFuture, Fail};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -48,17 +48,17 @@ impl RichTool for UiCallTool {
         coord: &'a Coord,
         who: &'a Identity,
         args: Args,
-    ) -> BoxFuture<'a, Result<Answer, String>> {
+    ) -> BoxFuture<'a, Result<Answer, Fail>> {
         Box::pin(ui_call(coord, who, args))
     }
 }
 
-async fn ui_call(coord: &Coord, who: &Identity, a: Args) -> Result<Answer, String> {
+async fn ui_call(coord: &Coord, who: &Identity, a: Args) -> Result<Answer, Fail> {
     // a session by its sid, a bound outside agent by its `ext:` id
     let sid = super::plan::actor(who, "ui_call")?;
     let args = a.args.unwrap_or_else(|| json!({}));
     if !args.is_object() {
-        return Err("args: an object".to_string());
+        return Err(Fail::args("args: an object"));
     }
     let v = coord.hub().ui_call(sid, a.command, args, UI_WAIT).await?;
     Ok(Answer {
@@ -97,7 +97,7 @@ mod tests {
             command: String,
             args: Value,
             _wait: Duration,
-        ) -> BoxFuture<'_, Result<Value, String>> {
+        ) -> BoxFuture<'_, Result<Value, Fail>> {
             saman::lock(&self.0).push((sid.to_owned(), command, args));
             Box::pin(async { Ok(json!({ "panes": [] })) })
         }
@@ -146,7 +146,10 @@ mod tests {
                 },
             )
             .await;
-            assert_eq!(bad.err().as_deref(), Some("args: an object"));
+            assert_eq!(
+                bad.err().map(|e| e.to_string()).as_deref(),
+                Some("args: an object")
+            );
             assert_eq!(saman::lock(&hub.0).len(), 1);
             // no identity: nothing reaches the hub
             let none = ui_call(

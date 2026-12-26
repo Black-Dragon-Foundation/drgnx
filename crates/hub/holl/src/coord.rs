@@ -791,13 +791,13 @@ impl Hub for ToolHub {
         command: String,
         args: Value,
         wait: Duration,
-    ) -> BoxFuture<'_, Result<Value, String>> {
+    ) -> BoxFuture<'_, Result<Value, Fail>> {
         let (front, sid) = (self.front(), sid.to_owned());
         Box::pin(async move {
-            let f = front.ok_or("the hub is starting")?;
+            let f = front.ok_or_else(starting)?;
             crate::ui_agent::call(&f, &sid, command, args, wait)
                 .await
-                .map_err(|e| e.message().to_owned())
+                .map_err(Fail::from)
         })
     }
 
