@@ -409,7 +409,8 @@ mod tests {
             let cache =
                 Arc::new(VectorCache::open_writer(b, &dir.path().join("v"), FP, "{}").unwrap());
             saman::block_on_current(f(cache, dir.path().to_path_buf()));
-        });
+        })
+        .unwrap();
     }
 
     #[test]

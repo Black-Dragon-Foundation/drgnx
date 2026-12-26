@@ -354,6 +354,9 @@ pub(super) fn clear(c: &Connection) -> urdr::sql::Result<()> {
     Ok(())
 }
 
+/// What [`window`] found: each key with its text, and the place (time, sha) after the last one.
+pub(super) type Messages = (Vec<([u8; 32], String)>, Option<(i64, String)>);
+
 /// The messages the history wants a vector for: up to LIMIT of the newest commits after (TIME, SHA) whose message has
 /// no vector in the cache attached as `vc` and no refusal in force, one for each key, and the place after the last.
 pub(super) fn window(
@@ -361,7 +364,7 @@ pub(super) fn window(
     time: i64,
     sha: &str,
     limit: usize,
-) -> urdr::sql::Result<(Vec<([u8; 32], String)>, Option<(i64, String)>)> {
+) -> urdr::sql::Result<Messages> {
     let mut q = c.prepare(
         "select c.time, c.sha, c.msg_key, c.subject, c.body from commits c
          where c.time <= ?1 and (c.time < ?1 or c.sha > ?2)
