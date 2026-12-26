@@ -22,5 +22,8 @@
 {"do": "expect_next", "conn": "e", "json": {"event": "bus/change", "data": {"store": "explorer", "instance_id": "$instance", "version": "$number", "delta": {"kind": "folders", "dirs": ["$ROOT/w/shut"]}}}, "within_ms": 10000, "label": "barrier"}
 {"do": "send", "conn": "e", "json": {"id": 5, "method": "explorer/list", "params": {"dir": "$ROOT/w/shut", "watch": false}}}
 {"do": "expect", "conn": "e", "json": {"id": 5, "result": {"entries": [], "total": 0}}}
+{"do": "send", "conn": "e", "json": {"id": 6, "method": "explorer/list", "params": {"dir": "$ROOT/w/open", "watch": true}}}
+{"do": "expect", "conn": "e", "json": {"id": 6, "result": "$any"}}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "echo x > $ROOT/w/shut/e.txt"], "expect_code": 0}
-{"do": "expect_silent", "conn": "e", "for_ms": 600}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo x > $ROOT/w/open/f.txt"], "expect_code": 0}
+{"do": "expect_next", "conn": "e", "json": {"event": "bus/change", "data": {"store": "explorer", "instance_id": "$instance", "version": "$number", "delta": {"kind": "folders", "dirs": ["$ROOT/w/open"]}}}, "within_ms": 10000, "label": "after-the-end"}
