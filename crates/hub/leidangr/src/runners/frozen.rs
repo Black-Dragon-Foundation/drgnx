@@ -4,13 +4,14 @@
 //! graph nor the job a runner syncs.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use forseti::passkey::{self, TreeFile};
 use hofr::ManifestEntry;
 use sha2::{Digest, Sha256 as Sha};
 use sleipnir::artifact::image::TreeFiles;
 
+use super::netid::Files;
 use super::sync::{self, Frozen};
 
 /// What the overlay did to one path.
@@ -185,6 +186,39 @@ impl TreeFiles for FrozenFiles {
             .iter()
             .filter_map(|p| p.strip_prefix(&prefix).map(String::from))
             .collect()
+    }
+}
+
+/// The files of the base commit, as a networked entry's identity reads them.
+pub struct BaseFiles {
+    top: PathBuf,
+    commit: String,
+    files: Vec<TreeFile>,
+}
+
+impl BaseFiles {
+    /// The files of COMMIT, listed by the git of the worktree TOP.
+    pub fn new(b: &saman::Blocking, top: &Path, commit: String) -> villa::Result<BaseFiles> {
+        Ok(BaseFiles {
+            files: sync::tree_files(b, top, &commit)?,
+            top: top.to_path_buf(),
+            commit,
+        })
+    }
+
+    pub fn commit(&self) -> &str {
+        &self.commit
+    }
+}
+
+impl Files for BaseFiles {
+    fn files(&self) -> &[TreeFile] {
+        &self.files
+    }
+    fn text(&self, b: &saman::Blocking, path: &str) -> Option<String> {
+        sync::show_file(b, &self.top, &self.commit, path)
+            .ok()
+            .flatten()
     }
 }
 

@@ -16,6 +16,7 @@ use std::ops::Range;
 use forseti::Canon;
 use toml_edit::{Document, Item, TableLike, Value};
 
+mod defaults;
 mod flags;
 mod output;
 mod refusal;
@@ -906,35 +907,8 @@ fn entry(
             ),
         );
     }
-    // steps and run hold placeholders; so do dir and env
     let fetch = artifact && kind.as_deref() == Some("fetch");
-    for k in ["run", "build", "steps", "dir"] {
-        if let Some(v) = t.get(k) {
-            command_placeholders(cx, v, fetch && k == "steps");
-        }
-    }
-    let env_item = t.get("env");
-    if let Some(e) = env_item {
-        env_pairs(cx, e, "env");
-    }
-    if !artifact {
-        for k in ["run", "build", "dir"] {
-            if let Some(v) = t.get(k) {
-                let mut all = vec![];
-                collect_strings(v, &mut all);
-                for s in all {
-                    artifact_only(cx, v.span(), &s);
-                }
-            }
-        }
-        if let Some(e) = env_item.and_then(|e| e.as_table_like()) {
-            for (_, v) in e.iter() {
-                if let Some(s) = v.as_str() {
-                    artifact_only(cx, v.span(), s);
-                }
-            }
-        }
-    }
+    defaults::commands(cx, t, artifact, fetch);
     let uses = match t.get("uses") {
         Some(u) => uses_of(cx, u),
         None => vec![],
@@ -1378,13 +1352,7 @@ fn read(text: &str, file: &str, output_keys: bool) -> Result<JobPack, Vec<LintEr
         gate = Some(ga);
     }
     let defaults = match root.get("defaults") {
-        Some(d) => {
-            if let Some(t) = d.as_table_like() {
-                let own: Vec<&str> = FIELDS.to_vec();
-                cx.keys(t, &[&own, STAGE_ONLY], "`[defaults]`");
-            }
-            item_canon(&mut cx, d).unwrap_or(Canon::Plist(vec![]))
-        }
+        Some(d) => defaults::read(&mut cx, d),
         None => Canon::Plist(vec![]),
     };
     let policy_files = root

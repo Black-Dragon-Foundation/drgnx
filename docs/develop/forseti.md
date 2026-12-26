@@ -253,7 +253,9 @@ a timer or a count of runs.
 - **The rows it reads** (`queue::Core::estimate_on`): the key's rows on the machine; a key with no rows of its own
   there reads the rows of its nearest sibling on that machine (`forseti::sibling_keys`: the same stage on another
   tree-size bucket or selection; proof ipf13), so a tree that grew across a power of two does not start blind. That
-  figure binds: the grant reserves it.
+  figure binds: the grant reserves it. While the key has too few runs for a usual need (below), its two memory figures are
+  those of the nearest sibling when that p95 is larger: one small run on the new tree hides nothing. The other figures
+  are the key's own from its first row.
 - **The usual need** (`mem_usual_mib`, allocator design 5.2.1): the nearest-rank p75 of the same peaks, for a start on a machine
   that can pause a job. A bound (a censored peak, or the peak of a `disturbed` run, which a pause touched) joins the values
   only when it is over the p75 of the clean ones. A key with fewer than 8 values, a protected job, a keyed job and a second try after an

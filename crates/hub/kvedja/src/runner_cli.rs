@@ -51,8 +51,16 @@ use crate::supervise::ENSURE_TIMEOUT;
 const CALL: Duration = Duration::from_secs(60);
 /// How long the live view waits for a jobs service that starts again: each of its waits ends before that.
 const COMES_BACK: Duration = Duration::from_secs(120);
-/// How long `add` may take: the bundle's copy, the pulls and the bench.
+/// How long `add`, `upgrade` and `check` may take: the bundle's copy, the pulls, the host's checks and the bench.
 const ADD: Duration = Duration::from_secs(3600);
+
+/// How long the call METHOD that a `runner` command makes may take.
+fn within(method: &str) -> Duration {
+    match method {
+        "runners/add" | "runners/upgrade" | "runners/check" => ADD,
+        _ => CALL,
+    }
+}
 
 /// The width the list is wrapped to.
 pub const WIDTH: usize = 60;
@@ -1674,12 +1682,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
             });
             ("runners/telemetry/range", params, CALL, json)
         }
-        RunnerCommand::Call { method, params } => (
-            method,
-            params,
-            if method == "runners/add" { ADD } else { CALL },
-            true,
-        ),
+        RunnerCommand::Call { method, params } => (method, params, within(method), true),
         RunnerCommand::Remove { name, yes } => {
             if !yes {
                 annall::out_text(&remove_note(&name));
@@ -2446,6 +2449,16 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
                 params: json!({"name": "desktop"}),
             })
         );
+    }
+
+    // [D] pure: `runner upgrade` copies the bundle and `runner check` runs the checks of an add on the host, so each may take
+    // as long as an add; a call that changes a word at the hub is quick
+    #[test]
+    fn an_upgrade_and_a_check_may_take_as_long_as_an_add() {
+        for method in ["runners/add", "runners/upgrade", "runners/check"] {
+            assert_eq!(within(method), ADD, "{method}");
+        }
+        assert_eq!(within("runners/pause"), CALL);
     }
 
     // [D] pure (runner faults, item 4: the user wants to pause a runner): `runner pause NAME` and `runner resume NAME` are

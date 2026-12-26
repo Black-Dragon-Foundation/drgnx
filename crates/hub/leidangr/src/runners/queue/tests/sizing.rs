@@ -346,6 +346,52 @@ fn a_stage_on_a_tree_of_another_size_bucket_reads_its_siblings_rows() {
     .unwrap();
 }
 
+/// [D] pure (the first jobs of a stage on a tree that grew across a size bucket): a few small runs under the new key do not
+/// hide the stage's past on that machine: while the key has too few runs for its usual need, the larger figure of the two
+/// counts; a key with enough runs of its own is asked alone.
+#[test]
+fn a_key_with_few_runs_reads_its_siblings_too() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let of = |bucket: u8| {
+                let mut spec = blank_spec("x1");
+                spec.suite = Some("nextest".into());
+                spec.derived.tree_bucket = Some(bucket);
+                spec
+            };
+            let ran = |spec: &JobSpec, peak: u64, from: u64, n: u64| {
+                let spec = spec.clone();
+                q.hand(move |_, q, st| {
+                    for i in 0..n {
+                        let ran = json!({
+                            "verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": peak
+                        });
+                        q.record_run(st, &spec, "r1", &ran, from + i);
+                    }
+                });
+            };
+            let need = |spec: &JobSpec| {
+                let spec = spec.clone();
+                q.core(move |st| st.estimate_on(&spec, None, "r1", 0, false).mem_p95_mib)
+            };
+            let (old, grown) = (of(10), of(11));
+            ran(&old, 12_000, 10, 10);
+            ran(&grown, 500, 30, 1);
+            assert_eq!(need(&grown), Some(12_000), "one small run hides the past");
+            // more than its siblings had: its own figure
+            ran(&grown, 14_000, 40, 1);
+            assert_eq!(need(&grown), Some(14_000));
+            // the key has a past of its own now
+            let settled = of(12);
+            ran(&settled, 500, 60, 8);
+            assert_eq!(need(&settled), Some(500));
+        })
+    })
+    .unwrap();
+}
+
 /// [D] the OOM re-run rule's machines: the most a machine gives a job is its ceiling less the runaway margin, over every
 /// machine that may take the job, one that is away too
 #[test]

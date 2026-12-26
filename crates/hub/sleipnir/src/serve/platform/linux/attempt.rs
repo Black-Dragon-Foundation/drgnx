@@ -64,7 +64,7 @@ impl LinuxPlatform {
                 }
             }
             crate::serve::platform::artifacts::Plan::Run(r) => {
-                let image = container::image(req)?;
+                let image = container::image(req.image.as_deref(), &r.image)?;
                 super::image_here(b, Path::new("podman"), &meta.spec, &image, &self.name)?;
                 let caps = super::job_caps(req.guard_mib, image, req.pins.clone());
                 // the command writes its tree as the stage does (`cargo metadata` may make a lock): its own layer

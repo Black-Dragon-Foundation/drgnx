@@ -7,9 +7,10 @@ use crate::host::{HandlerSetting, Host, unanswered};
 use crate::runners::check::{self as graph, TreeFacts, Word};
 use crate::runners::check_priority;
 use crate::runners::checks::{CheckRec, JobEnd, StageRec};
-use crate::runners::frozen::FrozenFiles;
+use crate::runners::frozen::{BaseFiles, FrozenFiles};
 use crate::runners::images::{Registry, TagDigests};
 use crate::runners::jobpack::{self, Source};
+use crate::runners::netid::Files;
 use crate::runners::sync;
 use runstav::methods::exec::ExecKind;
 use runstav::methods::runners::{
@@ -41,6 +42,8 @@ struct Texts {
     /// `(name, text)` of the tree's `.drgnx/presets/NAME.toml` and of the base's.
     presets_tree: Vec<(String, String)>,
     presets_base: Vec<(String, String)>,
+    /// The files of the base commit.
+    base_files: Arc<dyn Files + Send + Sync>,
 }
 
 impl Source for Texts {
@@ -58,6 +61,9 @@ impl Source for Texts {
             forseti::Role::Author => self.presets_tree.clone(),
             forseti::Role::Gate => self.presets_base.clone(),
         })
+    }
+    fn base_files(&self) -> &dyn Files {
+        &*self.base_files
     }
 }
 
@@ -145,13 +151,45 @@ fn base_commit(b: &saman::Blocking, top: &Path, commit: &str) -> String {
     out.unwrap_or_else(|| commit.to_string())
 }
 
+/// What a check reads of its base commit: the commit's files, its project file and its presets of NAMES.
+type OfBase = (Arc<BaseFiles>, Option<String>, Vec<(String, String)>);
+
+/// The base commit of the worktree TOP, frozen at COMMIT ([`base_commit`]), and what a check reads of it.
+fn read_base(
+    b: &saman::Blocking,
+    top: &Path,
+    commit: &str,
+    names: &[String],
+) -> villa::Result<OfBase> {
+    let at = base_commit(b, top, commit);
+    let pack = sync::show_file(b, top, &at, vordr::jobs::FILE)?;
+    let mut presets = Vec::new();
+    for n in names {
+        if let Some(t) = sync::show_file(b, top, &at, &format!(".drgnx/presets/{n}.toml"))? {
+            presets.push((n.clone(), t));
+        }
+    }
+    Ok((Arc::new(BaseFiles::new(b, top, at)?), pack, presets))
+}
+
+/// What a fetch's `config` is matched on for a gate: the base's `(path, blob id)`. None for an author.
+fn gate_listing(role: forseti::Role, base: &BaseFiles) -> Option<Vec<(String, String)>> {
+    let rows = || {
+        base.files()
+            .iter()
+            .map(|f| (f.path.clone(), f.blob.clone()))
+    };
+    (role == forseti::Role::Gate).then(|| rows().collect())
+}
+
 /// The texts a gate's pack is read from: the tree's project file, the base commit's, the user's overlay (the one a
-/// check reads: green keys what the checks keyed) and the base's presets.
+/// check reads: green keys what the checks keyed), the base's presets and its files.
 fn gate_texts(
     tree: Option<String>,
     base: Option<String>,
     overlay: Option<String>,
     presets_base: Vec<(String, String)>,
+    base_files: Arc<dyn Files + Send + Sync>,
 ) -> Texts {
     Texts {
         tree,
@@ -159,6 +197,7 @@ fn gate_texts(
         overlay,
         presets_tree: vec![],
         presets_base,
+        base_files,
     }
 }
 
@@ -374,33 +413,18 @@ async fn ask_tree<H: Host>(
         Some(CheckRole::Author) => forseti::Role::Author,
         _ => forseti::Role::Gate,
     };
-    let (base, presets_base, base_listing) = {
+    let (base_files, base, presets_base) = {
         let (top, commit, names) = (
             top.clone(),
             frozen.commit.clone(),
             preset_names(files.listing()),
         );
-        crate::clock::blocking(move |b| -> villa::Result<_> {
-            let at = base_commit(b, &top, &commit);
-            let base = sync::show_file(b, &top, &at, vordr::jobs::FILE)?;
-            let mut presets_base = Vec::new();
-            for n in names {
-                if let Some(t) = sync::show_file(b, &top, &at, &format!(".drgnx/presets/{n}.toml"))?
-                {
-                    presets_base.push((n, t));
-                }
-            }
-            let listing = match role {
-                forseti::Role::Author => None,
-                forseti::Role::Gate => Some(sync::tree_listing(b, &top, &at)?),
-            };
-            Ok((base, presets_base, listing))
-        })
-        .await
+        crate::clock::blocking(move |b| read_base(b, &top, &commit, &names)).await
     }
     .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
     .map_err(villa_err)?;
-    let texts = gate_texts(project_file, base, overlay_text, presets_base);
+    let base_listing = gate_listing(role, &base_files);
+    let texts = gate_texts(project_file, base, overlay_text, presets_base, base_files);
     let env = format!(
         "{}\n{}",
         crate::exec::env_stamp_ready().await,
@@ -451,6 +475,7 @@ async fn ask_tree<H: Host>(
                     listing: files.listing(),
                     files: files.files(),
                     base_listing: base_listing.as_deref(),
+                    base_files: texts.base_files(),
                     now,
                     overlay: &frozen.pack_overlay,
                     env_stamp: &env,
@@ -790,36 +815,22 @@ pub async fn start<H: Host>(
         .zip(preset_texts)
         .filter_map(|(n, t)| t.map(|t| (n.clone(), t)))
         .collect();
-    // every read of the base commit is git: blocking work, on a blocking thread (a gate's fetch reads its `config`
-    // from the base commit, so a gate lists its tree too)
-    let (at, base, presets_base, base_listing) = {
+    // every read of the base commit is git: blocking work, on a blocking thread
+    let (base_files, base, presets_base) = {
         let (top, commit, names) = (top.clone(), frozen.commit.clone(), names);
-        crate::clock::blocking(move |b| -> villa::Result<_> {
-            let at = base_commit(b, &top, &commit);
-            let base = sync::show_file(b, &top, &at, vordr::jobs::FILE)?;
-            let mut presets_base = Vec::new();
-            for n in &names {
-                if let Some(t) = sync::show_file(b, &top, &at, &format!(".drgnx/presets/{n}.toml"))?
-                {
-                    presets_base.push((n.clone(), t));
-                }
-            }
-            let listing = match role {
-                forseti::Role::Author => None,
-                forseti::Role::Gate => Some(sync::tree_listing(b, &top, &at)?),
-            };
-            Ok((at, base, presets_base, listing))
-        })
-        .await
+        crate::clock::blocking(move |b| read_base(b, &top, &commit, &names)).await
     }
     .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
     .map_err(villa_err)?;
+    let at = base_files.commit().to_string();
+    let base_listing = gate_listing(role, &base_files);
     let texts = Texts {
         tree: project_file,
         base,
         overlay: overlay_text,
         presets_tree,
         presets_base,
+        base_files,
     };
     let check = inner.new_id().replace('j', "c");
     let tree_key = frozen.input_key.clone();
@@ -872,6 +883,7 @@ pub async fn start<H: Host>(
                 listing: files.listing(),
                 files: files.files(),
                 base_listing: base_listing.as_deref(),
+                base_files: texts.base_files(),
                 now: crate::clock::wall_secs() as u64,
                 overlay: &frozen.pack_overlay,
                 env_stamp: &env,
@@ -1277,6 +1289,7 @@ mod green_tests {
             Some("base".into()),
             Some("overlay".into()),
             vec![],
+            Arc::new(crate::runners::netid::NoFiles),
         );
         assert_eq!(t.overlay.as_deref(), Some("overlay"));
         assert_eq!(t.base.as_deref(), Some("base"));

@@ -556,7 +556,6 @@ pub(super) struct DiskRead {
     counted: Option<u64>,
     df: Df,
     quota: Option<u64>,
-    btrfs_unallocated: Option<u64>,
     fs: Vec<forseti::disk::FsReading>,
     storage: super::platform::Storage,
     /// The policy of this reading: the report's per-kind figures read its ages.
@@ -697,7 +696,6 @@ impl Ctx {
             counted,
             df,
             quota: policy.quota,
-            btrfs_unallocated: self.platform.btrfs_unallocated(b, root),
             fs: self.fs_now(b),
             storage: self.platform.storage(),
             policy,
@@ -1789,7 +1787,6 @@ impl<W: Write + 'static> Serve<W> {
             counted,
             df,
             quota,
-            btrfs_unallocated,
             fs,
             storage,
             policy,
@@ -1807,7 +1804,11 @@ impl<W: Write + 'static> Serve<W> {
             ours,
             counted,
             quota,
-            btrfs_unallocated,
+            // the runner folder's file system is the first reading
+            btrfs_unallocated: fs
+                .first()
+                .and_then(|f| f.btrfs.as_ref())
+                .map(|b| b.unallocated),
             classes: classes(&items, epoch_s(), &self.disk.pins, &policy),
             // the whole set, every time: the hub replaces what it had
             items,

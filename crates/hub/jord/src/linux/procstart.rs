@@ -2,22 +2,19 @@
 //! is the same process only while its start time still reads the same.
 
 use std::io;
-use std::path::Path;
 
-/// Whether process PID is still the one that started at START_TIME ([`start_time`]): a reused pid is not alive.
+/// Whether process PID still runs as the one that started at START_TIME ([`start_time`]): a reused pid is not alive, and
+/// neither is a process that ended and that nobody has waited for yet (a zombie).
 pub fn alive(b: &saman::Blocking, pid: u32, start_time: u64) -> bool {
-    self::start_time(b, pid).is_ok_and(|t| t == start_time)
-}
-
-/// [`alive`] under the proc root PROC.
-pub fn alive_in(b: &saman::Blocking, proc_root: &Path, pid: u32, start_time: u64) -> bool {
-    start_time_in(b, proc_root, pid).is_ok_and(|t| t == start_time)
+    i32::try_from(pid).is_ok_and(|pid| draugr::running_start_time(b, pid) == Some(start_time))
 }
 
 /// The start time of process PID, as [`alive`] compares it: `/proc/<pid>/stat` field 22 (clock ticks since boot).
 #[cfg(target_os = "linux")]
 pub fn start_time(b: &saman::Blocking, pid: u32) -> io::Result<u64> {
-    start_time_in(b, Path::new("/proc"), pid)
+    let stat = std::path::PathBuf::from(format!("/proc/{pid}/stat"));
+    parse_start_time(&eitri::read_string(b, &stat, eitri::SMALL_FILE)?)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "an unreadable /proc stat"))
 }
 
 /// The start time of process PID, as [`alive`] compares it: `proc_pidinfo`'s start, in microseconds since the epoch.
@@ -39,16 +36,6 @@ pub fn start_time(_b: &saman::Blocking, pid: u32) -> io::Result<u64> {
         return Err(io::Error::last_os_error());
     }
     Ok(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
-}
-
-fn start_time_in(b: &saman::Blocking, proc_root: &Path, pid: u32) -> io::Result<u64> {
-    let stat = eitri::read_string(
-        b,
-        std::path::Path::new(&proc_root.join(pid.to_string()).join("stat")),
-        eitri::SMALL_FILE,
-    )?;
-    parse_start_time(&stat)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "an unreadable /proc stat"))
 }
 
 /// Field 22 of a `/proc/<pid>/stat` line. The command name (field 2) is in parentheses and may hold spaces and

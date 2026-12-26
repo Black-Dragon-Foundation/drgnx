@@ -48,6 +48,7 @@ pub mod link;
 pub mod local;
 pub mod methods;
 pub mod netfacts;
+pub mod netid;
 #[cfg(all(unix, not(target_os = "android"), feature = "test-hooks"))]
 pub mod played;
 pub mod projects;

@@ -237,7 +237,7 @@ fn a_frame_shows_each_waiters_place_and_the_btrfs_alarm() {
     let mut m = machine("desk", None);
     m.notes = vec![
         "btrfs: 2.5 GiB unallocated".into(),
-        "ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance".into(),
+        "ALARM: btrfs has under 4 GiB unallocated".into(),
     ];
     let s = JobsStatus {
         jobs: vec![
@@ -278,7 +278,7 @@ fn a_frame_shows_each_waiters_place_and_the_btrfs_alarm() {
              desk: dedicated · away · filling, 1 running · need 2.0 GiB · free for jobs 12.0 GiB, \
              pressure mem 1 cpu 12 io 3 %, island free, disk job-folder 3.0 GiB, cache 2.5 GiB\n    \
              btrfs: 2.5 GiB unallocated\n    \
-             ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance\n"
+             ALARM: btrfs has under 4 GiB unallocated\n"
     );
 }
 
@@ -1766,6 +1766,9 @@ fn pack_show_marks_overlay_replacements() {
             }
             fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
                 Ok(vec![])
+            }
+            fn base_files(&self) -> &dyn leidangr::runners::netid::Files {
+                &leidangr::runners::netid::NoFiles
             }
         }
         let overlay = r#"jobs = 1

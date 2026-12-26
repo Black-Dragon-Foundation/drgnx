@@ -1473,8 +1473,8 @@ impl Queue {
         eitri::fs::rename(b, &part, file(""))
     }
 
-    /// The second transition of a requeue of JOB's attempt N whose job's suite reads rows (the first kept and read the
-    /// attempt's LOG on the queue's file thread): the rows it shows are recorded, so the next attempt runs only the rest;
+    /// The second transition of a requeue of JOB's attempt N whose job's suite reads rows (the first read the attempt's
+    /// LOG on the queue's file thread): the rows it shows are recorded, so the next attempt runs only the rest;
     /// with every listed row done the job ends from them, judged as a finish is; else it goes back to the queue for WHY.
     /// A job that moved on meanwhile (stopped, ended, another attempt) changes nothing. The outcomes are this
     /// transition's own: they go out with its batch, after the ack of the rows' write and the transition, never at a
@@ -2316,31 +2316,6 @@ impl Queue {
             .any(|(j, e)| j == id && matches!(e, jb::Effect::Ended(_)));
         self.carry(b, st, fx, Some(id), now, out);
         if !ended {
-            // an `oom` that goes back larger, or a build that stalled and runs once more: the next attempt's log starts
-            // afresh, this one's is kept as its own
-            if let Some(j) = st.job(id)
-                && matches!(
-                    j.phase,
-                    Phase::Ready {
-                        why: jb::Why::New(Some(jb::Requeue::Oom | jb::Requeue::Stalled)),
-                        ..
-                    }
-                )
-            {
-                let dir = self.exec_root.join(id);
-                let kept = dir.join(format!("log.{}", ran.attempt));
-                Self::file_effect(
-                    st,
-                    "the oom attempt's log kept",
-                    move |b| {
-                        annall::done(
-                            eitri::fs::rename(b, dir.join("log"), &kept),
-                            "eitri::fs::rename",
-                        )
-                    },
-                    None,
-                );
-            }
             return;
         }
         let mut result = ran.result;
@@ -2613,30 +2588,21 @@ impl Queue {
                     let Some(j) = st.job(&job) else {
                         continue;
                     };
-                    // the next attempt's log starts afresh; this one's is kept as its own (file work, after the ack)
-                    let (dir, n) = (self.exec_root.join(&job), j.attempt);
-                    let kept = dir.join(format!("log.{n}"));
+                    let n = j.attempt;
                     let why = requeue_of(&reason);
-                    let rename = move |b: &saman::Blocking| {
-                        annall::done(
-                            eitri::fs::rename(b, dir.join("log"), &kept),
-                            "eitri::fs::rename",
-                        );
-                        kept
-                    };
                     let Some(suite) = j.place.suite.clone() else {
-                        Self::file_effect(st, "a requeued attempt's log kept", rename, None);
                         let fx = st.apply(&job, jb::Event::Requeued(why), now);
                         self.carry(b2, st, fx, None, now, out);
                         continue;
                     };
                     // the rows its log shows have their results, so the next attempt runs only the rest: two
-                    // transitions, the log kept and read on the file thread, the rows and the requeue decided on the owner
+                    // transitions, the log read on the file thread, the rows and the requeue decided on the owner
+                    let log = self.exec_root.join(&job).join("log");
                     Self::file_effect(
                         st,
                         "a requeued attempt's rows",
                         move |b| {
-                            let mut log = eitri::fs::read(b, rename(b)).unwrap_or_default();
+                            let mut log = eitri::fs::read(b, &log).unwrap_or_default();
                             log.truncate(
                                 log.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1),
                             );

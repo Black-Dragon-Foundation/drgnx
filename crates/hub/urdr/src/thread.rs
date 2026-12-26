@@ -303,7 +303,6 @@ pub(crate) type Running = Arc<Mutex<Option<(&'static std::panic::Location<'stati
 /// thread or on one of the store's own threads, so the file's lease is free when that drop returns ([`Ends`]). Pending
 /// requests fail with `Error::Closed`.
 pub struct Store {
-    tx: mpsc::Sender<Job>,
     /// The thread's end and the store's state, shared with every handle: the last of them to go ends the thread.
     ends: Arc<Ends>,
     /// The thread's heartbeat (see [`Store::beat`]).
@@ -679,7 +678,8 @@ impl Store {
         } else {
             4096
         };
-        let (tx, rx) = mpsc::channel::<Job>(QUEUE);
+        // one place more than the requests may take: the stop's own ([`ThreadEnd`]'s ask, below)
+        let (tx, rx) = mpsc::channel::<Job>(QUEUE + 1);
         // every store reads on connections of its own (a read-only store too: its owner thread only holds the file open);
         // a writable store's WAL is flushed by a thread of its own
         let n = readers.unwrap_or_else(|| spec.mode.readers());
@@ -786,13 +786,14 @@ impl Store {
             version: version.clone(),
             lease,
         });
-        let asker = tx.clone();
+        // the stop's own place in the queue, taken now: a full queue cannot refuse it, and it is sent once
+        let place = tx.clone().try_reserve_owned().map_err(|_| Error::Closed)?;
+        let place = Mutex::new(Some(place));
         let thread = ThreadEnd::start(
             &thread_name(&path),
             move || {
-                // a full queue refuses: the caller asks again once the thread has taken some
-                if asker.try_send(Job::Stop).is_err() {
-                    tracing::debug!("the urdr store's queue is full: the stop is asked again");
+                if let Some(place) = saman::lock(&place).take() {
+                    place.send(Job::Stop);
                 }
             },
             move |b| {
@@ -813,7 +814,7 @@ impl Store {
             track,
         });
         let handle = Handle {
-            tx: tx.clone(),
+            tx,
             writable,
             running: running.clone(),
             lane: Lane::Interactive,
@@ -837,7 +838,6 @@ impl Store {
         };
         Ok((
             Store {
-                tx,
                 ends,
                 beat,
                 running,
@@ -858,13 +858,9 @@ impl Store {
     }
 
     /// Stop the thread and wait for it, which closes the connection: the store's end on any thread ([`Ends`] for a drop).
-    /// It blocks until the thread has ended; it never waits for room in the queue (so a runtime's thread may call it, as
-    /// the graph writer's callers do): a full queue's stop is the thread's own ask, as in [`Store::close`].
+    /// It blocks until the thread has written what was queued before and has ended; it never waits for room in the queue
+    /// (so a runtime's thread may call it, as the graph writer's callers do): the stop has its own place there.
     pub fn shutdown(self) {
-        if self.tx.try_send(Job::Stop).is_err() {
-            // a full queue: the thread's own ask (the end below) asks again; a gone thread needs none
-            tracing::debug!("the urdr store's queue is full: the shutdown asks again");
-        }
         if saman::lock(&self.ends.thread).end_unbounded() == End::Panicked {
             tracing::warn!("the urdr store thread panicked outside a request");
             self.ends.track.transition(Input::Panicked);
@@ -878,12 +874,9 @@ impl Store {
 
     /// Stop the thread and wait for its end at most BOUND (real time; a protocol deadline: the hub's stop gives it). The
     /// end, `Ended(Closed)` (or `Ended(Panicked)`), or `Stuck` with what the thread runs: such a thread is left, and the
-    /// hub's stop forces its end. Blocking: not for an async worker. What is queued before the stop is written first.
+    /// hub's stop forces its end. Blocking: not for an async worker. What is queued before the stop is written first; the
+    /// stop has its own place in the queue, so a full one takes it too, and a `Stuck` thread that goes on ends by it.
     pub fn close(&self, bound: Duration) -> StoreState {
-        if self.tx.try_send(Job::Stop).is_err() {
-            // a full queue: the thread's own ask (the end below) asks again; a gone thread needs none
-            tracing::debug!("the urdr store's queue is full: the close asks again");
-        }
         let end = saman::lock(&self.ends.thread).end(bound);
         match end {
             End::Stuck { after, call } => {
@@ -1018,9 +1011,9 @@ impl Handle {
         self.ask(at, Kind::Read, Box::new(|_, _| Ok(())), None, Some(event))
     }
 
-    /// How many requests wait on the channel now (the one running is not counted).
+    /// How many requests wait on the channel now (the one running is not counted, nor the place kept for the stop).
     pub fn queued(&self) -> usize {
-        self.tx.max_capacity() - self.tx.capacity()
+        (self.tx.max_capacity() - self.tx.capacity()).saturating_sub(1)
     }
 
     /// What the store thread runs now: the place its request was asked from (`file:line`) and for how long; none when it
@@ -1410,6 +1403,8 @@ pub(crate) fn rollback(conn: &Connection) {
     }
 }
 
+#[cfg(test)]
+mod full_queue_tests;
 #[cfg(test)]
 mod tests {
     /// The store thread says what it runs now: the place its request was asked from and how long it has run; idle

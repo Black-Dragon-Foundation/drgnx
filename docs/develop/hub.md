@@ -791,6 +791,8 @@ dump (the other parts still work). The tokio version in use (1.54) names only `t
   the last `)` of the command name) and `proc_pidinfo`'s start in microseconds on macOS (asked with arg 1, so a zombie
   is found and reads as one, as `/proc` shows it on Linux; with 0 it is ESRCH). `boot_id()` is Linux's
   `/proc/sys/kernel/random/boot_id` and macOS's `kern.bootsessionuuid` (the pid of a job is checked against the boot it started in).
+  Whether a recorded process still runs is `running_start_time(pid) == Some(its start time)`: a reused pid does not, and
+  neither does a zombie, whose `start_time` still reads the same.
 - **The process rows:** `runtime.db`'s `proc` table is the record of the process groups of the hub's children, kept by one
   writer (`holl::proc_record`). `draugr::groups` is the one place that knows the live groups (`register` at a
   spawn, `forget` when `Child::wait` saw the end) and raises a change count on each move. The writer task takes the count
@@ -5723,8 +5725,9 @@ attempt is the same number (`runners::queue::tests::refused_hold::`). `started` 
 reads `offered` for a job that ran); `finished`, a lost link, a `hello` and a preemption go
 through the attempt state machine, whose verdicts, losses and late results become `Outcome`s: the job layer writes the
 verdict as the job's `exit` (or `why`) and ends it as a job here ends. The session's `Route` writes a runner's log
-frames to `<id>/log` for the current attempt and `<id>/log.<n>` for a late one; a requeue moves the log aside as
-`log.<n>`.
+frames to `<id>/log` for the current attempt and `<id>/log.<n>` for a late one. Every requeue, whatever its reason, moves
+the log and its times aside as `log.<n>` and `log.<n>.at` (`Queue::keep_log`, from the job's own `Forget` effect), so an
+attempt's log starts empty and no attempt's bytes are read as another's.
 
 **Dialing** (`Queue::dial`, which the registry's `connect` calls): the transport opens the runner, its session starts
 and the queue takes it (adding a runner it doesn't know yet). A dial refused for a login the user must do, or for a
@@ -7629,12 +7632,18 @@ hand; `drgnx job` (plan jobs) is another thing than `drgnx jobs` (runner jobs).
 
 ## Runners: net identity and fetch trees (pack fetch)
 
-- A pack entry with `hosts` has a `net_hash` (`jobpack::net_hash`: the entry hash of the resolved entry). `Derived`
-  holds `hosts`, `net_hash`, `net_base` and `fetch`. A gate's `net_base` is its own hash. An author's is the hash of
-  the gate found by `discover(Role::Gate, ..)` (`Found.base_net`). The queue waits on `NAME@HASH` only when
-  `net_hash` is set and differs from `net_base` (`queue::net_wait`).
+- A pack entry with `hosts` has an identity, `net_hash`. `runners/netid.rs` is the only maker of it (`netid::net_hash`): the entry
+  hash of the resolved entry, then `+PATH=BLOB` for each script that the entry runs (`netid::scripts_of`, one function with its
+  rules), BLOB the git blob id from the tree's listing. `Derived` holds `hosts`, `net_hash`, `net_base` and `fetch`.
+- `netid::net_of` makes both for a job. `net_hash` is over the files that the job gets: the frozen tree's, and for a gate's fetch the
+  base's `config` files. `net_base` is the base pack's entry over the base's files (`Found.base_net`, from
+  `discover(Role::Gate, ..)` and `Source::base_files`), for a gate and for an author. So a gate of a branch with a changed script
+  differs from its base and asks. Nothing is read from the live folder.
+- The queue waits on `NAME@HASH` only when `net_hash` is set and differs from `net_base` (`queue::net_wait`). `netid::value` makes
+  that value: `NAME@` and the entry hash with no script; else the SHA-256 of the whole identity and 8-digit marks (the entry's, then one
+  for each script), at most 256 bytes. The whole hash decides; `netid::says` compares the marks with the last permission, to name what is new.
 - A fetch build gets inputs from `Frozen::for_fetch` and its own `net_hosts`. `sync::fetch_manifest` builds the
   manifest. `keep_fetches` stores the empty blobs and input keys.
-- `TreeFacts` carries `base_listing` and `now`. The refresh period is `forseti::period_index(r, now)`.
+- `TreeFacts` carries `base_listing`, `base_files` and `now`. The refresh period is `forseti::period_index(r, now)`.
 - `exec::net::hosts_for` gives the proxy hosts of a submit. `Frame::Start.net` carries the project's net entries
   to the runner.

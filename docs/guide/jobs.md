@@ -124,7 +124,7 @@ first, then the shortest expected job (`3rd of 7 (priority gate, then shortest f
 MiB`; fairness between projects moves a job a little at placement). The expected time of a job is the one on the
 machine it waits for (the machine whose refusal holds it), and the head's need is what that machine said it lacks; the
 list and the scheduler use one order. Under a machine it shows its notes: the btrfs
-allocation with an alarm line when under 4 GiB is unallocated (`runner disk` shows the balance
+allocation with an alarm line when under 4 GiB is unallocated (no job waits for it; `runner disk` shows the balance
 command). A job that waits for disk space says "the disk is below its
 floor"; while a disk pass runs, it adds the step of the pass and how much it frees (`step 2, freeing 12.5 GB`).
 
@@ -290,7 +290,8 @@ on a machine that can pause a job, `need: about 12000 MiB (three of four runs of
 or the job's declared minimum while there is no estimate), the `no rows` line while its key has no runs at all, the
 `warm mode` (earned when the key's newest 5 runs on the machine were all warm, `warm-hits`), and one `oom re-run` line
 for each attempt that ended `oom`. A stage whose tree crossed a size bucket has no runs under its new key: its figure
-is the one of the same stage on the nearest tree size on that machine, and its grant holds that figure.
+is the one of the same stage on the nearest tree size on that machine, and its grant holds that figure. Until the new key
+has 8 runs, the larger memory figure of the two counts.
 
 The keys `cold-runs`, `heavy-units`, `keep-warm` and `keep-for` are gone (the history keeps what the estimate reads):
 a table that still has one gets the answer of any key that is no sizing setting.
@@ -571,7 +572,9 @@ pass.
 
 A `net` entry is `host:port`, `*.suffix:port` or `NAME@HASH`. A suffix entry covers the names under it and never the
 bare name: `*.huggingface.co:443` lets `cdn-lfs.huggingface.co:443` through, not `huggingface.co:443`; add the bare
-name as its own entry. `NAME@HASH` is your approval of a changed networked entry NAME of the job pack. When you add
+name as its own entry. `NAME@HASH` is your approval of a new or changed networked entry NAME of the job pack, with the content
+of the scripts that it runs: when a script changes, drgnx asks again and names the script; a changed lock file asks nothing
+([job packs](job-packs.md#the-net-allow-class)). Take the value from the job's line in `drgnx jobs`. When you add
 `NAME@HASH`, the list takes out every other `NAME@…` entry of that project in the same write, because only the newest
 hash is the one in the pack; the command says `replaces NAME@OLD` for each one it took out. Entries of other names, and
 host entries, stay.

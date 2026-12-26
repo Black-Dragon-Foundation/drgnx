@@ -801,15 +801,20 @@ impl Core {
     }
 
     /// The rows SPEC's estimate reads: its key's rows on every machine (a mode with no row of its own reads the others);
-    /// a key with none reads the rows of the nearest tree-size bucket's key on MACHINE (a stage on a new tree finds its
-    /// own past: proof ipf13, xtask-bin with 13 runs asked 24312 MiB).
+    /// a key with none reads its siblings' ([`Core::sibling_rows`]).
     fn estimate_rows(&self, spec: &JobSpec, machine: &str) -> Vec<HistRow> {
         let own_key = forseti::history_key(spec);
         let rows = self.history_of(&own_key);
-        if !rows.is_empty() {
-            return rows;
+        if rows.is_empty() {
+            return self.sibling_rows(&own_key, machine);
         }
-        forseti::sibling_keys(&own_key, self.history.keys())
+        rows
+    }
+
+    /// The rows of the nearest tree-size bucket's key of KEY's stage that has some on MACHINE: a stage on a new tree finds
+    /// its own past (proof ipf13: xtask-bin with 13 runs asked 24312 MiB). None: it has no other key with rows there.
+    fn sibling_rows(&self, key: &str, machine: &str) -> Vec<HistRow> {
+        forseti::sibling_keys(key, self.history.keys())
             .into_iter()
             .find_map(|(_, key)| {
                 self.history
@@ -832,7 +837,8 @@ impl Core {
 
     /// The estimate of SPEC's key that an offer to MACHINE carries ([`forseti::estimate::of`]): the key's rows
     /// ([`Core::estimate_rows`]), its warm or cold mode there, and what the runners shed of it (EVICTIONS times; the need
-    /// at the last shed is not kept). A pure read of the history: nothing is kept.
+    /// at the last shed is not kept). While the key has too few runs for a usual need, its memory is at least its
+    /// siblings' ([`Core::sibling_rows`]). A pure read of the history: nothing is kept.
     pub(super) fn estimate_on(
         &self,
         spec: &JobSpec,
@@ -852,16 +858,22 @@ impl Core {
             forseti::WarmMode::Warm => forseti::estimate::RunMode::Warm,
             forseti::WarmMode::Cold { .. } => forseti::estimate::RunMode::Cold,
         };
-        let mut est = forseti::estimate::of(
-            &rows,
-            mode,
-            &forseti::estimate::ShedHistory {
-                sheds: evictions,
-                last_need_mib: None,
-            },
-            settings.evict_max,
-            &settings.history,
-        );
+        let shed = forseti::estimate::ShedHistory {
+            sheds: evictions,
+            last_need_mib: None,
+        };
+        let of = |rows: &[HistRow]| {
+            forseti::estimate::of(rows, mode, &shed, settings.evict_max, &settings.history)
+        };
+        let mut est = of(&rows);
+        // with too few runs for a usual need, one small run would hide what the stage took on its last tree: the memory
+        // figures are then the siblings' where those are larger
+        if est.mem_usual_mib.is_none() && !est.protected {
+            let past = of(&self.sibling_rows(&forseti::history_key(spec), machine));
+            if past.mem_p95_mib > est.mem_p95_mib {
+                (est.mem_p95_mib, est.mem_usual_mib) = (past.mem_p95_mib, past.mem_usual_mib);
+            }
+        }
         // a job that ran out of memory starts again with an estimate that the machine admits when it is empty (the
         // history keeps the measured peak)
         if oomed && let Some(ceiling) = self.runners.get(machine).and_then(|r| r.ceiling_mib) {

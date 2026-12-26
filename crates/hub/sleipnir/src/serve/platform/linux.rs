@@ -246,19 +246,7 @@ impl Platform for LinuxPlatform {
         wake: Box<dyn Fn() -> bool + Send>,
     ) -> villa::Result<()> {
         // the system file first; where the kernel refuses it, the runner's own cgroup (when it is delegated to us)
-        let text = eitri::read_string(b, Path::new("/proc/self/cgroup"), eitri::SMALL_FILE)
-            .unwrap_or_default();
-        let own: Vec<PathBuf> = text
-            .lines()
-            .find_map(|l| l.strip_prefix("0::"))
-            .map(|rel| {
-                vec![
-                    Path::new("/sys/fs/cgroup")
-                        .join(rel.trim().trim_start_matches('/'))
-                        .join(psi::CGROUP_MEMORY),
-                ]
-            })
-            .unwrap_or_default();
+        let own = own_memory_pressure(b);
         let work = self.probe.slice_dir(&format!("{SLICE_ROOT}-work.slice"));
         let users = ["app.slice", "session.slice"].map(|s| self.probe.manager.join(s));
         let mut triggers = vec![];
@@ -542,7 +530,7 @@ impl Platform for LinuxPlatform {
         }
         let image = match &plan {
             super::artifacts::Plan::Host { .. } => req.image.clone().unwrap_or_default(),
-            super::artifacts::Plan::Run(_) => container::image(req)?,
+            super::artifacts::Plan::Run(r) => container::image(req.image.as_deref(), &r.image)?,
         };
         if let Some(why) = jord::linux::confined::refusal(b) {
             return Err(villa::Error::refused(why));
@@ -1020,23 +1008,6 @@ impl Platform for LinuxPlatform {
         crate::sync::guard::df(b, root)
     }
 
-    fn btrfs_unallocated(&self, b: &saman::Blocking, root: &Path) -> Option<u64> {
-        let mountinfo = eitri::read_string(
-            b,
-            std::path::Path::new("/proc/self/mountinfo"),
-            eitri::SMALL_FILE,
-        )
-        .ok()?;
-        let (fstype, source) = mount_of(&mountinfo, root)?;
-        if fstype != "btrfs" {
-            return None;
-        }
-        // a mapper name (`/dev/mapper/luks-…`) is a link to its `dm-N`, which sysfs lists
-        let dev = eitri::fs::canonicalize(b, &source).unwrap_or_else(|_| PathBuf::from(&source));
-        let name = dev.file_name()?.to_str()?;
-        unallocated(b, Path::new("/sys/fs/btrfs"), name)
-    }
-
     fn volumes(
         &self,
         b: &saman::Blocking,
@@ -1142,6 +1113,21 @@ impl Platform for LinuxPlatform {
     }
 }
 
+/// The memory pressure file of the runner's own cgroup; none where the kernel says no cgroup.
+fn own_memory_pressure(b: &saman::Blocking) -> Vec<PathBuf> {
+    // through a link of `/proc` (`self`), which `eitri::fs` follows and `eitri::read_string` refuses
+    let text = eitri::fs::read_to_string(b, "/proc/self/cgroup").unwrap_or_default();
+    text.lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .map(|rel| {
+            Path::new("/sys/fs/cgroup")
+                .join(rel.trim().trim_start_matches('/'))
+                .join(psi::CGROUP_MEMORY)
+        })
+        .into_iter()
+        .collect()
+}
+
 /// The processes in the cgroup DIR and the cgroups under it (DEPTH levels) whose program is named COMM (`PROC_ROOT/<pid>/comm`).
 /// An attempt's nonce: the shim sends it back, so only this attempt's container is taken. The hasher's keys are random per
 /// process and per instance, which is all a nonce needs here (it names an attempt, it guards nothing secret).
@@ -1176,67 +1162,6 @@ fn count_procs(b: &saman::Blocking, dir: &Path, proc_root: &Path, comm: &str, de
         }
     }
     n
-}
-
-/// The file system type and source of the mount FOLDER is on, from MOUNTINFO (`/proc/self/mountinfo`): the longest
-/// mount point that holds it.
-pub(in crate::serve) fn mount_of(mountinfo: &str, folder: &Path) -> Option<(String, String)> {
-    let mut best: Option<(usize, String, String)> = None;
-    for line in mountinfo.lines() {
-        let Some((left, right)) = line.split_once(" - ") else {
-            continue;
-        };
-        let mut r = right.split(' ');
-        let (Some(point), Some(fstype), Some(source)) =
-            (left.split(' ').nth(4), r.next(), r.next())
-        else {
-            continue;
-        };
-        // mountinfo escapes a space and the like as octal
-        let point = point.replace("\\040", " ");
-        if folder.starts_with(&point) && best.as_ref().is_none_or(|(n, _, _)| point.len() > *n) {
-            best = Some((point.len(), fstype.to_string(), source.to_string()));
-        }
-    }
-    best.map(|(_, t, s)| (t, s))
-}
-
-/// The bytes no chunk holds yet on the btrfs whose device is DEV (a name under `/sys/class/block`), from sysfs at
-/// BTRFS (`/sys/fs/btrfs`): the devices' sizes less what each allocation class takes on disk (`disk_total`).
-pub(in crate::serve) fn unallocated(b: &saman::Blocking, btrfs: &Path, dev: &str) -> Option<u64> {
-    let read = |p: PathBuf| -> Option<u64> {
-        eitri::read_string(b, std::path::Path::new(&p), eitri::SMALL_FILE)
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
-    };
-    for fs_dir in eitri::fs::read_dir(b, btrfs).ok()?.flatten() {
-        let devices = fs_dir.path().join("devices");
-        if !eitri::fs::present(b, devices.join(dev)) {
-            continue;
-        }
-        let mut size = 0u64;
-        for d in eitri::fs::read_dir(b, &devices).ok()?.flatten() {
-            // a block device's size is in 512-byte sectors
-            size = size.saturating_add(read(d.path().join("size"))?.saturating_mul(512));
-        }
-        let mut taken = 0u64;
-        for class in ["data", "metadata", "system"] {
-            taken = taken.saturating_add(
-                read(
-                    fs_dir
-                        .path()
-                        .join("allocation")
-                        .join(class)
-                        .join("disk_total"),
-                )
-                .unwrap_or(0),
-            );
-        }
-        return Some(size.saturating_sub(taken));
-    }
-    None
 }
 
 /// A networked job's relay as its `job.json` names it: the sidecar ([`podman::JobNet`]) and the sidecar's `podman`
@@ -1337,6 +1262,19 @@ pub(super) fn native_platform(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // [D] the pressure trigger falls back to the runner's own cgroup where the kernel refuses the machine's file: the cgroup
+    // is read from this process's own entry in /proc, which is a link
+    #[test]
+    fn the_runners_own_cgroup_is_found() {
+        saman::entry(|b| {
+            let own = own_memory_pressure(b);
+            assert_eq!(own.len(), 1, "{own:?}");
+            assert!(own[0].starts_with("/sys/fs/cgroup"), "{own:?}");
+            assert!(own[0].ends_with(psi::CGROUP_MEMORY), "{own:?}");
+        })
+        .unwrap();
+    }
 
     // [D] (a stand-in for podman; a job runs `--pull=never`) an image that the runner does not have refuses the start with the
     // image, the runner and what to do; a podman that gives no answer refuses it too, and an image that is there starts

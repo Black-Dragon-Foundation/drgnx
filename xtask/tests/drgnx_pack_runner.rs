@@ -13,6 +13,7 @@ use forseti::{ArtifactUse, Role};
 use leidangr::runners::check::{Planned, Request, TreeFacts, graph, parse_word};
 use leidangr::runners::images::{Registry, TagDigests};
 use leidangr::runners::jobpack::{self, Found, Source};
+use leidangr::runners::netid::{Files, NoFiles};
 use sleipnir::artifact::image::MapTree;
 
 const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -31,6 +32,9 @@ impl Source for Text {
     }
     fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
         Ok(vec![])
+    }
+    fn base_files(&self) -> &dyn Files {
+        &NoFiles
     }
 }
 
@@ -124,6 +128,7 @@ fn plan(b: &saman::Blocking, f: &Found, role: Role, names: &[&str]) -> Vec<Plann
         listing: &listing,
         files: &files,
         base_listing: None,
+        base_files: &NoFiles,
         now: 0,
         overlay: &[],
         env_stamp: "stamp",

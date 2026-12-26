@@ -1,3 +1,4 @@
+use super::super::link;
 use super::*;
 
 /// One effect of one job, as the store's outbox holds it: what [`Queue::carry_one`] carries out.
@@ -178,7 +179,8 @@ impl Queue {
     }
 
     /// Attempt ATTEMPT of job ID left its job (requeued, or the job ended): what the queue kept for it goes. The
-    /// attempt protocol keeps a requeued attempt, whose late result is kept as that attempt's.
+    /// attempt protocol keeps a requeued attempt, whose late result is kept as that attempt's. A job that goes back to the
+    /// queue, for whatever reason, keeps this attempt's log apart ([`Queue::keep_log`]); a job that ended keeps its `log`.
     fn forget(&self, b: &saman::Blocking, st: &mut Core, id: &str, attempt: u32) {
         let key = (id.to_string(), attempt);
         if let Some(bundle) = st.syncs.remove(&key).and_then(|s| s.bundle) {
@@ -189,6 +191,29 @@ impl Queue {
         self.redactors().remove(&key);
         // what was leased for the job goes with its attempt; the next one asks again
         self.keys.leases(|l| l.release(id));
+        if st.job(id).is_some_and(|j| j.phase.queued()) {
+            self.keep_log(st, id, attempt);
+        }
+    }
+
+    /// Job ID's `log` is attempt ATTEMPT's, which ran its last: it becomes `log.<attempt>`, with its times, so the next
+    /// attempt's log starts empty. The file thread does it before it hands on what this turn gives the job layer (the next
+    /// start of the job here among it). An attempt that wrote nothing has no log, and a second call finds none.
+    fn keep_log(&self, st: &mut Core, id: &str, attempt: u32) {
+        let dir = self.exec_root.join(id);
+        let work = move |b: &saman::Blocking| {
+            let (log, kept) = (dir.join("log"), dir.join(format!("log.{attempt}")));
+            let times = (link::times_file(&log), link::times_file(&kept));
+            for (from, to) in [times, (log, kept)] {
+                match eitri::fs::rename(b, &from, &to) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        tracing::warn!("runners: {} is not kept: {e}", to.display());
+                    }
+                    _ => {}
+                }
+            }
+        };
+        Self::file_effect(st, "a requeued attempt's log kept", work, None);
     }
 
     /// The result the job layer is told of END, an end the store gave (a runner's verdict is told with its own
