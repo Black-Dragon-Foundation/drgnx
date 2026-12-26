@@ -158,9 +158,9 @@ fn ask(pending: &AtomicBool, tx: &std::sync::mpsc::Sender<Msg>) {
     }
 }
 
-/// The log has SIZE bytes: a cut asked of the sync thread on TX, if CUTS says that one is due. Never waited for.
-fn ask_cut(cuts: &Cuts, size: u64, tx: &std::sync::mpsc::Sender<Msg>) {
-    if cuts.ask(size) {
+/// A cut asked of the sync thread on TX when one BEGINS, by the answer of [`Cuts`]. Never waited for.
+fn ask_cut(begins: bool, tx: &std::sync::mpsc::Sender<Msg>) {
+    if begins {
         saman::delivered(tx.send(Msg::Cut), "urdr cut ask");
     }
 }
@@ -210,7 +210,7 @@ impl Syncer {
             // the log as it is now asks for a cut, as a commit does
             let look = || {
                 if let Some(tx) = again.upgrade() {
-                    ask_cut(&state, size(), &tx);
+                    ask_cut(state.ask(size()), &tx);
                 }
             };
             look();
@@ -309,9 +309,9 @@ impl Syncer {
         })
     }
 
-    /// A commit left a log of SIZE bytes: a cut is asked when it is due. Never waited for here.
-    pub(crate) fn committed(&self, size: u64) {
-        ask_cut(&self.cuts, size, &self.tx);
+    /// A commit left a log of SIZE bytes, whose limit is LIMIT: a cut is asked when it is due. Never waited for here.
+    pub(crate) fn committed(&self, size: u64, limit: u64) {
+        ask_cut(self.cuts.committed(size, limit), &self.tx);
     }
 
     /// Whether the background work waits for a cut.

@@ -110,7 +110,7 @@ impl Keeper {
             self.gauge.limits().wal_hard,
         );
         if let Some(s) = &self.syncer {
-            s.committed(size);
+            s.committed(size, limit);
         }
         if self.over.doubled(size, limit) {
             tracing::warn!(

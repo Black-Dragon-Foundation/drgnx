@@ -14,6 +14,7 @@
 
 use crate::sync::Report;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// How many times the background work of the store waits, in one cut, for the end of the reads that run. The first wait is
 /// for the reads of an older state, which keep the newest frames from being copied back. The second is for those that began
@@ -80,28 +81,37 @@ pub(crate) struct After {
     pub gave_up: bool,
 }
 
-/// The state of the cut of one log with the limit LIMIT.
+/// The state of the cut of one log.
 pub(crate) struct Cuts {
-    limit: u64,
+    /// The limit that the store judged its last commit by. Its owner is the store's gauge, whose limits can change.
+    limit: AtomicU64,
     state: Mutex<State>,
 }
 
 impl Cuts {
+    /// LIMIT holds until the first commit.
     pub(crate) fn new(limit: u64) -> Cuts {
         Cuts {
-            limit,
+            limit: limit.into(),
             state: Mutex::default(),
         }
+    }
+
+    /// A commit left a log of SIZE bytes, and its limit is LIMIT now: [`Cuts::ask`].
+    pub(crate) fn committed(&self, size: u64, limit: u64) -> bool {
+        self.limit.store(limit, Ordering::Release);
+        self.ask(size)
     }
 
     /// The log has SIZE bytes. True when a cut begins with this ask: the asker sends it to the sync thread.
     pub(crate) fn ask(&self, size: u64) -> bool {
         let mut s = saman::lock(&self.state);
-        if size < self.limit {
+        let limit = self.limit.load(Ordering::Acquire);
+        if size < limit {
             s.tried = 0;
             return false;
         }
-        if matches!(s.cut, Cut::Holds { .. }) || !s.is_due(size, self.limit) {
+        if matches!(s.cut, Cut::Holds { .. }) || !s.is_due(size, limit) {
             return false;
         }
         let begins = s.cut == Cut::None;
@@ -225,6 +235,19 @@ mod tests {
         assert!(!cuts.ask(65));
         cuts.emptied();
         assert!(cuts.ask(65));
+    }
+
+    /// The limits of a store can change while it is open: a commit brings the limit of now, and the look after a cut uses it.
+    #[test]
+    fn a_commit_brings_the_limit_of_now() {
+        let cuts = Cuts::new(LIMIT);
+        assert!(!cuts.ask(10));
+        assert!(cuts.committed(10, 8));
+        cuts.after(10, Some(&CUT));
+        assert!(cuts.ask(8));
+        cuts.after(8, Some(&CUT));
+        assert!(!cuts.committed(10, LIMIT));
+        assert!(!cuts.ask(10));
     }
 
     /// Questions of this process that follow each other, with commits between them: the background work goes on after its
