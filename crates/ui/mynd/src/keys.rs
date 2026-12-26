@@ -211,7 +211,7 @@ impl Documents {
 
     /// Row I of list block B is one the user sees, whole: a row above the view comes to the top edge, a row below it
     /// to the bottom edge.
-    fn reveal(&mut self, e: &mut Engine, b: BlockId, i: usize) {
+    pub(crate) fn reveal(&mut self, e: &mut Engine, b: BlockId, i: usize) {
         let Some(Kind::Each { list, view, .. }) = self.tree.get(b).map(|n| &n.kind) else {
             return;
         };

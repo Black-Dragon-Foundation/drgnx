@@ -1430,10 +1430,19 @@ impl App {
         if !self.engine.pull(x.head_now).filtering {
             return false;
         }
+        // the row the user sees as selected among the matches is still the selected one in the whole tree
+        if !self.engine.peek(x.query).is_empty() {
+            self.docs
+                .documents()
+                .keep_selection(&mut self.engine, os, "explorer");
+        }
         x.set_filter(&mut self.engine, "");
         self.docs.documents().clear_focus(os);
         self.explorer_redraw();
         self.docs.documents().focus_list(os, "explorer");
+        self.docs
+            .documents()
+            .reveal_selection(&mut self.engine, os, "explorer");
         true
     }
 

@@ -1101,4 +1101,20 @@ fn a_copy_that_fails_is_a_notice(b) {
     assert_eq!(app.notices().len(), before + 1, "one notice says that the copy did not run");
     (stub, app, rt)
 }
+
+fn the_selected_file_stays_in_view_when_the_filter_ends(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<String> = (0..100).map(|i| format!("f{i:02}.rs")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &files));
+    common::press(&mut app, b, 1, "explorer.filter", None);
+    common::type_keys(&mut app, b, 1, "99");
+    key_named(b, &mut app, lykill::Named::Escape);
+    let view = list_view(&mut app);
+    let (top, bottom) = row_edges(&mut app, "f99.rs")
+        .unwrap_or_else(|| panic!("the selected row is not built: {}", app.window_text(1)));
+    assert!(top >= view.0 && bottom <= view.1 + 1.0, "{top}..{bottom} in {view:?}");
+    (stub, app, rt)
+}
 }

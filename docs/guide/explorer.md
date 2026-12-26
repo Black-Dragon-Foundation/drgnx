@@ -24,7 +24,8 @@ The title row of the Explorer has buttons for a new file and for the filter. The
 
 - **Filter the Explorer.** A field opens; only the files whose names match what you type are shown, with the folders
   that hold them. It filters the folders that are listed. A click closes or opens a folder as its row shows it. `Enter` shows the first
-  match, and `Esc` ends the filter and gives the list the keys.
+  match, and `Esc` ends the filter and gives the list the keys. The row
+  drawn as selected among the matches stays selected and comes into view.
 - **Show only changed files.** Only the files that git marks as changed, and their folders.
 - **Collapse all folders.** Closes every folder but the project's own.
 

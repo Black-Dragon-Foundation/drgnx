@@ -59,6 +59,37 @@ impl Documents {
         list.index_now(e, k).and_then(|i| list.obj_now(e, i))
     }
 
+    /// The row that the list of group GROUP in window WINDOW draws as selected (the one selected, else the first)
+    /// stays selected, whatever rows the list gets next.
+    pub fn keep_selection(&mut self, e: &mut Engine, window: u64, group: &str) {
+        let Some(b) = self.list_in_window(window, group) else {
+            return;
+        };
+        let Some(Kind::Each { list, .. }) = self.tree.get(b).map(|n| &n.kind) else {
+            return;
+        };
+        let list = *list;
+        list.pull(e);
+        if let Some(k) = self.selection(e, b).or_else(|| list.key_now(e, 0)) {
+            self.select(b, k);
+        }
+    }
+
+    /// The selected row of the list of group GROUP in window WINDOW comes into view.
+    pub fn reveal_selection(&mut self, e: &mut Engine, window: u64, group: &str) {
+        let Some(b) = self.list_in_window(window, group) else {
+            return;
+        };
+        let Some(Kind::Each { list, .. }) = self.tree.get(b).map(|n| &n.kind) else {
+            return;
+        };
+        let list = *list;
+        list.pull(e);
+        if let Some(i) = self.selection(e, b).and_then(|k| list.index_now(e, k)) {
+            self.reveal(e, b, i);
+        }
+    }
+
     fn list_in_window(&self, window: u64, group: &str) -> Option<BlockId> {
         self.lists_of(group).into_iter().find(|b| {
             self.tree
