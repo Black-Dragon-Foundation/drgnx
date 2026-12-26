@@ -189,13 +189,16 @@ mod tests {
     #[test]
     fn a_slow_tool_that_works_outlives_its_limit_and_one_that_hangs_does_not() {
         saman::entry(|b| {
-            let works = "i=0; while [ $i -lt 3000000 ]; do i=$((i+1)); done; echo done";
+            // the work lasts three limits or more by the clock, and the limit is longer than a full machine keeps a
+            // process off its cores
+            let works = "end=$(($(date +%s)+4)); while [ $(date +%s) -lt $end ]; do i=0; \
+                         while [ $i -lt 20000 ]; do i=$((i+1)); done; done; echo done";
             let out = limited(
                 b,
                 Path::new("/bin/sh"),
                 &["-c", works],
                 &[],
-                Duration::from_millis(100),
+                Duration::from_secs(1),
             )
             .unwrap();
             assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "done");

@@ -836,10 +836,42 @@ tar -x -f "$0/src.tar" -C "$0/src"
 rm -r "$0/git" "$0/src.tar"
 ''', "{out}"]]
 
+# The crates of the last release, from the lock of `prev-src`, in the layout of `deps-cargo` (`vendor/` and
+# `vendor-config.toml`). Not the `cargo` preset: its download list is made from this tree's locks.
+[[artifact]]
+name = "deps-prev"
+kind = "fetch"
+toolchain = "ci-rust"
+pins = ["test/runners/prev-release.pin"]
+hosts = ["index.crates.io:443", "static.crates.io:443"]
+uses = [{ artifact = "prev-src", use = "ro" }]
+# the lines of cargo that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "dns error",
+  "failed to lookup address",
+  "error trying to connect",
+  "tcp connect error",
+  "operation timed out",
+  "connection reset",
+  "tls handshake",
+  "spurious network error",
+  "Timeout was reached",
+  "SSL connect error",
+]
+steps = [["sh", "-c", 'set -eu; CARGO_HOME="$0/.home" cargo vendor --locked --versioned-dirs --manifest-path "$1/src/Cargo.toml" "$0/vendor" > "$0/vendor-config.toml"; rm -r "$0/.home"', "{out}", "{art:prev-src}"]]
+
 # The two builds of `fleet-update`, as `drgnx update --from DIR` takes them (test/runners/fleet-bundle.sh): the last
 # release, once per pin, and this tree. An artifact cannot read the tree's commit, so this tree's build has a fixed id. The
-# last release's crates are this tree's `deps-cargo` while the two locks are equal; `--locked` offline fails when they are
-# not. This tree's build has the bundle of each architecture a release ships, the last release's only the fleet's own.
+# last release has its own crates (`deps-prev`). This tree's build has the bundle of each architecture a release ships,
+# the last release's only the fleet's own.
 [[artifact]]
 name = "bundle-prev"
 kind = "command"
@@ -847,10 +879,10 @@ toolchain = "ci-rust"
 inputs = ["test/runners/prev-release.pin", "test/runners/fleet-bundle.sh"]
 uses = [
   { artifact = "prev-src", use = "ro" },
-  { artifact = "deps-cargo", use = "cow" },
+  { artifact = "deps-prev", use = "cow" },
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
-steps = [["sh", "-c", 'CARGO_BUILD_JOBS={jobs} exec bash test/runners/fleet-bundle.sh "$0/src" "$(grep -v "^#" test/runners/prev-release.pin)" x86_64 "$1" "$2"', "{art:prev-src}", "{build}", "{art:deps-cargo}"]]
+steps = [["sh", "-c", 'CARGO_BUILD_JOBS={jobs} exec bash test/runners/fleet-bundle.sh "$0/src" "$(grep -v "^#" test/runners/prev-release.pin)" x86_64 "$1" "$2"', "{art:prev-src}", "{build}", "{art:deps-prev}"]]
 keep = { from = "install", paths = ["**"] }
 caches = ["sccache"]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }

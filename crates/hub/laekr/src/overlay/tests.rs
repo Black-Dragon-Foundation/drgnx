@@ -440,3 +440,73 @@ fn a_change_during_a_commit_is_refused_and_a_restart_opens_the_overlay() {
         assert_eq!(svc.overlay_state(&s).await.unwrap().word(), "open");
     })
 }
+
+/// The job pack and the project's presets hold the commands that the runners run: a commit that makes or changes one, or
+/// that names one through a link, needs the `code.ci-config` answer. A removal and a move are the same paths.
+#[test]
+fn a_commit_of_the_job_pack_needs_the_card_however_it_was_written() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", A).await;
+        disk(&root, ".drgnx/presets/mine.toml", A).await;
+        let made = Change {
+            at: Target::NewFile {
+                path: ".drgnx/jobs.toml".to_owned(),
+            },
+            new: "jobs = 1\n".to_owned(),
+        };
+        let cases = [
+            (made, true),
+            (line(".drgnx/presets/mine.toml", 1, "ONE\n"), true),
+            (line("a.rs", 1, "ONE\n"), false),
+        ];
+        for (i, (change, want)) in cases.into_iter().enumerate() {
+            let s = seat(&svc, &root, &format!("ext:claude:{i}-ab")).await;
+            svc.overlay_edit(&s, vec![change]).await.unwrap();
+            let files: Vec<String> = svc
+                .overlay_files(&s)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|c| c.path)
+                .collect();
+            assert_eq!(files.len(), 1);
+            assert_eq!(needs_card(&root, files.clone()).await, want, "{files:?}");
+        }
+        disk(&root, ".cargo/config.toml", A).await;
+        disk(&root, "rust-toolchain.toml", A).await;
+        let at = root.clone();
+        crate::clock::blocking(move |b| {
+            eitri::fs::symlink(b, ".drgnx/jobs.toml", at.join("alias")).unwrap();
+            eitri::fs::symlink(b, ".drgnx", at.join("folder")).unwrap();
+            eitri::fs::symlink(b, ".cargo/config.toml", at.join("cfg")).unwrap();
+            eitri::fs::symlink(b, ".cargo", at.join("linked")).unwrap();
+            eitri::fs::symlink(b, "rust-toolchain.toml", at.join("tc")).unwrap();
+            eitri::replace_file(b, &at.join(".drgnx/jobs.toml"), b"jobs = 1\n").unwrap();
+        })
+        .await
+        .unwrap();
+        for p in [
+            "alias",
+            "folder/jobs.toml",
+            ".drgnx/jobs.toml",
+            ".cargo/config.toml",
+            "cfg",
+            "linked/config.toml",
+            "rust-toolchain.toml",
+            "sub/rust-toolchain",
+            "tc",
+        ] {
+            assert!(needs_card(&root, vec![p.to_owned()]).await, "{p}");
+        }
+    });
+}
+
+async fn needs_card(root: &Path, files: Vec<String>) -> bool {
+    let root = root.to_owned();
+    crate::clock::blocking(move |b| super::door::ci_config(b, &root, &files))
+        .await
+        .unwrap()
+}

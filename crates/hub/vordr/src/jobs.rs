@@ -25,6 +25,23 @@ mod trace;
 /// The pack's file in a tree.
 pub const FILE: &str = ".drgnx/jobs.toml";
 
+/// The folder of the project's own presets in a tree: `NAME.toml` in it is a preset, and a preset holds commands.
+pub const PRESETS_DIR: &str = ".drgnx/presets/";
+
+/// Whether PATH (below the tree's root) decides which commands the runners run: the pack, a preset of the project, or
+/// their folders themselves (a link or a file at one takes the place of all below it).
+pub fn holds_commands(path: &str) -> bool {
+    let presets = PRESETS_DIR.trim_end_matches('/');
+    path == FILE
+        || path == presets
+        || FILE
+            .rsplit_once('/')
+            .is_some_and(|(folder, _)| path == folder)
+        || path
+            .strip_prefix(PRESETS_DIR)
+            .is_some_and(|f| f.ends_with(".toml") && !f.contains('/'))
+}
+
 /// The newest schema version this reader knows. Version 2 added the stage keys `trace` and `facts` and the preset's
 /// `[trace]` table (recorded keys).
 pub const VERSION: i64 = 2;

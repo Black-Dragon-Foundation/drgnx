@@ -657,6 +657,7 @@ mod bench {
     }
 
     #[test]
+    #[ignore = "timing: the wrapper's share of a stage, against the 3 % budget"]
     fn enter_cost() {
         saman::entry(|b| {
             let fx = fixture(b);

@@ -325,6 +325,15 @@ impl std::fmt::Display for ImportError {
     }
 }
 
+/// One phase of an import in the hub's log, with how long it took since BEGUN; the next phase's start. A slow import says
+/// which part was slow.
+pub(super) fn phase(name: &str, what: &str, begun: stund::Instant) -> stund::Instant {
+    let now = crate::clock::now();
+    let ms = now.saturating_duration_since(begun).as_millis() as u64;
+    tracing::info!(phase = name, what, ms, "search: import phase");
+    now
+}
+
 /// FILE from the folder FROM into DIR under NAME (the file's own name when none): its sum checked first, then linked
 /// (a hard link, on the same filesystem) or copied (across filesystems; a copy is checked again), and it lands under
 /// its real name only whole.
@@ -345,11 +354,13 @@ pub fn place(
         file: file.name.to_string(),
     };
     let sum = |p: &Path| hrafn_embed::cache::sha256_file(b, p).map_err(io);
+    let begun = crate::clock::now();
     if eitri::fs::metadata(b, &source).map_err(io)?.len() != file.bytes
         || sum(&source)? != file.sha256
     {
         return Err(corrupt());
     }
+    let begun = phase("sum-source", file.name, begun);
     let dest = dir.join(file.name);
     if let Some(parent) = dest.parent() {
         eitri::fs::create_dir_all(b, parent).map_err(io)?;
@@ -360,12 +371,16 @@ pub fn place(
     }
     if eitri::fs::hard_link(b, &source, &part).is_err() {
         eitri::fs::copy(b, &source, &part).map_err(io)?;
+        let begun = phase("copy", file.name, begun);
         if sum(&part)? != file.sha256 {
             annall::done(eitri::fs::remove_file(b, &part), "std::fs::remove_file");
             return Err(corrupt());
         }
+        phase("sum-copy", file.name, begun);
     }
+    let begun = crate::clock::now();
     eitri::rename_file(b, &part, &dest).map_err(|e| ImportError::Io(e.to_string()))?;
+    phase("place", file.name, begun);
     Ok(dest)
 }
 
