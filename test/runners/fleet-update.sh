@@ -190,18 +190,18 @@ kit_stands() {
 
 # The looks of the row `update/from-the-old-name-and-back`: the one program name of the current version in the user's
 # command, the stable path, the hub's process, one hook of the kit and one call of its MCP server. The fleet's hub has no
-# user manager, so there is no unit to look at: the process is the look.
+# user manager, so there is no unit to look at: the process is the look. Every look runs, so one run tells all that is wrong.
 names_are() {
-  local name other got pid prog cmd line ask answers mcp_pid
+  local name other got pid prog cmd line ask answers mcp_pid bad=0
   local -a args
   name=$(program_of "$installed/current")
   other=ratatoskr
   [ "$name" != ratatoskr ] || other=drgnx
   prog=$installed/bin/$name
   got=$(readlink "$state/home/.local/bin/$name") && [ "$got" = "$prog" ] ||
-    no "the command $name is [$got], not a link to $prog" || return 1
+    no "the command $name is [$got], not a link to $prog" || bad=1
   for got in "$state/home/.local/bin/$other" "$installed/bin/$other"; do
-    [ ! -L "$got" ] && [ ! -e "$got" ] || no "$got stands beside $name" || return 1
+    [ ! -L "$got" ] && [ ! -e "$got" ] || no "$got stands beside $name" || bad=1
   done
 
   # by its first argument: the hub is not dumpable, so no other process reads which file it runs (/proc/PID/exe)
@@ -209,19 +209,22 @@ names_are() {
   got=$(as_user 10 cat "/proc/$pid/cmdline" | tr '\0' '\n' | sed -n 1p) || got=""
   case $got in
     "$prog" | "$installed/versions/"*"/bin/$name") ;;
-    *) no "the hub's process $pid is [$got], not a $name of the install" || return 1 ;;
+    *) no "the hub's process $pid is [$got], not a $name of the install" || bad=1 ;;
   esac
 
-  cmd=$(jq -r '[.hooks.PreToolUse[]? | .hooks[].command | select(endswith(" agents hook pre-bash"))][0] // ""' \
-    "$state/home/.claude/settings.json")
-  [ "$cmd" = "$prog agents hook pre-bash" ] || no "the hook command is [$cmd]" || return 1
-  printf '{"tool_name":"Bash","tool_input":{"command":"true"},"cwd":"%s"}' "$state/project" |
-    as_user_in 30 sh -c "$cmd" > "$state/hook.txt" 2>&1 ||
-    no "the hook ended with $?: $(cat "$state/hook.txt")" || return 1
+  cmd=$(jq -r '[.hooks.PreToolUse[]? | .hooks[].command | select(contains(" agents hook pre-bash "))][0] // ""' \
+    "$state/home/.claude/settings.json") || cmd=""
+  if [ "$cmd" = "$prog agents hook pre-bash --kind claude" ]; then
+    printf '{"tool_name":"Bash","tool_input":{"command":"true"},"cwd":"%s"}' "$state/project" |
+      as_user_in 30 sh -c "$cmd" > "$state/hook.txt" 2>&1 ||
+      no "the hook ended with $?: $(cat "$state/hook.txt")" || bad=1
+  else
+    no "the hook command is [$cmd]" || bad=1
+  fi
 
   cmd=$(jq -r .mcpServers.drgnx.command "$state/home/.claude.json")
   mapfile -t args < <(jq -r '.mcpServers.drgnx.args[]' "$state/home/.claude.json")
-  coproc MCP { as_user_in 60 "$cmd" "${args[@]}"; }
+  coproc MCP { as_user_in 60 "$cmd" "${args[@]}" 2> "$state/mcp.txt"; }
   mcp_pid=$MCP_PID
   exec {ask}>&"${MCP[1]}" {answers}<&"${MCP[0]}"
   printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fleet-update","version":"1"}}}' >&"$ask"
@@ -238,7 +241,9 @@ names_are() {
   exec {ask}>&- {answers}<&-
   kill "$mcp_pid" 2>/dev/null || true
   wait "$mcp_pid" 2>/dev/null || true
-  [ "$got" = listed ] || no "the MCP server $cmd gave no list of tools (it stopped at [$got])" || return 1
+  [ "$got" = listed ] ||
+    no "the MCP server $cmd gave no list of tools (it stopped at [$got]; its last line: $line): $(cat "$state/mcp.txt")" || bad=1
+  return "$bad"
 }
 
 row_up() {
