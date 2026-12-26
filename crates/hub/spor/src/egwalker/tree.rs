@@ -16,11 +16,12 @@ const FAN: usize = 16;
 /// The parent of the root.
 const NONE: u32 = u32::MAX;
 
-/// The prepare chars and the effect chars of a part of the document.
+/// The chars of a part of the document: in the prepare version, in the effect version, and made (not `NotYet`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Sum {
     prep: u64,
     eff: u64,
+    made: u64,
 }
 
 impl Sum {
@@ -28,17 +29,20 @@ impl Sum {
         Sum {
             prep: if run.prep == Prep::Ins { run.len } else { 0 },
             eff: if run.eff { run.len } else { 0 },
+            made: if run.prep != Prep::NotYet { run.len } else { 0 },
         }
     }
 
     fn add(&mut self, o: Sum) {
         self.prep += o.prep;
         self.eff += o.eff;
+        self.made += o.made;
     }
 
     fn take(&mut self, o: Sum) {
         self.prep -= o.prep;
         self.eff -= o.eff;
+        self.made -= o.made;
     }
 }
 
@@ -259,6 +263,43 @@ impl RunTree {
         (sum.prep, sum.eff)
     }
 
+    /// The first run at or after `id` that is not `NotYet`. It steps over each subtree that has none.
+    pub(crate) fn made_from(&self, id: RunId) -> villa::Result<Option<RunId>> {
+        if self.run(id).prep != Prep::NotYet {
+            return Ok(Some(id));
+        }
+        let (mut n, mut kid) = (self.runs[id as usize].1, id);
+        while n != NONE {
+            let node = self.node(n);
+            let after = &node.kids[self.index(n, kid)? + 1..];
+            let found = after
+                .iter()
+                .copied()
+                .find(|&k| self.kid_sum(node.leaf, k).made > 0);
+            if let Some(k) = found {
+                return Ok(Some(if node.leaf { k } else { self.first_made(k)? }));
+            }
+            (n, kid) = (node.parent, n);
+        }
+        Ok(None)
+    }
+
+    /// The first run below the node `n` that is not `NotYet`; the sum of `n` says that there is one.
+    fn first_made(&self, mut n: u32) -> villa::Result<RunId> {
+        loop {
+            let node = self.node(n);
+            let k = node
+                .kids
+                .iter()
+                .copied()
+                .find(|&k| self.kid_sum(node.leaf, k).made > 0)
+                .ok_or_else(|| broken("a node lacks a run that its sum counts"))?;
+            if node.leaf {
+                return Ok(k);
+            }
+            n = k;
+        }
+    }
     /// The order of two runs in the document: their order in the first node that holds both.
     pub(crate) fn cmp(&self, a: RunId, b: RunId) -> villa::Result<Ordering> {
         if a == b {
@@ -386,6 +427,11 @@ mod tests {
                 tree.cmp(id, other).expect("both are in the tree"),
                 i.cmp(&j)
             );
+            let made = model[i..]
+                .iter()
+                .copied()
+                .find(|&id| tree.run(id).prep != Prep::NotYet);
+            prop_assert_eq!(tree.made_from(id).expect("the run is in the tree"), made);
         }
         prop_assert_eq!(tree.at_prep(prep), None);
         Ok(())

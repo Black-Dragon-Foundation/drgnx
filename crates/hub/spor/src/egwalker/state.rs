@@ -185,53 +185,52 @@ impl State {
         (c < first + self.tree.run(id).len).then_some((first, id))
     }
 
-    /// The paper's YjsMod: where the new run goes among the runs `scan` that stand between its `origin_left` `l` and
-    /// its `origin_right` `r` (all of them concurrent with it). Returns the index in `scan` to insert before. The runs
-    /// are read by the origins of their first char.
+    /// The paper's YjsMod: where the new run goes among the `NotYet` runs from `at` (the run after `prev`), which stand
+    /// between its `origin_left` `l` and its `origin_right` `r`, all of them concurrent with it. Gives the run to insert
+    /// after (none: at the start). The walk ends at the first run that decides the place, so it does not read the runs
+    /// after it. The runs are read by the origins of their first char.
     /// - Different origin_left: if it is before `l`, stop (the run hangs off an earlier char: the new run goes before it);
     ///   else go on.
     /// - Same origin_left and same origin_right: the smaller `(writer, seq)` goes first. If the new run is smaller, stop;
-    ///   else it goes after this one (`scanning` is off).
-    /// - Same origin_left and a different origin_right: if the other's origin_right is before `r`, turn `scanning` on
-    ///   and save this point (the new run may have to go before the runs we pass); else turn it off.
+    ///   else it goes after this one (the saved point is dropped).
+    /// - Same origin_left and a different origin_right: if the other's origin_right is before `r`, save this point, if
+    ///   none is saved (the new run may have to go before the runs we pass); else drop it.
     ///
-    /// At the end the point is the saved one if `scanning` is on, else where the scan stopped.
+    /// At the end the point is the saved one, if there is one, else where the walk stopped.
     fn place(
         &self,
-        scan: &[RunId],
+        mut prev: Option<RunId>,
+        mut at: Option<RunId>,
         l: Option<Cid>,
         r: Option<Cid>,
-        me: Tie,
+        first: Cid,
         tie: &dyn Fn(Cid) -> Tie,
-    ) -> villa::Result<usize> {
-        let lp = self.spot_left(l);
-        let rp = self.spot_right(r);
-        let mut scanning = false;
-        let mut saved = 0;
-        let mut dest = scan.len();
-        for (i, &id) in scan.iter().enumerate() {
+    ) -> villa::Result<Option<RunId>> {
+        let (lp, rp, me) = (self.spot_left(l), self.spot_right(r), tie(first));
+        let mut saved = None;
+        while let Some(id) = at {
             let o = self.tree.run(id);
+            if o.prep != Prep::NotYet {
+                break;
+            }
             if o.origin_left == l {
                 if o.origin_right == r {
                     if me < tie(o.first) {
-                        dest = i;
                         break;
                     }
-                    scanning = false;
+                    saved = None;
                 } else if self.order(self.spot_right(o.origin_right), rp)? == Ordering::Less {
-                    if !scanning {
-                        scanning = true;
-                        saved = i;
-                    }
+                    saved.get_or_insert(prev);
                 } else {
-                    scanning = false;
+                    saved = None;
                 }
             } else if self.order(self.spot_left(o.origin_left), lp)? == Ordering::Less {
-                dest = i;
                 break;
             }
+            prev = Some(id);
+            at = self.tree.next(id)?;
         }
-        Ok(if scanning { saved } else { dest })
+        Ok(saved.unwrap_or(prev))
     }
 
     /// Inserts a run of `len` chars with ids from `first` at prepare position `p`. Returns the position of the run in the
@@ -248,9 +247,9 @@ impl State {
         if p > self.prep_len() {
             return Err(beyond());
         }
-        // the run that holds the char before `p`, that char, and the rest of the run when `p` is inside it
-        let (prev, l, rest) = if p == 0 {
-            (None, None, None)
+        // the run that holds the char before `p`, and that char; the run is cut when `p` is inside it
+        let (prev, l) = if p == 0 {
+            (None, None)
         } else {
             let (id, off) = self
                 .tree
@@ -258,31 +257,21 @@ impl State {
                 .ok_or_else(|| broken("no run holds the char before the position"))?;
             let run = self.tree.run(id);
             let (l, inside) = (run.first + off, off + 1 < run.len);
-            let rest = if inside {
-                Some(self.split(id, off + 1)?)
-            } else {
-                None
-            };
-            (Some(id), Some(l), rest)
-        };
-        let mut scan = Vec::new();
-        let mut at = match (rest, prev) {
-            (Some(rest), _) => Some(rest),
-            (None, Some(id)) => self.tree.next(id)?,
-            (None, None) => self.tree.first(),
-        };
-        if rest.is_none() {
-            while let Some(id) = at {
-                if self.tree.run(id).prep != Prep::NotYet {
-                    break;
-                }
-                scan.push(id);
-                at = self.tree.next(id)?;
+            if inside {
+                self.split(id, off + 1)?;
             }
+            (Some(id), Some(l))
+        };
+        let at = match prev {
+            Some(id) => self.tree.next(id)?,
+            None => self.tree.first(),
+        };
+        let r = match at {
+            Some(at) => self.tree.made_from(at)?,
+            None => None,
         }
-        let r = at.map(|id| self.tree.run(id).first);
-        let d = self.place(&scan, l, r, tie(first), tie)?;
-        let after = d.checked_sub(1).map(|i| scan[i]).or(prev);
+        .map(|id| self.tree.run(id).first);
+        let after = self.place(prev, at, l, r, first, tie)?;
         let id = self.add(
             after,
             Run {
@@ -299,6 +288,7 @@ impl State {
         }
         Ok(self.tree.before(id).1)
     }
+
     /// Deletes `n` chars from prepare position `p`: each char that is `Ins` in the prepare version becomes `Del(1)`.
     /// Returns the pieces it deleted (the delete's targets, as ids) and the deletes in the effect text, as `(pos, len)`
     /// in the order to apply them (a char that an applied event deleted before gives none).
