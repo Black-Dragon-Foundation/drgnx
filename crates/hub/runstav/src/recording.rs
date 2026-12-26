@@ -377,9 +377,9 @@ fn is_session_dir(rest: &str) -> bool {
         && b[16] == b'/'
 }
 
-/// REST (which starts at a `/`) is the last part of a path: `/ratatoskr` or `/ratatoskr-mock`, nothing after it.
+/// REST (which starts at a `/`) is the last part of a path: `/drgnx` or `/ratatoskr-mock`, nothing after it.
 fn is_hub_binary(rest: &str) -> bool {
-    ["/ratatoskr-mock", "/ratatoskr"].iter().any(|name| {
+    ["/ratatoskr-mock", "/drgnx"].iter().any(|name| {
         rest.strip_prefix(name).is_some_and(|after| {
             after
                 .chars()
@@ -1838,7 +1838,7 @@ mod tests {
     #[test]
     fn normalize_ignores_the_bridge_binary_and_the_socket_dir() {
         let msg = |bin: &str, sock_dir: &str| {
-            json!({"mcpServers": [{"name": "drgnx", "command": format!("{bin}/ratatoskr"),
+            json!({"mcpServers": [{"name": "drgnx", "command": format!("{bin}/drgnx"),
                 "args": ["mcp-bridge", "--socket", format!("{sock_dir}/s/a0123456789ab/mcp.sock")]}],
                 "note": "ratatoskr is the hub"})
         };
@@ -1856,7 +1856,7 @@ mod tests {
             msg("/opt/other/bin", "/tmp/rtsk-BBB222/state/drgnx/hub"),
         );
         assert_eq!(a, b);
-        assert_eq!(a["mcpServers"][0]["command"], "$BIN/ratatoskr");
+        assert_eq!(a["mcpServers"][0]["command"], "$BIN/drgnx");
         assert_eq!(a["mcpServers"][0]["args"][2], "$SOCK/s/$SID1/mcp.sock");
         // a word that only mentions the name is left alone
         assert_eq!(a["note"], "ratatoskr is the hub");

@@ -724,7 +724,7 @@ fn the_conformance_shards_run_the_build_stages_binaries_over_its_result() {
         "--features ratatoskr/test-hooks,ferja/test-hooks,brokkr/test-support --test host",
         // the rows run from the folder the cargo command used
         "debug/domr",
-        "debug/ratatoskr",
+        "debug/drgnx",
         "--shard \"$CONFORMANCE_SHARD\"",
         "--timings test/conformance/timings.json",
         "--require-all",

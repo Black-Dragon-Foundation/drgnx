@@ -1,5 +1,5 @@
 name = "leidangr-no-hold-by-own-reservation"
 start = "34c7b8843"
 brief = "The test `a_job_is_never_held_by_its_own_reservation` fails (a stub `holds` is in the code). Make it pass. Do not change the test."
-check = "ratatoskr jobs check . nextest='test(=a_job_is_never_held_by_its_own_reservation)'"
+check = "drgnx jobs check . nextest='test(=a_job_is_never_held_by_its_own_reservation)'"
 allowed = ["crates/hub/leidangr/src/", "crates/hub/forseti/src/"]

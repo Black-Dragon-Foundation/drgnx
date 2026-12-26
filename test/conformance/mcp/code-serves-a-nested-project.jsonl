@@ -8,8 +8,8 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": "$any"}, "within_ms": 20000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "search/status", "params": {"root": "$ROOT/x"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": "$any"}, "within_ms": 20000}
-{"do": "install_bin", "to": "$ROOT/bin/ratatoskr"}
-{"do": "spawn_conn", "conn": "b", "argv": ["$ROOT/bin/ratatoskr", "mcp-bridge", "--outside", "--kind", "claude", "--cwd", "$ROOT/o"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}}
+{"do": "install_bin", "to": "$ROOT/bin/drgnx"}
+{"do": "spawn_conn", "conn": "b", "argv": ["$ROOT/bin/drgnx", "mcp-bridge", "--outside", "--kind", "claude", "--cwd", "$ROOT/o"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}

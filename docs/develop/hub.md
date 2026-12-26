@@ -73,7 +73,7 @@ connection too, but not a `Host`: the rule does not check it.
 | `einherjar` | the agent sessions: the hub's session table (`Hub`), each session's ACP connection, launch, turns and their pure core, steps, wheel, rows and panel (`session`, `wheel`), the rewind and the fork (`rewind`), the hand-off summary (`handoff`), the delivery of messages and the wake at a job's end (`deliver`, `wake`), the provider proxy (`net`), the probe (`probe`), the `before_tool` tool (`before_tool_tool`), the pair door (`pair`), the follow feed (`follow`, was `editor::follow`), the other CLIs' past sessions' `agents/history/*` methods and their index's watch (`past`; a resume reads only a regular file under its CLI's own root, by its real path) and each browser session's web proxy (`web`, was `browser::web`); the hub reaches each under its old path. Its code takes a `host::Host` (starf's, plus `agent_hub`, `mcp`, `pair`, `follows`, `shell_env`, `provider_key_envs`, the past sessions' index and the disks its scan waits on, the hub cell the hooks reach the hub through, the gateway's registrations, the history's watch and pending reverts) and reaches what stays above it through ports: `host::Mcp` (the sessions' MCP sockets, `sessions::Sessions`) and `history::{EditHistory, TreeHistory}` (a step's claim, its anchor, a hold's boundary and changes, an agent's write recorded; `history::wire::Histories`). A session is stjorn's `AgentSession` here (`port`). The tests that build a front stay in `holl` beside the re-exports (`agents::{session, handoff, rewind, wake}`, `browser::web`); feature `test-support` gives them the unsandboxed test launch | `dromi`, `draugr`, `eitri`, `eykt`, `fylgja`, `gleipnir`, `hattr`, `hermod`, `kall`, `kanna`, `las`, `mimir`, `norn`, `rodd`, `runstav`, `saman`, `spegill`, `starf`, `stig`, `stjorn`, `stofn`, `urdr`, `verk`, `villa`, `vitni` |
 | `hlid` | the hub's model gateway: the provider table, the keys in memory, the registrations, the listeners and the spend. It is above `stjorn` and `muninn` and names no crate above itself; it asks the hub through `host::Host` (its gate, whether a session is live, a session's `gateway.sock`, a clear of its tool results, its input count), which the front implements in `front/hosts.rs`. The front serves the `gateway/*` methods and `holl` re-exports it as `gateway` | `annall`, `bifrost`, `draugr`, `eykt`, `hattr`, `hulda`, `muninn`, `norn`, `runstav`, `saman`, `spegill`, `stjorn`, `stofn`, `urdr`, `verk`, `villa`, `vitni` |
 | `laekr` | the hub's edit history: the streams service, the undo of agents' work and the git actions. It is above `einherjar` (an undo stops, prompts and rewinds sessions); no crate below names it. Its code takes a `host::Host` (einherjar's, plus the streams, the reverts, the disks, the seen ledger, the deny list and the editor's unsaved texts) | `einherjar`, `hattr`, `muninn`, `runstav`, `stjorn`, `straumr`, `urdr` |
-| `kvedja` | the command-line client of the hub (Task 6 of the CLI registry plan moves it in steps): the one hub per data dir (`lock`), the blocking client (`client`), the control socket's client and the bridge's two local tools (`control::{client, mcp}`), `ensure` and `stop` (`supervise`), the file the idle watch looks at (`idle`), the MCP search tools and their `Backend` trait (`mcp`; the hub's `HubBackend` stays in `holl::search_mcp`), the numbers `version` prints (`version`; the build id is `holl`'s, passed in), `update`, and the command files (`agents_cli`, `agents_kit`, `agents_run`, `door_cli`, `embed_serve::run`, `graph_cli`, `job_cli`, `jobs_log`, `machines_cli`, `outside_cli`, `packs_cli`, `plugins_cli`, `recording_cli`, `runner_cli`, `search_cli`, `settings_cli`, `setups_cli`, `stacks_cli`, `jobs_cli`, `store_cli`), the token benchmark (`eval`, `ratatoskr eval tokens`), `bridge` (`mcp-bridge`) and the command line (`cli`, with `run`: `kvedja::run_client` runs every command it owns and gives the hub-side ones back to the binary: `serve`, `status`, `doctor`, `restart`, the sandbox helpers, Hrafn's workers and the test-hooks mocks); `holl` re-exports each under its old path | `annall`, `draugr`, `eitri`, `eykt`, `hattr`, `hlaup`, `hofr`, `jord`, `kanna`, `leidangr`, `mimir`, `muninn`, `norn`, `runstav`, `skald`, `spurn`, `stig`, `stjorn`, `stofn`, `stund`, `urdr`, `verk`, `villa`, `vitni` |
+| `kvedja` | the command-line client of the hub (Task 6 of the CLI registry plan moves it in steps): the one hub per data dir (`lock`), the blocking client (`client`), the control socket's client and the bridge's two local tools (`control::{client, mcp}`), `ensure` and `stop` (`supervise`), the file the idle watch looks at (`idle`), the MCP search tools and their `Backend` trait (`mcp`; the hub's `HubBackend` stays in `holl::search_mcp`), the numbers `version` prints (`version`; the build id is `holl`'s, passed in), `update`, and the command files (`agents_cli`, `agents_kit`, `agents_run`, `door_cli`, `embed_serve::run`, `graph_cli`, `job_cli`, `jobs_log`, `machines_cli`, `outside_cli`, `packs_cli`, `plugins_cli`, `recording_cli`, `runner_cli`, `search_cli`, `settings_cli`, `setups_cli`, `stacks_cli`, `jobs_cli`, `store_cli`), the token benchmark (`eval`, `drgnx eval tokens`), `bridge` (`mcp-bridge`) and the command line (`cli`, with `run`: `kvedja::run_client` runs every command it owns and gives the hub-side ones back to the binary: `serve`, `status`, `doctor`, `restart`, the sandbox helpers, Hrafn's workers and the test-hooks mocks); `holl` re-exports each under its old path | `annall`, `draugr`, `eitri`, `eykt`, `hattr`, `hlaup`, `hofr`, `jord`, `kanna`, `leidangr`, `mimir`, `muninn`, `norn`, `runstav`, `skald`, `spurn`, `stig`, `stjorn`, `stofn`, `stund`, `urdr`, `verk`, `villa`, `vitni` |
 | `holl` | the hub itself (server, front, connections, sessions, the list of the [open projects](#open-projects) and every method handler that takes the front; its build script stamps the build id): above every hub crate and below the binary `ratatoskr`. Feature `test-hooks` turns on the test-only surfaces | every hub crate above |
 
 ## Settings by name
@@ -268,7 +268,7 @@ The names of the calls and events, and the type of each line, are once in `leida
   (`runners_service::Records`). A runner's applied changes go into the edit history of the project in the same way,
   before the files are written.
 
-**When the jobs service ends**, by a crash, a kill or `ratatoskr services restart runners`, the hub starts it again
+**When the jobs service ends**, by a crash, a kill or `drgnx services restart runners`, the hub starts it again
 ([Services](#services)), and its start is the same as after a restart of the hub:
 
 | Job | While the service is away | At its next start |
@@ -339,9 +339,9 @@ after a pass ended, and a project closed. No timer. Measured with 20,001 vectors
 - **Ratatoskr** (binary `ratatoskr`, package `crates/hub/ratatoskr`; its code is `crates/hub/holl`;
   [runtime.md](runtime.md)), the hub: the only
   server, the only writer of `work.db` and the owner of every agent session and job.
-  `ratatoskr serve [--foreground] [--parent-pid PID] [--supervisor none|self|launchd]`,
+  `drgnx serve [--foreground] [--parent-pid PID] [--supervisor none|self|launchd]`,
   `ensure`, `stop`, `status`, `doctor --json`, `restart` ([below](#starting-stopping-and-restarting-ratatoskr)) and
-  `ratatoskr version [--json]`
+  `drgnx version [--json]`
   (`{version, commit, proto: 1, records: 2, sqlite, test_hooks}`; the commit is the binary's stamp, `kvedja::stamp`:
   a fixed block of bytes that the install writes after the build with `version --stamp`, else `unknown`). The binary answers to any name (`rtsk` is a symlink to it): argv[0] is never consulted. Exit codes:
   **0** asked to stop, **1** cannot start, **2** usage, **3** another hub serves, **75** restart requested.
@@ -436,7 +436,7 @@ after a pass ended, and a project closed. No timer. Measured with 20,001 vectors
 
 ### Starting, stopping and restarting Ratatoskr
 
-`ratatoskr ensure [--timeout SECS]` (default 5) pings; when nothing answers it starts a hub and waits for `ping`. For the
+`drgnx ensure [--timeout SECS]` (default 5) pings; when nothing answers it starts a hub and waits for `ping`. For the
 started hub the timeout is a bound on the hub's SILENCE, not on the total time: the hub logs `start: begin WHAT` and
 `start: WHAT` for each start phase (`Phases` in `holl/src/server.rs`), and `kvedja::start_wait::await_progress`
 fails only when the hub's start log shows no new line for the timeout (the error names the last line). It reads the
@@ -460,8 +460,8 @@ hub is ending here (pid N)` when the stopping hub was still writing at the timeo
 
 | Where | How | Restarted |
 |---|---|---|
-| Linux with a user systemd (the manager's `systemd` directory in `XDG_RUNTIME_DIR`) | `systemd-run --user --unit=ratatoskr-HASH --collect -p Restart=on-failure -p RestartForceExitStatus=75 -p "RestartPreventExitStatus=1 2 3" -p KillMode=mixed --setenv=NAME… ratatoskr serve`; "unit already exists" counts as success only when a hub answers a ping (two `ensure`s racing both then ping). Any other unit that exists is the last hub's, still ending, whatever its `ActiveState` says: `stop` answers when the old hub lets go of its lock, but its process and unit (and the `ssh` master of a runner link in it) end later, and the unit reads `active` until then. `ensure` waits for the unit to go and runs `systemd-run` again, within its timeout. When the unit stays, the error names what `systemd-run` said and the unit's state | on a crash and on 75; never on 1, 2, 3 (`Restart=on-failure` alone restarts every non-zero exit until the start limit) |
-| macOS with a `gui/UID` domain | `<state>/hub/launchd.plist` (0600; label `org.blackdragonfoundation.ratatoskr.HASH`; `KeepAlive {SuccessfulExit: false}`, `ProcessType Background`; `serve --supervisor launchd`), then `launchctl bootstrap gui/UID <plist>`, or `kickstart` when `launchctl print gui/UID/LABEL` finds it loaded (a second `bootstrap` fails); a loaded label whose plist text changed (a new `SSH_AUTH_SOCK`) gets `bootout`, then `bootstrap`, since `kickstart` would keep the old arguments and environment until logout. No domain (an SSH session): the self-detach row, with a line on stderr saying why | on a crash and on 75; `serve --supervisor launchd` maps exits 1, 2 and 3 to 0 after logging the real code, because launchd restarts on every non-zero exit |
+| Linux with a user systemd (the manager's `systemd` directory in `XDG_RUNTIME_DIR`) | `systemd-run --user --unit=ratatoskr-HASH --collect -p Restart=on-failure -p RestartForceExitStatus=75 -p "RestartPreventExitStatus=1 2 3" -p KillMode=mixed --setenv=NAME… drgnx serve`; "unit already exists" counts as success only when a hub answers a ping (two `ensure`s racing both then ping). Any other unit that exists is the last hub's, still ending, whatever its `ActiveState` says: `stop` answers when the old hub lets go of its lock, but its process and unit (and the `ssh` master of a runner link in it) end later, and the unit reads `active` until then. `ensure` waits for the unit to go and runs `systemd-run` again, within its timeout. When the unit stays, the error names what `systemd-run` said and the unit's state | on a crash and on 75; never on 1, 2, 3 (`Restart=on-failure` alone restarts every non-zero exit until the start limit) |
+| macOS with a `gui/UID` domain | `<state>/hub/launchd.plist` (0600; label `org.blackdragonfoundation.drgnx-hub-HASH`; `KeepAlive {SuccessfulExit: false}`, `ProcessType Background`; `serve --supervisor launchd`), then `launchctl bootstrap gui/UID <plist>`, or `kickstart` when `launchctl print gui/UID/LABEL` finds it loaded (a second `bootstrap` fails); a loaded label whose plist text changed (a new `SSH_AUTH_SOCK`) gets `bootout`, then `bootstrap`, since `kickstart` would keep the old arguments and environment until logout. No domain (an SSH session): the self-detach row, with a line on stderr saying why | on a crash and on 75; `serve --supervisor launchd` maps exits 1, 2 and 3 to 0 after logging the real code, because launchd restarts on every non-zero exit |
 | none (`RATATOSKR_SUPERVISOR=none`, containers, no user manager) | the binary starts itself: `serve --supervisor self` in a session of its own (`setsid`), stdio on `/dev/null`; every descriptor from 3 up is close-on-exec in the child, whatever the caller left inheritable | no: a `restart` re-executes the binary instead |
 
 A hub that re-executes itself for a restart sets `RATATOSKR_RESTARTED=1` for the new image, which then tries the lock
@@ -480,7 +480,7 @@ in a command line. `systemd-run` and `launchctl` are the root-owned programs at 
 
 ### Stopping a hub
 
-`ratatoskr stop [--timeout SECS]` (default 15) signals nothing unless the lock is
+`drgnx stop [--timeout SECS]` (default 15) signals nothing unless the lock is
 really held:
 
 - **Ratatoskr's lock** (a file): `flock(LOCK_EX|LOCK_NB)` is tried first. If it succeeds nobody holds the lock (a stale
@@ -516,20 +516,20 @@ to one (close-on-exec, and `draugr::spawn` checks in debug builds that none of t
 It fails closed (design §6.2): when hardening fails — on macOS a hub started under a debugger or tracer, whose
 `PT_DENY_ATTACH` is refused; on another platform always — the hub still serves, but takes no key. `gateway/keys` and a
 `gateway/register` that carries keys are `not-allowed` at `keys` ("this hub cannot protect keys: WHY") and nothing is
-taken; `status`'s `gateway.keys_refused` says WHY, and so do `ratatoskr doctor --json` (`gateway.keys_refused`) and
-the text of `ratatoskr status` and `ratatoskr doctor` (a line "keys: refused, this hub cannot protect keys: WHY"). The
+taken; `status`'s `gateway.keys_refused` says WHY, and so do `drgnx doctor --json` (`gateway.keys_refused`) and
+the text of `drgnx status` and `drgnx doctor` (a line "keys: refused, this hub cannot protect keys: WHY"). The
 editor keeps its keys for the next hand-over; start the hub outside the debugger (`drgnx hub restart`).
 
 ### Status, doctor and restart
 
-`ratatoskr status [--json]` is `status` as a user client (with `"running": true` added with `--json`); with no hub it
-prints `{"running": false}` and exits 1. `ratatoskr doctor --json` prints `{binary: {path, commit, test_hooks},
+`drgnx status [--json]` is `status` as a user client (with `"running": true` added with `--json`); with no hub it
+prints `{"running": false}` and exits 1. `drgnx doctor --json` prints `{binary: {path, commit, test_hooks},
 running: {commit, pid}?, gateway: {port, registrations, providers, keys_held, warnings, keys_refused?}?, socket_dir:
 {path, mode, ok}, sqlite, job_agents, exe_mode, container_net, tei}` (`tei` is `{version, checked, source, verdicts: [{device, support, reason, command}]}`: whether TEI, an optional provider drgnx never installs, runs on each device,
 `search/tei_support.rs`; the text's `TEI on …` lines) (`container_net`, the text's `networked container jobs:` line,
 says whether container jobs can run here: refused first for a confined `user_u` login, `jord::linux::confined`,
 then without podman, then by `podman info`'s checks; `gateway` is the running hub's: the providers named in `keys_held`, never a key;
-`keys_refused` only from a hub that could not be hardened, above). `exe_mode` (the text's `files run after writing:` line) says how a file the hub writes or copies and then runs is kept from ETXTBSY: `private-table` (the writing on a thread with its own file table), `lock` (where `unshare` is refused, as Docker's default seccomp profile does: a process-wide lock held shared by each write and exclusively by each spawn through draugr; a raw spawn elsewhere is outside it) or `direct` (not Linux). `ratatoskr restart` calls `restart`. `status.degraded` (and `doctor --json`'s `degraded`) is `[{part, kind, why}]`: each part
+`keys_refused` only from a hub that could not be hardened, above). `exe_mode` (the text's `files run after writing:` line) says how a file the hub writes or copies and then runs is kept from ETXTBSY: `private-table` (the writing on a thread with its own file table), `lock` (where `unshare` is refused, as Docker's default seccomp profile does: a process-wide lock held shared by each write and exclusively by each spawn through draugr; a raw spawn elsewhere is outside it) or `direct` (not Linux). `drgnx restart` calls `restart`. `status.degraded` (and `doctor --json`'s `degraded`) is `[{part, kind, why}]`: each part
 that is down, or reduced and still answers, read from the part's own state when asked (`runners`: `down`, the job store did
 not open or it ended while the hub ran, `disk`, the job store's writes wait for a saturated disk, and `settings`, the
 last settings that came to the jobs service do not read, so it goes on with the ones before;
@@ -598,7 +598,7 @@ restarts, with one WARN in the log and one `notice` event
 
 ### Services
 
-A service is a part of the hub that runs as a process of its own: `ratatoskr service NAME DIR SOCKET`, started by the
+A service is a part of the hub that runs as a process of its own: `drgnx service NAME DIR SOCKET`, started by the
 hub (`holl::services`). There are two: the search (`index`, [The hub and its search](#the-hub-and-its-search)) and the jobs
 (`runners`, [The hub and its jobs](#the-hub-and-its-jobs)). In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the
 place of that service.
@@ -674,15 +674,15 @@ place of that service.
   process each time it opens. Its `Handler::ended` then answers true, and that end is no crash for the supervisor: only
   the third handled end in a row puts the service `down`. `Services::progress` says that the process did useful work,
   and starts that count again.
-- **Restart.** `ratatoskr services restart NAME` (`services/restart`, the user's only) ends the process and starts
+- **Restart.** `drgnx services restart NAME` (`services/restart`, the user's only) ends the process and starts
   another, from any state. It is the way out of `down`: the count of ends starts again. The notice of a service that is
   down names this command.
 - **The end.** The hub closes the link, gives the process 1 s, then kills its process group.
 
-### Debug: the hub's own state (`ratatoskr debug stacks`)
+### Debug: the hub's own state (`drgnx debug stacks`)
 
 A hub that has stopped answering cannot say why through its socket, so it can write its state on request.
-`ratatoskr debug stacks` finds the hub's pid (the lock holder), checks its start time, and sends it `SIGUSR2` (a pidfd
+`drgnx debug stacks` finds the hub's pid (the lock holder), checks its start time, and sends it `SIGUSR2` (a pidfd
 on Linux, so the pid cannot be another process by then). The hub handles the signal on a thread of its own (`hub-stacks`,
 `vaka::stacks`) that reads a self-pipe, so the dump never waits for the socket, the accept loop or the runtime. The
 dump is one text file, `stacks-<time>.txt` in the hub's log folder, written atomically through `eitri`; the command
@@ -844,7 +844,7 @@ dump (the other parts still work). The tokio version in use (1.54) names only `t
 User page: `docs/guide/update.md`. Code: `crates/hub/holl/src/update/`.
 
 - **Layout** (`update::swap::Layout`, under the data folder): `versions/<commit>-<build_id>/{bin/, bundle/<arch>/,
-  manifest.json}`, the links `current` and `previous`, `bin/ratatoskr -> ../current/bin/ratatoskr`, `backup/pre-<commit>/`
+  manifest.json}`, the links `current` and `previous`, `bin/drgnx -> ../current/bin/drgnx`, `backup/pre-<commit>/`
   `update.lock`, and `update.gate` (`update::gate`: the update holds it exclusive for its run, and a client's `ensure`
   holds it shared from its first look until it returns, so no hub start falls in an update's window). A lock is believed only in a private folder
   (`paths::trusted_dir`), so the update and `ensure` make the data folder 0700 first (`Layout::make_private`, by
@@ -852,12 +852,12 @@ User page: `docs/guide/update.md`. Code: `crates/hub/holl/src/update/`.
   a wait between any two of its looks. A swap renames a new link over `current` (and the old target over `previous`); nothing else changes
   an install.
 - **Manifest** (`update::manifest::Manifest`): the commit, build id, hub and runner protocol, record count, each store's
-  schema number, and a sha256 per file. `ratatoskr version --manifest DIR` writes it; `xtask/runner-bundle.sh --install`
+  schema number, and a sha256 per file. `drgnx version --manifest DIR` writes it; `xtask/runner-bundle.sh --install`
   builds a whole install folder and calls it. `Manifest::verify` fails on one changed byte.
 - **The bundle is the hub's own.** `runners::methods::bundles()` follows the `current` link to the version's `bundle/`.
   When that manifest names another commit or runner protocol than the running hub (`own_bundle_reason`),
   `Cfg.bundle_foreign` is set: the registry logs an error once, copies nothing, and the stale row says to run
-  `ratatoskr update`. A runner whose `hello-ok` names another runner protocol is `RunnerState::OldProtocol`
+  `drgnx update`. A runner whose `hello-ok` names another runner protocol is `RunnerState::OldProtocol`
   (`WaitReason::OldProtocol`): it stays linked, gets no job and no health check.
 - **The engine** (`update::run`) takes a `Host` (every effect: the green record, the build, the new binary's `store plan`
   and `store apply`, the hub's status and lock, stop and start, the check, the runners, the terminal, time). The real one
@@ -1281,14 +1281,14 @@ request sees the current schema. The records are imported again from the docs. T
 **`work.db` reads.** The front reads work.db on the file's read lane (`urdr::Reopen`, made in `serve`: the same lane as the coordination
 store's and the tools'), which opens at the first read and again when another file stands at the path, and the hub knows no read-only mode: the file has the schema, or the schema manager has
 refused it (a source store that a rebuild would empty, at hub start: `status.store.not_ready` and `doctor` say so and name
-`ratatoskr store reset work.db`), or it has made it again after a backup (`status.store.rebuilt`).
+`drgnx store reset work.db`), or it has made it again after a backup (`status.store.rebuilt`).
 `status.store.unplaced` counts, by kind, the records that no fact places in a project ([records](records.md), "The
 project of a record").
 
 **No way back.** There is no pre-migration copy and no `store restore-pre7` or `store migrate-check`: before launch a
 store is disposable, and `graph/backup` (the daily copies) is the only copy.
 
-**`ratatoskr methods --json|--markdown`** prints the registry from the code: its JSON, or its method table (see
+**`drgnx methods --json|--markdown`** prints the registry from the code: its JSON, or its method table (see
 [The registry](#the-registry-protocol-v1)).
 
 ### Errors
@@ -1337,7 +1337,7 @@ hub crate defines a line limit of its own. A client's line to the hub is at most
 
 ### Reply size
 
-Every method has a size class in the registry (`size:` in `method!`, printed by `ratatoskr methods --json` as
+Every method has a size class in the registry (`size:` in `method!`, printed by `drgnx methods --json` as
 `"size": {"class": ...}`), so a result never grows without a bound:
 
 | Class | Meaning |
@@ -1479,7 +1479,7 @@ start; the file is written behind by the record thread (`hub-control-record`), s
 (`urdr::Stopper`: all are asked first, then each one's end signal is waited for, 5 s for all together), the live process groups of the hub's own children (`Owner::Hub`; a job's process outlives the hub and is left) are ended, and the process exits 75 on a restart and 0
 on a stop. A panic of the control thread exits 70.
 
-**The bridge's own tool.** `ratatoskr mcp-bridge --outside` adds the tool `hub` (ops `status` and `stacks`, the control
+**The bridge's own tool.** `drgnx mcp-bridge --outside` adds the tool `hub` (ops `status` and `stacks`, the control
 plane's tool rows above) to every `tools/list` answer and answers its calls itself (`mimir::bridge::Local`), also while
 the hub is away.
 
@@ -2158,19 +2158,19 @@ keys are dropped and listed in `ignored`. Its `check_result` decodes a result in
 again: strict, so a key the registry does not know is an error with its path, and a `null` where a list belongs comes
 out `[]` (A-17). `PROTO` is 1, `PROTO_MIN` 1, `RECORDS` 2 and `SCHEMA` 6.
 
-The registry in code is the one source, and no copy of it is kept in git. `ratatoskr methods --json` prints
+The registry in code is the one source, and no copy of it is kept in git. `drgnx methods --json` prints
 `{proto, proto_min, records, schema, methods: [{name, classes, writes, doc, params, result}], events: [{name, doc, data}]}`
 (`registry::methods_json_text()`; each schema JSON Schema 2020-12 with the named types under `$defs`, keys sorted), and
-`ratatoskr methods --markdown` prints the table of methods (`registry::markdown_table()`): its class column, its params
+`drgnx methods --markdown` prints the table of methods (`registry::markdown_table()`): its class column, its params
 and result and its `writes` flag. The conformance runner reads the registry from the code too. In the table
 `{a: T, b?: T}` is an object with `a` required and `b` optional (absent or `null`), `[T]` a list, `A | B` either, and
 a capitalised name a named type (below) or, in results, a record (`JobSummary`, `Snapshot`, `Entry`, `EventRow`,
-`HubStatus`, `HelloReply`: their fields are in `ratatoskr methods --json`). A params schema never holds an unconstrained value (`any`); a
+`HubStatus`, `HelloReply`: their fields are in `drgnx methods --json`). A params schema never holds an unconstrained value (`any`); a
 result may (a transcript entry's ACP fields, a job's tasks).
 
 The `notebook/*` methods and the events they come with (`notebook-tail`, `notebook-status`, `notebook-input-request`) are described in `notebooks.md`.
 
-The table of methods: `ratatoskr methods --markdown`.
+The table of methods: `drgnx methods --markdown`.
 
 The Changes view's rows are the kit's (`view/changes.rs`, built per display class): a task is a section header with its file count, the agent's mark and name and a running status dot with its word; a file is a tree row (`+N −M`) that opens it; a hunk is a diff block (`c:hunk:T:F:H/0` head with Open, Comment and Revert, `/h0` the `@@` row, `/h0/0` the reason in the agent's words or "no reason recorded"), every row carrying `drgnx-hunk`.
 
@@ -3650,7 +3650,7 @@ The file format, the proof of possession and the warning are in [runtime.md](run
   folder's tree references (`branch`: the indexed checkout on that branch, else `invalid_params`; `all_trees`: every tree
   of the repo's store; not both). Without `out` the pack is `<repo>/.drgnx/packs/<sha16>.vpack`; a place outside the
   repo is the user's to name. `warning` says the file can recreate the code's text; a client shows it before the path
-  (`ratatoskr search export` does). `invalid_params` when the cache has no vector for the tree yet.
+  (`drgnx search export` does). `invalid_params` when the cache has no vector for the tree yet.
 - `search/import {file, root?, keep_all?}` → `{fingerprint, label, keys_in_pack, kept, skipped_unreferenced,
   already_had}`: `root` opens that project and brings its index current first. Only keys a repo store on this machine
   references are kept (every store file under the state's `code/` counts, open or not); `keep_all` keeps the whole
@@ -3661,7 +3661,7 @@ The file format, the proof of possession and the warning are in [runtime.md](run
 
 Every root's index has a state the user controls, kept in its store's `meta` (`index_state`: `on`, `paused`,
 `stopped`), so neither a hub restart nor a file change undoes it (`search/manage.rs`, `Project::pause|resume|stop`).
-`ratatoskr search list|status|pause|resume|stop|delete` are the terminal's clients.
+`drgnx search list|status|pause|resume|stop|delete` are the terminal's clients.
 
 - `search/list {}` → `{roots: [{root, id, state, why?, open, files, chunks, bytes}]}`: every store under the state's
   `code/`, open or not. `state` is `idle`, `running`, `paused` or `stopped`; `why` (`{name, text}`) says what a paused
@@ -3698,7 +3698,7 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
   changed.
 - `search/bypass-deny {accept?: MARK, off?: true}` → `{state: "in-force"|"stopped"|"bypassed", problem?, mark?, holds?:
   "good-entries"|"last-whole"|"built-ins"}`: the user lets the search go on past a problem of their deny file
-  (`ratatoskr search bypass-deny [--off]`). With no argument it changes nothing and says the state. `accept` is the mark of the
+  (`drgnx search bypass-deny [--off]`). With no argument it changes nothing and says the state. `accept` is the mark of the
   problem that the user saw: a mark of another problem starts nothing, and the answer has the new problem and its mark. `off` ends
   the bypass; both together are `invalid-params`. The user's class only: an agent and the MCP tools are refused. During a bypass each
   answer that shows files has `notice` (`search/query`: a row `deny-list` of `notices`), which the MCP tools print as the last
@@ -3736,7 +3736,7 @@ The protocol, the token, TLS and pinning are in [vector-protocol.md](vector-prot
   (its `kv` row deleted: `gateway::kv_del`).
 - `search/packs-reload {}` → whether the parser set changed: the lock, `active.toml` and the grammar libraries are read
   again and the hub's `Parsers` holder takes the new set (each store reads it at its next pass, and its language stamp
-  makes that pass parse again). Nothing watches the packs: `ratatoskr packs install` calls this itself, and a hub not
+  makes that pass parse again). Nothing watches the packs: `drgnx packs install` calls this itself, and a hub not
   running reads them at start.
 - **Spend.** Embeds are spend and lookups are free (MP-9): each `/v1/embed` this hub serves is a `spend` row with
   provider and agent `embed-serve`, and each request of texts to a trusted remote one under the remote's provider id
@@ -4396,7 +4396,7 @@ At `prepare`, the session's `browser` cell decides (`einherjar/src/session.rs`, 
 
 ## The MCP bridge
 
-An agent speaks MCP over stdio; `ratatoskr mcp-bridge` is that stdio server, and it copies lines to the hub
+An agent speaks MCP over stdio; `drgnx mcp-bridge` is that stdio server, and it copies lines to the hub
 (`crates/hub/holl/src/bridge.rs`; the state machine is `mimir::bridge`). Claude Code never respawns a
 stdio server that died (anthropics/claude-code#82746), so the bridge outlives the hub instead (design §5.8).
 
@@ -4417,7 +4417,7 @@ stdio server that died (anthropics/claude-code#82746), so the bridge outlives th
   commit) delays no handshake; the bridge sends the `initialize` to the hub when it is connected and drops the hub's
   answer. A call still waits for the hub. `mcp/attach` writes no project for a folder that is no repository
   (`Door::identify_repo`); a repository the hub did not know is placed there, as the hub learns the project.
-- **Code: the `code` tool.** There is no second server for the code index: `ratatoskr search mcp` and
+- **Code: the `code` tool.** There is no second server for the code index: `drgnx search mcp` and
   `mcp/search-attach` are gone. The outside bridge's tool `code` takes `{op, args}` (`op`: `search`, `files`, `symbols`,
   `outline`, `map`, `usages`, `commits`, `commit`, `index`, `status`, `why`, `at`, `bases`, `searches`) and asks the hub
   (`Hub::code`, `ToolHub::code`), which runs the search tool of the op (`kvedja::mcp::code_op`, `CODE_OPS`) for the
@@ -4550,12 +4550,12 @@ needs one fails over or answers "no key", and the `gateway/need-keys {providers}
 subscriber for the providers kept registrations need) tells the editor to hand them over. The hub is not dumpable
 ([Stopping a hub](#stopping-a-hub)), so another process of the user's cannot read them from its memory.
 
-One terminal command hands keys over, and only one the user starts: `ratatoskr agents run --keys-fd N` (recordings,
+One terminal command hands keys over, and only one the user starts: `drgnx agents run --keys-fd N` (recordings,
 `docs/develop/recordings.md`). It reads `PROVIDER=KEY` lines from descriptor N into `hulda::Secret` values, refuses a
 descriptor that is a terminal or a regular file (a key comes only through a pipe, never argv, the environment or a
 file), sends them once with `gateway/keys` and drops them. No other terminal command hands keys, the login shell's
 variables (`env/set`) or settings overrides (`config/settings`) over:
-the hub's CLI clients send none of them, and a hub the CLI starts (`ratatoskr ensure`, a job command) holds no key,
+the hub's CLI clients send none of them, and a hub the CLI starts (`drgnx ensure`, a job command) holds no key,
 has the supervisor's `PATH` and reads only the settings files. Agents on a subscription need no key. These three are
 marked "re-decide at B1" in the registry; the native UI is their client.
 
@@ -4582,7 +4582,7 @@ marked "re-decide at B1" in the registry; the native UI is their client.
   holds every keyed preset, and a hub-side list would warn about providers the user never set up.
 - **The drop** (design §5.6). When a `gateway/keys` the client sent is answered without an error, and after an agent's
   `gateway/register` that carried keys, the client forgets them. `gateway/keys` goes only on a proven connection, so a
-  key goes only to a hub that proved itself. The environment is left as it is (`ratatoskr doctor` names the variables
+  key goes only to a hub that proved itself. The environment is left as it is (`drgnx doctor` names the variables
   set). Only an explicit key load keeps a key it reads until the hand-over takes it; every other read, and above all a
   usability check, keeps nothing. Keyed providers and agent profiles have no direct route: without a hub a request
   skips the provider and an agent fails closed.
@@ -4630,7 +4630,7 @@ Ratatoskr reads its settings through `skipan` ([settings.md](settings.md#how-the
 restricted by `hattr::trust`) and `<config>/projects/<id>/settings.toml` (the user's own, project-local), over the
 shipped `settings/defaults.toml`, which it embeds at build time (`include_str!`): with no editor connected the hub still
 has every preset and built-in profile. The user's guide is [guide/settings.md](../guide/settings.md); the user's door
-is `ratatoskr settings get|set` (`settings/get`, `settings/set`: a setting's value and every level that sets it, and a
+is `drgnx settings get|set` (`settings/get`, `settings/set`: a setting's value and every level that sets it, and a
 value in one level's file, both user class). The hub's own readers of the store's old `setting:` kv rows are gone: the
 `work.only-user-closes` and `records.adopt` settings are files, and `settings::move_old_rows` and
 `hattr::migrate::move_user_file` (the old user file) are the start's install migration. An edit of a file while
@@ -4829,7 +4829,7 @@ connection a subscriber (`exec::feed::LogFeed`, one per hub, owned by the `Queue
   the client asks the job's row when it hears nothing for 30 s.
 - **An end of the service.** A subscription lives in the process that answers `exec/*`. When that process ends, the
   connection to the hub stays, and no event says that the subscription is gone. So a follower (`jobs log -f`, the live
-  view of `jobs`, `jobs check`, `runner top`, the canary of `ratatoskr update`) keeps the service's process id
+  view of `jobs`, `jobs check`, `runner top`, the canary of `drgnx update`) keeps the service's process id
   (`Client::follow_process`) and hears the store `services`. At each of its changes it asks `services/list`
   (`Client::still`). Another process, or none, means: wait until the service runs, then subscribe again from the next byte.
 - **Pruned.** `log.first` beside `log` holds the first byte the hub still keeps; a subscribe below it starts there and
@@ -4991,7 +4991,7 @@ the spot options, and the user-data (public things only). `classify(status, code
 unrecognised token (`ExpiredToken`, `AuthFailure`, …) is `NeedsLogin` and drops the cached credentials;
 `UnauthorizedOperation` is `Denied`; `Insufficient*Capacity` is `Capacity`; throttling, 5xx and a just-started
 machine not listed yet are `Transient`. `POLICY` is the IAM fixture (`aws-policy.json`), `policy_for(hub, regions,
-sizes)` what `ratatoskr runner cloud setup aws` prints.
+sizes)` what `drgnx runner cloud setup aws` prints.
 
 **GCP** (`gcp.rs`, design §6.7.1, §6.7.6, H6): Compute Engine's REST API (and Resource Manager's
 `testIamPermissions`, the Billing Catalog's `skus.list`) as JSON with a bearer token, through the same `Upstream`.
@@ -5011,7 +5011,7 @@ delete (`Sweeper::with_idle`). `scheduling(id)` reads back the deadline and its 
 (`parse_service_account`), whose `jwt_assertion` (RS256 by `ring`, scope `cloud-platform`) is traded at its
 `token_uri`. `ROLE` is the custom-role fixture (`gcp-role.json`); `setup_check(gcp, member)` lists the VMs without a
 `drgnx-hub` label and gives the `gcloud` commands (`setup_commands`), the binding with `condition(project)` when there
-are any; `ratatoskr runner cloud setup gcp` prints both bindings. `ensure_firewall` finds or makes the two rules
+are any; `drgnx runner cloud setup gcp` prints both bindings. `ensure_firewall` finds or makes the two rules
 `drgnx-<hub id>-ssh` (`0.0.0.0/0`) and `…-ssh6` (`::/0`), TCP 22 to that tag, the hub id in their description; one of
 ours that allows anything else is refused. The pre-flight's lines: credentials, permissions (every one of the role's),
 the base image (`images.getFromFamily`), other machines, firewall rules.
@@ -5386,7 +5386,7 @@ the reason names the table, the key, the value and the ways back.
     that only shows reads `mem` (`Queue::read_jobs`). A reader that acts outside on what it reads takes `acked`
     (`Queue::read_jobs_acked`): the restart's `live_units`, `unrecorded_ends` and `reattach`.
 - **How far the writer is behind** (M12): `wdepth` is the batches sent and not acknowledged, `wage_ms` the age of the
-  oldest of them on the hub's clock. `ratatoskr debug stacks` shows them in the owner's part, `status` as
+  oldest of them on the hub's clock. `drgnx debug stacks` shows them in the owner's part, `status` as
   `jobs_writer`.
 - **What the owner spends on each kind of message** (`queue/kinds.rs`): the owner times every message under its kind (a
   runner's frame by its `t` word, any other by what it is). The owner's part of the stall dump names the kind in hand and
@@ -5555,7 +5555,7 @@ and a `tool:PIN` for each of its `runners.mac-toolchains` (`tool:rust@1.95`); a 
 their pass key names them. The registry installs every
 project's pins on a Mac (`Settings::values_everywhere`) with `sleipnir tools` over the runner's ssh, as the runner
 account and outside any job, at `runner add` (before the probe) and at `runner check` (its session closed first, then
-dialled again); a pin that fails is logged, and its jobs wait with "`ratatoskr runner check` on the Mac installs the
+dialled again); a pin that fails is logged, and its jobs wait with "`drgnx runner check` on the Mac installs the
 toolchains".
 A job that starts from a build's result (`forseti::StartFrom`) carries `start_on` in its placement: the runner that has the
 result (the runner where the build passed), the reasons of earlier losses and the build itself, to run it again. It is
@@ -5583,7 +5583,7 @@ that no queue holds it. `ExecRow` gained `machine`, `attempt`,
 A job has one live priority, its `own` in the job store. The start's request is kept apart, as it was asked
 (`Placement::asked_priority`: `exec/start`'s `priority` on the user's connections, or a check's stage word): it sets the
 first `own` when the job enters the queue (`ExecSpec::priority`), and nothing writes it again. `exec/bump` and
-`jobs/priority {job|tag, priority}` (`ratatoskr jobs priority J|tag=T urgent|gate|author|background`) go through the
+`jobs/priority {job|tag, priority}` (`drgnx jobs priority J|tag=T urgent|gate|author|background`) go through the
 queue's one writer, and so does a check that joins a job in flight and raises it to its own stage's priority: the one writer of `own` (`set_own_in`, in the owner thread): it changes a live job only, and asks the queue to
 place again at once (an event, no wait for the tick). A queued job moves in the order; a running one keeps its attempt,
 and the allocator reads the new priority. `exec/get`'s `priority` is `own`.
@@ -5839,7 +5839,7 @@ busy test read `Core::on_runners`: what each placing expected (`OnMachine`), on 
 `Limits::light_only_at`) are atomics read at every admission try (`LocalRunner::switches`), so a change
 reaches jobs already waiting. The method is the user's connection only, except reading. `jobs` (`LocalRunner::jobs_on`,
 default on) is the pause of the runner `local` (`runners/pause`, "Runners: the registry"): `Queue::local_refusal` refuses
-every job first with `WaitReason::PausedByUser` and `Class::NeedsUser("ratatoskr runner resume local")`, no input is
+every job first with `WaitReason::PausedByUser` and `Class::NeedsUser("drgnx runner resume local")`, no input is
 built or copied here (`cost_on`'s machines, `make_inputs`'s held jobs), and a job whose only other refusals are not
 transient waits with no deadline (`Why::awaits_switch`). A machine that the job may not go to (its pin, trust, the OS,
 the send mode, the matrix, its floor) is `Class::Never` whether it is paused or not (`Queue::for_job`), so its pause
@@ -6293,7 +6293,7 @@ isolation plan) pumps every attempt each `TICK` (100 ms) instead of on the OS's 
 (`Pong.watch`). The clock reading keeps it (`Remote.watch`); the hub writes one WARN when it begins (`file watches
 unavailable: REASON`), `link_health` carries it as `watch`, and `runner list` prints `file watches unavailable: REASON;
 pump falls back to a 100 ms look`. Tests: `runners::queue::tests::link_health::missing_file_watches_are_one_warn_and_shown`
-and `runner_cli::tests::runner_list_shows_missing_file_watches`. `ratatoskr doctor` has no runners section; the list is
+and `runner_cli::tests::runner_list_shows_missing_file_watches`. `drgnx doctor` has no runners section; the list is
 where a runner's health shows.
 
 Tests: `runners::health::` [D] (the strike table, two in an hour, the check's parts); `runners::queue::tests::`
@@ -6418,7 +6418,7 @@ The list's `checked` is the last passing health check, as the job store keeps th
 
 `runners/list` and the others are the user's alone (`runstav::methods::runners`); each change is a `bus/change` of the store `runners`
 (naming the runners; read `runners/list` for the rest) and gives the runner names to the machine registry (`work::machines::set_runners`), which lists them
-after `local`. The CLI (`ratatoskr runner …`, `ratatoskr runner …`) prints the list in plain text of at most 60 columns:
+after `local`. The CLI (`drgnx runner …`, `drgnx runner …`) prints the list in plain text of at most 60 columns:
 per runner, its state dot, name, trust, profile and accept; its cores, memory, jobs, free disk and last check; and, out
 of rotation, its reason on a line of its own. `runner remove` without `--yes` only says what it would do.
 
@@ -6715,7 +6715,7 @@ worktree).
 
 `extensions/*` (the catalog in `crates/hub/safn/src/`, the methods in `holl/src/extensions/methods.rs`) serve the Extensions view's list from memory. The hub never installs
 and never reaches the network here: the refresh job (`drgnx extensions refresh`) writes
-`<cache>/extensions/catalog.json` (docs/develop/extensions.md), `ratatoskr packs install` writes the lock, and the hub
+`<cache>/extensions/catalog.json` (docs/develop/extensions.md), `drgnx packs install` writes the lock, and the hub
 reads them.
 
 - **Sources, merged into rows:** the catalog; the language packs of the user's lock (`<config>/drgnx.lock.toml`, its
@@ -6772,7 +6772,7 @@ Tests: `extensions::catalog::` [D, one every-order test A], `extensions::rank::`
 
 `plugins/list`, `plugins/approve` and `plugins/disable` are the user's alone (`runstav::methods::plugins`); no agent
 connection and no tool reaches them, and `plugins/approve` takes the hash the editor displayed and refuses it when the
-files on disk hash differently. The plugins live in `<data>/plugins/NAME/` (`ratatoskr plugins install PATH
+files on disk hash differently. The plugins live in `<data>/plugins/NAME/` (`drgnx plugins install PATH
 [--replace] | list | remove NAME` puts them there); the hub reads that folder with `brokkr::scan` at its start and at
 every `plugins/list`.
 
@@ -6857,7 +6857,7 @@ not: its steps reach the hooks through its lock's managed hook instead ("The `be
   `<state>/trusted-folders.toml` (mode 0600, replaced whole) and replaces the hub's cached answer for the file in the
   same call, so the change counts at once. With no path it changes nothing. The answer is `{file, folders, untrusted}`,
   the names as written. `/`, the home folder, a temp dir and their ancestors are refused (`invalid-params`), as is a
-  file that does not read (it stays as it is). `ratatoskr trust add|remove|list` (kvedja `trust_cli`) is its CLI.
+  file that does not read (it stays as it is). `drgnx trust add|remove|list` (kvedja `trust_cli`) is its CLI.
 - **`_drgnx/before_tool`** (agent → hub request) `{sessionId, toolCall}`, `toolCall` as in
   `session/request_permission`: the session's `before-tool` rules and hooks run at the adapter site
   (`hook_points::before_tool` with `At::Adapter`, no matrix cell, so they can only refuse; `change` is not taken), with
@@ -7092,7 +7092,7 @@ crash (Review Focus 3), a reconnect while the router detaches, and a log with no
 `ShellEnv`, as `{found: {path, kind, version, source} | null, fix: string | null}`. It runs no browser. The doctor and
 `browser list` ask it on the connection they already hold (conformance: `cli/browser-asks-the-hub`).
 
-`browser/check` (user class, `writes: false`) is the doctor's smoke run (`browser::check`). `ratatoskr doctor --json`
+`browser/check` (user class, `writes: false`) is the doctor's smoke run (`browser::check`). `drgnx doctor --json`
 has two seconds, so the doctor only reads `<state>/hub/browser-check.json`, which this method writes. The method runs a
 throwaway session of the real shape: sid `check-<8 hex>`, command `sleep 60`, the browser on, made by
 `sandbox::browser_for` (so the reasons are a session's: `tier`, `landlock`, `program`), launched by `launch::spawn_plain`
@@ -7118,7 +7118,7 @@ and `proxy_refusals_all_hold`, and the `#[ignore]` `browser_sandboxed::the_check
 
 ## The browser host
 
-`ratatoskr browser-host` (`browser::host`, Linux only) runs Chromium inside a session's sandbox for the hub. The inner
+`drgnx browser-host` (`browser::host`, Linux only) runs Chromium inside a session's sandbox for the hub. The inner
 helper forks it under the browser layer, its own Landlock domain and seccomp filter ([gleipnir.md](gleipnir.md), "The
 inner helper", step 6b), with the hub's end of a socketpair at fd 3 and a ready pipe at fd 4:
 
@@ -7501,7 +7501,7 @@ stage gets the same over the worktree, so a run never changes the tree whose key
 ## Runners: checks (`runners::check`, `checks`, `frozen`; `exec::check`; `jobs_cli`)
 
 `jobs/check` turns a project file's stages into jobs of the queue. It is the one door for what `drgnx-check.sh` did by
-hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner jobs).
+hand; `drgnx job` (plan jobs) is another thing than `drgnx jobs` (runner jobs).
 
 - **One freeze per tree.** The handler freezes the worktree once (`sync::freeze`, plus the pack overlay's files,
   `sync::freeze_pack_overlay`) and keeps it in `Inner.frozen` under the check's id; `submit_of` hands that freeze to every
@@ -7581,7 +7581,7 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   (`Queue::on_check_ended`; the event `runners/check-ended` to the editors) at the next tick or `jobs/check-state`.
   The check's verdict is the worst stage (infra over fail over stopped over pass).
 - **Health checks end with an event.** A runner's health check, once judged, tells the users' connections
-  `runners/health-ended` (`name`, `verdict` pass, unknown or fail, `reason`). `ratatoskr update` waits on it for the
+  `runners/health-ended` (`name`, `verdict` pass, unknown or fail, `reason`). `drgnx update` waits on it for the
   canary's verdict of each upgraded runner, with one deadline (the check's own limit).
 - **The views.** `jobs/status` (the live jobs and each machine: free memory, reservations, pressure, the island's
   holder, disk classes), `jobs/why` (the wait chain: each step's `needs` that is still in the queue; then `lines`, the
@@ -7613,7 +7613,7 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
     `setup`, `command` and `results-write` and puts all of them in `result.json` as `phases`. The hub keeps them in the
     job's `End` (`End::phases`, as `cache` is kept) and shows them in `jobs why` and in the `phases` lines of
     `StageState` (`jobs/check-state`).
-  - `ratatoskr update` keeps its own rows (`kvedja::update::phases`) and prints them and adds them to its `--json` report.
+  - `drgnx update` keeps its own rows (`kvedja::update::phases`) and prints them and adds them to its `--json` report.
   - Gaps, on purpose: the container's start is part of `command`; the output release comes after `result.json`; the time
     of an artifact build is the time of the artifact's own job.
 - **The setting `runners.jobs-overlay`** names the folder whose `jobs.toml` is added to the project file and whose

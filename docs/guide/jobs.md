@@ -1,25 +1,25 @@
 # Jobs
 
-`ratatoskr jobs` is how you run and watch your project's builds and tests on your machines. It reads the project's
+`drgnx jobs` is how you run and watch your project's builds and tests on your machines. It reads the project's
 `.drgnx/jobs.toml` ([job packs](job-packs.md)) and starts each stage as a job the [runners](runners.md) place. Not to be
-mixed up with `ratatoskr job`, which runs plan jobs (an agent working through a plan's tasks).
+mixed up with `drgnx job`, which runs plan jobs (an agent working through a plan's tasks).
 
 ```
-ratatoskr jobs                      # live jobs and machines, refreshed; --once prints one frame
-ratatoskr jobs why J                # what job J waits for, and what that waits for
-ratatoskr jobs reads J [--unit U]   # why each unit of J has a record or has none (recorded keys)
-ratatoskr jobs log J [-f]           # J's log (-f: follow it until it ends)
-ratatoskr jobs stop J               # J stopped; one still queued (an artifact's build too) never starts; one on a
+drgnx jobs                      # live jobs and machines, refreshed; --once prints one frame
+drgnx jobs why J                # what job J waits for, and what that waits for
+drgnx jobs reads J [--unit U]   # why each unit of J has a record or has none (recorded keys)
+drgnx jobs log J [-f]           # J's log (-f: follow it until it ends)
+drgnx jobs stop J               # J stopped; one still queued (an artifact's build too) never starts; one on a
                                     # runner that can't be heard stays stopping until the runner is back and told, or its grace ends
-ratatoskr jobs --history STAGE      # how long STAGE ran on each machine, its p95 and its highest peak memory
-ratatoskr jobs peaks [J] [--top N] [--cursor C] [--over 3G]   # the biggest processes by memory peak, by command and unit; one page of 200 (N up to 1000); the answer names the --cursor of the next page and how many lines follow
-ratatoskr jobs checks [--limit N]   # the open checks and the last ended ones, one row each, stage by stage
+drgnx jobs --history STAGE      # how long STAGE ran on each machine, its p95 and its highest peak memory
+drgnx jobs peaks [J] [--top N] [--cursor C] [--over 3G]   # the biggest processes by memory peak, by command and unit; one page of 200 (N up to 1000); the answer names the --cursor of the next page and how many lines follow
+drgnx jobs checks [--limit N]   # the open checks and the last ended ones, one row each, stage by stage
 ```
 
 ## Checks
 
 ```
-ratatoskr jobs check WORKTREE [tag=NAME] [full=1] [image=REF] [STAGE[@PRIORITY]...] [--wait|--detach] [--out DIR] [--fresh] [--image REF] [--role gate] [--priority urgent|gate|author|background]
+drgnx jobs check WORKTREE [tag=NAME] [full=1] [image=REF] [STAGE[@PRIORITY]...] [--wait|--detach] [--out DIR] [--fresh] [--image REF] [--role gate] [--priority urgent|gate|author|background]
 ```
 
 `full=1` is `--fresh` (`full=0` is no flag, any other value is refused) and `image=REF` is `--image REF`: the words the
@@ -62,7 +62,7 @@ snapshot, whatever you edit meanwhile.
   may take it. A newer runner may write a name that this client does not know; it is
   shown as it is. `jobs why` shows the rows of one job as `phase NAME start=… secs=…` lines. The container's start is
   part of `command` until the container reports ready, and the release of the output folders comes after `result.json`,
-  so it has no row. `ratatoskr update` prints its steps the same way (`bundle-check`, `store-keep`, `hub-stop`,
+  so it has no row. `drgnx update` prints its steps the same way (`bundle-check`, `store-keep`, `hub-stop`,
   `hub-start`, `runner-copy`, `canary`) and adds them as `phases` to its `--json` report.
   The files a stage's `outputs` made (job-packs.md, "Stages that change the tree or make files") are copied to
   `OUT/STAGE/` as soon as the stage ends, with its log.
@@ -72,7 +72,7 @@ snapshot, whatever you edit meanwhile.
   text (`jobs why`) names the build and the command. Run the command, then run `jobs check` again. It never gives up on a clock: a hub that is busy (it makes an
   artifact, it freezes a tree) answers late, and the command waits for as long as the hub's watchdog holds the hub
   alive. If the hub goes away, the command ends with exit 75 (no result) and says so; the check is in the hub's store.
-  `ratatoskr jobs checks` shows where it stands. Run the same `jobs check` command again, without `--fresh`, to wait for
+  `drgnx jobs checks` shows where it stands. Run the same `jobs check` command again, without `--fresh`, to wait for
   it: the stages that still run are joined, so no second run starts. (The same wait holds for `jobs log -f` and
   `jobs green`.) Press Ctrl-C to stop waiting; the check goes on in the hub.
 - A stage that uses an artifact runs where it is cheapest to run with its artifact present: where the artifact is,
@@ -82,10 +82,10 @@ snapshot, whatever you edit meanwhile.
 - A job that only you can place ends at once, and so does your check: this machine refuses it (an image build without
   `build-net` for its project, say) and every runner refuses it for a reason only you end (benched, a missing feature, a
   login, trust). The end names every machine with the command that ends its refusal: `local: not granted (drgnx jobs
-  allow P build-net mine); desktop: benched (ratatoskr runner unbench desktop)`. With no runner
-  at all it says `ratatoskr runner add HOST`. A runner that is only away for now (unreachable, draining) keeps the job
+  allow P build-net mine); desktop: benched (drgnx runner unbench desktop)`. With no runner
+  at all it says `drgnx runner add HOST`. A runner that is only away for now (unreachable, draining) keeps the job
   waiting, and the wait names each machine the same way.
-- A wait that may never be met ends after an hour (the setting `jobs.wait-limit`, in seconds: `ratatoskr settings set
+- A wait that may never be met ends after an hour (the setting `jobs.wait-limit`, in seconds: `drgnx settings set
   jobs.wait-limit 7200 --level user`; a change applies to the next wait), or after the job's own time box when that is
   shorter: a machine that never comes back, a priority that stays ahead, a refusal no card of yours answers. It ends
   as infra, naming each machine with when it was last heard from. A job queued behind others (a machine full, the
@@ -118,7 +118,7 @@ snapshot, whatever you edit meanwhile.
 
 ## The live view
 
-`ratatoskr jobs` (and `--once`) show each job's priority, and the worktree and the tag of its check, after its text
+`drgnx jobs` (and `--once`) show each job's priority, and the worktree and the tag of its check, after its text
 (`[gate, runners2, tag ad-gate]`), and each waiting job's place under it, in the order the scheduler reads: priority
 first, then the shortest expected job (`3rd of 7 (priority gate, then shortest first); the head is x1h, it needs 8000
 MiB`; fairness between projects moves a job a little at placement). The expected time of a job is the one on the
@@ -193,10 +193,10 @@ it opened or whose stages ended.
 ### This machine's switches
 
 ```
-ratatoskr runner switch                                   # show them
-ratatoskr runner switch --battery-ok on|off               # on (the default): jobs start on battery too (flagged in their records); off: they wait for mains power
-ratatoskr runner profile local --heavy-until 2h           # laptop-only mode: heavy jobs may run here for 2 h (a day at most); 0 ends it now
-ratatoskr runner switch --jobs on|off                     # off: this machine takes no job at all; on is the default
+drgnx runner switch                                   # show them
+drgnx runner switch --battery-ok on|off               # on (the default): jobs start on battery too (flagged in their records); off: they wait for mains power
+drgnx runner profile local --heavy-until 2h           # laptop-only mode: heavy jobs may run here for 2 h (a day at most); 0 ends it now
+drgnx runner switch --jobs on|off                     # off: this machine takes no job at all; on is the default
 ```
 
 The most memory one job is given here is no switch: it is the machine's key `jobs.sizing.machine.local.max-job-mib`
@@ -208,7 +208,7 @@ laptop-only mode, and every try reads the current switches, so a change reaches 
 With `--battery-ok off` no job starts here while the machine is on battery, and `jobs why J` names the battery as the
 reason of the wait. The pause stays over a restart and an update, until you switch it back. An older hub paused
 by default: who wants the pause switches it on once after the update. For another machine the same
-option is `ratatoskr runner profile NAME --battery-ok on|off`.
+option is `drgnx runner profile NAME --battery-ok on|off`.
 
 With `--jobs off` every job goes to a runner, and no build or copy of an artifact is made here. That includes a light
 job of a project whose send mode is `heavy` (the default), which stays on this machine only while this machine can take
@@ -221,9 +221,9 @@ once. After a restart of the jobs service, a runner's machine counts as one that
 that needs something of it waits (`desktop: the hub waits for the answer of desktop`) and does not end with `no machine
 can take it`. A machine that cannot take a job now is never given a copy of the job's image or artifact: the copy waits for the machine's state, because a copy of a large image takes minutes of two machines, and the job runs on the machine that holds it or waits with the reason. The send mode `none` still keeps every job here, so a job of such a project waits for this machine. A job that you fixed to
 this machine (`jobs run --machine local`, a pack pinned here) waits and never starts: `jobs why J` says `local: paused
-by user (ratatoskr runner resume local)`, and the job starts at the next try after you switch jobs on.
+by user (drgnx runner resume local)`, and the job starts at the next try after you switch jobs on.
 `--jobs off` is the pause of the runner `local` ([runners](runners.md), "Pause a runner"): `runner pause local` and
-`runner resume local` do the same. `ratatoskr jobs` shows the machine as `jobs off`, and `status` and `doctor` list a
+`runner resume local` do the same. `drgnx jobs` shows the machine as `jobs off`, and `status` and `doctor` list a
 `jobs-off` part. All the switches are kept in this machine's runner record, so a restart of the jobs service or of the hub keeps them (a laptop-only
 mode that has run out by then is over). Your own servers (the editor's language servers) are not jobs for it.
 
@@ -314,10 +314,10 @@ before that check keeps its other keys: the hub passes the unknown key over.
 
 **Free for jobs.** Each machine has one number for the memory its jobs may still use: *free for jobs* = available −
 floor − reserve − owed (the growth still to come of its young jobs). The machine's controller computes it, and every view
-shows that number: `ratatoskr jobs`, `runner top`, `runner list` and the `no room` words of `jobs why`. `ratatoskr jobs`
+shows that number: `drgnx jobs`, `runner top`, `runner list` and the `no room` words of `jobs why`. `drgnx jobs`
 shows each machine as `desktop: dedicated · away · filling, 3 running · need 24.0 GiB · free for jobs 18.5 GiB`: its role, its
 mode, and what its controller does (`filling`, `holding: …`, `slowing: …`, `shedding job X: …`, `freezing job X: …`).
-`ratatoskr jobs --wide` adds the terms: `free for jobs = available A − floor F − reserve R − owed O MiB`.
+`drgnx jobs --wide` adds the terms: `free for jobs = available A − floor F − reserve R − owed O MiB`.
 
 When a controller holds, `jobs why J` names the signal, its value and the target of the mode: `memory pressure 6.2 %
 is over the away target 5 %`. A shed or a freeze writes one log line on the runner and sends one notice (`job X was
@@ -362,7 +362,7 @@ ignored alone and said once in the hub's log: your values and the machine's hold
 out. Without them the role's own holds: a `shared` machine keeps 4096 MiB and 4 threads, a `dedicated` runner
 keeps none (its floor alone; `dedicated-reserve-mib` and `dedicated-reserve-threads` above give it one). Either role may
 be given a reserve; the memory comes out of the budget and the threads out
-of the cores that admission and the jobserver pool count (at least one stays). `ratatoskr runner profile NAME … --reserve-mib
+of the cores that admission and the jobserver pool count (at least one stays). `drgnx runner profile NAME … --reserve-mib
 N --reserve-threads N` writes these two keys, so the flag and the setting are one value. For a desktop that keeps 2048
 MiB and 2 threads:
 
@@ -388,17 +388,17 @@ remove). Each change of an edge is kept for 14 days, so you can ask about a past
 with `work op=graph_neighbors` (`id: runners:` for all of it, `runners:job:ID` for the part around a node).
 
 ```
-ratatoskr runner why J [--at SECONDS]       # J's wait chain to its root: "waits for memory: job:a reserves 8000 MiB until …"
-ratatoskr runner uses PATH|IMAGE|CACHE      # who holds or uses it now
-ratatoskr runner graph [--around NODE] [--depth N] [--at SECONDS]   # JSON: nodes and edges
+drgnx runner why J [--at SECONDS]       # J's wait chain to its root: "waits for memory: job:a reserves 8000 MiB until …"
+drgnx runner uses PATH|IMAGE|CACHE      # who holds or uses it now
+drgnx runner graph [--around NODE] [--depth N] [--at SECONDS]   # JSON: nodes and edges
 ```
 
 ## Green
 
 ```
-ratatoskr jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T]
-ratatoskr jobs records prune
-ratatoskr jobs records forget STAGE [--project P]
+drgnx jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T]
+drgnx jobs records prune
+drgnx jobs records forget STAGE [--project P]
 ```
 
 `records forget` drops every pass record and every recorded manifest of the stages named STAGE (the name in the project
@@ -448,17 +448,17 @@ the hub does not know yet gets no lookup, so every unit runs, and the job record
 `jobs check` prints, under the stage's line, one line when units have no record:
 
 ```
-warning: nextest: 3 units not recorded, they run again (cross-unit 2, escape 1): ratatoskr jobs reads J
+warning: nextest: 3 units not recorded, they run again (cross-unit 2, escape 1): drgnx jobs reads J
 ```
 
 A traced stage whose end the hub cannot read a recording from says why, in the same line and in `jobs reads` (`recording:
 not recorded (ForeignMachine)`; the warning spells it `foreign-machine`). The reasons are `did-not-end` (a timeout, a kill or an infra stop), `foreign-machine` (a
 result row names a machine that is not one of your runners), `no-plan` (the hub holds no listing for the job),
 `no-recording` (the result has no recording) and `bad-recording` (it does not read). A runner that could not trace the
-stage says its own reason (`untraced (no-handoff)`). A runner is named by its record: `ratatoskr runner list` shows the
+stage says its own reason (`untraced (no-handoff)`). A runner is named by its record: `drgnx runner list` shows the
 name that its result rows carry.
 
-`ratatoskr jobs reads J [--unit U]` lists them: for each unit that it has a record (with its entries) or the losses
+`drgnx jobs reads J [--unit U]` lists them: for each unit that it has a record (with its entries) or the losses
 with their paths, and the calls the recorder could not answer in time; then the recorder's calls by kind and the
 histogram of its answer times. `jobs green` takes the manifests of a traced stage under the facts of any of your own
 runners of the architecture; with no runner's facts known it prints `NOTE stage: no runner's facts are known` and the
@@ -474,28 +474,28 @@ log print a warning that names the stage and says that every unit runs again.
 ## Output
 
 ```
-ratatoskr jobs output WORKTREE STAGE [--path]
+drgnx jobs output WORKTREE STAGE [--path]
 ```
 
 `output` prints the folder that holds the files `STAGE` returned (its `outputs`, job-packs.md) in the job whose pass
 answers the stage at the worktree's tree: the same pass a check would reuse. It prints the folder and exits 0. With no
 pass (the stage never ran at this tree, or its job folder is gone) it exits 1 and says which command makes one:
-`ratatoskr jobs check WORKTREE STAGE`. A file the stage made executable stays executable. The stage's pass is keyed by
+`drgnx jobs check WORKTREE STAGE`. A file the stage made executable stays executable. The stage's pass is keyed by
 its own `inputs` when the project file names them, so an edit outside them keeps the pass. The `xtask-bin` stage of drgnx
-is used so: the commit hook runs `$(ratatoskr jobs output WORKTREE xtask-bin --path)/xtask-out/xtask`.
+is used so: the commit hook runs `$(drgnx jobs output WORKTREE xtask-bin --path)/xtask-out/xtask`.
 
 The pass records are not shared with the shell's result store (`~/drgnx-builder/results`): its keys differ, so the first
 check after the flip runs cold.
 
 ## Following a log
 
-`ratatoskr jobs log JOB -f` prints a job's log as the hub pushes it: nothing is polled, each byte is printed once, and
+`drgnx jobs log JOB -f` prints a job's log as the hub pushes it: nothing is polled, each byte is printed once, and
 the command ends with the job (exit 0). If the hub no longer holds the start of the log, the first line is
 `── earlier lines removed ──`. The log shows as it is written, for a job on this machine and for a job on a runner.
 
 When the jobs service or the hub ends and comes back meanwhile, the view waits and goes on at the next byte. `ratatoskr
-jobs` and `ratatoskr runner top` go on too. When the service is down
-([Runners](runners.md#when-the-jobs-service-does-not-answer)), `jobs log -f` and `ratatoskr jobs` end with the reason and the
+jobs` and `drgnx runner top` go on too. When the service is down
+([Runners](runners.md#when-the-jobs-service-does-not-answer)), `jobs log -f` and `drgnx jobs` end with the reason and the
 exit 75. Run the command again when the service runs.
 
 ## Controls: move, force and send mode
@@ -535,20 +535,20 @@ agent or a project, and an allow cell for a role opens a row that is never ([Set
 ## Other commands
 
 ```
-ratatoskr jobs run [--light] [--machine M] [--mem MIB] [--wall MIN] [--feature F] --image NAME -- CMD...   # one container job
-ratatoskr jobs pin add|rm ID | ratatoskr jobs pin list     # keep an artifact (by key) or a disk item through the disk guard
-ratatoskr jobs artifacts [--kind K]                        # key, kind, size, holder, last use
-ratatoskr jobs pack show [WORKTREE] [--overlay DIR]        # the project file; what your overlay adds or replaces
-ratatoskr jobs pack lint FILE                              # file:line: reason, for each refusal
-ratatoskr jobs pack schema                                 # what this hub's pack reader knows, as JSON (the install contract)
-ratatoskr jobs retire NAME...                              # git worktree remove (never --force), then let go of its pins
-ratatoskr jobs project add PATH [--name N]                 # register the repository PATH is in; prints its id
-ratatoskr jobs project list                                # the registered projects: id, name, origin
-ratatoskr jobs project remove ID                           # forget project ID and its clones' mappings
-ratatoskr jobs project send ID heavy|all|none            # PROJECT's send mode, kept across a restart (the list shows it)
-ratatoskr jobs move J --machine M [--restart]              # a waiting job goes to machine M (local or a runner); --restart also moves a running one
-ratatoskr jobs start J --force                             # a waiting job starts past the soft holds
-ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]          # add (--rm: remove) VALUE in PROJECT's image|tool|host|net|build-net list; no VALUE: list it
+drgnx jobs run [--light] [--machine M] [--mem MIB] [--wall MIN] [--feature F] --image NAME -- CMD...   # one container job
+drgnx jobs pin add|rm ID | drgnx jobs pin list     # keep an artifact (by key) or a disk item through the disk guard
+drgnx jobs artifacts [--kind K]                        # key, kind, size, holder, last use
+drgnx jobs pack show [WORKTREE] [--overlay DIR]        # the project file; what your overlay adds or replaces
+drgnx jobs pack lint FILE                              # file:line: reason, for each refusal
+drgnx jobs pack schema                                 # what this hub's pack reader knows, as JSON (the install contract)
+drgnx jobs retire NAME...                              # git worktree remove (never --force), then let go of its pins
+drgnx jobs project add PATH [--name N]                 # register the repository PATH is in; prints its id
+drgnx jobs project list                                # the registered projects: id, name, origin
+drgnx jobs project remove ID                           # forget project ID and its clones' mappings
+drgnx jobs project send ID heavy|all|none            # PROJECT's send mode, kept across a restart (the list shows it)
+drgnx jobs move J --machine M [--restart]              # a waiting job goes to machine M (local or a runner); --restart also moves a running one
+drgnx jobs start J --force                             # a waiting job starts past the soft holds
+drgnx jobs allow PROJECT CLASS [VALUE] [--rm]          # add (--rm: remove) VALUE in PROJECT's image|tool|host|net|build-net list; no VALUE: list it
 ```
 
 A `build-net` entry has one value, `mine`: every `mine` machine may build PROJECT's images from the tree with the
@@ -561,10 +561,10 @@ An `image` entry is one digest, `sha256:<64 hex>`: the image's platform digest, 
 (which allows every platform it lists). A repository or a tag is refused. The hub checks a job's image against the list
 before it places the job, and the runner checks the same list again before it pulls.
 
-`ratatoskr jobs allow PROJECT image any` allows every image of PROJECT: the ones its stages run in and the ones its
+`drgnx jobs allow PROJECT image any` allows every image of PROJECT: the ones its stages run in and the ones its
 artifacts pull. No job of PROJECT waits for an image permission then, also when a branch or a later change of the job pack
 names a new image, so use it only for a project whose pack you trust. The command warns you once, `jobs allow PROJECT
-image` lists the entry, and `ratatoskr jobs allow PROJECT image any --rm` ends it (the digests on the list stay). Only you
+image` lists the entry, and `drgnx jobs allow PROJECT image any --rm` ends it (the digests on the list stay). Only you
 can add it: a project's file, an agent and a job cannot. It opens the permission and nothing else: an image is still named
 by its digest, a job still runs in the image of its key and no other, and a stage whose image has only a tag records no
 pass.
@@ -576,7 +576,7 @@ name as its own entry. `NAME@HASH` is your approval of a changed networked entry
 hash is the one in the pack; the command says `replaces NAME@OLD` for each one it took out. Entries of other names, and
 host entries, stay.
 
-The allow-lists survive an update, `ratatoskr update --back` and an automatic rollback (exit 6). A back or a rollback
+The allow-lists survive an update, `drgnx update --back` and an automatic rollback (exit 6). A back or a rollback
 puts the old `runtime.db` in place, and then writes the current lists into it, so no entry you allowed is lost
 ([Update](update.md)).
 

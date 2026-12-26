@@ -754,9 +754,7 @@ impl Queue {
             Machine::Runner(n) => n.as_str(),
         };
         if *to != Machine::Local && !st.runners.contains_key(name) {
-            return Some(format!(
-                "no runner {name} (`ratatoskr runner list` shows them)"
-            ));
+            return Some(format!("no runner {name} (`drgnx runner list` shows them)"));
         }
         if *to != Machine::Local && q.place.local_only {
             return Some("it runs on this machine only".into());
@@ -974,7 +972,7 @@ impl Queue {
             && !st.runners.contains_key(n)
         {
             return Err(villa::Error::invalid(format!(
-                "no runner {n} (`ratatoskr runner list` shows them)"
+                "no runner {n} (`drgnx runner list` shows them)"
             )));
         }
         let word = match &to {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The builds that the `fleet-update` stage installs (the `bundle-prev` and `bundle-next` artifacts of .drgnx/jobs.toml):
-# the tree SRC built as `ratatoskr update --from DIR` takes it, by that tree's own xtask/runner-bundle.sh, in BUILD/install.
+# the tree SRC built as `drgnx update --from DIR` takes it, by that tree's own xtask/runner-bundle.sh, in BUILD/install.
 #   fleet-bundle.sh SRC COMMIT ARCHES BUILD DEPS
 # COMMIT is what the build says it is (40 hex digits), ARCHES a comma list, BUILD the artifact's build folder and DEPS the
 # `deps-cargo` fetch (a copy-on-write layer): the build has no network.

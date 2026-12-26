@@ -171,7 +171,7 @@ fn a_panic_after_jobs_db_was_replaced_opens_no_other_file() {
         );
         let why = q.down().map(str::to_string).unwrap_or_default();
         assert!(*q.down_watch().borrow(), "a follower is not told");
-        for word in ["jobs.db", "replaced", "ratatoskr stop"] {
+        for word in ["jobs.db", "replaced", "drgnx stop"] {
             assert!(why.contains(word), "{word:?} not in {why:?}");
         }
         assert_eq!(q.generation(), before, "no state is made from the file");

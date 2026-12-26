@@ -58,7 +58,7 @@ project). The store's own thread is the one owner (a `Volatile`, made when the h
 and publishes one change, with the delta kind `pressure` (`store`, `state`, `why`, `at_ms`), for each move of its
 pressure, never a repeat. A pressure fact is the whole state of its store, so two changes of it join into the newer one.
 A store that never leaves `normal` publishes nothing. Readers ask the bus for the newest change (`Bus::last`,
-`Bus::lasts_of`): `hub/status` (`pressure`, with the age of the move) and `ratatoskr doctor` do, and no list of stores is
+`Bus::lasts_of`): `hub/status` (`pressure`, with the age of the move) and `drgnx doctor` do, and no list of stores is
 kept anywhere else.
 
 An owner registers its store when its file is open (`Bus::register(store, instance, version)`), so a restarted hub serves

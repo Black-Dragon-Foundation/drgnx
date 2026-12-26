@@ -1,15 +1,15 @@
 # The vector protocol, v1
 
-One machine's vectors served to another: `ratatoskr embed serve` on the machine that has them (a desktop with a GPU,
+One machine's vectors served to another: `drgnx embed serve` on the machine that has them (a desktop with a GPU,
 a team's server, CI), a `vectors` provider on the machine that wants them. Code: `crates/hub/muninn/src/embed_serve.rs`
 (the server, the wire types) and `src/search/remote.rs` (the client source, `RemoteVectors`).
 
 ## Serving
 
 ```
-ratatoskr embed serve --listen ADDR:PORT [--plain] [--no-embed]
-ratatoskr embed serve --stop
-ratatoskr embed serve --new-token
+drgnx embed serve --listen ADDR:PORT [--plain] [--no-embed]
+drgnx embed serve --stop
+drgnx embed serve --new-token
 ```
 
 The server runs inside the search's process and ends with it. It does not come back by itself: the next process tells the

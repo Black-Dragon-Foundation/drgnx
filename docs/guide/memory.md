@@ -4,9 +4,9 @@ What your agents learn is kept as records in the hub's database, not as loose fi
 auto-memory: a session starts with a short pointer and a few of your rules, not with the whole index, and an agent finds
 the rest with `memory op=recall`. A research file in `docs/research/<repo>/` is a mirror: drgnx writes it from the
 records, and a hand edit of one is held, not applied. A memory has no file and drgnx writes none in `kb/memory/`. To
-read them as text, run `ratatoskr memory export > FILE`.
+read them as text, run `drgnx memory export > FILE`.
 
-To move your existing memory files into the records, once, run `ratatoskr records adopt` with the files of `kb/memory/`.
+To move your existing memory files into the records, once, run `drgnx records adopt` with the files of `kb/memory/`.
 The report names every file it refused and why, and the header lines that a record does not keep (`not kept: x, y`);
 a second run changes nothing. A memory takes the later time of its own `modified:` and `updated:` lines, else the time
 of its file's last git commit. An agent's write of a memory file follows the same two rules.
@@ -53,12 +53,12 @@ When you correct an agent, its stop hook asks it, once for each correction, to p
 (`memory op=write` with `candidate`). A candidate is never recalled until you confirm it.
 
 ```
-ratatoskr memory candidates          # what waits for you
-ratatoskr memory show ID
-ratatoskr memory confirm ID
-ratatoskr memory forget ID "why"     # also drops a candidate
-ratatoskr memory list
-ratatoskr memory check [--recall FILE]
+drgnx memory candidates          # what waits for you
+drgnx memory show ID
+drgnx memory confirm ID
+drgnx memory forget ID "why"     # also drops a candidate
+drgnx memory list
+drgnx memory check [--recall FILE]
 ```
 
 `check` runs the weekly check now: an anchor that is gone or changed, a fact left unconfirmed for 30 days whose files
@@ -68,7 +68,7 @@ prints recall@5, the share of expected memories found in the first five answers.
 
 ## The hook
 
-`ratatoskr agents setup` adds three more events:
+`drgnx agents setup` adds three more events:
 - `session-start` gives the agent the memory brief: the rules, what is true of you, the facts for the work, and the
   task's latest recap and dead ends;
 - `prompt` gives it what memory recalls for your prompt (a short prompt asks nothing);

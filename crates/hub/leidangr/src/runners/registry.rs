@@ -2764,7 +2764,7 @@ mod tests {
             let mut r = rig_with(b, Some(b"the new sleipnir"), None).await;
             // no job holds the registry yet: the one handle
             Arc::get_mut(&mut r.reg).unwrap().cfg.bundle_foreign = Some(
-                "the hub's bundle is not its own build (bundle c1 proto 1, hub c2 proto 2): run ratatoskr update"
+                "the hub's bundle is not its own build (bundle c1 proto 1, hub c2 proto 2): run drgnx update"
                     .into(),
             );
             let rec = with_choices(&r).await;
@@ -2780,7 +2780,7 @@ mod tests {
             until_ready(&r.q).await;
             let row = r.reg.list().await.unwrap().remove(0);
             let why = row.stale_bundle.unwrap_or_default();
-            assert!(why.contains("run ratatoskr update"), "{why}");
+            assert!(why.contains("run drgnx update"), "{why}");
         })
     }).unwrap();
     }

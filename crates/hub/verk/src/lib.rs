@@ -718,7 +718,7 @@ mod core_tests {
         let out = Identity::outside("zed", 9, Some(1.0), None).unwrap();
         assert_eq!(
             not_outside(&out, "claim_task").unwrap_err().message,
-            "claim_task needs the user's binding for zed agents in this folder (ratatoskr outside bind --kind zed --root DIR --role worker); until then report with report_edit and note_add"
+            "claim_task needs the user's binding for zed agents in this folder (drgnx outside bind --kind zed --root DIR --role worker); until then report with report_edit and note_add"
         );
         assert_eq!(not_outside(&session("s-1"), "claim_task"), Ok(()));
         assert_eq!(not_outside(&Identity::None, "claim_task"), Ok(()));

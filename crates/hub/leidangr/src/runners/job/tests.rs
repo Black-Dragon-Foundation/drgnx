@@ -524,7 +524,7 @@ fn every_machine_needing_the_user_ends_the_job_naming_each() {
         refusal(
             "r1",
             WaitReason::Benched,
-            Class::NeedsUser("ratatoskr runner unbench r1".into()),
+            Class::NeedsUser("drgnx runner unbench r1".into()),
         ),
         refusal("local", WaitReason::Pinned("local".into()), Class::Never),
     ];
@@ -541,7 +541,7 @@ fn every_machine_needing_the_user_ends_the_job_naming_each() {
     );
     assert!(fx.iter().any(|e| matches!(e, Effect::Ended(_))), "{fx:?}");
     let text = render::phase(&p);
-    for want in ["r1", "ratatoskr runner unbench r1", "local"] {
+    for want in ["r1", "drgnx runner unbench r1", "local"] {
         assert!(text.contains(want), "{want} in {text:?}");
     }
 }
@@ -653,7 +653,7 @@ fn a_card_waits_without_a_deadline() {
         project: "p".into(),
         class: "image".into(),
         value: "sha256:aa".into(),
-        text: "ratatoskr jobs allow p image sha256:aa".into(),
+        text: "drgnx jobs allow p image sha256:aa".into(),
     }]);
     let (p, _) = transition(&j, &Event::Waits(Why::Card(card)), &ctx(101)).unwrap();
     assert!(matches!(p, Phase::Ready { deadline: None, .. }), "{p:?}");

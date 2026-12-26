@@ -1377,7 +1377,7 @@ fn a_start_with_a_project_and_no_task_is_a_project_chat() {
 #[test]
 fn an_agent_under_bwrap_starts_its_bridge_by_the_helpers_path() {
     use gleipnir::Target;
-    let host = PathBuf::from("/data/bin/ratatoskr");
+    let host = PathBuf::from("/data/bin/drgnx");
     assert_eq!(
         bridge_program(Some(Target::LinuxBwrap), host.clone()),
         Path::new(gleipnir::HELPER_INSIDE)

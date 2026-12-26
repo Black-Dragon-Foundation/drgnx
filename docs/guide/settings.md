@@ -131,8 +131,8 @@ An editor override of one of the "no" keys is not applied at once either: the hu
 ## Reading and setting from a terminal
 
 ```
-ratatoskr settings get KEY [--project DIR] [--json]
-ratatoskr settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]
+drgnx settings get KEY [--project DIR] [--json]
+drgnx settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]
 ```
 
 `VALUE` is JSON (`30`, `true`, `["a", "b"]`, `"text"`); text that is not JSON is taken as a string. The hub checks it
@@ -142,11 +142,11 @@ file and its folder are made on the first set (a fresh install has no config fol
 
 ### Why do I have this value?
 
-`ratatoskr settings get KEY` answers it. It prints the value in effect, where it comes from (the level and the file),
+`drgnx settings get KEY` answers it. It prints the value in effect, where it comes from (the level and the file),
 and then every level that sets the key, the winner first, ending with the shipped default:
 
 ```
-$ ratatoskr settings get agents.history-days --project .
+$ drgnx settings get agents.history-days --project .
 agents.history-days = 30
 from project <repo>/.drgnx/settings.toml:4
   project       30  (<repo>/.drgnx/settings.toml)
@@ -179,18 +179,18 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
   own value wins):
 
   ```
-  ratatoskr graph settings only-user-closes on
-  ratatoskr graph settings only-user-closes off --project ~/work/app
+  drgnx graph settings only-user-closes on
+  drgnx graph settings only-user-closes off --project ~/work/app
   ```
 
 - **`work.integration-branches`** (default `["rel/0.1.0", "main"]`): the branches a merge of the merge queue lands in.
   When a repository's refs move, a queued merge whose head is in one of them is marked landed, and the tasks waiting
-  for it to land are ready (`ratatoskr queue list` shows the queue). A plan's ledger branch counts as merged once it is
+  for it to land are ready (`drgnx queue list` shows the queue). A plan's ledger branch counts as merged once it is
   in one of them. Each project has its own value: the hub takes the project of the repository that the merge is in. When
   that project's settings file cannot be read, or its entry of this key is refused, no merge is queued or judged until
   you repair the file; the message names the file and the line. After the repair, the waiting merges are judged at once.
 
-- **`work.flake-proof-runs`** (default `3`): how many green runs after `ratatoskr flake fixed TEST COMMIT` prove a
+- **`work.flake-proof-runs`** (default `3`): how many green runs after `drgnx flake fixed TEST COMMIT` prove a
   flake fixed. A failure before then opens it again. Each project has its own value. While the project's settings file
   cannot be read, a green run does not count, and a failure is still kept.
 
@@ -269,13 +269,13 @@ user file alone.
   `disk.report-paths`. A mirror (`git/`) that no job used for 14 days goes (`disk.kinds.mirror.max-age`).
 - **Kinds.** `disk.kinds.<kind>.style` (`value`, `lru` or `never`), `.max`, `.max-age`, `.keep-newest`, `.keep`,
   `.min-age`, `.half-life`, `.cost-prior`, and `.share` for the kinds that stand for a budget class. The kinds are the
-  ones `ratatoskr runner disk` lists (`artifact`, `image`, `output`, `job-folder`, `model`, `debug-run`, `shadow-repo`,
+  ones `drgnx runner disk` lists (`artifact`, `image`, `output`, `job-folder`, `model`, `debug-run`, `shadow-repo`,
   `vector-cache`, ...).
 - **Backups.** The `disk.kinds.store-backup` keys set the one rotation of every backup copy drgnx keeps (the nightly
   copies of the work database, the records backups, the update's backup sets): `.keep-newest` is the newest daily copies
   (default 7), `.keep-weekly` the Sundays besides them (4), `.keep-sets` the update's sets (3) and `.max` what those sets
   may use together (5 GB, a size in bytes). The disk engine lists the backups and never removes one; the backup code does.
-  An update, which runs while the hub is stopped, uses the built-in numbers. The files that `ratatoskr store reset` and
+  An update, which runs while the hub is stopped, uses the built-in numbers. The files that `drgnx store reset` and
   `restore` replaced (`<data>/backup/replaced/`, [Store files](stores.md)) are in no rotation: you delete them.
 - **Step snapshots and the vector cache.** The disk engine lists the shadow repositories of the step snapshots
   (`shadow-repo`) and Hrafn's vector caches (`vector-cache`) with their sizes and never removes one; their owners keep

@@ -136,7 +136,7 @@ mod tests {
         }
     }
 
-    const HELPER: &str = "/opt/drgnx/bin/ratatoskr";
+    const HELPER: &str = "/opt/drgnx/bin/drgnx";
 
     #[test]
     fn inner_spec_for_a_reduced_spec() {

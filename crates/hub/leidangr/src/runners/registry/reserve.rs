@@ -209,13 +209,13 @@ pub(super) fn no_room(
     }
     m.push_str(&format!(
         " and your reserve of {} MiB, leaves {room} MiB. If nobody works at it, make it dedicated \
-         (ratatoskr runner profile {name} --role dedicated: no reserve for a user)",
+         (drgnx runner profile {name} --role dedicated: no reserve for a user)",
         terms.reserve_mib
     ));
     let min = forseti::MIN_RESERVE_MIB;
     if terms.reserve_mib > min {
         m.push_str(&format!(
-            "; or keep a smaller reserve (ratatoskr runner profile {name} --role shared --reserve-mib {min} leaves {} MiB)",
+            "; or keep a smaller reserve (drgnx runner profile {name} --role shared --reserve-mib {min} leaves {} MiB)",
             room + (terms.reserve_mib - min) as i64
         ));
     }
@@ -315,8 +315,8 @@ mod tests {
             "4096 MiB",
             "1536 MiB",
             "-256 MiB",
-            "ratatoskr runner profile mac --role dedicated",
-            "ratatoskr runner profile mac --role shared --reserve-mib 1024",
+            "drgnx runner profile mac --role dedicated",
+            "drgnx runner profile mac --role shared --reserve-mib 1024",
             "2816 MiB",
         ] {
             assert!(m.contains(want), "{want}: {m}");

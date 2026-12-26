@@ -200,7 +200,7 @@ pub fn host_main(b: &saman::Blocking, args: Vec<OsString>) -> i32 {
     #[cfg(not(target_os = "linux"))]
     {
         let _only_when_used_elsewhere = (b, &args);
-        annall::err_line("ratatoskr browser-host: the browser host is Linux only");
+        annall::err_line("drgnx browser-host: the browser host is Linux only");
         1
     }
 }

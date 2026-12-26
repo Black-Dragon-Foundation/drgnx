@@ -188,7 +188,7 @@ impl Search {
             owners,
             parsers,
             models,
-            exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ratatoskr")),
+            exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("drgnx")),
             installs: Arc::new(install::Installs::new(runtime)),
             builtin: Mutex::new(None),
             host: Mutex::new(None),

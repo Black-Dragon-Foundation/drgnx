@@ -198,7 +198,7 @@ mod window {
         // a test never starts a hub (`ratatoskr ensure`) that would outlive it
         let mut given: Vec<&OsStr> = vec![OsStr::new("--no-ensure")];
         given.extend_from_slice(args);
-        raun::proc::TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx")), &given, &all)
+        raun::proc::TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx-editor")), &given, &all)
             .expect("spawn drgnx")
     }
 

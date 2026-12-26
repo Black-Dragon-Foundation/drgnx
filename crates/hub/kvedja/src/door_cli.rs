@@ -44,43 +44,43 @@ use crate::supervise::ENSURE_TIMEOUT;
 
 const CALL: Duration = Duration::from_secs(30);
 
-pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
-    \x20      ratatoskr card settle CARD CHOICE [--json]\n\
-    \x20      ratatoskr message send TO TEXT [--json]\n\
-    \x20      ratatoskr message reply ID TEXT [--json]\n\
-    \x20      ratatoskr task list [--query WORDS] [--status S] [--assignee A] [--label L]... [--project P] [--cursor C] [--json]\n\
-    \x20      ratatoskr task ready [--label L]... [--project P] [--limit N] [--json]\n\
-    \x20      ratatoskr task show ID [--history] [--json]\n\
-    \x20      ratatoskr task status ID STATUS [--reason TEXT] [--json]\n\
-    \x20      ratatoskr task approve ID spec|plan [--json]\n\
-    \x20      ratatoskr plan status PLAN TASK STATUS [--reason TEXT] [--json]\n\
-    \x20      ratatoskr records status [PATH] [--json]\n\
-    \x20      ratatoskr records conflict ID [--json]\n\
-    \x20      ratatoskr records resolve ID --keep file|graph [--json]\n\
-    \x20      ratatoskr records adopt PATH... [--root ORG] [--dry-run] [--ledgers] [--json]\n\
-    \x20      ratatoskr records mirrors [--json]\n\
-    \x20      ratatoskr records claim PATH... [--agent ID] [--json]\n\
-    \x20      ratatoskr records release PATH... [--agent ID] [--json]\n\
-    \x20      ratatoskr records release --agent ID [--json]\n\
-    \x20      ratatoskr records edited PATH... --tool edit|write|shell|script|formatter|generator [--agent ID] [--note TEXT] [--json]\n\
-    \x20      ratatoskr queue list [--json]\n\
-    \x20      ratatoskr queue add BRANCH HEAD TARGET [--repo DIR] [--task ID]... [--waits-for MERGE]... [--json]\n\
-    \x20      ratatoskr queue order MERGE POSITION [--json]\n\
-    \x20      ratatoskr queue refuse MERGE REASON [--json]\n\
-    \x20      ratatoskr lane list [--plan PLAN] [--json]\n\
-    \x20      ratatoskr lane brief LANE [--json]\n\
-    \x20      ratatoskr decision accept N [--json]\n\
-    \x20      ratatoskr flake list [--json]\n\
-    \x20      ratatoskr flake own TEST OWNER [--json]\n\
-    \x20      ratatoskr flake fixed TEST COMMIT [--json]\n\
-    \x20      ratatoskr flake wontfix TEST REASON [--json]\n\
-    \x20      ratatoskr memory list [--json]\n\
-    \x20      ratatoskr memory candidates [--json]\n\
-    \x20      ratatoskr memory show ID [--json]\n\
-    \x20      ratatoskr memory forget ID REASON [--json]\n\
-    \x20      ratatoskr memory confirm ID [--json]\n\
-    \x20      ratatoskr memory export > FILE\n\
-    \x20      ratatoskr memory check [--recall FILE] [--json]";
+pub const USAGE: &str = "usage: drgnx card list [--open] [--json]\n\
+    \x20      drgnx card settle CARD CHOICE [--json]\n\
+    \x20      drgnx message send TO TEXT [--json]\n\
+    \x20      drgnx message reply ID TEXT [--json]\n\
+    \x20      drgnx task list [--query WORDS] [--status S] [--assignee A] [--label L]... [--project P] [--cursor C] [--json]\n\
+    \x20      drgnx task ready [--label L]... [--project P] [--limit N] [--json]\n\
+    \x20      drgnx task show ID [--history] [--json]\n\
+    \x20      drgnx task status ID STATUS [--reason TEXT] [--json]\n\
+    \x20      drgnx task approve ID spec|plan [--json]\n\
+    \x20      drgnx plan status PLAN TASK STATUS [--reason TEXT] [--json]\n\
+    \x20      drgnx records status [PATH] [--json]\n\
+    \x20      drgnx records conflict ID [--json]\n\
+    \x20      drgnx records resolve ID --keep file|graph [--json]\n\
+    \x20      drgnx records adopt PATH... [--root ORG] [--dry-run] [--ledgers] [--json]\n\
+    \x20      drgnx records mirrors [--json]\n\
+    \x20      drgnx records claim PATH... [--agent ID] [--json]\n\
+    \x20      drgnx records release PATH... [--agent ID] [--json]\n\
+    \x20      drgnx records release --agent ID [--json]\n\
+    \x20      drgnx records edited PATH... --tool edit|write|shell|script|formatter|generator [--agent ID] [--note TEXT] [--json]\n\
+    \x20      drgnx queue list [--json]\n\
+    \x20      drgnx queue add BRANCH HEAD TARGET [--repo DIR] [--task ID]... [--waits-for MERGE]... [--json]\n\
+    \x20      drgnx queue order MERGE POSITION [--json]\n\
+    \x20      drgnx queue refuse MERGE REASON [--json]\n\
+    \x20      drgnx lane list [--plan PLAN] [--json]\n\
+    \x20      drgnx lane brief LANE [--json]\n\
+    \x20      drgnx decision accept N [--json]\n\
+    \x20      drgnx flake list [--json]\n\
+    \x20      drgnx flake own TEST OWNER [--json]\n\
+    \x20      drgnx flake fixed TEST COMMIT [--json]\n\
+    \x20      drgnx flake wontfix TEST REASON [--json]\n\
+    \x20      drgnx memory list [--json]\n\
+    \x20      drgnx memory candidates [--json]\n\
+    \x20      drgnx memory show ID [--json]\n\
+    \x20      drgnx memory forget ID REASON [--json]\n\
+    \x20      drgnx memory confirm ID [--json]\n\
+    \x20      drgnx memory export > FILE\n\
+    \x20      drgnx memory check [--recall FILE] [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DoorCommand {
@@ -1314,7 +1314,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: DoorCommand) -> i32 {
     let mut client = match Client::user(b, env, Duration::from_secs(5)) {
         Ok(c) => c,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr: {e}"));
+            annall::err_line(&format!("drgnx: {e}"));
             return 1;
         }
     };
@@ -1329,7 +1329,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: DoorCommand) -> i32 {
             i32::from(!ok)
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr: {e}"));
+            annall::err_line(&format!("drgnx: {e}"));
             1
         }
     }

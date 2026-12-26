@@ -1,7 +1,7 @@
 # The agent workbench
 
 An agent outside drgnx (Claude Code, opencode, and others) uses the hub through two links: its **bridge**
-(`ratatoskr mcp-bridge`, which serves the tools) and its **hooks** (`ratatoskr agents hook EVENT`, which the agent calls
+(`drgnx mcp-bridge`, which serves the tools) and its **hooks** (`drgnx agents hook EVENT`, which the agent calls
 at each hook point). The hub keeps one **agent session** for each agent process and joins both links to it.
 
 ## The agent session
@@ -173,7 +173,7 @@ the same checks and refusals. There is one overlay for each session and checkout
 
 ### Binding
 
-An outside agent's `change`, `tx check` and `tx commit` need your binding for its project (`ratatoskr outside bind`).
+An outside agent's `change`, `tx check` and `tx commit` need your binding for its project (`drgnx outside bind`).
 Without one, the first `change` is refused with the command to run, not the commit at the end.
 
 ### What the hub does not write for an agent
@@ -194,8 +194,8 @@ Without one, the first `change` is refused with the command to run, not the comm
 After a commit, the files are reported as the agent's edit (the same record that a report of edited files makes), so the Work
 cockpit shows them.
 
-The same ops are open to you from a terminal: `ratatoskr change edit|patch|replace|rename|imports|signature|move --session KEY FILE` and
-`ratatoskr tx check|commit|discard|rebase|status --session KEY` (the methods `change/edit`, `change/patch`,
+The same ops are open to you from a terminal: `drgnx change edit|patch|replace|rename|imports|signature|move --session KEY FILE` and
+`drgnx tx check|commit|discard|rebase|status --session KEY` (the methods `change/edit`, `change/patch`,
 `change/replace`, `change/rename`, `change/imports`, `change/signature`,
 `change/move`, `tx/check`,
 `tx/commit`, `tx/discard`, `tx/rebase`, `tx/status`, user class).

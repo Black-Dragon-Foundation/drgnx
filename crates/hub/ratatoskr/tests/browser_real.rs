@@ -33,7 +33,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::mpsc;
 
-const RATATOSKR: &str = env!("CARGO_BIN_EXE_ratatoskr");
+const RATATOSKR: &str = env!("CARGO_BIN_EXE_drgnx");
 /// Playwright MCP in the image, as `ratatoskr-mock cdp-drive` runs it.
 const PW_MCP: &str = "/opt/pw-mcp/node_modules/@playwright/mcp";
 /// The browser's own dir: heimdall's `DOWNLOAD_DIR` is under it, as in a sandbox.
@@ -185,7 +185,7 @@ fn start_host(
         stderr: draugr::Redirect::Inherit,
         ..draugr::Opts::default()
     };
-    let child = draugr::spawn_direct(b, &spec, &opts).expect("ratatoskr browser-host");
+    let child = draugr::spawn_direct(b, &spec, &opts).expect("drgnx browser-host");
     drop(spec);
     let mut line = String::new();
     ready_r.read_to_string(&mut line).unwrap();

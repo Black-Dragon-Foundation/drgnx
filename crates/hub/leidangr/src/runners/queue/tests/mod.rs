@@ -1007,7 +1007,7 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
             let why = end_of(&t, "x1").unwrap_or_default();
             assert!(why.contains("brew install cmake"), "{why}");
             assert!(
-                why.contains("`ratatoskr runner check` on the Mac installs the toolchains"),
+                why.contains("`drgnx runner check` on the Mac installs the toolchains"),
                 "{why}"
             );
         })
@@ -1277,7 +1277,7 @@ fn an_image_not_on_the_list_waits_not_allowed_with_a_card() {
             let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
             assert!(
                 why.contains(&plat)
-                    && why.contains(&format!("ratatoskr jobs allow drgnx image {plat}")),
+                    && why.contains(&format!("drgnx jobs allow drgnx image {plat}")),
                 "{why}"
             );
             q.set_allow_on_owner(&ProjectId::from("other"), "image", &idx, true)
@@ -1316,7 +1316,7 @@ fn a_host_stage_without_the_allow_waits_not_allowed() {
             assert_eq!(placed(&q, 100), None);
             let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
             assert!(
-                why.contains(&format!("ratatoskr jobs allow drgnx host {value}")),
+                why.contains(&format!("drgnx jobs allow drgnx host {value}")),
                 "{why}"
             );
             q.set_allow_on_owner(&ProjectId::from("drgnx"), "host", "bench", true)

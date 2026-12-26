@@ -341,7 +341,7 @@ async fn writable(db: &CoordDb, path: &Path) -> Result<(), Error> {
         .is_none()
     {
         return Err(refuse(format!(
-            "{} is an imported file, read one way: edit the file, or adopt it (`ratatoskr records adopt`) to write \
+            "{} is an imported file, read one way: edit the file, or adopt it (`drgnx records adopt`) to write \
              its records",
             path.display()
         )));

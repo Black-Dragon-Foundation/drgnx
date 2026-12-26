@@ -48,7 +48,7 @@ while a call waits (`Client::call_keeping`); `Client::call` drops them.
 
 ## No hub
 
-When there is no socket, `ratatoskr ensure` runs once (`Opts::ensure` names the binary), in a blocking task, with a clean
+When there is no socket, `drgnx ensure` runs once (`Opts::ensure` names the binary), in a blocking task, with a clean
 environment, which carries the editor's profile (`DRGNX_PROFILE`), so the hub it starts is the profile's own. The editor
 option `--no-ensure` sets no binary, so no hub is started. The first frame never waits for it. The link goes on dialling by its backoff.
 

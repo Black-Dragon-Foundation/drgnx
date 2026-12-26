@@ -43,7 +43,7 @@ trap 'rm -f "$msgs" "$log"' EXIT
 rows=$(( $(nproc) / 12 ))
 [ "$rows" -ge 1 ] || rows=1
 # a red `domr` ends the script here with its own status (`pipefail`)
-"$target"/debug/domr --hub-bin "$target"/debug/ratatoskr --scenarios test/conformance --require-all \
+"$target"/debug/domr --hub-bin "$target"/debug/drgnx --scenarios test/conformance --require-all \
   --shard "$CONFORMANCE_SHARD" --timings test/conformance/timings.json \
   --rows-at-once "$rows" "$@" | tee "$log"
 # a shard of a whole run (no selection) that ran no row proves nothing; a skipped row is not a run

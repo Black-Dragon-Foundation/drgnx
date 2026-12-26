@@ -195,7 +195,7 @@ pub fn run(
     match done {
         Ok(()) => 0,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr version --stamp: {e}"));
+            annall::err_line(&format!("drgnx version --stamp: {e}"));
             1
         }
     }

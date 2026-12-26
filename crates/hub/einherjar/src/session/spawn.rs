@@ -1043,7 +1043,7 @@ pub(super) async fn bridge(
         }
     };
     let env = runstav::paths::Env::process();
-    let installed = runstav::paths::data_dir(&env).join("bin").join("ratatoskr");
+    let installed = runstav::paths::data_dir(&env).join("bin").join("drgnx");
     let outside = if eitri::fs::present_async(&installed).await {
         installed
     } else {

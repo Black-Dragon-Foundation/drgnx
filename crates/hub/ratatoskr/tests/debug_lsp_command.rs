@@ -13,7 +13,7 @@ use skald::manifest::{Fill, LspCommand, Put, Select};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const BIN: &str = env!("CARGO_BIN_EXE_ratatoskr");
+const BIN: &str = env!("CARGO_BIN_EXE_drgnx");
 
 fn put(key: &str, field: Option<&str>, index: Option<usize>) -> Put {
     Put {

@@ -997,9 +997,7 @@ fn the_consent_names_every_asset_the_total_and_the_command() {
         assert!(text.contains(&format!("{name}: {bytes} bytes")), "{text}");
     }
     assert!(
-        text.contains(
-            "ratatoskr search download qwen3-embedding-0.6b-q8_0 --consent-bytes 675033530"
-        ),
+        text.contains("drgnx search download qwen3-embedding-0.6b-q8_0 --consent-bytes 675033530"),
         "{text}"
     );
     let (_, none) = consent_text("m", 0, &items);

@@ -216,7 +216,7 @@ pub fn main(b: &saman::Blocking, args: BridgeArgs) -> u8 {
     let runtime = match saman::Executor::new(1) {
         Ok(r) => r,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr mcp-bridge: no async runtime: {e}"));
+            annall::err_line(&format!("drgnx mcp-bridge: no async runtime: {e}"));
             return 1;
         }
     };
@@ -224,7 +224,7 @@ pub fn main(b: &saman::Blocking, args: BridgeArgs) -> u8 {
     let end = match args.target {
         BridgeTarget::Socket(socket) => {
             if let Err(why) = is_socket(b, &socket) {
-                annall::err_line(&format!("ratatoskr mcp-bridge: {why}"));
+                annall::err_line(&format!("drgnx mcp-bridge: {why}"));
                 return 1;
             }
             runtime.drive(mimir::bridge::run(Inside { socket }, stdin, stdout, opts))
@@ -257,7 +257,7 @@ pub fn main(b: &saman::Blocking, args: BridgeArgs) -> u8 {
     // stdin's read runs on a blocking thread that cannot be cancelled: never wait for it
     runtime.shutdown_background();
     if let BridgeEnd::GaveUp(why) | BridgeEnd::Fatal(why) = &end {
-        annall::err_line(&format!("ratatoskr mcp-bridge: {why}"));
+        annall::err_line(&format!("drgnx mcp-bridge: {why}"));
     }
     end.code()
 }

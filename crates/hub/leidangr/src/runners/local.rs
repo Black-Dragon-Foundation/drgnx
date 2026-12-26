@@ -185,7 +185,7 @@ impl LocalRunner {
         (!self.jobs_on()).then(|| runstav::methods::hub::Degraded {
             part: "runners/local".to_string(),
             kind: "jobs-off".to_string(),
-            why: "paused by user: this machine takes no job (`ratatoskr runner resume local` ends it)"
+            why: "paused by user: this machine takes no job (`drgnx runner resume local` ends it)"
                 .to_string(),
         })
     }

@@ -1,9 +1,8 @@
 //! Every command that a message of the hub, the runners or the update names exists (audit A11, 2026-12-18: forty
-//! messages said `drgnx jobs …`, `drgnx runner …` and `bin/drgnx build runner-bundle`, and none of the three is a
-//! command: the user ran them and got "unknown command").
+//! messages named commands that the program did not have: the user ran them and got "unknown command").
 //!
 //! test-pattern: source scan (S): the sources of `crates/hub` are read, each command text in them is checked against the
-//! parsers of `ratatoskr jobs` and `ratatoskr runner`. A plain file read; no hub, no clock.
+//! parsers of `drgnx jobs` and `drgnx runner`. A plain file read; no hub, no clock.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -12,8 +11,6 @@ use std::path::{Path, PathBuf};
 fn gone() -> Vec<String> {
     let d = "drgnx";
     vec![
-        format!("{d} jobs "),
-        format!("{d} runner "),
         format!("bin/{d} build runner-bundle"),
         format!("{d} build runner-bundle"),
     ]
@@ -53,8 +50,7 @@ fn hub_sources(b: &saman::Blocking) -> Vec<PathBuf> {
     all
 }
 
-/// [S] No message names `drgnx jobs`, `drgnx runner` or `drgnx build runner-bundle`: the commands are
-/// `ratatoskr jobs …`, `ratatoskr runner …` and `bash xtask/runner-bundle.sh`.
+/// [S] No message names `drgnx build runner-bundle`: the command is `bash xtask/runner-bundle.sh`.
 #[test]
 fn no_message_names_a_command_that_does_not_exist() {
     saman::entry(|b| {
@@ -78,7 +74,7 @@ fn no_message_names_a_command_that_does_not_exist() {
     .unwrap();
 }
 
-/// [S] Each `ratatoskr jobs WORD` and `ratatoskr runner WORD` in a message names a subcommand that its parser knows.
+/// [S] Each `drgnx jobs WORD` and `drgnx runner WORD` in a message names a subcommand that its parser knows.
 #[test]
 fn every_subcommand_a_message_names_is_one_the_parsers_know() {
     saman::entry(|b| {
@@ -88,7 +84,7 @@ fn every_subcommand_a_message_names_is_one_the_parsers_know() {
             let text = eitri::fs::read_to_string(b, &f).unwrap();
             for (n, line) in text.lines().enumerate() {
                 for family in ["jobs", "runner"] {
-                    let head = format!("ratatoskr {family} ");
+                    let head = format!("drgnx {family} ");
                     let mut rest = line;
                     while let Some(i) = rest.find(&head) {
                         rest = &rest[i + head.len()..];

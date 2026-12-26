@@ -1,5 +1,5 @@
 name = "njosn-recorder-killable-wait"
 start = "79a7b7202"
 brief = "The test `r25_a_signal_after_the_receive_does_not_restart_a_recorders_call` fails. Fix the code so it passes. Do not change the test."
-check = "ratatoskr jobs check . nextest='test(=r25_a_signal_after_the_receive_does_not_restart_a_recorders_call)'"
+check = "drgnx jobs check . nextest='test(=r25_a_signal_after_the_receive_does_not_restart_a_recorders_call)'"
 allowed = ["crates/hub/njosn/src/", "crates/hub/gleipnir/src/"]

@@ -32,4 +32,4 @@ args={tool: "code", op: "symbols"}` shows an op's arguments.
   file lists (`grep -c`, `grep -l`), and for filtering a command's own output (git, a log). `code op=why args={path}`
   says why a file is or is not in the index.
 - If `symbols` answers "no definitions" for code that exists, the hub has no grammars for that language yet
-  (`ratatoskr packs install`).
+  (`drgnx packs install`).

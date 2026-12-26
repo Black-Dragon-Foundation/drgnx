@@ -139,7 +139,7 @@ if [ $need_fleet = 1 ]; then
   musl=$(uname -m)-unknown-linux-musl
   cargo build --locked -j "$jobs" -p ferja --bin drgnx-px --target "$musl"
   cp "$target/$musl/debug/drgnx-px" "$target/debug/drgnx-px-$(uname -m)-linux-musl"
-  cargo build --locked -j "$jobs" -p ratatoskr --features test-hooks --bin ratatoskr
+  cargo build --locked -j "$jobs" -p ratatoskr --features test-hooks --bin drgnx
   # the mock cloud, for the rows that start its machines or read its metadata
   case " $*" in *" fleet_cloud"* | *" fleet::fleet_runners::"*)
     cargo build --locked -j "$jobs" -p domr --bin ratatoskr-mock
@@ -269,7 +269,7 @@ if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
           # a filter that names no test is no pass
           named=$("$exe" --ignored --list ${filt:+"$filt"} | grep -c ': test$') || true
           if [ "${named:-0}" = 0 ]; then fail "$r (no test of it ran)"; continue; fi
-          $F put "$target/debug/ratatoskr"
+          $F put "$target/debug/drgnx"
           if $F host "$exe" ${filt:+"$filt"}; then ok "$r ($named tests in each runner)"; else fail "$r"; fi ;;
         *)
           b=${r#sleipnir:}; filt=""; case $b in *::*) filt=${b#*::}; b=${b%%::*} ;; esac

@@ -31,7 +31,7 @@ impl Fx {
         }
         eitri::fs::symlink(b2, b.join("realbin"), b.join("linkbin")).unwrap();
         eitri::fs::symlink(b2, b.join("real-data"), b.join("data-link")).unwrap();
-        for f in ["agent.sock", "bin/ratatoskr"] {
+        for f in ["agent.sock", "bin/drgnx"] {
             eitri::fs::write(b2, b.join(f), "x").unwrap();
         }
         Fx { _dir: dir, b }
@@ -75,7 +75,7 @@ impl Fx {
 fn context_closes_data_state_config_and_sockets() {
     saman::entry(|b| {
         let fx = Fx::new(b);
-        let ctx = context_for(b, &fx.env(), Some(&fx.p("bin/ratatoskr")));
+        let ctx = context_for(b, &fx.env(), Some(&fx.p("bin/drgnx")));
         assert_eq!(ctx.home, fx.p("home"));
         for want in [
             fx.p("real-data/drgnx"), // XDG_DATA_HOME through a link: its true name
@@ -167,7 +167,7 @@ fn context_closes_data_state_config_and_sockets() {
 fn an_agent_cannot_write_the_trusted_folders_file() {
     saman::entry(|b| {
         let fx = Fx::new(b);
-        let ctx = context_for(b, &fx.env(), Some(&fx.p("bin/ratatoskr")));
+        let ctx = context_for(b, &fx.env(), Some(&fx.p("bin/drgnx")));
         let file = fx.p("home/.local/state/drgnx/trusted-folders.toml");
         eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
         eitri::fs::write(b, &file, "schema = 1\nfolders = []\n").unwrap();
@@ -214,7 +214,7 @@ fn an_agent_session_dir_reaches_nothing_else_beside_the_socket() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         let env = fx.env();
-        let ctx = context_for(b, &env, Some(&fx.p("bin/ratatoskr")));
+        let ctx = context_for(b, &env, Some(&fx.p("bin/drgnx")));
         let socket = paths::socket_path(b, &env);
         let session = paths::make_session_dir(b, &env, &socket, "0123456789ab").unwrap();
         eitri::fs::write(b, session.join(paths::SESSION_HUB_SOCKET), "").unwrap();
@@ -289,7 +289,7 @@ fn an_agent_session_dir_reaches_nothing_else_beside_the_socket() {
 fn helper_dir_is_closed() {
     saman::entry(|b| {
         let fx = Fx::new(b);
-        let ctx = context_for(b, &fx.env(), Some(&fx.p("bin/ratatoskr")));
+        let ctx = context_for(b, &fx.env(), Some(&fx.p("bin/drgnx")));
         assert!(ctx.closed.contains(&fx.p("bin")));
         let spec = Spec {
             read: vec![],

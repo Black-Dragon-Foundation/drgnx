@@ -124,7 +124,7 @@ fn why(w: u8) -> Why {
             refusal(
                 "r1",
                 WaitReason::Benched,
-                Class::NeedsUser("ratatoskr runner unbench r1".into()),
+                Class::NeedsUser("drgnx runner unbench r1".into()),
             ),
             refusal("local", WaitReason::Pinned("local".into()), Class::Never),
         ]),
@@ -140,7 +140,7 @@ fn why(w: u8) -> Why {
             project: "p".into(),
             class: "image".into(),
             value: "x".into(),
-            text: "ratatoskr jobs allow p image x".into(),
+            text: "drgnx jobs allow p image x".into(),
         }])),
     }
 }

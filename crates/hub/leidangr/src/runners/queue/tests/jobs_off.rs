@@ -99,7 +99,7 @@ fn a_job_pinned_here_waits_for_the_switch_and_starts_when_it_is_on() {
             let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
             assert!(
                 waiting.contains("local: paused by user")
-                    && waiting.contains("ratatoskr runner resume local"),
+                    && waiting.contains("drgnx runner resume local"),
                 "{waiting}"
             );
             assert!(
@@ -200,7 +200,7 @@ fn a_paused_runner_gets_no_job_and_no_health_check_until_it_resumes() {
             let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
             assert!(
                 waiting.contains("r1: paused by user")
-                    && waiting.contains("ratatoskr runner resume r1"),
+                    && waiting.contains("drgnx runner resume r1"),
                 "{waiting}"
             );
             q.check_now_on_owner("r1");

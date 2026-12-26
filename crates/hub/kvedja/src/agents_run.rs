@@ -180,7 +180,7 @@ pub fn append_run_line(
 
 /// One line on stderr.
 fn say(msg: &str) {
-    annall::err_line(&format!("ratatoskr agents run: {msg}"));
+    annall::err_line(&format!("drgnx agents run: {msg}"));
 }
 
 /// SCRIPT played on WIRE with PROFILE (the keys, when there are some, sent first).

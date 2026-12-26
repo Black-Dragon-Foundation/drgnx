@@ -1,5 +1,5 @@
 name = "leidangr-owner-leaves-traced-recording-unread"
 start = "46f20d28a"
 brief = "The test `the_owner_thread_leaves_a_traced_recording_unread` fails. Fix the code so it passes. Do not change the test."
-check = "ratatoskr jobs check . nextest='test(=the_owner_thread_leaves_a_traced_recording_unread)'"
+check = "drgnx jobs check . nextest='test(=the_owner_thread_leaves_a_traced_recording_unread)'"
 allowed = ["crates/hub/leidangr/src/"]

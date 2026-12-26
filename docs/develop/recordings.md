@@ -8,7 +8,7 @@ recorded in place of running it.
 
 This page covers the file format, the normalizers and the match key, the secret scrub and its lint, the gateway's tap
 and the LLM replayer, the ACP side (the outside agents' pipe, their MCP calls, their worktree effects and the ACP
-replayer), the `ratatoskr recording` commands, the smoke row and the host-session smoke run.
+replayer), the `drgnx recording` commands, the smoke row and the host-session smoke run.
 
 ## Turning it on
 
@@ -238,7 +238,7 @@ disk register removes keeps its run, with the replay marked gone. An `incomplete
 
 ## The commands
 
-The commands are `ratatoskr recording …`: native. A recording is a hub of its own on a fresh root, so it
+The commands are `drgnx recording …`: native. A recording is a hub of its own on a fresh root, so it
 never reads or writes the user's own hub.
 
 - `recording start NAME [--cap-usd N] [--cap-weekly P] [--max-minutes M] [--root DIR] [--mock]` makes `DATE-NAME`
@@ -272,18 +272,18 @@ never reads or writes the user's own hub.
   standard script is `test/recordings/turns/standard.toml` (eight turns, one rejected permission, one cancel, one
   compaction); `test/conformance/fixtures/turns/` holds the same shape in the words of the mock agent.
 
-**Hook payloads.** The agents' hooks hand the payload of each event to a command. `ratatoskr agents hook EVENT --record
+**Hook payloads.** The agents' hooks hand the payload of each event to a command. `drgnx agents hook EVENT --record
 DIR` writes that payload to `DIR/KIND/NNNNNN-EVENT.json` before it judges the event, with the secret scrub of this
 page (the JSON is written pretty; an `env` object keeps only the names of the list). `NNNNNN` is the first number whose
 marker file `DIR/KIND/.NNNNNN` the call could create, so two hooks at once never share a name. If the write fails, one
 line goes to the log and the hook goes on and exits 0. In a recording hub, the config files the hub writes for Kimi Code
-and Codex run `ratatoskr agents hook record-only --kind kimi|codex --record RUN/hooks` on each of their events (12 for
+and Codex run `drgnx agents hook record-only --kind kimi|codex --record RUN/hooks` on each of their events (12 for
 Kimi Code, 6 for Codex); `record-only` judges nothing. Outside a recording hub those files hold no such hook. Claude's
 hooks are not changed: the user's own settings call `agents hook EVENT --record DIR` if they want its payloads.
 
-`ratatoskr recording list --root DIR [--sizes] [--json]` shows the recordings under DIR as the disk register counts
+`drgnx recording list --root DIR [--sizes] [--json]` shows the recordings under DIR as the disk register counts
 them: directory, manifest `status`, `provenance`, `started`, the size (`--sizes`; `st_blocks`, so what the disk really
-holds) and the state. `ratatoskr recording pin NAME` and `unpin NAME` keep or release one.
+holds) and the state. `drgnx recording pin NAME` and `unpin NAME` keep or release one.
 
 **On the disk register.** The setting `recordings.root` (an absolute folder, level user or machine; unset: no
 recordings are counted) names where the org folder keeps its recordings (`recordings/drgnx/`). The hub's `recordings`
@@ -348,7 +348,7 @@ milliseconds, the look moves off the reader thread.
 - `crates/hub/conformance/src/bin/ratatoskr-mock.rs`: `llm --replay DIR [--speed N] [--misses FILE] [--parent PID]`;
   `crates/hub/conformance/src/mock_acp/replay.rs`: `acp --replay DIR --as KIND [--speed N] [--misses FILE] [--roots
   JSON] [--strict]`.
-- `crates/hub/holl/src/recording_cli.rs` (`ratatoskr recording lint`): the commands.
+- `crates/hub/holl/src/recording_cli.rs` (`drgnx recording lint`): the commands.
 
 ## Tests
 
