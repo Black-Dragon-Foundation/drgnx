@@ -2,7 +2,7 @@
 //! and the clocks are in `tier2.rs`).
 
 use super::*;
-use hrafn::work::{self, End, Files, Needs};
+use hrafn::work::{self, After, End, Files, Needs};
 
 impl Inner {
     /// What tier 2's loop did: its pass, from which [`tier2_state`](Self::tier2_state) derives the state.
@@ -514,13 +514,15 @@ impl Inner {
                     out.slow = true;
                     continue;
                 }
+                let mut reads = 0;
+                let quiet = || {};
                 let step = slot.chain.step_with(
                     h.as_ref(),
                     &mut slot.history,
                     &slot.cache,
                     now,
-                    &mut 0,
-                    &|| {},
+                    &mut reads,
+                    &quiet,
                 );
                 match step.await? {
                     FillOutcome::Filled { n, .. } => out.embedded += n,

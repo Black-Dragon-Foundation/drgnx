@@ -322,7 +322,8 @@ impl History {
                 .create(dir)
                 .map_err(|e| villa::Error::io(format!("history: {}: {e}", dir.display())))?;
         }
-        let (store, handle) = Store::spawn_on(
+        // one reader of its own: it opens a URI, so a read can attach a vector cache read-only
+        let (store, handle) = Store::spawn_readers(
             b,
             StoreSpec {
                 path: db_path.to_path_buf(),
@@ -330,7 +331,7 @@ impl History {
                 schema: Some(&store::SCHEMA_CHAIN),
             },
             disks,
-            saman::beat::Health::Shown,
+            1,
         )
         .map_err(db)?;
         let stem = db_path
