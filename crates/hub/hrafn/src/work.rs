@@ -4,9 +4,11 @@
 //!
 //! Missing work is calculated (needed keys, minus vectors, minus refusals) and never stored; a cursor is in memory only.
 
+use crate::snapshot::Change;
 use crate::state::SkipReason;
 use crate::{CodeStore, KeyKind, StoreError, VectorCache};
 use rusqlite::Connection;
+use std::collections::HashSet;
 use urdr::graph::search::BoxFuture;
 
 /// One key to fill: its kind, its key and the text its key was made of.
@@ -74,15 +76,38 @@ pub struct Cursor {
 }
 
 impl Cursor {
-    /// The next keys of OF that CACHE lacks.
+    /// The next keys of OF that CACHE lacks: the window read ahead, else the one after the cursor. At the end it reads
+    /// from the start once (a vector dropped, a failed fill), and when nothing is missing there, the refusals whose
+    /// retry has come by NOW are lifted.
     pub async fn next(
         &mut self,
-        _of: &dyn Needs,
-        _cache: &VectorCache,
-        _limit: u32,
-        _now: i64,
+        of: &dyn Needs,
+        cache: &VectorCache,
+        limit: u32,
+        now: i64,
     ) -> Result<Vec<Item>, StoreError> {
-        Ok(Vec::new())
+        if let Some(items) = self.ahead.take()
+            && !items.is_empty()
+        {
+            return Ok(items);
+        }
+        let mut found = of.window(cache, &self.after, limit).await?;
+        if found.items.is_empty() && self.after != After::Start {
+            self.after = After::Start;
+            found = of.window(cache, &self.after, limit).await?;
+        }
+        if found.items.is_empty() && of.revive(cache.fp_hex(), now).await? > 0 {
+            found = of.window(cache, &After::Start, limit).await?;
+        }
+        self.pass(found.next);
+        Ok(found.items)
+    }
+
+    /// The cursor is after NEXT, when there is one.
+    fn pass(&mut self, next: Option<After>) {
+        if let Some(next) = next {
+            self.after = next;
+        }
     }
 
     /// The window after the cursor, read while the last one is filled.
@@ -96,10 +121,25 @@ impl Cursor {
     }
 
     /// Keeps NEXT, the keys of TAKEN (in a source's hands) aside, as the next window.
-    pub fn keep(&mut self, _next: Found, _taken: &[Item]) {}
+    pub fn keep(&mut self, next: Found, taken: &[Item]) {
+        let taken: HashSet<(KeyKind, [u8; 32])> =
+            taken.iter().map(|(k, key, _)| (*k, *key)).collect();
+        let items: Vec<Item> = next
+            .items
+            .into_iter()
+            .filter(|(k, key, _)| !taken.contains(&(*k, *key)))
+            .collect();
+        if !items.is_empty() {
+            self.pass(next.next);
+            self.ahead = Some(items);
+        }
+    }
 
     /// The next window starts at the first key again.
-    pub fn restart(&mut self) {}
+    pub fn restart(&mut self) {
+        self.after = After::Start;
+        self.ahead = None;
+    }
 }
 
 /// What one look found.
@@ -114,8 +154,16 @@ pub enum End {
 }
 
 /// One look from zero.
-pub async fn end(_of: &dyn Needs, _cache: &VectorCache) -> Result<End, StoreError> {
-    Ok(End::Complete)
+pub async fn end(of: &dyn Needs, cache: &VectorCache) -> Result<End, StoreError> {
+    let before = of.version();
+    if !of.window(cache, &After::Start, 1).await?.items.is_empty() {
+        return Ok(End::Work);
+    }
+    Ok(if of.version() == before {
+        End::Complete
+    } else {
+        End::Written
+    })
 }
 
 /// The files of a code store, ORDER's paths first (open and changed files).
@@ -127,28 +175,56 @@ pub struct Files<'a> {
 impl Needs for Files<'_> {
     fn window<'a>(
         &'a self,
-        _cache: &'a VectorCache,
-        _after: &'a After,
-        _limit: u32,
+        cache: &'a VectorCache,
+        after: &'a After,
+        limit: u32,
     ) -> BoxFuture<'a, Result<Found, StoreError>> {
-        Box::pin(async { Ok(Found::default()) })
+        Box::pin(async move {
+            let id = match after {
+                After::Id(id) => *id,
+                _ => 0,
+            };
+            let w = crate::index::missing_window(self.store, cache, limit, dirs(), self.order, id)
+                .await?;
+            Ok(Found {
+                items: w.items,
+                next: w.last_id.map(After::Id),
+                steps: w.steps,
+            })
+        })
     }
 
-    fn count<'a>(&'a self, _cache: &'a VectorCache) -> BoxFuture<'a, Result<Count, StoreError>> {
-        Box::pin(async { Ok(Count::default()) })
+    fn count<'a>(&'a self, cache: &'a VectorCache) -> BoxFuture<'a, Result<Count, StoreError>> {
+        Box::pin(async move {
+            self.store
+                .attach_cache(cache.path(), |c| count_files(c, dirs()))
+                .await
+        })
     }
 
     fn refuse<'a>(
         &'a self,
-        _fp: &'a str,
-        _refused: &'a [(KeyKind, [u8; 32], SkipReason)],
-        _now: i64,
+        fp: &'a str,
+        refused: &'a [(KeyKind, [u8; 32], SkipReason)],
+        now: i64,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            let changes = refused
+                .iter()
+                .map(|(kind, key, reason)| Change::SkipKey {
+                    fp: fp.to_owned(),
+                    kind: *kind,
+                    key: *key,
+                    reason: *reason,
+                    now,
+                })
+                .collect();
+            self.store.apply(changes).await?.outcomes().map(drop)
+        })
     }
 
-    fn revive<'a>(&'a self, _fp: &'a str, _now: i64) -> BoxFuture<'a, Result<u32, StoreError>> {
-        Box::pin(async { Ok(0) })
+    fn revive<'a>(&'a self, fp: &'a str, now: i64) -> BoxFuture<'a, Result<u32, StoreError>> {
+        Box::pin(crate::state::revive_keys(self.store, fp, now))
     }
 
     fn version(&self) -> urdr::Version {
@@ -158,18 +234,60 @@ impl Needs for Files<'_> {
 
 /// The keys of the SELECT in KEYS (a column `key`) of KIND, against the vectors of the cache attached as `vc` in its
 /// table TABLE: a refusal of the cache's fingerprint (`key_state`) keeps a key out of the missing ones.
-pub fn count_keys(
-    _c: &Connection,
-    _keys: &str,
-    _table: &str,
-    _kind: KeyKind,
-) -> urdr::Result<Count> {
-    Ok(Count::default())
+pub fn count_keys(c: &Connection, keys: &str, table: &str, kind: KeyKind) -> urdr::Result<Count> {
+    let sql = format!(
+        "with k(key) as ({keys}),
+              lack(key) as (select k.key from k where not exists (select 1 from {table} v where v.key = k.key)),
+              out(next_try) as (select ks.next_try from lack join key_state ks
+                   on ks.fp = (select value from vc.meta where key = 'fingerprint') and ks.kind = {}
+                      and ks.key = lack.key
+                  where coalesce(ks.next_try, 1) > 0)
+         select (select count(*) from k), (select count(*) from lack), (select count(*) from out),
+                (select min(next_try) from out)",
+        kind.as_i64()
+    );
+    let (needed, lacking, refused, next_try): (i64, i64, i64, Option<i64>) =
+        c.query_row(&sql, [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
+    let n = |v: i64| u64::try_from(v).unwrap_or(0);
+    Ok(Count {
+        needed: n(needed),
+        missing: n(lacking - refused),
+        refused: n(refused),
+        next_try,
+    })
 }
 
-/// The keys of the files of the code store on C.
-fn count_files(_c: &Connection, _dirs: bool) -> urdr::Result<Count> {
-    Ok(Count::default())
+/// The keys of the files of the code store on C (with DIRS, its directories' path keys too).
+fn count_files(c: &Connection, dirs: bool) -> urdr::Result<Count> {
+    let chunks = count_keys(
+        c,
+        "select distinct key from chunk where embed = 1",
+        "vc.chunk_vec",
+        KeyKind::Chunk,
+    )?;
+    let paths = count_keys(
+        c,
+        if dirs {
+            "select distinct key from path_key"
+        } else {
+            "select distinct key from path_key where substr(path, -1) != '/'"
+        },
+        "vc.path_vec",
+        KeyKind::Path,
+    )?;
+    Ok(Count {
+        needed: chunks.needed + paths.needed,
+        missing: chunks.missing + paths.missing,
+        refused: chunks.refused + paths.refused,
+        next_try: chunks.next_try.into_iter().chain(paths.next_try).min(),
+    })
+}
+
+/// Whether the directories' path keys are needed ([`crate::query::DIR_WEIGHT`] gives them a part in the score).
+fn dirs() -> bool {
+    crate::query::DIR_WEIGHT > 0.0
 }
 
 #[cfg(test)]

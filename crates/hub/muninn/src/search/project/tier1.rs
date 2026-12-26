@@ -605,13 +605,17 @@ impl Inner {
             }
             let items = self.fresh_items(&slot.cache, &read).await?;
             let batch = slot.chain.batch();
+            let files = hrafn::work::Files {
+                store: &self.store,
+                order: &[],
+            };
             for part in items.chunks(batch) {
                 // the edits stay fresh, and the gates wait for the disk
                 if slot.saturated() {
                     break;
                 }
                 let out = slot.chain.fill_fresh(&slot.cache, part, clock::now()).await;
-                slot.chain.record_skipped(&self.store, &slot.cache).await?;
+                slot.chain.record_skipped(&files, &slot.cache).await?;
                 match out {
                     FillOutcome::Filled { n, .. } => chunks += n,
                     FillOutcome::AllDown | FillOutcome::Nothing => break,

@@ -508,13 +508,18 @@ fn all_down_reads_no_store_rows() {
             );
             let mut reads = 0;
             let s = Duration::from_secs;
+            let files = hrafn::work::Files {
+                store: &store,
+                order: &[],
+            };
+            let mut cursor = hrafn::work::Cursor::default();
             let out = c
-                .step(&store, &cache, &[], t0() + s(10), &mut reads)
+                .step(&files, &mut cursor, &cache, t0() + s(10), &mut reads)
                 .await
                 .unwrap();
             assert_eq!((out, reads), (FillOutcome::AllDown, 0), "down, none due");
             let out = c
-                .step(&store, &cache, &[], t0() + s(61), &mut reads)
+                .step(&files, &mut cursor, &cache, t0() + s(61), &mut reads)
                 .await
                 .unwrap();
             assert_eq!(

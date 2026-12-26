@@ -2,6 +2,7 @@
 //! and the clocks are in `tier2.rs`).
 
 use super::*;
+use hrafn::work::{self, End, Files, Needs};
 
 impl Inner {
     /// What tier 2's loop did: its pass, from which [`tier2_state`](Self::tier2_state) derives the state.
@@ -534,8 +535,11 @@ impl Inner {
                     continue;
                 }
             };
-            // a store error is the pass's to report
-            if !matches!(hrafn::missing(&self.store, &cache, 1).await, Ok(k) if k.is_empty()) {
+            let files = Files {
+                store: &self.store,
+                order: &[],
+            };
+            if !complete(&files, &cache).await {
                 return Look::Work;
             }
             // the history's keys wake it too
@@ -601,6 +605,18 @@ enum Look {
     Work,
     /// No key was seen missing, and not all of it was seen: why.
     Unknown(String),
+}
+
+/// Whether no key of OF is missing in CACHE. A look that a write crossed proves nothing, so it is made again; a store
+/// error is the pass's to report, so it is not complete.
+async fn complete(of: &dyn Needs, cache: &VectorCache) -> bool {
+    loop {
+        match work::end(of, cache).await {
+            Ok(End::Complete) => return true,
+            Ok(End::Written) => {}
+            Ok(End::Work) | Err(_) => return false,
+        }
+    }
 }
 
 /// Sleeps until AT on the hub's clock; never, with none.

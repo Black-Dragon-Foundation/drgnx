@@ -56,7 +56,11 @@ async fn flight(
     let batch = chain.batch();
     for part in items.chunks(batch) {
         let filled = chain.fill(&cache, part, clock::now()).await;
-        if let Err(e) = chain.record_skipped(&inner.store, &cache).await {
+        let files = hrafn::work::Files {
+            store: &inner.store,
+            order: &[],
+        };
+        if let Err(e) = chain.record_skipped(&files, &cache).await {
             tracing::warn!("search: a fresh step could not record its skipped keys: {e}");
             break;
         }

@@ -24,6 +24,7 @@ use super::DocEmbedder;
 use super::project::REQUEST_KEYS;
 use crate::chain::{Chain, Change, Health};
 use hrafn::state::SkipReason;
+use hrafn::work::{Cursor, Files, Needs};
 use hrafn::{CodeStore, KeyKind, QuantRow, StoreError, VectorCache};
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
 use std::collections::HashSet;
@@ -32,8 +33,7 @@ use std::time::Duration;
 use stund::Instant;
 use urdr::graph::search::{BoxFuture, EmbedError};
 
-/// One key to fill: its kind, its key and the text its key was made of.
-pub type Item = (KeyKind, [u8; 32], String);
+pub use hrafn::work::Item;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
@@ -244,11 +244,6 @@ pub struct SourceChain {
     hold_local: bool,
     overriding: bool,
     why: Option<String>,
-    /// The chunk id the next read of the store starts after: the keys before it were read already (see
-    /// [`hrafn::missing_window`]); none yet, or a fill that failed, means from the start.
-    cursor: i64,
-    /// The next window, read while the last one was in the source's hands, so the engine never waits on the store.
-    ahead: Option<Vec<Item>>,
     /// The keys a source refused alone since the last [`take_skipped`](Self::take_skipped), and why.
     skipped: Vec<(KeyKind, [u8; 32], SkipReason)>,
 }
@@ -275,8 +270,6 @@ impl SourceChain {
             hold_local: false,
             overriding: false,
             why: None,
-            cursor: 0,
-            ahead: None,
             skipped: Vec::new(),
         };
         c.sync(sources);
@@ -656,105 +649,67 @@ impl SourceChain {
         out
     }
 
-    /// One step: while no source can take a batch, no store row is read (AllDown); else the next keys the CACHE lacks
-    /// (the chunks of ORDER's paths first) are read, counted in READS, and filled.
+    /// One step: while no source can take a batch, no store row is read (AllDown); else the next keys of OF that the
+    /// CACHE lacks, from CURSOR, are read, counted in READS, and filled.
     pub async fn step(
         &mut self,
-        store: &CodeStore,
+        of: &dyn Needs,
+        cursor: &mut Cursor,
         cache: &VectorCache,
-        order: &[String],
         now: Instant,
         reads: &mut usize,
     ) -> Result<FillOutcome, StoreError> {
-        self.step_with(store, cache, order, now, reads, &|| {})
-            .await
+        self.step_with(of, cursor, cache, now, reads, &|| {}).await
     }
 
     /// [`step`](Self::step), calling ON_WORK once keys are found and before they are filled (tier 2 is `Running`
     /// while a request is in flight).
     pub async fn step_with(
         &mut self,
-        store: &CodeStore,
+        of: &dyn Needs,
+        cursor: &mut Cursor,
         cache: &VectorCache,
-        order: &[String],
         now: Instant,
         reads: &mut usize,
         on_work: &(dyn Fn() + Sync),
     ) -> Result<FillOutcome, StoreError> {
         if !self.ready(now) {
-            self.restart();
+            cursor.restart();
             return Ok(FillOutcome::AllDown);
         }
         *reads += 1;
         let limit = self.batch() as u32;
-        let keys = match self.ahead.take() {
-            Some(keys) if !keys.is_empty() => keys,
-            _ => {
-                let mut w = window(store, cache, limit, order, self.cursor).await?;
-                if w.items.is_empty() && self.cursor > 0 {
-                    // the end of the store from the cursor on: what is left behind it (a vector dropped, a failed fill)
-                    self.cursor = 0;
-                    w = window(store, cache, limit, order, 0).await?;
-                }
-                // nothing else is missing: the skips whose retry has come are missing again
-                if w.items.is_empty()
-                    && hrafn::state::revive_keys(store, cache.fp_hex(), wall_ms()).await? > 0
-                {
-                    w = window(store, cache, limit, order, 0).await?;
-                }
-                self.cursor = w.last_id.unwrap_or(self.cursor);
-                w.items
-            }
-        };
+        let keys = cursor.next(of, cache, limit, wall_ms()).await?;
         if keys.is_empty() {
             return Ok(FillOutcome::Nothing);
         }
         on_work();
-        // the next window is read while this one is filled
-        let cursor = self.cursor;
+        // the next window is read while this one is filled, so the engine never waits on the store
         let (out, next) = tokio::join!(
             self.fill(cache, &keys, now),
-            window(store, cache, limit, order, cursor)
+            cursor.look_ahead(of, cache, limit)
         );
         // (the refused keys are out of the next window too: it skips this batch's keys)
-        self.record_skipped(store, cache).await?;
+        self.record_skipped(of, cache).await?;
         match (&out, next) {
-            (FillOutcome::Filled { .. }, Ok(next)) => {
-                let taken: HashSet<(KeyKind, [u8; 32])> =
-                    keys.iter().map(|(k, key, _)| (*k, *key)).collect();
-                let items: Vec<Item> = next
-                    .items
-                    .into_iter()
-                    .filter(|(k, key, _)| !taken.contains(&(*k, *key)))
-                    .collect();
-                if !items.is_empty() {
-                    self.cursor = next.last_id.unwrap_or(self.cursor);
-                    self.ahead = Some(items);
-                }
-            }
-            _ => self.restart(),
+            (FillOutcome::Filled { .. }, Ok(next)) => cursor.keep(next, &keys),
+            _ => cursor.restart(),
         }
         Ok(out)
     }
 
-    /// The keys a source refused alone since the last call are the store's to keep (`key_state`, for CACHE's
-    /// fingerprint): every fill's caller that holds the store calls this after it.
+    /// The keys a source refused alone since the last call are the owner's to keep (`key_state`, for CACHE's
+    /// fingerprint): every fill's caller that holds the owner calls this after it.
     pub async fn record_skipped(
         &mut self,
-        store: &CodeStore,
+        of: &dyn Needs,
         cache: &VectorCache,
     ) -> Result<(), StoreError> {
-        let at = wall_ms();
-        for (kind, key, why) in self.take_skipped() {
-            hrafn::state::skip_key(store, cache.fp_hex(), kind, key, why, at).await?;
+        let refused = self.take_skipped();
+        if refused.is_empty() {
+            return Ok(());
         }
-        Ok(())
-    }
-
-    /// The next read starts at the first chunk again.
-    fn restart(&mut self) {
-        self.cursor = 0;
-        self.ahead = None;
+        of.refuse(cache.fp_hex(), &refused, wall_ms()).await
     }
 }
 
@@ -763,34 +718,22 @@ fn wall_ms() -> i64 {
     (crate::clock::wall_secs() * 1000.0) as i64
 }
 
-/// The window of keys the cache lacks after chunk id AFTER (the chunks of ORDER's paths first).
-async fn window(
-    store: &CodeStore,
-    cache: &VectorCache,
-    limit: u32,
-    order: &[String],
-    after: i64,
-) -> Result<hrafn::Window, StoreError> {
-    hrafn::missing_window(
-        store,
-        cache,
-        limit,
-        hrafn::query::DIR_WEIGHT > 0.0,
-        order,
-        after,
-    )
-    .await
-}
-
-/// A chain with the cache its vectors go to.
+/// A chain with the cache its vectors go to, and its place in the files and in the history.
 pub struct Slot {
     pub chain: SourceChain,
     pub cache: Arc<VectorCache>,
+    pub files: Cursor,
+    pub history: Cursor,
 }
 
 impl Slot {
     pub fn new(chain: SourceChain, cache: Arc<VectorCache>) -> Slot {
-        Slot { chain, cache }
+        Slot {
+            chain,
+            cache,
+            files: Cursor::default(),
+            history: Cursor::default(),
+        }
     }
 
     /// Whether the cache's disk takes no more now. Its chain is not asked then, in the middle of a pass too: the pass ends,
@@ -847,9 +790,10 @@ pub async fn run_pass_with(
                 out.slow = true;
                 continue;
             }
+            let files = Files { store, order };
             match slot
                 .chain
-                .step_with(store, &slot.cache, order, now, reads, on_work)
+                .step_with(&files, &mut slot.files, &slot.cache, now, reads, on_work)
                 .await?
             {
                 FillOutcome::Filled { n, .. } => {
