@@ -36,6 +36,13 @@ pub enum Reason {
     },
     /// The next job does not fit.
     NoFit { need_mib: u64, free_mib: i64 },
+    /// The memory is free, but the next job goes over the machine's ceiling for all its jobs
+    /// ([`crate::model::WaitReason::OverCeiling`]).
+    OverCeiling {
+        need_mib: u64,
+        used_mib: u64,
+        ceiling_mib: u64,
+    },
     /// A job with no rows started less than a window ago.
     Settle,
     /// The hub chose this runner to drain for its head job.
@@ -69,6 +76,15 @@ impl Reason {
             Reason::NoFit { need_mib, free_mib } => WaitReason::NoRoom {
                 need_mib: *need_mib,
                 free_mib: *free_mib,
+            },
+            Reason::OverCeiling {
+                need_mib,
+                used_mib,
+                ceiling_mib,
+            } => WaitReason::OverCeiling {
+                need_mib: *need_mib,
+                used_mib: *used_mib,
+                ceiling_mib: *ceiling_mib,
             },
             Reason::Drain { head } => WaitReason::HeadProtection(head.clone()),
             Reason::Settle => WaitReason::Gap {
@@ -521,6 +537,16 @@ pub fn holds_for(
 }
 
 impl StateFrame {
+    /// What the machine's jobs hold and can still take, MiB: the part of its ceiling that is used.
+    pub fn used_mib(&self) -> u64 {
+        self.need_mib + self.terms.owed_mib
+    }
+
+    /// What is left under the machine's ceiling for one more job, MiB; none: it told no ceiling (0).
+    pub fn ceiling_left_mib(&self) -> Option<u64> {
+        (self.ceiling_mib > 0).then(|| self.ceiling_mib.saturating_sub(self.used_mib()))
+    }
+
     /// Whether the runner that said this frame holds, slows, sheds or freezes for a pressure over its target.
     pub fn over_target(&self) -> bool {
         match &self.state {
@@ -638,8 +664,15 @@ fn est_in(est: &KeyEstimate, mode: Mode, ceiling_mib: u64, pause_swap_mib: u64) 
 /// MIN_MIB, fits a runner whose controller said FRAME, when FREE_MIB MiB are free for jobs: the memory terms of the start
 /// rule (5.3.3, rules 2 and 3 and the ceiling). The controller's start rule, the runner's admission ([`admit_room`]) and
 /// the hub's answer to a pull read this one function. A frame with no ceiling (0: none told yet) checks no ceiling. Err:
-/// the MiB the job needs, with its cache margin.
-pub fn fits(est: &KeyEstimate, min_mib: u64, frame: &StateFrame, free_mib: i64) -> Result<(), u64> {
+/// what stops it: the memory (`NoRoom`, with the job's need and its cache margin), or, where the memory is free, the
+/// ceiling alone (`OverCeiling`).
+pub fn fits(
+    est: &KeyEstimate,
+    min_mib: u64,
+    frame: &StateFrame,
+    free_mib: i64,
+) -> Result<(), crate::model::WaitReason> {
+    use crate::model::WaitReason;
     let mode = if frame.role == MachineRole::Dedicated {
         Mode::Away
     } else {
@@ -647,13 +680,20 @@ pub fn fits(est: &KeyEstimate, min_mib: u64, frame: &StateFrame, free_mib: i64) 
     };
     let e = est_in(est, mode, frame.ceiling_mib, frame.pause_swap_mib).max(min_mib);
     let need = e + e.div_ceil(10).max(frame.cache_margin_mib);
-    let roomy =
-        frame.ceiling_mib == 0 || frame.need_mib + frame.terms.owed_mib + e <= frame.ceiling_mib;
-    if free_mib > need as i64 && roomy {
-        Ok(())
-    } else {
-        Err(need)
+    if free_mib <= need as i64 {
+        return Err(WaitReason::NoRoom {
+            need_mib: need,
+            free_mib,
+        });
     }
+    if frame.ceiling_mib > 0 && frame.used_mib() + e > frame.ceiling_mib {
+        return Err(WaitReason::OverCeiling {
+            need_mib: e,
+            used_mib: frame.used_mib(),
+            ceiling_mib: frame.ceiling_mib,
+        });
+    }
+    Ok(())
 }
 
 /// The largest estimate that [`fits`] admits on an empty machine with CEILING_MIB and the cache margin MARGIN_MIB: what
@@ -666,18 +706,13 @@ pub fn largest_admitted(ceiling_mib: u64, margin_mib: u64) -> u64 {
 /// The one room check of a runner's admission: whether a job with estimate EST, which declares at least MIN_MIB, fits
 /// the room that the controller's last state FRAME says (`free for jobs` and the ceiling). The runner's admission, the
 /// controller's start rule and the hub's placement hint read this one formula, so they never disagree (the manager's
-/// call, 2026-12-20: one room formula, owned by forseti). Err: the job waits for room, with its need and the free figure.
+/// call, 2026-12-20: one room formula, owned by forseti). Err: the job waits for room, with the reason of [`fits`].
 pub fn admit_room(
     est: &KeyEstimate,
     min_mib: u64,
     frame: &StateFrame,
 ) -> Result<(), crate::model::WaitReason> {
-    fits(est, min_mib, frame, frame.free_for_jobs_mib).map_err(|need_mib| {
-        crate::model::WaitReason::NoRoom {
-            need_mib,
-            free_mib: frame.free_for_jobs_mib,
-        }
-    })
+    fits(est, min_mib, frame, frame.free_for_jobs_mib)
 }
 
 /// What the running jobs can still take: `owed-share × Σ` their growth ([`growth_of`]), and the memory that a job which

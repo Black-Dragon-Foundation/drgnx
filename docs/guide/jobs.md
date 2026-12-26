@@ -99,7 +99,9 @@ snapshot, whatever you edit meanwhile.
   again and again) are one line: `waited 3 s for: … (37 times)`.
 - A runner asks for its jobs: a runner whose controller has room says so (a `pull`), and the hub gives it the first job
   in the queue's order that fits. A job that no runner can take yet waits with the words of the runner's state: `no room`
-  with the need and what is free, or the reason its controller holds (a pressure, a settle, a mode change). The job that
+  with the need and what is free, the machine's ceiling for jobs when the memory is free but the jobs there may not take
+  more (`needs 2091 MiB; the jobs there take 10500 MiB, and the machine's ceiling for jobs is 12288 MiB`), or the reason
+  its controller holds (a pressure, a settle, a mode change). The job that
   waited longest (the head) is drained for on one runner only, after 6 s.
 - One machine never runs two attempts of a job side by side. When the hub stopped an attempt there (you started the job
   again, or the machine gave no answer to an offer), the job says `waits until its last attempt has ended there` for that
@@ -520,7 +522,9 @@ record (`jobs why J`) and one WARN line of the hub say `user`, or `agent NAME (s
   it still waits for, a need that passes while it is paused leaves that list, and a need that fails ends it.
   `jobs resume J` queues it again (or holds it for the jobs it still waits for) or lets the attempt go on. An ended job,
   or one that starts or is offered, is refused with its state. A runner that predates the `freeze` frame ignores a pause of a
-  running job there; the job stays running.
+  running job there; the job stays running. A job on a runner is paused when its runner says so: until then `jobs pause`
+  answers that the runner is asked to pause it. `jobs` shows a job that stands still as `paused`, with the reason (your
+  pause, or its runner's for a pressure or a more important job), not as `running`.
 - `jobs priority J|tag=T urgent|gate|author|background` sets the scheduler priority of a live job, or of every live job of
   the check tagged T. A running job keeps running; only the queue's order changes.
 - `jobs project send ID heavy|all|none` sets what a project may send to a runner. It is written to the project-local

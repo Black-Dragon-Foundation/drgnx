@@ -261,6 +261,9 @@ impl Inner {
             unreachable: job.as_ref().and_then(|j| unreachable_of(j)),
             tests: live.tests,
             quiet_since: live.quiet_since,
+            paused: job
+                .as_ref()
+                .and_then(|j| crate::runners::job::render::paused(&j.phase)),
             cache: store_end.as_ref().and_then(crate::runners::job::cache_hits),
         })
     }

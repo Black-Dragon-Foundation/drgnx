@@ -1,5 +1,16 @@
 use super::*;
 
+/// What a job refused for REASON needs of the machine's room, MiB: its free memory, or its ceiling for jobs. None: the
+/// refusal is not for room.
+fn room_need(reason: &WaitReason) -> Option<u64> {
+    match reason {
+        WaitReason::NoRoom { need_mib, .. } | WaitReason::OverCeiling { need_mib, .. } => {
+            Some(*need_mib)
+        }
+        _ => None,
+    }
+}
+
 impl Queue {
     /// The machine queued job ID waits for: the machine of its room refusal (it waits for room there), else of its
     /// first refusal, else this machine.
@@ -13,7 +24,7 @@ impl Queue {
         };
         refusals
             .iter()
-            .find(|r| matches!(r.reason, WaitReason::NoRoom { .. }))
+            .find(|r| room_need(&r.reason).is_some())
             .or(refusals.first())
             .map_or_else(|| LOCAL.to_string(), |r| r.machine.clone())
     }
@@ -25,10 +36,7 @@ impl Queue {
             Some(Phase::Ready {
                 why: Why::Machines(v),
                 ..
-            }) => v.iter().find_map(|r| match r.reason {
-                WaitReason::NoRoom { need_mib, .. } => Some(need_mib),
-                _ => None,
-            }),
+            }) => v.iter().find_map(|r| room_need(&r.reason)),
             _ => None,
         }
     }
@@ -664,10 +672,7 @@ impl Queue {
         let free = r.pull.unwrap_or(rd.state.free_for_jobs_mib);
         let fit = forseti::control::fits(&est, min, &rd.state, free);
         match (fit, r.pull) {
-            (Err(need_mib), _) => Some(WaitReason::NoRoom {
-                need_mib,
-                free_mib: free,
-            }),
+            (Err(why), _) => Some(why),
             // it fits, but the runner has not asked: it waits for the pull, never for memory (`jobs why` said "needs 512
             // MiB; 18969 MiB is free")
             (Ok(()), None) => Some(WaitReason::NoPull),

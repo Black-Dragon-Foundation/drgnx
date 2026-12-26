@@ -178,7 +178,8 @@ fn step_17(_b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result<()>
 
 /// 17 to 18 (2026-12-26, one owner of a lost runner's grace): a detached job waits for no time of its own row any more; its
 /// attempt holds the grace (`attempt.body`). The body's `grace_until` stays in the older rows, where nothing reads it.
-/// From this step on a row can also hold what the build before cannot read: the reason `LastAttempt` of a job that waits.
+/// From this step on a row can also hold what the build before cannot read: the reasons `LastAttempt` and `OverCeiling` of a
+/// job that waits.
 const STEP_18: &str = "update job set due_at = null where phase = 'detached';";
 
 /// The columns of `job` beside its body ([`crate::runners::job::columns`]): a fresh file has them from its start, an older one

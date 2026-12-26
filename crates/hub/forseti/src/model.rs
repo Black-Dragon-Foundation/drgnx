@@ -644,6 +644,13 @@ pub enum WaitReason {
         need_mib: u64,
         free_mib: i64,
     },
+    /// The machine has the memory free, but the job goes over the ceiling that the machine sets for all its jobs: they
+    /// hold or still take USED_MIB, the job takes NEED_MIB, and the ceiling is CEILING_MIB.
+    OverCeiling {
+        need_mib: u64,
+        used_mib: u64,
+        ceiling_mib: u64,
+    },
     HeadProtection(JobId),
     State {
         dir: PathBuf,

@@ -65,6 +65,13 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::NoRoom { need_mib, free_mib } => {
             format!("needs {need_mib} MiB of memory; {free_mib} MiB is free for jobs")
         }
+        WaitReason::OverCeiling {
+            need_mib,
+            used_mib,
+            ceiling_mib,
+        } => format!(
+            "needs {need_mib} MiB; the jobs there take {used_mib} MiB, and the machine's ceiling for jobs is {ceiling_mib} MiB"
+        ),
         WaitReason::HeadProtection(j) => format!("room is kept for job {j}"),
         WaitReason::State { dir, holder } => {
             format!("{} is held by job {holder}", dir.display())

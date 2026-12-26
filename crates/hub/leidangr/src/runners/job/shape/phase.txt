@@ -58,6 +58,9 @@ Ended.how.Denied.InputUnreachable.why.CantStart.why.Over.mode
 Ended.how.Denied.InputUnreachable.why.CantStart.why.Over.target
 Ended.how.Denied.InputUnreachable.why.CantStart.why.Over.value
 Ended.how.Denied.InputUnreachable.why.CantStart.why.Over.what
+Ended.how.Denied.InputUnreachable.why.CantStart.why.OverCeiling.ceiling_mib
+Ended.how.Denied.InputUnreachable.why.CantStart.why.OverCeiling.need_mib
+Ended.how.Denied.InputUnreachable.why.CantStart.why.OverCeiling.used_mib
 Ended.how.Denied.InputUnreachable.why.CantStart.why.Pressure.limit
 Ended.how.Denied.InputUnreachable.why.CantStart.why.Pressure.value
 Ended.how.Denied.InputUnreachable.why.CantStart.why.Pressure.what
@@ -109,6 +112,9 @@ Ended.how.Denied.Over.mode
 Ended.how.Denied.Over.target
 Ended.how.Denied.Over.value
 Ended.how.Denied.Over.what
+Ended.how.Denied.OverCeiling.ceiling_mib
+Ended.how.Denied.OverCeiling.need_mib
+Ended.how.Denied.OverCeiling.used_mib
 Ended.how.Denied.Pressure.limit
 Ended.how.Denied.Pressure.value
 Ended.how.Denied.Pressure.what
@@ -182,6 +188,9 @@ Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.Over.mode
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.Over.target
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.Over.value
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.Over.what
+Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.OverCeiling.ceiling_mib
+Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.OverCeiling.need_mib
+Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.OverCeiling.used_mib
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.Pressure.limit
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.Pressure.value
 Ended.how.NoMachine[].reason.InputUnreachable.why.CantStart.why.Pressure.what
@@ -233,6 +242,9 @@ Ended.how.NoMachine[].reason.Over.mode
 Ended.how.NoMachine[].reason.Over.target
 Ended.how.NoMachine[].reason.Over.value
 Ended.how.NoMachine[].reason.Over.what
+Ended.how.NoMachine[].reason.OverCeiling.ceiling_mib
+Ended.how.NoMachine[].reason.OverCeiling.need_mib
+Ended.how.NoMachine[].reason.OverCeiling.used_mib
 Ended.how.NoMachine[].reason.Pressure.limit
 Ended.how.NoMachine[].reason.Pressure.value
 Ended.how.NoMachine[].reason.Pressure.what
@@ -308,6 +320,9 @@ Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.Over.m
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.Over.target
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.Over.value
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.Over.what
+Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.OverCeiling.ceiling_mib
+Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.OverCeiling.need_mib
+Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.OverCeiling.used_mib
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.Pressure.limit
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.Pressure.value
 Ended.how.WaitedPast.machines[].reason.InputUnreachable.why.CantStart.why.Pressure.what
@@ -359,6 +374,9 @@ Ended.how.WaitedPast.machines[].reason.Over.mode
 Ended.how.WaitedPast.machines[].reason.Over.target
 Ended.how.WaitedPast.machines[].reason.Over.value
 Ended.how.WaitedPast.machines[].reason.Over.what
+Ended.how.WaitedPast.machines[].reason.OverCeiling.ceiling_mib
+Ended.how.WaitedPast.machines[].reason.OverCeiling.need_mib
+Ended.how.WaitedPast.machines[].reason.OverCeiling.used_mib
 Ended.how.WaitedPast.machines[].reason.Pressure.limit
 Ended.how.WaitedPast.machines[].reason.Pressure.value
 Ended.how.WaitedPast.machines[].reason.Pressure.what
@@ -446,6 +464,9 @@ Ready.why.Card.InputUnreachable.why.CantStart.why.Over.mode
 Ready.why.Card.InputUnreachable.why.CantStart.why.Over.target
 Ready.why.Card.InputUnreachable.why.CantStart.why.Over.value
 Ready.why.Card.InputUnreachable.why.CantStart.why.Over.what
+Ready.why.Card.InputUnreachable.why.CantStart.why.OverCeiling.ceiling_mib
+Ready.why.Card.InputUnreachable.why.CantStart.why.OverCeiling.need_mib
+Ready.why.Card.InputUnreachable.why.CantStart.why.OverCeiling.used_mib
 Ready.why.Card.InputUnreachable.why.CantStart.why.Pressure.limit
 Ready.why.Card.InputUnreachable.why.CantStart.why.Pressure.value
 Ready.why.Card.InputUnreachable.why.CantStart.why.Pressure.what
@@ -497,6 +518,9 @@ Ready.why.Card.Over.mode
 Ready.why.Card.Over.target
 Ready.why.Card.Over.value
 Ready.why.Card.Over.what
+Ready.why.Card.OverCeiling.ceiling_mib
+Ready.why.Card.OverCeiling.need_mib
+Ready.why.Card.OverCeiling.used_mib
 Ready.why.Card.Pressure.limit
 Ready.why.Card.Pressure.value
 Ready.why.Card.Pressure.what
@@ -566,6 +590,9 @@ Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.Over.mode
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.Over.target
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.Over.value
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.Over.what
+Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.OverCeiling.ceiling_mib
+Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.OverCeiling.need_mib
+Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.OverCeiling.used_mib
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.Pressure.limit
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.Pressure.value
 Ready.why.Machines[].reason.InputUnreachable.why.CantStart.why.Pressure.what
@@ -617,6 +644,9 @@ Ready.why.Machines[].reason.Over.mode
 Ready.why.Machines[].reason.Over.target
 Ready.why.Machines[].reason.Over.value
 Ready.why.Machines[].reason.Over.what
+Ready.why.Machines[].reason.OverCeiling.ceiling_mib
+Ready.why.Machines[].reason.OverCeiling.need_mib
+Ready.why.Machines[].reason.OverCeiling.used_mib
 Ready.why.Machines[].reason.Pressure.limit
 Ready.why.Machines[].reason.Pressure.value
 Ready.why.Machines[].reason.Pressure.what

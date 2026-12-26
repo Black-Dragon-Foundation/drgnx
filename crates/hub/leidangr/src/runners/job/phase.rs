@@ -53,6 +53,7 @@ impl Refusal {
             && matches!(
                 self.reason,
                 WaitReason::NoRoom { .. }
+                    | WaitReason::OverCeiling { .. }
                     | WaitReason::HeadProtection(_)
                     | WaitReason::IslandBusy
                     | WaitReason::DrainWaits

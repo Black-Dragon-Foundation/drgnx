@@ -1553,7 +1553,9 @@ stays in step. A line is at most 16 MiB (`MAX_LINE`, a `finished` frame's `resul
 `t` it doesn't know reads as `Frame::Unknown`. A `refuse` frame's structured reason that this side can't read is
 `None`; its `why` text still arrives. So a new hub talks to the runner it just updated while the old bundle's
 attempts run to their end. The reasons a `refuse` carries are `forseti`'s `WaitReason` in its serde names (`"Busy"`,
-`"Threads"`, `{"NoRoom":{…}}`): `Busy` is a full admission (an offer the runner has no place to answer). The wire names
+`"Threads"`, `{"NoRoom":{…}}`): `Busy` is a full admission (an offer the runner has no place to answer), and
+`OverCeiling` (protocol 30) is a job that the free memory would take and the machine's ceiling does not; the controller's
+state holds with the same reason. The wire names
 are pinned by `forseti::model::tests::the_wait_reasons_a_runner_refuses_with_keep_their_wire_names` and the `refuse`
 entries of the round-trip list (`hofr`'s `tests`). The hub's JSON-RPC shows a job's reason as text only, never this value,
 so no conformance case reaches it.

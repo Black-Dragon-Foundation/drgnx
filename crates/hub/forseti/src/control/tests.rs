@@ -391,6 +391,22 @@ fn no_start_over_the_ceiling() {
     f.running = vec![job("a", Priority::P3, 2500, 2500, 2500, 100.0)];
     let (n, a) = run(&c, &f, Event::Window);
     assert_eq!(pulls(&a), 0, "{a:?}");
+    // 20 GB are free: the hold says that the ceiling refuses it, never that memory is short
+    let over = Reason::OverCeiling {
+        need_mib: 2000,
+        used_mib: 2500,
+        ceiling_mib: 4000,
+    };
+    assert_eq!(n.state, State::Hold(over.clone()));
+    let refused = admit_room(&est(2000), 0, &sent(&a));
+    assert_eq!(
+        refused,
+        Err(over.wait_reason(Mode::Present)),
+        "the admission says the same"
+    );
+    // the memory is short too: that comes first, as before
+    f.avail_mib = 3000;
+    let (n, _) = run(&c, &f, Event::Window);
     assert!(
         matches!(n.state, State::Hold(Reason::NoFit { .. })),
         "{:?}",

@@ -946,10 +946,13 @@ pub fn render_status_with(s: &JobsStatus, wide: bool) -> String {
                 .or_else(|| j.argv.first().cloned())
                 .unwrap_or_default();
             let (state, detail) = match j.status {
-                ExecStatus::Running => (
-                    "running",
-                    format!("on {}", j.machine.as_deref().unwrap_or("local")),
-                ),
+                ExecStatus::Running => {
+                    let on = j.machine.as_deref().unwrap_or("local");
+                    match &j.paused {
+                        Some(why) => ("paused", format!("on {on}: {why}")),
+                        None => ("running", format!("on {on}")),
+                    }
+                }
                 _ => (
                     "waiting",
                     j.waiting

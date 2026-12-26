@@ -429,7 +429,11 @@ impl<W: Write + 'static> Serve<W> {
                 );
                 if matches!(
                     &no.reason,
-                    Some(forseti::WaitReason::NoRoom { .. } | forseti::WaitReason::Pressure { .. })
+                    Some(
+                        forseti::WaitReason::NoRoom { .. }
+                            | forseti::WaitReason::OverCeiling { .. }
+                            | forseti::WaitReason::Pressure { .. }
+                    )
                 ) {
                     self.link.next = Some(forseti::control::Next {
                         job: JobId(r.job.clone()),

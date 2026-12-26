@@ -536,12 +536,12 @@ impl Queue {
 
     /// Runner NAME said a state that lets more in (more free memory or disk, the stop over), with FREE_MIB free for jobs
     /// and its DISK: only the refusals that depend on the room may end, and each only when the new state covers it: no
-    /// room for the memory when FREE_MIB covers its need, the disk need when the disk covers it with its reserve above
-    /// the stop floor, the stop floor when the disk is back at it (the floor that the refusal names: a job over a result has
-    /// half of the disk's). A rise that stays below a held job's need keeps it
-    /// held (the NoRoom loop, 2026-12-20: every jitter of free memory gave back jobs that need far more, each refused
-    /// again about once a second). Every other refusal ends with its own event (a finish there, a core more free, a new
-    /// link, and a disk report for the disk's state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
+    /// room for the memory when FREE_MIB covers its need, the machine's ceiling when what it leaves covers the need, the
+    /// disk need when the disk covers it with its reserve above the stop floor, the stop floor when the disk is back at it
+    /// (the floor that the refusal names: a job over a result has half of the disk's). A rise that stays below a held job's
+    /// need keeps it held (the NoRoom loop, 2026-12-20: every jitter of free memory gave back jobs that need far more, each
+    /// refused again about once a second). Every other refusal ends with its own event (a finish there, a core more free, a
+    /// new link, and a disk report for the disk's state, [`Queue::disk_may_end`]): a memory rise says nothing of them.
     fn room_may_end(
         st: &mut Core,
         name: &str,
@@ -549,9 +549,14 @@ impl Queue {
         disk: Option<forseti::attempt::DiskRoom>,
     ) {
         if let Some(r) = st.runners.get_mut(name) {
+            let left = r.ready.as_ref().map(|x| x.state.ceiling_left_mib());
             r.busy_held.retain(|_, why| match why {
                 WaitReason::NoRoom { need_mib, .. } => {
                     free_mib < i64::try_from(*need_mib).unwrap_or(i64::MAX)
+                }
+                // a runner that said no state covers nothing yet; one with no ceiling holds nothing for it
+                WaitReason::OverCeiling { need_mib, .. } => {
+                    left.is_none_or(|l| l.is_some_and(|l| l < *need_mib))
                 }
                 WaitReason::DiskNeed {
                     need_mib,
@@ -894,6 +899,7 @@ impl Queue {
                         (
                             frame.free_for_jobs_mib > was.state.free_for_jobs_mib
                                 || opens
+                                || frame.ceiling_left_mib() > was.state.ceiling_left_mib()
                                 || disk.map(|d| d.free_mib) > was.disk.map(|d| d.free_mib),
                             opens,
                             was.on_battery != on_battery,
@@ -1296,12 +1302,18 @@ impl Queue {
             }
             // the machine's ceiling changed there (a new `machine` frame): the runner's word, as at its hello
             Frame::Ceiling { mib } => {
+                let mut room = None;
                 if let Some(r) = st.runners.get_mut(runner) {
                     r.ceiling_mib = (mib > 0).then_some(mib);
                     // the last state's copy follows in the same write (audit D8): one ceiling for every test
                     if let Some(ready) = r.ready.as_mut() {
                         ready.state.ceiling_mib = mib;
+                        room = Some((ready.state.free_for_jobs_mib, ready.disk));
                     }
+                }
+                // a higher ceiling may let in what the old one refused, and no state after it says that the room grew
+                if let Some((free, disk)) = room {
+                    Self::room_may_end(st, runner, free, disk);
                 }
                 return;
             }
