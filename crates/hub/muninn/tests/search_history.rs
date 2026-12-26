@@ -1936,7 +1936,10 @@ fn a_project_with_no_history_file_makes_none() {
             .await;
             p.start_tier2();
             until(&p, "idle", |t| *t == Tier2::Idle).await;
-            assert!(!state.path().join("history").exists(), "no history file");
+            assert!(
+                !eitri::fs::present_async(&state.path().join("history")).await,
+                "no history file"
+            );
             let texts = tei.texts();
             assert!(!texts.iter().any(|t| t.starts_with("add ")), "{texts:?}");
         })
