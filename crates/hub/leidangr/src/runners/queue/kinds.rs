@@ -50,7 +50,7 @@ impl Kinds {
         saman::lock(&self.state).now = Some(Hand {
             kind: kind.to_string(),
             real: crate::clock::real_now(),
-            at: stund::Instant::now(),
+            at: crate::clock::now(),
         });
     }
 
@@ -83,7 +83,7 @@ impl Kinds {
     pub fn in_hand(&self) -> Option<(String, Duration)> {
         let s = saman::lock(&self.state);
         s.now.as_ref().map(|h| {
-            let took = stund::Instant::now().saturating_duration_since(h.at);
+            let took = crate::clock::now().saturating_duration_since(h.at);
             (h.kind.clone(), took)
         })
     }
