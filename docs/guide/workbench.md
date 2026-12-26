@@ -30,20 +30,20 @@ A **handle** names a range of a file's text: `H:src/a.rs:3-42@0123456789ab` (a r
 the first 12 hex characters of the SHA-256 of the range's bytes. Every hit of a `code` answer (`search`, `symbols`,
 `outline`, `usages`) ends with its handle, and `code op=read args={handle}` reads that range.
 
-The hub keeps what it sent to each agent, the **seen ledger** (the agent's key and one row for each range sent, with the
-call that sent it and the text). It answers a read with it:
+The hub keeps what it sent under each agent key, the **seen ledger** (the key and one row for each range sent, with
+the call that sent it and the text).
 
-- **A range the agent was sent and that did not change** answers one line: `3-42 unchanged since call 1 (H:…); read
-  fresh=true for the text`. The agent's context may have dropped the old answer with no sign, so every such line names
-  the way back. `fresh=true` answers the full text, and the hub then forgets what it sent up to that call.
-- **A range that changed** answers the diff (`@@ -A,B +C,D @@`, `-` and `+` lines, no context lines) and the new handle.
-  When the old text is gone from the store, the answer is the full text, never a partial diff.
-- **A range that overlaps in part** answers each part as above: `30-50 unchanged since call 1 (H:…)`, then the rest in full.
+**A read answers the text every time.** A session and its subagents ask under one key, and no MCP request names the
+agent that asks (a `tools/call` of Claude Code names only the tool use). So no range is answered with `unchanged`, and
+no diff is given against text that another agent was sent. No kind of agent is known to have no subagents, so this is
+the one rule for every kind.
+
 - **A read that names no lines and no symbol** answers at most 100 lines, and the last line says `more: lines 101-300`.
-- **A range sent `workbench.seen-max-calls` calls ago or more** (default 40) is sent in full again.
+- `fresh=true` also makes the hub forget what it sent up to the call that sent the range.
 
-A `clear` or a compaction of the agent's context empties its ledger, and so does the end of the agent process. A hub restart
-keeps the ledger; a power loss may drop the last rows, and the text is then sent in full again.
+The ledger is the proof that `change` uses for a place with no hash (below). A `clear` or a compaction of the agent's
+context empties it, and so does the end of the agent process. A hub restart keeps the ledger; a power loss may drop the
+last rows. A range sent `workbench.seen-max-calls` calls ago or more (default 40) is no longer in it.
 
 ## The overlay: change, check, commit
 

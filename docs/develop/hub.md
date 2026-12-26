@@ -200,8 +200,9 @@ reads the two traits and refuses any other call.
   text that is larger than the limit is searched as every other one, but not kept: each answer has it again.
 - **The entity embedder stays in the hub**, beside `work.db`. It asks the search for the vectors of a local model by the
   model's name (`Index::embed`); another model is an error, never vectors under the wrong name.
-- **`search/read` is the hub's** (`holl/src/front/index/read.rs`): it judges a read by the seen ledger in `runtime.db`. It
-  asks the search only where a symbol is defined.
+- **`search/read` is the hub's** (`holl/src/front/index/read.rs`): it judges a read by the seen ledger in `runtime.db` and
+  holds no line back as sent, because a session and its subagents ask under one key. It asks the search only where a
+  symbol is defined.
 
 ## The hub and its jobs
 
