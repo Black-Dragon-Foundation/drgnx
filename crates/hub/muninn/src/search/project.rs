@@ -140,6 +140,9 @@ pub struct ViewOf {
     pub worktree: Option<String>,
     /// Where the view's files are read (`now`): the tree's root, or the main checkout's.
     pub root: PathBuf,
+    /// The checkout that is asked about. The texts that are not on disk are always its own: while its tree is `seeding`, the
+    /// files of the answer are the main checkout's (`root`), and the unsaved text there is of another tree.
+    pub checkout: PathBuf,
     /// The tree's state; none for the main checkout. While `seeding`, `view` is the base.
     pub state: Option<TreeState>,
     /// What the answer says about itself: the commits its rows were made at, and what the gate could not bring up to

@@ -524,6 +524,7 @@ impl Project {
                 view: hrafn::View::Base,
                 worktree: Some(key),
                 root: self.inner.base.clone(),
+                checkout: troot,
                 state: Some(TreeState::Seeding(hrafn::SeedWhy::New)),
                 fresh: base,
             });
@@ -551,8 +552,9 @@ impl Project {
             root: if seeding {
                 self.inner.base.clone()
             } else {
-                troot
+                troot.clone()
             },
+            checkout: troot,
             state: Some(state),
             fresh,
         })
