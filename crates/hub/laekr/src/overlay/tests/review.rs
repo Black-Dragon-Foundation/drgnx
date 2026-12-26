@@ -89,6 +89,41 @@ fn a_call_reads_a_file_of_the_disk_once() {
     .unwrap();
 }
 
+/// The list changed after the first question: the door that is asked before the write refuses, nothing is written, the
+/// overlay is kept, and the refusal names the file.
+#[test]
+fn the_door_is_asked_again_before_the_write() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", A).await;
+        let s = seat(&svc, &root, ONE).await;
+        svc.overlay_edit(&s, vec![line("a.rs", 1, "ONE\n")])
+            .await
+            .unwrap();
+        let token = check_all(&svc, &s).await.token;
+        let mut asked = Vec::new();
+        let refused = svc
+            .overlay_commit(&s, token.clone(), None, Default::default(), |files| {
+                asked = files;
+                std::future::ready(Err("a.rs: on the deny list".to_owned()))
+            })
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(asked, ["a.rs"]);
+        assert!(refused.to_string().contains("a.rs"), "{refused}");
+        assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(A));
+        assert_eq!(held(&svc, &s).await, ["a.rs"]);
+        // the overlay is not left in a commit: the same token writes once the door lets it through
+        svc.overlay_commit(&s, token, None, Default::default(), allow)
+            .await
+            .unwrap()
+            .unwrap();
+    });
+}
+
 /// What one of two agents, or the user, does next.
 #[derive(Clone, Debug)]
 enum Step {
