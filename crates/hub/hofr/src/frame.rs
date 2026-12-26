@@ -757,6 +757,12 @@ pub enum Frame {
         #[serde(skip)]
         bytes: Vec<u8>,
     },
+    /// hub → runner: the hub took BYTES of `returned` pieces off its queue (written, late or refused), so they are no
+    /// longer on their way. The credit of the returned files: the runner sends their pieces only while the bytes on
+    /// their way are under its window (`sleipnir::serve::outbox::RETURNED_WINDOW`), so a hub slow to write holds no more
+    /// than that in memory for each runner. It is for the link, not for an attempt: a new link starts with the whole
+    /// window.
+    ReturnedTaken { bytes: u64 },
     /// runner → hub: a parsed test row.
     Row {
         r: JobRef,

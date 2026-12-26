@@ -1233,6 +1233,14 @@ impl Queue {
                         tracing::warn!("runners: {runner}: {} returned {what}: {e}", r.job);
                     }
                 }
+                // whatever became of the piece, it is off the queue: its bytes go back to the runner's credit
+                if !bytes.is_empty()
+                    && let Some(rr) = st.runners.get(runner)
+                {
+                    rr.session.send(Frame::ReturnedTaken {
+                        bytes: bytes.len() as u64,
+                    });
+                }
                 AEvent::FrameFrom {
                     runner: runner.into(),
                     r,

@@ -6129,6 +6129,8 @@ hub's:
   piece starts afresh, makes the folder (a job that printed nothing has no log there yet) and writes what was left out
   to `returned.WHAT.left` (or the size to `returned.WHAT.kept`); the last is checked against its total and sha256 and
   renamed `returned.WHAT`. A piece that doesn't follow on, or a whole that doesn't check, is refused and logged.
+  After each piece, also a refused or a late one, the hub gives its bytes back to the runner (`returned-taken`). A runner
+  has at most 8 MiB of pieces on their way, so a hub whose queue is slow holds no more than that for each runner.
 - **Before the end.** A job on a runner that declared `writes` or `outputs` is not ended in the store until what it
   returned is put back: `Queue::ended_there` hands the `Back` to the job layer's hook (`Queue::on_returned`, which runs
   `Inner::put_back`) on the queue's file thread, and decides the end on the owner after it (`Queue::end_there`). So a

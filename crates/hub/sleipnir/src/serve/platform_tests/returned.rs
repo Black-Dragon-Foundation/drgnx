@@ -1,15 +1,18 @@
-//! What an attempt gives back at its end and the link's queue (the concurrency audit, C14). test-pattern: [D] `serve`
-//! driven by hand over an outbox whose writer the test holds; no clock, the order is the test's own.
+//! What an attempt gives back at its end, the link's queue and the hub's credit (the concurrency audit, C14).
+//! test-pattern: [D] `serve` driven by hand over an outbox whose writer the test holds; no clock, the order is the test's
+//! own.
 
 use super::*;
 use std::time::Duration;
 
 /// [D] (C14 of the concurrency audit) An attempt's end gives back outputs of more chunks than the link's queue holds. The
-/// chunks wait for the writer as the end's rows do: while the writer is held they stop at the queue's mark and the link goes
-/// on (a ping is answered, `serve` does not end with "the write queue is full"); each fall to the mark sends the next; every
+/// chunks wait for the hub's credit: with none given back they stop at the window, and the link goes on (a ping is
+/// answered, `serve` does not end with "the write queue is full"); each chunk that the hub took sends the next; every
 /// chunk goes once, in order, and `finished` follows the last.
 #[test]
-fn an_ends_returned_chunks_wait_for_the_writer_at_the_mark_and_finished_follows_the_last() {
+fn an_ends_returned_chunks_wait_for_the_hubs_credit_and_finished_follows_the_last() {
+    const CHUNKS: usize = 90;
+    let window = (outbox::RETURNED_WINDOW / hofr::MAX_CHUNK as u64) as usize;
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (open, gate) = mpsc::channel::<()>();
@@ -72,14 +75,15 @@ fn an_ends_returned_chunks_wait_for_the_writer_at_the_mark_and_finished_follows_
         );
         // the attempt ends with 90 chunks of outputs and the queue holds 64 frames
         let key = ("j1".to_string(), 1);
+        let before = backlog.queued();
         assert!(
-            s.end_returning_for_test(b, &key, 90) == Next::Go,
+            s.end_returning_for_test(b, &key, CHUNKS) == Next::Go,
             "the chunks filled the queue: the end went on past its mark"
         );
-        assert!(backlog.above_mark(), "{}", backlog.describe());
-        assert!(
-            backlog.queued() <= 40,
-            "the chunks stopped soon over the mark (32): {}",
+        assert_eq!(
+            backlog.queued() - before,
+            window,
+            "the chunks on their way are the window: {}",
             backlog.describe()
         );
         assert!(
@@ -89,14 +93,29 @@ fn an_ends_returned_chunks_wait_for_the_writer_at_the_mark_and_finished_follows_
         );
         // the link goes on: a ping is answered while the chunks wait
         assert!(s.handle(b, Frame::Ping { at: 1, ms: 1000 }) == Next::Go);
+        assert!(s.ending_step(b) == Next::Go);
+        assert_eq!(s.returned_out, outbox::RETURNED_WINDOW);
         drop(open);
-        let mut turns = 0;
-        while s.endings_left_for_test() > 0 {
-            turns += 1;
-            assert!(turns < 200, "the chunks never all went");
-            saman::recv_timeout(b, &low, Duration::from_secs(20)).expect("the fall to the mark");
+        for taken in window..CHUNKS {
+            assert_eq!(
+                s.endings_left_for_test(),
+                1,
+                "{taken} chunks went and the end waits"
+            );
+            while backlog.above_mark() {
+                saman::recv_timeout(b, &low, Duration::from_secs(20))
+                    .expect("the fall to the mark");
+            }
+            let bytes = hofr::MAX_CHUNK as u64;
+            assert!(s.handle(b, Frame::ReturnedTaken { bytes }) == Next::Go);
             assert!(s.ending_step(b) == Next::Go);
+            assert_eq!(
+                s.returned_out,
+                outbox::RETURNED_WINDOW,
+                "one taken, one sent"
+            );
         }
+        assert_eq!(s.endings_left_for_test(), 0, "the chunks never all went");
         drop(s);
         saman::join(b, writer).unwrap();
         let bytes = std::mem::take(&mut *saman::lock(&written));
@@ -114,7 +133,9 @@ fn an_ends_returned_chunks_wait_for_the_writer_at_the_mark_and_finished_follows_
             }
             at += 1;
         }
-        let want: Vec<u64> = (0..90u64).map(|i| i * hofr::MAX_CHUNK as u64).collect();
+        let want: Vec<u64> = (0..CHUNKS as u64)
+            .map(|i| i * hofr::MAX_CHUNK as u64)
+            .collect();
         assert_eq!(offsets, want, "every chunk, once, in order");
         assert_eq!(finished_at.len(), 1, "one `finished`");
         assert!(

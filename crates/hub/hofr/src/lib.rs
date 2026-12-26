@@ -85,7 +85,10 @@ pub use testprogress::{RunningTest, TestProgress};
 /// 29: `froze` and a hello's frozen attempt carry `disk_mbs`, the job's own work on the full disk that a freeze was for;
 /// `bye` carries `account`, the runner that has the account, so this `serve` did not start; the `job` frame's spec has no
 /// `derived.io_heavy`, and the wait reasons `DiskAlloc` and `DiskNetwork` are gone.
-pub const PROTO_VERSION: u32 = 29;
+/// 30: the frame `returned-taken` (hub → runner: the credit of the returned files); the wait reason `OverCeiling` and the
+/// controller's reason of the same name in the `state` frame (the machine's ceiling for jobs refuses, not its free memory),
+/// and the wait reason `LastAttempt`.
+pub const PROTO_VERSION: u32 = 30;
 /// A job's returned outputs larger than this stay on the runner, for a `fetch`; the hub's limit and the runner's are this
 /// one. The install package is 276 MB; both sides hold the archive in memory while they move it.
 pub const OUTPUTS_MAX: u64 = 512 << 20;
@@ -655,6 +658,7 @@ mod tests {
                 kept: false,
                 bytes: b"diff --gi".to_vec(),
             },
+            Frame::ReturnedTaken { bytes: 1 << 20 },
             Frame::Row {
                 r: r(),
                 name: "t::a".into(),
