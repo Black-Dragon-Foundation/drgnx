@@ -526,7 +526,7 @@ pub async fn output<H: Host>(
         .iter()
         .find(|pl| pl.stage == stage)
         .ok_or_else(|| invalid(format!("the stage `{stage}` is not in the project file")))?;
-    let Some((job, _at)) = asked
+    let Some(Reused { job, .. }) = asked
         .q
         .reusable(
             &pl.job.stage_id,
