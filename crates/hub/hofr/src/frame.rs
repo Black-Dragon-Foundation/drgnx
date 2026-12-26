@@ -1078,6 +1078,10 @@ pub enum Frame {
     Bye {
         #[serde(default)]
         why: String,
+        /// This `serve` did not start, since another runner has the account: that one's folder, hub and process. The hub
+        /// dials it again only when the user asks. None: any other end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
     },
 
     /// A frame a newer peer sends that this side doesn't know.
@@ -1086,6 +1090,14 @@ pub enum Frame {
 }
 
 impl Frame {
+    /// A clean end, for WHY.
+    pub fn bye(why: impl Into<String>) -> Frame {
+        Frame::Bye {
+            why: why.into(),
+            account: None,
+        }
+    }
+
     /// The `units` answer of a listing: TEXT, or ERR when the command could not run.
     pub fn units_listed(r: JobRef, text: String, err: Option<String>) -> Frame {
         Frame::Units {

@@ -552,6 +552,7 @@ fn lost_and_bye_never_wait_for_a_permit() {
         });
         let (_bye_task, bye) = sent(LinkEvent::Bye {
             runner: "r1".into(),
+            account: None,
         });
         let (_logged_task, one_more) = sent(logged(MAILBOX as u64));
         let lost_sent = reached("the loss is sent", || lost.try_recv().is_ok());

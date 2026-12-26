@@ -1018,13 +1018,16 @@ impl Queue {
         self.ask_owner(move |_, q, st| q.pending_in(st, &id)).await
     }
 
-    /// What reduces this machine's job admission: the user's switch that keeps every job off it (`jobs-off`); none
-    /// while it admits as it should. Read from the local runner's own state, not through the owner: it answers while the
-    /// owner is busy.
+    /// What reduces this machine's job admission: the user's switch that keeps every job off it (`jobs-off`), or another
+    /// runner that has its account (`account-taken`); none while it admits as it should. Read from the local runner's own
+    /// state, not through the owner: it answers while the owner is busy.
     pub fn local_degraded(&self) -> Vec<runstav::methods::hub::Degraded> {
-        self.local.jobs_off().into_iter().collect()
+        self.local
+            .jobs_off()
+            .into_iter()
+            .chain(self.local.account_taken())
+            .collect()
     }
-
     /// What a restart of the hub would cut short, one `job:ID` for each job whose attempt cannot outlive the hub: a job of
     /// the hub's own job layer that runs here (an in-place job: a session's, a sealed or keyed one, a server), and a job
     /// that runs on a runner whose user does not linger (its jobs end with the link). The hub's `status` says it, and

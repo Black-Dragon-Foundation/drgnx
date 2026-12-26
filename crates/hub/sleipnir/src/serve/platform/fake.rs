@@ -180,7 +180,7 @@ impl Gate {
 
 /// The fake machine: a 32 GB, 8-core shared machine with 500 of 1000 GB free, where every launched attempt passes.
 pub struct Fake {
-    /// The fake machine's runtime folder (`$XDG_RUNTIME_DIR`): nothing of `serve`'s is written there.
+    /// The fake machine's runtime folder (`$XDG_RUNTIME_DIR`): the account's lock is there, and nothing else of `serve`'s.
     pub runtime: PathBuf,
     /// What it was asked.
     pub calls: Shared<Calls>,
@@ -372,6 +372,11 @@ impl Platform for Fake {
     }
     fn limits(&self, _b: &saman::Blocking, role: MachineRole) -> Limits {
         Limits::for_role(role, 32_768, 8)
+    }
+    fn account_dir(&self, b: &saman::Blocking) -> Option<PathBuf> {
+        // a login makes the folder on a real machine
+        eitri::fs::create_dir_all(b, &self.runtime).ok()?;
+        Some(self.runtime.clone())
     }
     fn boot_id(&self, _b: &saman::Blocking) -> String {
         self.boot_id.clone()

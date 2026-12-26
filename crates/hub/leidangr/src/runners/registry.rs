@@ -795,7 +795,9 @@ impl Registry {
                         ..
                     })) => result = Some((facts, missing, limits, features)),
                     // it does not start: why is its own word, with a `bye` or on its standard error
-                    Ok(Some(Frame::Bye { why })) => return Err(failed(format!("{name}: {why}"))),
+                    Ok(Some(Frame::Bye { why, .. })) => {
+                        return Err(failed(format!("{name}: {why}")));
+                    }
                     Ok(None) => {
                         let said = step::last_words(&mut err).await;
                         return Err(failed(format!(
@@ -1616,6 +1618,7 @@ impl Registry {
                 .and_then(|t| no_room(&r.name, r.role, t)),
             low_disk,
             stale_bundle: self.stale_bundle(&r.name),
+            account_taken: None,
             paused_by: r.paused.as_ref().map(|p| p.by.clone()),
             // the queue knows the link, not the registry: the `runners/list` handler fills it in
             link: None,

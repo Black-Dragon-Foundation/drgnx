@@ -18,6 +18,7 @@
 //! One owner, no waits on the machine: one thread reads frames, the loop handles them, the events of `serve`'s own
 //! threads and ticks, and every call that may block runs on a blocking class and comes back as an event ([`calls`]).
 
+pub mod account;
 mod act;
 mod admission;
 pub mod admit;
@@ -1041,18 +1042,14 @@ impl<W: Write + 'static> Serve<W> {
                 })
             }
             Frame::Bye { .. } => {
-                self.send(&Frame::Bye {
-                    why: "the hub said bye".into(),
-                });
+                self.send(&Frame::bye("the hub said bye"));
                 Next::Stop
             }
             Frame::Pong { .. } | Frame::Unknown => Next::Go,
             // the role and the keys come before the hello: its `hello-ok` carries the ceiling they give
             Frame::Machine { role, sizing } => self.machine(b2, role, *sizing),
             _ if !self.hello => {
-                self.send(&Frame::Bye {
-                    why: "hello first".into(),
-                });
+                self.send(&Frame::bye("hello first"));
                 Next::Stop
             }
             Frame::Probe => self.probe_result(),
@@ -1189,9 +1186,10 @@ impl<W: Write + 'static> Serve<W> {
 
     fn hello(&mut self, b: &saman::Blocking, version: u32, hub_id: &str) -> Next {
         if hub_id != self.cfg.hub_id {
-            self.send(&Frame::Bye {
-                why: format!("this serve is hub {}'s, not {hub_id}'s", self.cfg.hub_id),
-            });
+            self.send(&Frame::bye(format!(
+                "this serve is hub {}'s, not {hub_id}'s",
+                self.cfg.hub_id
+            )));
             return Next::Stop;
         }
         if version != PROTO_VERSION {
@@ -1227,9 +1225,7 @@ impl<W: Write + 'static> Serve<W> {
             |s, b, done| match done {
                 Ok(h) => s.helloed(b, h),
                 Err(e) => {
-                    s.send(&Frame::Bye {
-                        why: format!("the hello: {e}"),
-                    });
+                    s.send(&Frame::bye(format!("the hello: {e}")));
                     Next::Stop
                 }
             },

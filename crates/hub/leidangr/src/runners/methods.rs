@@ -193,6 +193,7 @@ pub async fn list<H: Host>(f: &H, _: &Caller, _: Empty) -> Result<Runners, Error
     Ok(Runners {
         runners,
         at: Some(at),
+        local_off: None,
     })
 }
 

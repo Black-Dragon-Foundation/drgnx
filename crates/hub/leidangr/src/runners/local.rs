@@ -118,6 +118,8 @@ pub struct LocalRunner {
     heavy_until: AtomicU64,
     /// The jobs that started here on battery because `battery_ok` allowed it.
     battery_runs: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// The other runner that has this account now ([`LocalRunner::set_account_taken`]).
+    account_taken: std::sync::Mutex<Option<String>>,
 }
 
 impl LocalRunner {
@@ -190,6 +192,24 @@ impl LocalRunner {
         })
     }
 
+    /// Another runner has this machine's account (WHO: its folder, its hub, its process), so this hub's own runner does not
+    /// start; none: it may start. A copy of its link's fact, which the queue's owner writes with it
+    /// (`Queue::account_taken_in`): `status` reads it while the owner is busy.
+    pub(in crate::runners) fn set_account_taken(&self, who: Option<String>) {
+        *saman::lock(&self.account_taken) = who;
+    }
+
+    /// Why this hub's own runner is off while another runner has the account, with what to do, as the typed state that
+    /// `status`, `doctor`, `jobs` and the runner list show; none while it is not so.
+    pub fn account_taken(&self) -> Option<runstav::methods::hub::Degraded> {
+        let who = saman::lock(&self.account_taken).clone()?;
+        Some(runstav::methods::hub::Degraded {
+            part: "runners/local".to_string(),
+            kind: "account-taken".to_string(),
+            why: sleipnir::serve::account::taken_text(super::queue::LOCAL, &who),
+        })
+    }
+
     /// The laptop-only mode until UNTIL (unix seconds), none to end it now.
     pub fn set_heavy_until(&self, until: Option<u64>) {
         self.heavy_until
@@ -236,6 +256,7 @@ impl LocalRunner {
             jobs_on: AtomicBool::new(true),
             heavy_until: AtomicU64::new(0),
             battery_runs: Default::default(),
+            account_taken: Default::default(),
         }
     }
 

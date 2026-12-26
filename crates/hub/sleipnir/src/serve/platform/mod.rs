@@ -292,6 +292,11 @@ pub trait Platform: Send + Sync {
     fn limits(&self, b: &saman::Blocking, role: MachineRole) -> Limits;
     /// This boot (empty when it can't be read).
     fn boot_id(&self, b: &saman::Blocking) -> String;
+    /// The account's own runtime folder, where the lock of the account's one runner is ([`super::account`]); none: this OS
+    /// has no such folder, and nothing keeps a second runner off the account.
+    fn account_dir(&self, _b: &saman::Blocking) -> Option<std::path::PathBuf> {
+        None
+    }
     /// The runner contract: the facts, or every item missing with its fix.
     fn contract(&self, b: &saman::Blocking) -> Result<Facts, Vec<Missing>>;
     /// Whether attempts outlive the link (Linux: linger).

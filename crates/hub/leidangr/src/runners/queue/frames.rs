@@ -309,7 +309,7 @@ impl Queue {
             | LinkEvent::LogGap { runner, .. }
             | LinkEvent::Clock { runner, .. }
             | LinkEvent::Lost { runner, .. }
-            | LinkEvent::Bye { runner } => runner,
+            | LinkEvent::Bye { runner, .. } => runner,
         };
         if let Some(r) = st.runners.get_mut(heard) {
             r.heard_at = Some(now);
@@ -369,7 +369,7 @@ impl Queue {
                 tracing::info!("runners: {runner}: the link is lost ({why})");
                 self.link_lost(b, st, &runner, now, &mut out);
             }
-            LinkEvent::Bye { runner } => self.link_lost(b, st, &runner, now, &mut out),
+            LinkEvent::Bye { runner, .. } => self.link_lost(b, st, &runner, now, &mut out),
             LinkEvent::Frame {
                 runner,
                 link,

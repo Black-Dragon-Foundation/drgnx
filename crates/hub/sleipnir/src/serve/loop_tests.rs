@@ -86,11 +86,15 @@ fn start(d: &Path, fake: Fake) -> Hub {
 
 /// [`start`], with the owner's watchdog saying to SAY.
 fn start_said(d: &Path, fake: Fake, say: calls::Say) -> Hub {
+    start_cfg(cfg(d), fake, say)
+}
+
+/// [`start_said`] on CFG.
+fn start_cfg(cfg: Config, fake: Fake, say: calls::Say) -> Hub {
     let (to, rx) = mpsc::channel();
     let (out_tx, out_rx) = mpsc::channel();
     let (frames_tx, from) = mpsc::channel();
     let (ended_tx, ended) = mpsc::channel();
-    let cfg = cfg(d);
     let input = ChanRead {
         rx,
         buf: vec![],
@@ -352,6 +356,92 @@ fn a_second_serve_waits_for_the_first_and_says_so() {
             new.next(b, "the second hello-ok", hello_ok);
         }
         new.close(b);
+    })
+    .unwrap();
+}
+
+/// [D] A hub hands its runner over: the old `serve` still holds the account for some time. The new `serve` of the same
+/// hub is no second runner, also when its folder is named through a link: it says that it waits, and it starts when the
+/// old one has ended.
+#[test]
+fn the_next_serve_of_a_hub_waits_while_the_old_one_still_has_the_account() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (run, root) = (d.path().join("run"), d.path().join("root"));
+        for made in [&run, &root] {
+            eitri::fs::create_dir_all(b, made).unwrap();
+        }
+        let (by_link, root) = (
+            d.path().join("by-link"),
+            eitri::fs::canonicalize(b, &root).unwrap(),
+        );
+        eitri::fs::symlink(b, &root, &by_link).unwrap();
+        let lock = run.join(super::account::LOCK);
+        let old = eitri::claim::take_alone(b, &lock).unwrap();
+        let word = serde_json::json!({"pid": 7, "state": "ending",
+            "of": {"hub": "hubA", "root": root}});
+        eitri::replace_file(b, &lock.with_extension("json"), word.to_string().as_bytes()).unwrap();
+        let by_link = Config {
+            root: by_link,
+            ..cfg(d.path())
+        };
+        let new = start_cfg(by_link, Fake::new(run), Box::new(|_| {}));
+        new.hello();
+        let said = new.next(b, "the word that it waits, before its hello-ok", |f| {
+            if matches!(f, Frame::HelloOk { .. } | Frame::Bye { .. }) {
+                return Some(format!("it did not wait: {f:?}"));
+            }
+            waits(f)
+        });
+        assert!(said.contains("process 7, ending"), "{said}");
+        drop(old);
+        new.next(b, "the hello-ok", |f| {
+            matches!(f, Frame::HelloOk { .. }).then_some(())
+        });
+        new.close(b);
+    })
+    .unwrap();
+}
+
+/// [D] The runner of a second hub is refused at once: its `bye` names the first one's folder, its exit status says that no
+/// one starts it again, and it leaves no wait behind. So the first hub's restart gets the account back, and the second one
+/// is refused as before.
+#[test]
+fn a_refused_runner_does_not_take_the_account_while_the_first_one_restarts() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path().join("run");
+        let first = || {
+            let hub = start(d.path(), Fake::new(run.clone()));
+            hub.hello();
+            hub.next(b, "the first runner's hello-ok", |f| {
+                matches!(f, Frame::HelloOk { .. }).then_some(())
+            });
+            hub
+        };
+        let refused = || {
+            let other = Config {
+                root: d.path().join("root-b"),
+                ..cfg(d.path())
+            };
+            // no hello: a serve that is refused may have ended before the hub writes
+            let hub = start_cfg(other, Fake::new(run.clone()), Box::new(|_| {}));
+            let who = hub.next(b, "the second runner's bye", |f| match f {
+                Frame::Bye { account, .. } => Some(account.clone()),
+                _ => None,
+            });
+            let who = who.expect("a bye that names the account's runner");
+            let folder = d.path().join("root").display().to_string();
+            assert!(who.contains(&format!("{folder} ")), "{who}");
+            let rc = saman::recv_timeout(b, &hub.ended, WAIT).expect("the refused serve ended");
+            assert_eq!(rc, super::account::TAKEN_RC);
+        };
+        let one = first();
+        refused();
+        one.close(b);
+        let again = first();
+        refused();
+        again.close(b);
     })
     .unwrap();
 }

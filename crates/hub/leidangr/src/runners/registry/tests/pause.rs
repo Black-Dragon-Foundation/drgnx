@@ -44,6 +44,35 @@ fn a_pause_is_kept_in_the_runners_record_and_resume_takes_it_away() {
     .unwrap();
 }
 
+// [D] the rig: another hub's runner has the account of r1. The hub does not dial r1 again by itself; the row says who has
+// the account and what to do, and `runner resume r1` links it again
+#[test]
+fn a_runner_whose_account_is_taken_is_linked_again_only_when_the_user_asks() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            let who = "the runner in /other/runner of hub hub, process 7, serving";
+            *saman::lock(&r.refused_serve) =
+                Some(crate::runners::registry::budgeted::Refused::Taken(who));
+            r.reg.connect(&r.rec).await.unwrap();
+            let row = || async { r.reg.list().await.unwrap().remove(0) };
+            let said = row().await.account_taken.expect("the row says why");
+            assert!(
+                said.contains(who) && said.contains("drgnx runner resume r1"),
+                "{said}"
+            );
+            assert!(
+                !r.q.needs_redial("r1").await.unwrap(),
+                "it is dialled again by itself"
+            );
+            r.reg.resume("r1").await.unwrap();
+            until_ready(&r.q).await;
+            assert_eq!(row().await.account_taken, None);
+        })
+    })
+    .unwrap();
+}
+
 // [D] the rig: this machine's switches are kept in its own record (`local`), never in the job store; the list of runners
 // does not show it; a new hub's local runner seeded from that record has the switches as the user left them, and
 // `runner pause local` is the same fact as `runner switch --jobs off`

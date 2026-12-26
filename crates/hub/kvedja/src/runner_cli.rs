@@ -2451,6 +2451,23 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         );
     }
 
+    // [D] pure: a runner whose account another drgnx runner has says so with the hub's words, and so does this machine's
+    // own runner, which is no row: also when the list has no runner
+    #[test]
+    fn the_list_says_that_another_runner_has_the_account() {
+        let why = "this account already has a drgnx runner (the runner in /other of hub hub, process 7, serving)";
+        let mut r = runner("desktop", "unreachable");
+        r["account_taken"] = json!(why);
+        for (list, whose) in [
+            (json!({"runners": [r]}), ""),
+            (json!({"runners": [], "local_off": why}), "this machine: "),
+        ] {
+            let text = format_list(&list);
+            let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(flat.contains(&format!("{whose}{why}")), "{text}");
+        }
+    }
+
     // [D] pure: `runner upgrade` copies the bundle and `runner check` runs the checks of an add on the host, so each may take
     // as long as an add; a call that changes a word at the hub is quick
     #[test]

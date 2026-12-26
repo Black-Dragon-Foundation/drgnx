@@ -913,7 +913,7 @@ mod tests {
                 }),
                 watch: Some("inotify_init1: Too many open files".into()),
             },
-            Frame::Bye { why: "done".into() },
+            Frame::bye("done"),
         ]
     }
 
