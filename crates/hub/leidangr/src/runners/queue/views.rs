@@ -1002,20 +1002,15 @@ impl Queue {
                 })
                 .collect()
         };
-        // the filesystem's allocation, and the alarm when little of it is left (no job waits for it: forseti's space rules
-        // are off)
+        // the filesystem's allocation: no shortage and no wait comes from it
         let notes_of = |name: &str| -> Vec<String> {
             let mut notes: Vec<String> = disks
                 .iter()
                 .filter(|d| d.machine == name)
                 .filter_map(|d| d.btrfs_unallocated)
-                .flat_map(|b| {
+                .map(|b| {
                     let gib = b as f64 / (1u64 << 30) as f64;
-                    let mut v = vec![format!("btrfs: {gib:.1} GiB unallocated")];
-                    if b < 4 << 30 {
-                        v.push("ALARM: btrfs has under 4 GiB unallocated".to_string());
-                    }
-                    v
+                    format!("btrfs: {gib:.1} GiB unallocated")
                 })
                 .collect();
             // the parts of build results, each with its size and idle time
@@ -1047,6 +1042,10 @@ impl Queue {
         // own (the allocator design, 5.6, F9)
         let line_of = |name: &str, r: Option<&Remote>| -> MachineLine {
             let mut notes: Vec<String> = Self::low_disk(st, name, now).into_iter().collect();
+            if name != LOCAL {
+                let taken = r.and_then(|r| r.link.account());
+                notes.extend(taken.map(|who| sleipnir::serve::account::taken_text(name, who)));
+            }
             notes.extend(notes_of(name));
             let on: Vec<(&String, &OnMachine)> = st.on_runner_figures(name);
             let rd = r.and_then(|r| r.ready.as_ref());
@@ -1075,6 +1074,9 @@ impl Queue {
         local.running += running.len() as u32;
         local.jobs_off = !self.local.jobs_on();
         local.notes.extend(st.guards.values().cloned());
+        local
+            .notes
+            .extend(self.local.account_taken().map(|d| d.why));
         lines.push(local);
         for (name, r) in st.runners.iter().filter(|(n, _)| n.as_str() != LOCAL) {
             lines.push(line_of(name, Some(r)));

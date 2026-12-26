@@ -387,7 +387,7 @@ impl Link {
 
     /// `bye`, its answer, and the process's end.
     fn bye(mut self) {
-        self.send(&Frame::Bye { why: "test".into() });
+        self.send(&Frame::bye("test"));
         self.next("bye", |f| matches!(f, Frame::Bye { .. }).then_some(()));
         self.wait_exit();
     }
@@ -761,93 +761,101 @@ mod serve {
     }).unwrap();
     }
 
-    /// [C] Two hubs share one runner root and prefix. Neither removes the other's containers or job folders; each
-    /// removes its own ended ones; each lists only its own attempts; a running job of one writes no reservation file
-    /// while the other admits.
+    /// [C] One account has one runner: while a hub's `serve` lives, the `serve` of another hub, with a runner folder of its
+    /// own, does not start. It says who has the account, and its process ends. The first one's running job goes on. When the
+    /// first `serve` is killed, the lock is free at once: the other one starts, and touches nothing of the first one's.
+    /// Then the first hub's next `serve` takes its job up again. A running job writes no reservation file.
     #[test]
     #[ignore = "fleet"]
-    fn two_hubs_on_one_runner_never_clean_each_other() {
+    fn a_second_hub_is_refused_until_the_first_ones_serve_has_ended() {
         saman::entry(|b2| {
-        let (r1, prefix) = ("r1", "fstw");
-        let root = root(b2, r1, "fs-two", &[BUNDLE]);
-        let img = image(b2, r1);
-        let exists = |what: &str| sh_status(b2, r1, what).0;
-        let ctr = |name: &str| format!("podman container exists {prefix}-{name}");
-        let mut a = Link::open(b2, r1, &root, BUNDLE, "hubA", prefix);
-        a.hello();
-        let (a1, a2) = (jr("a1", 3), jr("a2", 4));
-        a.offer(&a1, PARKED);
-        a.offer(&a2, "echo a2");
-        a.start(&a1, &img);
-        a.log_until("a1", "started\n");
-        a.start(&a2, &img);
-        assert_eq!(verdict(&a.finished(&a2)), "Pass");
-        // A's a2 is finished, not collected, and old; and an ended container of each hub, with the shared prefix
-        sh(b2,
-            r1,
-            &format!("touch -d '2 days ago' {root}/jobs/a2.1/attempt.json"),
-        );
-        sh(b2,
-            r1,
-            &format!(
-                "podman create -q --name {prefix}-za --label drgnx.runner=hubA {img} true >/dev/null && \
-             podman create -q --name {prefix}-zb --label drgnx.runner=hubB {img} true >/dev/null"
-            ),
-        );
-        assert!(
-            !exists("test -e $XDG_RUNTIME_DIR/forseti"),
-            "A's running job wrote a reservation file"
-        );
+            let (r1, prefix) = ("r1", "fstw");
+            let root_a = root(b2, r1, "fs-two", &[BUNDLE]);
+            let root_b = root(b2, r1, "fs-two-b", &[BUNDLE]);
+            let img = image(b2, r1);
+            let exists = |what: &str| sh_status(b2, r1, what).0;
+            let ctr = |name: &str| format!("podman container exists {prefix}-{name}");
+            let mut a = Link::open(b2, r1, &root_a, BUNDLE, "hubA", prefix);
+            a.hello();
+            let a1 = jr("a1", 3);
+            a.run(&a1, &img, PARKED);
+            a.log_until("a1", "started\n");
+            // an ended container of each hub, with the shared prefix
+            sh(
+                b2,
+                r1,
+                &format!(
+                    "podman create -q --name {prefix}-za --label drgnx.runner=hubA {img} true >/dev/null && \
+                     podman create -q --name {prefix}-zb --label drgnx.runner=hubB {img} true >/dev/null"
+                ),
+            );
+            assert!(
+                !exists("test -e $XDG_RUNTIME_DIR/forseti"),
+                "A's running job wrote a reservation file"
+            );
 
-        let mut b = Link::open(b2, r1, &root, BUNDLE, "hubB", prefix);
-        let (_, attempts, _) = b.hello();
-        assert!(attempts.is_empty(), "B lists A's attempts: {attempts:?}");
-        let b1 = jr("b1", 5);
-        b.run(&b1, &img, "echo b1");
-        assert_eq!(verdict(&b.finished(&b1)), "Pass");
-        b.send(&Frame::Done { r: b1 });
-        // frames are handled in order: the pong comes after `done`'s cleanup
-        b.send(&Frame::Ping {
-            at: 777,
-            ms: 777_000,
-        });
-        b.next("the pong after B's cleanup", |f| {
-            matches!(f, Frame::Pong { at: 777, ms: 777_000, now_ms, .. } if *now_ms > 0)
-                .then_some(())
-        });
-        b.bye();
-        // B cleaned its own and nothing of A's
-        assert!(!exists(&ctr("zb")), "B's ended container stayed");
-        assert!(
-            !exists(&format!("test -e {root}/jobs/b1.1")),
-            "B's collected folder stayed"
-        );
-        assert!(exists(&ctr("za")), "B removed A's ended container");
-        assert!(exists(&ctr("a1_1")), "B removed A's running container");
-        assert!(exists(&format!("test -e {root}/jobs/a1.1")));
-        assert!(
-            exists(&format!("test -e {root}/jobs/a2.1")),
-            "B removed A's old folder"
-        );
+            let mut b = Link::open(b2, r1, &root_b, BUNDLE, "hubB", prefix);
+            let said = b.next("the word that B does not start", |f| match f {
+                Frame::Bye { account, .. } => Some(account.clone()),
+                Frame::HelloOk { .. } => Some(Some("it started".into())),
+                _ => None,
+            });
+            let said = said.expect("a bye that names the account's runner");
+            assert!(
+                said.contains(&format!("{root_a} ")) && said.contains("hubA"),
+                "{said}"
+            );
+            b.wait_exit();
+            let ended = b.child.wait().unwrap();
+            assert!(!ended.success(), "B's serve ended as if it had worked");
+            drop(b);
+            assert!(exists(&ctr("a1_1")), "A's running job went");
 
-        // A's job ends: A cleans its own
-        release(b2, r1, prefix, "a1");
-        assert_eq!(verdict(&a.finished(&a1)), "Pass");
-        a.next("state after A's cleanup", |f| {
-            matches!(f, Frame::State { .. }).then_some(())
-        });
-        assert!(!exists(&ctr("za")), "A's ended container stayed");
-        assert!(
-            !exists(&format!("test -e {root}/jobs/a2.1")),
-            "A's old folder stayed"
-        );
-        assert!(
-            exists(&format!("test -e {root}/jobs/a1.1")),
-            "A's uncollected folder went"
-        );
-        a.send(&Frame::Done { r: a1 });
-        a.bye();
-    }).unwrap();
+            // killed, never told: the kernel frees the lock
+            sh(
+                b2,
+                r1,
+                &format!("pkill -KILL -f '[s]leipnir serve --root {root_a} '"),
+            );
+            drop(a);
+            let mut b = Link::open(b2, r1, &root_b, BUNDLE, "hubB", prefix);
+            let (_, attempts, _) = b.hello();
+            assert!(attempts.is_empty(), "B lists A's attempts: {attempts:?}");
+            let b1 = jr("b1", 5);
+            b.run(&b1, &img, "echo b1");
+            assert_eq!(verdict(&b.finished(&b1)), "Pass");
+            b.send(&Frame::Done { r: b1 });
+            // frames are handled in order: the pong comes after `done`'s cleanup
+            b.send(&Frame::Ping {
+                at: 777,
+                ms: 777_000,
+            });
+            b.next("the pong after B's cleanup", |f| {
+                matches!(f, Frame::Pong { at: 777, ms: 777_000, now_ms, .. } if *now_ms > 0)
+                    .then_some(())
+            });
+            b.bye();
+            assert!(!exists(&ctr("zb")), "B's ended container stayed");
+            assert!(exists(&ctr("za")), "B removed A's ended container");
+            assert!(exists(&ctr("a1_1")), "B removed A's running container");
+
+            let mut a = Link::open(b2, r1, &root_a, BUNDLE, "hubA", prefix);
+            let (_, attempts, _) = a.hello();
+            assert_eq!(attempts.len(), 1, "{attempts:?}");
+            a.send(&Frame::Attach {
+                r: a1.clone(),
+                log_offset: 0,
+            });
+            release(b2, r1, prefix, "a1");
+            assert_eq!(verdict(&a.finished(&a1)), "Pass");
+            a.next("state after A's cleanup", |f| {
+                matches!(f, Frame::State { .. }).then_some(())
+            });
+            assert!(!exists(&ctr("za")), "A's ended container stayed");
+            a.send(&Frame::Done { r: a1 });
+            a.bye();
+        })
+        .unwrap();
     }
 
     /// [C] A new hub's `serve` (another bundle) keeps the old bundle while an attempt the old one started still runs

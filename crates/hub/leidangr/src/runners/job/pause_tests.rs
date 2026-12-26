@@ -251,6 +251,7 @@ fn resume_thaws_a_user_freeze_and_refuses_a_load_freeze() {
             need_mib: 1,
             signal: None,
             pct: 0,
+            disk_mbs: None,
         },
     };
     assert!(transition(&j, &Event::Resumed, &ctx(400)).is_err());

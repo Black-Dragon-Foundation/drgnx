@@ -109,7 +109,8 @@ impl Registry {
         .await
     }
 
-    /// NAME takes jobs again, and its health check is due at once.
+    /// NAME takes jobs again, and its health check is due at once. One that did not start since another runner had its
+    /// account is started again.
     pub async fn resume(self: &Arc<Self>, name: &str) -> Result<wire::Runner, RegError> {
         let name = name.to_string();
         self.turn_bounded(&name.clone(), move |me| async move {
@@ -133,8 +134,14 @@ impl Registry {
             rec.paused = paused;
         }
         self.cfg.store.put(&rec).await.map_err(failed)?;
-        let told = self.cfg.queue.set_paused(name, rec.paused.is_some()).await;
+        let resumed = rec.paused.is_none();
+        let told = self.cfg.queue.set_paused(name, !resumed).await;
         self.kept_or_undone(&before, told).await?;
+        // the user asks for a runner whose account another one had: it is dialled now (this machine's own is started by
+        // `runners::here`, which the queue tells)
+        if resumed && name != LOCAL && self.account_taken(name).await? {
+            self.connect(&rec).await?;
+        }
         self.view(&rec).await
     }
 
@@ -206,12 +213,32 @@ impl Registry {
                 p.feature.as_str(),
                 p.on,
             )?;
+            me.offered(LOCAL, p.feature.as_str(), p.on).await?;
             me.cfg.store.put(&rec).await.map_err(failed)?;
             let told = me.cfg.queue.set_local_features(rec.enabled.clone()).await;
             me.kept_or_undone(&before, told).await?;
             me.view(&rec).await
         })
         .await
+    }
+
+    /// Refuses FEATURE turned ON where runner NAME can never offer it: `nested-containers` with a runner folder that mounts
+    /// no overlay, as its last probe said. The other reasons of a machine may be gone before its next probe, so they
+    /// are told by the job that waits. A runner not probed yet is not refused.
+    pub(super) async fn offered(
+        &self,
+        name: &str,
+        feature: &str,
+        on: bool,
+    ) -> Result<(), RegError> {
+        let facts = self.cfg.queue.runner_facts(name).await.map_err(owner)?;
+        let no = format!("{feature}-no:overlay");
+        if on && facts.is_some_and(|f| f.features.contains(&no)) {
+            return Err(super::refused(format!(
+                "{name} cannot run a job with {feature}: the file system of its runner folder mounts no overlay, and what such a job gets read-only needs one; the folder must be on a file system that overlay mounts (btrfs, xfs, ext4)"
+            )));
+        }
+        Ok(())
     }
 
     /// What the user set on runner NAME, from its record to the queue's copy, as the hub starts (in NAME's turn, so a

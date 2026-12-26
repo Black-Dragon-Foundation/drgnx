@@ -160,6 +160,9 @@ pub struct FrozenInfo {
     /// A priority freeze: for a waiting head of this priority (the priority-room design, 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_prio: Option<forseti::Priority>,
+    /// A freeze for the disk: the disk work of the attempt then, MB/s; none: another freeze, or it was not measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_mbs: Option<u64>,
 }
 
 /// One artifact a runner holds, in its `inventory`: the project it was built for, its key, its variant (artifact
@@ -815,6 +818,9 @@ pub enum Frame {
         /// pressure, or the user's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         for_prio: Option<forseti::Priority>,
+        /// A freeze for the disk: the disk work of the attempt then, MB/s; none: another freeze, or it was not measured.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disk_mbs: Option<u64>,
     },
     /// runner → hub: the runner's controller thawed the attempt it froze; it was frozen FROZEN_MS in all. Frozen time is
     /// not run time: the hub adds it to the attempt's time box.
@@ -1072,6 +1078,10 @@ pub enum Frame {
     Bye {
         #[serde(default)]
         why: String,
+        /// This `serve` did not start, since another runner has the account: that one's folder, hub and process. The hub
+        /// dials it again only when the user asks. None: any other end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
     },
 
     /// A frame a newer peer sends that this side doesn't know.
@@ -1080,6 +1090,14 @@ pub enum Frame {
 }
 
 impl Frame {
+    /// A clean end, for WHY.
+    pub fn bye(why: impl Into<String>) -> Frame {
+        Frame::Bye {
+            why: why.into(),
+            account: None,
+        }
+    }
+
     /// The `units` answer of a listing: TEXT, or ERR when the command could not run.
     pub fn units_listed(r: JobRef, text: String, err: Option<String>) -> Frame {
         Frame::Units {

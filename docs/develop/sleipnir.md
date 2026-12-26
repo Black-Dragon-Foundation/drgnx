@@ -118,10 +118,10 @@ host (the user's call) makes systemd do it again.
 
 ## Two schedulers on one machine
 
-jobq and a runner, or two hubs, can share a machine. No file is shared between them (the allocator design, step 8):
-another program's memory counts only through the lower `MemAvailable` that the controller reads, and each `serve`
-admits on its own controller's `state` frame. The hub's own machine runs a `serve` as well, so the hub has no admission
-of its own.
+jobq and a runner can share a machine, and so can the runners of two accounts. No file is shared between them (the
+allocator design, step 8): another program's memory counts only through the lower `MemAvailable` that the controller
+reads, and each `serve` admits on its own controller's `state` frame. The hub's own machine runs a `serve` as well, so the
+hub has no admission of its own. One account has one runner ("One runner for each account").
 
 **Process start times (`linux::procstart`).** A process is the one that a record names only while its start time
 matches (`alive(pid, start_time)`, by `/proc/<pid>/stat` field 22, so a reused pid does not match). On a Mac the start
@@ -276,7 +276,7 @@ exactly this set (`RunnerMounts`), nothing else:
 
 | Mount | Inside | Mode |
 |---|---|---|
-| the source: the slot, through the attempt's own layer (`linux::overlay`), or a writer's private copy | `rw` from the runner's own mount point `tree.work.mnt` ("The job's own mounts"; `rw,Z` for a `writes_tree` copy; `ro,z` with no layer) |
+| the source: the slot, through the attempt's own layer (`linux::overlay`), or a private copy (a writer's, or any job's where no overlay mounts) | `rw` from the runner's own mount point `tree.work.mnt` ("The job's own mounts"; `rw,Z` for a private copy; `ro,z` with no layer) |
 | each output the stage's preset declares | `/work/DIR/PATH` where the tool writes it whatever its point, for a layer and for a private copy alike (`forseti::outputs::contract`; an `Env` point's variable is set to that path); none for a stage with no outputs | `rw,Z` |
 
 **The job's own mounts** (`linux::ownmount`; fix/c53-volatile, the user's option B of 2026-12-22). Every writable layer
@@ -356,6 +356,27 @@ log saying which. The layer counts in the attempt folder's growth, so the disk w
 (`disk-cap`, `disk::over_cap`) whatever the free space. Removal opens folders left at mode 0 and removes the kernel's
 `work/work` (a sub-uid's, mode 0, in a rootless overlay) with `podman unshare rm -r`. Checked on podman 6.2.0,
 rootless, SELinux enforcing.
+
+**No overlay on this file system** (`Platform::tree_layers`, `LaunchReq::layers`). The way of a job's tree has one order:
+the layer, else a copy that shares its blocks, else a plain copy. `serve` measures once whether an overlay mounts in the
+runner folder (`share::probe`, the probe of the output folders); a probe that failed is no answer, and the job then takes
+the layer. With no overlay `checkout` gives each job a copy of the slot (`slot::private_copy` clones each file where the file
+system does, whatever the size: a tree is never left out), mounted `rw,Z` at `/work` as a `writes_tree` copy is, and the
+slot is free again at once. Nothing of it comes back: only `writes_tree` returns changes. The units listing runs in the same
+copy, so the job finds what the listing wrote. The report is read from the copy; one that came with the checkout is removed
+before the start. The copy is scratch of the attempt (`attempts::scratch`) and counts in the size of its folder, but not in its
+growth against `disk_gib`. A `cow` use has the same way (`UseMount::Copy`): `slot::own_copy` makes `cow/NAME/copy` in the
+attempt's folder from the committed artifact, cloned file by file or copied whatever its size, and it is mounted `rw,Z`
+where the overlay would be. It is complete or not there (made beside its place, then renamed), and the plan of the units
+listing and of the job find the same one. The artifact's folder is only read. The read-only views of a
+`nested-containers` job have no other way (a plain bind is one that the job can make writable): such a runner's probe says
+`nested-containers-no:overlay`, so the hub places no such job there (`forseti::place` gives the word as the waiting
+reason) and `Registry::offered` refuses `runner feature NAME nested-containers on`. Tests: `platform_tests::own_tree`,
+`a_report_that_came_with_the_attempts_copy_is_removed`,
+`a_cow_use_with_no_overlay_is_a_copy_that_leaves_the_artifact_unchanged`, `cow_leaves_the_artifact_unchanged`,
+`nested_containers_is_refused_where_the_runner_folder_mounts_no_overlay`; on mounted file systems, `fs_matrix`'s
+`an_own_copy_leaves_the_artifact_unchanged_on_*`.
+
 | each cache the suite declares | its own absolute path, never under `/work`, `/outputs`, `/tmp` or `/run/drgnx` | `rw,z` (jobs that run at once share a cache folder: `Z` would take its SELinux label from the others) |
 | `drgnx-key` | `/run/drgnx/key` | `ro,Z` |
 
@@ -1573,7 +1594,7 @@ does not parse.
 | `telemetry` | runner → hub | a batch for stream ID: the rate the runner settled on, the samples (`{at_ms, level, id, values}`) and the markers (`{at_ms, id, kind, detail}`) since the last batch, batched per 16 ms |
 | `telemetry-range` / `telemetry-ranged` | hub → runner / back | the stored history of a level between two epoch-ms times in `step_ms` points (0: as stored); the series (`{level, id, metric, points[{t, min, max, mean, last}]}`) and the markers |
 | `ping` / `pong` | both | every 10 s: `ping` has the sender's clock (`at`, s; `ms`, ms), `pong` echoes both and adds the answerer's `now_ms`, from which the hub reads the runner's clock; `slow` names its oldest call in flight; `watch` says why it has no file watches (absent: it has them) |
-| `bye` | both | a clean end: an EOF without it is `link-lost` |
+| `bye` | both | a clean end: an EOF without it is `link-lost`. From a runner that was refused, `account` names the runner that has the account ("One runner for each account") |
 
 **A key's value** (`KeyValue`, a `secrecy::SecretString`) has no `Clone`, and its `Debug` shows `<redacted>`.
 `Frame::loggable()`, the only form of a frame a log line takes, is `None` for a `key` frame. The value serializes only
@@ -1779,6 +1800,31 @@ kernel ends the lock with the process. The link's reader runs from the first mom
   the link's last word. A frame counts for the link from the moment its reader has it (`Serve::last_heard`), so a loop that stood
   still does not say "no frame" with one in its queue.
 
+### One runner for each account (`serve::account`)
+
+An account of a machine has one runner. The images of an account, its groups and its limits are one set, so two runners
+would remove each other's images and set each other's limits, also when each has a folder of its own.
+
+- **The lock.** After the lock of its folder, a `serve` takes the exclusive lock `drgnx-runner.lock` in the account's
+  runtime folder (`$XDG_RUNTIME_DIR`, else `/run/user/UID`; `Platform::account_dir`) and holds it for its life. There is
+  no other place for it: when the folder does not exist, the start ends with an error that names the folder and
+  `loginctl enable-linger`. A lock in the home folder or in `/tmp` would be a second lock, and two runners could each have
+  one. macOS has no such folder, so a Mac has no such lock: one hub for each account is a rule for the user there.
+- **Who has it.** The holder writes its hub and its folder beside the lock (`drgnx-runner.json`). Every hub has the same
+  id, so the folder tells two hubs apart. A folder has one name: the lock of the folder, which is taken first, refuses a
+  path with a link in it. An update keeps the folder: only `bin/<version>` in it changes.
+- **The next `serve` of the same hub waits** for the old one, as for the lock of the folder: a restart, an update, an
+  update back, or an old `serve` that still ends.
+- **Another hub's `serve` is refused at once.** Its `bye` has the holder in the field `account` (its folder, its hub, its
+  process), and its exit status is 3 (`account::TAKEN_RC`). It does not wait: a waiting hub would get the account when
+  the first hub starts again.
+- **The refused hub does not try again by itself.** It keeps the fact with the runner's link (`LinkFacts::account`), and
+  its other parts work. It tries again when it starts, or when the user runs `drgnx runner resume NAME`; the runner's row,
+  `drgnx jobs`, `drgnx status` and `drgnx doctor` name the holder and that command.
+- **Known limit.** A hub that starts, or whose user resumes the runner, in the moment in which the first hub's `serve`
+  starts again can get the account. The first hub is then the refused one, and says so.
+- **A hub for a test** needs a runtime folder of its own (`XDG_RUNTIME_DIR`), as a container has.
+
 ### The controller in serve (`serve::control_link`)
 
 `serve` keeps one `forseti::control::Ctl` (the allocator design, `docs/develop/forseti.md`) and runs the pure
@@ -1950,11 +1996,11 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   rows carry `read_only`), and every disk event after it (a job's end, an output commit) reports again until an offer is
   admitted (`Serve::health_owed`), so the hub ends its hold when a report says the disk is fine. The refused offer also arms
   the free-space check below: an idle runner has no disk event, and the check's report ends the hold there.
-- **Unallocated space and a network disk only tell.** `forseti::disk::SPACE_RULES_ACT` is off, so `FsReading::health` hands
-  admission no `unallocated` and no `network` (`DiskAlloc`, `DiskNetwork`), and no guard pass is forced by btrfs's
-  allocation. Unallocated is not free: a btrfs with much free space inside its chunks can have 0 unallocated, and a removal
-  does not always give a chunk back, so the rules would remove every cache again and hold jobs with no end. They must count
-  the free space inside the chunks before they act.
+- **Unallocated space and a network disk only tell.** `FsReading::health` hands admission the read-only flip alone, and no
+  guard pass reads btrfs's allocation. Unallocated is not free: a btrfs with much free space inside its chunks can have 0
+  unallocated, and a removal does not always give a chunk back. The free space that `df` gives counts the space inside the
+  chunks, and the guard's floors read it. `runner disk` shows the level (`ok`, `warn`, `low`), and the notice names the
+  command for the user.
 - **Sizes are read at the item's own events.** An item added with no bytes, and one a job used (`Register::touch`), is
   `Measuring` until `Register::measure` reads it (a job's end, a start, a new part), by its extent map
   (`eitri::tree_extents`: `FS_IOC_FIEMAP`, bounded by `ITEM_EXTENTS` and `ITEM_BUDGET`; a read that reaches a bound is
@@ -2120,8 +2166,7 @@ deadline for the window, and at its end reads the process group's work (`draugr:
 not is killed ("made no progress for N s"). A slow tool that works is never failed; the job's own time box is the only
 absolute bound. On macOS `group_work` reads the group from `proc_listpgrppids` and each member's CPU time and disk bytes
 from `proc_pid_rusage`; bytes of pipes and sockets are not counted there. A Mac stage's unit listing has the same kind
-of bound. In `serve::disk`, btrfs under 16 GiB would plan as if below the stop floor (the floor evictions are then ordered, as
-`df` doesn't show the shortage), but the rule is off (`forseti::disk::SPACE_RULES_ACT`); `apply` records `Evicted::freed` as the `df` change around each removal, and the
+of bound. `apply` records `Evicted::freed` as the `df` change around each removal, and the
 `Ratios` kept per kind scale what the quota counts a removal to give back. `plan_with` takes the merged set
 (`Pins::merged`) first, then build output idle over two hours. A read-only tree is made writable by its owner to be
 emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_evictions.freed` (migration 16).
@@ -2350,8 +2395,12 @@ memory free it holds starts and nothing more.
   A thaw, a stop or an end drops the steps of its job; a restarted `serve` starts the push again from the look, as nothing
   of it is stored.
 - **A full disk** (dedicated and away, `disk-freeze` in `jobs.sizing.control`): with two or more jobs that run and
-  `IoFullSystem` at `over` (70 %) for `windows` (15) windows, the first job of the rank is frozen and nothing goes to swap. It
-  goes on under `under` (40 %), or after `look` (5) windows in which the pressure did not fall by `fall` (10) points.
+  `IoFullSystem` at `over` (70 %) for `windows` (15) windows, one job is frozen and nothing goes to swap. It is the job with
+  the most disk work in all those windows (`Ctl::disk_work`, from the `io.stat` of its slice), of the jobs of the lowest
+  priority. Where the kernel counts no disk work for a slice (the user's slice has no `io` controller), it is the first job
+  of the rank. When no such job does 1 MB/s, another program fills the disk: nothing is frozen, and the count starts again.
+  The figure goes to the hub in `froze.disk_mbs` (`FrozenInfo.disk_mbs` in the hello list) and stays in the `control` record.
+  The job goes on under `under` (40 %), or after `look` (5) windows in which the pressure did not fall by `fall` (10) points.
 - **Starts beside a paused job.** While a job is frozen for memory, only a waiting job of a higher priority may start, by the
   usual start rule and priority room (`StateFrame::above`; the hub reads it in `control::holds_for`).
 - **The one-job kill** (present, no swap): the kill with the reason `evicted`, of the rank's first.
@@ -2374,7 +2423,8 @@ reclaim moved nothing) the room thaws its frozen jobs (each starts its cooldown)
 frees nothing holds the machine one window, not until `freeze-max` (choice A, the user 2026-12-21). A priority-frozen
 job thaws, in the reverse of the rank while the thaw rule holds, when no head of its freeze's priority or higher waits; at `freeze-max` it thaws whatever the memory, and its
 cooldown starts. The hub shows it as `FrozenWhy::Priority` ("paused by its runner for a waiting P1 job; …"), and a freeze for a
-pressure as `FrozenWhy::Control` ("paused by its runner: the memory was short …" or "… the disk was full of work …").
+pressure as `FrozenWhy::Control` ("paused by its runner: the memory was short …" or "… the disk was full of its work
+(180 MB/s) …").
 
 Each act is done first and written in the attempt's `control` record (`jobexec::Control`) once it took (a shed's
 `killed` is written before its kill: it says the kill was asked), and a paused or killed job is marked `disturbed`. No slice has `MemoryLow` (the kernel reclaims a job's page cache first, and a cap is a fixed
@@ -2451,8 +2501,8 @@ attempts whose record counts), whatever the reads say. `SystemHost` reads the co
 
 Job folders and old bundles are disk items: the disk guard (above) removes them through the register, by its policy.
 
-So two hubs on one runner, with one root and one prefix, never remove each other's containers or units, and an update
-keeps the old bundle while its attempts run.
+An account has one runner ("One runner for each account"), so no other hub's containers or units are in these lists. An
+update keeps the old bundle while its attempts run.
 
 ## bench
 
@@ -2546,7 +2596,7 @@ without `--no-default-features` for it.
 `tests/fleet_serve.rs` plays the hub over real SSH to a real `serve` in the fake fleet (`#[ignore = "fleet"]`,
 `test/runners/README.md`, "Fleet rows"), every row `[C]`: a new `serve` lists the running attempt after a cut
 channel and reattaches it; `serve` ends at `bye` and at an EOF and leaves nothing enabled, loaded or written outside
-its root; two hubs on one root and prefix never clean each other's; an update keeps the old bundle while its job runs;
+its root; a second hub on the account is refused at once and gets it when the first one's `serve` has ended; an update keeps the old bundle while its job runs;
 the log after a reconnect comes from the file by offset, byte for byte; linger is reported at every `hello`. The
 hub's `tests/fleet_runners.rs` `watchdog::a_spot_notice_requeues_at_once_with_no_strike` (`[C]`, `fleet.sh up
 --runners 1 --cloud MOCK`) runs a real watchdog on a fake runner against the mock's metadata for a seeded instance:

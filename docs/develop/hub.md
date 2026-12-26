@@ -533,7 +533,7 @@ then without podman, then by `podman info`'s checks; `gateway` is the running hu
 that is down, or reduced and still answers, read from the part's own state when asked (`runners`: `down`, the job store did
 not open or it ended while the hub ran, `disk`, the job store's writes wait for a saturated disk, and `settings`, the
 last settings that came to the jobs service do not read, so it goes on with the ones before;
-`runners/local`: `jobs-off`, the user's pause keeps every job off it; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
+`runners/local`: `jobs-off`, the user's pause keeps every job off it, and `account-taken`, another runner has this account; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
 [{kind, detail}]` (`no-model`, `embed-down`, `rerank`, `cpu-fallback`, `deny-list`); `jobs/list` and `jobs/status` are an error, not an empty list,
 when the job store cannot be read or the runners are down. `status.deny_list` (and `doctor --json`'s `deny_list`, a line of its text) is
 the state of the user's deny-list for the search, only while the file has a problem: `{state: "stopped"|"bypassed", problem, mark, holds}`.
@@ -585,7 +585,9 @@ restarts, with one WARN in the log and one `notice` event
   stdout are the control channel of the runner's session; the jobs service, whose child it is, holds no runner thread, no
   `serve-link` or `serve-telemetry` thread, and no GPU-probe library. After an end the supervisor starts it on a new
   session of the runner `local` (`Queue::set_session`); attempts run on in their units and come back through its
-  `hello-ok`. When the service ends, the child's stdin closes, and `serve` ends with the link. There is this one path:
+  `hello-ok`. A `serve` that is refused since another runner has the account (exit status 3) is no crash: the run
+  goes on without a process, `status` has `runners/local: account-taken`, and the next one starts at the service's next
+  start or at `runner resume local` (`Queue::local_asked`). When the service ends, the child's stdin closes, and `serve` ends with the link. There is this one path:
   `Hooks.doubles.platform` and the
   thread of `serve` on a double of the OS (`runners::here::double`) exist in test builds only (`test`, the `test-support`
   feature).
@@ -5719,7 +5721,7 @@ the highest effective
 priority) that no pull served for `head-wait` (three windows, 6 s; the one timer of this, `Deadline::HeadWait`) drains
 on ONE runner, the one where it finishes earliest (`forseti::finish_with`): only that runner hears `no-job` with
 `head.drain_here`; every other runner keeps its pulls (`Queue::tell_runners`). A runner's `admit` is answered with
-`start`; a `refuse` puts the job back with the runner's reason, for a check that no pull can know (see below). A refusal for busy threads, slot family or island (`Threads`, `State`, `IslandBusy`), for a full admission (`Busy`), for the lock or the disk, or for any other reason a runner names after it started the job is held per job and runner (`Remote::busy_held`) until a `finished` frame there, a newer `state` that fills again, a newer `state` that lets more in and covers the hold (`NoRoom` when its free memory for jobs covers the need, `DiskNeed` when the disk covers the need and its reserve above the stop floor, `DiskFloorStop` when the disk is back at the floor; a rise that stays below the need keeps the hold: the NoRoom loop of 2026-12-20 gave back jobs on each jitter of free memory, `runners::queue::tests::room_fit::`), a `disk` report that says the disk's state is over for `DiskReadOnly` and `DiskAlloc` (4 GiB or more unallocated), its `hello-ok` or link loss (a full admission also ends at the runner's next `admit`). With no hold, a job at once again was a loop at the speed of the link (the proof run ipf12 saw one job offered and refused many times in a second; `runners::queue::tests::busy_hold::`). A refusal for the machine's own state (`WaitReason::OnBattery`, `state_refusal`) is held per job and runner in `never_held`, as a refusal that never ends by itself is, but its class stays `Transient`: the job waits saying so, and the next job to that runner waits for the event that changes the state (a `state` that says another battery, a new link, a change of the machine's switches), never for a tick (proof run ipf5: 9029 offers in 3.5 minutes, `runners::queue::tests::state_hold::`). A job refused with any wait (`reason` set: before its
+`start`; a `refuse` puts the job back with the runner's reason, for a check that no pull can know (see below). A refusal for busy threads, slot family or island (`Threads`, `State`, `IslandBusy`), for a full admission (`Busy`), for the lock or the disk, or for any other reason a runner names after it started the job is held per job and runner (`Remote::busy_held`) until a `finished` frame there, a newer `state` that fills again, a newer `state` that lets more in and covers the hold (`NoRoom` when its free memory for jobs covers the need, `DiskNeed` when the disk covers the need and its reserve above the stop floor, `DiskFloorStop` when the disk is back at the floor; a rise that stays below the need keeps the hold: the NoRoom loop of 2026-12-20 gave back jobs on each jitter of free memory, `runners::queue::tests::room_fit::`), a `disk` report that says the disk is writable again for `DiskReadOnly`, its `hello-ok` or link loss (a full admission also ends at the runner's next `admit`). With no hold, a job at once again was a loop at the speed of the link (the proof run ipf12 saw one job offered and refused many times in a second; `runners::queue::tests::busy_hold::`). A refusal for the machine's own state (`WaitReason::OnBattery`, `state_refusal`) is held per job and runner in `never_held`, as a refusal that never ends by itself is, but its class stays `Transient`: the job waits saying so, and the next job to that runner waits for the event that changes the state (a `state` that says another battery, a new link, a change of the machine's switches), never for a tick (proof run ipf5: 9029 offers in 3.5 minutes, `runners::queue::tests::state_hold::`). A job refused with any wait (`reason` set: before its
 process started) was no start: the attempt goes back as `Requeue::Waited` and the job keeps its attempt number, so the next
 attempt is the same number (`runners::queue::tests::refused_hold::`). `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
 reads `offered` for a job that ran); `finished`, a lost link, a `hello` and a preemption go
@@ -6406,6 +6408,9 @@ minutes). `runners/upgrade` (`runner upgrade NAME`) stays as the override: it li
 again, and answers the copy's failure as its error. The old bundle goes at the runner's
 next cleanup (`serve::cleanup::plan`: older than its own and not in use). At the hub's start every record is linked in the background (`runners::methods::start`); one that can't be
 reached stays recorded and shows `not connected`, and `Registry::redial_lost` dials a lost link again on its backoff.
+A runner whose `bye` says that another runner has its account is not dialled again: its row has `account_taken`, a job
+that may go nowhere else waits with `Class::NeedsUser("drgnx runner resume NAME")`, and that command (or `runner check`)
+links it (docs/develop/sleipnir.md, "One runner for each account").
 The jobs service holds the links, so it runs that loop. In a test build, the service takes the folder of played runners
 that the hub would take; a release build has no such switch.
 Each change of a runner (`add`, `set`, `check`, `bench`, `pause`, `upgrade`, `remove`, a link at the start, a redial)
@@ -7496,7 +7501,9 @@ stage gets the same over the worktree, so a run never changes the tree whose key
 
 - **Writes stay in the attempt.** They never reach the frozen tree, another stage or the cache keys: a job's identity
   is still the tree's hash and the command. The layer is removed when the attempt is judged (job-exec on a runner,
-  `exec::finish` here); `writes_tree` (a private copy written in place, its changes returned) is unchanged.
+  `exec::finish` here); `writes_tree` (a private copy written in place, its changes returned) is unchanged. A runner
+  whose file system mounts no overlay gives the attempt a private copy in place of the layer (sleipnir.md, "A stage's own
+  layer").
 - **Declared outputs** (the preset's `[outputs.*]`: `target`, `node_modules`, `build`) ride in `Derived::outputs`
   (`check::plan_stage`, from the stage's preset; `outputs-pool = false` sets `unpooled`). A runner gives each one a
   folder (over the result that the job starts from, sleipnir.md "The results of builds") and mounts it inside the layer at its path under the stage's folder

@@ -4,7 +4,7 @@
 use super::*;
 
 /// [D] A btrfs with 0 bytes unallocated and much free space inside its chunks removes nothing and holds no job, also on a
-/// network disk and also a job that writes the disk hard (`forseti::disk::SPACE_RULES_ACT`).
+/// network disk.
 #[test]
 fn a_btrfs_with_nothing_unallocated_removes_nothing_and_holds_no_job() {
     saman::entry(|b| {
@@ -35,13 +35,11 @@ fn a_btrfs_with_nothing_unallocated_removes_nothing_and_holds_no_job() {
         s.guard_pass_now();
         let kept = eitri::fs::present(b, root.join("outputs/idle3h"));
         out.take();
-        let mut spec = crate::serve::tests_spec();
-        spec.derived.io_heavy = true;
         s.handle(
             b,
             Frame::Job {
                 r: jr(),
-                spec: Box::new(spec),
+                spec: Box::new(crate::serve::tests_spec()),
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
@@ -233,7 +231,7 @@ fn a_pass_makes_the_room_of_a_held_job_or_removes_nothing_for_it() {
     .unwrap();
 }
 
-/// [D] The work disk's health as the Linux platform reads it (a read-only flip, btrfs's unallocated bytes) is what admission
+/// [D] The work disk's health as the Linux platform reads it (a read-only flip) is what admission
 /// refuses for, and the refusal is followed at once by the `disk` frame that says it, so the hub holds the job until a report
 /// says the disk is fine. Every disk event after it (a job's end, an output commit) reports again while the refusal stands, and
 /// no timer does.

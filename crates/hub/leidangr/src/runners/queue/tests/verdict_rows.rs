@@ -272,6 +272,7 @@ fn a_frozen_attempt_that_passes_is_judged_by_its_own_rows() {
                 box_left_s: 3000,
                 by: None,
                 for_prio: None,
+                disk_mbs: None,
             };
             frame(&q, "r1", froze, 117);
             let frozen_ms = 1000;

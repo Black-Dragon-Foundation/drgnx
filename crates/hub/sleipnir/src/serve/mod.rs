@@ -18,6 +18,7 @@
 //! One owner, no waits on the machine: one thread reads frames, the loop handles them, the events of `serve`'s own
 //! threads and ticks, and every call that may block runs on a blocking class and comes back as an event ([`calls`]).
 
+pub mod account;
 mod act;
 mod admission;
 pub mod admit;
@@ -389,6 +390,8 @@ struct Prepared {
     dir: PathBuf,
     meta: Meta,
     src: villa::Result<PathBuf>,
+    /// [`platform::LaunchReq::layers`].
+    layers: bool,
     image: Option<String>,
     /// What the runner itself sets for the job.
     env: Vec<jord::ownvar::OwnVar>,
@@ -682,6 +685,10 @@ pub struct Serve<W: Write + 'static> {
     output_waits: BTreeSet<PathBuf>,
     /// A removal of the finished folders was asked while one ran: its end starts the next ([`Serve::remove_gone`]).
     gone_again: bool,
+    /// The lock of the account's one runner, held for this `serve`'s life ([`account`]); none where the OS has no folder
+    /// for it. It ends before the runner folder's: the next `serve` of this hub waits for that one, then finds this one
+    /// free.
+    account_lock: Option<starting::RootLock>,
     /// The lock of the runner folder for this hub, held for this `serve`'s life ([`starting`]).
     root_lock: starting::RootLock,
     /// When the link's reader last heard anything (a loop with a reader; none by hand): a loop that stood still has not
@@ -718,8 +725,15 @@ impl<W: Write + 'static> Serve<W> {
     pub fn end(mut self, b: &saman::Blocking) {
         // no sync: a stop without a reboot loses no page of the cache, and the reboot rule covers a reboot (a sync here
         // held the runner folder for minutes while the next serve waited, 2026-12-22)
-        self.root_lock.say(b, "ending");
+        for lock in self.locks() {
+            lock.say(b, "ending");
+        }
         self.net_stop(b);
+    }
+
+    /// The locks that this `serve` holds for its life.
+    fn locks(&self) -> impl Iterator<Item = &starting::RootLock> {
+        std::iter::once(&self.root_lock).chain(&self.account_lock)
     }
 
     /// When the link last said anything: as its reader heard it, else as the loop handled it.
@@ -768,7 +782,7 @@ impl<W: Write + 'static> Serve<W> {
             .map_err(|e| villa::Error::io(format!("{}: {e}", cfg.root.display())).with_source(e))?;
         // one serve per hub and runner folder (design decision 5): a second serve of this hub would take the first's
         // live work for dead work. The kernel ends the lock with the process, so a crash never leaves it held.
-        let root_lock = start.lock(b, &root_lock_of(&cfg.root, &cfg.hub_id), &|who| {
+        let root_lock = start.lock(b, &root_lock_of(&cfg.root, &cfg.hub_id), None, &|who| {
             format!(
                 "another serve of hub {} holds the runner folder {} ({who})",
                 cfg.hub_id,
@@ -776,6 +790,21 @@ impl<W: Write + 'static> Serve<W> {
             )
         })?;
         root_lock.say(b, "starting");
+        // one runner for each account, whatever its hub and folder: the images and the groups are the account's
+        let account_lock = match account::lock_in(b, platform.account_dir(b).as_deref())? {
+            None => None,
+            Some(lock) => {
+                let of = starting::Of {
+                    hub: cfg.hub_id.clone(),
+                    root: cfg.root.clone(),
+                };
+                let got = start.lock(b, &lock, Some(of), &|who| {
+                    account::taken_text(&cfg.name, who)
+                })?;
+                got.say(b, "starting");
+                Some(got)
+            }
+        };
         // the link may have ended while this one waited: the lock goes back before anything is done
         if !start.step("the machine") {
             return Err(link_gone());
@@ -803,6 +832,7 @@ impl<W: Write + 'static> Serve<W> {
             return Err(link_gone());
         }
         let mut s = Serve {
+            account_lock,
             root_lock,
             arrived: None,
             cfg: cfg.into(),
@@ -875,7 +905,9 @@ impl<W: Write + 'static> Serve<W> {
         // a timing job that ended while no `serve` ran (killed, a restart) gave nothing back: the work slice's CPUs
         // come back here, before anything else starts
         s.island_sync();
-        s.root_lock.say(b, "serving");
+        for lock in s.locks() {
+            lock.say(b, "serving");
+        }
         Ok(s)
     }
 
@@ -1041,18 +1073,14 @@ impl<W: Write + 'static> Serve<W> {
                 })
             }
             Frame::Bye { .. } => {
-                self.send(&Frame::Bye {
-                    why: "the hub said bye".into(),
-                });
+                self.send(&Frame::bye("the hub said bye"));
                 Next::Stop
             }
             Frame::Pong { .. } | Frame::Unknown => Next::Go,
             // the role and the keys come before the hello: its `hello-ok` carries the ceiling they give
             Frame::Machine { role, sizing } => self.machine(b2, role, *sizing),
             _ if !self.hello => {
-                self.send(&Frame::Bye {
-                    why: "hello first".into(),
-                });
+                self.send(&Frame::bye("hello first"));
                 Next::Stop
             }
             Frame::Probe => self.probe_result(),
@@ -1189,9 +1217,10 @@ impl<W: Write + 'static> Serve<W> {
 
     fn hello(&mut self, b: &saman::Blocking, version: u32, hub_id: &str) -> Next {
         if hub_id != self.cfg.hub_id {
-            self.send(&Frame::Bye {
-                why: format!("this serve is hub {}'s, not {hub_id}'s", self.cfg.hub_id),
-            });
+            self.send(&Frame::bye(format!(
+                "this serve is hub {}'s, not {hub_id}'s",
+                self.cfg.hub_id
+            )));
             return Next::Stop;
         }
         if version != PROTO_VERSION {
@@ -1227,9 +1256,7 @@ impl<W: Write + 'static> Serve<W> {
             |s, b, done| match done {
                 Ok(h) => s.helloed(b, h),
                 Err(e) => {
-                    s.send(&Frame::Bye {
-                        why: format!("the hello: {e}"),
-                    });
+                    s.send(&Frame::bye(format!("the hello: {e}")));
                     Next::Stop
                 }
             },

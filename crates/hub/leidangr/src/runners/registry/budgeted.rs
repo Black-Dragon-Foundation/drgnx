@@ -44,6 +44,8 @@ pub(super) enum Refused {
     Stderr(&'static str),
     /// With a `bye`, as a `serve` that another hub asks for.
     Bye(&'static str),
+    /// With a `bye` that names the runner that has the account.
+    Taken(&'static str),
 }
 
 /// A `serve` that takes its time to end: it says that its input ended, and ends once it is let go.
@@ -143,9 +145,16 @@ impl Transport for Budgeted {
                         drop(serve_rx);
                         (vec![], None)
                     }
-                    Refused::Bye(why) => {
+                    Refused::Bye(_) | Refused::Taken(_) => {
+                        let bye = match refused {
+                            Refused::Taken(who) => Frame::Bye {
+                                why: "refused".into(),
+                                account: Some(who.into()),
+                            },
+                            Refused::Bye(why) | Refused::Stderr(why) => Frame::bye(why),
+                        };
                         let mut w = FrameWriter::new(Vec::new());
-                        w.write(&Frame::Bye { why: why.into() }).unwrap();
+                        w.write(&bye).unwrap();
                         (w.into_inner(), Some(serve_rx))
                     }
                 };

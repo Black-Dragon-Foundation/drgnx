@@ -243,7 +243,7 @@ fn check(
         .features
         .iter()
         .filter(|f| !c.features.contains(f))
-        .cloned()
+        .map(|f| lacking(f, &c.features))
         .collect();
     if !missing.is_empty() {
         return Err((STAGE_FEATURES, WaitReason::Features(missing)));
@@ -442,11 +442,31 @@ pub fn pick_with(
     }
 }
 
-/// What a feature stands for, in the words a refusal uses: `kvm` is the device `/dev/kvm`.
+/// What stands between a feature and the word of a machine that says why it does not offer it (`FEATURE-no:WORD`).
+const NOT_OFFERED: &str = "-no:";
+
+/// What a machine with FEATURES lacks of the feature F: F, or F with the machine's own reason when it gives one.
+fn lacking(f: &str, features: &[String]) -> String {
+    features
+        .iter()
+        .find(|x| {
+            x.strip_prefix(f)
+                .is_some_and(|rest| rest.starts_with(NOT_OFFERED))
+        })
+        .map_or(f, String::as_str)
+        .to_string()
+}
+
+/// What a feature stands for, in the words a refusal uses: `kvm` is the device `/dev/kvm`, and `FEATURE-no:WORD` the
+/// feature with the machine's reason.
 pub fn feature_words(f: &str) -> String {
-    match f {
-        "kvm" => "/dev/kvm".to_string(),
-        other => other.to_string(),
+    match (f, f.split_once(NOT_OFFERED)) {
+        ("kvm", _) => "/dev/kvm".to_string(),
+        (_, Some((name, "overlay"))) => {
+            format!("{name} (the file system of its runner folder mounts no overlay)")
+        }
+        (_, Some((name, word))) => format!("{name} ({word})"),
+        (other, None) => other.to_string(),
     }
 }
 
@@ -772,6 +792,33 @@ mod tests {
         benched.features = keys(&["kvm", "gpu"]);
         benched.state = RunnerState::Benched("x".into());
         assert_eq!(why_missing(&j, &[benched, lap], &ctx()), None);
+    }
+
+    /// [D] pure: a machine that says why it does not offer a feature (`FEATURE-no:WORD`) has its reason in the job's waiting
+    /// text; the reason of one feature is not read as another's.
+    #[test]
+    fn why_names_the_reason_a_machine_gives() {
+        let mut j = job("j", Priority::P3, 0);
+        j.spec.features = keys(&["nested-containers"]);
+        let mut desk = cand("desktop", RunnerTrust::Mine);
+        let why = |c: &Candidate| why_missing(&j, std::slice::from_ref(c), &ctx());
+        for (features, want) in [
+            (vec![], "desktop: no nested-containers"),
+            (
+                vec!["nested-containers-no:subuid"],
+                "desktop: no nested-containers (subuid)",
+            ),
+            (
+                vec!["nested-containers-no:overlay"],
+                "desktop: no nested-containers (the file system of its runner folder mounts no overlay)",
+            ),
+            (vec!["nested-no:x"], "desktop: no nested-containers"),
+        ] {
+            desk.features = keys(&features);
+            assert_eq!(why(&desk).as_deref(), Some(want));
+        }
+        desk.features = keys(&["nested-containers"]);
+        assert_eq!(why(&desk), None);
     }
 
     #[test]

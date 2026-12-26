@@ -261,6 +261,20 @@ fn own_volume(lower: &Path, upper: &Path, work: &Path, dst: &str) -> Result<Stri
     ))
 }
 
+/// Where a `cow` use of the artifact NAME appears: under the job's tree at AT, else at `/art/NAME`.
+fn cow_inside(name: &str, at: Option<&str>) -> Result<String, Refusal> {
+    let (base, inside) = match at {
+        Some(at) => (WORK, format!("{WORK}/{at}")),
+        None => (ART_INSIDE, format!("{ART_INSIDE}/{name}")),
+    };
+    if !word(name) || !under(base, &inside) {
+        return Err(refuse_job(format!(
+            "a `cow` use is a plain name or a plain relative `at`: {name:?} {at:?}"
+        )));
+    }
+    Ok(inside)
+}
+
 /// One build-output folder of the job: a host folder at its fixed path inside ([`forseti::outputs::inside_of`]). How the
 /// tool finds it (an env var or a flag) is the stage's `env` and argv, expanded from `{out:NAME}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -290,7 +304,7 @@ pub const STATS_INSIDE: &str = "/drgnx-stats";
 /// Where an author's job sees the gate's partition of a cache, read-only (`{gate:NAME}` is `/cache-gate/NAME`).
 pub const GATE_CACHE_INSIDE: &str = "/cache-gate";
 
-/// One read-only use of an artifact.
+/// One use of an artifact: read-only, or `cow`, which never writes the artifact's folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UseMount {
     /// A `command` artifact's committed folder: a read-only bind at `/art/NAME`.
@@ -311,6 +325,13 @@ pub enum UseMount {
         at: Option<String>,
         upper: PathBuf,
         work: PathBuf,
+    },
+    /// A `cow` use where no overlay mounts: the attempt's own copy of the artifact (HOST, never the artifact's folder),
+    /// mounted writable at the same place.
+    Copy {
+        host: PathBuf,
+        name: String,
+        at: Option<String>,
     },
 }
 
@@ -1183,18 +1204,15 @@ pub fn built(
                         upper,
                         work,
                     } => {
-                        let inside = match at {
-                            Some(at) => format!("{WORK}/{at}"),
-                            None => format!("{ART_INSIDE}/{name}"),
-                        };
-                        let base = if at.is_some() { WORK } else { ART_INSIDE };
-                        if !word(name) || !under(base, &inside) {
-                            return Err(refuse_job(format!(
-                                "a `cow` use is a plain name or a plain relative `at`: {name:?} {at:?}"
-                            )));
-                        }
+                        let inside = cow_inside(name, at.as_deref())?;
                         a.push("-v".into());
                         a.push(own_volume(host, upper, work, &inside)?.into());
+                    }
+                    // the attempt's own copy, which no other container mounts: `Z`, as its copy of the tree
+                    UseMount::Copy { host, name, at } => {
+                        let inside = cow_inside(name, at.as_deref())?;
+                        a.push("-v".into());
+                        a.push(format!("{}:{inside}:rw,Z", mount_source(host)?).into());
                     }
                 }
             }

@@ -795,7 +795,9 @@ impl Registry {
                         ..
                     })) => result = Some((facts, missing, limits, features)),
                     // it does not start: why is its own word, with a `bye` or on its standard error
-                    Ok(Some(Frame::Bye { why })) => return Err(failed(format!("{name}: {why}"))),
+                    Ok(Some(Frame::Bye { why, .. })) => {
+                        return Err(failed(format!("{name}: {why}")));
+                    }
                     Ok(None) => {
                         let said = step::last_words(&mut err).await;
                         return Err(failed(format!(
@@ -1114,6 +1116,12 @@ impl Registry {
         saman::lock(&self.stale).get(name).cloned()
     }
 
+    /// Whether another runner has the account of runner NAME, as its last `serve` said.
+    pub(super) async fn account_taken(&self, name: &str) -> Result<bool, RegError> {
+        let row = self.cfg.queue.runner(name).await.map_err(owner)?;
+        Ok(row.is_some_and(|r| r.account_taken.is_some()))
+    }
+
     /// Each runner whose last bundle copy failed (its row's stale mark) given the hub's bundle again, one at a time: the
     /// copy resumes from its parts, and a runner it reached is linked again from the new bundle (placement spec §11 M8).
     /// [`Registry::redial_lost`] runs it every [`STALE_RETRY`]; `runner upgrade` stays the override.
@@ -1123,8 +1131,9 @@ impl Registry {
             let at = name.clone();
             let turn = self
                 .turn_as(&name, "the upgrade", move |me| async move {
-                    // another change (an upgrade, a remove) may have ended the mark meanwhile
-                    if me.stale_bundle(&at).is_none() {
+                    // another change (an upgrade, a remove) may have ended the mark meanwhile; and a runner whose
+                    // account another one has is linked only when the user asks
+                    if me.stale_bundle(&at).is_none() || me.account_taken(&at).await? {
                         return Ok(());
                     }
                     let Ok(rec) = me.record(&at).await else {
@@ -1552,6 +1561,7 @@ impl Registry {
     async fn view(&self, r: &Record) -> Result<wire::Runner, RegError> {
         let row = self.cfg.queue.runner(&r.name).await.map_err(owner)?;
         let low_disk = row.as_ref().and_then(|row| row.low_disk.clone());
+        let account_taken = row.as_ref().and_then(|row| row.account_taken.clone());
         let (state, strikes, last_strike, passed) = match row {
             Some(row) => (row.state, row.strikes, row.last, row.checked),
             None => (wire::RunnerStatus::NotConnected, 0, None, None),
@@ -1616,6 +1626,7 @@ impl Registry {
                 .and_then(|t| no_room(&r.name, r.role, t)),
             low_disk,
             stale_bundle: self.stale_bundle(&r.name),
+            account_taken,
             paused_by: r.paused.as_ref().map(|p| p.by.clone()),
             // the queue knows the link, not the registry: the `runners/list` handler fills it in
             link: None,
@@ -1812,6 +1823,7 @@ impl Registry {
                 p.feature.as_str(),
                 p.on,
             )?;
+            me.offered(&rec.name, p.feature.as_str(), p.on).await?;
             me.cfg.store.put(&rec).await.map_err(failed)?;
             me.connect(&rec).await?;
             me.view(&rec).await

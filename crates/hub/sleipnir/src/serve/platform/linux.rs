@@ -71,6 +71,9 @@ pub struct LinuxPlatform {
     logind: std::sync::Mutex<Option<jord::linux::logind::Logind>>,
     /// The bundle's `drgnx-view` makes its namespaces on this host (`--probe` passed): the runner can make views.
     view_ok: bool,
+    /// Whether the file system of the runner folder mounts an overlay: measured once, for this `serve` holds the folder for its
+    /// life. Empty: no probe has given an answer yet, and jobs then take the layer, whose own error says why it fails.
+    layers: std::sync::OnceLock<bool>,
 }
 
 impl LinuxPlatform {
@@ -113,6 +116,7 @@ impl LinuxPlatform {
             psi_armed: AtomicBool::new(false),
             logind: Default::default(),
             view_ok: crate::view::host_probe(b, exe.parent().unwrap_or(Path::new("."))).0,
+            layers: Default::default(),
         })
     }
 
@@ -140,6 +144,8 @@ impl LinuxPlatform {
             sub_ids: ids("/etc/subuid").min(ids("/etc/subgid")),
             kernel: podman::nested::kernel(read("/proc/sys/kernel/osrelease").trim()),
             owner_off: self.nested_off,
+            // no answer of a probe yet counts as an overlay, as for a job's tree ([`Platform::tree_layers`])
+            overlay: self.layers.get().copied().unwrap_or(true),
         }
     }
 
@@ -160,6 +166,16 @@ impl LinuxPlatform {
             fs_matrix: self.fs_matrix.clone(),
             installed_bundle: self.installed_bundle(),
         }
+    }
+
+    /// What the file system of the runner folder does, measured now ([`crate::sync::share::probe`]).
+    fn probed(&self, b: &saman::Blocking) -> forseti::share::ShareFacts {
+        let p = crate::sync::share::probe(b, &self.root);
+        if p.stack.is_some() {
+            // set already: the same folder, and so the same answer
+            self.layers.get_or_init(|| p.facts.overlay);
+        }
+        p.facts
     }
 
     /// The platform on the fixture machine PROBE (`admit`'s rows).
@@ -187,6 +203,7 @@ impl LinuxPlatform {
             psi_armed: AtomicBool::new(false),
             logind: Default::default(),
             view_ok: false,
+            layers: Default::default(),
         }
     }
 
@@ -368,7 +385,7 @@ impl Platform for LinuxPlatform {
     }
     fn machine(&self, b: &saman::Blocking, now: u64, limits: &Limits) -> io::Result<MachineState> {
         let mut state = self.probe.machine(b, now, limits)?;
-        // what admission reads of the work disk: a read-only flip, a network filesystem, btrfs's unallocated bytes
+        // what admission reads of the work disk: a read-only flip
         state.disk_health = crate::sync::fs::machine_readings(b, std::slice::from_ref(&self.root))
             .first()
             .map(|r| r.health())
@@ -384,6 +401,10 @@ impl Platform for LinuxPlatform {
             .map(|c| c.len() as u32)
             .unwrap_or(1);
         Limits::for_role(role, mem, cores)
+    }
+
+    fn account_dir(&self, _b: &saman::Blocking) -> Option<std::path::PathBuf> {
+        Some(self.probe.runtime_dir.clone())
     }
 
     fn boot_id(&self, b: &saman::Blocking) -> String {
@@ -405,6 +426,13 @@ impl Platform for LinuxPlatform {
             run::SYSTEMCTL_LIMIT,
         )
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "yes")
+    }
+
+    fn tree_layers(&self, b: &saman::Blocking) -> bool {
+        self.layers
+            .get()
+            .copied()
+            .unwrap_or_else(|| self.probed(b).overlay || self.layers.get().is_none())
     }
 
     /// podman's caps check (a container's memory, CPU and pid limits take), and `podman` as the feature once they do;
@@ -429,7 +457,7 @@ impl Platform for LinuxPlatform {
         features.extend(self.kvm_projects.iter().map(|p| format!("kvm-for:{p}")));
         // what its pool's file system does for a second build folder, as a real clone and a real mount found it: the hub
         // tells the user at `runner add` when neither is there ([`forseti::share::cold_text`])
-        let share = crate::sync::share::probe(b, &self.root).facts;
+        let share = self.probed(b);
         if share.reflink {
             features.push("fs-clone".into());
         }
@@ -618,11 +646,15 @@ impl Platform for LinuxPlatform {
         let keyed = keys.is_some();
         let subdir = container::subdir(req);
         // a container stage writes its tree in its own layer over the read-only slot (none for a private copy, which it
-        // writes itself, or a host stage); the preset's report is read from that layer or from its output folder
+        // writes itself, or a host stage); the preset's report is read from where it writes, or from its output folder
         let (overlay, report) = match &plan {
             super::artifacts::Plan::Run(r) if !meta.spec.writes_tree => {
-                let o = jord::linux::overlay::make(b, dir, "tree")?;
-                // an old report is never read as this attempt's: one in an output that the stage writes directly goes now
+                let layer = if req.layers {
+                    Some(jord::linux::overlay::make(b, dir, "tree")?)
+                } else {
+                    None
+                };
+                // an old report is never read as this attempt's: one in a folder that the stage writes directly goes now
                 if let Some(rel) = meta.spec.derived.report.as_deref() {
                     jord::linux::overlay::clear_stale_report(
                         b,
@@ -630,6 +662,7 @@ impl Platform for LinuxPlatform {
                         &subdir,
                         &meta.spec.derived.outputs,
                         &r.outputs,
+                        layer.is_none().then_some(req.src.as_path()),
                     )?;
                 }
                 let report = meta.spec.derived.report.as_deref().map(|rel| {
@@ -638,10 +671,10 @@ impl Platform for LinuxPlatform {
                         &subdir,
                         &meta.spec.derived.outputs,
                         &r.outputs,
-                        &o.upper,
+                        layer.as_ref().map_or(&req.src, |o| &o.upper),
                     )
                 });
-                (Some(o), report)
+                (layer, report)
             }
             _ => (None, None),
         };

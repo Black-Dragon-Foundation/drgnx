@@ -900,10 +900,17 @@ fn watch_line(link: &Value) -> Option<String> {
 /// [`format_list`] at NOW (seconds since the epoch): a runner with a link also says how long ago it was heard.
 pub fn format_list_at(list: &Value, now: u64) -> String {
     let runners = list["runners"].as_array().cloned().unwrap_or_default();
-    if runners.is_empty() {
-        return "no runners: drgnx runner add HOST --trust mine\n".into();
-    }
     let mut out = String::new();
+    if runners.is_empty() {
+        out.push_str("no runners: drgnx runner add HOST --trust mine\n");
+    }
+    // this machine's own runner is no row of the list
+    if let Some(why) = list["local_off"].as_str() {
+        for l in wrap(&format!("this machine: {why}"), 0) {
+            out.push_str(&l);
+            out.push('\n');
+        }
+    }
     for r in &runners {
         let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
         let n = |k: &str| r[k].as_u64().unwrap_or(0);
@@ -978,11 +985,18 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
                 out.push('\n');
             }
         }
-        for why in ["no_room", "low_disk"]
+        for why in ["account_taken", "no_room", "low_disk"]
             .iter()
             .filter_map(|k| r[*k].as_str())
         {
             for l in wrap(why, 2) {
+                out.push_str(&l);
+                out.push('\n');
+            }
+        }
+        if cold_note(r).is_some() {
+            let text = "each job copies the whole tree: this file system neither clones files nor mounts an overlay";
+            for l in wrap(text, 2) {
                 out.push_str(&l);
                 out.push('\n');
             }
@@ -1835,6 +1849,8 @@ fn reclaim_answer(b: &saman::Blocking, env: &Env, asked: &Value, a: &Value) -> i
 }
 
 #[cfg(test)]
+mod cold_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2163,7 +2179,7 @@ mod tests {
                 "latency_ms": 4.0, "temp_c": 47.0,
                 "btrfs": {"unallocated": 12_000_000_000u64, "data_total": 300_000_000_000u64,
                           "data_used": 100_000_000_000u64, "meta_total": 10_000_000_000u64,
-                          "meta_used": 5_000_000_000u64, "slack": 200_000_000_000u64, "level": "floor",
+                          "meta_used": 5_000_000_000u64, "slack": 200_000_000_000u64, "level": "low",
                           "reclaim_count": 7, "reclaim_bytes": 4096, "dynamic_reclaim": false, "still_s": 7200},
                 "notes": [{"level": "alarm", "text": "btrfs: 12.0 GB unallocated",
                            "command": "sudo btrfs balance start -dusage=50 /srv"}]
@@ -2178,7 +2194,7 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
   quota 200.0 GB
   /srv btrfs · 412.0 GB free of 1000.0 GB
     4.0 ms/IO · 47°C
-    btrfs 12.0 GB unallocated (floor)
+    btrfs 12.0 GB unallocated (low)
     data 100.0/300.0 GB (slack 200.0 GB) · meta 5.0/10.0 GB
     reclaim 7 times, 4096 B, still 2h · dynamic reclaim off
     ! btrfs: 12.0 GB unallocated
@@ -2414,19 +2430,6 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         );
     }
 
-    // [D] pure: `runner add` says a probed Linux runner builds cold when its pool file system neither clones nor overlays,
-    // and says nothing of one that does either, of a Mac (it clones) or of one not probed yet
-    #[test]
-    fn add_says_a_runner_with_neither_clone_nor_overlay_builds_cold() {
-        let r = |f: &[&str]| json!({"name": "box", "features": f});
-        let note = cold_note(&r(&["podman", "kvm"])).expect("a note");
-        assert!(note.contains("build cold"), "{note}");
-        assert!(cold_note(&r(&["podman", "fs-clone"])).is_none());
-        assert!(cold_note(&r(&["podman", "fs-overlay"])).is_none());
-        assert!(cold_note(&r(&["host-jobs", "fs-clone"])).is_none());
-        assert!(cold_note(&r(&[])).is_none(), "not probed yet");
-    }
-
     // [D] pure (runners batch 2): a runner still on an older bundle than the hub's says so and why, with the way to try
     // again; `runner upgrade NAME` is that call
     #[test]
@@ -2449,6 +2452,23 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
                 params: json!({"name": "desktop"}),
             })
         );
+    }
+
+    // [D] pure: a runner whose account another runner of drgnx has says so with the hub's words, and so does this machine's
+    // own runner, which is no row: also when the list has no runner
+    #[test]
+    fn the_list_says_that_another_runner_has_the_account() {
+        let why = "this account already has a drgnx runner (the runner in /other of hub hub, process 7, serving)";
+        let mut r = runner("desktop", "unreachable");
+        r["account_taken"] = json!(why);
+        for (list, whose) in [
+            (json!({"runners": [r]}), ""),
+            (json!({"runners": [], "local_off": why}), "this machine: "),
+        ] {
+            let text = format_list(&list);
+            let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(flat.contains(&format!("{whose}{why}")), "{text}");
+        }
     }
 
     // [D] pure: `runner upgrade` copies the bundle and `runner check` runs the checks of an add on the host, so each may take

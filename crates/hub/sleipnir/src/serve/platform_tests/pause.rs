@@ -301,6 +301,44 @@ fn a_stop_ends_a_paused_job() {
     .unwrap();
 }
 
+/// [D] A disk that is full of work freezes the older job, which works it, not the younger one, which does not. The hub hears
+/// its disk work, and the job's record keeps it for the list that a later link sends.
+#[test]
+fn a_full_disk_pauses_the_job_that_works_it_and_says_how_much() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, _) = two_jobs(b, d.path(), &clock, 0);
+        let mut looks = |windows: usize, mb: [u64; 2], full_us: u64| -> Vec<Frame> {
+            (0..windows)
+                .flat_map(|_| {
+                    for (id, mb) in ["j1_1", "j2_1"].into_iter().zip(mb) {
+                        let mut c = saman::lock(&calls);
+                        let r = c.job_reads.get_mut(id).unwrap();
+                        r.io_bytes = Some(r.io_bytes.unwrap_or(0) + mb * 1_000_000);
+                    }
+                    window(b, (&mut s, &out), &clock, &calls, |r| {
+                        r.io_full_system_us += full_us
+                    })
+                })
+                .collect()
+        };
+        looks(1, [0, 0], 0);
+        let told = looks(15, [360, 2], 1_800_000);
+        assert_eq!(saman::lock(&calls).paused, vec!["j1_1".to_string()]);
+        assert!(
+            told.iter()
+                .any(|f| matches!(f, Frame::Froze { r, disk_mbs: Some(180), .. } if *r == jr())),
+            "{told:?}"
+        );
+        let l = s.live_attempt("j1").unwrap();
+        let listed = attempts::frozen_of(b, &l.dir, &l.meta).unwrap();
+        assert_eq!(listed.disk_mbs, Some(180));
+    })
+    .unwrap();
+}
+
 /// The CPU and the IO weight of the last properties in PROPS that hold them.
 fn weights(props: &[(String, String)]) -> (Option<&str>, Option<&str>) {
     let last = |name: &str| {

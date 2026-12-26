@@ -599,6 +599,22 @@ pub fn clone_tree(
     })
 }
 
+/// A copy of the folder SRC at DST for one attempt to write: cloned file by file where the file system does, else copied.
+/// It is complete or not there (made beside DST, then renamed), and one that is there stays as it is. SRC is only read.
+pub fn own_copy(b: &saman::Blocking, src: &Path, dst: &Path) -> Result<()> {
+    if eitri::fs::present(b, dst) {
+        return Ok(());
+    }
+    let part = dst.with_extension("part");
+    if eitri::fs::present(b, &part) {
+        eitri::fs::remove_dir_all(b, &part)?;
+    }
+    eitri::fs::create_dir_all(b, &part)?;
+    clone_tree(b, src, &part, false)?;
+    eitri::fs::rename(b, &part, dst)?;
+    Ok(())
+}
+
 fn copy_tree(
     b: &saman::Blocking,
     src: &Path,

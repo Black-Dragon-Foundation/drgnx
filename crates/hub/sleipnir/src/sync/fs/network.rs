@@ -1,5 +1,4 @@
-//! Network filesystems (NFS, SMB, 9p, virtiofs): `io_heavy` jobs never place there (`WaitReason::DiskNetwork`), and
-//! the latency is shown.
+//! Network filesystems (NFS, SMB, 9p, virtiofs): shown as such, with their latency. No job waits for one.
 
 use std::path::Path;
 

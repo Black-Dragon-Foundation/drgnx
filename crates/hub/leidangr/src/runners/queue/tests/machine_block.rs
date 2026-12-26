@@ -108,8 +108,8 @@ fn the_machine_block_shows_the_pool() {
     .unwrap();
 }
 
-/// [D] pure: a btrfs that has little unallocated space is told, and no job waits for it (the rule that would hold one is
-/// off), so the line says no job waits
+/// [D] pure: the machine block says how much of a btrfs is unallocated, with no alarm and no wait: a btrfs with much free
+/// space inside its chunks has little unallocated, and no job waits for it
 #[test]
 fn the_machine_block_says_what_btrfs_has_and_no_wait_that_is_not_there() {
     saman::entry(|b| {
@@ -130,6 +130,8 @@ fn the_machine_block_says_what_btrfs_has_and_no_wait_that_is_not_there() {
             let said = local.notes.join("\n");
             assert!(said.contains("2.5 GiB unallocated"), "{said}");
             assert!(!said.contains("wait"), "{said}");
+            // it is no shortage: `df` says what is free, and the disk guard reads that
+            assert!(!said.contains("ALARM"), "{said}");
         })
         .unwrap();
     })

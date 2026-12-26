@@ -203,8 +203,11 @@ pub enum LinkEvent {
     /// The link is lost (no frame for `jobs.sizing.link.lost-s`, an EOF without `bye`, a channel error): never a job's
     /// result.
     Lost { runner: String, why: String },
-    /// The runner said `bye`.
-    Bye { runner: String },
+    /// The runner said `bye`. ACCOUNT: its `serve` did not start, since this runner has its account (`Frame::Bye`).
+    Bye {
+        runner: String,
+        account: Option<String>,
+    },
 }
 
 impl LinkEvent {
@@ -778,8 +781,8 @@ async fn read_loop(
                 }
             }
             Frame::Unknown => {}
-            Frame::Bye { .. } => {
-                tell(LinkEvent::Bye { runner });
+            Frame::Bye { account, .. } => {
+                tell(LinkEvent::Bye { runner, account });
                 return;
             }
             Frame::Log {
@@ -1290,7 +1293,7 @@ pub(super) mod tests {
                 watch: None,
             })
             .unwrap();
-            w.write(&Frame::Bye { why: "done".into() }).unwrap();
+            w.write(&Frame::bye("done")).unwrap();
             tokio::io::AsyncWriteExt::write_all(&mut answer, &w.into_inner())
                 .await
                 .unwrap();
@@ -1441,7 +1444,7 @@ pub(super) mod tests {
         })
         .unwrap();
         w.write(&Frame::Ping { at: 1, ms: 0 }).unwrap();
-        w.write(&Frame::Bye { why: "done".into() }).unwrap();
+        w.write(&Frame::bye("done")).unwrap();
         rt.block_on(async {
             AsyncWriteExt::write_all(&mut answer, &w.into_inner())
                 .await

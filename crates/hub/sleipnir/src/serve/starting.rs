@@ -1,6 +1,6 @@
-//! The start of `serve` (docs/develop/sleipnir.md, "The start of `serve`"): the lock of the runner folder, which a new
-//! `serve` waits for while the one before it ends, and the steps of the start, between which it looks at its link. A start
-//! whose link has ended stops, so the lock is free for the next one.
+//! The start of `serve` (docs/develop/sleipnir.md, "The start of `serve`"): the locks of the runner folder and of the
+//! account, which a new `serve` waits for while the one before it ends, and the steps of the start, between which it looks
+//! at its link. A start whose link has ended stops, so the locks are free for the next one.
 
 use super::{Event, outbox};
 use eitri::claim::{self, Claim, ClaimError};
@@ -18,19 +18,42 @@ pub(super) const LOCK_WAIT: Duration = Duration::from_secs(30);
 /// The most characters of a holder's file.
 const HOLDER_BYTES: u64 = 4096;
 
-/// What the holder of the runner folder's lock says of itself, beside the lock (`serve-<hub>.json`): the lock's holder is
-/// the file's one writer, and the file means something only while the lock is held.
+/// What the holder of a lock says of itself, beside the lock (`serve-<hub>.json`, `drgnx-runner.json`): the lock's holder
+/// is the file's one writer, and the file means something only while the lock is held.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Holder {
     pid: u32,
     state: String,
+    /// Whose runner it is; none: the lock is in the runner's own folder, which says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    of: Option<Of>,
 }
 
-/// The lock of the runner folder, held for the life of a `serve`: `<root>/serve-<hub>.lock`.
+/// Whose runner a `serve` is. Every hub has the same id, so the folder tells two hubs apart. It has one name: the lock of
+/// the folder is taken first, and it refuses a path with a link in it. It stays the same over an update.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Of {
+    pub(super) hub: String,
+    pub(super) root: PathBuf,
+}
+
+impl Holder {
+    /// The holder in words: `process N, STATE`, after its folder and hub when it says them.
+    fn words(&self) -> String {
+        let of = self.of.as_ref().map_or(String::new(), |o| {
+            format!("the runner in {} of hub {}, ", o.root.display(), o.hub)
+        });
+        format!("{of}process {}, {}", self.pid, self.state)
+    }
+}
+
+/// A lock held for the life of a `serve`: the runner folder's (`<root>/serve-<hub>.lock`), or the account's
+/// ([`super::account`]).
 #[derive(Debug)]
 pub(super) struct RootLock {
     _claim: Claim,
     who: PathBuf,
+    of: Option<Of>,
 }
 
 /// The file of the holder's word, beside the lock file LOCK.
@@ -39,10 +62,11 @@ fn who_file(lock: &Path) -> PathBuf {
 }
 
 impl RootLock {
-    fn new(claim: Claim, lock: &Path) -> RootLock {
+    fn new(claim: Claim, lock: &Path, of: Option<Of>) -> RootLock {
         RootLock {
             _claim: claim,
             who: who_file(lock),
+            of,
         }
     }
 
@@ -51,6 +75,7 @@ impl RootLock {
         let word = Holder {
             pid: std::process::id(),
             state: state.into(),
+            of: self.of.clone(),
         };
         let said = serde_json::to_vec(&word)
             .map_err(|e| e.to_string())
@@ -61,15 +86,22 @@ impl RootLock {
     }
 }
 
-/// The holder of LOCK in words, as it says of itself: `process N, STATE`.
+/// The word beside LOCK; none: there is none that can be read.
+fn word(b: &saman::Blocking, lock: &Path) -> Option<Holder> {
+    let text = eitri::read_string(b, &who_file(lock), HOLDER_BYTES).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// The holder of LOCK in words, as it says of itself.
 fn holder(b: &saman::Blocking, lock: &Path) -> String {
-    eitri::read_string(b, &who_file(lock), HOLDER_BYTES)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Holder>(&t).ok())
-        .map_or_else(
-            || "it does not say what it does".into(),
-            |h| format!("process {}, {}", h.pid, h.state),
-        )
+    word(b, lock).map_or_else(|| "it does not say what it does".into(), |h| h.words())
+}
+
+/// The holder of LOCK in words, when it is another runner than OF.
+fn another(b: &saman::Blocking, lock: &Path, of: &Of) -> Option<String> {
+    word(b, lock)
+        .filter(|h| h.of.as_ref().is_some_and(|o| o != of))
+        .map(|h| h.words())
 }
 
 /// A claim that was not taken, as the start says it.
@@ -79,11 +111,13 @@ fn not_taken(lock: &Path, e: &ClaimError) -> villa::Error {
 
 /// What a start asks of the one who runs it: the lock, and whether it goes on.
 pub(super) trait Starting {
-    /// The lock of the runner folder at LOCK. HELD: the words of a refusal, which name the holder.
+    /// The lock at LOCK. HELD: the words of a refusal, which name the holder. OF: whose runner this is, for a lock that
+    /// runners of other hubs or folders ask for too: one that another of them holds is refused at once.
     fn lock(
         &mut self,
         b: &saman::Blocking,
         lock: &Path,
+        of: Option<Of>,
         held: &dyn Fn(&str) -> String,
     ) -> villa::Result<RootLock>;
 
@@ -99,10 +133,11 @@ impl Starting for Unlinked {
         &mut self,
         b: &saman::Blocking,
         lock: &Path,
+        of: Option<Of>,
         held: &dyn Fn(&str) -> String,
     ) -> villa::Result<RootLock> {
         match claim::take_alone(b, lock) {
-            Ok(c) => Ok(RootLock::new(c, lock)),
+            Ok(c) => Ok(RootLock::new(c, lock, of)),
             Err(ClaimError::Busy) => Err(villa::Error::unavailable(held(&holder(b, lock)))),
             Err(e) => Err(not_taken(lock, &e)),
         }
@@ -123,6 +158,8 @@ pub(super) struct Linked<'a> {
     early: VecDeque<Event>,
     /// The link has ended.
     gone: bool,
+    /// The other runner that has the account: this start was refused for it.
+    account: Option<String>,
     began: Instant,
     /// The step it is in, and the longest one so far.
     now: Option<(String, Instant)>,
@@ -143,6 +180,7 @@ impl<'a> Linked<'a> {
             wait,
             early: VecDeque::new(),
             gone: false,
+            account: None,
             began: Instant::now(),
             now: None,
             longest: None,
@@ -152,6 +190,20 @@ impl<'a> Linked<'a> {
     /// Whether the link ended during the start.
     pub(super) fn gone(&self) -> bool {
         self.gone
+    }
+
+    /// The start ended with WHY: when that is another runner that has the account, the hub hears it in a `bye`. Whether it
+    /// is.
+    pub(super) fn account_taken(&mut self, why: &str) -> bool {
+        let Some(who) = self.account.take() else {
+            return false;
+        };
+        let bye = Frame::Bye {
+            why: why.into(),
+            account: Some(who),
+        };
+        annall::done(self.out.write(&bye), "the bye of a refused start");
+        true
     }
 
     /// The start is over: its line for the log, and what came meanwhile.
@@ -252,18 +304,25 @@ impl Starting for Linked<'_> {
         &mut self,
         b: &saman::Blocking,
         lock: &Path,
+        of: Option<Of>,
         held: &dyn Fn(&str) -> String,
     ) -> villa::Result<RootLock> {
         match claim::take_alone(b, lock) {
             Err(ClaimError::Busy) => {}
             got => {
                 return got
-                    .map(|c| RootLock::new(c, lock))
+                    .map(|c| RootLock::new(c, lock, of))
                     .map_err(|e| not_taken(lock, &e));
             }
         }
+        // another runner's lock is not waited for: a wait could take it while that runner starts again
+        if let Some(who) = of.as_ref().and_then(|o| another(b, lock, o)) {
+            let why = held(&who);
+            self.account = Some(who);
+            return Err(villa::Error::unavailable(why));
+        }
         match self.wait_for(b, lock)? {
-            Some(c) => Ok(RootLock::new(c, lock)),
+            Some(c) => Ok(RootLock::new(c, lock, of)),
             // its word now: it may have come to its end since
             None => Err(villa::Error::unavailable(held(&holder(b, lock)))),
         }
@@ -332,13 +391,13 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let lock = d.path().join("serve-hub.lock");
-            let old = RootLock::new(claim::take_alone(b, &lock).unwrap(), &lock);
+            let old = RootLock::new(claim::take_alone(b, &lock).unwrap(), &lock, None);
             old.say(b, "ending");
             let (tx, rx) = mpsc::channel();
             let (got, said) = with_start(
                 b,
                 Duration::ZERO,
-                |mut s, _| s.lock(b, &lock, &|who| format!("held by {who}")),
+                |mut s, _| s.lock(b, &lock, None, &|who| format!("held by {who}")),
                 &rx,
                 &tx,
             );
@@ -367,7 +426,7 @@ mod tests {
                 b,
                 BOUND,
                 |mut s, _| {
-                    let got = s.lock(b, &lock, &|who| who.into());
+                    let got = s.lock(b, &lock, None, &|who| who.into());
                     (got.map(|_| ()).map_err(|e| e.kind()), s.gone())
                 },
                 &rx,
@@ -461,9 +520,10 @@ mod tests {
             &mut self,
             b: &Blocking,
             lock: &Path,
+            of: Option<Of>,
             held: &dyn Fn(&str) -> String,
         ) -> villa::Result<RootLock> {
-            Unlinked.lock(b, lock, held)
+            Unlinked.lock(b, lock, of, held)
         }
 
         fn step(&mut self, step: &str) -> bool {

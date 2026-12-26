@@ -176,26 +176,27 @@ pub fn report_file(
 /// The report of an earlier job that the attempt could read as its own is removed before the attempt starts (a report is
 /// only ever read where THIS attempt wrote it): a report under an output whose folder the stage writes directly (no
 /// layer over it) is in the pool's folder, which an earlier job wrote into. A report in a layer's upper folder, or under
-/// an output with a layer, is read from the upper folder ([`report_file`]), which holds nothing of an earlier job.
+/// an output with a layer, is read from the upper folder ([`report_file`]), which holds nothing of an earlier job. TREE:
+/// the source, when the stage writes it with no layer; a report that came with it goes too.
 pub fn clear_stale_report(
     b: &saman::Blocking,
     rel: &str,
     subdir: &Path,
     decls: &[OutputDecl],
     mounts: &[OutputMount],
+    tree: Option<&Path>,
 ) -> villa::Result<()> {
-    let Some((m, rest)) = mount_of(rel, subdir, decls, mounts) else {
-        return Ok(());
+    let (folder, rest) = match (mount_of(rel, subdir, decls, mounts), tree) {
+        (Some((m, rest)), _) if m.layer.is_none() => (m.host.as_path(), rest),
+        (None, Some(tree)) => (tree, subdir.join(rel)),
+        _ => return Ok(()),
     };
-    if m.layer.is_some() {
-        return Ok(());
-    }
-    // An earlier job wrote in this folder, and may have left a link on the way to the report: the removal opens each
+    // The folder may hold a link on the way to the report (an earlier job's, or the checkout's): the removal opens each
     // folder without following one, so it cannot leave the folder. With a link in the way the attempt does not start.
-    match eitri::remove_tree(b, &m.host, &rest) {
+    match eitri::remove_tree(b, folder, &rest) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(villa::Error::io(format!(
             "an old report {} can't be removed (a link on the way to it is never followed): {e}",
-            m.host.join(&rest).display()
+            folder.join(&rest).display()
         ))),
         _ => Ok(()),
     }
@@ -453,15 +454,35 @@ mod tests {
             let rel = "target/nextest/ci/junit.xml";
             let old = d.path().join("pool/nextest/ci/junit.xml");
             write_at(b, &old, "old report");
-            clear_stale_report(b, rel, Path::new(""), &decls, &mounts).unwrap();
+            clear_stale_report(b, rel, Path::new(""), &decls, &mounts, None).unwrap();
             let r = report_file(rel, Path::new(""), &decls, &mounts, Path::new("/u"));
             assert_eq!(r.host, old);
             let (text, missing) = report_text(b, Some(&r), &d.path().join("log"));
             assert_eq!(text, None, "the old report was read");
             assert!(missing.is_some());
             // a report that is not there is no failure; one in the layer's upper folder (no output) is left alone
-            clear_stale_report(b, rel, Path::new(""), &decls, &mounts).unwrap();
-            clear_stale_report(b, "junit.xml", Path::new(""), &decls, &mounts).unwrap();
+            clear_stale_report(b, rel, Path::new(""), &decls, &mounts, None).unwrap();
+            clear_stale_report(b, "junit.xml", Path::new(""), &decls, &mounts, None).unwrap();
+        })
+        .unwrap();
+    }
+
+    /// [D] a stage that writes a copy of the tree (no layer: the file system mounts none) reads its report there, and the
+    /// copy may hold a report that came with the checkout: that one goes before the attempt starts
+    #[test]
+    fn a_report_that_came_with_the_attempts_copy_is_removed() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let tree = d.path().join("tree");
+            write_at(b, &tree.join("py/junit.xml"), "old report");
+            let sub = Path::new("py");
+            clear_stale_report(b, "junit.xml", sub, &[], &[], Some(&tree)).unwrap();
+            let r = report_file("junit.xml", sub, &[], &[], &tree);
+            let (text, missing) = report_text(b, Some(&r), &d.path().join("log"));
+            assert_eq!(text, None, "the old report was read");
+            assert!(missing.is_some());
+            // one that is not there is no failure
+            clear_stale_report(b, "junit.xml", sub, &[], &[], Some(&tree)).unwrap();
         })
         .unwrap();
     }
@@ -487,7 +508,7 @@ mod tests {
             eitri::fs::create_dir_all(b, d.path().join("pool")).unwrap();
             eitri::fs::symlink(b, d.path().join("outside"), d.path().join("pool/nextest")).unwrap();
             let rel = "target/nextest/ci/junit.xml";
-            let e = clear_stale_report(b, rel, Path::new(""), &decls, &mounts);
+            let e = clear_stale_report(b, rel, Path::new(""), &decls, &mounts, None);
             assert!(
                 eitri::fs::present(b, &outside),
                 "a file outside was removed"

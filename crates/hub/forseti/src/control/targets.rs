@@ -78,6 +78,9 @@ pub struct Pressure {
     pub pct: BTreeMap<Signal, f64>,
     /// Memory some of each job's own slice.
     pub per_job_mem_some: BTreeMap<JobId, f64>,
+    /// What each job read from the disks and wrote to them, MB/s. A job that is not here was not measured (its cgroup has
+    /// no `io.stat`).
+    pub per_job_disk: BTreeMap<JobId, f64>,
 }
 
 /// The targets of one stage set (a role and mode): the signals and their values, per stage. A signal that is absent

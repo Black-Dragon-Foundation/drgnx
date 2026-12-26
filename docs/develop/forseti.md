@@ -30,8 +30,7 @@ state locks, pin, lane) plus the runners' fields: `project`, `role`, `trust`, `k
 progress-watched job, a user's server), it leaves the `Site::Local` candidate alone; every other job, a stage above
 all, is offered to runners only, this machine's own (`local`) among them, so a stage is never `Site::Local`. The
 queue's start is a typed `Ask` (the placement, the keys, the machine and the lane), never JSON. A job is heavy only when it is marked so: `weight: Weight::Heavy`, read by `JobSpec::heavy()`; any other job
-is light. `Derived::io_heavy` marks a job that writes the disk hard (the pack declares it): only such a job waits on
-a network or nearly full btrfs work disk.
+is light.
 
 `project` is a `ProjectId`: the id the hub's project registry assigned (`ratatoskr`'s `runners::projects`),
 never a folder name or a pack's `:project`; empty when the job's tree is in no registered project (such a job never
@@ -205,10 +204,10 @@ one admission path). `admit` keeps only the checks that are the machine's own ru
 
 - **`machine_checks(job, m, limits)`**, in this order, answers the first `WaitReason` that holds a start back: the
   timing lane; a light-only machine refuses a heavy job (`LightOnly`); `OnBattery` when the limits say no jobs on
-  battery; the work disk's health (`DiskReadOnly`; for an `io_heavy` job also `DiskNetwork` and a btrfs disk short of
-  unallocated space, which no runner hands over while `disk::SPACE_RULES_ACT` is off); the disk's stop floor: `disk::hold::disk_hold(free, need, reserved, stop)` after the job's need
-  and the running jobs' unused need (`DiskFloorStop`, `DiskNeed`). It reads the measured free space only: no disk pass
-  holds a job. The runner's policy sets the floor (`limits.disk_stop_gb` from `DiskPolicy::stop_floor`).
+  battery; the work disk's health (`DiskReadOnly`); the disk's stop floor: `disk::hold::disk_hold(free, need, reserved,
+  stop)` after the job's need and the running jobs' unused need (`DiskFloorStop`, `DiskNeed`). It reads the measured free
+  space only: no disk pass holds a job. The runner's policy sets the floor (`limits.disk_stop_gb` from
+  `DiskPolicy::stop_floor`).
 - **`on_battery_run`** and **`heavy_by_leave`** say whether a start ran on battery, or only because `heavy_until`
   allowed it (its record and `jobs why` say so).
 
@@ -332,7 +331,7 @@ a timer or a count of runs.
 
 ## Two schedulers on one machine
 
-Two hubs may share a runner, and another program may share any machine. No file is shared between them (the allocator design, step 8): another program's memory counts only through the lower `MemAvailable` that each
+Two hubs may share a machine, each with an account of its own, and another program may share any machine. No file is shared between them (the allocator design, step 8): another program's memory counts only through the lower `MemAvailable` that each
 controller reads, and each `serve` admits on its own controller's `state` frame (`control::admit_room`, the one room
 formula). The hub's own machine runs a `serve` as well, so the hub has no admission of its own.
 

@@ -230,15 +230,12 @@ fn check_takes_a_priority_word_and_a_flag() {
     .unwrap();
 }
 
-/// [D] pure (Task 33, golden): a waiter's place line, and a machine's btrfs line with its alarm.
+/// [D] pure (Task 33, golden): a waiter's place line, and a machine's note under its line.
 #[test]
-fn a_frame_shows_each_waiters_place_and_the_btrfs_alarm() {
+fn a_frame_shows_each_waiters_place_and_a_machines_note() {
     use runstav::methods::runners::WaiterLine;
     let mut m = machine("desk", None);
-    m.notes = vec![
-        "btrfs: 2.5 GiB unallocated".into(),
-        "ALARM: btrfs has under 4 GiB unallocated".into(),
-    ];
+    m.notes = vec!["btrfs: 2.5 GiB unallocated".into()];
     let s = JobsStatus {
         jobs: vec![
             row("j2", ExecStatus::Queued, None, Some("needs 8000 MiB")),
@@ -277,8 +274,7 @@ fn a_frame_shows_each_waiters_place_and_the_btrfs_alarm() {
              machines\n  \
              desk: dedicated · away · filling, 1 running · need 2.0 GiB · free for jobs 12.0 GiB, \
              pressure mem 1 cpu 12 io 3 %, island free, disk job-folder 3.0 GiB, cache 2.5 GiB\n    \
-             btrfs: 2.5 GiB unallocated\n    \
-             ALARM: btrfs has under 4 GiB unallocated\n"
+             btrfs: 2.5 GiB unallocated\n"
     );
 }
 
