@@ -438,15 +438,13 @@ fn connect_waits_for_a_port_that_opens_late() {
     saman::block_on_current(async {
         let clock = Manual::default();
         let _on = clock.on_this_thread();
-        // a port the adapter will listen on, picked by binding and letting go (as the hub picks one)
-        let addr = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // a port the adapter will listen on: held from the start, so no other process gets it, and refused until it listens
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = held.local_addr().unwrap();
         let late = saman::spawn("test-late-listener", async move {
             stund::sleep(std::time::Duration::from_millis(700)).await;
-            let l = tokio::net::TcpListener::bind(addr).await.unwrap();
+            let l = held.listen(1).unwrap();
             l.accept().await.unwrap().0
         });
         let (client, _inc) = drive(
@@ -465,11 +463,10 @@ fn connect_gives_up_when_the_port_never_opens() {
     saman::block_on_current(async {
         let clock = Manual::default();
         let _on = clock.on_this_thread();
-        let addr = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // held and never listening: no other process gets the port
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = held.local_addr().unwrap();
         let t0 = stund::Instant::now();
         let err = drive(
             &clock,
@@ -487,6 +484,7 @@ fn connect_gives_up_when_the_port_never_opens() {
             t0.elapsed()
         );
         assert!(err.to_string().contains(&addr.to_string()), "{err}");
+        drop(held);
     });
 }
 

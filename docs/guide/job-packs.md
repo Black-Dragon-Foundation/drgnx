@@ -331,6 +331,18 @@ Built in (one file each, shipped with the hub):
 A project adds its own under `.drgnx/presets/NAME.toml` (same schema); one of the same name as a built-in wins and
 `jobs pack show` lists it. Adding a language is adding a file.
 
+### Who changes a pack
+
+The pack and the project's presets decide which commands run on your machines. An agent's change of
+`.drgnx/jobs.toml` or `.drgnx/presets/NAME.toml` through the hub (`tx commit`) is a `code.ci-config` change, as of a
+shell script: under the Balanced permissions you get a card that names the files, and nothing is written until you
+allow it. A branch that changes one asks you again at its merge. A paired chat never writes them. An agent's own edit
+tool in its own worktree does not ask at the write; the merge asks.
+
+A cargo configuration (`.cargo/config.toml` or the older `.cargo/config`, in the tree or in any folder of it, and a
+`.cargo` folder or link) can name the program that runs a build, so it asks in the same way. So does a toolchain file
+(`rust-toolchain.toml` or `rust-toolchain`, in any folder), which can name the toolchain that runs a build.
+
 ### Reused output folders
 
 What a build leaves in the output folders that its preset declares is kept on the runner as the **result** of that build. A
@@ -636,7 +648,8 @@ python, cmake and zig projects on the fake fleet.
 A pack entry may reach the network in two ways. Both need `hosts`, a list of allowed targets (`name:port`).
 
 - A `fetch` artifact (`kind = "fetch"`) downloads dependencies into a tree. It takes `hosts`, `pins` and `config`
-  (files read from the base commit), and `tree` (the paths it makes). A fetch needs hosts unless its preset is `files`.
+  (files read from the base commit), and `tree` (the paths it makes). A script that a step runs belongs in `pins`
+  ([its content is part of your permission](#the-net-allow-class)). A fetch needs hosts unless its preset is `files`.
   A path your branch deleted (with `git rm` too, not yet committed) is absent from the fetch's tree, as in your worktree.
 - A stage may declare `hosts` to reach the network itself. Such an entry holds no `key`, `host` or `features`.
 
@@ -781,11 +794,36 @@ once ("an offline stage with a missing package fails fast"), it does not hang.
 - a suffix entry, `*.name.tld:port`. It matches names under the suffix at a dot boundary and the exact port. It never
   matches an IP literal. A suffix with fewer than 2 labels, a public suffix such as `co.uk`, or a suffix that covers a
   metadata name is refused;
-- `NAME@HASH`: a networked entry by name and the 64-hex hash of its resolved entry. It lets one version of the entry
-  reach the network.
+- `NAME@HASH`: a networked entry by name and its hash: 64 hex digits, and `+` parts after them when the entry runs scripts.
+  It lets one version of the entry, with one content of its scripts, reach the network.
 
 `drgnx jobs allow PROJECT net '*.hf.co:443'` prints a warning on stderr for a suffix of fewer than three labels
 (it covers every name under a registrable domain); the entry is still added.
 
-A job whose hosts are not all on the list waits for the project's allow list. Each refusal names `NAME@HASH`. A gate
-checks its own hash; an author checks the hash of the gate it is based on.
+A job whose hosts are not all on the list waits for the project's allow list, and its line in `drgnx jobs` and
+`jobs why` gives the command for each host.
+
+A networked entry that is new, or that is not the same as in the base commit, waits for `NAME@HASH` too. The line says what is
+new (the entry, or the path of the script), against your last permission of that name or else against the base, and the hosts
+that it reaches. This holds for an author and for a gate. A gate reads the entry from the base commit, but it runs the branch's
+script, so it asks when the branch changed the script. Your permission for the author's run of the same content answers the
+gate.
+
+**What counts as a script of the entry.** A file of the tree:
+
+- that a command names after an interpreter (`bash get.sh`, `python3 get.py`), also inside the text of `sh -c`;
+- that a command names, and that is executable or starts with `#!`;
+- for a fetch, that `pins` matches and that is executable, or that `pins` names with no glob and that starts with `#!`.
+
+A file that is not text counts as a script when one of these rules must read it. A link counts with the file that it leads to. All other files are data:
+a changed lock file or pin list asks nothing. A script that is only data to your entry is asked about too when a command names
+it and it is executable.
+
+**What drgnx cannot see.** Name these files in `pins`, and make them executable, so that a change of them asks:
+
+- a script that another script starts or reads (`. lib.sh` inside `get.sh`), when no command of the entry names it;
+- a path that a command makes while it runs (`"$dir/get.sh"`);
+- what a build tool runs from its own file (a `Makefile`, the scripts of a `package.json`).
+
+A fetch whose step runs a file of the tree that neither `pins` nor `config` names is refused when the check starts: the fetch does
+not get that file.

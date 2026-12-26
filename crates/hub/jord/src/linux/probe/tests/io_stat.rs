@@ -2,7 +2,7 @@
 //!
 //! test-pattern: [D] a fixture `/sys` in a temp dir (`dev/block/MAJ:MIN`, a link to the device), read by `io_stat`.
 
-use super::super::{Devices, IoBytes, io_stat};
+use super::super::{Devices, IoBytes, Probe, io_stat};
 use std::path::Path;
 
 /// A `/sys` in ROOT whose block devices are DEVICES: the number, and where its link goes under `devices`.
@@ -98,6 +98,44 @@ fn a_device_is_asked_for_once_until_it_is_forgotten() {
         eitri::fs::symlink(b, "../../devices/pci0000:00/ata1/block/sda", &at).unwrap();
         devices.forget();
         assert_eq!(io_stat(b, text, &mut devices).sum(), 6);
+    })
+    .unwrap();
+}
+
+/// [D] The look at the machine has each job's count from its slice, and none for a slice with no `io.stat`: the user's slice
+/// has no `io` controller there, and that is not the same as no disk work.
+#[test]
+fn the_look_has_each_jobs_count_or_says_that_there_is_none() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let write = |path: std::path::PathBuf, text: &str| {
+            eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
+            eitri::replace_file(b, &path, text.as_bytes()).unwrap();
+        };
+        let probe = Probe {
+            name: "m".into(),
+            proc_root: d.path().join("proc"),
+            sys_root: d.path().join("sys"),
+            manager: d.path().join("mgr"),
+            runtime_dir: d.path().join("run"),
+            folder: d.path().to_path_buf(),
+            slice_root: "t".into(),
+        };
+        write(
+            d.path().join("proc/meminfo"),
+            "MemTotal: 2048 kB\nMemAvailable: 1024 kB\n",
+        );
+        for slice in ["t-a.slice", "t-b.slice"] {
+            write(probe.slice_dir(slice).join("memory.current"), "0\n");
+        }
+        write(
+            probe.slice_dir("t-a.slice").join("io.stat"),
+            "8:0 rbytes=100 wbytes=900 rios=2 wios=3 dbytes=0 dios=0\n",
+        );
+        let jobs = ["a", "b"].map(|j| (j.to_string(), format!("t-{j}.slice")));
+        let read = probe.pressure_read(b, "t-work.slice", &jobs).unwrap();
+        assert_eq!(read.jobs["a"].io_bytes, Some(1000));
+        assert_eq!(read.jobs["b"].io_bytes, None);
     })
     .unwrap();
 }

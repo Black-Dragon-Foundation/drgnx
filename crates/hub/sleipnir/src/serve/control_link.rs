@@ -163,6 +163,11 @@ impl Windows {
                     JobId(job.to_string()),
                     pct(was.mem_some_us, now.mem_some_us, dt),
                 );
+                if let (Some(was), Some(now)) = (was.io_bytes, now.io_bytes) {
+                    // bytes in a millisecond are kilobytes in a second
+                    let mbs = now.saturating_sub(was) as f64 / dt as f64 / 1000.0;
+                    p.per_job_disk.insert(JobId(job.to_string()), mbs);
+                }
             }
         }
         self.last = p.clone();
@@ -1036,6 +1041,45 @@ mod tests {
         assert!((p.pct[&Signal::MemSomeSystem] - 81.0).abs() < 1e-9);
         let v = p.pct[&Signal::MemSomeOutside];
         assert!((v - 2.0).abs() < 1e-9, "{v}");
+    }
+
+    // [D] a job's disk work is the growth of its counter over the window, MB/s; a job with no counter, or that was not there
+    // at the window's start, has none
+    #[test]
+    fn a_jobs_disk_work_is_the_growth_of_its_counter() {
+        use jord::linux::probe::JobRead;
+        let read = |jobs: &[(&str, Option<u64>)]| PressureRead {
+            jobs: jobs
+                .iter()
+                .map(|(id, io_bytes)| {
+                    let read = JobRead {
+                        io_bytes: *io_bytes,
+                        ..JobRead::default()
+                    };
+                    (id.to_string(), read)
+                })
+                .collect(),
+            ..PressureRead::default()
+        };
+        let mut w = Windows::default();
+        w.read(
+            0,
+            &read(&[("a_1", Some(1_000_000)), ("b_1", Some(5)), ("c_1", None)]),
+        );
+        let (p, _) = w.read(
+            4_000,
+            &read(&[
+                ("a_1", Some(721_000_000)),
+                ("b_1", Some(5)),
+                ("c_1", None),
+                ("d_1", Some(9)),
+            ]),
+        );
+        let want = [("a", 180.0), ("b", 0.0)];
+        assert_eq!(
+            p.per_job_disk,
+            want.map(|(j, mbs)| (JobId(j.into()), mbs)).into()
+        );
     }
 
     // [D] a restarted runner's first state is newer than its last, whatever its clock says

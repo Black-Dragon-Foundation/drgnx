@@ -270,6 +270,9 @@ pub struct LinkFacts {
     link: Link,
     /// Its credentials need the user: the command to run. Kept until the runner's next `hello-ok` or new link.
     needs_login: Option<String>,
+    /// The other runner that has its account, so its `serve` was refused. Kept until its next `hello-ok` or new link: the
+    /// hub makes that link only when the user asks.
+    account_taken: Option<String>,
     /// Its `hello-ok` named another runner protocol: theirs and the hub's.
     old_protocol: Option<(u32, u32)>,
     /// Its machine is being taken back (a cloud preemption), until its link ends.
@@ -284,6 +287,7 @@ impl LinkFacts {
         LinkFacts {
             link: Link::Down { since: 0 },
             needs_login: None,
+            account_taken: None,
             old_protocol: None,
             preempting: false,
             starting: None,
@@ -312,7 +316,8 @@ impl LinkFacts {
         self.starting.as_deref()
     }
 
-    /// Its link lost at NOW: asleep (ASLEEP) or down. A login the user must do stays the reason.
+    /// Its link lost at NOW: asleep (ASLEEP) or down. A login the user must do, or another runner that has its account,
+    /// stays the reason.
     pub fn lost(&mut self, asleep: bool, now: u64) {
         self.link = if asleep {
             Link::Asleep { since: now }
@@ -327,6 +332,16 @@ impl LinkFacts {
     /// Its dial needs the user: COMMAND is what to run.
     pub fn needs_login(&mut self, command: String) {
         self.needs_login = Some(command);
+    }
+
+    /// Its `serve` was refused: the runner WHO has its account.
+    pub fn account_taken(&mut self, who: String) {
+        self.account_taken = Some(who);
+    }
+
+    /// The other runner that has its account, while the user has not asked for a new link.
+    pub fn account(&self) -> Option<&str> {
+        self.account_taken.as_deref()
     }
 
     /// Its `preempting` frame came.

@@ -190,20 +190,20 @@ impl Queue {
         eitri::fs::present(b, &dir).then(|| dir.display().to_string())
     }
 
-    /// What job JOB of stage STAGE returned that was over its limit and so did not come to the hub, a line each: a stage
-    /// that passed says in its result that its files are not here.
-    fn stayed_on_runner(&self, b: &saman::Blocking, stage: &str, job: &str) -> Vec<String> {
+    /// What job JOB of stage STAGE returned that is not where the user looks for it, a line each: what was over its limit and
+    /// so did not come to the hub, and a patch that waits for a review. A stage that passed says it in its result.
+    fn not_here(&self, b: &saman::Blocking, stage: &str, job: &str) -> Vec<String> {
         let dir = self.exec_root.join(job);
-        ["patch", "outputs"]
-            .into_iter()
-            .filter_map(|what| {
-                let size = eitri::fs::read_to_string(b, super::returned_file(&dir, what, ".kept")).ok()?;
-                Some(format!(
-                    "{stage}: its {what} ({} bytes) did not come back: over the limit, it stayed on the runner",
-                    size.trim()
-                ))
-            })
-            .collect()
+        let read =
+            |what, ext| eitri::fs::read_to_string(b, super::returned_file(&dir, what, ext)).ok();
+        let stayed = ["patch", "outputs"].into_iter().filter_map(|what| {
+            Some(format!(
+                "{stage}: its {what} ({} bytes) did not come back: over the limit, it stayed on the runner",
+                read(what, ".kept")?.trim()
+            ))
+        });
+        let review = read("patch", ".review").map(|line| format!("{stage}: {line}"));
+        stayed.chain(review).collect()
     }
 
     /// The job in flight with IDENTITY under ROLE: a job with that identity joins it. Its own priority goes up to RAISE
@@ -291,7 +291,7 @@ impl Queue {
         let (rec, state, ends, warnings, phase_rows) = found?;
         let warned = |stage: &str, job: &str| {
             let mut lines = warnings.get(job).cloned().unwrap_or_default();
-            lines.extend(self.stayed_on_runner(b, stage, job));
+            lines.extend(self.not_here(b, stage, job));
             lines
         };
         let timed = |job: &str| phase_rows.get(job).cloned().unwrap_or_default();
@@ -1002,22 +1002,15 @@ impl Queue {
                 })
                 .collect()
         };
-        // the filesystem's allocation, and the alarm when an io-heavy job would wait on it (Task 28)
+        // the filesystem's allocation: no shortage and no wait comes from it
         let notes_of = |name: &str| -> Vec<String> {
             let mut notes: Vec<String> = disks
                 .iter()
                 .filter(|d| d.machine == name)
                 .filter_map(|d| d.btrfs_unallocated)
-                .flat_map(|b| {
+                .map(|b| {
                     let gib = b as f64 / (1u64 << 30) as f64;
-                    let mut v = vec![format!("btrfs: {gib:.1} GiB unallocated")];
-                    if b < 4 << 30 {
-                        v.push(
-                            "ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance"
-                                .to_string(),
-                        );
-                    }
-                    v
+                    format!("btrfs: {gib:.1} GiB unallocated")
                 })
                 .collect();
             // the parts of build results, each with its size and idle time
@@ -1049,6 +1042,10 @@ impl Queue {
         // own (the allocator design, 5.6, F9)
         let line_of = |name: &str, r: Option<&Remote>| -> MachineLine {
             let mut notes: Vec<String> = Self::low_disk(st, name, now).into_iter().collect();
+            if name != LOCAL {
+                let taken = r.and_then(|r| r.link.account());
+                notes.extend(taken.map(|who| sleipnir::serve::account::taken_text(name, who)));
+            }
             notes.extend(notes_of(name));
             let on: Vec<(&String, &OnMachine)> = st.on_runner_figures(name);
             let rd = r.and_then(|r| r.ready.as_ref());
@@ -1077,6 +1074,9 @@ impl Queue {
         local.running += running.len() as u32;
         local.jobs_off = !self.local.jobs_on();
         local.notes.extend(st.guards.values().cloned());
+        local
+            .notes
+            .extend(self.local.account_taken().map(|d| d.why));
         lines.push(local);
         for (name, r) in st.runners.iter().filter(|(n, _)| n.as_str() != LOCAL) {
             lines.push(line_of(name, Some(r)));

@@ -314,7 +314,8 @@ channel, session, message_id?}`) and `asked` links from it to specs, plans, task
   design document, else `chat`. The turn's first step is out before that moment (the snapshot of the tree comes
   between, and the turn's user entry step is closed by then too), so a test waits for the agent's answer, not for a
   step; a test-hooks hub started with
-  `RATATOSKR_TEST_ASK_DELAY_MS=N` waits N ms there, which makes a test that waits too early fail every time.
+  `RATATOSKR_TEST_ASK_DELAY_MS=N` waits there until N ms after the moment just before the turn's row is written, which
+  makes a test that waits too early fail every time. On the test clock, an advance made once the row says `sent` ends it.
 - **Lazily made:** the ask entity is made at its first link, so a message that leads to no work leaves nothing. Writes
   the hub did not see a session make (an import, the scan, the user's own) get no ask.
 - `AskCore` is pure (`step(AskEv) -> Vec<AskOut>`, events `UserMessage`, `SteerDelivered`, `GraphWrite`, `AgentStart`,

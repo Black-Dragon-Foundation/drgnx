@@ -3,7 +3,8 @@
 # the tree SRC built as `drgnx update --from DIR` takes it, by that tree's own xtask/runner-bundle.sh, in BUILD/install.
 #   fleet-bundle.sh SRC COMMIT ARCHES BUILD DEPS
 # COMMIT is what the build says it is (40 hex digits), ARCHES a comma list, BUILD the artifact's build folder and DEPS the
-# `deps-cargo` fetch (a copy-on-write layer): the build has no network.
+# crates of SRC's lock (`deps-cargo` for this tree, `deps-prev` for the last release; a copy-on-write layer): the build
+# has no network.
 set -euo pipefail
 src=${1:?usage: fleet-bundle.sh SRC COMMIT ARCHES BUILD DEPS}
 commit=${2:?no COMMIT}

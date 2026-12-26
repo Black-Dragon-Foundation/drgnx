@@ -150,6 +150,8 @@ pub struct Ctl {
     pub above: Option<Priority>,
     /// The windows in a row in which the disk was at its freeze target with two or more jobs that run.
     pub disk_windows: u32,
+    /// The disk work of each job in those windows: the sum of its MB/s of each.
+    pub disk_work: std::collections::BTreeMap<JobId, f64>,
     /// The last look at a freeze for memory; none: no job is frozen for memory. Not stored: after a restart the look
     /// starts again.
     pub pause: Option<PauseLook>,
@@ -368,6 +370,8 @@ pub enum Action {
         reclaim_mib: u64,
         /// A priority freeze: for a waiting head of this priority; none: a freeze for pressure.
         for_prio: Option<Priority>,
+        /// A freeze for the disk: the disk work of the job then, MB/s; none: another freeze, or it was not measured.
+        disk_mbs: Option<u64>,
     },
     /// The next step of the reclaim of frozen JOB's memory: MIB MiB to swap.
     Reclaim {
@@ -788,6 +792,7 @@ impl Ctl {
             room: None,
             above: None,
             disk_windows: 0,
+            disk_work: Default::default(),
             pause: None,
         }
     }

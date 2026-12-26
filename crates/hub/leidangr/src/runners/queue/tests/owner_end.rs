@@ -983,6 +983,47 @@ fn a_stage_whose_outputs_stayed_on_the_runner_says_so() {
     .unwrap();
 }
 
+// a stage whose returned patch was kept, not applied, says so in its result lines: `jobs check` prints these, and no
+// other line of the check names the patch
+#[test]
+fn a_stage_whose_patch_was_kept_says_so() {
+    use crate::runners::returned::{Back, take_back};
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _out) = owned(b, &rt, dir.path(), false);
+        let job = dir.path().join("x1");
+        eitri::fs::create_dir_all(b, &job).unwrap();
+        let patch = super::super::returned_file(&job, "patch", "");
+        eitri::fs::write(b, &patch, "a patch\n").unwrap();
+        let back = Back {
+            writes: vec!["*.txt".into()],
+            worktree: None,
+            from: hofr::JobRef {
+                job: "x1".into(),
+                attempt: 1,
+                nonce: hofr::Nonce([0; 16]),
+            },
+            runner: "r1".into(),
+            trust: forseti::RunnerTrust::Mine,
+        };
+        // its session's revert runs, so the patch is kept whatever it holds
+        let lines = take_back(b, &job, &back, true, &|_, _| Ok(()));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        ended_check(&q, "c1", "x1");
+        let state = rt.block_on(q.check_state("c1")).unwrap().expect("c1");
+        let said = state.stages[0].warnings.join("\n");
+        for word in [
+            "test: ",
+            "r1 returned changes",
+            &patch.display().to_string(),
+        ] {
+            assert!(said.contains(word), "{word}: {said}");
+        }
+    })
+    .unwrap();
+}
+
 /// The checks the owner gave the job layer so far, added to ALL.
 fn ends_given(out: &mut Option<mpsc::UnboundedReceiver<Out>>, all: &mut Vec<String>) {
     let Some(rx) = out.as_mut() else { return };

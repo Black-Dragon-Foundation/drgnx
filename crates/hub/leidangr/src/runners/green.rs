@@ -285,6 +285,9 @@ run = ["audit"]
         fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
             Ok(vec![])
         }
+        fn base_files(&self) -> &dyn crate::runners::netid::Files {
+            &crate::runners::netid::NoFiles
+        }
     }
 
     // [D] pure

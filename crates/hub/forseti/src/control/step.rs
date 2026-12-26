@@ -488,6 +488,7 @@ impl Cx<'_> {
                 job: r.job.clone(),
                 reclaim_mib: r.need_mib,
                 for_prio: Some(prio),
+                disk_mbs: None,
             });
             got += r.need_mib;
             first.get_or_insert_with(|| r.job.clone());
@@ -749,6 +750,7 @@ impl Cx<'_> {
                             job: r.job.clone(),
                             reclaim_mib: r.need_mib,
                             for_prio: None,
+                            disk_mbs: None,
                         });
                         n.state = State::Freeze {
                             reason,

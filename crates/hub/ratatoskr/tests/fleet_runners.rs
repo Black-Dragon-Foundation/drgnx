@@ -1008,7 +1008,7 @@ mod link {
                 theirs.len()
             );
             again.send(Frame::Done { r });
-            again.send(Frame::Bye { why: "test".into() });
+            again.send(Frame::bye("test"));
             again
                 .next("bye", |e| matches!(e, LinkEvent::Bye { .. }).then_some(()))
                 .await;
@@ -1261,7 +1261,7 @@ mod cache_stats {
                 "{result}"
             );
             a.send(Frame::Done { r });
-            a.send(Frame::Bye { why: "test".into() });
+            a.send(Frame::bye("test"));
             a.next("bye", |e| matches!(e, LinkEvent::Bye { .. }).then_some(()))
                 .await;
         }))
@@ -1352,7 +1352,7 @@ mod progress {
                     .await;
                 assert!(last.running.is_empty(), "{last:?}");
                 a.send(Frame::Done { r });
-                a.send(Frame::Bye { why: "test".into() });
+                a.send(Frame::bye("test"));
                 a.next("bye", |e| matches!(e, LinkEvent::Bye { .. }).then_some(()))
                     .await;
             })

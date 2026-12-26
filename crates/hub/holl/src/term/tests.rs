@@ -1003,6 +1003,28 @@ fn held(
     (child, rec)
 }
 
+// a worker that ended and that nobody has waited for yet serves no terminal: its record goes, and no hub waits for its hello
+#[test]
+fn a_worker_that_is_a_zombie_is_not_alive() {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut child, rec) = held(b, dir.path(), "t1", None);
+        assert!(adopt::alive(b, &rec));
+        child.kill().unwrap();
+        // ended, and left as it is: a zombie
+        waitid(
+            WaitId::Pid(Pid::from_raw(rec.pid).unwrap()),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        )
+        .unwrap();
+        assert!(!adopt::alive(b, &rec), "ended, not reaped");
+        child.wait().unwrap();
+        assert!(!adopt::alive(b, &rec));
+    })
+    .unwrap();
+}
+
 /// A [`fake_worker`] that comes to serve on SOCKET while the hub waits for it.
 async fn serves(socket: &Path) -> mpsc::UnboundedReceiver<In> {
     use std::os::unix::fs::PermissionsExt;
