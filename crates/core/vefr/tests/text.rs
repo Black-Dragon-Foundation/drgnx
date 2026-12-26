@@ -280,3 +280,32 @@ fn compaction_resumes_and_keeps_the_text() {
     assert_eq!(text(&b), want2);
     drop(sb);
 }
+
+#[test]
+fn an_edit_near_the_screen_does_not_wait_for_the_index() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = big_file(b, sb.home(), "screen.txt", 4);
+        let orig = std::sync::Arc::new(vefr::Original::open(b, &path).expect("mapped"));
+        let mut rope = vefr::Rope::first_paint(orig, 200).expect("painted");
+        assert!(rope.is_pending(), "the rest of the file is not indexed");
+        let painted = rope.len();
+        let r = rope.replace(5..5, b"typed\n");
+        assert!(r.is_ok(), "an edit in the painted part: {r:?}");
+        assert_eq!(rope.len(), painted + 6);
+        // past the indexed part the edit waits
+        let r = rope.replace(rope.len() + 1..rope.len() + 1, b"x");
+        assert_eq!(r.map_err(|e| e.kind()), Err(villa::Kind::Unavailable));
+        rope.index_rest().expect("indexed");
+        assert!(!rope.is_pending());
+        let mut want = eitri::read_under_string(sb.home(), &path, 8 << 20).expect("the file");
+        want.insert_str(5, "typed\n");
+        assert!(
+            rope.to_vec().expect("bytes") == want.as_bytes(),
+            "the whole text"
+        );
+        let lines = want.bytes().filter(|c| *c == b'\n').count();
+        assert_eq!(rope.summary().lines.row as usize, lines);
+    })
+    .unwrap();
+}

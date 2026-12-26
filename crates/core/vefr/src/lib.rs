@@ -16,6 +16,7 @@ mod stamp;
 /// Zed's sum tree, vendored (see `THIRD_PARTY.md`); public because the rope's dimensions are its traits.
 pub mod sum_tree;
 mod summary;
+mod text_tree;
 
 pub use anchor::{ANCHOR_WINDOW, Anchor, Bias, Moved};
 pub use buffer::Buffer;
