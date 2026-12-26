@@ -1085,3 +1085,62 @@ fn an_empty_answer_from_an_index_that_is_not_complete_says_so() {
     assert!(symbols.starts_with("no definitions\n"), "{symbols}");
     assert!(found.starts_with("no results\n"), "{found}");
 }
+
+// ---------------------------------------------------------------- arguments an agent gets wrong (plan mcp-usage, Task 2)
+
+#[test]
+fn usages_takes_a_path_as_search_does() {
+    let b = Rec::new(vec![]);
+    drop(run(
+        &b,
+        "find_usages",
+        json!({"name": "x", "path": "crates/hub"}),
+    ));
+    let (_, params) = only(&b);
+    assert_eq!(
+        params["include"],
+        json!(["crates/hub", "crates/hub/"]),
+        "{params}"
+    );
+    for bad in [
+        json!({"name": "x", "path": "../y"}),
+        json!({"name": "x", "path": "a", "include": ["*.rs"]}),
+    ] {
+        assert!(checks("find_usages", bad.clone()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn outline_accepts_fresh() {
+    let ok = checks("outline", json!({"path": "a.rs", "fresh": true}));
+    assert!(ok.is_ok(), "{ok:?}");
+}
+
+#[test]
+fn files_takes_a_limit() {
+    let b = Rec::new(vec![("search/files", json!({"files": ["a", "b", "c"]}))]);
+    assert_eq!(
+        text(run(&b, "files", json!({"query": "x", "limit": 2}))),
+        "a\nb\n"
+    );
+}
+
+#[test]
+fn a_limit_over_the_maximum_gives_the_maximum_and_says_so() {
+    let b = Rec::new(vec![("search/files", json!({"files": ["a"]}))]);
+    assert_eq!(
+        text(run(&b, "files", json!({"query": "x", "limit": 500}))),
+        "a\nlimit 500 is over the maximum 100: 100 are given\n"
+    );
+    let b = Rec::new(vec![]);
+    drop(run(&b, "find_usages", json!({"name": "x", "limit": 500})));
+    assert_eq!(only(&b).1["limit"], json!(100));
+    for (tool, args) in [
+        ("search", json!({"query": "x", "limit": 500})),
+        ("symbols", json!({"name": "x", "limit": 500})),
+        ("commits", json!({"path": "a", "limit": 500})),
+    ] {
+        let ok = checks(tool, args);
+        assert!(ok.is_ok(), "{tool}: {ok:?}");
+    }
+}

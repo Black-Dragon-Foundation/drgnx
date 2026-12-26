@@ -452,3 +452,51 @@ fn a_moved_file_map_becomes_move_records() {
         );
     })
 }
+
+#[test]
+fn a_plan_whose_records_are_deleted_is_left_out_of_both_runs() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = put(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        let meta = TxMeta::new("user", Class::User, "test");
+        crate::records::structure::apply_text(&f.db, &p, SMALL, meta)
+            .await
+            .unwrap();
+        let ids: Vec<String> = crate::records::structure::pieces(&f.db, &p)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|x| x.id)
+            .collect();
+        f.db.write(TxMeta::new("user", Class::User, "test"), move |tx| {
+            for id in &ids {
+                let n = entity::by_id(tx.sql(), id)?
+                    .ok_or_else(|| norn::store::CoordError::Refused("no piece".into()))?
+                    .n;
+                norn::recorded::retire(tx, n)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        for dry in [true, false] {
+            let r = adopt(
+                f.mirrors.lane(),
+                &f.db,
+                &f.root,
+                std::slice::from_ref(&p),
+                dry,
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(r.adopted.is_empty(), "dry {dry}: {:?}", r.adopted);
+            assert_eq!(r.problems.len(), 1, "dry {dry}: {:?}", r.problems);
+            assert!(
+                r.problems[0].message.contains("deleted"),
+                "{:?}",
+                r.problems
+            );
+        }
+    })
+}

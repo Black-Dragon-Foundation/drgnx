@@ -156,6 +156,10 @@ pub trait Connector: Send + Sync + 'static {
     fn greeting(&self) -> Option<Greeting> {
         None
     }
+
+    /// One tool call of the agent is answered: TOOL, its `op` argument (none, or `?` when it is not a plain word) and
+    /// whether the answer is an error. Nothing else of the call is given: no arguments and no text.
+    fn counted(&self, _tool: &str, _op: Option<&str>, _failed: bool) {}
 }
 
 /// The bridge's timings and line limits.
@@ -1270,6 +1274,8 @@ mod tests {
         hold: bool,
         /// The fake knows what its server answers `initialize` with ([`Connector::greeting`]).
         greets: bool,
+        /// The calls the bridge said to count ([`Connector::counted`]).
+        counted: Vec<(String, Option<String>, bool)>,
     }
 
     /// A fake hub: each dial (while it is up) gets a fresh `mimir::serve` over an in-memory pipe.
@@ -1291,6 +1297,7 @@ mod tests {
                     dials: Vec::new(),
                     hold: false,
                     greets: false,
+                    counted: Vec::new(),
                 })),
                 ctx: Arc::new(Ctx::default()),
             }
@@ -1374,6 +1381,11 @@ mod tests {
                 info: ServerInfo::default(),
                 live: false,
             })
+        }
+
+        fn counted(&self, tool: &str, op: Option<&str>, failed: bool) {
+            let call = (tool.to_owned(), op.map(str::to_owned), failed);
+            saman::lock(&self.hub).counted.push(call);
         }
     }
 
@@ -2024,5 +2036,31 @@ mod tests {
         for (line, want) in cases {
             assert_eq!(id_in_prefix(line.as_bytes()), want, "{line}");
         }
+    }
+
+    #[test]
+    fn each_tool_call_is_counted_with_its_op_and_whether_it_failed() {
+        in_clock(async |clock| {
+            let fake = Fake::new();
+            let mut a = start(&clock, &fake, BridgeOpts::default());
+            a.handshake().await;
+            let calls = [
+                ("echo", json!({"op": "read"})),
+                ("nope", json!({})),
+                ("echo", json!({"op": "rm -rf /"})),
+            ];
+            for (id, (name, args)) in calls.into_iter().enumerate() {
+                let params = json!({"name": name, "arguments": args});
+                a.send(req(id as i64 + 1, "tools/call", params)).await;
+                a.recv().await;
+            }
+            let counted = saman::lock(&fake.hub).counted.clone();
+            let want = [
+                ("echo".to_owned(), Some("read".to_owned()), false),
+                ("nope".to_owned(), None, true),
+                ("echo".to_owned(), Some("?".to_owned()), false),
+            ];
+            assert_eq!(counted, want);
+        });
     }
 }

@@ -29,6 +29,11 @@ pub trait Tool<Ctx>: Send + Sync {
     fn read_only(&self) -> bool {
         false
     }
+    /// True when an agent CLI is to load the tool at the start, not on a tool search: the list says `_meta`
+    /// `anthropic/alwaysLoad` for it (Claude Code; its limit for the description is 4,096 characters).
+    fn always_load(&self) -> bool {
+        false
+    }
     /// The arguments' check, which the server runs before [`Tool::call`]. A failure is answered as a tool error
     /// with its path (`isError`, `_meta["dev.drgnx/error"]`), and `call` never runs. A tool with typed arguments
     /// returns `typed::<Args>().check(args)`; the default accepts anything, so a tool that takes arguments must

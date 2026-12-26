@@ -180,3 +180,10 @@ fn the_report_names_a_program_that_is_missing() {
     })
     .unwrap();
 }
+
+/// The calls to drgnx's tools reach the hook too, so `agents hook stats` can give drgnx's share of an agent's calls.
+#[test]
+fn claude_gets_a_hook_that_counts_drgnx_calls() {
+    assert!(crate::agents_cli::HookEvent::parse("pre-mcp").is_some());
+    assert!(CLAUDE_HOOKS.contains(&("PreToolUse", Some("mcp__drgnx__.*"), "pre-mcp")));
+}

@@ -1395,4 +1395,60 @@ mod tests {
             assert_eq!(a[3]["error"]["code"], INVALID_PARAMS);
         });
     }
+
+    /// A tool that an agent CLI loads at the start.
+    struct Marked;
+
+    impl Tool<Calls> for Marked {
+        fn name(&self) -> &'static str {
+            "marked"
+        }
+        fn description(&self) -> &'static str {
+            "loaded at the start"
+        }
+        fn input_schema(&self) -> Value {
+            typed::<NoArgs>().schema()
+        }
+        fn always_load(&self) -> bool {
+            true
+        }
+        fn call<'a>(&'a self, _: &'a Calls, _: Value) -> BoxFuture<'a, ToolResult> {
+            Box::pin(async { ToolResult::Err(crate::Fail::refused("not run")) })
+        }
+    }
+
+    #[test]
+    fn a_tool_to_load_at_the_start_is_marked_in_the_list_and_no_other() {
+        saman::block_on_current(async {
+            let all: Vec<Box<dyn Tool<Calls>>> = vec![Box::new(Marked), Box::new(Noargs)];
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let (sr, sw) = tokio::io::split(server);
+            let (mut cr, mut cw) = tokio::io::split(client);
+            let input = [init("2025-11-25"), req(1, "tools/list", json!({}))].join("\n") + "\n";
+            let serving = serve(
+                Arc::new(Calls::default()),
+                all.into(),
+                ServerInfo::default(),
+                sr,
+                sw,
+                Limits::default(),
+            );
+            let feeding = async move {
+                cw.write_all(input.as_bytes()).await.unwrap_or_default();
+                cw.shutdown().await.unwrap_or_default();
+            };
+            let reading = async move {
+                let mut out = String::new();
+                cr.read_to_string(&mut out).await.expect("UTF-8");
+                out
+            };
+            let (_, (), out) = tokio::join!(serving, feeding, reading);
+            let list: Value =
+                serde_json::from_str(out.lines().nth(1).expect("the list")).expect("JSON");
+            let tools = &list["result"]["tools"];
+            assert_eq!(tools[0]["name"], "marked");
+            assert_eq!(tools[0]["_meta"], json!({"anthropic/alwaysLoad": true}));
+            assert_eq!(tools[1]["_meta"], Value::Null);
+        });
+    }
 }

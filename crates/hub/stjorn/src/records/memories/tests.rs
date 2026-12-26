@@ -412,3 +412,77 @@ fn a_memorys_header_gives_its_date_and_names_what_is_not_kept() {
         assert_eq!(confirmed_at, parse_iso("2026-12-01T00:00:00Z"));
     })
 }
+
+/// The files a report adopts and the files it leaves out, by name, each with the reason.
+fn outcome(r: &AdoptReport) -> (Vec<String>, Vec<(String, String)>) {
+    let name = |p: &str| p.rsplit('/').next().unwrap_or_default().to_owned();
+    (
+        r.adopted
+            .iter()
+            .map(|a| name(&a.path.to_string_lossy()))
+            .collect(),
+        r.problems
+            .iter()
+            .map(|p| (name(&p.file), p.message.clone()))
+            .collect(),
+    )
+}
+
+#[test]
+fn a_dry_run_names_each_file_the_real_run_leaves_out_and_why() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let mut paths = Vec::new();
+        for name in ["kept", "forgotten", "deleted"] {
+            let text = FACT.replace("desktop-builder", name);
+            paths.push(put(&f, &format!("kb/memory/{name}.md"), &text).await);
+        }
+        let run = |dry: bool, paths: &[PathBuf]| {
+            let (lane, db, root) = (f.mirrors.lane().clone(), f.db.clone(), f.root.clone());
+            let paths = paths.to_vec();
+            async move {
+                adopt(&lane, &db, &root, &paths, dry, false)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+        };
+        assert_eq!(run(false, &paths[1..]).await.unwrap().adopted.len(), 2);
+        let forgotten = norn::write::memory::memory_id(&Scope::Org, "forgotten");
+        let deleted = norn::write::memory::memory_id(&Scope::Org, "deleted");
+        f.db.write(crate::records::adopt::user_meta("test"), move |tx| {
+            let caller = norn::lifecycle::caller_of(tx);
+            mem::forget(tx, &forgotten, "the user asked", &caller).map_err(co)?;
+            let n = urdr::graph::entity::by_id(tx.sql(), &deleted)?
+                .ok_or_else(|| CoordError::Refused("no memory".into()))?
+                .n;
+            norn::recorded::retire(tx, n)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let writes = one(&f, "select cast(count(*) as text) from tx", vec![]).await;
+
+        let dry = run(true, &paths).await.unwrap();
+        let (adopted, left_out) = outcome(&dry);
+        assert_eq!(adopted, ["kept.md"], "{:?}", dry.problems);
+        assert_eq!(
+            left_out.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            ["forgotten.md", "deleted.md"]
+        );
+        assert!(
+            left_out[0].1.contains("forgotten: the user asked"),
+            "{left_out:?}"
+        );
+        assert!(left_out[1].1.contains("deleted"), "{left_out:?}");
+        assert_eq!(
+            writes,
+            one(&f, "select cast(count(*) as text) from tx", vec![]).await,
+            "a dry run wrote"
+        );
+        assert_eq!(count(&f, "memory").await, "1");
+
+        let real = run(false, &paths).await;
+        assert_eq!(real.as_ref().map(outcome), Ok((adopted, left_out)));
+        assert_eq!(count(&f, "memory").await, "2");
+    })
+}

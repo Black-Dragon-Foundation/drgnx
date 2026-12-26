@@ -1,6 +1,7 @@
 //! The text of `op=help`: each op of a tool with its arguments, their types and which are required. It is made from the
 //! argument schema of the body that runs the op, so there is one definition of the arguments.
 
+use mimir::tool::ArgsError;
 use serde_json::Value;
 
 use super::table::Writes;
@@ -44,6 +45,10 @@ pub(crate) fn line(op: &str, writes: Writes, schema: &Value) -> String {
     format!("{op} ({}): {args}", effect(writes))
 }
 
+/// The op that `op=help` is asked about: `args` is empty (every op) or `{op}` with one of OPS.
+pub(crate) fn asked<'a>(_args: &Value, _ops: &[&'a str]) -> Result<Option<&'a str>, ArgsError> {
+    Ok(None)
+}
 /// The type of the property P of the schema ROOT, in a few words: the words of a closed list, `[T]` for a list, the keys
 /// of an object.
 fn kind_of(root: &Value, p: &Value) -> String {
@@ -122,6 +127,21 @@ mod tests {
         assert_eq!(
             line("status", Writes::Bound, &json!({"type": "object"})),
             "status (writes): no args"
+        );
+    }
+
+    #[test]
+    fn help_takes_the_name_of_one_op_of_the_tool_and_nothing_else() {
+        let ops = ["a", "b"];
+        assert_eq!(asked(&json!({}), &ops), Ok(None));
+        assert_eq!(asked(&json!({"op": "b"}), &ops), Ok(Some("b")));
+        assert_eq!(
+            asked(&json!({"op": "zz"}), &ops).map_err(|e| e.path),
+            Err("args.op".to_owned())
+        );
+        assert_eq!(
+            asked(&json!({"tool": "a"}), &ops).map_err(|e| e.path),
+            Err("args.tool".to_owned())
         );
     }
 }
