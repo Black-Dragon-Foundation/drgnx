@@ -146,7 +146,7 @@ column below is the body's name; the agent names the row as `tool op=OP`.
 
 `code`, `change` and `tx` are loaded at the start of a session: the list marks them `anthropic/alwaysLoad`, so Claude
 Code does not search for them first. To turn that off, set `alwaysLoad` to `false` on the server's entry in the
-agent's settings. A `limit` over an op's maximum gives the maximum, and the answer says so.
+agent's settings. A `limit` over the maximum of an op of `code` gives the maximum, and the answer says so.
 
 A tool that only reads says so in the list (`readOnlyHint`). A refusal or a failure is a tool error, with its code, the
 argument's path when it is about one, and the message in `_meta["dev.drgnx/error"]`. A key that an op does not take is
