@@ -49,7 +49,7 @@ pub mod tree;
 pub mod unread;
 pub mod vector_pack;
 pub mod watch;
-
+pub mod work;
 pub use cache::{QuantRow, VectorCache};
 pub use coverage::{CoverageError, class_counts, coverage};
 pub use door::{Blob, DoorKind, Head, Obj, Status, TreeChange, TreeEntry, TreeGit};
