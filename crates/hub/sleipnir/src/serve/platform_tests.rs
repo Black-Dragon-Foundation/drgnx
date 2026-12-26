@@ -1976,21 +1976,24 @@ fn an_active_image_artifacts_image_is_live() {
 }
 
 /// [D] The `disk` frame at hello carries the disk (free, total, the quota, btrfs's unallocated, which is the figure of the
-/// runner folder's own reading), the use per kind and
+/// runner folder's own reading), the use per kind and every item; the next is the whole set again (the hub replaces its
+/// list; the runner keeps no list of what it sent).
 #[test]
 fn the_disk_report_carries_classes_and_the_whole_item_set() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _) = serve(b, d.path());
         saman::lock(&calls).quota_gb = Some(100);
-        saman::lock(&calls).fs = vec![forseti::disk::FsReading {
+        // the runner folder's file system is the first reading, the image store's comes after it
+        let btrfs = |unallocated| forseti::disk::FsReading {
             fstype: "btrfs".into(),
             btrfs: Some(forseti::disk::Btrfs {
-                unallocated: 7 * GB,
+                unallocated,
                 ..Default::default()
             }),
             ..Default::default()
-        }];
+        };
+        saman::lock(&calls).fs = vec![btrfs(7 * GB), btrfs(9 * GB)];
         put(b, d.path(), "artifacts/x", ItemKind::Artifact, 0);
         put(b, d.path(), "outputs/y", ItemKind::Output, 0);
         hello(b, &mut s);

@@ -40,7 +40,7 @@ pub(super) struct Budgeted {
 
 /// How a `serve` that does not start says why.
 pub(super) enum Refused {
-    /// On its standard error, as a `serve` whose folder another one holds.
+    /// On its standard error, as a `serve` whose folder another one holds; it has ended when the hub writes to it.
     Stderr(&'static str),
     /// With a `bye`, as a `serve` that another hub asks for.
     Bye(&'static str),
@@ -136,20 +136,22 @@ impl Transport for Budgeted {
                     annall::done(serve_tx.shutdown().await, "test sh");
                 }));
             } else if let Some(refused) = saman::lock(&self.refused_serve).take() {
-                let said = match refused {
+                let (said, input) = match refused {
+                    // it is over before the hub writes: its input takes nothing
                     Refused::Stderr(why) => {
                         err = Some(Box::new(why.as_bytes()));
-                        vec![]
+                        drop(serve_rx);
+                        (vec![], None)
                     }
                     Refused::Bye(why) => {
                         let mut w = FrameWriter::new(Vec::new());
                         w.write(&Frame::Bye { why: why.into() }).unwrap();
-                        w.into_inner()
+                        (w.into_inner(), Some(serve_rx))
                     }
                 };
                 drop(crate::clock::spawn("test:serve", async move {
                     annall::done(serve_tx.write_all(&said).await, "test serve");
-                    drop((serve_rx, serve_tx));
+                    drop((input, serve_tx));
                 }));
             } else {
                 let (end, slow) = (self.serve_end.clone(), self.slow_probe.clone());
