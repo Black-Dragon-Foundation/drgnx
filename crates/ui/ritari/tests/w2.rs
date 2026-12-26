@@ -836,11 +836,8 @@ fn list_globals(b: &saman::Blocking, env: &Env) -> common::Client {
     client
 }
 
-fn restart(b: &saman::Blocking, env: &Env, mode: &str, down_ms: u64) -> Value {
-    ok(env.rec.control(
-        b,
-        json!({"cmd": "restart", "mode": mode, "down_ms": down_ms}),
-    ))
+fn restart(b: &saman::Blocking, env: &Env, mode: &str) -> Value {
+    ok(env.rec.control(b, json!({"cmd": "restart", "mode": mode})))
 }
 
 #[test]
@@ -853,7 +850,7 @@ fn connections_counted() {
             (n["accepted"].as_u64(), n["live"].as_u64()),
             (Some(2), Some(2))
         );
-        restart(b, &env, "keep-socket", 0);
+        restart(b, &env, "keep-socket");
         let n = ok(env.rec.control(b, json!({"cmd": "connections"})));
         assert_eq!(
             (n["accepted"].as_u64(), n["live"].as_u64()),
@@ -866,28 +863,6 @@ fn connections_counted() {
     .unwrap();
 }
 
-#[test]
-fn restart_keep_socket_queues_connections() {
-    saman::entry(|b| {
-        let mut env = Env::new(b, "sway", &[]);
-        let _first_window = env.toplevel(100, 100);
-        let started = Instant::now();
-        restart(b, &env, "keep-socket", 400);
-        // the connect succeeds at once; the registry answer comes after the recorder listens again
-        assert!(eitri::socket::connect_unix(b, socket_path(&env)).is_ok());
-        let client = list_globals(b, &env);
-        assert!(
-            started.elapsed() >= Duration::from_millis(350),
-            "{:?}",
-            started.elapsed()
-        );
-        assert!(client.names.contains_key("xdg_wm_base"));
-        // the old client is gone
-        assert!(env.queue.roundtrip(&mut env.client).is_err());
-    })
-    .unwrap();
-}
-
 /// A restart closes an idle client's socket at once: the client sees the hangup without sending a request.
 #[test]
 fn restart_closes_idle_clients_at_once() {
@@ -896,7 +871,7 @@ fn restart_closes_idle_clients_at_once() {
         let backend = env.registry.backend().upgrade().unwrap();
         let mut sock = UnixStream::from(backend.poll_fd().try_clone_to_owned().unwrap());
         sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        restart(b, &env, "keep-socket", 0);
+        restart(b, &env, "keep-socket");
         let started = Instant::now();
         let mut buf = [0u8; 4096];
         loop {
@@ -916,44 +891,30 @@ fn restart_closes_idle_clients_at_once() {
     .unwrap();
 }
 
-#[test]
-fn restart_rebind_frees_and_reuses_the_name() {
-    saman::entry(|b| {
-        let env = Env::new(b, "sway", &[]);
-        restart(b, &env, "rebind", 300);
-        assert!(!eitri::fs::present(b, socket_path(&env)));
-        assert!(eitri::socket::connect_unix(b, socket_path(&env)).is_err());
-        let end = Instant::now() + Duration::from_secs(5);
-        while !eitri::fs::present(b, socket_path(&env)) {
-            assert!(Instant::now() < end, "the name was not bound again");
-            stund::sleep_blocking(Duration::from_millis(10));
-        }
-        assert!(list_globals(b, &env).names.contains_key("wl_compositor"));
-    })
-    .unwrap();
-}
-
 /// A held socket takes connections and serves none until `restart_up`, however long that is.
 #[test]
 fn restart_hold_socket_serves_nobody_until_up() {
     saman::entry(|b| {
-        let env = Env::new(b, "sway", &[]);
+        let mut env = Env::new(b, "sway", &[]);
+        let _first_window = env.toplevel(100, 100);
         let accepted =
             || ok(env.rec.control(b, json!({"cmd": "connections"})))["accepted"].as_u64();
         let before = accepted().unwrap();
-        restart(b, &env, "hold-socket", 0);
+        restart(b, &env, "hold-socket");
         let _waits = eitri::socket::connect_unix(b, socket_path(&env)).unwrap();
         // each answer is one turn of the recorder's loop: a socket that is served would be accepted by the second
         for _ in 0..3 {
             assert_eq!(accepted(), Some(before));
         }
         ok(env.rec.control(b, json!({"cmd": "restart_up"})));
-        assert!(list_globals(b, &env).names.contains_key("wl_compositor"));
+        assert!(list_globals(b, &env).names.contains_key("xdg_wm_base"));
         assert_eq!(
             accepted(),
             Some(before + 2),
             "the one that waited and the new one"
         );
+        // the old client is gone
+        assert!(env.queue.roundtrip(&mut env.client).is_err());
     })
     .unwrap();
 }
@@ -962,10 +923,18 @@ fn restart_hold_socket_serves_nobody_until_up() {
 fn restart_gone_refuses_until_up() {
     saman::entry(|b| {
         let env = Env::new(b, "sway", &[]);
-        restart(b, &env, "gone", 0);
+        restart(b, &env, "gone");
+        assert!(
+            !eitri::fs::present(b, socket_path(&env)),
+            "the name is free"
+        );
         stund::sleep_blocking(Duration::from_millis(200));
         assert!(eitri::socket::connect_unix(b, socket_path(&env)).is_err());
         ok(env.rec.control(b, json!({"cmd": "restart_up"})));
+        assert!(
+            eitri::fs::present(b, socket_path(&env)),
+            "the name is used again"
+        );
         assert!(list_globals(b, &env).names.contains_key("wl_compositor"));
     })
     .unwrap();
@@ -986,7 +955,7 @@ fn restart_resets_state_but_keeps_the_session_store() {
             .unwrap()
             .is_empty());
         let marker = ok(env.rec.control(b, json!({"cmd": "log", "since": 0})))["next"].clone();
-        restart(b, &env, "keep-socket", 0);
+        restart(b, &env, "keep-socket");
         // compositor state is fresh: no surfaces, no session log, no clients
         let tree = ok(env.rec.control(b, json!({"cmd": "tree"})));
         assert!(tree["surfaces"].as_array().unwrap().is_empty(), "{tree}");
@@ -1034,7 +1003,7 @@ fn restart_with_another_profile() {
             5
         );
         // and a later restart without a profile keeps the new one
-        restart(b, &env, "keep-socket", 0);
+        restart(b, &env, "keep-socket");
         assert_eq!(list_globals(b, &env).versions["xdg_wm_base"], 5);
         assert!(env.queue.roundtrip(&mut env.client).is_err());
         let bad = env
