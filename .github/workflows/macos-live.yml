@@ -112,7 +112,7 @@ jobs:
           SHELL: ${{ runner.temp }}/live-shell.sh
           ACTIONS_RUNTIME_TOKEN: ""
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
-        uses: owenthereal/action-upterm@b9dfa526f890bbd5162d781f8d9c69b97731d73d # v2.7.0
+        uses: owenthereal/action-upterm@6c2d60e09009f59cb4c45c88767c78701f14d121 # v2.8.1
         with:
           limit-access-to-actor: 'true'
           upterm-version: v0.40.0
