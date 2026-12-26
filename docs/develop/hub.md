@@ -5501,7 +5501,8 @@ the reason names the table, the key, the value and the ways back.
   kept and read, then the owner records the rows and decides the requeue or the end). Until then the job stays on its
   runner in the store, so no second attempt starts (`queue/row_reads.rs`). A read that does not end in 30 s
   (`READ_WAIT_S`: a dead disk says nothing) is given up: the job goes back with no rows of that attempt, all its rows run
-  again, and what the read gives later is dropped. The outcome of that second
+  again, and what the read gives later is dropped. A job that is stopped during the read ends cancelled when the read
+  ends: its attempt is over already, and its runner sends no end of it. The outcome of that second
   transition is the owner's own: it goes in that turn's output, after the ack of the batch that holds the rows' write
   and the transition, never into a later tick and never from a read of the rows back. Before the restore the owner runs
   only setups and acks and holds every other message, `Msg::FileDone` too (`Core::restored`); a hub restores before any

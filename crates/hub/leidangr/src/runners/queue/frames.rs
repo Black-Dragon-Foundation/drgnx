@@ -1506,7 +1506,8 @@ impl Queue {
     /// The second transition of a requeue of JOB whose suite reads rows (READ, the first, read the attempt's LOG on the
     /// queue's file thread: [`Queue::requeue_after_read`]): the rows it shows are recorded, so the next attempt runs only the
     /// rest; with every listed row done the job ends from them, judged as a finish is; else it goes back to the queue.
-    /// A job that moved on meanwhile (stopped, ended, another attempt) changes nothing. The outcomes are this
+    /// A job that was stopped meanwhile ends cancelled here: its attempt is over already, so its runner sends no end of it.
+    /// A job that moved on meanwhile (ended, another attempt) changes nothing. The outcomes are this
     /// transition's own: they go out with its batch, after the ack of the rows' write and the transition, never at a
     /// later tick.
     pub(super) fn requeued_with_rows(
@@ -1526,6 +1527,11 @@ impl Queue {
             return vec![];
         };
         let mut out = vec![];
+        if matches!(j.phase, Phase::Stopping { .. }) {
+            let effects = vec![Effect::Lost { job: job.into() }];
+            self.apply(b, st, effects, now, &mut out);
+            return out;
+        }
         self.rows_from_log(st, job, n, &suite.parser, log);
         if selects_rows(&j.spec, Some(suite)) {
             let done = st.rows.get(job).map(Rows::done).unwrap_or_default();

@@ -44,6 +44,15 @@ fn phase(q: &Queue) -> Phase {
         .expect("x1 is in the store")
 }
 
+/// The phase of x1, also when it has ended and only the file holds it.
+async fn kept_phase(q: &Queue) -> Phase {
+    q.job("x1")
+        .await
+        .expect("the store reads")
+        .expect("x1 is in the store")
+        .phase
+}
+
 /// The rows of x1 that count, each with the attempt that gave it.
 fn rows(q: &Queue) -> Vec<(String, u32)> {
     q.core(|st| st.rows.get("x1").map(|r| r.union()).unwrap_or_default())
@@ -155,7 +164,7 @@ fn a_stop_while_the_log_is_read_holds() {
             assert!(stopped.is_ok(), "{stopped:?}");
             q.settle(b);
             q.tick(GRACE + 2);
-            let end = phase(&q);
+            let end = kept_phase(&q).await;
             assert!(
                 end.ended()
                     .is_some_and(|e| e.verdict == forseti::Verdict::Cancelled),
@@ -201,7 +210,7 @@ fn a_restart_ends_the_wait_of_a_job_whose_attempt_is_not_open() {
                         .await
                         .expect("the restore");
                     q.settle(b);
-                    let (now, kept) = (phase(&q), rows(&q));
+                    let (now, kept) = (kept_phase(&q).await, rows(&q));
                     let back = restartable || state == Some("requeued");
                     let right = if back {
                         now.queued() && kept == [("t1".to_string(), 1)]

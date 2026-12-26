@@ -2,6 +2,8 @@
 //! job is requeued only after the hub read them from its log, so the next attempt runs the rest only
 //! ([`Queue::requeued_with_rows`]). The read is on the queue's file thread; until it ends, or its time is over, the job
 //! stays on its runner in the store while its attempt is already `requeued` in the protocol, so no second attempt starts.
+//! A job that is stopped meanwhile ends cancelled at the end of its read. After a restart it has no read, and the wait of a
+//! stop (`stop_wait_s`) ends it.
 //!
 //! State: one [`RowRead`] per job, written by the owner's thread only and never stored. A restarted hub finds the job
 //! detached with no open attempt and reads the log again ([`Queue::end_unheld`]).
