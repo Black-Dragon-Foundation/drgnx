@@ -42,6 +42,10 @@ impl Project {
         Ok(report)
     }
 
+    /// Whether the messages get vectors (`search.history-vectors`); on until it is told otherwise. Off: the vectors that
+    /// exist stay and still rank.
+    pub fn set_history_vectors(&self, _on: bool) {}
+
     /// The history index's state: its commits, the messages that want a vector and lack one in the proved models' caches
     /// (all of them when no model is proved), those a source refused, and why they wait, in the file index's words.
     pub async fn history_status(&self) -> Result<HistoryStatus, ProjectError> {

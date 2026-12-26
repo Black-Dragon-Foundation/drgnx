@@ -758,6 +758,41 @@ fn the_status_text_says_that_the_coverage_is_not_known() {
     assert!(!of(json!([])).contains("coverage"));
 }
 
+/// The status says how far the history's messages have their vectors, and that they get none when the setting is off.
+#[test]
+fn the_status_has_the_history_line() {
+    let of = |history: Value| {
+        let mut status = json!({
+            "id": "abc", "files": 1, "chunks": 3, "per_class": [], "coverage_errors": [],
+            "lag": {"model": null, "chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+            "models": [], "sources": [],
+            "worker": {"device": null, "fallback": null, "spawns": 0, "crashes": 0},
+            "tier2": "idle", "state": {"kind": "idle"}, "embedded": 0, "trees": [],
+            "watch": {"used": 0, "budget": null, "limit": null, "unwatched": 0}
+        });
+        if !history.is_null() {
+            status["history"] = history;
+        }
+        render_status(&serde_json::from_value(status).unwrap())
+    };
+    let some = of(json!({"on": true, "done": 5769, "needed": 13964, "refused": 0}));
+    assert!(
+        some.contains("history: 5769 of 13964 messages have vectors\n"),
+        "{some}"
+    );
+    let refused = of(json!({"on": true, "done": 5767, "needed": 13964, "refused": 2}));
+    assert!(
+        refused.contains("history: 5767 of 13964 messages have vectors, 2 refused\n"),
+        "{refused}"
+    );
+    let off = of(json!({"on": false, "done": 5769, "needed": 13964, "refused": 0}));
+    assert!(
+        off.contains("history: words only (search.history-vectors is off)\n"),
+        "{off}"
+    );
+    assert!(!of(Value::Null).contains("history"));
+}
+
 /// B1. `index_status` and `why` take `worktree` as every question tool does (its shape is checked here; whether the
 /// project has that worktree is `view_root`'s question, asked of git).
 #[test]

@@ -399,10 +399,27 @@ pub struct WorkerStatus {
     pub crashes: u32,
 }
 
+/// How far the history's messages have their vectors.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryVectors {
+    /// Whether messages get vectors (`search.history-vectors`).
+    pub on: bool,
+    /// Messages that have one.
+    pub done: u64,
+    /// Distinct messages.
+    pub needed: u64,
+    /// Messages a source refused.
+    pub refused: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct StatusAnswer {
+    /// The vectors of the history's messages; none when the project has no history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryVectors>,
     /// The root's index id: the hub's own name for it, as `search/list` gives it. Its bus stores are `hrafn/<id>` and
     /// `hrafn-state/<id>`.
     pub id: String,

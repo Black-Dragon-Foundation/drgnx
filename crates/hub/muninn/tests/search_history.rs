@@ -1873,6 +1873,98 @@ fn the_fill_goes_on_after_a_restart_with_no_question() {
     .unwrap()
 }
 
+/// With the setting off no message is sent, the vectors that exist stay, and the words still find a commit. On again,
+/// the fill goes on in the same project.
+#[test]
+fn the_setting_off_sends_nothing_and_keeps_the_vectors() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let permits = Arc::new(Semaphore::new(1000));
+            let none = Path::new("/nonexistent");
+            let p = project(b, home.path(), state.path(), Vec::new(), none, &permits).await;
+            let root = home.path().join("src/p");
+            p.history_sync().await.unwrap();
+            p.close().await;
+            drop(p);
+            let tei = Gated::new(SourceKind::Embed, &ident("tei"));
+            let never = Some(urdr::pressure::Limits::never_moved());
+            let sources = vec![tei.clone() as Arc<dyn Source>];
+            let p = open_project(
+                b,
+                home.path(),
+                state.path(),
+                (sources, none, &permits),
+                never,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            assert_eq!(p.history_status().await.unwrap().missing, 0);
+
+            p.set_history_vectors(false);
+            let message = "written while the setting is off";
+            git_plain(b, &root, &["commit", "-q", "--allow-empty", "-m", message]);
+            p.history_sync().await.unwrap();
+            // a new file makes tier 2 run a round, which ends with the history's turn
+            eitri::fs::write_async(root.join("core/delta.el"), "(defun delta-run () 4)\n")
+                .await
+                .unwrap();
+            p.refresh_now().await.unwrap();
+            let sent = |tei: &Gated, what: &str| tei.texts().iter().any(|t| t.contains(what));
+            until(&p, "sent the new file", |_| sent(&tei, "delta-run")).await;
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            assert!(!sent(&tei, message), "{:?}", tei.texts());
+            let st = p.history_status().await.unwrap();
+            assert_eq!((st.needed, st.missing), (4, 1), "{st:?}");
+
+            p.set_history_vectors(true);
+            until(&p, "sent the message", |_| sent(&tei, message)).await;
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            assert_eq!(p.history_status().await.unwrap().missing, 0);
+        })
+    })
+    .unwrap()
+}
+
+/// The status and the fill count the same messages: one a source refused is refused and not missing, and `index now`
+/// ends.
+#[test]
+fn status_commits_and_index_now_give_one_number() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let permits = Arc::new(Semaphore::new(1000));
+            let none = Path::new("/nonexistent");
+            let p = project(b, home.path(), state.path(), Vec::new(), none, &permits).await;
+            p.history_sync().await.unwrap();
+            let st = p.history_status().await.unwrap();
+            assert_eq!((st.needed, st.missing, st.refused), (3, 3, 0), "{st:?}");
+            p.close().await;
+            drop(p);
+            let tei = Gated::refusing(SourceKind::Embed, &ident("tei"), "add beta");
+            let never = Some(urdr::pressure::Limits::never_moved());
+            let sources = vec![tei.clone() as Arc<dyn Source>];
+            let p = open_project(
+                b,
+                home.path(),
+                state.path(),
+                (sources, none, &permits),
+                never,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            let st = p.history_status().await.unwrap();
+            assert_eq!((st.needed, st.missing, st.refused), (3, 0, 1), "{st:?}");
+            p.index_now().await.unwrap();
+            until(&p, "idle after index now", |t| *t == Tier2::Idle).await;
+            assert_eq!(p.history_status().await.unwrap().missing, 0);
+        })
+    })
+    .unwrap()
+}
+
 /// A history of the number before keeps its rows and gets the empty table of the refused keys.
 #[test]
 fn the_step_keeps_every_row() {
