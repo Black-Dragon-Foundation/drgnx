@@ -317,6 +317,7 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
                 super::search_rules(pairs).map_err(|why| refused("", why.message()))?;
         }
         "search.off" => values.search_off = de(v)?,
+        "search.history-vectors" => values.search_history_vectors = de(v)?,
         "search.base" => values.search_base = de(v)?,
         "search.cache-cap" => values.search_cache_cap = de(v)?,
         "search.battery-engine" => values.search_battery_engine = de(v)?,
@@ -552,6 +553,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
             "no-embed": values.search_rules.no_embed,
         }),
         "search.off" => json!(values.search_off),
+        "search.history-vectors" => json!(values.search_history_vectors),
         "search.base" => json!(values.search_base),
         "search.cache-cap" => json!(values.search_cache_cap),
         "search.battery-engine" => json!(values.search_battery_engine),
@@ -627,6 +629,7 @@ pub const PER_PROJECT: &[&str] = &[
     "runners.jobs-overlay",
     "search.rules",
     "search.off",
+    "search.history-vectors",
     "search.base",
     "work.integration-branches",
     // the user's own per-project plugin choice and hook rules: the Lisp declares them `:scope project :workspace never`,
@@ -1093,6 +1096,7 @@ mod tests {
                         || [
                             "search.rules",
                             "search.off",
+                            "search.history-vectors",
                             "search.base",
                             "agents.plugins",
                             "agents.hook-rules",

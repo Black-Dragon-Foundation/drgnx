@@ -9,6 +9,7 @@ hattr::reads! {
     BASE: Option<String> = "search.base", search_base;
     RULES: RuleSet = "search.rules", search_rules;
     OFF: bool = "search.off", search_off;
+    HISTORY_VECTORS: bool = "search.history-vectors", search_history_vectors;
 
     // providers and models
     PROVIDERS: Vec<ProviderEntry> = "ai.providers", ai_providers;

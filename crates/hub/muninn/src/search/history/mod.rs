@@ -248,6 +248,8 @@ pub struct Backfill {
 /// What a project's history index says of itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HistoryStatus {
+    /// Whether messages get vectors (`search.history-vectors`).
+    pub on: bool,
     pub commits: u64,
     /// Vectors the history wants: one for each distinct message.
     pub needed: u64,

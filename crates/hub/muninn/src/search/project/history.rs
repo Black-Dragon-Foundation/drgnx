@@ -44,7 +44,24 @@ impl Project {
 
     /// Whether the messages get vectors (`search.history-vectors`); on until it is told otherwise. Off: the vectors that
     /// exist stay and still rank.
-    pub fn set_history_vectors(&self, _on: bool) {}
+    pub fn set_history_vectors(&self, on: bool) {
+        let was = self
+            .inner
+            .history_vectors
+            .swap(on, std::sync::atomic::Ordering::Relaxed);
+        if was != on {
+            self.inner.wake.notify_one();
+        }
+    }
+
+    /// [`Project::history_status`] of a project that has a history; none for one that nobody asked about commits.
+    pub async fn history_status_if_any(&self) -> Result<Option<HistoryStatus>, ProjectError> {
+        let path = super::super::history::history_path(&self.inner.state_dir, &self.inner.id);
+        if self.inner.history_opened().is_none() && !eitri::fs::present_async(&path).await {
+            return Ok(None);
+        }
+        self.history_status().await.map(Some)
+    }
 
     /// The history index's state: its commits, the messages that want a vector and lack one in the proved models' caches
     /// (all of them when no model is proved), those a source refused, and why they wait, in the file index's words.
@@ -63,10 +80,12 @@ impl Project {
             missing += count.missing;
             refused += count.refused;
         }
-        let waiting = (missing > 0)
+        let on = self.inner.history_vectors();
+        let waiting = (on && missing > 0)
             .then(|| self.state().why().map(|w| w.text()))
             .flatten();
         Ok(HistoryStatus {
+            on,
             commits,
             needed,
             missing,

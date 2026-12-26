@@ -302,6 +302,11 @@ many messages wait and why. A message that is too long for the model is not sent
 is sent again after a wait that grows. Once a project's history was asked about, its messages are filled after a restart
 too, with no new question.
 
+`search.history-vectors = false` sends no commit message to the model (default: true; you or the repository's settings
+file can set it). A vector that exists stays and still answers, and the search of the history by words, names and paths
+needs no vector. Set it to true again and the messages that are left are filled. `drgnx search status` and the status that
+agents get say how far the messages are: `history: N of M messages have vectors`.
+
 A vector pack holds the history only when exported with `--history` (a commit message can name people and machines). On
 import, rows of commits your clone does not have are dropped with their vectors.
 

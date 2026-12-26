@@ -482,7 +482,7 @@ impl Inner {
         slots: &mut [Slot],
     ) -> Result<crate::search::history::Backfill, ProjectError> {
         let mut out = crate::search::history::Backfill::default();
-        let Some(h) = self.history_opened() else {
+        let Some(h) = self.history_opened().filter(|_| self.history_vectors()) else {
             return Ok(out);
         };
         for s in slots.iter() {
@@ -607,6 +607,7 @@ impl Inner {
             }
             // the history's keys wake it too
             if let Some(h) = self.history_opened()
+                && self.history_vectors()
                 && !complete(h.as_ref(), &cache).await
             {
                 return Look::Work;

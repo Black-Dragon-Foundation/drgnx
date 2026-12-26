@@ -1062,6 +1062,10 @@ impl Hub {
         let battery_engine = reads::BATTERY_ENGINE
             .get(&*host.reads())
             .map_err(internal)?;
+        // `search.history-vectors` of the project as it is now: a change counts with no reopen
+        let history_vectors = reads::HISTORY_VECTORS
+            .strict_for(&*host.reads(), &names)
+            .map_err(internal)?;
         // read before the open reads it: a list that comes between the two opens the project once more, never the reverse
         let deny = self.deny()?;
         let stays = match open.as_ref() {
@@ -1073,6 +1077,7 @@ impl Hub {
         {
             o.deny = deny;
             o.project.set_battery_engine(battery_engine);
+            o.project.set_history_vectors(history_vectors);
             o.project.set_token_count(tokens);
             if o.sources != sources_sig {
                 o.project
@@ -1133,6 +1138,7 @@ impl Hub {
             );
         }
         project.set_token_count(tokens);
+        project.set_history_vectors(history_vectors);
         // tier 2's state follows the engine owner's snapshots from now on
         if let Some(search) = self.search.get() {
             project.set_engine_view(search.engine_owner().view());
@@ -2202,8 +2208,18 @@ impl Hub {
             limit,
             unwatched: trees.iter().filter(|t| !t.watched).count() as u64,
         };
+        let history = p
+            .history_status_if_any()
+            .await
+            .map_err(project_error)?
+            .map(|h| w::HistoryVectors {
+                on: h.on,
+                done: h.needed.saturating_sub(h.missing + h.refused),
+                needed: h.needed,
+                refused: h.refused,
+            });
         Ok(w::StatusAnswer {
-            history: None,
+            history,
             id: p.id().to_owned(),
             files: per_class.iter().map(|c| c.files).sum(),
             chunks: per_class.iter().map(|c| c.chunks).sum(),

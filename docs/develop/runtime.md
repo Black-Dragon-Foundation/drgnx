@@ -1881,6 +1881,9 @@ that its row draws as `+N lines` and a hover.
   all) over the messages, newest commit first, with the slot's history cursor; a wake looks for missing messages too.
   A project whose history file exists opens it when tier 2 starts, so the fill goes on after a restart. With no source,
   `history_status` says why with the file index's own words (`RootState::why`).
+  With `search.history-vectors` off (`Project::set_history_vectors`, read for each project with no reopen),
+  `history_pass` and the look that ends `index now` leave the history out. `search/status` has `history`
+  (`on`, `done`, `needed`, `refused`) for a project with a history file.
 - **Questions** (`query.rs`): `search/commits` fuses by RRF (k = 60) a keyword route (FTS5 over messages and hunk rows),
   a vector route (the question's vector, from the first model that answers, against every message and the keyword route's
   hunks) and a path route (a word of four or more letters in a changed path), then narrows by `path` (through renames),

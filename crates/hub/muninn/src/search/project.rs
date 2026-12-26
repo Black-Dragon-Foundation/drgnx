@@ -561,6 +561,8 @@ struct Inner {
     history_held: Mutex<HashSet<String>>,
     /// A read of the history brought new commits: tier 2's next round starts its history cursors again.
     history_new: std::sync::atomic::AtomicBool,
+    /// `search.history-vectors`: off, no commit message is sent. Its one writer is [`Project::set_history_vectors`].
+    history_vectors: std::sync::atomic::AtomicBool,
     /// The query-time fresh steps that run, by the cache's fingerprint (hex): each ends by sending true. A question
     /// that finds one waits for it within its limit and starts no second one over the same keys ([`Project::embed_dirty`]).
     fresh_flights: Mutex<HashMap<String, watch::Receiver<bool>>>,
@@ -877,6 +879,7 @@ impl Project {
                 history: tokio::sync::OnceCell::new(),
                 history_held: Mutex::new(HashSet::new()),
                 history_new: std::sync::atomic::AtomicBool::new(false),
+                history_vectors: std::sync::atomic::AtomicBool::new(true),
                 fresh_flights: Mutex::new(HashMap::new()),
                 #[cfg(feature = "test-hooks")]
                 permits: spec.test_permits,
@@ -1864,6 +1867,11 @@ impl Inner {
             held.insert(cache.fp_hex().to_string());
         }
         Ok(())
+    }
+
+    fn history_vectors(&self) -> bool {
+        self.history_vectors
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The history, when it has been opened (a project nobody asked about history of has none to fill).

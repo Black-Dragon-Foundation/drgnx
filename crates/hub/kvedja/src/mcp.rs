@@ -132,6 +132,22 @@ pub fn render_status(s: &w::StatusAnswer) -> String {
         s.tier2,
         s.embedded
     );
+    match &s.history {
+        Some(h) if !h.on => {
+            out.push_str("history: words only (search.history-vectors is off)\n");
+        }
+        Some(h) => {
+            let refused = match h.refused {
+                0 => String::new(),
+                n => format!(", {n} refused"),
+            };
+            out.push_str(&format!(
+                "history: {} of {} messages have vectors{refused}\n",
+                h.done, h.needed
+            ));
+        }
+        None => {}
+    }
     if let Some(f) = &s.failed_pass {
         out.push_str(&format!(
             "the last pass over the files failed ({} in a row): {} (the hub's log has the error); the next try is in {} s at \
