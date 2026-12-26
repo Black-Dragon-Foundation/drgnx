@@ -205,9 +205,10 @@ type Windows = Rc<HashMap<u64, Vec<usize>>>;
 pub struct Index<'a> {
     lines: Vec<&'a str>,
     rolling: OnceCell<Rolling>,
-    /// The windows by the length of the range and the lines on each side: none (the text of the range) or [`MOVE_K`].
-    /// A larger window is compared at the places of the smaller one.
-    windows: RefCell<HashMap<(usize, usize), Windows>>,
+    /// The windows of the last length that was asked for, one map with no line on a side (the text of the range) and
+    /// one with [`MOVE_K`]: a call with many lengths keeps two maps, not two for each. A larger window is compared at the
+    /// places of the smaller one.
+    windows: [RefCell<Option<(usize, Windows)>>; 2],
 }
 
 impl<'a> Index<'a> {
@@ -221,15 +222,18 @@ impl<'a> Index<'a> {
         Index {
             lines,
             rolling: OnceCell::new(),
-            windows: RefCell::default(),
+            windows: Default::default(),
         }
     }
 
     /// How many places the maps of this file keep.
     #[cfg(test)]
     fn kept_entries(&self) -> usize {
-        let maps = self.windows.borrow();
-        maps.values().flat_map(|m| m.values()).map(Vec::len).sum()
+        self.windows
+            .iter()
+            .filter_map(|slot| slot.borrow().as_ref().map(|(_, map)| map.clone()))
+            .flat_map(|map| map.values().map(Vec::len).collect::<Vec<_>>())
+            .sum()
     }
 
     fn rolling(&self) -> &Rolling {
@@ -237,9 +241,14 @@ impl<'a> Index<'a> {
     }
 
     fn windows(&self, len: usize, k: usize) -> Windows {
-        if let Some(made) = self.windows.borrow().get(&(len, k)) {
+        let slot = &self.windows[usize::from(k != 0)];
+        if let Some((of, made)) = slot.borrow().as_ref()
+            && *of == len
+        {
             return made.clone();
         }
+        // the old map goes before the new one is made
+        slot.replace(None);
         let rolling = self.rolling();
         let places = (self.lines.len() + 1).saturating_sub(len);
         count(places);
@@ -253,7 +262,7 @@ impl<'a> Index<'a> {
             made.entry(key).or_default().push(p);
         }
         let made = Rc::new(made);
-        self.windows.borrow_mut().insert((len, k), made.clone());
+        slot.replace(Some((len, made.clone())));
         made
     }
 

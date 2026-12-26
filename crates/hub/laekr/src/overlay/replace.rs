@@ -512,19 +512,24 @@ impl<'a> File<'a> {
         if end > self.count() {
             return None;
         }
-        let text = &self.text[self.at[start - 1]..self.at[end]];
-        let form = if start == end {
+        let (form, shown) = if start == end {
             let hash = hefill::handle::line_hash(self.line(start));
             let proof = hefill::handle::proof_of(self.text, start as u32, start as u32, hash);
-            format!("{}:{start}@{proof}", self.path)
+            let text = &self.text[self.at[start - 1]..self.at[end]];
+            (
+                format!("{}:{start}@{proof}", self.path),
+                hefill::ledger::numbered(text, start as u32),
+            )
         } else {
-            let (from, to) = (start as u32, end as u32);
-            hefill::handle::Handle::in_file(self.path, None, self.text, from, to).fmt()
+            let index = hefill::handle::Index::new(self.text);
+            let range = (start as u32, end as u32);
+            let (handle, shown) =
+                hefill::apply::current_of(&index, self.path, None, range, range.0);
+            (handle.fmt(), shown)
         };
         Some(format!(
-            "{}: a place with no hash: give {form}\n{}",
+            "{}: a place with no hash: give {form}\n{shown}",
             label(self.path, start, end),
-            hefill::ledger::numbered(text, start as u32)
         ))
     }
 
@@ -554,13 +559,15 @@ impl<'a> File<'a> {
                     Found::Near(at) => {
                         let at = at as usize;
                         let last = at + (end - start);
-                        let place = index.handle(self.path, None, at as u32, last as u32);
-                        return refuse(format!(
+                        let range = (at as u32, last as u32);
+                        let (place, shown) =
+                            hefill::apply::current_of(&index, self.path, None, range, range.0);
+                        return Err(villa::Error::invalid(format!(
                             "{name}: the text of this place is at {} now, and that is not certain enough to follow: \
-                             give {}",
+                             give {}. Nothing is changed\n{shown}",
                             label(self.path, at, last),
                             place.fmt()
-                        ));
+                        )));
                     }
                     Found::At(at) => {
                         let at = at as usize;

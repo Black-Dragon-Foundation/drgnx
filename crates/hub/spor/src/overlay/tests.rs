@@ -168,8 +168,9 @@ fn a_file_with_another_text_than_the_written_one_stays() {
         &[("a.rs", "w"), ("b.rs", "w")],
         &[("a.rs", "x"), ("b.rs", "w")],
     );
+    // the number of changes is the one from before the commit, as after a discard of a part
     let stays = OverlayState::Open {
-        changes: 1,
+        changes: 2,
         base: base(&[("a.rs", "w")]),
         tokens: Tokens::new(),
     };

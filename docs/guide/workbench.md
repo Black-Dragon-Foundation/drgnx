@@ -49,8 +49,10 @@ file. A change takes a handle as follows:
   the only one elsewhere. The change goes into the copy. The answer says so and shows the lines, so check the place.
 - Known limit: equal lines, or a copy of the block, put in or taken out before the shown place can leave the handle's
   numbers with the same text around them. No reading of the text can tell, and the change goes to the numbers.
-- In every other case the change is refused. Each handle that a refusal gives has its lines under it, with their
-  numbers.
+- In every other case the change is refused. Each handle that a refusal gives, also one of `change replace`, names
+  only lines that stand in the answer, with their numbers. An answer shows at most 40 lines. For a longer range the
+  handle names the shown part, from just before the first changed line when the hub still has the text that was sent,
+  and the answer says so: read the range again for the rest.
 - A change that followed a move, or that replaced text which stands elsewhere in the file too, shows the lines that it
   replaced under `replaced:`. Look at them: in the two cases above, they are how a wrong place is seen.
 - When 64 lines on each side do not make the window unique (long runs of equal lines, as in a lock file or a log), the
@@ -200,8 +202,9 @@ that drgnx runs): commit or discard first.
     leaves the overlay only when its text there is the text that was written; else it stays, and the answer names it.
     When the hub stops in the middle, the tokens of those files are gone: `check` and `commit` once more.
   - A refusal before the first write writes nothing and keeps the overlay. When a write fails or does not read back,
-    the answer names the files that were not written and the files that were written and not committed. Commit again
-    after you repair the cause.
+    the answer names the files that were not written and the files that were written and not committed. The written
+    files leave the overlay: they are on the disk, and no later commit writes them again. Commit them with git. Then
+    repair the cause, and check and commit the files that stayed.
   - When git does not take the commit after the write, the answer names the files, says that they are written to the
     disk and NOT committed, and gives git's words; these files leave the overlay then.
 - **`tx rebase`** applies the overlay again on the disk's text now (a three-way merge by lines). A file that meets a change

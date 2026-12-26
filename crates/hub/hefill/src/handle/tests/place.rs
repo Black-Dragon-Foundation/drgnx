@@ -342,6 +342,38 @@ fn a_change_of_text_that_stands_elsewhere_shows_what_it_replaced() {
     assert!(!out.line().contains("replaced"), "{}", out.line());
 }
 
+/// A refusal of a long range: each line that its handle names is in the answer, and the lines that changed are first
+/// when the hub has the text that was sent.
+#[test]
+fn a_refusal_of_a_long_range_gives_a_handle_of_the_shown_lines_only() {
+    let was: String = (1..=90).map(|i| format!("line {i}\n")).collect();
+    let h = shown(&was, 1, 90);
+    let now = was.replace("line 85\n", "user\n");
+    let lines: Vec<&str> = now.lines().collect();
+    for old in [None, Some(was.clone())] {
+        let mut texts = BTreeMap::from([("a.rs".to_owned(), now.clone())]);
+        let change = Change {
+            at: Target::Handle(h.clone()),
+            new: "new\n".to_owned(),
+        };
+        let out = apply(&mut texts, &[change], &|_| old.clone()).remove(0);
+        let said = out.line();
+        let Outcome::Refused {
+            current: Some(current),
+            ..
+        } = out
+        else {
+            panic!("{said}");
+        };
+        for n in current.start..=current.end {
+            assert!(shows(&said, n, lines[n as usize - 1]), "{n}: {said}");
+        }
+        if old.is_some() {
+            assert!((current.start..=current.end).contains(&85), "{said}");
+        }
+    }
+}
+
 #[test]
 fn a_followed_move_shows_what_it_replaced() {
     let h = shown(BLOCK, 4, 4);

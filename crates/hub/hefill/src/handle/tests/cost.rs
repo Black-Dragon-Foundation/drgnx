@@ -82,3 +82,20 @@ fn the_index_keeps_a_few_entries_for_each_line() {
         index.kept_entries()
     );
 }
+
+/// The same when the places of a call have many lengths.
+#[test]
+fn places_of_many_lengths_keep_no_more_entries() {
+    let lines = 6_000;
+    let file = distinct(lines);
+    let index = Index::new(&file);
+    for len in 0..200 {
+        let h = index.handle("a.rs", None, 10, 10 + len);
+        assert_eq!(index.find(10, 10 + len, &h.hash), Found::At(10));
+    }
+    assert!(
+        index.kept_entries() <= 2 * lines as usize,
+        "{}",
+        index.kept_entries()
+    );
+}

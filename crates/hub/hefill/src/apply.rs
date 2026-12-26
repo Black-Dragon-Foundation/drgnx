@@ -353,25 +353,68 @@ fn held_by(
         Place::Repeats => RefuseWhy::Repeats,
     };
     let last = (h.end as usize).min(n) as u32;
-    let current = (h.start <= last).then(|| file.handle(path, h.symbol.as_deref(), h.start, last));
-    let diff = current.as_ref().map(|_| {
-        let now = file.text(h.start, last);
-        let shown = place_of(&now, h.start);
-        match seen(h) {
-            Some(old) => format!("{}{shown}", diff(&old, &now, h.start)),
-            None => shown,
-        }
+    if h.start > last {
+        return Err(Box::new(refused(why)));
+    }
+    // the lines that changed come first in a long range, when the text that was sent is known
+    let old = seen(h);
+    let now = file.text(h.start, last);
+    let from = old.as_deref().map_or(h.start, |old| {
+        let same = old
+            .split_inclusive('\n')
+            .zip(now.split_inclusive('\n'))
+            .take_while(|(a, b)| a == b)
+            .count() as u32;
+        (h.start + same).saturating_sub(LINES_BEFORE_A_CHANGE)
     });
-    Err(Box::new(Outcome::Refused { why, current, diff }))
+    let (current, shown) = current_of(file, path, h.symbol.as_deref(), (h.start, last), from);
+    let shown = match old {
+        Some(old) => format!("{}{shown}", diff(&old, &now, h.start)),
+        None => shown,
+    };
+    Err(Box::new(Outcome::Refused {
+        why,
+        current: Some(current),
+        diff: Some(shown),
+    }))
+}
+
+/// The unchanged lines that are shown before the first changed one.
+const LINES_BEFORE_A_CHANGE: u32 = 3;
+
+/// The handle that an answer gives for the lines RANGE of FILE, with those lines. The one place that makes such a handle:
+/// it names the lines that are shown and no other. Of a range with more lines than an answer shows, it names the shown
+/// part, from line FROM or as near to it as the range allows.
+pub fn current_of(
+    file: &Index,
+    path: &str,
+    symbol: Option<&str>,
+    range: (u32, u32),
+    from: u32,
+) -> (Handle, String) {
+    let (start, end) = range;
+    let most = PLACE_SHOWN as u32;
+    let first = from.min((end + 1).saturating_sub(most)).max(start);
+    let last = end.min(first + most - 1);
+    let mut shown = numbered(&file.text(first, last), first);
+    if (first, last) != range {
+        if !shown.ends_with('\n') {
+            shown.push('\n');
+        }
+        shown.push_str(&format!(
+            "(lines {first}-{last} of {start}-{end}: the handle names only these; read the range again for the rest)"
+        ));
+    }
+    (file.handle(path, symbol, first, last), shown)
 }
 
 /// The refusal that names the lines AT of FILE: their handle, with their text.
 fn refused_at(file: &Index, path: &str, h: &Handle, why: RefuseWhy, at: (u32, u32)) -> Outcome {
-    let (start, end) = at;
+    let (current, shown) = current_of(file, path, h.symbol.as_deref(), at, at.0);
     Outcome::Refused {
         why,
-        current: Some(file.handle(path, h.symbol.as_deref(), start, end)),
-        diff: Some(place_of(&file.text(start, end), start)),
+        current: Some(current),
+        diff: Some(shown),
     }
 }
 
@@ -524,11 +567,11 @@ pub fn apply_as(
                     out[i] = Some(refused(RefuseWhy::PastEnd));
                     continue;
                 }
-                let current = file.lines[*start as usize - 1..*end as usize].concat();
+                let (current, shown) = current_of(index, path, None, (*start, *end), *start);
                 out[i] = Some(Outcome::Refused {
                     why: RefuseWhy::NoHash,
-                    current: Some(index.handle(path, None, *start, *end)),
-                    diff: Some(numbered(&current, *start)),
+                    current: Some(current),
+                    diff: Some(shown),
                 });
                 continue;
             }
