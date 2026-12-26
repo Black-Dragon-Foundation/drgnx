@@ -44,6 +44,12 @@ impl Reads {
         }
     }
 
+    /// None while a read runs, else a number that is the same for as long as none has begun.
+    pub(crate) fn none_since(&self) -> Option<u64> {
+        let r = saman::lock(&self.0);
+        r.running.is_empty().then_some(r.next)
+    }
+
     /// WAKE runs once every read that runs now has ended: at once when none does. A read that begins later is not waited
     /// for.
     pub(crate) fn after_these(&self, wake: Wake) {
@@ -80,6 +86,19 @@ impl Drop for Read {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A read that ran in a time shows, also when it began and ended in it.
+    #[test]
+    fn a_time_with_no_read_is_known() {
+        let reads = Reads::default();
+        let quiet = reads.none_since();
+        assert!(quiet.is_some());
+        assert_eq!(reads.none_since(), quiet);
+        let read = reads.begin();
+        assert_eq!(reads.none_since(), None);
+        drop(read);
+        assert!(reads.none_since().is_some_and(|n| Some(n) != quiet));
+    }
 
     /// A wait ends with the last of the reads that ran when it began, also when others began since.
     #[test]

@@ -9,7 +9,7 @@ use crate::sync::{At, Before};
 use crate::thread::Opts;
 use crate::{Handle, Mode, Schema, Store, StoreSpec};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -270,6 +270,301 @@ fn an_interactive_write_waits_less_than_a_control_call_may_while_the_log_is_held
             ))
             .unwrap();
             drop(tx);
+            shutdown(store).await;
+        });
+    })
+    .unwrap();
+}
+
+/// Questions of this process, one after the other, each LENGTH long, until STOP; QUESTION is the first, which runs. Between
+/// two is a time of GAP; with none, the next one begins before the last one ends, so some question always runs.
+fn chain(
+    h: &Handle,
+    question: (saman::Task<()>, std::sync::mpsc::Sender<()>),
+    length: Duration,
+    gap: Option<Duration>,
+    stop: &Arc<AtomicBool>,
+) -> saman::Task<()> {
+    const ASK: &str = "select count(*) from t";
+    let (h, stop) = (h.clone(), stop.clone());
+    saman::spawn("urdr-test-chain", async move {
+        let (mut runs, mut release) = question;
+        while !stop.load(Ordering::SeqCst) {
+            stund::real::sleep(length).await;
+            let next = if let Some(gap) = gap {
+                drop(release);
+                runs.await.unwrap();
+                if !gap.is_zero() {
+                    stund::real::sleep(gap).await;
+                }
+                asks(&h, ASK, None).await
+            } else {
+                let next = asks(&h, ASK, None).await;
+                drop(release);
+                runs.await.unwrap();
+                next
+            };
+            (runs, release) = next;
+        }
+        drop(release);
+        runs.await.unwrap();
+    })
+}
+
+/// How much of the time the tries of a cut hold the writes, while questions of this process hold the log of 64 MiB one
+/// after the other, with one interactive write each 5 ms, and background writes of 64 KiB with 5 ms between them. A write
+/// must end within 250 ms, and the tries together must hold the writes for no more than about a tenth of the time. It says
+/// too when the cut came, and how long the background work waited. The row writes about 1.2 GB.
+#[test]
+#[ignore = "timing: interactive writes while questions hold the log one after the other, on the real disk"]
+fn the_tries_of_a_cut_leave_the_time_to_the_writes_while_questions_hold_the_log() {
+    for (length, gap) in [
+        (60, None),
+        (60, Some(0)),
+        (60, Some(5)),
+        (60, Some(20)),
+        (100, None),
+        (300, None),
+    ] {
+        let gap = gap.map(Duration::from_millis);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            // the beginning and the end of each step that holds the writes
+            let tries = Arc::new(Mutex::new(Vec::new()));
+            let began = Mutex::new(None);
+            let noted = tries.clone();
+            let before: Before = Arc::new(move |at| match at {
+                At::Holds => *saman::lock(&began) = Some(stund::real::instant()),
+                At::Ran => {
+                    if let Some(from) = saman::lock(&began).take() {
+                        saman::lock(&noted).push((from, from.elapsed()));
+                    }
+                }
+                At::Checkpoint | At::Noted => {}
+            });
+            let (store, h) = open(b, dir.path(), 64 * MIB, Some(before));
+            saman::block_on_current(async {
+                write(&h, 1).await;
+                let first = asks(&h, "select count(*) from t", None).await;
+                for _ in 0..64 {
+                    write(&h, 1).await;
+                }
+                let stop = Arc::new(AtomicBool::new(false));
+                let start = stund::real::instant();
+                let questions = chain(&h, first, Duration::from_millis(length), gap, &stop);
+                let work = {
+                    let (h, stop) = (h.background(), stop.clone());
+                    saman::spawn("urdr-test-work", async move {
+                        let mut waits = Vec::new();
+                        while !stop.load(Ordering::SeqCst) {
+                            let asked = stund::real::instant();
+                            h.write(|c| {
+                                Ok(c.execute("insert into t values (zeroblob(65536))", [])?)
+                            })
+                            .await
+                            .unwrap();
+                            waits.push(asked.elapsed());
+                            stund::real::sleep(Duration::from_millis(5)).await;
+                        }
+                        waits
+                    })
+                };
+                let (mut waits, mut cut_after) = (Vec::new(), None);
+                while start.elapsed() < Duration::from_secs(5) {
+                    let asked = stund::real::instant();
+                    write(&h, 0).await;
+                    waits.push(asked.elapsed());
+                    if cut_after.is_none() && log_size(dir.path()).await < 32 * MIB {
+                        cut_after = Some(start.elapsed());
+                    }
+                    stund::real::sleep(Duration::from_millis(5)).await;
+                }
+                let took = start.elapsed().as_secs_f64();
+                stop.store(true, Ordering::SeqCst);
+                questions.await.unwrap();
+                let mut work = work.await.unwrap();
+                let worked: f64 = work.iter().map(Duration::as_secs_f64).sum();
+                let size = log_size(dir.path()).await as f64 / MIB as f64;
+                let tries: Vec<_> = saman::lock(&tries)
+                    .iter()
+                    .copied()
+                    .filter(|(at, _)| *at >= start && at.duration_since(start).as_secs_f64() < took)
+                    .collect();
+                let ms = |d: Duration| d.as_secs_f64() * 1e3;
+                let held: f64 = tries.iter().map(|(_, d)| ms(*d)).sum();
+                let worst = tries
+                    .iter()
+                    .map(|(from, _)| {
+                        tries
+                            .iter()
+                            .filter(|(at, _)| {
+                                at >= from && at.duration_since(*from) < Duration::from_secs(1)
+                            })
+                            .map(|(_, d)| ms(*d))
+                            .sum()
+                    })
+                    .fold(0.0, f64::max);
+                annall::cli_out(&format!(
+                    "questions of {length} ms, gap {gap:?}: {:.1} steps a second that hold the writes, for {:.0} ms a \
+                     second, {worst:.0} in the worst second, {:.1} by the longest\n  the log was cut: {}, and has \
+                     {size:.1} MiB at the end\n  interactive: {}\n  background: {}, {:.0} % of the time in a write",
+                    tries.len() as f64 / took,
+                    held / took,
+                    tries.iter().map(|(_, d)| ms(*d)).fold(0.0, f64::max),
+                    cut_after.map_or("never".into(), |d| format!("after {:.0} ms", ms(d))),
+                    told(&mut waits),
+                    told(&mut work),
+                    worked / took * 100.0
+                ))
+                .unwrap();
+                shutdown(store).await;
+            });
+        })
+        .unwrap();
+    }
+}
+
+/// [`held_at`] for the step of a cut that holds the writes, and how many times the sync thread came there.
+fn held_steps() -> (Before, Arc<AtomicUsize>, std::sync::mpsc::Sender<()>) {
+    let (at_step, release) = held_at(At::Holds);
+    let steps = Arc::new(AtomicUsize::new(0));
+    let counted = steps.clone();
+    let before: Before = Arc::new(move |at| {
+        if at == At::Holds {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+        at_step(at);
+    });
+    (before, steps, release)
+}
+
+/// Catches: while questions of this process held the log one after the other, the cut was tried at the end of each, and
+/// each try held the writes for 50 ms: 80 % of the time with questions of 60 ms. After the tries of the cut, one that finds
+/// a question on the log ends before the step that holds the writes.
+#[test]
+fn a_later_try_holds_no_write_while_a_question_holds_the_log() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (before, steps, release) = held_steps();
+        // only counted
+        drop(release);
+        // under the size that asks for a checkpoint of its own: only cuts are counted
+        let (store, h) = open(b, dir.path(), MIB, Some(before));
+        saman::block_on_current(async {
+            const ASK: &str = "select count(*) from t";
+            write(&h, 0).await;
+            let (mut runs, mut release) = asks(&h, ASK, None).await;
+            write(&h, 1).await;
+            until("the first try", || async { h.checkpoints() == 1 }).await;
+            for n in 2..=8 {
+                let next = asks(&h, ASK, None).await;
+                // the next question is on an older state now
+                write(&h, 0).await;
+                drop(release);
+                runs.await.unwrap();
+                (runs, release) = next;
+                until("the next try", || async { h.checkpoints() == n }).await;
+            }
+            // the first question kept the whole large commit from being copied, the next two only a small one
+            assert_eq!(steps.load(Ordering::SeqCst), 2, "the tries of the cut");
+            assert!(log_size(dir.path()).await >= MIB);
+            drop(release);
+            runs.await.unwrap();
+            until("the log is cut", || async {
+                log_size(dir.path()).await == 0
+            })
+            .await;
+            shutdown(store).await;
+        });
+    })
+    .unwrap();
+}
+
+/// A question that begins after the last commit does not stop the copy, but it stops the last step of the cut. It is no
+/// reader outside, however often it happens: the log is cut at the end of the last one, with no more write.
+#[test]
+fn questions_on_the_newest_state_are_no_holder_outside() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (before, steps, release) = held_steps();
+        let (store, h) = open(b, dir.path(), MIB, Some(before));
+        // dropped before the store when the test fails: the sync thread must not stand for good
+        let release = release;
+        saman::block_on_current(async {
+            write(&h, 1).await;
+            for n in 1..=5 {
+                until("the step that holds the writes", || async {
+                    steps.load(Ordering::SeqCst) == n
+                })
+                .await;
+                // all before this is copied, so a question holds the log only on a state with a new commit
+                write(&h, 0).await;
+                let (question, end) = asks(&h, "select count(*) from t", None).await;
+                release.send(()).unwrap();
+                until("the try failed", || async {
+                    h.checkpoints() == u64::try_from(n).unwrap()
+                })
+                .await;
+                assert!(log_size(dir.path()).await >= MIB);
+                drop(end);
+                question.await.unwrap();
+            }
+            drop(release);
+            until("the log is cut", || async {
+                log_size(dir.path()).await == 0
+            })
+            .await;
+            shutdown(store).await;
+        });
+    })
+    .unwrap();
+}
+
+/// Catches: a write of this process that ran during the last step of each try, and was rolled back, left the numbers of the
+/// log as they were. That read as a reader outside: the tries ended, and the log stayed with no more write.
+#[test]
+fn writes_that_run_during_the_tries_are_no_holder_outside() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (before, steps, release) = held_steps();
+        let (store, h) = open(b, dir.path(), MIB, Some(before));
+        // dropped before the store when the test fails: the sync thread must not stand for good
+        let release = release;
+        saman::block_on_current(async {
+            write(&h, 1).await;
+            for n in 1..=3 {
+                until("the step that holds the writes", || async {
+                    steps.load(Ordering::SeqCst) == n
+                })
+                .await;
+                let (end, ends) = std::sync::mpsc::channel::<()>();
+                let (began, begun) = tokio::sync::oneshot::channel();
+                let writes = h.clone();
+                let work = saman::spawn("urdr-test", async move {
+                    writes
+                        .write(move |c| {
+                            c.execute("insert into t values (zeroblob(1))", [])?;
+                            assert!(began.send(()).is_ok());
+                            // the sender's drop ends the wait
+                            assert!(saman::entry(|b| saman::recv(b, &ends)).unwrap().is_err());
+                            Err::<(), _>(crate::Error::Aborted)
+                        })
+                        .await
+                });
+                begun.await.unwrap();
+                release.send(()).unwrap();
+                until("the try failed", || async {
+                    h.checkpoints() == u64::try_from(n).unwrap()
+                })
+                .await;
+                drop(end);
+                assert!(work.await.unwrap().is_err());
+            }
+            drop(release);
+            until("the log is cut", || async {
+                log_size(dir.path()).await == 0
+            })
+            .await;
             shutdown(store).await;
         });
     })
@@ -720,6 +1015,7 @@ fn a_large_commit_before_the_note_of_a_scrub_is_cut() {
 /// for that last question.
 #[test]
 fn a_log_that_questions_held_in_turn_is_cut_when_the_last_one_ends() {
+    let log = annall::daily::capture_all();
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         // under the size that asks for a checkpoint of its own: only cuts are counted
@@ -751,6 +1047,48 @@ fn a_log_that_questions_held_in_turn_is_cut_when_the_last_one_ends() {
                 || async { log_size(dir.path()).await == 0 },
             )
             .await;
+            shutdown(store).await;
+            // the hub's log tells how often that happens, and what it costs
+            let log = String::from_utf8_lossy(&saman::lock(&log)).into_owned();
+            let said: Vec<serde_json::Value> = log
+                .lines()
+                .filter(|l| l.contains("questions left no gap"))
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            assert_eq!(said.len(), 2, "the cut that failed, and its end: {said:?}");
+            for line in &said {
+                assert_eq!(line["fields"]["failed"], 1, "{line}");
+                assert!(line["fields"]["largest"].as_u64().unwrap() >= MIB, "{line}");
+            }
+        });
+    })
+    .unwrap();
+}
+
+/// Catches: a question kept 64 MiB from being copied and ended while the last step of the cut waited for it. That step then
+/// copied and flushed all of it with the writes held, and a write waited 335 ms. A try that finds much left ends there.
+#[test]
+fn a_try_that_finds_much_left_holds_no_write() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (before, steps, release) = held_steps();
+        // only counted
+        drop(release);
+        // under the size that asks for a checkpoint of its own: only cuts are counted
+        let (store, h) = open(b, dir.path(), 2 * MIB, Some(before));
+        saman::block_on_current(async {
+            write(&h, 0).await;
+            let (question, end) = asks(&h, "select count(*) from t", None).await;
+            write(&h, 3).await;
+            until("the first try", || async { h.checkpoints() == 1 }).await;
+            assert_eq!(steps.load(Ordering::SeqCst), 0);
+            drop(end);
+            question.await.unwrap();
+            until("the log is cut", || async {
+                log_size(dir.path()).await == 0
+            })
+            .await;
+            assert_eq!(steps.load(Ordering::SeqCst), 1);
             shutdown(store).await;
         });
     })
