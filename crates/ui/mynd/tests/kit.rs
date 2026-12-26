@@ -3,7 +3,8 @@
 
 use crate::common;
 
-use common::{at, engine, frame, win};
+use common::{at, content_prims, engine, frame, win};
+use glitnir::prim::Prim;
 use kvardi::Lp;
 use mynd::kit::{Tone, size};
 use mynd::{Args, BoxFact, Documents};
@@ -125,6 +126,36 @@ fn the_pointer_over_a_row_marks_it_and_a_disabled_one_runs_nothing() {
         assert!(docs.hover(1, None), "the pointer left");
         assert!(docs.press_at(1, on).is_some());
         assert!(docs.press_at(1, off).is_none());
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_cut_text_that_does_not_fit_ends_in_an_ellipsis() {
+    const NAME: &str = "a_name_far_too_long_for_a_row_of_a_hundred_pixels.rs";
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("one", |ui, _| {
+            ui.row(|ui| {
+                ui.label(NAME).cut();
+            })
+            .width(Lp(100.0));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new(), at(400.0, 600.0))
+            .expect("open");
+        let prims = content_prims(&frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let drawn = prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Text { run, .. } => Some(run.glyphs.len()),
+                _ => None,
+            })
+            .expect("the name is drawn");
+        assert!(drawn < NAME.len(), "all {drawn} glyphs, cut by the clip");
     })
     .unwrap();
 }

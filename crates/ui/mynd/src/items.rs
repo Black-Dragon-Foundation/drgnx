@@ -17,7 +17,7 @@ use stafr::{Fonts, LineCache, Role as TextRole};
 use crate::block::{BlockId, Kind, Tree};
 use crate::form::Level;
 use crate::layout::pass::{ICON, PAD, text_style};
-use crate::layout::text::wrap_lines;
+use crate::layout::text::{ellipsize, wrap_lines};
 use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
 use crate::spatial::Geom;
 
@@ -357,6 +357,10 @@ impl Emit<'_> {
                         };
                         self.text(b2, name.item(16 + i), style, words, at, 0)?;
                     }
+                } else if n.mods.cut {
+                    // a text its row made narrower than its words ends in an ellipsis
+                    let words = ellipsize(b2, self.fonts, role, text, r.w, s);
+                    self.text(b2, name.item(0), style, &words, Placed { r, clip }, 0)?;
                 } else {
                     self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
                 }

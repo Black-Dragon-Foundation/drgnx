@@ -45,6 +45,11 @@ fn every_scene_renders_at_s1_and_s2() {
                 assert_eq!(facts["gap"], 6 * m);
                 assert_eq!(facts["radius"], 10 * m);
                 let cards = facts["cards"].as_array().unwrap();
+                // the kit's page takes the whole window: it has no cards
+                if name.starts_with("kit") {
+                    assert!(cards.is_empty(), "{facts}");
+                    continue;
+                }
                 assert_eq!(cards.len(), 3, "{facts}");
                 // the cards sit in a row below the title row, a gap apart
                 let m = i64::from(m);
