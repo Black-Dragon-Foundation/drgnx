@@ -342,4 +342,22 @@ fn a_waiting_enter_opens_the_row_the_user_moved_to(b) {
     assert!(opened(&mut app, "b.rs"), "{}", app.window_text(1));
     (stub, app, rt)
 }
+
+fn a_project_that_changes_under_a_waiting_enter_opens_nothing(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, _root) = open(b, &rt, dir.path());
+    let first = asked(&rt, &mut stub);
+    key(&mut app, b, 1, named(Named::Enter));
+    let other = dir.path().join("other");
+    eitri::fs::create_dir_all(b, &other).unwrap();
+    let other = eitri::fs::canonicalize(b, other).unwrap();
+    app.open_path(b, &other).unwrap();
+    common::turn(&mut app, b, 1);
+    answer(b, &rt, &stub, &mut app, &first, &names(&["old.rs"]));
+    assert!(!opened(&mut app, "old.rs"), "{}", app.window_text(1));
+    let again = asked(&rt, &mut stub);
+    assert_eq!(again["params"]["root"], json!(other.to_string_lossy()));
+    (stub, app, rt)
+}
 }
