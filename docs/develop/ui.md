@@ -52,20 +52,27 @@ and `ui.keycap`.
 
 | Part | Size | What it is |
 |---|---|---|
-| `tree_row`, `tree_indent`, `tree_chevron` | 26 high; 12 per level; chevron column 14 | A tree's row. A file keeps the chevron's room, so that names of one level stand in one column |
+| `tree_row`, `tree_indent`, `tree_chevron` | 26 high; 12 per level; chevron column 14 | A tree's row. A folder has a chevron column at every depth; a file has one only at the top, as the design has it |
 | `list_row` | 30 | An icon, a name, what it is, a key at the end |
 | `menu_row` | 32 | A row of the palette or a menu |
 | `pane_head` | 34 | A pane's title and its buttons |
-| `section_title` | 24 | The title over a section |
-| `keycap` | 18 | A key hint |
+| `section_title` | 24 | The title over a section, in the section role |
+| `keycap` | 18 | A key hint, with a second line under its ring |
+| `chip` | 20 | A short word on a tint, with an optional icon |
+| `field_box` | 28 | A field inside a card (a filter, a query) |
 | `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
-| `empty_state` | as high as its blocks | An icon, a title, a sentence and what to do |
-| `command_button` | | A button that runs a command; `.primary()` is the one action of its view |
+| `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
+| `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view |
 
-States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`); a row of
-a list gets the selection's surface, quieter while its list has no focus; `.disabled()` draws what the block holds in
-the disabled colour and a click runs nothing. `.shows(State::..)` draws a state for a picture of the kit. The scenes
-`kit-dark`, `kit-light` and `kit-hc` show each part in each state.
+Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`
+(12.5 px 500), `small` (12 px), `section` (11.5 px 600) and `mark` (the code font, 11 px 600).
+
+States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`; a disabled
+one does not, and the hover ends when the pointer leaves or a key is pressed); a row of a list gets the selection's
+surface, quieter while its list has no focus; `.disabled()` draws what the block holds in the disabled colour and a
+click runs nothing; `.dim()` draws it at 55 % and it still works. A button has a surface and a ring, a focused one the
+focus ring; an icon button has no surface until the pointer is over it. `.shows(State::..)` draws a state for a picture
+of the kit. The scenes `kit-dark`, `kit-light` and `kit-hc` show each part in each state.
 
 `app/tests/look.json` holds the numbers of named parts of the approved mockups, and `app/tests/scene.rs` compares the
 placed blocks with them, 1 px off at most.
@@ -363,8 +370,8 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
   folders that are no folder) and whether the app has a project. The window's centre embeds the document while it has
   none (`WindowView.welcome`, `window.luau`). A row is a presentation of `Recent`; its command `welcome.open-recent` says
   which row, and the run loop's `App::run_start` opens the project, because a click has no blocking token. The keys `1`
-  to `9` open the rows ([key dispatch](#key-dispatch)). The first action has the `autofocus` of mynd: the page's first
-  frame gives it the focus and its ring.
+  to `9` open the rows ([key dispatch](#key-dispatch)). The first recent project, else the first action, has the
+  `autofocus` of mynd: the page's first frame gives it the focus and its ring.
 - **`palette`** (`app/chrome/palette.luau`) is opened on `Palette` (`app/src/palette.rs`) over the window, as a third root
   of the window's documents (`ChromeDocs::open_palette`), and closed again. `Models` is the one owner of its rows
   (`set_commands`, `set_files`) and keeps the commands that ran (`order`: the recent ones first, then by title). The
@@ -397,12 +404,13 @@ Explorer of a 100,000-file project for 600 frames. The driver counts frames from
 A dock or a pane shows a view with `ui.embed(name)` (Rust: `Ui::embed`). It builds the blocks of the document `name` at
 that place in the host's tree, so the view's cells and named states belong to the host. A name that no document has, or
 documents that embed one another more than eight deep, is an error. A view's document holds its own objects: the
-`explorer` document is made again with each Explorer and takes no arguments.
+`explorer` document is made again with each Explorer and takes no arguments. A view has its own head, so the dock shows
+none above it. With no project open the Explorer and the Agent have no card. An unfolded Agent card of a project with no
+agent shows the empty state of the design (the `agents` document in `app/src/views.rs`).
 
 The left dock shows the view that its active place declares (`Decl::Place.view`; the `files` place declares `explorer`).
 `WindowView.left_view` is that name, and `left_gen` counts the times the view's objects were made again. The `window`
-document keys the dock's body on both, so a new Explorer builds the dock body again and nothing else. A view whose
-document is not made yet (no project is open) leaves the card with its header only.
+document keys the dock's body on both, so a new Explorer builds the dock body again and nothing else.
 
 ## The Explorer
 
@@ -432,12 +440,11 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
 - **Whole folders.** A folder with more entries than one window (5,000) shows `N more. Filter to find one or show all.`;
   `file.show-all` lists it again with the method's most (20,000).
 - **States.** The first listing is three bars (one for a folder), with no animation: nothing moves while nothing changes.
-  An empty project is a card with its two actions (`file.new`, `file.open-folder`). A hub that is away shows a chip and a
-  note under the head; the rows stay.
-- **Clicks.** A click on a row runs `file.preview` through `App::press`; the head's buttons and the cards' buttons run
-  `explorer.filter`, `explorer.toggle-changed`, `explorer.collapse-all`, `file.new`, `file.open-folder` and
-  `file.show-all`. What asks the disk or the window (new file, open folder, rename, move) waits as an intent for the app
-  (`App::take_file_intents`).
+  An empty project is the kit's empty state with its two actions (`file.new`, `file.open-folder`). A hub that is away
+  shows a chip and a notice under the head; the rows stay.
+- **Clicks.** A click on a row runs `file.preview` through `App::press`; the head's buttons and the empty state's buttons
+  run `explorer.filter`, `explorer.toggle-changed`, `file.new`, `file.open-folder` and `file.show-all`. What asks the
+  disk or the window (new file, open folder, rename, move) waits as an intent for the app (`App::take_file_intents`).
 - **Commands.** A click runs `file.preview`: a file goes to the preview tab, a folder opens or closes. `file.open` is the
   command of a double click (a tab of its own, focused); `mynd` has no double click, so the viewer pane that owns the
   gesture runs it. `file.reveal`, `file.rename`, `file.copy-path` and `file.move` (a row dropped on a folder) ask the

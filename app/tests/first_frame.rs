@@ -67,6 +67,14 @@ fn damage(f: &Frame) -> Vec<Rect> {
 fn a_resize_redraws_the_cards_at_the_new_size() {
     saman::entry(|b| {
         let mut app = shown(b, (1440, 900));
+        // the docks have cards only with a project
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("orchard");
+        eitri::fs::create_dir(b, &project).unwrap();
+        app.open_path(b, &project).unwrap();
+        app.commit(b);
+        app.step(frame_done()).unwrap();
+        let before = app.commits;
         assert_eq!(
             app.step(configure(2, (1000, 700))).unwrap(),
             Changed::Redraw
@@ -78,7 +86,7 @@ fn a_resize_redraws_the_cards_at_the_new_size() {
         // the right card's right edge is a gap from the window's new right edge
         let right = cards[1];
         assert_eq!(right.x.0 + right.w.0, 1000.0 - 6.0);
-        assert_eq!(app.commits, 2, "one frame for the resize");
+        assert_eq!(app.commits, before + 1, "one frame for the resize");
         assert!(app.commit(b).is_none());
     })
     .unwrap();
@@ -141,6 +149,8 @@ fn an_unchanged_window_commits_no_frame() {
         let dock = app.cards(W)[0];
         let (dock_x, dock_w) = (dock.x.0 as i32, dock.w.0 as i32);
         let editor = app.cards(W)[1];
+        let agent = app.cards(W)[2];
+        let (ag_x, ag_w) = (agent.x.0 as i32, agent.w.0 as i32);
         let (ed_x, ed_w) = (editor.x.0 as i32, editor.w.0 as i32);
         for r in damage {
             let in_title = r.y >= 0 && r.y + r.h <= title_h && r.area() < 1440 * title_h as u64;
@@ -148,9 +158,11 @@ fn an_unchanged_window_commits_no_frame() {
                 r.x >= dock_x && r.x + r.w <= dock_x + dock_w && r.area() < (dock_w as u64) * 900;
             let in_editor =
                 r.x >= ed_x && r.x + r.w <= ed_x + ed_w && r.area() < (ed_w as u64) * 900;
+            let in_agent =
+                r.x >= ag_x && r.x + r.w <= ag_x + ag_w && r.area() < (ag_w as u64) * 900;
             assert!(
-                in_title || in_dock || in_editor,
-                "damage {r:?} is outside the title row, the left dock {dock:?} and the editor card {editor:?}"
+                in_title || in_dock || in_editor || in_agent,
+                "damage {r:?} is outside the title row, the docks and the editor card {editor:?}"
             );
         }
     })

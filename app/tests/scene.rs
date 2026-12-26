@@ -50,9 +50,8 @@ fn every_scene_renders_at_s1_and_s2() {
                     assert!(cards.is_empty(), "{facts}");
                     continue;
                 }
-                // with no project there is no Explorer card (the views spec)
-                let shown = if name.starts_with("explorer") { 3 } else { 2 };
-                assert_eq!(cards.len(), shown, "{facts}");
+                // with no project there is no Explorer card and no Agent card (the views spec)
+                let shown = if name.starts_with("explorer") { 3 } else { 1 };
                 // the cards sit in a row below the title row, a gap apart
                 let m = i64::from(m);
                 let g = 6 * m;

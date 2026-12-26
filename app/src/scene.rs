@@ -254,8 +254,8 @@ pub fn render(
     let rects = app.cards(WINDOW);
     let card_name = |i: usize| match (rects.len(), i) {
         (3, 0) => "explorer".to_owned(),
-        (3, 1) | (2, 0) => "editor".to_owned(),
-        (3, 2) | (2, 1) => "agent".to_owned(),
+        (3, 1) | (1, 0) => "editor".to_owned(),
+        (3, 2) => "agent".to_owned(),
         (_, i) => format!("card-{i}"),
     };
     let facts = json!({

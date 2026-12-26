@@ -200,18 +200,17 @@ fn a_frame_waits_for_its_done_and_says_so(b) {
     (stub, app, rt)
 }
 
-fn a_dock_with_no_view_shows_its_header_only(b) {
+fn with_no_project_no_dock_has_a_card(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let stub = Wire::start(&rt);
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     common::configure(&mut app, 1, (1440, 900));
     assert!(common::draw(&mut app, b, 1), "the first frame");
-    // no project is open, so the `explorer` document is not made: the left card has its header and nothing else
+    // with no project the Explorer and the Agent have no card (the views spec): never a blank one
     let text = app.window_text(1);
-    assert!(text.contains("Explorer"), "the left header: {text}");
-    assert!(!text.contains("Search files, commands, symbols Ctrl P Minimise Maximise Close Explorer proj"), "{text}");
-    assert_eq!(app.cards(1).len(), 3, "the left dock, the editor and the right dock: {text}");
+    assert!(!text.contains("Explorer"), "a card with no project: {text}");
+    assert_eq!(app.cards(1).len(), 1, "the editor card only: {text}");
     (stub, app, rt)
 }
 
@@ -227,11 +226,11 @@ fn the_left_dock_shows_the_explorer_of_the_open_project(b) {
     // the window has its first frame, as the live one has; wide enough that the left dock is not folded (the fold table)
     common::configure(&mut app, 1, (1440, 900));
     assert!(common::draw(&mut app, b, 1), "the first frame");
-    // no project: the dock holds its header only, and there are the left dock, the editor and the right dock
+    // no project: no dock has a card, only the editor
     assert!(!app.window_text(1).contains("only-in-the-dock.rs"));
     let before = app.cards(1).len();
     let text_before = app.window_text(1);
-    assert_eq!(before, 3, "the cards before the project opens; the text: {text_before}");
+    assert_eq!(before, 1, "the cards before the project opens; the text: {text_before}");
     // the run loop draws after a step that changed something
     assert_eq!(app.open_path(b, &root).unwrap(), Changed::Redraw);
     common::draw(&mut app, b, 1);

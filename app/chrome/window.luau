@@ -38,7 +38,7 @@ end
 
 -- A dock's card: its header, then the view it shows (BODY: the name of a document, "" for none, read when the key changes;
 -- the document host is `ui.embed`).
-local function dock(ui, header, width, focused, body)
+local function dock(ui, header, width, focused, body, view)
   local opts = { level = "raised", width = width, height = "fill" }
   if focused then opts.ring = "accent" end
   ui.card(opts, function(ui)
@@ -50,6 +50,8 @@ local function dock(ui, header, width, focused, body)
         local name = string.match(key, "^[^|]*")
         if name ~= "" then ui.embed(name) else ui.show(header) end
       end)
+    elseif view then
+      ui.embed(view)
     else
       ui.show(header)
     end
@@ -79,8 +81,10 @@ ui.doc("window", function(ui, v)
           centre(ui, root, nil, v)
         end)
       end)
-      ui.switch(function() return v.right and (v.right_folded and 44 or v.right_width) or 0 end, function(ui, w)
-        if tonumber(w) > 0 then dock(ui, ui.field(v, "right_header"), tonumber(w), ui.field(v, "right_focus")) end
+      ui.switch(function() return v.right and not v.welcome and (v.right_folded and 44 or v.right_width) or 0 end, function(ui, w)
+        -- an unfolded Agent card says what there is, never a blank card
+        if tonumber(w) > 44 then dock(ui, ui.field(v, "right_header"), tonumber(w), ui.field(v, "right_focus"), nil, "agents")
+        elseif tonumber(w) > 0 then dock(ui, ui.field(v, "right_header"), tonumber(w), ui.field(v, "right_focus")) end
       end)
     end)
     ui.show(ui.field(v, "status"))
