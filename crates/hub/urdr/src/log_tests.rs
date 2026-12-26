@@ -559,7 +559,7 @@ fn a_cut_that_failed_is_not_asked_again_by_each_commit() {
             let tx = program.unchecked_transaction().unwrap();
             tx.query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))
                 .unwrap();
-            let tries = 1 + u64::from(crate::sync::CUT_WAITS);
+            let tries = 1 + u64::from(crate::cuts::CUT_WAITS);
             write(&h, 1).await;
             until("the cut has failed", || async { h.checkpoints() == tries }).await;
             for _ in 0..10 {
@@ -654,7 +654,7 @@ fn a_log_that_questions_held_in_turn_is_cut_when_the_last_one_ends() {
             write(&h, 0).await;
             let mut holds = asks(&h, "select count(*) from t", None).await;
             write(&h, 1).await;
-            let tries = 1 + u64::from(crate::sync::CUT_WAITS);
+            let tries = 1 + u64::from(crate::cuts::CUT_WAITS);
             until("the first try", || async { h.checkpoints() == 1 }).await;
             for done in 2..=tries {
                 let next = asks(&h, "select count(*) from t", None).await;

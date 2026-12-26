@@ -7,11 +7,13 @@
 //!
 //! A `PASSIVE` checkpoint copies what there is, and SQLite begins the log again only when a write finds all of it copied
 //! and no question on an older state. In a long run of writes that moment does not come, and the log grew without an end. So a
-//! log at its limit is **cut** ([`Syncer::cut`]), and the store takes no background work until the cut has ended.
+//! log at its limit is **cut**, and the store takes no background work until the cut has ended. When one is due, and when it
+//! is tried again, is the state of [`crate::cuts`].
 //!
 //! The last step of a cut holds the store's writes, so it waits only a moment ([`CUT_HOLD`]). When a question holds the log
 //! for longer, the cut is tried again as soon as the reads that ran have ended ([`crate::running`]).
 
+use crate::cuts::Cuts;
 use crate::{Connection, Error, Result};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -73,16 +75,10 @@ enum Msg {
     Passive,
     /// A `TRUNCATE` checkpoint, whose answer (whether the log was cut to nothing) goes to the sender.
     Truncate(tokio::sync::oneshot::Sender<Result<bool>>),
-    /// The log is at its limit: everything copied back, then the log cut to nothing. When that fails, the reads that run are
-    /// waited for and it is tried again, WAITS times at most.
-    Cut { waits: u8 },
+    /// The log is at its limit: everything copied back, then the log cut to nothing. When that fails, [`Cuts`] says whether
+    /// it is tried again at the end of the reads that run.
+    Cut,
 }
-
-/// How many times a cut that a read held waits for the end of the reads that run. The first wait is for the reads of an older
-/// state, which keep the newest frames from being copied back. The second is for those that began meanwhile. A cut that
-/// fails after both is held by a reader outside this process, whose end is no event, or by long questions that overlap: the
-/// background work goes on, and a commit asks again when the log has grown by a quarter of its limit.
-pub(crate) const CUT_WAITS: u8 = 2;
 
 /// How many `PASSIVE` checkpoints a cut runs at most, until one leaves nothing to copy: each copies what was committed while
 /// the one before ran.
@@ -162,14 +158,11 @@ fn ask(pending: &AtomicBool, tx: &std::sync::mpsc::Sender<Msg>) {
     }
 }
 
-/// A cut of the log asked of the sync thread on TX, unless one is asked and has not ended (CUTTING): never waited for. The
-/// answer is whether this ask was the one.
-fn ask_cut(cutting: &AtomicBool, tx: &std::sync::mpsc::Sender<Msg>) -> bool {
-    let taken = !cutting.swap(true, Ordering::AcqRel);
-    if taken {
-        saman::delivered(tx.send(Msg::Cut { waits: CUT_WAITS }), "urdr cut ask");
+/// The log has SIZE bytes: a cut asked of the sync thread on TX, if CUTS says that one is due. Never waited for.
+fn ask_cut(cuts: &Cuts, size: u64, tx: &std::sync::mpsc::Sender<Msg>) {
+    if cuts.ask(size) {
+        saman::delivered(tx.send(Msg::Cut), "urdr cut ask");
     }
-    taken
 }
 
 /// The store's sync thread: it owns a connection of its own and runs the WAL's checkpoint, the one flush of a store in
@@ -178,8 +171,8 @@ pub(crate) struct Syncer {
     tx: Arc<std::sync::mpsc::Sender<Msg>>,
     /// A checkpoint is asked and not run yet: a second ask changes nothing.
     pending: Arc<AtomicBool>,
-    /// A cut of the log is asked and has not ended.
-    cutting: Arc<AtomicBool>,
+    /// Whether the log is to be cut, and how far its cut is.
+    cuts: Arc<Cuts>,
     thread: std::thread::JoinHandle<()>,
     /// The fault drill's way to ask this thread for a checkpoint now (test-hooks; the drill's hold keeps it weakly, and
     /// [`Syncer::end`] drops it before the join, so it never keeps the thread's channel open).
@@ -205,19 +198,22 @@ impl Syncer {
         let tx = Arc::new(tx);
         let pending = Arc::new(AtomicBool::new(false));
         let asked = pending.clone();
-        let cutting = Arc::new(AtomicBool::new(false));
-        let cuts = cutting.clone();
+        let cuts = Arc::new(Cuts::new(limit));
+        let state = cuts.clone();
         // weak: the thread ends when its owner drops the sender, also while a cut waits
         let again = Arc::downgrade(&tx);
         let mut wal = path.as_os_str().to_owned();
         wal.push("-wal");
         let thread = saman::spawn_thread("urdr-sync", move |b| {
             crate::thread::mark_own_thread();
-            if eitri::fs::metadata(b, &wal).is_ok_and(|m| m.len() >= limit)
-                && let Some(tx) = again.upgrade()
-            {
-                ask_cut(&cuts, &tx);
-            }
+            let size = || eitri::fs::metadata(b, &wal).map_or(0, |m| m.len());
+            // the log as it is now asks for a cut, as a commit does
+            let look = || {
+                if let Some(tx) = again.upgrade() {
+                    ask_cut(&state, size(), &tx);
+                }
+            };
+            look();
             // the asked cuts, one after the other, that did not cut the log
             let mut failed = 0_u32;
             let hold = |at: At| {
@@ -232,40 +228,44 @@ impl Syncer {
                 let passive = matches!(msg, Msg::Passive);
                 let (ran, reply) = match msg {
                     Msg::Passive => (checkpoint(&conn, Kind::Passive), None),
-                    Msg::Truncate(reply) => (checkpoint(&conn, Kind::Truncate), Some(reply)),
-                    Msg::Cut { waits } => {
+                    Msg::Truncate(reply) => {
+                        let ran = checkpoint(&conn, Kind::Truncate);
+                        if ran.as_ref().is_ok_and(|r| r.log == 0) {
+                            state.emptied();
+                            look();
+                        }
+                        (ran, Some(reply))
+                    }
+                    Msg::Cut => {
+                        let before = size();
                         let ran = cut(&conn);
                         hold(At::Ran);
-                        match (&ran, waits.checked_sub(1)) {
-                            // a cut log has no frame
-                            (Ok(r), Some(waits)) if r.log != 0 => {
-                                let again = again.clone();
-                                reads.after_these(Box::new(move || {
-                                    if let Some(tx) = again.upgrade() {
-                                        saman::delivered(
-                                            tx.send(Msg::Cut { waits }),
-                                            "urdr cut again",
-                                        );
-                                    }
-                                }));
+                        // before the report: the store that it wakes finds the cut ended
+                        let after = state.after(before, ran.as_ref().ok());
+                        if after.gave_up {
+                            failed = failed.saturating_add(1);
+                            if failed == 2 {
+                                tracing::warn!(
+                                    file = %wal.display(),
+                                    bytes = size(),
+                                    error = ran.as_ref().err().map(tracing::field::display),
+                                    "urdr: the log was not cut two times: another program reads the store, a question \
+                                     runs for long, or the disk gave an error; the log grows until that ends"
+                                );
                             }
-                            (end, _) => {
-                                failed = match end {
-                                    Ok(r) if r.log == 0 => 0,
-                                    _ => failed.saturating_add(1),
-                                };
-                                if failed == 2 {
-                                    tracing::warn!(
-                                        file = %wal.display(),
-                                        bytes = eitri::fs::metadata(b, &wal).map_or(0, |m| m.len()),
-                                        error = ran.as_ref().err().map(tracing::field::display),
-                                        "urdr: the log was not cut two times: another program reads the store, a question \
-                                         runs for long, or the disk gave an error; the log grows until that ends"
-                                    );
+                        } else if ran.as_ref().is_ok_and(|r| r.log == 0) {
+                            failed = 0;
+                        }
+                        if after.again {
+                            let again = again.clone();
+                            reads.after_these(Box::new(move || {
+                                if let Some(tx) = again.upgrade() {
+                                    saman::delivered(tx.send(Msg::Cut), "urdr cut again");
                                 }
-                                // before the report: the store that it wakes finds the cut ended
-                                cuts.store(false, Ordering::Release);
-                            }
+                            }));
+                        } else {
+                            // a commit that came during the cut was refused, and it can be the last one
+                            look();
                         }
                         (ran, None)
                     }
@@ -301,21 +301,21 @@ impl Syncer {
         Ok(Syncer {
             tx,
             pending,
-            cutting,
+            cuts,
             thread,
             #[cfg(feature = "test-hooks")]
             asker,
         })
     }
 
-    /// The log is at its limit: a cut is asked, unless one is asked already (false). Never waited for here.
-    pub(crate) fn cut(&self) -> bool {
-        ask_cut(&self.cutting, &self.tx)
+    /// A commit left a log of SIZE bytes: a cut is asked when it is due. Never waited for here.
+    pub(crate) fn committed(&self, size: u64) {
+        ask_cut(&self.cuts, size, &self.tx);
     }
 
-    /// Whether a cut is asked and has not ended.
+    /// Whether the background work waits for a cut.
     pub(crate) fn is_cutting(&self) -> bool {
-        self.cutting.load(Ordering::Acquire)
+        self.cuts.holds()
     }
 
     /// A checkpoint is due: asked of the sync thread, never waited for.

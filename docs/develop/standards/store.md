@@ -127,8 +127,14 @@ left a log of 34 GB. So a commit that leaves the log at the limit asks for a cut
 - The store takes no background request until the cut has ended; an interactive one goes on. So the log grows over its limit
   by one background commit, and by what interactive writes add. When one question runs for long and interactive writes go
   on, the log grows until that question ends; the hub's log says it with the size, each time that it has doubled.
-- A reader in another process gives no event. Its cut fails, the background work goes on, and the next cut is asked when the
-  log has grown by a quarter of its limit (16 MiB). So the log has no upper bound while that reader stays open: it grows by
+- Whether a cut is due is one state (`urdr/src/cuts.rs`), which a commit and the end of each try change at once. A commit
+  that comes while a cut runs is refused; when that cut has ended, the sync thread looks at the size of the log and asks
+  itself. So the last commit of a run is cut too, with no further commit.
+- After three tries the background work goes on, whoever holds the log. When questions of the hub hold it in turn, the cut is
+  still tried at the end of each, until the log is cut. When the holder stands still while all questions of before have
+  ended, it is a reader in another process, and the tries end.
+- A reader in another process gives no event. The next cut is asked when the log has grown by a quarter of its limit
+  (16 MiB), and so it is after an error of the disk. So the log has no upper bound while that reader stays open: it grows by
   all that is written meanwhile. The hub's log names the condition, with the size, after the second cut that failed. When
   the reader has ended, the log is cut when it has grown by 16 MiB since the last try. No part of drgnx is such a reader
   while the hub runs: `ratatoskr update` stops the hub before it copies the stores. It takes another program that opens
