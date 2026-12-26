@@ -127,6 +127,15 @@ fn a_red_row_of_a_lost_attempt_makes_the_job_red() {
                         "{}: {text:?}",
                         suite.parser
                     );
+                    // the end names the row, so it was judged by the rows, not by the store's last guard, which has the counts
+                    let first = q.core(|st| {
+                        let phase = st.store.phase("x1")?;
+                        match phase.ended()?.failure.clone()? {
+                            jb::Failure::Tests { first, .. } => Some(first),
+                            _ => None,
+                        }
+                    });
+                    assert_eq!(first.unwrap_or_default(), failing, "{}", suite.parser);
                 }
             }
         })
@@ -229,6 +238,63 @@ fn a_red_row_of_a_lost_attempt_leaves_no_unit_pass() {
                 let passes = q.core(|st| st.store.pass_count());
                 assert_eq!(passes > 0, recorded, "{text:?}: {passes} records");
             }
+        })
+    })
+    .unwrap();
+}
+
+// [D] the runner's controller froze the attempt that runs after a red row, and that attempt passes: the job is red, it does not
+// run once more for the freeze, and the pass ends its runner's strikes in a row
+#[test]
+fn a_frozen_attempt_that_passes_is_judged_by_its_own_rows() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let suite = &SUITES[0];
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let s = with_suite(job("x1", Priority::P3, 64), suite, true);
+            let r = second_of(b, &q, s, suite.red);
+            let in_a_row = |q: &Queue| {
+                let fitness = q.core(|st| st.store.fitness("r1"));
+                serde_json::to_value(fitness).unwrap()["in_a_row"].clone()
+            };
+            q.core(|st| {
+                let v = Verdict::Infra(infra::SETUP.into());
+                Queue::strike_of(st, "r1", &v, 117);
+            });
+            assert_eq!(in_a_row(&q), json!(1));
+            let froze = Frame::Froze {
+                r: r.clone(),
+                need_mib: 3000,
+                signal: Some(forseti::control::Signal::MemSomeSystem),
+                pct: 12,
+                since_ms: 117_000,
+                box_left_s: 3000,
+                by: None,
+                for_prio: None,
+            };
+            frame(&q, "r1", froze, 117);
+            let frozen_ms = 1000;
+            frame(
+                &q,
+                "r1",
+                Frame::Thawed {
+                    r: r.clone(),
+                    frozen_ms,
+                },
+                118,
+            );
+            q.settle(b);
+            assert_eq!(
+                q.job_on_owner("x1").unwrap().frozen_attempt,
+                Some(r.attempt)
+            );
+            let out = ends(b, &q, &r, &suite.rows[1..], &json!("Pass"));
+            assert_eq!(
+                told(&q, &out),
+                (json!("Red"), Some(Verdict::Red), json!([suite.rows[0]]))
+            );
+            assert_eq!(in_a_row(&q), json!(0));
         })
     })
     .unwrap();
