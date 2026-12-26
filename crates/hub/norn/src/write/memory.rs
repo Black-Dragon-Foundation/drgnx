@@ -675,8 +675,12 @@ fn put(
         Some(cur) => {
             match (&cur.state, &candidate) {
                 (State::Invalid { .. } | State::Superseded { .. }, _) => {
+                    let why = match &cur.state {
+                        State::Invalid { reason, .. } => format!(" ({})", invalid_text(reason)),
+                        _ => String::new(),
+                    };
                     return Err(bad(format!(
-                        "memory {} is {}: it keeps its history; write the new one under another name",
+                        "memory {} is {}: it keeps its history; write the new one under another name{why}",
                         f.name,
                         cur.state.word()
                     )));
@@ -720,6 +724,13 @@ fn put(
         }
         None => {
             let id = memory_id(&f.scope, &f.name);
+            // `find` does not give a deleted memory: say why its name is taken
+            if entity::by_id(tx.sql(), &id)?.is_some_and(|e| e.retired_tx.is_some()) {
+                return Err(bad(format!(
+                    "memory {} was deleted: it keeps its history; write the new one under another name",
+                    f.name
+                )));
+            }
             let state = match candidate {
                 Some(why) => State::Candidate {
                     proposed_by: caller.actor.clone(),

@@ -151,6 +151,33 @@ pub(super) fn kind_by_path(file: &Path) -> Option<RecordKind> {
     }
 }
 
+/// Whether every piece that TEXT of FILE makes is deleted in the graph, and FILE has none left: the user deleted its
+/// records, so it is not adopted again.
+pub(super) async fn all_deleted(
+    db: &CoordDb,
+    file: &Path,
+    kind: RecordKind,
+    text: &str,
+) -> villa::Result<bool> {
+    if !super::pieces(db, file).await.map_err(villa_of)?.is_empty() {
+        return Ok(false);
+    }
+    let ops = ops_of(kind, file, text, &[])?;
+    if ops.is_empty() {
+        return Ok(false);
+    }
+    db.read(move |c| {
+        for op in &ops {
+            if !urdr::graph::entity::by_id(c, &op.id)?.is_some_and(|e| e.retired_tx.is_some()) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })
+    .await
+    .map_err(coord)
+}
+
 /// [`apply_text`] for a file of KIND.
 pub(super) async fn apply_text_as(
     db: &CoordDb,
@@ -158,6 +185,19 @@ pub(super) async fn apply_text_as(
     kind: RecordKind,
     text: &str,
     meta: TxMeta,
+) -> villa::Result<Applied> {
+    apply_or_rehearse(db, file, kind, text, meta, true).await
+}
+
+/// [`apply_text_as`]; without KEEP the acts are made and rolled back, and nothing else is written: a dry run is
+/// refused what the real run is refused.
+pub(super) async fn apply_or_rehearse(
+    db: &CoordDb,
+    file: &Path,
+    kind: RecordKind,
+    text: &str,
+    meta: TxMeta,
+    keep: bool,
 ) -> villa::Result<Applied> {
     let live = super::pieces(db, file).await.map_err(villa_of)?;
     let ops = ops_of(kind, file, text, &live)?;
@@ -192,25 +232,40 @@ pub(super) async fn apply_text_as(
             ..Default::default()
         });
     }
-    // git reads the checkout: before the write, never under the writer
-    let home = home_of(db, file).await?;
-    let (tx, done, refused) = db
-        .write(meta, move |tx| {
-            let acts = diff(tx.sql(), &ops, &data)?;
-            let (acts, refused) = screen(tx.sql(), acts, &ops, class)?;
-            let done = apply_acts(acts, &ops, &data, Some((&mut *tx, home)))?;
-            link_structure(tx, &ops)?;
-            Ok((tx.id(), done, refused))
-        })
-        .await
-        .map_err(coord)?;
+    // git reads the checkout: before the write, never under the writer.  A rehearsal learns no repository.
+    let home = if keep {
+        home_of(db, file).await?
+    } else {
+        home_shown(db, file).await?
+    };
+    let act = move |tx: &mut urdr::graph::Tx<'_>| -> Result<_, CoordError> {
+        let acts = diff(tx.sql(), &ops, &data)?;
+        let (acts, refused) = screen(tx.sql(), acts, &ops, class)?;
+        let done = apply_acts(acts, &ops, &data, Some((&mut *tx, home)))?;
+        link_structure(tx, &ops)?;
+        Ok((tx.id(), done, refused))
+    };
+    let (tx, done, refused) = if keep {
+        db.write(meta, act).await
+    } else {
+        db.rehearse(meta, act).await
+    }
+    .map_err(coord)?;
     Ok(Applied {
-        tx: Some(tx.max(0) as u64),
+        tx: keep.then_some(tx.max(0) as u64),
         created: done.created,
         updated: done.updated,
         retired: done.retired,
         refused,
     })
+}
+
+/// The home that the folder of FILE shows by itself, with nothing written.
+async fn home_shown(db: &CoordDb, file: &Path) -> villa::Result<Home> {
+    let dir = file.parent().unwrap_or(file).to_path_buf();
+    db.read(move |c| Ok(norn::project::home_at(c, &dir)?))
+        .await
+        .map_err(coord)
 }
 
 /// The home of the pieces of FILE: the project of the checkout that holds it (the table learns a repository it does

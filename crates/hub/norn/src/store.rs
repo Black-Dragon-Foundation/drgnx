@@ -269,6 +269,30 @@ impl CoordDb {
         }
     }
 
+    /// F run as [`CoordDb::write`] runs it and then rolled back: the answer that the write would give, with no change to
+    /// the store. A dry run decides with it, by the code of the real run.
+    pub async fn rehearse<R: Send + 'static>(
+        &self,
+        meta: TxMeta,
+        f: impl FnOnce(&mut WTx<'_>) -> Result<R, CoordError> + Send + 'static,
+    ) -> Result<R, CoordError> {
+        let slot: Arc<Mutex<Option<R>>> = Arc::new(Mutex::new(None));
+        let theirs = slot.clone();
+        let out = self
+            .write(meta, move |tx| {
+                let v = f(tx)?;
+                *saman::lock(&theirs) = Some(v);
+                Err::<(), _>(CoordError::Refused("a rehearsal is rolled back".into()))
+            })
+            .await;
+        let done = saman::lock(&slot).take();
+        match (done, out) {
+            (Some(v), _) => Ok(v),
+            (None, Err(e)) => Err(e),
+            (None, Ok(())) => Err(CoordError::Refused("this request was already done".into())),
+        }
+    }
+
     /// Queue `f` as [`CoordDb::write`] would run it, for a record nobody waits for (an event of the hub's own): this
     /// returns at once, with the commit still to come, so a caller with a budget of its own never pays for the disk.
     /// `Busy` when the writer's queue is full (the post is dropped and counted: [`CoordDb::dropped_posts`]);

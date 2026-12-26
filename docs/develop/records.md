@@ -245,6 +245,9 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   `in-review`, every synonym is mapped), makes each file a `clean` mirror and marks its pieces
   `data.records.mirror`. A file with a word that maps to no status is not adopted: the report names the file, the
   task, the line and the word, and the CLI exits 1. A file the personal-notes rule denies is refused unread.
+  A file whose records were deleted, or whose memory is forgotten or superseded, is left out with that reason: a
+  deleted record is not made again. `--dry-run` takes the same decisions with the same code and rolls each write back,
+  so it names every file that the run leaves out.
   `records/write` and `plans/write` make their new files mirrors from the start. `records/mirrors` (`drgnx records
   mirrors [--json]`) lists every row: `{mirrors: [{path, entity?, state, reason?, last_render?}]}`.
 - **After adoption** the walker (`records/import`, `import_core`) reads the file no more: it lists a mirror as it is.

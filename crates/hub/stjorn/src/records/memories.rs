@@ -246,7 +246,8 @@ pub(super) struct Made {
 }
 
 /// The memory or research file at PATH (TEXT, already checked) adopted: its records written, its file a mirror, in
-/// one transaction. A memory is active at the time of its header.
+/// one transaction. A memory is active at the time of its header. Without KEEP the transaction is rolled back and
+/// nothing else is written: a dry run is refused what the real run is refused.
 pub(super) async fn adopt_file(
     lane: &MirrorLane,
     db: &CoordDb,
@@ -254,6 +255,7 @@ pub(super) async fn adopt_file(
     path: &Path,
     kind: &'static str,
     text: &str,
+    keep: bool,
 ) -> villa::Result<Made> {
     let meta = super::adopt::user_meta("records/adopt");
     let shown = path.to_string_lossy().into_owned();
@@ -268,14 +270,17 @@ pub(super) async fn adopt_file(
         })?;
         let fields = memory_fields(&parsed).map_err(villa::Error::invalid)?;
         let confirmed = file_time(path, &parsed.front).await;
-        let id = db
-            .write(meta, move |tx| {
-                let caller = norn::lifecycle::caller_of(tx);
-                let w = mem::adopt(tx, fields, &caller, Some(confirmed)).map_err(co)?;
-                Ok(w.id)
-            })
-            .await
-            .map_err(|e| villa_of(fail(e)))?;
+        let adopt = move |tx: &mut urdr::graph::Tx<'_>| -> Result<_, CoordError> {
+            let caller = norn::lifecycle::caller_of(tx);
+            let w = mem::adopt(tx, fields, &caller, Some(confirmed)).map_err(co)?;
+            Ok(w.id)
+        };
+        let id = if keep {
+            db.write(meta, adopt).await
+        } else {
+            db.rehearse(meta, adopt).await
+        }
+        .map_err(|e| villa_of(fail(e)))?;
         return Ok(Made {
             entity: id,
             pieces: 1,
@@ -284,13 +289,21 @@ pub(super) async fn adopt_file(
     let parsed = saga::research::parse_research(text, &shown).map_err(|p| {
         villa::Error::invalid(p.first().map(ToString::to_string).unwrap_or_default())
     })?;
-    let (_, (id, findings)) =
-        super::mirror::create(lane, db, path, kind, Some(root), meta, move |tx| {
-            let caller = norn::lifecycle::caller_of(tx);
-            let (id, findings) = research_records(tx, &parsed, rel, &caller)?;
-            Ok((id.clone(), (id, findings)))
-        })
-        .await?;
+    let records = move |tx: &mut urdr::graph::Tx<'_>| -> Result<_, CoordError> {
+        let caller = norn::lifecycle::caller_of(tx);
+        let (id, findings) = research_records(tx, &parsed, rel, &caller)?;
+        Ok((id.clone(), (id, findings)))
+    };
+    let (id, findings) = if keep {
+        super::mirror::create(lane, db, path, kind, Some(root), meta, records)
+            .await?
+            .1
+    } else {
+        db.rehearse(meta, records)
+            .await
+            .map_err(|e| villa_of(fail(e)))?
+            .1
+    };
     Ok(Made {
         entity: id,
         pieces: 1 + findings,

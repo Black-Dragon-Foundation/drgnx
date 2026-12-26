@@ -60,6 +60,16 @@ fn whole(path: &Path, message: String) -> ParseProblem {
     }
 }
 
+/// The file at PATH that the store refused (E), as the report names it; a failure that is not a refusal ends the run.
+fn left_out(path: &Path, e: villa::Error) -> villa::Result<ParseProblem> {
+    match e.kind() {
+        villa::Kind::Invalid | villa::Kind::Refused => {
+            Ok(whole(path, format!("left out: {}", e.message())))
+        }
+        _ => Err(e),
+    }
+}
+
 /// TEXT, the file at PATH of KIND, checked as fields: every problem, none when it may be adopted.
 pub(super) fn problems(kind: RecordKind, path: &Path, text: &str) -> Vec<ParseProblem> {
     let shown = path.to_string_lossy();
@@ -128,20 +138,20 @@ pub async fn adopt(
                 continue;
             }
             let not_kept = super::memories::not_kept(row_kind, &text);
-            if dry_run {
-                report.adopted.push(Adopted {
-                    path: path.clone(),
-                    entity: None,
-                    pieces: 0,
-                    not_kept,
-                });
-                continue;
-            }
-            let made = super::memories::adopt_file(lane, db, root, path, row_kind, &text).await?;
+            let keep = !dry_run;
+            let made =
+                super::memories::adopt_file(lane, db, root, path, row_kind, &text, keep).await;
+            let made = match made {
+                Ok(made) => made,
+                Err(e) => {
+                    report.problems.push(left_out(path, e)?);
+                    continue;
+                }
+            };
             report.adopted.push(Adopted {
                 path: path.clone(),
-                entity: Some(made.entity),
-                pieces: made.pieces,
+                entity: keep.then_some(made.entity),
+                pieces: if keep { made.pieces } else { 0 },
                 not_kept,
             });
             continue;
@@ -165,6 +175,26 @@ pub async fn adopt(
             report.problems.extend(found);
             continue;
         }
+        if structure::all_deleted(db, path, kind, &text).await? {
+            report.problems.push(whole(
+                path,
+                "left out: its records are deleted, and a deleted record is not made again".into(),
+            ));
+            continue;
+        }
+        let applied = structure::apply_or_rehearse(
+            db,
+            path,
+            kind,
+            &text,
+            user_meta("records/adopt"),
+            !dry_run,
+        )
+        .await;
+        if let Err(e) = applied {
+            report.problems.push(left_out(path, e)?);
+            continue;
+        }
         if dry_run {
             report.adopted.push(Adopted {
                 path: path.clone(),
@@ -174,7 +204,6 @@ pub async fn adopt(
             });
             continue;
         }
-        structure::apply_text_as(db, path, kind, &text, user_meta("records/adopt")).await?;
         let live = pieces(db, path).await.map_err(villa_err)?;
         let ledger = kind == RecordKind::Ledgers;
         // the mirror mark is the mirror's transition's (`mirror::attach`); a ledger's pieces are notes
