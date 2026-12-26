@@ -783,7 +783,7 @@ impl Explorer {
                 .iter()
                 .flat_map(|d| {
                     self.listed
-                        .range::<Path, _>(d.as_path()..)
+                        .range(d.clone()..)
                         .map(|(k, _)| k)
                         .take_while(move |k| k.starts_with(d))
                 })
