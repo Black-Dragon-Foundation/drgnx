@@ -204,10 +204,11 @@ names_are() {
     [ ! -L "$got" ] && [ ! -e "$got" ] || no "$got stands beside $name" || return 1
   done
 
+  # by its first argument: the hub is not dumpable, so no other process reads which file it runs (/proc/PID/exe)
   pid=$(drgnx 30 status --json | jq -r .pid)
-  got=$(as_user 10 readlink "/proc/$pid/exe") || got=""
+  got=$(as_user 10 cat "/proc/$pid/cmdline" | tr '\0' '\n' | sed -n 1p) || got=""
   case $got in
-    "$installed/versions/"*"/bin/$name") ;;
+    "$prog" | "$installed/versions/"*"/bin/$name") ;;
     *) no "the hub's process $pid is [$got], not a $name of the install" || return 1 ;;
   esac
 
