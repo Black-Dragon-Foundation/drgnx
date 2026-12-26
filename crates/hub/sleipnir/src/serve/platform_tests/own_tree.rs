@@ -66,7 +66,9 @@ fn started(
         let have = Frame::SyncHave {
             r: jr(),
             repo: "r1".into(),
+            input_key: input_key.into(),
             commit,
+            tree: String::new(),
             manifest: vec![],
         };
         s.handle(b, have);

@@ -3,7 +3,9 @@
 //! writes in the same turn. test-pattern: [D] the rig's registry over a memory store.
 
 use super::*;
+use crate::runners::link::Session;
 use crate::runners::queue::LOCAL;
+use crate::runners::transport::Channel;
 use runstav::methods::runners::SwitchParams;
 
 /// The record the store holds for NAME.
@@ -306,7 +308,8 @@ fn runner_feature_local_switches_this_machines_build_net_per_project() {
 }
 
 // [D] the rig: `nested-containers` is refused where the probe said that the runner folder mounts no overlay, with the reason,
-// and nothing is kept; another reason of the machine does not refuse it, and turning it off is always allowed
+// and nothing is kept, for this machine too; another reason of the machine does not refuse it, and turning it off is always
+// allowed
 #[test]
 fn nested_containers_is_refused_where_the_runner_folder_mounts_no_overlay() {
     saman::entry(|b| {
@@ -314,12 +317,13 @@ fn nested_containers_is_refused_where_the_runner_folder_mounts_no_overlay() {
             let r = rig(b).await;
             r.reg.connect(&r.rec).await.unwrap();
             until_ready(&r.q).await;
-            let p = |on: bool| -> wire::FeatureParams {
+            let of = |name: &str, on: bool| -> wire::FeatureParams {
                 serde_json::from_value(serde_json::json!(
-                    {"name": "r1", "project": "drgnx", "feature": "nested-containers", "on": on}
+                    {"name": name, "project": "drgnx", "feature": "nested-containers", "on": on}
                 ))
                 .unwrap()
             };
+            let p = |on| of("r1", on);
             let says = |word: &str| {
                 let f = format!("nested-containers-no:{word}");
                 r.q.set_features_on_owner("r1", vec!["podman".into(), f]);
@@ -336,6 +340,39 @@ fn nested_containers_is_refused_where_the_runner_folder_mounts_no_overlay() {
             says("subuid");
             assert!(r.reg.feature(p(true)).await.is_ok());
             assert_eq!(record_of(&r, "r1").await.unwrap().enabled.len(), 1);
+            // this machine's own runner
+            let channel =
+                || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
+            let channels = Channels {
+                control: channel(),
+                bulk_in: channel(),
+                bulk_out: channel(),
+            };
+            let local = RemoteRunner {
+                os: Default::default(),
+                arch: "x86_64".into(),
+                name: LOCAL.into(),
+                trust: forseti::RunnerTrust::Mine,
+                accept: forseti::Accept::All,
+                grace_s: 600,
+                image: None,
+                role: forseti::MachineRole::Shared,
+                enabled: Default::default(),
+            };
+            let events = r.q.link_events();
+            let session = Session::start(LOCAL, Default::default(), channels, r.q.route(), events);
+            r.q.add_runner_on_owner(local, session);
+            r.q.set_features_on_owner(LOCAL, vec!["nested-containers-no:overlay".into()]);
+            let no = r.reg.feature(of(LOCAL, true)).await;
+            assert!(
+                matches!(&no, Err(RegError::Refused(m)) if m.contains("mounts no overlay")),
+                "{no:?}"
+            );
+            assert!(
+                record_of(&r, LOCAL)
+                    .await
+                    .is_none_or(|x| x.enabled.is_empty())
+            );
         })
     })
     .unwrap();
