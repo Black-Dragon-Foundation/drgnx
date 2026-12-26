@@ -62,8 +62,9 @@ job and a job that was just thawed are left alone. When the urgent job starts, e
 go on (`jobs why J` says `paused by its runner for a waiting P1 job; …` while they wait).
 
 On a dedicated machine, or one you are away from, a disk that stays full of work for 30 seconds pauses one job too, when two
-or more run (`disk-freeze` in `jobs.sizing.control`). The job goes on when the disk is calm, or after 10 seconds when the pause did not
-help. A full disk never stops a job.
+or more run (`disk-freeze` in `jobs.sizing.control`): the job that uses the disk most, of the jobs of the lowest priority. When
+another program fills the disk, no job is paused. The job goes on when the disk is calm, or after 10 seconds when the pause did
+not help. A full disk never stops a job.
 
 `jobs why J` says why a job is paused and what it waits for, for example `paused by its runner: the memory was short (memory
 pressure 22%); it goes on when its memory fits again`.

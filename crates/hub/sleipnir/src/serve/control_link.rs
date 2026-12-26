@@ -163,6 +163,11 @@ impl Windows {
                     JobId(job.to_string()),
                     pct(was.mem_some_us, now.mem_some_us, dt),
                 );
+                if let (Some(was), Some(now)) = (was.io_bytes, now.io_bytes) {
+                    // bytes in a millisecond are kilobytes in a second
+                    let mbs = now.saturating_sub(was) as f64 / dt as f64 / 1000.0;
+                    p.per_job_disk.insert(JobId(job.to_string()), mbs);
+                }
             }
         }
         self.last = p.clone();

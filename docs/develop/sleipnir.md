@@ -2350,8 +2350,12 @@ memory free it holds starts and nothing more.
   A thaw, a stop or an end drops the steps of its job; a restarted `serve` starts the push again from the look, as nothing
   of it is stored.
 - **A full disk** (dedicated and away, `disk-freeze` in `jobs.sizing.control`): with two or more jobs that run and
-  `IoFullSystem` at `over` (70 %) for `windows` (15) windows, the first job of the rank is frozen and nothing goes to swap. It
-  goes on under `under` (40 %), or after `look` (5) windows in which the pressure did not fall by `fall` (10) points.
+  `IoFullSystem` at `over` (70 %) for `windows` (15) windows, one job is frozen and nothing goes to swap. It is the job with
+  the most disk work in all those windows (`Ctl::disk_work`, from the `io.stat` of its slice), of the jobs of the lowest
+  priority. Where the kernel counts no disk work for a slice (the user's slice has no `io` controller), it is the first job
+  of the rank. When no such job does 1 MB/s, another program fills the disk: nothing is frozen, and the count starts again.
+  The figure goes to the hub in `froze.disk_mbs` (`FrozenInfo.disk_mbs` in the hello list) and stays in the `control` record.
+  The job goes on under `under` (40 %), or after `look` (5) windows in which the pressure did not fall by `fall` (10) points.
 - **Starts beside a paused job.** While a job is frozen for memory, only a waiting job of a higher priority may start, by the
   usual start rule and priority room (`StateFrame::above`; the hub reads it in `control::holds_for`).
 - **The one-job kill** (present, no swap): the kill with the reason `evicted`, of the rank's first.
@@ -2374,7 +2378,8 @@ reclaim moved nothing) the room thaws its frozen jobs (each starts its cooldown)
 frees nothing holds the machine one window, not until `freeze-max` (choice A, the user 2026-12-21). A priority-frozen
 job thaws, in the reverse of the rank while the thaw rule holds, when no head of its freeze's priority or higher waits; at `freeze-max` it thaws whatever the memory, and its
 cooldown starts. The hub shows it as `FrozenWhy::Priority` ("paused by its runner for a waiting P1 job; …"), and a freeze for a
-pressure as `FrozenWhy::Control` ("paused by its runner: the memory was short …" or "… the disk was full of work …").
+pressure as `FrozenWhy::Control` ("paused by its runner: the memory was short …" or "… the disk was full of its work
+(180 MB/s) …").
 
 Each act is done first and written in the attempt's `control` record (`jobexec::Control`) once it took (a shed's
 `killed` is written before its kill: it says the kill was asked), and a paused or killed job is marked `disturbed`. No slice has `MemoryLow` (the kernel reclaims a job's page cache first, and a cap is a fixed

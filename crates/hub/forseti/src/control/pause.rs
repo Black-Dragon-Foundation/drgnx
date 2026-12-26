@@ -17,6 +17,15 @@ const STEP_MIB: u64 = 1024; // fixed: unit — 1 GiB, a fraction of a second of 
 /// Free for jobs must rise by this much in one window to say that a reclaim works, MiB.
 const RISE_MIB: i64 = 64; // fixed: floor — less is the noise of a page cache
 
+/// The disk work under which a job does none, MB/s: its pause would give the disk nothing.
+const DISK_WORK_MBS: f64 = 1.0; // fixed: floor — less is a log line now and then
+
+/// The count of the windows of a full disk starts again.
+fn end_disk_count(n: &mut Ctl) {
+    n.disk_windows = 0;
+    n.disk_work.clear();
+}
+
 /// Whether paused job R has memory that one more step of a reclaim can move to swap.
 fn can_push(r: &Running) -> bool {
     r.push == Push::Can && r.need_mib > 0 && r.may_swap
@@ -220,24 +229,29 @@ impl Cx<'_> {
         skip
     }
 
-    /// Count a window in which the disk was full of work, with two or more jobs that run and none that a pressure froze.
+    /// Count a window in which the disk was full of work, with two or more jobs that run and none that a pressure froze, and
+    /// the work that each job did on it.
     pub(super) fn count_disk(&self, n: &mut Ctl) -> Option<DiskFreeze> {
-        let full = self.tg.disk_freeze.filter(|d| {
+        let Some(d) = self.tg.disk_freeze.filter(|d| {
             self.mode == Mode::Away
                 && self.val(Signal::IoFullSystem) >= d.over
                 && self.running() >= 2
                 && rank::paused(self.f).is_empty()
-        });
-        n.disk_windows = if full.is_some() {
-            n.disk_windows.saturating_add(1)
-        } else {
-            0
+        }) else {
+            end_disk_count(n);
+            return None;
         };
-        full.filter(|d| n.disk_windows >= d.windows)
+        n.disk_windows = n.disk_windows.saturating_add(1);
+        for (job, mbs) in &self.f.pressure.per_job_disk {
+            *n.disk_work.entry(job.clone()).or_default() += mbs;
+        }
+        (n.disk_windows >= d.windows).then_some(d)
     }
 
-    /// The disk stayed full for the windows of D: freeze the first job of the rank, with nothing pushed to swap (that
-    /// would be more work for the disk). Never a kill.
+    /// The disk stayed full for the windows of D: freeze the job that did the most work on it in those windows, of the jobs
+    /// of the lowest priority, with nothing pushed to swap (that would be more work for the disk). The first of the rank
+    /// where no job's disk work can be measured; none where no job does any: another program fills the disk then, and the
+    /// count starts again. Never a kill.
     pub(super) fn pause_for_disk(
         &self,
         n: &mut Ctl,
@@ -245,15 +259,31 @@ impl Cx<'_> {
         d: &DiskFreeze,
     ) -> bool {
         let skip = self.no_freeze(n, acts);
-        let list = rank::order(self.f, &self.k, &skip, true);
-        let Some(r) = list.iter().find(|r| !r.held && !r.shares_lock) else {
+        let mut list = rank::order(self.f, &self.k, &skip, true);
+        list.retain(|r| !r.held && !r.shares_lock);
+        let Some(first) = list.first().copied() else {
             return false;
         };
+        let mut most: Option<(&Running, f64)> = None;
+        for r in list.iter().filter(|r| r.priority == first.priority) {
+            let Some(sum) = n.disk_work.get(&r.job) else {
+                continue;
+            };
+            let mbs = sum / f64::from(n.disk_windows);
+            if most.is_none_or(|(_, m)| mbs > m) {
+                most = Some((*r, mbs));
+            }
+        }
+        if most.is_some_and(|(_, mbs)| mbs < DISK_WORK_MBS) {
+            end_disk_count(n);
+            return false;
+        }
+        let job = most.map_or(first, |(r, _)| r).job.clone();
         acts.push(Action::Freeze {
-            job: r.job.clone(),
+            job: job.clone(),
             reclaim_mib: 0,
             for_prio: None,
-            disk_mbs: None,
+            disk_mbs: most.map(|(_, mbs)| mbs.round() as u64),
         });
         n.state = State::Freeze {
             reason: Reason::Over {
@@ -261,10 +291,10 @@ impl Cx<'_> {
                 pct: self.val(Signal::IoFullSystem),
                 target: d.over,
             },
-            job: r.job.clone(),
+            job,
             windows: 0,
         };
-        n.disk_windows = 0;
+        end_disk_count(n);
         true
     }
 

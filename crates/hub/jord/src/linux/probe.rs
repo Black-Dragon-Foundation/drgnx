@@ -151,6 +151,7 @@ impl Probe {
         };
         for (id, slice) in jobs {
             if let Ok(s) = self.cgroup(b, slice) {
+                let counted = eitri::fs::present(b, self.slice_dir(slice).join("io.stat"));
                 read.jobs.insert(
                     id.clone(),
                     JobRead {
@@ -159,7 +160,7 @@ impl Probe {
                         peak_mib: s.peak / (1024 * 1024),
                         swap_mib: s.swap / (1024 * 1024),
                         mem_some_us: s.memory_pressure.some.total,
-                        io_bytes: None,
+                        io_bytes: counted.then(|| s.io.sum()),
                     },
                 );
             }

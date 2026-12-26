@@ -439,6 +439,13 @@ impl FrozenWhy {
             FrozenWhy::User { by } => format!("paused by {by}"),
             FrozenWhy::Control {
                 signal: Some(forseti::control::Signal::IoFullSystem),
+                disk_mbs: Some(mbs),
+                ..
+            } => format!(
+                "paused by its runner: the disk was full of its work ({mbs} MB/s); it goes on when the disk is calm"
+            ),
+            FrozenWhy::Control {
+                signal: Some(forseti::control::Signal::IoFullSystem),
                 pct,
                 ..
             } => format!(
