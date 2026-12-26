@@ -384,6 +384,12 @@ impl CodeStore {
         // every read is on the store's read lane; what the writer does to its own connection (a vacuum, its page cache)
         // stays on the store thread
         let shared = Arc::new(crate::reads::Shared::open(b, handle.clone())?);
+        // a graph is of one state of the file: every change frees the ones kept
+        let memo = crate::memo::Shared::default();
+        let kept = memo.clone();
+        handle.on_commit(Arc::new(move |now| {
+            crate::memo::lock(&kept).graphs.clear(now);
+        }));
         Ok(CodeStore {
             store: Mutex::new(Some(store)),
             writer: crate::snapshot::Writer::new(handle.on_owner()),
@@ -395,7 +401,7 @@ impl CodeStore {
                 lane: handle,
                 place: None,
             },
-            memo: Default::default(),
+            memo,
             shared,
             path: path.to_path_buf(),
             tokens: Mutex::new(None),

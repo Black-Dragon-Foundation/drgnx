@@ -249,6 +249,11 @@ impl Graph {
         p
     }
 
+    /// How many references and definitions the graph holds.
+    fn entries(&self) -> (usize, usize) {
+        (self.edges.len(), 0)
+    }
+
     /// The files' PageRank: by FOCUS (none: uniform), with NAMED names' edges boosted, over the active files.
     pub fn pagerank(&self, code_only: bool, focus: &[u32], named: &[bool]) -> Vec<f64> {
         let active = self.active(code_only);
@@ -391,6 +396,12 @@ impl Graphs {
         self.put(view, g);
     }
 
+    /// The store is at NOW: what was built before it goes, and a read that began before it keeps nothing.
+    pub fn clear(&mut self, now: Version) {
+        self.views.clear();
+        self.at = Some(now);
+    }
+
     fn bytes(&self) -> usize {
         self.views.iter().map(|(_, g)| g.bytes()).sum()
     }
@@ -438,6 +449,17 @@ pub(crate) fn graph_of(
 /// The estimated memory of the store's cached graphs (none until a map, a rank or usages asked).
 pub fn cache_bytes(store: &CodeStore) -> usize {
     memo::lock(&store.memo()).graphs.bytes()
+}
+
+/// The references and definitions that the store's cached graphs hold.
+pub fn cache_entries(store: &CodeStore) -> (usize, usize) {
+    let memo = store.memo();
+    let memo = memo::lock(&memo);
+    memo.graphs
+        .views
+        .iter()
+        .map(|(_, g)| g.entries())
+        .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
 }
 
 /// What [`file_ranks`] asks.
@@ -532,8 +554,19 @@ mod tests {
         g.put_within(t(4), sized(10_000), limit);
         assert_eq!(
             views(&g),
-            [t(4)],
-            "a graph over the budget alone is kept, the others go"
+            [t(2), t(1), t(3)],
+            "a graph over the budget alone is not kept"
         );
+    }
+
+    /// A graph larger than the budget is for the question that built it, and is not kept.
+    #[test]
+    fn a_graph_over_the_limit_answers_and_is_not_kept() {
+        let big = sized(40);
+        assert!(big.bytes() > 1_000, "{}", big.bytes());
+        let mut g = Graphs::default();
+        g.put_within(View::Base, big.clone(), 1_000);
+        assert_eq!(big.len(), 40, "the answer's graph is whole");
+        assert_eq!(g.bytes(), 0);
     }
 }

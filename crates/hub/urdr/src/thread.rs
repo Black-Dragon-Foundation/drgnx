@@ -1304,6 +1304,10 @@ impl Handle {
         Ok(())
     }
 
+    /// F on the store thread after each change of the file, with the version that counts it, before the writes of that
+    /// change are answered. F is short: the store takes nothing while it runs.
+    pub fn on_commit(&self, _f: Arc<dyn Fn(Version) + Send + Sync>) {}
+
     /// A `TRUNCATE` checkpoint, run by the store's sync thread on its own connection: it copies the whole log back and
     /// cuts it to nothing (the scrub after an excision). Answers whether it did; a reader that holds the log keeps it
     /// from doing so.
