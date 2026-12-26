@@ -9,7 +9,7 @@ use proptest::prelude::*;
 use vefr::WriterKey;
 
 use super::graph::{Frontier, Graph, ListOp, Tie};
-use super::state::{BASE_SPAN, Cid, Prep, State};
+use super::state::{BASE_SPAN, Cid, Pieces, Prep, Spans, State};
 use super::walk::XfOp;
 
 #[derive(Clone, Debug)]
@@ -89,15 +89,18 @@ fn cut(model: &mut Vec<Piece>, i: usize, at: u64) {
 /// What the state holds, run by run.
 fn pieces(state: &State) -> Vec<Piece> {
     let runs = state.runs().expect("a walk of the runs");
-    joined(runs.into_iter().map(|(first, len, prep, eff)| Piece {
-        first,
-        len,
-        prep,
-        eff,
-    }))
+    runs.into_iter()
+        .map(|(first, len, prep, eff)| Piece {
+            first,
+            len,
+            prep,
+            eff,
+        })
+        .collect()
 }
 
-/// The chars `[from, from + len)` of the pieces, and all the others.
+/// The chars `[from, from + len)` of the pieces, and all the others. A run of the state holds either new chars or old
+/// ones, so the split is made before the pieces are joined.
 fn without(pieces: &[Piece], from: Cid, len: u64) -> (Vec<Piece>, Vec<Piece>) {
     let (new, old): (Vec<Piece>, Vec<Piece>) = pieces
         .iter()
@@ -106,7 +109,7 @@ fn without(pieces: &[Piece], from: Cid, len: u64) -> (Vec<Piece>, Vec<Piece>) {
 }
 
 /// Deletes `n` chars from prepare position `p` in the model. Gives the deleted ids and the spans of the effect text.
-fn delete(model: &mut Vec<Piece>, p: u64, n: u64) -> (Vec<(Cid, u64)>, Vec<(u64, u64)>) {
+fn delete(model: &mut Vec<Piece>, p: u64, n: u64) -> (Pieces, Spans) {
     let (mut targets, mut out) = (Vec::new(), Vec::<(u64, u64)>::new());
     let (mut skip, mut left, mut pos, mut i) = (p, n, 0, 0);
     while left > 0 {
@@ -242,7 +245,7 @@ proptest! {
                     change(&mut model, c, n);
                 }
             }
-            prop_assert_eq!(pieces(&state), joined(model.clone()));
+            prop_assert_eq!(joined(pieces(&state)), joined(model.clone()));
             prop_assert_eq!(state.prep_len(), model.iter().map(Piece::prep_len).sum::<u64>());
             prop_assert_eq!(state.eff_len(), model.iter().map(Piece::eff_len).sum::<u64>());
             prop_assert_eq!(state.base_end(), base_end);
