@@ -23,12 +23,18 @@ impl Documents {
 
     /// The command Enter runs in window WINDOW: the focused block's button or `press`, with its object. The app runs it (a
     /// `bod` command is the app's), as it runs a click's. A list's selected row runs its type's default command inside
-    /// [`Documents::key`].
+    /// [`Documents::key`]. A disabled block, or one under a disabled one, runs nothing, as under a click.
     pub fn focus_press(&self, window: u64) -> Option<(bod::CommandId, Option<tafl::AnyObj>)> {
         let b = self.focused(window)?;
-        self.press_of(&self.hit_of(b).blocks)
+        let blocks = self.hit_of(b).blocks;
+        if blocks
+            .iter()
+            .any(|x| self.tree.get(*x).is_some_and(|n| n.mods.disabled))
+        {
+            return None;
+        }
+        self.press_of(&blocks)
     }
-
     /// The command of the innermost button or `press` among BLOCKS (innermost first), with its object.
     pub(crate) fn press_of(
         &self,

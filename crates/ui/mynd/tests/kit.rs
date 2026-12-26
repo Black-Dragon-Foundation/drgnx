@@ -127,6 +127,12 @@ fn the_pointer_over_a_row_marks_it_and_a_disabled_one_runs_nothing() {
         assert!(docs.hover(1, None), "the pointer left");
         assert!(!docs.hover(1, Some(off)), "a disabled row is marked");
         assert!(docs.press_at(1, on).is_some());
+        // Enter runs what a click runs, so nothing on a disabled row that has the focus
+        docs.click_focus(&mut e, 1, on);
+        assert!(docs.focus_press(1).is_some());
+        docs.click_focus(&mut e, 1, off);
+        assert!(docs.focused(1).is_some());
+        assert_eq!(docs.focus_press(1), None);
     })
     .unwrap();
 }
