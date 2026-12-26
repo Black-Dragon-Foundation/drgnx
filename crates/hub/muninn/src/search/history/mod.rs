@@ -26,10 +26,13 @@ mod symbols;
 use super::sources::{FillOutcome, Item, Slot};
 use crate::clock;
 use hrafn::rules::{Allow, Layer, RuleSet, Rules, Verdict};
-use hrafn::{KeyKind, VectorCache};
+use hrafn::state::SkipReason;
+use hrafn::work::{After, Count, Found, Needs};
+use hrafn::{KeyKind, StoreError, VectorCache};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use urdr::graph::search::BoxFuture;
 use urdr::{Handle, Mode, Store, StoreSpec};
 
 /// A commit touching more than this many files keeps its list, and only the first [`WIDE_KEEP`] files' hunks.
@@ -249,8 +252,12 @@ pub struct Backfill {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HistoryStatus {
     pub commits: u64,
+    /// Vectors the history wants: one for each distinct message.
+    pub needed: u64,
     /// Vectors still to make.
     pub missing: u64,
+    /// Messages a source refused.
+    pub refused: u64,
     /// Why they wait, in the words of the file index's state.
     pub waiting: Option<String>,
 }
@@ -689,6 +696,38 @@ pub fn holder_id(stem: &str) -> String {
 /// `<state>/history/<id>.db`.
 pub fn history_path(state: &Path, id: &str) -> PathBuf {
     state.join("history").join(format!("{id}.db"))
+}
+
+impl Needs for History {
+    fn window<'a>(
+        &'a self,
+        _cache: &'a VectorCache,
+        _after: &'a After,
+        _limit: u32,
+    ) -> BoxFuture<'a, Result<Found, StoreError>> {
+        Box::pin(async { Ok(Found::default()) })
+    }
+
+    fn count<'a>(&'a self, _cache: &'a VectorCache) -> BoxFuture<'a, Result<Count, StoreError>> {
+        Box::pin(async { Ok(Count::default()) })
+    }
+
+    fn refuse<'a>(
+        &'a self,
+        _fp: &'a str,
+        _refused: &'a [(KeyKind, [u8; 32], SkipReason)],
+        _now: i64,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn revive<'a>(&'a self, _fp: &'a str, _now: i64) -> BoxFuture<'a, Result<u32, StoreError>> {
+        Box::pin(async { Ok(0) })
+    }
+
+    fn version(&self) -> urdr::Version {
+        self.handle.version()
+    }
 }
 
 /// Whether the file F of commit C holds a secret ([`hrafn::files::secret_content`], the rule the file index applies):

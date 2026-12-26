@@ -56,7 +56,9 @@ impl Project {
             .flatten();
         Ok(HistoryStatus {
             commits,
+            needed: 0,
             missing,
+            refused: 0,
             waiting,
         })
     }

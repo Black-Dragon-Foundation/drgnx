@@ -10,7 +10,9 @@
 //! tier 2 takes one permit per pass (test-hooks) and each wait is on the status it publishes, never a sleep.
 #![cfg(feature = "test-hooks")]
 
-use hrafn::{KeyKind, QuantRow};
+use hrafn::state::{POISON_RETRY, SkipReason};
+use hrafn::work::{Cursor, Needs};
+use hrafn::{KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use muninn::search::caches::Caches;
 use norn::deny::SharedDeny;
@@ -33,12 +35,13 @@ mod shared_caches {
         }
     }
 }
+use muninn::search::engine::TOO_LONG;
 use muninn::search::history::{
     CommitsQuery, Filter, GRACE_SECS, History, Target, Treat, WIDE_KEEP,
 };
 use muninn::search::manage::{PauseWhy, RootState};
 use muninn::search::project::{Project, ProjectSpec, Tier2, Wait};
-use muninn::search::sources::{Item, Slot, Source, SourceChain, SourceKind};
+use muninn::search::sources::{FillOutcome, Item, Slot, Source, SourceChain, SourceKind};
 use muninn::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use shared_caches::Shared as _;
 use std::path::{Path, PathBuf};
@@ -63,14 +66,14 @@ fn ident(model: &str) -> Identity {
 }
 
 /// A repository in a temporary folder, its commits dated one minute apart.
-struct Repo {
+pub(crate) struct Repo {
     _dir: tempfile::TempDir,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     n: AtomicUsize,
 }
 
 impl Repo {
-    fn new(b: &saman::Blocking) -> Repo {
+    pub(crate) fn new(b: &saman::Blocking) -> Repo {
         let dir = tempfile::tempdir().unwrap();
         let root = eitri::fs::canonicalize(b, dir.path()).unwrap().join("proj");
         eitri::fs::create_dir_all(b, &root).unwrap();
@@ -112,7 +115,7 @@ impl Repo {
         st.success()
     }
 
-    fn ok(&self, b: &saman::Blocking, args: &[&str]) {
+    pub(crate) fn ok(&self, b: &saman::Blocking, args: &[&str]) {
         assert!(self.git(b, args), "git {args:?}");
     }
 
@@ -122,7 +125,7 @@ impl Repo {
         eitri::fs::write(b, p, text).unwrap();
     }
 
-    fn head(&self, b: &saman::Blocking) -> String {
+    pub(crate) fn head(&self, b: &saman::Blocking) -> String {
         let out = stofn::proc::Command::new("git")
             .arg("-C")
             .arg(&self.root)
@@ -140,13 +143,13 @@ impl Repo {
     }
 
     /// REL written with TEXT and committed.
-    fn file(&self, b: &saman::Blocking, rel: &str, text: &str, message: &str) -> String {
+    pub(crate) fn file(&self, b: &saman::Blocking, rel: &str, text: &str, message: &str) -> String {
         self.write(b, rel, text);
         self.commit(b, message)
     }
 }
 
-fn filter(b: &saman::Blocking, r: &Repo) -> Filter {
+pub(crate) fn filter(b: &saman::Blocking, r: &Repo) -> Filter {
     Filter::read(
         b,
         &r.root,
@@ -190,14 +193,23 @@ struct Gated {
     kind: SourceKind,
     ident: Identity,
     texts: Mutex<Vec<String>>,
+    /// A batch with a text that holds this is refused as over the model's tokens.
+    refuses: Option<&'static str>,
 }
 
 impl Gated {
     fn new(kind: SourceKind, ident: &Identity) -> Arc<Gated> {
+        Gated::with(kind, ident, None)
+    }
+    fn refusing(kind: SourceKind, ident: &Identity, marker: &'static str) -> Arc<Gated> {
+        Gated::with(kind, ident, Some(marker))
+    }
+    fn with(kind: SourceKind, ident: &Identity, refuses: Option<&'static str>) -> Arc<Gated> {
         Arc::new(Gated {
             kind,
             ident: ident.clone(),
             texts: Mutex::new(Vec::new()),
+            refuses,
         })
     }
     fn texts(&self) -> Vec<String> {
@@ -235,6 +247,11 @@ impl Source for Gated {
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         Box::pin(async move {
             saman::lock(&self.texts).extend(items.iter().map(|(_, _, t)| t.clone()));
+            if let Some(marker) = self.refuses
+                && items.iter().any(|(_, _, t)| t.contains(marker))
+            {
+                return Err(EmbedError(format!("{TOO_LONG}: {marker}")));
+            }
             Ok(vec![vec![0.5; DIMS]; items.len()])
         })
     }
@@ -1038,7 +1055,6 @@ async fn project_judged(
     wiring: (Vec<Arc<dyn Source>>, &Path, &Arc<Semaphore>),
     limits: Option<urdr::pressure::Limits>,
 ) -> Project {
-    let (sources, power, permits) = wiring;
     let root = home.join("src/p");
     eitri::fs::create_dir_all_async(root.join("core"))
         .await
@@ -1054,9 +1070,21 @@ async fn project_judged(
         git_plain(b, &root, &["add", "-A"]);
         git_plain(b, &root, &["commit", "-q", "-m", &format!("add {word}")]);
     }
+    open_project(b, home, state, wiring, limits).await
+}
+
+/// The project of the folder HOME/src/p, opened on STATE, as [`project_judged`] left it.
+async fn open_project(
+    b: &saman::Blocking,
+    home: &Path,
+    state: &Path,
+    wiring: (Vec<Arc<dyn Source>>, &Path, &Arc<Semaphore>),
+    limits: Option<urdr::pressure::Limits>,
+) -> Project {
+    let (sources, power, permits) = wiring;
     let p = Project::open(ProjectSpec {
         door: Arc::new(norn::project::Door::in_dir(b, state)),
-        root,
+        root: home.join("src/p"),
         caches: Caches::shared(state),
         state: state.to_path_buf(),
         deny: SharedDeny::load(b, home, &home.join(".config/drgnx")),
@@ -1602,6 +1630,342 @@ fn a_filter_read_over_a_git_that_cannot_list_is_an_error() {
             Arc::new(|_: &saman::Blocking, _: &str| true),
         );
         assert!(got.is_err(), "the read says git could not list");
+    })
+    .unwrap()
+}
+
+// ----- the history's vector work -----
+
+/// The cache of ID, its disk judged by limits that never move, so no fill waits for the machine.
+pub(crate) async fn quiet_cache(caches: &Caches, id: &Identity) -> Arc<VectorCache> {
+    let cache = caches.get(id).await.unwrap();
+    cache
+        .observe_pressure(urdr::pressure::Event::JudgeBy(
+            urdr::pressure::Limits::never_moved(),
+        ))
+        .await
+        .unwrap();
+    cache
+}
+
+/// The history's keys filled through CHAIN until it takes no more.
+async fn fill_history(
+    h: &History,
+    chain: &mut SourceChain,
+    cursor: &mut Cursor,
+    cache: &VectorCache,
+) {
+    loop {
+        let out = chain
+            .step(h, cursor, cache, eykt::clock::now(), &mut 0)
+            .await
+            .unwrap();
+        if !matches!(out, FillOutcome::Filled { .. }) {
+            break;
+        }
+    }
+}
+
+fn chain_of(id: &Identity, src: &Arc<Gated>) -> SourceChain {
+    SourceChain::new(id.fp, vec![src.clone() as Arc<dyn Source>])
+}
+
+/// Whether CACHE has the vector of the message TEXT.
+async fn has_message(cache: &VectorCache, text: &str) -> bool {
+    cache
+        .has(KeyKind::Chunk, &[hrafn::chunk_key(text)])
+        .await
+        .unwrap()[0]
+}
+
+/// The history sends each commit's message to the model, the newest first, and no text of a diff.
+#[test]
+fn only_messages_are_sent_newest_first() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::shared(state.path());
+            let r = Repo::new(b);
+            r.file(b, "a.txt", "one\n", "first words");
+            r.file(b, "a.txt", "two\n", "second words");
+            r.file(b, "b.txt", "three\n", "third words");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let id = ident("main");
+            let src = Gated::new(SourceKind::Embed, &id);
+            let cache = quiet_cache(&caches, &id).await;
+            fill_history(&h, &mut chain_of(&id, &src), &mut Cursor::default(), &cache).await;
+            assert_eq!(src.texts(), ["third words", "second words", "first words"]);
+        })
+    })
+    .unwrap()
+}
+
+/// A diff vector made before stays, is still held, and still ranks the commit it was of; no other diff piece gets one.
+#[test]
+fn a_diff_vector_that_exists_stays_and_still_ranks() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::shared(state.path());
+            let r = Repo::new(b);
+            let first = r.file(b, "a.txt", "alpha\n", "first words");
+            let second = r.file(b, "b.txt", "beta\n", "second words");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let id = ident("main");
+            let cache = quiet_cache(&caches, &id).await;
+            let hunks = |keys: Vec<[u8; 32]>, message: &str| -> Vec<[u8; 32]> {
+                let message = hrafn::chunk_key(message);
+                keys.into_iter().filter(|k| *k != message).collect()
+            };
+            let diff = hunks(h.commit_keys(&first).await.unwrap(), "first words");
+            let other = hunks(h.commit_keys(&second).await.unwrap(), "second words");
+            assert!(!diff.is_empty() && !other.is_empty());
+            let dims = id.record.dims as usize;
+            let mut vector = vec![0.0; dims];
+            vector[0] = 1.0;
+            let rows: Vec<([u8; 32], Vec<f32>)> =
+                diff.iter().map(|k| (*k, vector.clone())).collect();
+            cache.put(KeyKind::Chunk, dims as u32, &rows).await.unwrap();
+            h.hold(&cache, T0 * 1000).await.unwrap();
+            let q = CommitsQuery {
+                query: Some("zzz".into()),
+                k: 10,
+                ..CommitsQuery::default()
+            };
+            let before = h.commits(&q, Some((&cache, &vector))).await.unwrap();
+            assert_eq!(before[0].sha, first, "the diff vector finds its commit");
+            h.sync(&f, T0, None).await.unwrap();
+            let src = Gated::new(SourceKind::Embed, &id);
+            fill_history(&h, &mut chain_of(&id, &src), &mut Cursor::default(), &cache).await;
+            h.hold(&cache, T0 * 1000 + 1).await.unwrap();
+            cache.collect(0).await.unwrap();
+            assert!(
+                has_message(&cache, "first words").await
+                    && has_message(&cache, "second words").await,
+                "the messages have vectors"
+            );
+            let has = cache.has(KeyKind::Chunk, &diff).await.unwrap();
+            assert!(has.iter().all(|x| *x), "the diff vector is still there");
+            let held = cache.referenced(KeyKind::Chunk, &diff).await.unwrap();
+            assert!(held.iter().all(|x| *x), "and still held");
+            let none = cache.has(KeyKind::Chunk, &other).await.unwrap();
+            assert!(none.iter().all(|x| !x), "no other diff piece has a vector");
+            let after = h.commits(&q, Some((&cache, &vector))).await.unwrap();
+            assert_eq!(after[0].sha, first, "the same order");
+        })
+    })
+    .unwrap()
+}
+
+/// A message over the model's tokens is sent one time: the refusal is kept, over a restart too.
+#[test]
+fn a_message_that_is_too_long_for_the_engine_is_asked_once() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::shared(state.path());
+            let r = Repo::new(b);
+            r.file(b, "a.txt", "one\n", "long words");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let id = ident("main");
+            let src = Gated::refusing(SourceKind::Embed, &id, "long words");
+            let cache = quiet_cache(&caches, &id).await;
+            let (mut chain, mut cursor) = (chain_of(&id, &src), Cursor::default());
+            for _ in 0..3 {
+                fill_history(&h, &mut chain, &mut cursor, &cache).await;
+            }
+            h.close().await;
+            let h = open_history(b, &r, state.path());
+            fill_history(&h, &mut chain_of(&id, &src), &mut Cursor::default(), &cache).await;
+            assert_eq!(src.texts(), ["long words"]);
+        })
+    })
+    .unwrap()
+}
+
+/// A text that broke the model is asked again after its wait, and not one millisecond before.
+#[test]
+fn a_poison_message_is_asked_again_after_its_wait() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::shared(state.path());
+            let r = Repo::new(b);
+            r.file(b, "a.txt", "one\n", "poison words");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let id = ident("main");
+            let src = Gated::new(SourceKind::Embed, &id);
+            let cache = quiet_cache(&caches, &id).await;
+            let at = T0 * 1000;
+            let key = hrafn::chunk_key("poison words");
+            h.refuse(
+                cache.fp_hex(),
+                &[(KeyKind::Chunk, key, SkipReason::Poison)],
+                at,
+            )
+            .await
+            .unwrap();
+            let due = at + i64::try_from(POISON_RETRY.as_millis()).unwrap();
+            let mut cursor = Cursor::default();
+            let early = cursor.next(&h, &cache, 8, due - 1).await.unwrap();
+            assert!(early.is_empty(), "not before its wait");
+            let items = cursor.next(&h, &cache, 8, due).await.unwrap();
+            assert_eq!(items.len(), 1, "at its wait");
+            chain_of(&id, &src)
+                .fill(&cache, &items, eykt::clock::now())
+                .await;
+            assert_eq!(src.texts(), ["poison words"]);
+        })
+    })
+    .unwrap()
+}
+
+/// The newest refused messages do not stop the older ones: a window of refusals only is left behind.
+#[test]
+fn sixty_four_refused_messages_do_not_stop_the_older_ones() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::shared(state.path());
+            let r = Repo::new(b);
+            for i in 0..65 {
+                let message = if i == 0 {
+                    "the oldest words".to_string()
+                } else {
+                    format!("long words {i}")
+                };
+                let args = ["commit", "--allow-empty", "-q", "-m", &message];
+                assert!(r.git_at(b, EPOCH + 60 * i, &args));
+            }
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let id = ident("main");
+            let src = Gated::refusing(SourceKind::Embed, &id, "long words");
+            let cache = quiet_cache(&caches, &id).await;
+            fill_history(&h, &mut chain_of(&id, &src), &mut Cursor::default(), &cache).await;
+            assert!(has_message(&cache, "the oldest words").await);
+        })
+    })
+    .unwrap()
+}
+
+/// The messages that a stop left are filled when the project opens again, with no question.
+#[test]
+fn the_fill_goes_on_after_a_restart_with_no_question() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let permits = Arc::new(Semaphore::new(1000));
+            let none = Path::new("/nonexistent");
+            let p = project(b, home.path(), state.path(), Vec::new(), none, &permits).await;
+            let root = home.path().join("src/p");
+            for i in 0..7 {
+                let message = format!("history row {i}");
+                git_plain(b, &root, &["commit", "-q", "--allow-empty", "-m", &message]);
+            }
+            p.history_sync().await.unwrap();
+            p.close().await;
+            drop(p);
+            let id = ident("tei");
+            let tei = Gated::new(SourceKind::Embed, &id);
+            let never = Some(urdr::pressure::Limits::never_moved());
+            let p = open_project(
+                b,
+                home.path(),
+                state.path(),
+                (vec![tei.clone() as Arc<dyn Source>], none, &permits),
+                never,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            let texts = tei.texts();
+            for i in 0..7 {
+                let message = format!("history row {i}");
+                assert!(texts.contains(&message), "{message}: {texts:?}");
+            }
+            for message in ["add alpha", "add beta", "add gamma"] {
+                assert!(texts.iter().any(|t| t == message), "{message}: {texts:?}");
+            }
+        })
+    })
+    .unwrap()
+}
+
+/// A history of the number before keeps its rows and gets the empty table of the refused keys.
+#[test]
+fn the_step_keeps_every_row() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let state = tempfile::tempdir().unwrap();
+            let db = state.path().join("history.db");
+            {
+                let c = urdr::open_fixture(&db).unwrap();
+                c.execute_batch(
+                    "create table meta(key text primary key, value text not null);
+                     insert into meta values ('schema', '4');",
+                )
+                .unwrap();
+                c.execute_batch(include_str!("../schema/history_id.db/4.sql"))
+                    .unwrap();
+                c.execute_batch(
+                    "insert into commits values ('aa', '', 5, 'a', 'first words', '', 0, 0, x'01', null);
+                     insert into hunks values (1, 'aa', 0, 'a.txt', 1, 1, '+one', x'02');
+                     insert into fts values ('first words', 'aa', 0);",
+                )
+                .unwrap();
+            }
+            let h = History::open(
+                b,
+                &db,
+                Path::new("/nonexistent"),
+                muninn::parse_worker::test_parsers(b),
+            )
+            .unwrap();
+            let counts = h.counts().await.unwrap();
+            assert_eq!((counts.commits, counts.hunks), (1, 1));
+            h.close().await;
+            let c = urdr::open_fixture(&db).unwrap();
+            let count = |sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+            assert_eq!(
+                count("select count(*) from sqlite_schema where name = 'key_state'"),
+                1,
+                "the step made the table"
+            );
+            assert_eq!(count("select count(*) from key_state"), 0);
+            assert_eq!(count("select count(*) from fts where fts match 'first'"), 1);
+        })
+    })
+    .unwrap()
+}
+
+/// A project that nobody asked about its commits makes no history file and sends no message.
+#[test]
+fn a_project_with_no_history_file_makes_none() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let permits = Arc::new(Semaphore::new(1000));
+            let tei = Gated::new(SourceKind::Embed, &ident("tei"));
+            let p = project(
+                b,
+                home.path(),
+                state.path(),
+                vec![tei.clone()],
+                Path::new("/nonexistent"),
+                &permits,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            assert!(!state.path().join("history").exists(), "no history file");
+            let texts = tei.texts();
+            assert!(!texts.iter().any(|t| t.starts_with("add ")), "{texts:?}");
+        })
     })
     .unwrap()
 }
