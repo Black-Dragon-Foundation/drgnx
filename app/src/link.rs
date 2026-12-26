@@ -28,6 +28,13 @@ pub enum Msg {
     FoldersResync,
     /// The hub's status was read once the link was ready (`app::embedder`): the embedder it names, none when it names none.
     Embedder(Box<Option<runstav::methods::hub::EmbedderStatus>>),
+    /// The desktop's file chooser ended a request (`app::chooser`).
+    Chosen(Box<skel::dialog::Answer>),
+    /// A new file was made for window WINDOW, and opens in it.
+    Created {
+        window: u64,
+        path: std::path::PathBuf,
+    },
 }
 
 /// The hub, the pool and the way to the UI thread. Cheap to clone.

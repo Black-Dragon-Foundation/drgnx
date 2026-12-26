@@ -299,6 +299,32 @@ fn a_click_on_an_explorer_file_gives_the_path_a_palette_command_waits_for(b) {
     (stub, app, rt)
 }
 
+fn a_click_on_a_file_shows_it_in_the_preview_tab_and_the_centre_says_there_is_no_text_view(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = Wire::start(&rt);
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    stub.answer("explorer/list", listing(&["only.rs"]));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(common::draw(&mut app, b, 1), "the first frame");
+    app.open_path(b, &root).unwrap();
+    common::draw(&mut app, b, 1);
+    rt.block_on(told_listed(b, &mut app));
+
+    let said = "The text view is not built yet.";
+    let mut y = 40.0;
+    while !app.window_text(1).contains(said) && y < 800.0 {
+        common::click(&mut app, b, 1, (120.0, y));
+        y += 6.0;
+    }
+    let text = app.window_text(1);
+    assert!(text.contains(said) && text.matches("only.rs").count() > 1, "{text}");
+    (stub, app, rt)
+}
+
 fn a_pick_ends_with_esc_and_with_a_click_on_no_lit_row_and_the_windows_buttons_work(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

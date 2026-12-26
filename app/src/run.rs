@@ -118,6 +118,9 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
             app.run_keys(b)?;
             app.run_palette(b);
             app.run_start(b)?;
+            if let Some(request) = app.take_chooser() {
+                start_chooser(&mut shell, &pool, request);
+            }
             if let Some(m) = app.take_cost_model() {
                 raster.set_cost_model(m);
             }
@@ -150,6 +153,29 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     raster.end();
     shell.backend().close();
     outcome
+}
+
+/// How long the compositor has to give the window's handle: one round trip, and no event says that it will not.
+const EXPORT_MS: u32 = 200;
+
+/// Ask the desktop's chooser for REQUEST over its window, off the UI thread. A compositor that gives no handle means a
+/// dialog with no parent.
+fn start_chooser(shell: &mut Native, pool: &saman::Executor, request: crate::chooser::Request) {
+    let parent = match shell.backend().window_export(request.window, EXPORT_MS) {
+        Ok(handle) => format!("wayland:{handle}"),
+        Err(e) => {
+            tracing::debug!("the file chooser has no parent window: {e:?}");
+            String::new()
+        }
+    };
+    pool.spawn("app:file-chooser", async move {
+        let answer =
+            skel::dialog::choose(&parent, request.ask.clone(), request.stop.cancelled()).await;
+        request.answer(answer);
+    })
+    .detach(
+        "the dialog ends with its answer, with its window (the request's stop) or with the editor",
+    );
 }
 
 /// Do what the clicks on the window's buttons asked of the shell. [`Changed::Quit`] when the last window closed.

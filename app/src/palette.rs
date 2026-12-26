@@ -599,6 +599,11 @@ impl App {
         self.end_pick();
         if self.docs.documents().pick("File").is_empty() {
             self.end_pick();
+            // no file is shown to click: the desktop's chooser asks for one
+            if id == "file.open" {
+                self.choose(os, crate::chooser::Purpose::OpenFile, None);
+                return self.all_dirty();
+            }
             let why = villa::Error::invalid("No file is shown to click. Open a folder first.");
             return self.command_failed(id, &why);
         }

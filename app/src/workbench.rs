@@ -9,15 +9,23 @@
 use kvardi::Lp;
 use serde_json::{Value, json};
 use smidja::{
-    Decl, Draft, FocusTarget, GroupId, Origin, PanelDecl, Parts, Ref, Refusal, Region, TabId,
-    WinId, WinSize, WorkbenchRead,
+    Decl, Draft, FocusTarget, GroupId, How, OpenOpts, Origin, PanelDecl, Parts, Ref, Refusal,
+    Region, TabId, WinId, WinSize, WorkbenchRead,
 };
+use std::path::Path;
 
+use crate::chooser::Purpose;
 use crate::chrome::Mode;
+use crate::explorer::Intent;
 use crate::frame::{App, Changed, UNTITLED, WindowAct};
 use crate::models::chrome::{Crumbs, DockHeader, Parts as ChromeParts, StatusBar, TitleRow};
 use crate::models::view::{ChromeObjs, spec_of};
 use crate::models::workbench::Tab;
+
+/// What a file command says that the editor cannot do yet.
+fn not_yet() -> villa::Error {
+    villa::Error::unavailable("The editor cannot do this yet.")
+}
 
 /// The left dock's width at the start: the approved look's explorer (`docs/specs/drgnx/the-look/window-dark.html`).
 pub const LEFT_WIDTH: u32 = 248;
@@ -393,6 +401,14 @@ impl App {
 
     /// The command ID of a click on object ARG in OS window OS.
     pub fn press(&mut self, os: u64, id: &str, arg: Option<tafl::AnyObj>) -> Changed {
+        let got = self.press_command(os, id, arg);
+        match self.do_intents(os) {
+            Changed::Nothing => got,
+            done => done,
+        }
+    }
+
+    fn press_command(&mut self, os: u64, id: &str, arg: Option<tafl::AnyObj>) -> Changed {
         match id {
             "tab.activate" | "tab.close" => {
                 let Some(t) = arg
@@ -439,11 +455,60 @@ impl App {
             "palette.quick-open" => self.palette_open(os, crate::palette::Mode::Files),
             // with no project the Explorer is not made: the start page's own action takes it
             "file.open-folder" if self.project.is_none() => self.welcome_press(id, arg),
+            "file.new" if self.project.is_none() => self.choose(os, Purpose::NewFile, None),
             // the Explorer's rows, head and cards
             _ => self.explorer_press(id, arg),
         }
     }
 
+    /// What the file commands asked in this step is done now: a dialog is asked for, a file opens in its tab. What the
+    /// editor cannot do yet is a notice.
+    pub(crate) fn do_intents(&mut self, os: u64) -> Changed {
+        let mut out = Changed::Nothing;
+        for intent in self.take_file_intents() {
+            let (id, done) = match intent {
+                Intent::OpenFolder => (
+                    "file.open-folder",
+                    Ok(self.choose(os, Purpose::OpenFolder, None)),
+                ),
+                Intent::New(dir) => (
+                    "file.new",
+                    Ok(self.choose(os, Purpose::NewFile, Some(&dir))),
+                ),
+                Intent::Preview(p) => ("file.preview", self.open_tab(os, &p, How::Preview)),
+                Intent::Open(p) => ("file.open", self.open_tab(os, &p, How::Pin)),
+                Intent::Reveal(_) => ("file.reveal", Err(not_yet())),
+                Intent::Rename(_) => ("file.rename", Err(not_yet())),
+                Intent::CopyPath(_) => ("file.copy-path", Err(not_yet())),
+                Intent::Move { .. } => ("file.move", Err(not_yet())),
+            };
+            let got = done.unwrap_or_else(|e| self.command_failed(id, &e));
+            if got != Changed::Nothing {
+                out = got;
+            }
+        }
+        out
+    }
+
+    /// The file PATH shows in a tab of window OS (HOW: the preview tab, or one of its own).
+    pub(crate) fn open_tab(&mut self, os: u64, path: &Path, how: How) -> villa::Result<Changed> {
+        let path = path
+            .to_str()
+            .ok_or_else(|| villa::Error::invalid("The path is not text."))?
+            .to_owned();
+        self.intent(os, |d, w| {
+            d.open(
+                w,
+                Ref::File { path, at: None },
+                how,
+                OpenOpts::default(),
+                Origin::User,
+            )
+            .map(|_| ())
+        })
+        .map_err(|r| villa::Error::refused(r.to_string()))?;
+        Ok(self.all_dirty())
+    }
     fn shell_act(&mut self, os: u64, act: WindowAct) -> Changed {
         self.shell_acts.push((os, act));
         Changed::Shell

@@ -20,9 +20,24 @@ local function centre(ui, s, axis, v)
     if ui.field(s, "focused") then opts.ring = "accent" end
     ui.card(opts, function(ui)
       ui.show(group)
+      if ui.field(s, "focused") then ui.show(ui.field(v, "crumbs")) end
+      -- there is no text view yet: a file's tab says the file's name and that, never a blank card
+      local function title()
+        for i = 1, #group.tabs do
+          local t = group.tabs[i]
+          if t.id == group.active then return t.title end
+        end
+        return ""
+      end
+      ui.switch(title, function(ui, name)
+        if name == "" then return end
+        ui.column({ width = "fill", height = "fill", center = true, gap = 8 }, function(ui)
+          ui.text(name, { style = "label" })
+          ui.text("The text view is not built yet.", { colour = "muted" })
+        end)
+      end)
+      -- a window with no project and no document: its editor area is the start page
       if ui.field(s, "focused") then
-        ui.show(ui.field(v, "crumbs"))
-        -- a window with no project and no document: its editor area is the start page
         ui.when(function() return v.welcome end, function(ui) ui.embed("welcome", ui.field(v, "start")) end)
       end
     end)

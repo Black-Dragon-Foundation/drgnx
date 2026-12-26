@@ -15,11 +15,21 @@ open either one.
 
 | Command | What it does |
 |---|---|
-| `project.open` | Opens the folder in `path`. |
-| `project.open-recent` | Opens the recent project at `index` (0 is the newest). |
-| `file.open` | Opens the file in `path`, read only. |
+| `file.open-folder` | Asks for a folder and opens it ("Open folder…", also on the start page). |
+| `file.new` | Asks for the name and place of a new file and makes it, empty. |
+| `file.open` | Opens the project of a file (in the palette, you then click the file). |
+| `project.open` | Opens the folder in `path` (not in the palette). |
+| `project.open-recent` | Opens the recent project at `index`, 0 is the newest (not in the palette). |
 
-All three are in the palette. An agent cannot run them.
+An agent cannot run them.
+
+**The file chooser.** "Open folder…" and "New file" use your desktop's own file chooser (on Linux, the
+`xdg-desktop-portal` FileChooser). One chooser is open at a time. When no portal answers, a notice says so: install
+`xdg-desktop-portal` and a backend for your desktop, or open a folder with `drgnx PATH`. On macOS the chooser is not
+built yet.
+
+**Files.** A click on a file in the Explorer shows it in the preview tab. There is no text view yet: the tab shows the
+file's name and says so.
 
 ## The recent list
 
@@ -68,7 +78,7 @@ part above its results.
 A window with no project shows the start page in its editor area, and only then: once you open a project the page is gone
 and does not come back on its own. It lists the recent projects, the newest first, numbered `1` to `9` for the first nine,
 and an "Open folder" action. A folder that is gone stays in the list, says "Folder not found" and has an X that takes it out of the list
-(`project.forget-recent`, also in the palette). When the hub is away, one line at the foot of the page says why. When the hub answers, one line says what indexing runs on
+(`project.forget-recent`). When the hub is away, one line at the foot of the page says why. When the hub answers, one line says what indexing runs on
 ("Indexing runs on the GPU (NVIDIA RTX 4090)."), or why there is no GPU for it: indexing never falls back to the CPU in
 silence. The editor reads this once, when it connects; it does not change on the page until the next connection. A click on a
 project opens it. Opening is local, so the page works when the hub is not there. The `welcome` part draws the page (see

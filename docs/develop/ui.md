@@ -445,12 +445,17 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   shows a chip and a notice under the head; the rows stay.
 - **Clicks.** A click on a row runs `file.preview` through `App::press`; the head's buttons and the empty state's buttons
   run `explorer.filter`, `explorer.toggle-changed`, `file.new`, `file.open-folder` and `file.show-all`. What asks the
-  disk or the window (new file, open folder, rename, move) waits as an intent for the app (`App::take_file_intents`).
+  disk or the window (new file, open folder, rename, move) waits as an intent; `App::do_intents` runs it in the same
+  step.
 - **Commands.** A click runs `file.preview`: a file goes to the preview tab, a folder opens or closes. `file.open` is the
   command of a double click (a tab of its own, focused); `mynd` has no double click, so the viewer pane that owns the
   gesture runs it. `file.reveal`, `file.rename`, `file.copy-path` and `file.move` (a row dropped on a folder) ask the
-  app: the typed commands only write to an outbox, because a change of the disk is not a model's transaction. The app
-  takes them with `App::take_file_intents`. `explorer.collapse-all` is a palette command.
+  app: the typed commands only write to an outbox, because a change of the disk is not a model's transaction. The editor
+  cannot do these four yet, and says so. `explorer.collapse-all` is a palette command.
+- **The file chooser.** `skel::dialog` asks the desktop's own chooser (the portal's FileChooser on Linux): one typed
+  request (`Ask`) with one typed answer (chosen, cancelled, unavailable with the reason). `app::chooser` owns the one
+  open request: the run loop takes it, gets the window's `xdg_foreign` handle and awaits it on the work pool; the answer
+  is a message. A window that closes ends its request.
 - A user's command has one door, `App::run_id` (the palette's choice, a chord, a click). A command that fails is one
   notice and never an error of the run loop. A command is `Exposure::Palette` only when the app runs it with no
   argument, or with a `path` that the palette's pick gives.

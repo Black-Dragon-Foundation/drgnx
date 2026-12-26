@@ -111,9 +111,9 @@ pub struct App {
     /// The recent projects: it is their one writer. Its write runs on the work pool ([`App::open_path`]).
     recent: Arc<Recent>,
     /// The UI thread's file IO: jobs on the engine's work pool, never a wait here.
-    io: Background,
+    pub(crate) io: Background,
     /// The sending end of the inbox, for the jobs the app starts itself.
-    post: Post<Msg>,
+    pub(crate) post: Post<Msg>,
     /// The render plan's cost model, once read or calibrated: [`App::take_cost_model`] hands it on.
     model: Option<glitnir::plan::CostModel>,
     /// A drag in progress ([`App::pointer_press`] makes it, [`App::pointer_release`] ends it).
@@ -157,6 +157,8 @@ pub struct App {
     pub(crate) _explorer_watch: Option<saman::Task<()>>,
     /// What the file commands asked of the app (preview, open, reveal, rename, copy, move), until the app takes them.
     pub(crate) file_intents: Vec<crate::explorer::Intent>,
+    /// The open request of the desktop's file chooser ([`crate::chooser`]).
+    pub(crate) chooser: crate::chooser::Chooser,
     /// The start page's models: [`crate::start::Welcome::sync`] writes them.
     pub(crate) welcome: crate::start::Welcome,
     /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
@@ -643,6 +645,12 @@ impl App {
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
                     shown |= self.explorer_told(m);
                 }
+                Msg::Chosen(answer) => shown |= self.chosen(b, answer) != Changed::Nothing,
+                Msg::Created { window, path } => {
+                    let got = self.open_tab(*window, path, smidja::How::Pin);
+                    shown |= got.unwrap_or_else(|e| self.command_failed("file.new", &e))
+                        != Changed::Nothing;
+                }
             }
         }
         // the index's and the hub's state show in the status bar: its window draws again
@@ -781,6 +789,7 @@ impl App {
         if self.pick_window() == Some(id) {
             self.end_pick();
         }
+        self.end_chooser(id);
         if self.palette.at == Some(id) {
             self.palette.at = None;
         }
@@ -840,6 +849,11 @@ impl App {
                     let got = match self.pointer_release(ev.window, at) {
                         Some(dropped) => dropped,
                         None => self.click(ev.window, at),
+                    };
+                    // a drop asks for a file command too
+                    let got = match self.do_intents(ev.window) {
+                        Changed::Nothing => got,
+                        done => done,
                     };
                     return Ok(if got == Changed::Nothing { scaled } else { got });
                 }

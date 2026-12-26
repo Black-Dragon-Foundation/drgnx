@@ -278,4 +278,45 @@ fn a_title_that_starts_with_what_is_typed_ranks_first(b) {
     assert!(at("Dock to the left") < at("Close the dock"), "{text}");
     (app, rt)
 }
+
+fn open_folder_asks_the_desktops_chooser_once_and_opens_what_it_answers(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("picked");
+    eitri::fs::create_dir_all(b, &target).unwrap();
+    let target = eitri::fs::canonicalize(b, target).unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    for _ in 0..2 {
+        key(&mut app, b, W, named(Named::F(1)));
+        type_keys(&mut app, b, W, "open folder");
+        key(&mut app, b, W, named(Named::Enter));
+    }
+    let request = app.take_chooser().expect("the chooser is asked");
+    assert_eq!(request.ask, skel::dialog::Ask::Folder);
+    // the second ask came while the first one was open: no second dialog
+    assert!(app.take_chooser().is_none());
+    request.answer(skel::dialog::Answer::Chosen(target.clone()));
+    app.poll_hub(b).unwrap();
+    assert_eq!(app.project().unwrap().root(), target);
+    (app, rt)
+}
+
+fn a_chooser_that_does_not_answer_is_one_notice_that_says_what_to_do(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    key(&mut app, b, W, named(Named::F(1)));
+    type_keys(&mut app, b, W, "open folder");
+    key(&mut app, b, W, named(Named::Enter));
+    let before = app.notices().len();
+    let request = app.take_chooser().expect("the chooser is asked");
+    request.answer(skel::dialog::Answer::Unavailable(
+        skel::dialog::NO_PORTAL.to_owned(),
+    ));
+    app.poll_hub(b).unwrap();
+    assert_eq!(app.notices().len(), before + 1);
+    let said = app.notices().window(0, 10).entries;
+    assert!(said.iter().any(|n| n.text.contains("drgnx PATH")), "{said:?}");
+    (app, rt)
+}
 }

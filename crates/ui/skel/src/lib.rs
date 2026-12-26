@@ -5,6 +5,7 @@
 pub mod api;
 pub mod caps;
 pub mod csd;
+pub mod dialog;
 pub mod dnd_map;
 pub mod event;
 pub mod ime;
