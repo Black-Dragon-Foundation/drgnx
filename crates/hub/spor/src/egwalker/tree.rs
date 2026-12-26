@@ -6,7 +6,7 @@
 
 use std::cmp::Ordering;
 
-use super::state::{Prep, Run};
+use super::state::{Prep, Run, broken};
 
 /// The handle of a run: it stays the same while the tree lives.
 pub(crate) type RunId = u32;
@@ -92,7 +92,7 @@ impl RunTree {
     /// Where the child `kid` stands in the node `n`.
     fn index(&self, n: u32, kid: u32) -> villa::Result<usize> {
         let at = self.node(n).kids.iter().position(|&k| k == kid);
-        Ok(at.unwrap_or_default())
+        at.ok_or_else(|| broken("a child is not in its node"))
     }
 
     fn leftmost_leaf(&self, mut n: u32) -> u32 {

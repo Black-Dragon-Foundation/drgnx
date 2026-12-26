@@ -397,7 +397,7 @@ impl Graph {
             let loc = match n {
                 Some(n) if w.only_b.binary_search(&n).is_err() => {
                     let cid = BASE_SPAN + u64::from(self.nodes[n].first.0) + u64::from(id.off);
-                    match m.st.locate(cid)? {
+                    match m.st.locate(cid) {
                         Some((true, pos)) => Loc::At(pos as usize),
                         Some((false, pos)) => Loc::Deleted(pos as usize),
                         None => Loc::Absent,

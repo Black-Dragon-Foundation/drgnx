@@ -99,7 +99,7 @@ proptest! {
         }
         let base_chars = if base { 0..64 } else { 0..0 };
         for c in base_chars.chain(BASE_SPAN..next + 2) {
-            prop_assert_eq!(new.locate(c).expect("locate"), old.locate(c), "where char {} is", c);
+            prop_assert_eq!(new.locate(c), old.locate(c), "where char {} is", c);
         }
         // a key step of 2^20 does not use up a gap in so few inserts
         prop_assert!(old.respreads <= ops.len() as u64);

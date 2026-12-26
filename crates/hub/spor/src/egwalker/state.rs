@@ -297,7 +297,7 @@ impl State {
         if let Some(l) = l.filter(|l| *l < BASE_SPAN) {
             self.base_end = self.base_end.max(l + 1);
         }
-        Ok(self.tree.before(id)?.1)
+        Ok(self.tree.before(id).1)
     }
     /// Deletes `n` chars from prepare position `p`: each char that is `Ins` in the prepare version becomes `Del(1)`.
     /// Returns the pieces it deleted (the delete's targets, as ids) and the deletes in the effect text, as `(pos, len)`
@@ -328,7 +328,7 @@ impl State {
                     self.split(id, take)?;
                 }
                 let (first, eff) = (self.tree.run(id).first, self.tree.run(id).eff);
-                let pos = self.tree.before(id)?.1;
+                let pos = self.tree.before(id).1;
                 self.tree.change(id, |run| {
                     run.prep = Prep::Del(1);
                     run.eff = false;
@@ -387,16 +387,14 @@ impl State {
 
     /// Where a char is in the effect text: `Some((true, pos))` when it is there, `Some((false, pos))` when it was
     /// deleted (`pos` is where it stood), `None` when the merge never saw it.
-    pub fn locate(&self, cid: Cid) -> villa::Result<Option<(bool, u64)>> {
-        let Some((first, id)) = self.holder(cid) else {
-            return Ok(None);
-        };
-        let before = self.tree.before(id)?.1;
-        Ok(Some(if self.tree.run(id).eff {
+    pub fn locate(&self, cid: Cid) -> Option<(bool, u64)> {
+        let (first, id) = self.holder(cid)?;
+        let before = self.tree.before(id).1;
+        Some(if self.tree.run(id).eff {
             (true, before + (cid - first))
         } else {
             (false, before)
-        }))
+        })
     }
 
     /// The broken rule of the state's tree, if one.
