@@ -131,31 +131,39 @@ fn the_pointer_over_a_row_marks_it_and_a_disabled_one_runs_nothing() {
 }
 
 #[test]
-fn a_cut_text_that_does_not_fit_ends_in_an_ellipsis() {
-    const NAME: &str = "a_name_far_too_long_for_a_row_of_a_hundred_pixels.rs";
+fn a_cut_text_ends_in_an_ellipsis_only_when_it_does_not_fit() {
+    const LONG: &str = "a_name_far_too_long_for_a_row_of_a_hundred_pixels.rs";
+    const SHORT: [&str; 6] = ["assets", "docs", "src", "lib.rs", "main.rs", "README.md"];
     saman::entry(|b| {
         let (_sb, mut e) = engine();
         let mut w = win("dark");
         let mut docs = Documents::new();
         docs.register("one", |ui, _| {
             ui.row(|ui| {
-                ui.label(NAME).cut();
+                ui.label(LONG).cut();
             })
             .width(Lp(100.0));
+            for name in SHORT {
+                ui.row(|ui| {
+                    ui.label(name).cut();
+                });
+            }
             Ok(())
         });
         let i = docs
             .open(&mut e, "one", Args::new(), at(400.0, 600.0))
             .expect("open");
         let prims = content_prims(&frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]));
-        let drawn = prims
+        let drawn: Vec<usize> = prims
             .iter()
-            .find_map(|p| match p {
+            .filter_map(|p| match p {
                 Prim::Text { run, .. } => Some(run.glyphs.len()),
                 _ => None,
             })
-            .expect("the name is drawn");
-        assert!(drawn < NAME.len(), "all {drawn} glyphs, cut by the clip");
+            .collect();
+        assert!(drawn[0] < LONG.len(), "cut by the clip: {drawn:?}");
+        // a short name is whole: one glyph for each of its letters
+        assert_eq!(drawn[1..], SHORT.map(str::len), "a name that fits is cut");
     })
     .unwrap();
 }

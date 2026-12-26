@@ -357,11 +357,13 @@ impl Emit<'_> {
                         };
                         self.text(b2, name.item(16 + i), style, words, at, 0)?;
                     }
-                } else if n.mods.cut {
-                    // a text its row made narrower than its words ends in an ellipsis
+                } else if n.mods.cut
+                    && self.cache.get(b2, self.fonts, role, text, None, s).width() > r.w + 1
+                {
+                    // a text its row made narrower than its words ends in an ellipsis; "narrower" is by the width the
+                    // layout measured (whole glyph advances), with a pixel of rounding
                     let words = ellipsize(b2, self.fonts, role, text, r.w, s);
                     self.text(b2, name.item(0), style, &words, Placed { r, clip }, 0)?;
-                } else {
                     self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
                 }
             }
