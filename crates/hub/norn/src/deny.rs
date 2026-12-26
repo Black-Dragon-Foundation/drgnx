@@ -2526,6 +2526,8 @@ mod tests {
                 });
                 let process = SharedDeny::not_told();
                 let (mut last, mut over) = (None, false);
+                // the work that the first look with a list let begin
+                let mut work = None;
                 for word in words {
                     match word {
                         Word::Told(n) => {
@@ -2549,7 +2551,12 @@ mod tests {
                     assert_eq!(process.held().vectors().is_some(), open.is_some());
                     assert_eq!(denies(&process.held().now()), of(open));
                     assert_eq!(denies(&process.held().door()), of(open));
-                    assert_eq!(denies(&process.held().after().last_whole()), of(last), "work that runs on");
+                    if work.is_none() && open.is_some() {
+                        work = Some(process.held().after());
+                    }
+                    if let Some(work) = &work {
+                        assert_eq!(denies(&work.last_whole()), of(last), "work that runs on");
+                    }
                     assert_eq!(process.state() == DenyState::NotTold, open.is_none());
                     assert!(!process.bypass("") && process.held().search().is_ok() == open.is_some());
                 }
