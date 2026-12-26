@@ -15,11 +15,11 @@ ui.doc("palette", function(ui, p)
                                hint = "Type a command, or part of a file's name" })
       end)
       ui.when(function() return p.mode == "commands" end, function(ui)
-        ui.list(ui.match(ui.field(p, "commands"), "title", function() return q.query end),
+        ui.list(ui.match(ui.field(p, "commands"), "title", function() return q.query end, "place"),
                 function(ui, c) ui.show(c) end, { group = "palette", max_rows = 9 })
       end)
       ui.when(function() return p.mode == "files" end, function(ui)
-        ui.list(ui.match(ui.field(p, "files"), "name", function() return q.query end),
+        ui.list(ui.match(ui.field(p, "files"), "name", function() return q.query end, "place"),
                 function(ui, f) ui.show(f) end, { group = "palette", max_rows = 9 })
       end)
     end)

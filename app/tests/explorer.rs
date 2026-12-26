@@ -295,7 +295,7 @@ fn a_click_on_an_explorer_file_gives_the_path_a_palette_command_waits_for(b) {
         y += 6.0;
     }
     assert_eq!(app.picking(), None, "a click on the Explorer's file row gave it");
-    app.run_palette(b).unwrap();
+    app.run_palette(b);
     assert_eq!(app.project().unwrap().root(), proj, "`file.open` ran with the file clicked");
     (stub, app, rt)
 }

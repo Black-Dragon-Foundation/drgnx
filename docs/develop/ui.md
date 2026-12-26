@@ -450,4 +450,7 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   command of a double click (a tab of its own, focused); `mynd` has no double click, so the viewer pane that owns the
   gesture runs it. `file.reveal`, `file.rename`, `file.copy-path` and `file.move` (a row dropped on a folder) ask the
   app: the typed commands only write to an outbox, because a change of the disk is not a model's transaction. The app
-  takes them with `App::take_file_intents`. `explorer.collapse-all` and `explorer.focus` are palette commands.
+  takes them with `App::take_file_intents`. `explorer.collapse-all` is a palette command.
+- A user's command has one door, `App::run_id` (the palette's choice, a chord, a click). A command that fails is one
+  notice and never an error of the run loop. A command is `Exposure::Palette` only when the app runs it with no
+  argument, or with a `path` that the palette's pick gives.

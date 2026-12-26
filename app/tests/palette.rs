@@ -6,6 +6,7 @@
 //! key is `App::key`, the step's own function. Files come from `App::palette_set_files` (the Explorer's listing needs the
 //! hub), the commands from the registry or `App::palette_set_commands`.
 
+use crate::common::{click, key, type_keys};
 use drgnx::frame::{App, Changed};
 use drgnx::palette::Mode;
 use drgnx::project::Recent;
@@ -217,6 +218,69 @@ fn digits_typed_in_the_palette_are_text_not_recent_project_keys(b) {
     type_text(b, &mut app, "1");
     assert_eq!(app.run_start(b).unwrap(), Changed::Nothing);
     assert!(app.project().is_none());
+    (app, rt)
+}
+
+// ---- review round 2: the user's door (a key or a click through `App::step`, then the turn)
+
+fn a_click_on_a_palette_row_that_fails_is_one_notice_and_the_editor_goes_on(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    key(&mut app, b, W, ctrl_shift('p'));
+    type_keys(&mut app, b, W, "pause indexing");
+    let before = app.notices().len();
+    // no project is open: the command fails. Click down the palette's column until the row takes it
+    let mut y = 60.0;
+    while app.palette_mode(W).is_some() && y < 600.0 {
+        click(&mut app, b, W, (720.0, y));
+        y += 6.0;
+    }
+    assert_eq!(app.palette_mode(W), None, "a click on the row chose it");
+    assert_eq!(app.notices().len(), before + 1, "one notice says that it did not run");
+    // the editor goes on: the palette opens again
+    key(&mut app, b, W, named(Named::F(1)));
+    assert_eq!(app.palette_mode(W), Some(Mode::Commands));
+    (app, rt)
+}
+
+fn every_command_of_the_palette_is_one_the_editor_runs(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    key(&mut app, b, W, named(Named::F(1)));
+    let rows = app.palette_rows();
+    key(&mut app, b, W, named(Named::Escape));
+    for (id, title) in rows {
+        key(&mut app, b, W, named(Named::F(1)));
+        type_keys(&mut app, b, W, &title.to_lowercase());
+        key(&mut app, b, W, named(Named::Enter));
+        let said = app.notices().window(0, 200).entries;
+        assert!(
+            !said.iter().any(|n| n.text.contains("cannot do this yet")),
+            "`{id}` is in the palette and nothing runs it"
+        );
+        // a pick or a palette that the command left ends
+        key(&mut app, b, W, named(Named::Escape));
+    }
+    (app, rt)
+}
+
+fn a_title_that_starts_with_what_is_typed_ranks_first(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    key(&mut app, b, W, named(Named::F(1)));
+    app.palette_set_commands(
+        [("t.a", "Close the dock"), ("t.b", "Dock to the left")]
+            .into_iter()
+            .map(|(id, t)| (id.to_owned(), t.to_owned(), String::new()))
+            .collect(),
+    );
+    type_keys(&mut app, b, W, "dock");
+    let text = app.palette_text(W);
+    let at = |title: &str| text.find(title).unwrap_or_else(|| panic!("no {title} in {text:?}"));
+    assert!(at("Dock to the left") < at("Close the dock"), "{text}");
     (app, rt)
 }
 }

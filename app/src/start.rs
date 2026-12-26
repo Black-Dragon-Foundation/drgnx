@@ -346,27 +346,27 @@ impl crate::frame::App {
     }
 
     /// What the start page asked since the last call is done, as the run loop does after a step: the rows asked to open
-    /// are opened (opening is local and waits for nothing of the hub). A folder that cannot be opened is one warning.
+    /// are opened (opening is local and waits for nothing of the hub). A folder that cannot be opened is a notice.
     pub fn run_start(&mut self, b: &saman::Blocking) -> villa::Result<crate::frame::Changed> {
         let mut out = crate::frame::Changed::Nothing;
         for i in self.welcome.take_opens(&mut self.engine) {
             let root = self.welcome.roots().get(i).cloned();
             if let Some(root) = root {
-                match self.open_path(b, &root) {
-                    Ok(c) => out = c,
-                    Err(e) => tracing::warn!("`{}` could not be opened: {e}", root.display()),
-                }
+                out = match self.open_path(b, &root) {
+                    Ok(c) => c,
+                    Err(e) => self.command_failed("project.open-recent", &e),
+                };
             }
         }
         for i in self.welcome.take_forgets(&mut self.engine) {
-            match self.open_command(
+            out = match self.open_command(
                 b,
                 "project.forget-recent",
                 serde_json::json!({ "index": i }),
             ) {
-                Ok(c) => out = c,
-                Err(e) => tracing::warn!("recent project {i} was not forgotten: {e}"),
-            }
+                Ok(c) => c,
+                Err(e) => self.command_failed("project.forget-recent", &e),
+            };
         }
         Ok(out)
     }

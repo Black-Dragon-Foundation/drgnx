@@ -15,6 +15,7 @@
 use lykill::{KeyCode, KeyContext, KeyEvent, Keymap, Named, Profile, Resolution};
 use mynd::{Handled, TextEv};
 use serde_json::Value;
+use tidindi::{DedupTag, Level, Notice};
 
 use crate::frame::{App, Changed};
 use crate::palette::Mode;
@@ -61,23 +62,15 @@ impl App {
         let handled = self.docs.documents().key(b, &mut self.engine, os, ev);
         if handled == Handled::Yes {
             // what a row's command wrote (the palette's choice) is done now, as the run loop does after a step
-            let mut out = self.all_dirty();
-            match self.run_palette(b) {
-                Ok(Changed::Nothing) => {}
-                Ok(c) => out = c,
-                Err(e) => tracing::warn!("the palette's choice failed: {e}"),
-            }
-            return out;
+            let out = self.all_dirty();
+            return match self.run_palette(b) {
+                Changed::Nothing => out,
+                c => c,
+            };
         }
         // 3. the keymap
         if let Resolution::Command(id) = self.keymap.resolve(&[ev], &KeyContext::new()) {
-            return match self.run_id(b, os, &id, Value::Null) {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::warn!("the command `{id}` failed: {e}");
-                    Changed::Nothing
-                }
-            };
+            return self.run_id(b, os, &id, Value::Null);
         }
         // 4. Enter runs what has the focus
         if plain
@@ -110,9 +103,39 @@ impl App {
         Changed::Nothing
     }
 
-    /// Run the command ID (the palette's choice, a chord, a click) in window OS with ARGS, as the user. The commands of one
-    /// family have their own handler in the app; this is the one place that knows which.
-    pub fn run_id(
+    /// The one door of a user's command (the palette's choice, a chord, a click), run in window OS with ARGS. A command
+    /// that fails is one notice for the user and never an error of the run loop.
+    pub fn run_id(&mut self, b: &saman::Blocking, os: u64, id: &str, args: Value) -> Changed {
+        match self.run_command(b, os, id, args) {
+            Ok(changed) => changed,
+            Err(e) => self.command_failed(id, &e),
+        }
+    }
+
+    /// The notice of a command that did not run: ERR's message under the command's title, one per command.
+    pub(crate) fn command_failed(&mut self, id: &str, err: &villa::Error) -> Changed {
+        let title = self
+            .registry
+            .get(id)
+            .map_or_else(|| id.to_owned(), |c| c.title.clone());
+        let level = match err.kind() {
+            villa::Kind::Refused | villa::Kind::Invalid | villa::Kind::NotFound => Level::Warning,
+            _ => Level::Error,
+        };
+        self.notices.post(Notice {
+            source: "command".into(),
+            level,
+            title: format!("{title} did not run"),
+            text: err.to_string(),
+            key: Some(DedupTag(format!("command:{id}"))),
+            ..Notice::default()
+        });
+        self.all_dirty()
+    }
+
+    /// The commands of one family have their own handler in the app; this is the one place that knows which. A command
+    /// with no handler here is an error: the palette lists none ([`bod::Exposure::Palette`] is only for these).
+    fn run_command(
         &mut self,
         b: &saman::Blocking,
         os: u64,
@@ -122,18 +145,24 @@ impl App {
         match id {
             "palette.open" => Ok(self.palette_open(os, Mode::Commands)),
             "palette.quick-open" => Ok(self.palette_open(os, Mode::Files)),
-            "file.open-folder" | "window.close" | "window.minimise" | "window.maximise" => {
-                Ok(self.press(os, id, None))
+            "file.open-folder" | "file.new" | "window.close" | "window.minimise"
+            | "window.maximise" => Ok(self.press(os, id, None)),
+            "project.open" | "project.open-recent" | "project.forget-recent" | "file.open" => {
+                self.open_command(b, id, args)
             }
-            "project.open" | "project.open-recent" | "file.open" => self.open_command(b, id, args),
             "chrome.reset" => self.chrome_command(b, id, args),
+            "ui.show-markup" | "ui.why" => self.ui_command(b, os, id, args),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),
-            i if i.starts_with("explorer.") => Ok(self.explorer_press(i, None)),
-            _ => {
-                self.registry.run(id, args, &mut bod::Cx::user())?;
-                Ok(Changed::Nothing)
+            "explorer.filter" | "explorer.toggle-changed" | "explorer.collapse-all" => {
+                if self.explorer.is_none() {
+                    return Err(villa::Error::invalid(
+                        "No project is open: there is no Explorer.",
+                    ));
+                }
+                Ok(self.explorer_press(id, None))
             }
+            _ => Err(villa::Error::unavailable("The editor cannot do this yet.")),
         }
     }
 }

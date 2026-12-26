@@ -804,7 +804,17 @@ fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::R
                 }
                 None => Box::new(|_: &tafl::Rd| Arc::from("")),
             };
-            let out = (ty.matches)(ui.e, l, i, key)
+            let order = match args.get(3) {
+                Some(Value::String(s)) => {
+                    let name = s.to_str()?.to_string();
+                    Some(
+                        (ty.field)(&name)
+                            .ok_or_else(|| err(format!("`{}` has no field `{name}`", l.ty())))?,
+                    )
+                }
+                _ => None,
+            };
+            let out = (ty.matches)(ui.e, l, i, order, key)
                 .ok_or_else(|| err("`ui.match`: the collection's type changed"))?;
             Ok(MultiValue::from_iter([Value::Table(ctx.list(out)?)]))
         }

@@ -153,7 +153,7 @@ bod::command! {
     title: "Open a project",
     doc: "Open the folder PATH as the project: its name is the window's title, and it is the newest recent project.",
     args: bod::ArgSpec::of(&[("path", "The project's folder.")]),
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, args| action("project", "path", Value::String(path_arg(&args, "project.open")?)),
 }
 
@@ -169,7 +169,7 @@ bod::command! {
             doc: "The place in the list of recent projects, 0 first.".into(),
         }],
     },
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, args| {
         let index = args["index"].as_u64().ok_or_else(|| {
             villa::Error::invalid("project.open-recent needs an `index`, a whole number.")
@@ -190,7 +190,7 @@ bod::command! {
             doc: "The place in the list of recent projects, 0 first.".into(),
         }],
     },
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, args| {
         let index = args["index"].as_u64().ok_or_else(|| {
             villa::Error::invalid("project.forget-recent needs an `index`, a whole number.")

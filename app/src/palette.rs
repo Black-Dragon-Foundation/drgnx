@@ -29,6 +29,8 @@ tafl::model! {
         pub doc: String,
         /// The chord that runs it, in the Emacs spelling; empty when it has none.
         pub chord: String,
+        /// Its place in the list, as a text that sorts.
+        pub place: String,
     }
 }
 
@@ -39,6 +41,8 @@ tafl::model! {
         pub name: String,
         /// The folder that holds it, as the project shows it.
         pub dir: String,
+        /// Its place in the list, as a text that sorts.
+        pub place: String,
     }
 }
 
@@ -105,6 +109,11 @@ pub fn order(rows: Vec<Row>, ran: &[String]) -> Vec<Row> {
     rest.sort_by_cached_key(|r| r.title.to_lowercase());
     recent.extend(rest);
     recent
+}
+
+/// A row's place in the palette's order, as a text that sorts as the number does (`ui.match`'s order field).
+fn place(at: usize) -> String {
+    format!("{at:08}")
 }
 
 /// A stable number for an id: a row keeps its object while its id holds.
@@ -279,13 +288,14 @@ impl Models {
         e.write(Origin::Model, |w| {
             let held: Vec<(u64, Obj<Command>)> = have.iter().map(|(n, o, _)| (*n, *o)).collect();
             let mut wanted = Vec::with_capacity(want.len());
-            for r in &want {
+            for (at, r) in want.iter().enumerate() {
                 let n = number(&r.id);
                 let row = Command {
                     id: r.id.clone(),
                     title: r.title.clone(),
                     doc: r.doc.clone(),
                     chord: r.chord.clone(),
+                    place: place(at),
                 };
                 match held.iter().find(|(h, _)| *h == n) {
                     Some((_, o)) => {
@@ -310,7 +320,7 @@ impl Models {
         let list = self.files;
         e.write(Origin::Model, |w| {
             let mut wanted = Vec::with_capacity(files.len());
-            for p in files {
+            for (at, p) in files.iter().enumerate() {
                 let path = p.to_string_lossy().into_owned();
                 let n = number(&path);
                 let row = Entry {
@@ -321,6 +331,7 @@ impl Models {
                         .parent()
                         .map_or_else(String::new, |d| d.to_string_lossy().into_owned()),
                     path,
+                    place: place(at),
                 };
                 match have.iter().find(|(h, _)| *h == n) {
                     Some((_, o)) => {
@@ -442,11 +453,13 @@ impl App {
             .map_or((1024.0, 768.0), |w| (w.size.0 as f32, w.size.1 as f32))
     }
 
-    /// The registry's commands for the palette, with their chords.
+    /// The registry's commands for the user ([`bod::Exposure::Palette`]: those for agents are not the palette's), with
+    /// their chords.
     fn palette_command_rows(&self) -> Vec<Row> {
         self.registry
             .palette()
             .into_iter()
+            .filter(|c| c.exposure == bod::Exposure::Palette)
             .map(|c| Row {
                 id: c.id.0.clone(),
                 title: c.title.clone(),
@@ -529,8 +542,8 @@ impl App {
     }
 
     /// What the user chose in the palette since the last call is done, as the run loop does after a step: a command runs,
-    /// a file opens, a command that asks for a file lights the files.
-    pub fn run_palette(&mut self, b: &saman::Blocking) -> villa::Result<Changed> {
+    /// a file opens, a command that asks for a file lights the files. A command that fails is a notice ([`App::run_id`]).
+    pub fn run_palette(&mut self, b: &saman::Blocking) -> Changed {
         let mut out = Changed::Nothing;
         // the file the user clicked while a command waited for one: the command runs with its path
         if self.palette.picking.is_some()
@@ -541,9 +554,10 @@ impl App {
                 .explorer
                 .as_ref()
                 .and_then(|x| x.row_of(&mut self.engine, file))
+                .filter(|f| f.kind == "file")
                 .map(|f| f.path);
             if let Some(path) = path {
-                out = self.run_id(b, os, &id, json!({ "path": path }))?;
+                out = self.run_id(b, os, &id, json!({ "path": path }));
             }
         }
         for chosen in self.palette.take_chosen(&mut self.engine) {
@@ -554,18 +568,18 @@ impl App {
             let ran = match chosen {
                 Chosen::Command(id) => {
                     self.palette.ran(&id);
-                    self.palette_run(b, os, &id)?
+                    self.palette_run(b, os, &id)
                 }
-                Chosen::File(path) => self.run_id(b, os, "file.open", json!({ "path": path }))?,
+                Chosen::File(path) => self.run_id(b, os, "file.open", json!({ "path": path })),
             };
             out = if ran == Changed::Nothing { closed } else { ran };
         }
-        Ok(out)
+        out
     }
 
     /// Run the command ID the user chose in the palette: with no argument it runs; with a required `path` the files light
     /// and the file clicked is the path (the next [`App::run_palette`]).
-    fn palette_run(&mut self, b: &saman::Blocking, os: u64, id: &str) -> villa::Result<Changed> {
+    fn palette_run(&mut self, b: &saman::Blocking, os: u64, id: &str) -> Changed {
         let needs_path = self
             .registry
             .get(id)
@@ -573,13 +587,11 @@ impl App {
         if needs_path {
             self.palette.picking = Some((id.to_owned(), os));
             self.docs.documents().pick("File");
-            return Ok(Changed::Redraw);
+            return Changed::Redraw;
         }
-        let changed = self.run_id(b, os, id, Value::Null)?;
-        Ok(if changed == Changed::Nothing {
-            Changed::Redraw
-        } else {
-            changed
-        })
+        match self.run_id(b, os, id, Value::Null) {
+            Changed::Nothing => Changed::Redraw,
+            changed => changed,
+        }
     }
 }

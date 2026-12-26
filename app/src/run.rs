@@ -116,7 +116,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
             app.poll_hub(b)?;
             // the keys of the step, then what a key or a click asked: the palette's choice, a recent project to open
             app.run_keys(b)?;
-            app.run_palette(b)?;
+            app.run_palette(b);
             app.run_start(b)?;
             if let Some(m) = app.take_cost_model() {
                 raster.set_cost_model(m);

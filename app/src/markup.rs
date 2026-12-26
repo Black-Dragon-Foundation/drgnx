@@ -20,7 +20,7 @@ bod::command! {
     title: "Show the markup of a document",
     doc: "Open the Luau source of the document DOCUMENT (a name such as `title_row`, `status_bar` or `notices`) in a tab beside the focused group. The source is your override when you have one, else a copy of the part the editor ships. A document written in Rust has no Luau source: a notice says so.",
     args: bod::ArgSpec::of(&[("document", "The document's name.")]),
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, args| {
         let document = args["document"].as_str().ok_or_else(|| {
             villa::Error::invalid("ui.show-markup needs a `document`, the name of a document.")
@@ -49,7 +49,7 @@ bod::command! {
             },
         ],
     },
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, args| {
         match (args["x"].as_f64(), args["y"].as_f64()) {
             (Some(x), Some(y)) => Ok(json!({ "ui": "why", "x": x, "y": y })),

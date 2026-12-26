@@ -1222,8 +1222,7 @@ impl App {
                     return Changed::Nothing;
                 };
                 if let Err(e) = self.explorer_command(id, &[a]) {
-                    tracing::warn!("the command `{id}` failed: {e}");
-                    return Changed::Nothing;
+                    return self.command_failed(id, &e);
                 }
             }
             "explorer.toggle-changed" => x.toggle_changed(),
@@ -1269,7 +1268,7 @@ bod::command! {
     title: "Focus the Explorer",
     doc: "Move the focus to the Explorer, the project's folders in the left dock. The dock opens when it is folded.",
     args: bod::ArgSpec::NONE,
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, _args| Ok(json!({ "explorer": "focus" })),
 }
 
@@ -1314,7 +1313,7 @@ bod::command! {
     title: "Show all",
     doc: "List the whole folder of the Explorer row that was clicked, not only its first 5,000 entries (at most 20,000).",
     args: bod::ArgSpec::NONE,
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, _args| Ok(json!({ "file": "show-all" })),
 }
 
@@ -1332,7 +1331,7 @@ bod::command! {
     title: "Preview a file",
     doc: "Show the file PATH in the preview tab, which the next preview replaces; for a folder, open or close it. A click on a row of the Explorer runs it.",
     args: bod::ArgSpec::of(&[("path", "The file or folder.")]),
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, args| Ok(json!({ "file": "preview", "path": args["path"] })),
 }
 
@@ -1341,7 +1340,7 @@ bod::command! {
     title: "Reveal a file in the Explorer",
     doc: "Open the folders above the file PATH in the Explorer and show its row.",
     args: bod::ArgSpec::of(&[("path", "The file or folder.")]),
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, args| Ok(json!({ "file": "reveal", "path": args["path"] })),
 }
 
@@ -1350,7 +1349,7 @@ bod::command! {
     title: "Rename a file",
     doc: "Rename the file or folder PATH: its row becomes a field for the new name.",
     args: bod::ArgSpec::of(&[("path", "The file or folder.")]),
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, args| Ok(json!({ "file": "rename", "path": args["path"] })),
 }
 
@@ -1359,7 +1358,7 @@ bod::command! {
     title: "Copy the path of a file",
     doc: "Put the full path of the file or folder PATH on the clipboard.",
     args: bod::ArgSpec::of(&[("path", "The file or folder.")]),
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, args| Ok(json!({ "file": "copy-path", "path": args["path"] })),
 }
 
@@ -1368,7 +1367,7 @@ bod::command! {
     title: "Move a file into a folder",
     doc: "Move the file or folder PATH into the folder INTO. Dropping a row of the Explorer on a folder runs it.",
     args: bod::ArgSpec::of(&[("path", "The file or folder."), ("into", "The folder that takes it.")]),
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, args| Ok(json!({ "file": "move", "path": args["path"], "into": args["into"] })),
 }
 

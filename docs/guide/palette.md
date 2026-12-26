@@ -17,10 +17,11 @@ The start page has an "All commands" row that opens the palette too.
 
 With nothing typed, the list shows the commands you ran since the editor started, the newest first, and then the others by
 name. Type letters that are in the title in the same order (`opproj` finds "Open a project"): the filter runs in the
-editor, so a list of ten thousand commands stays quick. Each row shows the chord of its command when it has one.
+editor, so a list of ten thousand commands stays quick. A title that starts with what you typed comes first. Each row
+shows the chord of its command when it has one. The list has the commands for you; those for agents are not in it.
 
 A command that needs a file (it has a required `path`) closes the card and lights every file you can see; click the file
-to give it as the path.
+to give it as the path. A command that fails says why in a notice.
 
 ## Files
 

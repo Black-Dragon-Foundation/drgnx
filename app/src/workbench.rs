@@ -80,7 +80,7 @@ bod::command! {
     title: "Show a tab",
     doc: "Make the tab that was clicked the active tab of its group, and focus its group. A click on a tab runs it.",
     args: bod::ArgSpec::NONE,
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, _args| Ok(json!({ "tab": "activate" })),
 }
 
@@ -89,7 +89,7 @@ bod::command! {
     title: "Close a tab",
     doc: "Close the tab that was clicked. A click on a tab's close button runs it.",
     args: bod::ArgSpec::NONE,
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, _args| Ok(json!({ "tab": "close" })),
 }
 
@@ -98,7 +98,7 @@ bod::command! {
     title: "Reset a chrome part",
     doc: "Put the override of the chrome part PART (`window`, `title_row`, `tabs`, `breadcrumb`, `status_bar`, `dock_header` or `notices`) aside as `<part>.luau.bak-<stamp>` in the chrome folder, and run the part the editor ships. The file is never deleted.",
     args: bod::ArgSpec::of(&[("part", "The chrome part's name.")]),
-    exposure: bod::Exposure::Palette,
+    exposure: bod::Exposure::KeyOnly,
     handler: |_cx, args| {
         let part = args["part"].as_str().ok_or_else(|| {
             villa::Error::invalid("chrome.reset needs a `part`, the name of a chrome part.")
@@ -416,10 +416,10 @@ impl App {
             }
             // the index's buttons: the same commands as the palette's
             "index.pause" | "index.resume" | "index.stop" | "index.delete" => {
-                if let Err(e) = self.index_command(id) {
-                    tracing::warn!("`{id}` was refused: {e}");
+                match self.index_command(id) {
+                    Ok(_) => Changed::Nothing,
+                    Err(e) => self.command_failed(id, &e),
                 }
-                Changed::Nothing
             }
             // the start page's rows and button
             "welcome.open-recent" | "welcome.forget" => self.welcome_press(id, arg),

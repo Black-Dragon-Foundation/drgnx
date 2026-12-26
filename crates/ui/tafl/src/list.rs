@@ -394,6 +394,16 @@ impl<T: Model> List<T> {
         e: &mut Engine,
         key: impl Fn(Obj<T>, &Rd) -> K + 'static,
     ) -> List<T> {
-        crate::ops::sort::make(e, self, key)
+        crate::ops::sort::make(e, self, |_: &Rd| (), move |o, r, ()| key(o, r))
+    }
+    /// [`List::sort_by`] where each key is computed against WITH (a query read from cells), which is read once in a run.
+    /// A changed WITH computes every key again.
+    pub fn sort_by_with<Q: 'static, K: Ord + Value>(
+        self,
+        e: &mut Engine,
+        with: impl Fn(&Rd) -> Q + 'static,
+        key: impl Fn(Obj<T>, &Rd, &Q) -> K + 'static,
+    ) -> List<T> {
+        crate::ops::sort::make(e, self, with, key)
     }
 }
