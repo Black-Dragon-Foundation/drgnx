@@ -764,18 +764,15 @@ impl Emit<'_> {
         });
     }
 
-    /// COLOUR as the block being emitted draws it: a dimmed block's ink is 55 % (the look's `.dim`). The colour is
-    /// premultiplied, so every channel is scaled, not the alpha alone.
+    /// COLOUR as the block being emitted draws it: a dimmed block's ink is the theme's faded colour (the look's
+    /// `.dim`), except in high contrast, where every text keeps its own.
     fn ink(&self, colour: Token) -> u32 {
-        let argb = self.theme.colour(colour).to_argb();
-        if !self.dim {
-            return argb;
-        }
-        let share = self.theme.colour(Token::DimShare).to_argb() >> 24;
-        [24, 16, 8, 0]
-            .into_iter()
-            .map(|shift| (((argb >> shift) & 0xff) * share / 255) << shift)
-            .fold(0, |out, channel| out | channel)
+        let colour = if self.dim && !self.theme.current_rings() {
+            Token::Faded
+        } else {
+            colour
+        };
+        self.theme.colour(colour).to_argb()
     }
 }
 

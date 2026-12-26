@@ -280,19 +280,6 @@ fn a_field_box_shows_the_one_ring_of_its_plain_field() {
     assert_eq!(rings[0].0, t.colour(Token::BorderStrong).to_argb());
 }
 #[test]
-fn a_dimmed_block_is_drawn_at_55_per_cent_in_premultiplied_colour() {
-    let (prims, _, t) = drawn(|ui| {
-        ui.label("mm").dim();
-    });
-    let full = t.colour(Token::Fg).to_argb();
-    let want = [24, 16, 8, 0]
-        .map(|s| (((full >> s) & 0xff) * 55 / 100) << s)
-        .iter()
-        .fold(0, |out, c| out | c);
-    assert_eq!(runs(&prims)[0].2, want);
-}
-
-#[test]
 fn a_quiet_selection_is_neither_hover_nor_selection_in_any_theme() {
     for t in mot::Theme::builtin() {
         let c = |x: Token| t.colour(x).to_argb();
@@ -468,6 +455,70 @@ fn a_hovered_button_has_a_ring_that_shows_in_dark_and_high_contrast() {
                 );
             })
             .unwrap();
+        }
+    }
+}
+
+/// The contrast of the premultiplied colour INK, laid on the opaque colour GROUND.
+fn contrast(ink: u32, ground: u32) -> f32 {
+    let alpha = (ink >> 24) as f32 / 255.0;
+    let light = |argb: u32, under: u32, share: f32| {
+        [16, 8, 0]
+            .into_iter()
+            .zip([0.2126, 0.7152, 0.0722])
+            .map(|(shift, weight)| {
+                let v = ((argb >> shift) & 0xff) as f32 + share * ((under >> shift) & 0xff) as f32;
+                let v = v / 255.0;
+                let v = if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                };
+                v * weight
+            })
+            .sum::<f32>()
+    };
+    let (a, b) = (light(ink, ground, 1.0 - alpha), light(ground, ground, 0.0));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[test]
+fn a_dimmed_text_reads_on_every_ground_and_looks_weaker_than_a_normal_one() {
+    for (theme, least) in [("dark", 4.5), ("light", 4.5), ("high-contrast", 7.0)] {
+        let states = [
+            None,
+            Some(State::Hover),
+            Some(State::Selected),
+            Some(State::SelectedQuiet),
+        ];
+        for state in states {
+            let (prims, _, t) = drawn_in(theme, move |ui| {
+                let mut row = ui.list_row(|ui| {
+                    ui.label("dimmed");
+                });
+                row.dim();
+                if let Some(s) = state {
+                    row.shows(s);
+                }
+                ui.label("plain");
+            });
+            let c = |x: Token| t.colour(x).to_argb();
+            let grounds = match state {
+                None => vec![c(Token::Editor), c(Token::Panel), c(Token::Raised)],
+                Some(_) => vec![surfaces(&prims).0[0].0],
+            };
+            let texts = runs(&prims);
+            let (dimmed, plain) = (texts[0].2, texts[1].2);
+            for ground in grounds {
+                let got = contrast(dimmed, ground);
+                assert!(got >= least, "{theme} {state:?}: {got} on {ground:#010x}");
+                if theme != "high-contrast" {
+                    assert!(
+                        got * 1.5 < contrast(plain, ground),
+                        "{theme} {state:?}: a dimmed text looks like a normal one"
+                    );
+                }
+            }
         }
     }
 }
