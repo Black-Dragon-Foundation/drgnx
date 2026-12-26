@@ -401,7 +401,8 @@ pub struct Degraded {
     /// process), `search/embed` (the built-in embedder).
     pub part: String,
     /// `down` (the job store did not open, or it ended while the hub ran; the search's process does not answer),`probe-down` or `probe-missing` (jobs admitted by count), `jobs-off` (the user switched this machine's jobs off),
-    /// `cpu-fallback` (the embedder lost its GPU).
+    /// `account-taken` (another runner has this machine's account, so this hub's own runner is off), `cpu-fallback` (the
+    /// embedder lost its GPU).
     pub kind: String,
     /// The reason in words.
     pub why: String,

@@ -118,10 +118,10 @@ host (the user's call) makes systemd do it again.
 
 ## Two schedulers on one machine
 
-jobq and a runner, or two hubs, can share a machine. No file is shared between them (the allocator design, step 8):
-another program's memory counts only through the lower `MemAvailable` that the controller reads, and each `serve`
-admits on its own controller's `state` frame. The hub's own machine runs a `serve` as well, so the hub has no admission
-of its own.
+jobq and a runner can share a machine, and so can the runners of two accounts. No file is shared between them (the
+allocator design, step 8): another program's memory counts only through the lower `MemAvailable` that the controller
+reads, and each `serve` admits on its own controller's `state` frame. The hub's own machine runs a `serve` as well, so the
+hub has no admission of its own. One account has one runner ("One runner for each account").
 
 **Process start times (`linux::procstart`).** A process is the one that a record names only while its start time
 matches (`alive(pid, start_time)`, by `/proc/<pid>/stat` field 22, so a reused pid does not match). On a Mac the start
@@ -1573,7 +1573,7 @@ does not parse.
 | `telemetry` | runner → hub | a batch for stream ID: the rate the runner settled on, the samples (`{at_ms, level, id, values}`) and the markers (`{at_ms, id, kind, detail}`) since the last batch, batched per 16 ms |
 | `telemetry-range` / `telemetry-ranged` | hub → runner / back | the stored history of a level between two epoch-ms times in `step_ms` points (0: as stored); the series (`{level, id, metric, points[{t, min, max, mean, last}]}`) and the markers |
 | `ping` / `pong` | both | every 10 s: `ping` has the sender's clock (`at`, s; `ms`, ms), `pong` echoes both and adds the answerer's `now_ms`, from which the hub reads the runner's clock; `slow` names its oldest call in flight; `watch` says why it has no file watches (absent: it has them) |
-| `bye` | both | a clean end: an EOF without it is `link-lost` |
+| `bye` | both | a clean end: an EOF without it is `link-lost`. From a runner that was refused, `account` names the runner that has the account ("One runner for each account") |
 
 **A key's value** (`KeyValue`, a `secrecy::SecretString`) has no `Clone`, and its `Debug` shows `<redacted>`.
 `Frame::loggable()`, the only form of a frame a log line takes, is `None` for a `key` frame. The value serializes only
@@ -1778,6 +1778,31 @@ kernel ends the lock with the process. The link's reader runs from the first mom
 - **The log** has the length of the start and its longest step; at the end of a `serve`, why it ended and how long after
   the link's last word. A frame counts for the link from the moment its reader has it (`Serve::last_heard`), so a loop that stood
   still does not say "no frame" with one in its queue.
+
+### One runner for each account (`serve::account`)
+
+An account of a machine has one runner. The images of an account, its groups and its limits are one set, so two runners
+would remove each other's images and set each other's limits, also when each has a folder of its own.
+
+- **The lock.** After the lock of its folder, a `serve` takes the exclusive lock `drgnx-runner.lock` in the account's
+  runtime folder (`$XDG_RUNTIME_DIR`, else `/run/user/UID`; `Platform::account_dir`) and holds it for its life. There is
+  no other place for it: when the folder does not exist, the start ends with an error that names the folder and
+  `loginctl enable-linger`. A lock in the home folder or in `/tmp` would be a second lock, and two runners could each have
+  one. macOS has no such folder, so a Mac has no such lock: one hub for each account is a rule for the user there.
+- **Who has it.** The holder writes its hub and its folder, with every link in it resolved, beside the lock
+  (`drgnx-runner.json`). Every hub has the same id, so the folder tells two hubs apart. An update keeps the folder: only
+  `bin/<version>` in it changes.
+- **The next `serve` of the same hub waits** for the old one, as for the lock of the folder: a restart, an update, an
+  update back, or an old `serve` that still ends.
+- **Another hub's `serve` is refused at once.** Its `bye` has the holder in the field `account` (its folder, its hub, its
+  process), and its exit status is 3 (`account::TAKEN_RC`). It does not wait: a waiting hub would get the account when
+  the first hub starts again.
+- **The refused hub does not try again by itself.** It keeps the fact with the runner's link (`LinkFacts::account`), and
+  its other parts work. It tries again when it starts, or when the user runs `drgnx runner resume NAME`; the runner's row,
+  `drgnx jobs`, `drgnx status` and `drgnx doctor` name the holder and that command.
+- **Known limit.** A hub that starts, or whose user resumes the runner, in the moment in which the first hub's `serve`
+  starts again can get the account. The first hub is then the refused one, and says so.
+- **A hub for a test** needs a runtime folder of its own (`XDG_RUNTIME_DIR`), as a container has.
 
 ### The controller in serve (`serve::control_link`)
 
@@ -2455,8 +2480,8 @@ attempts whose record counts), whatever the reads say. `SystemHost` reads the co
 
 Job folders and old bundles are disk items: the disk guard (above) removes them through the register, by its policy.
 
-So two hubs on one runner, with one root and one prefix, never remove each other's containers or units, and an update
-keeps the old bundle while its attempts run.
+An account has one runner ("One runner for each account"), so no other hub's containers or units are in these lists. An
+update keeps the old bundle while its attempts run.
 
 ## bench
 
@@ -2550,7 +2575,7 @@ without `--no-default-features` for it.
 `tests/fleet_serve.rs` plays the hub over real SSH to a real `serve` in the fake fleet (`#[ignore = "fleet"]`,
 `test/runners/README.md`, "Fleet rows"), every row `[C]`: a new `serve` lists the running attempt after a cut
 channel and reattaches it; `serve` ends at `bye` and at an EOF and leaves nothing enabled, loaded or written outside
-its root; two hubs on one root and prefix never clean each other's; an update keeps the old bundle while its job runs;
+its root; a second hub on the account is refused at once and gets it when the first one's `serve` has ended; an update keeps the old bundle while its job runs;
 the log after a reconnect comes from the file by offset, byte for byte; linger is reported at every `hello`. The
 hub's `tests/fleet_runners.rs` `watchdog::a_spot_notice_requeues_at_once_with_no_strike` (`[C]`, `fleet.sh up
 --runners 1 --cloud MOCK`) runs a real watchdog on a fake runner against the mock's metadata for a seeded instance:

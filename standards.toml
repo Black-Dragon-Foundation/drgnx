@@ -1070,7 +1070,7 @@ writers = ["transition"]
 [[state_type]]
 type = "LinkFacts"
 file = "crates/hub/leidangr/src/runners/fitness.rs"
-writers = ["hello", "lost", "needs_login", "preempting", "starting"]
+writers = ["account_taken", "hello", "lost", "needs_login", "preempting", "starting"]
 
 [[state_type]]
 type = "HeldControl"

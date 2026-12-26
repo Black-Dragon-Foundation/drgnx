@@ -109,7 +109,8 @@ impl Registry {
         .await
     }
 
-    /// NAME takes jobs again, and its health check is due at once.
+    /// NAME takes jobs again, and its health check is due at once. One that did not start since another runner had its
+    /// account is started again.
     pub async fn resume(self: &Arc<Self>, name: &str) -> Result<wire::Runner, RegError> {
         let name = name.to_string();
         self.turn_bounded(&name.clone(), move |me| async move {
@@ -133,8 +134,14 @@ impl Registry {
             rec.paused = paused;
         }
         self.cfg.store.put(&rec).await.map_err(failed)?;
-        let told = self.cfg.queue.set_paused(name, rec.paused.is_some()).await;
+        let resumed = rec.paused.is_none();
+        let told = self.cfg.queue.set_paused(name, !resumed).await;
         self.kept_or_undone(&before, told).await?;
+        // the user asks for a runner whose account another one had: it is dialled now (this machine's own is started by
+        // `runners::here`, which the queue tells)
+        if resumed && name != LOCAL && self.account_taken(name).await? {
+            self.connect(&rec).await?;
+        }
         self.view(&rec).await
     }
 

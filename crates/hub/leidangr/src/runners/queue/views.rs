@@ -1042,6 +1042,10 @@ impl Queue {
         // own (the allocator design, 5.6, F9)
         let line_of = |name: &str, r: Option<&Remote>| -> MachineLine {
             let mut notes: Vec<String> = Self::low_disk(st, name, now).into_iter().collect();
+            if name != LOCAL {
+                let taken = r.and_then(|r| r.link.account());
+                notes.extend(taken.map(|who| sleipnir::serve::account::taken_text(name, who)));
+            }
             notes.extend(notes_of(name));
             let on: Vec<(&String, &OnMachine)> = st.on_runner_figures(name);
             let rd = r.and_then(|r| r.ready.as_ref());
@@ -1070,6 +1074,9 @@ impl Queue {
         local.running += running.len() as u32;
         local.jobs_off = !self.local.jobs_on();
         local.notes.extend(st.guards.values().cloned());
+        local
+            .notes
+            .extend(self.local.account_taken().map(|d| d.why));
         lines.push(local);
         for (name, r) in st.runners.iter().filter(|(n, _)| n.as_str() != LOCAL) {
             lines.push(line_of(name, Some(r)));

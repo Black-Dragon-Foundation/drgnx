@@ -982,14 +982,21 @@ impl Queue {
     }
 
     /// Why runner NAME takes no job at all: the user paused it (`runner pause NAME`; for this machine also `runner switch
-    /// --jobs off`), read at every try. It ends when the user runs the command it names, and only then. None: not paused.
+    /// --jobs off`), or another runner has its account; read at every try. It ends when the user runs the command it names,
+    /// and only then. None: neither.
     pub(super) fn paused_here(&self, st: &Core, name: &str) -> Option<(WaitReason, Class)> {
-        self.paused_in(st, name).then(|| {
-            (
-                WaitReason::PausedByUser,
-                Class::NeedsUser(format!("drgnx runner resume {name}")),
-            )
-        })
+        let why = if self.paused_in(st, name) {
+            WaitReason::PausedByUser
+        } else {
+            let r = st.runners.get(name)?;
+            r.link.account()?;
+            let since = match r.link.link() {
+                fitness::Link::Down { since } | fitness::Link::Asleep { since } => since,
+                fitness::Link::Up => return None,
+            };
+            WaitReason::DesktopUnreachable { since }
+        };
+        Some((why, Class::NeedsUser(format!("drgnx runner resume {name}"))))
     }
 
     /// Whether this machine can take a job now: its jobs are on, its own runner (if it has one) is `Ready`, and it is

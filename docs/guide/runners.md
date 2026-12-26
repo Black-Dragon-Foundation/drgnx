@@ -133,9 +133,17 @@ not name is refused before a Mac stage starts, so that no other `cargo` or `node
 
 ## One hub for each account
 
-Give each account on a runner to one hub only. Two hubs that use one account of one machine are not supported: each
-removes the images that its own records do not have, so each removes the other's. To use a machine from two hubs, add it
-to each hub with an account of its own.
+An account on a machine has one drgnx runner. A second hub that uses the same account is refused: its runner does not
+start, and `drgnx runner list`, `drgnx jobs` and `drgnx doctor` name the folder and the process of the runner that has
+the account. The rest of that hub works. To use a machine from two hubs, add it to each hub with an account of its own.
+
+This is also so for your own machine, whose runner uses your account: while a second hub runs under your login, its own
+runner is off.
+
+The refused hub does not try again by itself, so that a restart or an update of the first hub keeps the account. When
+the first runner has ended, run `drgnx runner resume NAME` (`local` for your own machine) on the second hub.
+
+On a Mac, drgnx does not see the second hub. Keep to one hub for each account there: two hubs remove each other's files.
 
 ## The host key
 

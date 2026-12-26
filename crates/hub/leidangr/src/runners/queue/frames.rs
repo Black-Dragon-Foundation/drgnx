@@ -369,7 +369,21 @@ impl Queue {
                 tracing::info!("runners: {runner}: the link is lost ({why})");
                 self.link_lost(b, st, &runner, now, &mut out);
             }
-            LinkEvent::Bye { runner, .. } => self.link_lost(b, st, &runner, now, &mut out),
+            LinkEvent::Bye { runner, account } => {
+                if let Some(who) = account {
+                    tracing::warn!(
+                        "runners: {runner}: it does not start: {}",
+                        sleipnir::serve::account::taken_text(&runner, &who)
+                    );
+                    if runner == LOCAL {
+                        self.local.set_account_taken(Some(who.clone()));
+                    }
+                    if let Some(r) = st.runners.get_mut(&runner) {
+                        r.link.account_taken(who);
+                    }
+                }
+                self.link_lost(b, st, &runner, now, &mut out);
+            }
             LinkEvent::Frame {
                 runner,
                 link,

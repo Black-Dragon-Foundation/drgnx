@@ -900,10 +900,17 @@ fn watch_line(link: &Value) -> Option<String> {
 /// [`format_list`] at NOW (seconds since the epoch): a runner with a link also says how long ago it was heard.
 pub fn format_list_at(list: &Value, now: u64) -> String {
     let runners = list["runners"].as_array().cloned().unwrap_or_default();
-    if runners.is_empty() {
-        return "no runners: drgnx runner add HOST --trust mine\n".into();
-    }
     let mut out = String::new();
+    if runners.is_empty() {
+        out.push_str("no runners: drgnx runner add HOST --trust mine\n");
+    }
+    // this machine's own runner is no row of the list
+    if let Some(why) = list["local_off"].as_str() {
+        for l in wrap(&format!("this machine: {why}"), 0) {
+            out.push_str(&l);
+            out.push('\n');
+        }
+    }
     for r in &runners {
         let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
         let n = |k: &str| r[k].as_u64().unwrap_or(0);
@@ -978,7 +985,7 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
                 out.push('\n');
             }
         }
-        for why in ["no_room", "low_disk"]
+        for why in ["account_taken", "no_room", "low_disk"]
             .iter()
             .filter_map(|k| r[*k].as_str())
         {

@@ -331,7 +331,7 @@ a timer or a count of runs.
 
 ## Two schedulers on one machine
 
-Two hubs may share a runner, and another program may share any machine. No file is shared between them (the allocator design, step 8): another program's memory counts only through the lower `MemAvailable` that each
+Two hubs may share a machine, each with an account of its own, and another program may share any machine. No file is shared between them (the allocator design, step 8): another program's memory counts only through the lower `MemAvailable` that each
 controller reads, and each `serve` admits on its own controller's `state` frame (`control::admit_room`, the one room
 formula). The hub's own machine runs a `serve` as well, so the hub has no admission of its own.
 

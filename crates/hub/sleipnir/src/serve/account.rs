@@ -14,8 +14,17 @@ pub const TAKEN_RC: i32 = 3;
 
 /// The lock file in DIR, the account's runtime folder; none where the OS has no such folder (DIR is none): no lock then.
 /// A folder that is not there is an error: another place would be another lock, and two runners could each have one.
-pub fn lock_in(_b: &saman::Blocking, dir: Option<&Path>) -> villa::Result<Option<PathBuf>> {
-    Ok(dir.map(|d| d.join(LOCK)))
+pub fn lock_in(b: &saman::Blocking, dir: Option<&Path>) -> villa::Result<Option<PathBuf>> {
+    let Some(dir) = dir else {
+        return Ok(None);
+    };
+    if !eitri::fs::is_dir(b, dir) {
+        return Err(villa::Error::unavailable(format!(
+            "this account has no runtime folder {}, where the lock of its one runner is: a login session makes it, and `loginctl enable-linger` keeps it",
+            dir.display()
+        )));
+    }
+    Ok(Some(dir.join(LOCK)))
 }
 
 /// Why runner NAME does not start: its account has the runner WHO (its folder, its hub, its process), and what to do.

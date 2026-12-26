@@ -533,7 +533,7 @@ then without podman, then by `podman info`'s checks; `gateway` is the running hu
 that is down, or reduced and still answers, read from the part's own state when asked (`runners`: `down`, the job store did
 not open or it ended while the hub ran, `disk`, the job store's writes wait for a saturated disk, and `settings`, the
 last settings that came to the jobs service do not read, so it goes on with the ones before;
-`runners/local`: `jobs-off`, the user's pause keeps every job off it; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
+`runners/local`: `jobs-off`, the user's pause keeps every job off it, and `account-taken`, another runner has this account; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
 [{kind, detail}]` (`no-model`, `embed-down`, `rerank`, `cpu-fallback`, `deny-list`); `jobs/list` and `jobs/status` are an error, not an empty list,
 when the job store cannot be read or the runners are down. `status.deny_list` (and `doctor --json`'s `deny_list`, a line of its text) is
 the state of the user's deny-list for the search, only while the file has a problem: `{state: "stopped"|"bypassed", problem, mark, holds}`.
@@ -585,7 +585,9 @@ restarts, with one WARN in the log and one `notice` event
   stdout are the control channel of the runner's session; the jobs service, whose child it is, holds no runner thread, no
   `serve-link` or `serve-telemetry` thread, and no GPU-probe library. After an end the supervisor starts it on a new
   session of the runner `local` (`Queue::set_session`); attempts run on in their units and come back through its
-  `hello-ok`. When the service ends, the child's stdin closes, and `serve` ends with the link. There is this one path:
+  `hello-ok`. A `serve` that is refused since another runner has the account (exit status 3) is no crash: the run
+  goes on without a process, `status` has `runners/local: account-taken`, and the next one starts at the service's next
+  start or at `runner resume local` (`Queue::local_asked`). When the service ends, the child's stdin closes, and `serve` ends with the link. There is this one path:
   `Hooks.doubles.platform` and the
   thread of `serve` on a double of the OS (`runners::here::double`) exist in test builds only (`test`, the `test-support`
   feature).
@@ -6403,6 +6405,9 @@ minutes). `runners/upgrade` (`runner upgrade NAME`) stays as the override: it li
 again, and answers the copy's failure as its error. The old bundle goes at the runner's
 next cleanup (`serve::cleanup::plan`: older than its own and not in use). At the hub's start every record is linked in the background (`runners::methods::start`); one that can't be
 reached stays recorded and shows `not connected`, and `Registry::redial_lost` dials a lost link again on its backoff.
+A runner whose `bye` says that another runner has its account is not dialled again: its row has `account_taken`, a job
+that may go nowhere else waits with `Class::NeedsUser("drgnx runner resume NAME")`, and that command (or `runner check`)
+links it (docs/develop/sleipnir.md, "One runner for each account").
 The jobs service holds the links, so it runs that loop. In a test build, the service takes the folder of played runners
 that the hub would take; a release build has no such switch.
 Each change of a runner (`add`, `set`, `check`, `bench`, `pause`, `upgrade`, `remove`, a link at the start, a redial)

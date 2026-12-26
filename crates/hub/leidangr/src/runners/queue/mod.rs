@@ -582,6 +582,8 @@ pub struct RunnerRow {
     pub checked: Option<u64>,
     /// Its disk is under the stop floor: the line that says so ([`super::disk::low_line`]).
     pub low_disk: Option<String>,
+    /// Another runner has its account: who, and what to do ([`Queue::needs_redial`] is false then).
+    pub account_taken: Option<String>,
 }
 
 /// What the queue tells the job layer.
@@ -1844,6 +1846,10 @@ impl Queue {
                 _ => None,
             },
             low_disk: Self::low_disk(st, name, crate::clock::wall_secs() as u64),
+            account_taken: r
+                .link
+                .account()
+                .map(|who| sleipnir::serve::account::taken_text(name, who)),
         })
     }
 
@@ -1917,7 +1923,8 @@ impl Queue {
     }
 
     /// Whether runner NAME has no link and wants one: it is out of reach, or benched with its link gone (a benched
-    /// runner returns by a health check, which needs a link). One that waits on a login or on its user does not.
+    /// runner returns by a health check, which needs a link). One that waits on a login or on its user does not, nor one
+    /// whose account another runner has: a dial could take the account while that runner starts again.
     pub(super) fn needs_redial_in(&self, st: &mut Core, name: &str) -> bool {
         st.runners.get(name).is_some_and(|r| {
             matches!(
@@ -1930,6 +1937,7 @@ impl Queue {
                         | RunnerState::Ready
                 )
             ) && r.session.ended()
+                && r.link.account().is_none()
         })
     }
 
@@ -2204,6 +2212,9 @@ impl Queue {
         if !on {
             Self::never_may_end(st, name);
             self.check_now_in(st, name);
+            if name == LOCAL {
+                self.local.ask_again();
+            }
         }
     }
 
@@ -2363,6 +2374,9 @@ impl Queue {
         });
         r.session = session;
         r.link = LinkFacts::new_link();
+        if name == LOCAL {
+            self.local.set_account_taken(None);
+        }
         let canary = r.check.take().and_then(|c| {
             r.next_check = 1;
             tracing::info!(

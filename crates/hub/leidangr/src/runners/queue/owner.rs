@@ -1052,7 +1052,12 @@ impl Queue {
                 version: PROTO_VERSION,
                 hub_id: self.hub_id.clone(),
             });
+            // another runner that has its account still has it: only the user's word dials it again
+            let taken = r.link.account().map(String::from);
             r.link = LinkFacts::new_link();
+            if let Some(who) = taken {
+                r.link.account_taken(who);
+            }
             r.next_check = 0;
             r.check = None;
             r.skew = None;

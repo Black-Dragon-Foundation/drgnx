@@ -386,6 +386,10 @@ impl Platform for LinuxPlatform {
         Limits::for_role(role, mem, cores)
     }
 
+    fn account_dir(&self, _b: &saman::Blocking) -> Option<std::path::PathBuf> {
+        Some(self.probe.runtime_dir.clone())
+    }
+
     fn boot_id(&self, b: &saman::Blocking) -> String {
         self.probe.boot_id(b).unwrap_or_default()
     }

@@ -1028,6 +1028,18 @@ impl Queue {
             .chain(self.local.account_taken())
             .collect()
     }
+
+    /// Why this machine's own runner is off though the user did not pause it: another runner has its account.
+    pub fn local_off(&self) -> Option<String> {
+        self.local.account_taken().map(|d| d.why)
+    }
+
+    /// What a `runner resume local` tells while another runner has the account ([`Queue::set_paused`]): the task that runs
+    /// this machine's `serve` waits for it.
+    pub(in crate::runners) fn local_asked(&self) -> Arc<tokio::sync::Notify> {
+        self.local.asked()
+    }
+
     /// What a restart of the hub would cut short, one `job:ID` for each job whose attempt cannot outlive the hub: a job of
     /// the hub's own job layer that runs here (an in-place job: a session's, a sealed or keyed one, a server), and a job
     /// that runs on a runner whose user does not linger (its jobs end with the link). The hub's `status` says it, and
