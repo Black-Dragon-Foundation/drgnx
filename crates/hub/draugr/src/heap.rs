@@ -99,7 +99,9 @@ fn in_use() -> Option<u64> {
 
 /// The memory of this process now. It takes the lock of each arena, so call it on a thread that may block.
 pub fn usage(b: &saman::Blocking) -> villa::Result<Usage> {
-    let status = eitri::read_string(b, std::path::Path::new("/proc/self/status"), 1 << 20)?;
+    // by the pid: `self` is a link, and `eitri` follows none
+    let own = format!("/proc/{}/status", std::process::id());
+    let status = eitri::read_string(b, std::path::Path::new(&own), 1 << 20)?;
     Ok(Usage {
         in_use: in_use(),
         ..of_status(&status)
