@@ -1722,8 +1722,9 @@ at `/run/drgnx/view` and the table at `/run/drgnx/view.d`, and sets the preset's
 - **Written risks** (design 6.6 and 6.8): the test is one user namespace deeper (`setgroups` gives `EPERM`; files of
   other host uids show as `nobody`); a program must be an ELF binary (`execveat` of a script on a close-on-exec
   descriptor fails); the container's pid namespace is shared (`/proc/<pid>/root` reaches the full tree); the loopback is
-  shared. The programs are hashed at each start; `view::bench::enter_cost` (a row of `tests/view.rs`) measures the
-  time of one enter and the hash rate, and computes the wrapper's share of a stage against the 3 % budget of design 6.7.
+  shared. The programs are hashed at each start; `view::bench::enter_cost` (a timing row of `tests/view.rs`, listed in
+  `test/timing-rust.txt`: a full machine makes its figure wrong) measures the time of one enter and the hash rate, and
+  computes the wrapper's share of a stage against the 3 % budget of design 6.7.
 
 ## serve
 

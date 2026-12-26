@@ -45,3 +45,5 @@ vegvisir timing schedule_zoom_within_50_ms release
 vegvisir timing now_line_patch_within_3_ms release
 ratatoskr fleet_drills a_set_spreads_over_two_runners_within_its_bound fleet
 eitri lib a_refused_fifo_is_never_opened
+# needs user namespaces and the drgnx-view binary, so it reads red where a run has none
+sleipnir it enter_cost
