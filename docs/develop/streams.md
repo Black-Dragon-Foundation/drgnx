@@ -119,10 +119,14 @@ Text Editing with Eg-walker", EuroSys 2025); no code of another engine is in it.
   are ready, the child of the one applied last goes first), so a history of two long branches leaves each branch once.
 - **Placement.** Chars typed at one place at the same time are ordered by the paper's YjsMod rule: two concurrent words at
   one place never interleave. The tie-break is the 16-byte writer key, then the event's seq; never a local version or an
-  interned index, which differ on each replica.
-- **The state** is a sum tree of runs of chars, with a prepare flag and an effect flag on each, and an index from a char's
-  id to its run through dense order keys. It is a local value of one call: nothing is kept between merges except the
-  graph, so nothing can be stale.
+  interned index, which differ on each replica. The walk over the concurrent runs ends at the run that decides the place,
+  so an insert does not read the rest of a long concurrent text.
+- **The state** is a B+ tree of runs of chars (`spor/src/egwalker/tree.rs`), with a prepare flag and an effect flag on
+  each, and an index from a char's id to its run. Each run has a fixed handle and each node a link to its parent, so a
+  char's position comes from the path of its run to the root, and the order of two chars from the first node that holds
+  both. Each node also sums the chars below it that the prepare version has, deleted ones too, so the first such run
+  after a place is found without a walk. The state is a local value of one call: nothing is kept between merges except
+  the graph, so nothing can be stale.
 - **`locate(ids, at)`** says where chars are at a version: `At(pos)`, `Deleted(pos)` (where the char would stand) or
   `Absent`. Undo reads the log for the text and this for the positions.
 - **Limits.** More than 2^32 - 2 char ops in one graph, a char deleted by 65,536 events at once, and a position beyond the

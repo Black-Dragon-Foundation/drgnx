@@ -2,6 +2,7 @@
 //! `<file>::<test>`, the store's `store_of_streams::<file>::<test>`). Each `tests/<name>.rs` and `tests/spor/` is a module
 //! below, so the crate links once, not once per file (docs/develop/testing.md, "One test program per crate").
 
+mod bench_rows;
 mod egwalker;
 mod skra_replay;
 // tests/spor/: named for what it tests, not `spor`, which is the crate under test

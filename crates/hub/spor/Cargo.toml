@@ -32,11 +32,23 @@ urdr = { path = "../urdr", version = "0.1.0", features = ["test-support"] }  # `
 skuld = { path = "../skuld", version = "0.1.0" }  # the shape test of the cause row
 flate2.workspace = true
 tempfile.workspace = true
+# the rows of the text-tree benchmark (benches/text_tree/rows.rs): the display over vefr's text, and the search over it
+skjal = { path = "../../ui/skjal", version = "0.1.0" }
+skuggsja = { path = "../../ui/skuggsja", version = "0.1.0" }
+kvardi = { path = "../../std/kvardi", version = "0.1.0" }
+rayon.workspace = true
+regex.workspace = true
+annall.workspace = true
 
 # every tests/*.rs and tests/spor/ as modules of one program: `cargo nextest run -p spor --test it -E 'test(/^<file>::/)'`
 [[test]]
 name = "it"
 path = "tests/main.rs"
+
+# The text, the merge and the display's rows, measured (benches/text_tree.rs); the pack's `bench-text` stage
+[[bench]]
+name = "text_tree"
+harness = false
 
 [lints]
 workspace = true

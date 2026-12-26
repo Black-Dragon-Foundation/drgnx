@@ -57,8 +57,8 @@ drgnx takes the unfashionable way: we write the editor.
 | Builds and tests | Your laptop, and its fan | Your own machines, with a queue, limits and a memory |
 | "Why is it slow?" | Restart it | `ratatoskr jobs why J` gives the reason |
 
-To be fair: VS Code is a very successful program, and other people write native editors too. Our text core stands on a
-sum tree from Zed, and we say thank you in [THIRD_PARTY.md](THIRD_PARTY.md). Our quarrel is with the idea that a text
+To be fair: VS Code is a very successful program, and other people write native editors too. Some of our code comes
+from Zed, and we say thank you in [THIRD_PARTY.md](THIRD_PARTY.md). Our quarrel is with the idea that a text
 editor needs a browser, and that a fork with a chat panel is a new editor.
 
 To be fair to you: our editor is not ready, and we say so in the box at the top of this page. The parts below are the

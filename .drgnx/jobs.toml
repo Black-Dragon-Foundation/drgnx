@@ -548,6 +548,21 @@ parser = "exit"
 caches = ["sccache"]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
 
+# The text-tree benchmark (crates/hub/spor/benches/text_tree.rs): the trees under a buffer's text and under a merge, and
+# the display's rows, a release build on the timing lane. Each row is its own process, so that a memory number has its own
+# baseline; `memory` runs three times. In no pipeline and not in the gate: its numbers are read, not judged.
+[[stage]]
+name = "bench-text"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+lane = "timing"
+run = ["sh", "-c", 'for row in memory memory memory memory-grow far-edit open regex merge merge-same display; do cargo bench --locked -j {jobs} -p spor --bench text_tree -- "$row" || exit 1; done']
+parser = "exit"
+caches = ["sccache"]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
+
 # gleipnir's and the other timing rows (test/timing-rust.txt) run here, never in a traced stage: a traced stage's
 # recorder adds its own cost to every notified call (recorded keys, section 12 Q4). In no pipeline and not in the gate:
 # the rows are report-only.
