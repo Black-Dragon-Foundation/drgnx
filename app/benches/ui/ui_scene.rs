@@ -1,5 +1,5 @@
-//! The window bench driver (docs/develop/ui.md, "The window bench"): the real `drgnx` against `ritari` (the test
-//! compositor, on a manual clock of 120 Hz) and a real `ratatoskr` hub, both in a temporary root, with a fixture project.
+//! The window bench driver (docs/develop/ui.md, "The window bench"): the real `drgnx-editor` against `ritari` (the test
+//! compositor, on a manual clock of 120 Hz) and a real `drgnx` hub, both in a temporary root, with a fixture project.
 //! `cargo bench -p drgnx --bench ui_scene -- [SCENE...]` runs the scenes of `scenes/` named (all of them when none is).
 //! The binaries come from the build beside this one (`cargo build -p drgnx -p ritari -p ratatoskr` first); `NH_RECORDER_BIN`
 //! and `RATATOSKR_BIN` name others. Each scene prints one JSON line of what it measured.
@@ -29,10 +29,10 @@ const FRAME_NS: u64 = 8_333_333;
 /// The most a wait for the editor to settle may take (it only decides a failure, never a pass).
 const SETTLE_FAILED_AFTER: Duration = Duration::from_secs(90);
 
-/// Where the binaries are: beside the bench's own `drgnx`, or the variable.
+/// Where the binaries are: beside the bench's own editor, or the variable.
 fn bin(var: &str, name: &str) -> PathBuf {
     stig::var_os(var).map_or_else(
-        || Path::new(env!("CARGO_BIN_EXE_drgnx")).with_file_name(name),
+        || Path::new(env!("CARGO_BIN_EXE_drgnx-editor")).with_file_name(name),
         PathBuf::from,
     )
 }
@@ -268,7 +268,7 @@ fn run_scene(
         .collect();
     let pid = std::process::id().to_string();
     let hub = TestChild::start(
-        &bin("RATATOSKR_BIN", "ratatoskr"),
+        &bin("RATATOSKR_BIN", "drgnx"),
         &[
             OsStr::new("serve"),
             OsStr::new("--foreground"),
@@ -281,7 +281,7 @@ fn run_scene(
     env.push(("WAYLAND_DISPLAY", wayland.as_os_str()));
     let project = p("proj");
     let editor = TestChild::start(
-        Path::new(env!("CARGO_BIN_EXE_drgnx")),
+        Path::new(env!("CARGO_BIN_EXE_drgnx-editor")),
         &[project.as_os_str()],
         &env,
     )?;

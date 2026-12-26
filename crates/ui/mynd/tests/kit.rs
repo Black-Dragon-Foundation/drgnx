@@ -255,6 +255,15 @@ fn a_chip_and_a_button_use_the_control_token_and_a_quiet_selection_its_own() {
 }
 
 #[test]
+fn a_quiet_selection_is_neither_hover_nor_selection_in_any_theme() {
+    for t in mot::Theme::builtin() {
+        let c = |x: Token| t.colour(x).to_argb();
+        assert_ne!(c(Token::SelQuiet), c(Token::Hover));
+        assert_ne!(c(Token::SelQuiet), c(Token::Sel));
+    }
+}
+
+#[test]
 fn a_rows_ring_lies_over_the_surface_of_its_state() {
     let (prims, _, t) = drawn(|ui| {
         ui.list_row(|ui| {
