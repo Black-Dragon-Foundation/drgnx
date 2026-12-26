@@ -1232,7 +1232,8 @@ impl Queue {
     }
 
     /// Runner RUNNER's artifact frame F read on link LINK at NOW: a copy's event, or a copy's relay; a frame of a link
-    /// the runner's newer one replaced changes nothing. None: F is no artifact frame (it is the caller's).
+    /// the runner's newer one replaced changes nothing, and neither does a piece of a returned file from it. Gives F back
+    /// when it is the caller's to read.
     pub(super) fn artifact_frame(
         &self,
         b: &saman::Blocking,
@@ -1254,13 +1255,20 @@ impl Queue {
                 | Frame::CopyBusy { .. }
                 | Frame::ItemFree { .. }
         );
-        if !is_ours {
+        // a piece of a returned file is the caller's, but one of a replaced link is dropped too: its credit was that link's,
+        // and the runner sends the file from its start on the new one
+        if !is_ours && !matches!(f, Frame::Returned { .. }) {
             return Some(f);
         }
-        self.watch.frame(runner, &f, now);
+        if is_ours {
+            self.watch.frame(runner, &f, now);
+        }
         if current != Some(link) {
             tracing::debug!("runners: {runner}: a frame of a replaced link is dropped");
             return None;
+        }
+        if !is_ours {
+            return Some(f);
         }
         match f {
             Frame::Inventory { artifacts } => self.inventory(b, st, runner, artifacts, now),
