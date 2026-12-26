@@ -69,8 +69,8 @@ fn poll(task: &str, ms: u128, wait: Option<(&str, &str)>) -> HeldPoll {
 /// EXTRA lines.
 fn maps_with(extra: &str) -> Vec<Mapping> {
     parse_maps(&format!(
-        "561500000000-561501000000 r-xp 00000000 00:2a 11 /opt/hub/ratatoskr\n\
-         561501000000-561502000000 rw-p 01000000 00:2a 11 /opt/hub/ratatoskr\n\
+        "561500000000-561501000000 r-xp 00000000 00:2a 11 /opt/hub/drgnx\n\
+         561501000000-561502000000 rw-p 01000000 00:2a 11 /opt/hub/drgnx\n\
          7f8db0000000-7f8db0200000 r-xp 00000000 00:2a 12 /usr/lib64/libc.so.6\n\
          7f8db0200000-7f8db0300000 r--p 00200000 00:2a 12 /usr/lib64/libc.so.6\n\
          7f8dc0000000-7f8dc0400000 rw-p 00000000 00:00 0 [heap]\n\

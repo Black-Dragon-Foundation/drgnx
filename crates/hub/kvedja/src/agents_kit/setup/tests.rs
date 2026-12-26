@@ -59,7 +59,10 @@ fn hook_commands(settings: &Value) -> Vec<String> {
 
 fn bins(home: &Path) -> (PathBuf, PathBuf) {
     let dir = home.join("data/bin");
-    (dir.join("ratatoskr"), dir.join("drgnx"))
+    (
+        dir.join(crate::update::swap::OLD_PROGRAM),
+        dir.join(crate::update::swap::PROGRAM),
+    )
 }
 
 #[test]

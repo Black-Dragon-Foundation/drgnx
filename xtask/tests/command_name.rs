@@ -105,6 +105,12 @@ fn literals(source: &str) -> Vec<(usize, String)> {
                     if !raw && at(i) == '\\' {
                         // the next character is part of the text, or a line that goes on
                         i += 1;
+                        // the escape of a blank ends a word, as the blank does
+                        if matches!(at(i), 'n' | 't' | 'r') {
+                            text.push(' ');
+                            i += 1;
+                            continue;
+                        }
                     }
                     if at(i) == '\n' {
                         out.push((line, std::mem::take(&mut text)));
@@ -297,4 +303,10 @@ fn the_scan_finds_a_planted_line() {
     // the manifest of a release from before the rename holds its program's file
     let manifest = format!("jq 'if .sha256 | has(\"bin/{OLD}\") then 1 end'\n");
     assert_eq!(scan_programs("test/x.sh", &manifest), Vec::<String>::new());
+    // an escape after the path ends its word
+    let escaped = format!("let m = \"/opt/{OLD}\\n\";\n");
+    assert_eq!(
+        scan_programs("a.rs", &escaped),
+        [format!("a.rs:1: the file /{OLD}")]
+    );
 }

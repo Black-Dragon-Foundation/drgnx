@@ -2571,7 +2571,7 @@ fn a_hub_started_by_ensure_runs_the_stable_path() {
         );
         // a binary outside the install gets the stable path too, whatever binary asked; only a data folder with no install
         // keeps the path of the binary that runs (a development tree)
-        let dev = d.path().join("target/ratatoskr");
+        let dev = d.path().join("target/drgnx");
         assert_eq!(
             holl::supervise::unit_exe(b, &env, &dev),
             layout.stable_of(b)

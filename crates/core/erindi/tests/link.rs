@@ -439,7 +439,7 @@ async fn an_idle_connection_wakes_zero_times() {
 async fn no_hub_runs_ensure_once_and_never_delays_the_first_frame() {
     let clock = Manual::default();
     let _on = clock.on_this_thread();
-    // the socket's folder is private to this user (the link refuses another); the fake `ratatoskr` is run from the build's
+    // the socket's folder is private to this user (the link refuses another); the fake `drgnx` is run from the build's
     // own folder, where programs may run (a temp folder may be `noexec`)
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("drgnx");
@@ -449,7 +449,7 @@ async fn no_hub_runs_ensure_once_and_never_delays_the_first_frame() {
         .unwrap();
     let log = dir.join("ensure.log");
     let bins = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    let bin = bins.path().join("ratatoskr");
+    let bin = bins.path().join("drgnx");
     write_file(
         bin.clone(),
         format!("#!/bin/sh\necho \"$1\" >> '{}'\n", log.display()),

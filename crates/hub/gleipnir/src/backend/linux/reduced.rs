@@ -187,9 +187,7 @@ mod tests {
         );
         let v = ValidSpec::assume_valid(spec(Net::Shared), Target::LinuxReduced);
         assert_eq!(
-            inner_spec(&v, Path::new("ratatoskr"), &[])
-                .unwrap_err()
-                .rule,
+            inner_spec(&v, Path::new("drgnx"), &[]).unwrap_err().rule,
             Rule::NotUtf8
         );
     }

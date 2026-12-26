@@ -1280,7 +1280,7 @@ mod tests {
         ]);
         let args = systemd_args(
             "ratatoskr-abcd1234",
-            Path::new("/srv/r/ratatoskr"),
+            Path::new("/srv/r/drgnx"),
             &present(&e),
         );
         for n in after_setenv(&args) {
@@ -1300,7 +1300,7 @@ mod tests {
             );
         }
         assert_eq!(args.last().unwrap(), "serve");
-        assert_eq!(args[args.len() - 2], "/srv/r/ratatoskr");
+        assert_eq!(args[args.len() - 2], "/srv/r/drgnx");
     }
 
     #[test]
@@ -1391,7 +1391,7 @@ mod tests {
             assert_eq!(label, "org.blackdragonfoundation.drgnx-hub-abcd1234");
             let text = launchd_plist(
                 &label,
-                Path::new("/srv/r/ratatoskr"),
+                Path::new("/srv/r/drgnx"),
                 &[(stig::HOME_VAR.into(), "/srv/u & <x>".into())],
                 Path::new("/s/launchd.log"),
             );
