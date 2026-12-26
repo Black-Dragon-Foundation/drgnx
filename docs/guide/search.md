@@ -193,7 +193,9 @@ open: the hub looks at your list for each question, so the first question after 
 the list in 5 seconds (a disk that hangs), it shows no file, and the error says why; ask again. The hub closes each open
 project that the change touches and opens it again: the file's rows leave the index, its changed lines leave the change
 history, and its vectors are deleted, unless a file that is allowed has the same text. A question that comes meanwhile
-waits for the project. Reading such a file through `code op=read` is refused. A commit that
+waits for the project. A text that waits to be sent to a provider is not sent, and a vector pack that is being written
+is removed and written again. Reading such a file through `code op=read` is refused, and so is the text of it that is in
+your editor (`streams/text`, `streams/edit`, `streams/events`): an agent does not get it. A commit that
 changed the file still names it in its list of files, as it does for a file that was on the list from the start. Two
 things stay: a vector pack that you exported earlier, and the index of a project that is not open (the next open cleans
 it before the first answer). When the list names the folder of a whole project, or a folder above it, the project's index

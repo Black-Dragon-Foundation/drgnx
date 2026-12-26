@@ -1639,7 +1639,7 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
         .graph_writer()
         .and_then(|w| w.path().parent().map(Path::to_path_buf))
         .map(crate::dirwatch::FolderWatch::new);
-    let mut listed = front.tools.graph().map(|g| g.deny.changes());
+    let mut listed = front.tools.graph().map(|g| g.deny.words());
     // the first look is the start's, and tells the readers
     let mut graph_changed = true;
     loop {
@@ -1752,7 +1752,7 @@ async fn embed_step(front: Arc<Front>) {
     };
     let shared = front.search.entities().clone();
     let (mut state, mut texts) = (writer.state_watch(), writer.texts_watch());
-    let mut lists = deny.changes();
+    let mut lists = deny.words();
     let mut driver = muninn::embed::Driver::new(crate::clock::now());
     match shared.idle_ms.load(std::sync::atomic::Ordering::SeqCst) {
         0 => {}
@@ -1781,7 +1781,8 @@ async fn embed_step(front: Arc<Front>) {
                 Ok(()) => continue,
                 Err(_) => return,
             },
-            // no round runs while the user's deny file has a problem: the list that comes after it is the event
+            // no round runs while the user's deny file has a problem or a look gives no answer: the list, or the answer, that
+            // comes after it is the event
             changed = lists.changed() => match changed {
                 Ok(()) => continue,
                 Err(_) => return,

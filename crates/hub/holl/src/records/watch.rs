@@ -192,7 +192,7 @@ pub async fn run(front: Arc<dyn Host>) {
         return;
     };
     // followed from before the first look at the mirrors: a list that comes while that runs is an event
-    let mut lists = graph.deny.changes();
+    let mut lists = graph.deny.words();
     let tell = front.clone();
     let worker = Worker::start(
         front.records().clone(),

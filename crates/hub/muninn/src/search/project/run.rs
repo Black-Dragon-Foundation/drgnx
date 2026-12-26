@@ -316,7 +316,8 @@ impl Inner {
                 }
                 None => {
                     self.read_signs(&cache, id.record.dims as usize);
-                    Slot::new(SourceChain::new(id.fp, sources), cache)
+                    let chain = SourceChain::new(id.fp, sources, self.sends.clone());
+                    Slot::new(chain, cache)
                 }
             };
             slot.chain.set_gates(battery, overriding);
@@ -389,6 +390,10 @@ impl Inner {
                         self.status.send_modify(|s| s.embedded += out.chunks as u64);
                         sent = true;
                     }
+                    Ok(out) if out.list_moved => {
+                        self.wait_list().await;
+                        continue;
+                    }
                     // a disk that saturated since the gates: they wait for it, and say so
                     Ok(out) if out.slow => continue,
                     Ok(out) if out.held => {
@@ -411,6 +416,10 @@ impl Inner {
                                 // the commits' vectors are vectors written too
                                 self.status.send_modify(|s| s.embedded += b.embedded as u64);
                                 sent = true;
+                            }
+                            Ok(b) if b.list_moved => {
+                                self.wait_list().await;
+                                continue;
                             }
                             Ok(b) if b.slow => continue,
                             Ok(b) if b.held => {
@@ -465,6 +474,13 @@ impl Inner {
                 }
             }
         }
+    }
+
+    /// Nothing may leave the project now ([`Sends`]): waits until the project has followed the list, or a look has an answer
+    /// again. Both wake tier 2 ([`Project::follow_list`], [`Project::list_answers`]); a project that the list touches ends.
+    async fn wait_list(&self) {
+        self.publish(Tier2::Waiting(Wait::DenyList));
+        self.wake.notified().await;
     }
 
     /// One round of the history's backfill over SLOTS (nothing when the history was never opened).

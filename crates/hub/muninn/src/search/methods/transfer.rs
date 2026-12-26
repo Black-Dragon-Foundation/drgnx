@@ -10,15 +10,90 @@ use hrafn_embed::fingerprint::Fingerprint;
 use runstav::methods::search as w;
 use runstav::wire::{Error, ErrorCode};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+/// The pack that a question for an export has written. It stays on the disk only when the question ends well: a pack that was
+/// written under a list which is not in force any more can hold vectors of a file that the user keeps out now.
+#[derive(Default)]
+struct Written(Mutex<Option<PathBuf>>);
+
+impl Written {
+    /// The question's pack is at PATH now.
+    fn at(&self, path: &Path) {
+        *saman::lock(&self.0) = Some(path.to_path_buf());
+    }
+
+    /// The pack is the answer, so it stays.
+    fn stays(&self) {
+        *saman::lock(&self.0) = None;
+    }
+
+    /// The pack goes, when there is one.
+    async fn goes(&self) -> Result<(), Error> {
+        let Some(pack) = saman::lock(&self.0).take() else {
+            return Ok(());
+        };
+        let at = pack.clone();
+        let gone = clock::blocking(move |b| gone(b, &at)).await;
+        gone.map_err(internal)?.map_err(|e| {
+            internal(format!(
+                "the deny-list changed while the pack {} was written, and it could not be removed ({e}): delete it, it can \
+                 hold a file that you keep out",
+                pack.display()
+            ))
+        })
+    }
+}
+
+impl Drop for Written {
+    /// A question that nobody waits for any more has no answer, so its pack goes too.
+    fn drop(&mut self) {
+        if let Some(pack) = saman::lock(&self.0).take() {
+            saman::spawn_blocking("search-pack-goes", move |b| {
+                if let Err(e) = gone(b, &pack) {
+                    tracing::warn!("search: the pack {} stays: {e}", pack.display());
+                }
+            })
+            .detach("ends with the removal of one file");
+        }
+    }
+}
+
+/// The file AT is not there after this.
+fn gone(b: &saman::Blocking, at: &Path) -> std::io::Result<()> {
+    match eitri::fs::remove_file(b, at) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
 
 impl Hub {
     /// `search/export`: the vectors of ROOT's tree (or BRANCH's, or every tree's) as a vector pack.
     pub(super) async fn export(
         &self,
         host: &dyn Host,
-        p: w::ExportParams,
+        p: &w::ExportParams,
     ) -> Result<w::ExportAnswer, Error> {
+        let written = Written::default();
+        let asked = self.steady(|| self.export_once(host, p.clone(), &written));
+        let answer = asked.await;
+        if answer.is_ok() {
+            written.stays();
+        } else {
+            written.goes().await?;
+        }
+        answer
+    }
+
+    /// One try of [`Hub::export`]; its pack is WRITTEN.
+    async fn export_once(
+        &self,
+        host: &dyn Host,
+        p: w::ExportParams,
+        written: &Written,
+    ) -> Result<w::ExportAnswer, Error> {
+        // the one of the try before, which the list moved under
+        written.goes().await?;
         let all = p.all_trees == Some(true);
         if all && p.branch.is_some() {
             return Err(error(
@@ -76,17 +151,11 @@ impl Hub {
         )
         .await
         .map_err(pack_error)?;
-        // a look of its own: the pack stays on the disk, and a long history is in it
-        let now = self.deny().await;
-        if !now.is_ok_and(|now| Arc::ptr_eq(&list, &now)) {
-            // the pack may hold vectors of a file that is denied now: it goes, and the door asks for another one
-            let pack = done.path.clone();
-            clock::blocking(move |b| eitri::fs::remove_file(b, pack))
-                .await
-                .map_err(internal)?
-                .map_err(internal)?;
-            return Err(internal("the deny-list changed while the pack was written"));
-        }
+        written.at(&done.path);
+        // not the look of this question, which is as old as the question: a long history can be in the pack, and it stays on
+        // the disk
+        let stands = self.dirs()?.deny.stands(&list).await;
+        stands.map_err(|why| internal(format!("no pack is written: {why}")))?;
         let mut path = done.path.clone();
         if given.is_none() {
             let to = write_to.with_file_name(format!("{}.vpack", &done.sha256[..16]));
@@ -95,6 +164,7 @@ impl Hub {
                 .await
                 .map_err(internal)?
                 .map_err(internal)?;
+            written.at(&to);
             path = to;
         }
         Ok(w::ExportAnswer {

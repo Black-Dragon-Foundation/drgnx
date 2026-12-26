@@ -950,8 +950,7 @@ async fn fill_scoped(
             }
             // another list came since the batch was judged: it is read and judged again. Its own look, because the text goes
             // out here and cannot be taken back, and the reads of the store before it can take long
-            let in_force = deny.look().await.vectors();
-            if !in_force.is_some_and(|other| Arc::ptr_eq(&other, &list)) {
+            if deny.stands(&list).await.is_err() {
                 continue 'batch;
             }
             let why = match e.embed(&texts).await {

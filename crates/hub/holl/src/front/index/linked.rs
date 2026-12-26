@@ -155,7 +155,7 @@ pub(crate) const NEEDS: Needs = Needs {
 pub(crate) fn service(front: &Arc<Front>, deny: SharedDeny, mut base: Spec) -> Spec {
     base.hub = hub_side(front, deny.clone());
     let feed = Feed {
-        moved: deny.changes(),
+        moved: deny.words(),
         data: Arc::new(move || deny.crossing()),
     };
     base.feeds.insert(1, (process::DENY, feed));

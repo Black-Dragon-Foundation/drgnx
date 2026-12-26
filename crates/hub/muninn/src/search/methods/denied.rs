@@ -17,7 +17,7 @@
 //!   still runs holds to the list that it had: with none it would take every row out of an index.
 
 use super::of_project::OfProject;
-use super::opens::{close_all, not_opened};
+use super::opens::{close_all, end, not_opened};
 use super::{Hub, Open, error};
 use crate::host::{Host, Reopen};
 use crate::search::project::project_id;
@@ -97,6 +97,34 @@ where
         "the personal-notes deny-list changed while the search answered: ask again",
         None,
     ))
+}
+
+/// Why a project did not open. That there is no list is told apart: it is no fault of the project, and it passes.
+#[derive(Debug)]
+pub(super) enum NotOpen {
+    NoList(NoList),
+    Failed(Error),
+}
+
+impl From<NoList> for NotOpen {
+    fn from(why: NoList) -> NotOpen {
+        NotOpen::NoList(why)
+    }
+}
+
+impl From<Error> for NotOpen {
+    fn from(e: Error) -> NotOpen {
+        NotOpen::Failed(e)
+    }
+}
+
+impl From<NotOpen> for Error {
+    fn from(e: NotOpen) -> Error {
+        match e {
+            NotOpen::NoList(why) => no_list(&why),
+            NotOpen::Failed(e) => e,
+        }
+    }
 }
 
 /// The search's one answer while it has no list for the reason WHY.
@@ -197,12 +225,25 @@ pub async fn refuse_denied(
         .map_err(super::internal)?;
     match why {
         None => Ok(notice),
-        Some(why) => Err(error(
-            ErrorCode::NotAllowed,
-            format!("the file is on the deny-list ({why}): its text is not shown"),
-            Some(field),
-        )),
+        Some(why) => Err(error(ErrorCode::NotAllowed, not_shown(&why), Some(field))),
     }
+}
+
+fn not_shown(why: &str) -> String {
+    format!("the file is on the deny-list ({why}): its text is not shown")
+}
+
+/// What is said of each of PATHS, in their order, that DENY keeps out (none: it may be read), by one look for all of them.
+/// An error while nobody knows what the user keeps out: it says nothing of one path.
+pub async fn refusals(
+    deny: &SharedDeny,
+    paths: Vec<PathBuf>,
+) -> Result<Vec<Option<String>>, Error> {
+    let whys = deny.refusals(paths).await.map_err(|why| no_list(&why))?;
+    Ok(whys
+        .into_iter()
+        .map(|why| why.map(|why| not_shown(&why)))
+        .collect())
 }
 
 impl Hub {
@@ -311,8 +352,9 @@ impl Hub {
 
     /// Starts, once, the task that follows the deny-list (when both the host and the folders are there): each open
     /// project is asked for, which opens it again when the change touches it. A list with a problem ends them all; they
-    /// open again when it is right. The index of a project whose root the list refuses is deleted, at the start of the hub
-    /// too: no open comes that could take its rows out.
+    /// open again when it is right. While a look gives no answer nobody can say what the change touches, so a project that is
+    /// to follow it ends too, and opens at the next word that there is an answer. The index of a project whose root the list
+    /// refuses is deleted, at the start of the hub too: no open comes that could take its rows out.
     pub(super) fn follow_deny(&self) {
         let (Some(weak), Ok(dirs)) = (self.host.get().cloned(), self.dirs()) else {
             return;
@@ -328,19 +370,21 @@ impl Hub {
         let store = straumr::StoreId::from(hattr::BUS_STORE);
         let mut settings = host.bus().subscribe([straumr::Cursor::start(store)]);
         drop(host);
-        let mut changes = dirs.deny.changes();
+        let (mut words, generations) = (dirs.deny.words(), dirs.deny.changes());
         let me = self.this.clone();
         self.shots.spawn("search:deny-follow", async move {
+            // the projects that wait for a list
             let mut ended: Vec<(String, PathBuf)> = Vec::new();
-            let at_start = *changes.borrow_and_update();
+            words.mark_unchanged();
+            let mut last = *generations.borrow();
             if let (Some(host), Some(hub)) = (weak.upgrade(), me.upgrade()) {
                 hub.delete_refused(&*host).await;
             }
-            followed.send_replace(at_start);
+            followed.send_replace(last);
             loop {
                 tokio::select! {
-                    moved = changes.changed() => {
-                        if moved.is_err() {
+                    word = words.changed() => {
+                        if word.is_err() {
                             break;
                         }
                     }
@@ -348,25 +392,32 @@ impl Hub {
                         let (Some(host), Some(hub)) = (weak.upgrade(), me.upgrade()) else {
                             break;
                         };
-                        hub.settings_moved(&*host).await;
+                        ended.extend(hub.settings_moved(&*host).await);
                         continue;
                     }
                 }
-                // read before the list is: the projects then follow this one or a later one
-                let generation = *changes.borrow_and_update();
                 let (Some(host), Some(hub)) = (weak.upgrade(), me.upgrade()) else {
                     break;
                 };
+                // read before the list is: the projects then follow this one or a later one
+                let generation = *generations.borrow();
+                if std::mem::replace(&mut last, generation) == generation {
+                    // the same list, and a look has an answer again: only what waited for that goes on
+                    hub.list_answers().await;
+                    for (id, root) in std::mem::take(&mut ended) {
+                        if !hub.follows(&*host, &id, &root, "the deny-list").await {
+                            ended.push((id, root));
+                        }
+                    }
+                    hub.delete_refused(&*host).await;
+                    continue;
+                }
                 // a list that changed can deny a path that has an overlay vector: they all go, and the next query makes
                 // those of the paths that the list allows
                 hub.meaning.retain(|_, _| false);
                 hub.held.clear();
                 // of the change itself, with no look: a disk that is slow now must not end each project
-                let stopped = || {
-                    let state = hub.dirs().map(|dirs| dirs.deny.state());
-                    !matches!(state, Ok(DenyState::InForce | DenyState::Bypassed(..)))
-                };
-                if stopped() {
+                if hub.has_no_list() {
                     let why = Some(Reopen::DenyListMoved);
                     ended.extend(close_all(&hub.projects, Some(host), why).await);
                     followed.send_replace(generation);
@@ -376,18 +427,9 @@ impl Hub {
                 let mut projects: Vec<_> = open.map(|(id, root, _)| (id, root)).collect();
                 projects.append(&mut ended);
                 for (id, root) in projects {
-                    // a root that the list refuses now is closed, and the error is the next question's
-                    let open = hub.project(&*host, &root).await;
-                    let no_look = |e: &Error| e.code == ErrorCode::Unavailable;
-                    if open.as_ref().is_err_and(|e| no_look(e) || stopped()) {
-                        // the next change tells it: the list is right again, or a look has an answer again
+                    if !hub.follows(&*host, &id, &root, "the deny-list").await {
                         ended.push((id, root));
-                        continue;
                     }
-                    if let Err(e) = &open {
-                        not_opened(&*host, &id, &root, e).await;
-                    }
-                    annall::done(open, "search: a project follows the deny-list");
                 }
                 hub.delete_refused(&*host).await;
                 followed.send_replace(generation);
@@ -395,22 +437,69 @@ impl Hub {
         });
     }
 
+    /// Whether no list says what the user keeps out, as the last look saw it.
+    fn has_no_list(&self) -> bool {
+        let state = self.dirs().map(|dirs| dirs.deny.state());
+        !matches!(state, Ok(DenyState::InForce | DenyState::Bypassed(..)))
+    }
+
+    /// The project ID at ROOT follows WHAT, which changed: it stays open, or it opens again. False when there is no list to
+    /// open it under: it has ended then, so that nothing goes on with the rows of before, and it waits for a list.
+    async fn follows(&self, host: &dyn Host, id: &str, root: &Path, what: &str) -> bool {
+        // a root that the list refuses now is closed, and the error is the next question's
+        let e = match self.project_asked(host, root, false, None).await {
+            Ok(_) => return true,
+            Err(NotOpen::Failed(e)) if !self.has_no_list() => e,
+            Err(e) => {
+                if let Some(slot) = self.projects.find(id) {
+                    let host = self.host();
+                    let ends = slot.turn(move |open| async move {
+                        if let Some(o) = open {
+                            end(host.as_deref(), o, Some(Reopen::DenyListMoved)).await;
+                        }
+                        (None, ())
+                    });
+                    annall::done(ends.await, "search: a project ends for the want of a list");
+                }
+                tracing::debug!(id, "search: a project waits: {}", Error::from(e).message);
+                return false;
+            }
+        };
+        not_opened(host, id, root, &e).await;
+        tracing::warn!("search: a project cannot follow {what}: {}", e.message);
+        true
+    }
+
+    /// Each open project hears that a look has an answer again.
+    async fn list_answers(&self) {
+        for slot in self.projects.all() {
+            let told = slot.turn(|open| async move {
+                if let Some(o) = &open {
+                    o.project.list_answers();
+                }
+                (open, ())
+            });
+            annall::done(told.await, "search: a project hears of the deny-list");
+        }
+    }
+
     /// Opens again each open project whose settings say something else now, so what they keep out leaves its index with no
-    /// question asked. A project whose settings cannot be read stays as it is, and its next question is the error.
-    async fn settings_moved(&self, host: &dyn Host) {
+    /// question asked. A project whose settings cannot be read stays as it is, and its next question is the error. The ones
+    /// that ended and wait for a list ([`Hub::follows`]).
+    async fn settings_moved(&self, host: &dyn Host) -> Vec<(String, PathBuf)> {
+        let mut ended = Vec::new();
         for (id, root, said) in self.each_open().await {
             match OfProject::at(host, &root).await {
                 Ok((_, now)) if now == said => {}
                 Ok(_) => {
-                    let open = self.project(host, &root).await;
-                    if let Err(e) = &open {
-                        not_opened(host, &id, &root, e).await;
+                    if !self.follows(host, &id, &root, "its settings").await {
+                        ended.push((id, root));
                     }
-                    annall::done(open, "search: a project follows its settings");
                 }
                 Err(e) => tracing::warn!("search: a project keeps its rules: {}", e.message),
             }
         }
+        ended
     }
 
     /// Deletes the index of each project whose root the user's list refuses, open or not. Only the list without a problem says
@@ -468,7 +557,7 @@ pub(super) async fn refuses(list: &Arc<DenyList>, root: &Path) -> bool {
     matches!(verdict, Ok(RootVerdict::Denied { .. }))
 }
 
-/// Whether the change from the list that O was opened under to NOW can touch a file of O: its checkout, the checkout of
+/// Whether the change from the list that the rows of O hold to, to NOW, can touch a file of O: its checkout, the checkout of
 /// its base, or one of its worktrees.
 pub(super) async fn touched(o: &Open, now: &DenyList) -> bool {
     let mut roots: Vec<PathBuf> = vec![
@@ -480,7 +569,8 @@ pub(super) async fn touched(o: &Open, now: &DenyList) -> bool {
         // the worktrees are not known, so the change may touch one
         Err(_) => return true,
     }
-    roots.iter().any(|r: &PathBuf| now.moved_under(&o.deny, r))
+    let judged = o.project.judged();
+    roots.iter().any(|r: &PathBuf| now.moved_under(&judged, r))
 }
 
 /// Whether REL under ROOT, canonical, may be named in an answer. Asks the disk only for a path that an entry of LIST is
