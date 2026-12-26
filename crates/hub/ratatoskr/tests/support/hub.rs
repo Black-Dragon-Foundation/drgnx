@@ -101,17 +101,6 @@ impl Root {
     }
 }
 
-/// The text of every `.jsonl` log under the state folder of the root at ROOT: the hub's and its services'.
-pub(super) fn logs_of(b: &saman::Blocking, root: &Path) -> String {
-    let mut files = Vec::new();
-    files_under(b, &root.join("s"), 6, &mut files);
-    files
-        .iter()
-        .filter(|f| f.extension().is_some_and(|e| e == "jsonl"))
-        .filter_map(|f| eitri::fs::read_to_string(b, f).ok())
-        .collect()
-}
-
 /// The first line of the stall file FILE that says a stall (it holds `stalled:`; the others are details).
 pub fn stalled_in(b: &saman::Blocking, file: &Path) -> Option<String> {
     eitri::fs::read_to_string(b, file)
@@ -161,7 +150,7 @@ fn quote(b: &saman::Blocking, path: &Path, tail_lines: Option<usize>) -> String 
 }
 
 /// Every file under DIR, at most DEPTH folders down.
-fn files_under(b: &saman::Blocking, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+pub(super) fn files_under(b: &saman::Blocking, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = eitri::fs::read_dir(b, dir) else {
         return;
     };
