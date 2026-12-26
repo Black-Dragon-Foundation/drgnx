@@ -257,6 +257,17 @@ mod tests {
         }
     }
 
+    /// [D] `setup io` reads this machine's own mount table: a folder on no disk is refused for that, and not because the
+    /// table was not read (`/proc/self` is a link). It writes nothing.
+    #[test]
+    fn setup_reads_the_machines_own_mount_table() {
+        saman::entry(|b| {
+            let e = setup_system(b, Path::new("/proc")).unwrap_err().to_string();
+            assert!(e.contains("/proc is on no block device"), "{e}");
+        })
+        .unwrap();
+    }
+
     /// [D] pure (fixture files) (Task 10b): the disk under a path is found through the mount table (the longest mount
     /// point) and the partition's parent; a tmpfs has none.
     #[test]

@@ -1411,6 +1411,8 @@ pub(crate) fn rollback(conn: &Connection) {
 }
 
 #[cfg(test)]
+mod full_queue_tests;
+#[cfg(test)]
 mod tests {
     /// The store thread says what it runs now: the place its request was asked from and how long it has run; idle
     /// when nothing runs.

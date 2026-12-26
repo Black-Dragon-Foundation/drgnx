@@ -178,7 +178,8 @@ pub(super) fn dry(
         return Ok(None);
     };
     let id = req.meta.r.run_id();
-    let mut caps = super::linux::job_caps(req.guard_mib, image(req)?, req.pins.clone());
+    let its = image(req.image.as_deref(), &run.image)?;
+    let mut caps = super::linux::job_caps(req.guard_mib, its, req.pins.clone());
     let what = match beside {
         Some(_) => What::Beside {
             overlay: jord::linux::overlay::at(&req.dir, "units"),
@@ -206,9 +207,31 @@ pub(super) fn dry(
     Ok(Some(words.collect()))
 }
 
-/// The image of a container job, or the refusal of a job that has none.
-pub(super) fn image(req: &LaunchReq) -> villa::Result<String> {
-    req.image
-        .clone()
+/// The image of a container job whose `start` names IMAGE, or the refusal of a job that has none.
+pub(super) fn image(image: Option<&str>, _own: &podman::ImageRef) -> villa::Result<String> {
+    image
+        .map(str::to_string)
         .ok_or_else(|| villa::Error::invalid("a runner job is a container job: it needs an image"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use podman::ImageRef;
+
+    // [D] pure: a job whose toolchain is an image artifact runs in that image, so it needs no image of the machine's
+    // settings, and one that is set is not its image; any other job needs the one that its start names
+    #[test]
+    fn an_image_artifact_is_the_jobs_image_whatever_the_settings_name() {
+        let artifact = ImageRef::Id {
+            id: "sha256:0a1b".into(),
+            key: forseti::ArtifactKey("k".into()),
+            label: Some("k".into()),
+        };
+        let set = Some("registry.example/own@sha256:9f");
+        assert_eq!(image(None, &artifact).ok().as_deref(), Some("sha256:0a1b"));
+        assert_eq!(image(set, &artifact).ok().as_deref(), Some("sha256:0a1b"));
+        assert_eq!(image(set, &"job".into()).ok().as_deref(), set);
+        assert!(image(None, &"job".into()).is_err());
+    }
 }

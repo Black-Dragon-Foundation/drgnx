@@ -246,19 +246,7 @@ impl Platform for LinuxPlatform {
         wake: Box<dyn Fn() -> bool + Send>,
     ) -> villa::Result<()> {
         // the system file first; where the kernel refuses it, the runner's own cgroup (when it is delegated to us)
-        let text = eitri::read_string(b, Path::new("/proc/self/cgroup"), eitri::SMALL_FILE)
-            .unwrap_or_default();
-        let own: Vec<PathBuf> = text
-            .lines()
-            .find_map(|l| l.strip_prefix("0::"))
-            .map(|rel| {
-                vec![
-                    Path::new("/sys/fs/cgroup")
-                        .join(rel.trim().trim_start_matches('/'))
-                        .join(psi::CGROUP_MEMORY),
-                ]
-            })
-            .unwrap_or_default();
+        let own = own_memory_pressure(b);
         let work = self.probe.slice_dir(&format!("{SLICE_ROOT}-work.slice"));
         let users = ["app.slice", "session.slice"].map(|s| self.probe.manager.join(s));
         let mut triggers = vec![];
@@ -542,7 +530,7 @@ impl Platform for LinuxPlatform {
         }
         let image = match &plan {
             super::artifacts::Plan::Host { .. } => req.image.clone().unwrap_or_default(),
-            super::artifacts::Plan::Run(_) => container::image(req)?,
+            super::artifacts::Plan::Run(r) => container::image(req.image.as_deref(), &r.image)?,
         };
         if let Some(why) = jord::linux::confined::refusal(b) {
             return Err(villa::Error::refused(why));
@@ -1142,6 +1130,21 @@ impl Platform for LinuxPlatform {
     }
 }
 
+/// The memory pressure file of the runner's own cgroup; none where the kernel says no cgroup.
+fn own_memory_pressure(b: &saman::Blocking) -> Vec<PathBuf> {
+    let text = eitri::read_string(b, Path::new("/proc/self/cgroup"), eitri::SMALL_FILE)
+        .unwrap_or_default();
+    text.lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .map(|rel| {
+            Path::new("/sys/fs/cgroup")
+                .join(rel.trim().trim_start_matches('/'))
+                .join(psi::CGROUP_MEMORY)
+        })
+        .into_iter()
+        .collect()
+}
+
 /// The processes in the cgroup DIR and the cgroups under it (DEPTH levels) whose program is named COMM (`PROC_ROOT/<pid>/comm`).
 /// An attempt's nonce: the shim sends it back, so only this attempt's container is taken. The hasher's keys are random per
 /// process and per instance, which is all a nonce needs here (it names an attempt, it guards nothing secret).
@@ -1337,6 +1340,19 @@ pub(super) fn native_platform(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // [D] the pressure trigger falls back to the runner's own cgroup where the kernel refuses the machine's file: the cgroup
+    // is read from this process's own entry in /proc, which is a link
+    #[test]
+    fn the_runners_own_cgroup_is_found() {
+        saman::entry(|b| {
+            let own = own_memory_pressure(b);
+            assert_eq!(own.len(), 1, "{own:?}");
+            assert!(own[0].starts_with("/sys/fs/cgroup"), "{own:?}");
+            assert!(own[0].ends_with(psi::CGROUP_MEMORY), "{own:?}");
+        })
+        .unwrap();
+    }
 
     // [D] (a stand-in for podman; a job runs `--pull=never`) an image that the runner does not have refuses the start with the
     // image, the runner and what to do; a podman that gives no answer refuses it too, and an image that is there starts

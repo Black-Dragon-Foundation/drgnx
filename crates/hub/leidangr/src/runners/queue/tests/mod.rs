@@ -1,6 +1,7 @@
 use super::*;
 
 mod artifact_copies;
+mod attempt_logs;
 mod build_results;
 mod busy_hold;
 mod canary_hold;
@@ -160,8 +161,7 @@ fn one_slot_runner(b2: &saman::Blocking, dir: &std::path::Path) -> LocalRunner {
     })
 }
 
-/// [`crate::runners::here::start`] as a step on a thread of its own (the test's runtime is the step's, so the
-/// supervisor starts there).
+/// [`crate::runners::here::start`] as a step on a thread of its own, on the test's runtime.
 fn start_here(
     b2: &saman::Blocking,
     q: &Arc<Queue>,

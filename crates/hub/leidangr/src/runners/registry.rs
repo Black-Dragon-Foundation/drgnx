@@ -2222,6 +2222,8 @@ mod tests {
         /// The transport's [`Budgeted::slow_probe`]; only the rows of `probe_end` that need the test hooks set it.
         #[cfg(feature = "test-hooks")]
         slow_probe: Arc<Mutex<Option<u32>>>,
+        /// The transport's [`Budgeted::refused_serve`].
+        refused_serve: Arc<Mutex<Option<super::budgeted::Refused>>>,
         _pump: crate::clock::Spawned<()>,
         _dir: tempfile::TempDir,
         /// The stop tree of the registry's owners; strict, and the last field: the registry's drop asks its owners first.
@@ -2290,6 +2292,7 @@ mod tests {
         let keys = Arc::new(Mutex::new(None));
         let (serve_end, refuse) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
         let slow_probe = Arc::new(Mutex::new(None));
+        let refused_serve = Arc::new(Mutex::new(None));
         let reg = Registry::new(Cfg {
             transport: Arc::new(Budgeted {
                 budget: Arc::new(tokio::sync::Semaphore::new(3)),
@@ -2303,6 +2306,7 @@ mod tests {
                 serve_end: serve_end.clone(),
                 refuse: refuse.clone(),
                 slow_probe: slow_probe.clone(),
+                refused_serve: refused_serve.clone(),
             }),
             store: store.clone(),
             queue: q.clone(),
@@ -2337,6 +2341,7 @@ mod tests {
             refuse,
             #[cfg(feature = "test-hooks")]
             slow_probe,
+            refused_serve,
             _pump: pump,
             _dir: dir,
         }

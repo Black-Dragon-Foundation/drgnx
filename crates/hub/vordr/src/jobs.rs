@@ -16,6 +16,7 @@ use std::ops::Range;
 use forseti::Canon;
 use toml_edit::{Document, Item, TableLike, Value};
 
+mod defaults;
 mod flags;
 mod output;
 mod refusal;

@@ -334,6 +334,34 @@ mod tests {
         assert!(!alive(0) && !alive(u32::MAX), "not pids");
     }
 
+    // a hub that ended and that nobody has waited for yet runs no more: the wait for its end is over
+    #[test]
+    fn a_zombie_is_no_process() {
+        use stofn::proc::{Command, Io};
+        saman::entry(|b| {
+            let mut child = Command::new("true")
+                .spawn(b, Io::Null, Io::Null, Io::Null)
+                .unwrap();
+            let pid = child.id();
+            ended(pid);
+            assert!(!alive(pid), "ended, not reaped");
+            child.wait().unwrap();
+            assert!(!alive(pid));
+        })
+        .unwrap();
+    }
+
+    /// Waits until the child PID ended, and leaves it as it is: from then on it is a zombie.
+    fn ended(pid: u32) {
+        use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+        let pid = Pid::from_raw(pid as i32).unwrap();
+        waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        )
+        .unwrap();
+    }
+
     /// A lock directory an older hub left (a plain directory at the lock's path) is never taken over or judged: the
     /// lock cannot be opened, and nothing there is touched.
     #[test]

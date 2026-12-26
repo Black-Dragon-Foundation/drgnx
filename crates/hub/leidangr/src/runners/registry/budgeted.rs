@@ -34,6 +34,16 @@ pub(super) struct Budgeted {
     pub(super) refuse: Arc<Mutex<Option<String>>>,
     /// The next `probe` is slow: its answer comes with this many pings after it (none: at once).
     pub(super) slow_probe: Arc<Mutex<Option<u32>>>,
+    /// The next `serve` does not start: it says why in this way and ends (none: it starts).
+    pub(super) refused_serve: Arc<Mutex<Option<Refused>>>,
+}
+
+/// How a `serve` that does not start says why.
+pub(super) enum Refused {
+    /// On its standard error, as a `serve` whose folder another one holds.
+    Stderr(&'static str),
+    /// With a `bye`, as a `serve` that another hub asks for.
+    Bye(&'static str),
 }
 
 /// A `serve` that takes its time to end: it says that its input ended, and ends once it is let go.
@@ -98,6 +108,7 @@ impl Transport for Budgeted {
             let (p1, p2) = (p.split(1).unwrap(), p.split(1).unwrap());
             let (hub_tx, mut serve_rx) = tokio::io::duplex(1 << 16);
             let (mut serve_tx, hub_rx) = tokio::io::duplex(1 << 16);
+            let mut err: Option<Reader> = None;
             if r.remote.control.first().is_some_and(|c| c == "sh") {
                 // a shell: it reads its input to the end, then prints its exit code as `wrapped` has it print
                 let fail = saman::lock(&self.sh_fail).clone();
@@ -124,6 +135,22 @@ impl Transport for Budgeted {
                     annall::done(serve_tx.write_all(text.as_bytes()).await, "test sh");
                     annall::done(serve_tx.shutdown().await, "test sh");
                 }));
+            } else if let Some(refused) = saman::lock(&self.refused_serve).take() {
+                let said = match refused {
+                    Refused::Stderr(why) => {
+                        err = Some(Box::new(why.as_bytes()));
+                        vec![]
+                    }
+                    Refused::Bye(why) => {
+                        let mut w = FrameWriter::new(Vec::new());
+                        w.write(&Frame::Bye { why: why.into() }).unwrap();
+                        w.into_inner()
+                    }
+                };
+                drop(crate::clock::spawn("test:serve", async move {
+                    annall::done(serve_tx.write_all(&said).await, "test serve");
+                    drop((serve_rx, serve_tx));
+                }));
             } else {
                 let (end, slow) = (self.serve_end.clone(), self.slow_probe.clone());
                 drop(crate::clock::spawn(
@@ -143,8 +170,10 @@ impl Transport for Budgeted {
                 let (tx, rx) = tokio::io::duplex(1 << 16);
                 Channel::new(Box::new(Pipe(tx)), Box::new(Held::new(rx, p)))
             };
+            let mut control = Channel::new(Box::new(Pipe(hub_tx)), Box::new(Held::new(hub_rx, p1)));
+            control.err = err;
             Ok(Channels {
-                control: Channel::new(Box::new(Pipe(hub_tx)), Box::new(Held::new(hub_rx, p1))),
+                control,
                 bulk_in: bulk(p2),
                 bulk_out: bulk(p),
             })

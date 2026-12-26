@@ -1975,14 +1975,22 @@ fn an_active_image_artifacts_image_is_live() {
     .unwrap();
 }
 
-/// [D] The `disk` frame at hello carries the disk (free, total, the quota, btrfs's unallocated), the use per kind and
-/// every item; the next is the whole set again (the hub replaces its list; the runner keeps no list of what it sent).
+/// [D] The `disk` frame at hello carries the disk (free, total, the quota, btrfs's unallocated, which is the figure of the
+/// runner folder's own reading), the use per kind and
 #[test]
 fn the_disk_report_carries_classes_and_the_whole_item_set() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _) = serve(b, d.path());
         saman::lock(&calls).quota_gb = Some(100);
+        saman::lock(&calls).fs = vec![forseti::disk::FsReading {
+            fstype: "btrfs".into(),
+            btrfs: Some(forseti::disk::Btrfs {
+                unallocated: 7 * GB,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
         put(b, d.path(), "artifacts/x", ItemKind::Artifact, 0);
         put(b, d.path(), "outputs/y", ItemKind::Output, 0);
         hello(b, &mut s);
@@ -1998,7 +2006,7 @@ fn the_disk_report_carries_classes_and_the_whole_item_set() {
         let r = report(out.take());
         assert_eq!((r.free, r.total), (500 * GB, 1000 * GB));
         assert_eq!(r.quota, Some(100 * GB));
-        assert_eq!(r.btrfs_unallocated, Some(3 * GB));
+        assert_eq!(r.btrfs_unallocated, Some(7 * GB));
         assert_eq!(r.ours, 2 * GB);
         let kinds: Vec<(ItemKind, u32, u64)> = r
             .classes
@@ -2437,6 +2445,7 @@ fn the_disk_report_carries_the_filesystems_and_the_storage_kind() {
             })
             .expect("a disk frame");
         assert_eq!(r.fs.len(), 1);
+        assert_eq!(r.btrfs_unallocated, None, "no btrfs, no figure");
         assert_eq!(
             (r.fs[0].mount.as_str(), r.fs[0].fstype.as_str()),
             ("/srv", "xfs")

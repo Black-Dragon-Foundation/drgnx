@@ -108,6 +108,35 @@ fn the_machine_block_shows_the_pool() {
     .unwrap();
 }
 
+/// [D] pure: a btrfs that has little unallocated space is told, and no job waits for it (the rule that would hold one is
+/// off), so the line says no job waits
+#[test]
+fn the_machine_block_says_what_btrfs_has_and_no_wait_that_is_not_there() {
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            q.core(|st| {
+                let report = forseti::disk::DiskReport {
+                    free: 500_000_000_000,
+                    total: 1_000_000_000_000,
+                    btrfs_unallocated: Some(5 << 29),
+                    ..Default::default()
+                };
+                st.disk.report(LOCAL, &report, 100)
+            });
+            let block = q.machine_block_on_owner(200);
+            let local = block.iter().find(|l| l.name == LOCAL).unwrap();
+            let said = local.notes.join("\n");
+            assert!(said.contains("2.5 GiB unallocated"), "{said}");
+            assert!(!forseti::disk::SPACE_RULES_ACT);
+            assert!(!said.contains("wait"), "{said}");
+        })
+        .unwrap();
+    })
+    .unwrap();
+}
+
 /// [D] pure (Task 39): a running job's graph has the caches and artifacts it uses and the output folders it holds,
 /// and an eviction order not yet answered `evicts` each item it names
 #[test]

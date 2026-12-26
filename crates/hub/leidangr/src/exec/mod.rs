@@ -2301,7 +2301,11 @@ pub async fn wait_gone(pid: i32, start_time: u64) {
             return;
         }
     }
-    // no pidfd to wait on (not Linux, or the kernel gave none): another process's end raises no event here
+    looked_gone(pid, start_time).await;
+}
+
+/// [`wait_gone`] with no pidfd to wait on (not Linux, or the kernel gave none): another process's end raises no event here.
+async fn looked_gone(pid: i32, start_time: u64) {
     let mut look = stund::Schedule::every(
         "a process's end, where no pidfd can be had",
         Duration::from_millis(100),

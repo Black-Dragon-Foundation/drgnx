@@ -1317,6 +1317,28 @@ mod tests {
         (0..=to_ms).flat_map(|t| e.tick(b, t)).collect()
     }
 
+    /// [D] pure (a fixture tree with the kernel's own shape): `/proc/net` is a link into the reader's own process folder, and
+    /// the machine's network is read through it.
+    #[test]
+    fn the_network_is_read_where_proc_net_is_a_link() {
+        saman::entry(|b| {
+            let t = Tree::new(b);
+            eitri::fs::rename(b, t.path("proc/net"), t.path("proc/self-net")).unwrap();
+            eitri::fs::symlink(b, "self-net", t.path("proc/net")).unwrap();
+            let mut e = t.engine(Rates::default());
+            e.watch(1, Level::Runner, vec![], 1000, 0);
+            let first = e.tick(b, 0);
+            let second = e.tick(b, 2000);
+            let all: Vec<Out> = first.into_iter().chain(second).collect();
+            let seen: Vec<String> = values(&all, Level::Runner, "runner")
+                .into_iter()
+                .flat_map(|(_, v)| v.into_keys())
+                .collect();
+            assert!(seen.iter().any(|k| k == "net_rx_mibs"), "{seen:?}");
+        })
+        .unwrap();
+    }
+
     /// [D] pure (a fixture tree): the sampler reads the machine's series, a slot's and a job's from files, a rate
     /// from two readings (CPU seconds over seconds, bytes over seconds), a level from one.
     #[test]
