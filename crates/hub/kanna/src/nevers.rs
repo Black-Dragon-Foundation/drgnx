@@ -403,7 +403,7 @@ mod tests {
     use gleipnir::net::host::parse_target;
     use gleipnir::net::policy::{Judgement, PrivateGrant, PrivateTarget, RefuseWhy, WebCtx, judge};
     use saman::tree::{Mode, Tree};
-    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::SeqCst};
 
     // [D] this host: the first read of the interfaces changes the empty set, and a subscriber hears it once (the runners'
     // redial wakes on it); a subscriber made after it hears nothing until the next change
