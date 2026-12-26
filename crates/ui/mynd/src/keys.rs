@@ -112,7 +112,7 @@ impl Documents {
     }
 
     /// The list in the group of block B (a field, say), in B's own document: the list that B's keys drive.
-    fn group_list(&self, b: BlockId) -> Option<BlockId> {
+    pub(crate) fn group_list(&self, b: BlockId) -> Option<BlockId> {
         let n = self.tree.get(b)?;
         let group = n.mods.group.as_ref()?;
         let root = self.instance(n.key.instance)?.root;

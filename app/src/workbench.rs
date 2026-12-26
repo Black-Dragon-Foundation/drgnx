@@ -365,6 +365,10 @@ impl App {
         // the pointer is in the window's logical px; the documents lay out in zoomed ones
         let k = scale.output / scale.effective();
         let at = (Lp(at.0 * k), Lp(at.1 * k));
+        // the palette lies over the window: a click outside it closes it and runs nothing below
+        if self.palette_mode(os).is_some() && self.docs.docs().hit(os, at).is_none() {
+            return self.palette_close(os);
+        }
         // a command waits for a file (the palette's choice): a click on a lit row gives it, the next `App::run_palette`
         // runs it; any other click ends the pick. The window's own buttons work as always.
         if self.docs.docs().picking().is_some() {
@@ -393,10 +397,19 @@ impl App {
             }
             return self.all_dirty();
         }
+        // the click sets the focus and the selection, then gives its command
+        let moved = self.docs.documents().click_focus(&mut self.engine, os, at);
         let Some((cmd, arg)) = self.docs.docs().press_at(os, at) else {
-            return Changed::Nothing;
+            return if moved {
+                self.all_dirty()
+            } else {
+                Changed::Nothing
+            };
         };
-        self.press(os, &format!("{cmd}"), arg)
+        match self.press(os, &format!("{cmd}"), arg) {
+            Changed::Nothing if moved => self.all_dirty(),
+            got => got,
+        }
     }
 
     /// The command ID of a click on object ARG in OS window OS.

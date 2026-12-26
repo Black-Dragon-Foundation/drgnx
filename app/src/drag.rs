@@ -137,6 +137,10 @@ impl App {
     /// The primary button went down at AT in window OS: a press on a tab or a divider may become a drag.
     pub fn pointer_press(&mut self, os: u64, at: (f32, f32)) {
         self.active_drag = None;
+        // the palette lies over the window: nothing under it is dragged
+        if self.palette.at == Some(os) {
+            return;
+        }
         let Some(&w) = self.wins.get(&os) else { return };
         let over = self.over(os, at);
         let cards = self.card_rects(os);

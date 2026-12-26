@@ -456,6 +456,9 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   request (`Ask`) with one typed answer (chosen, cancelled, unavailable with the reason). `app::chooser` owns the one
   open request: the run loop takes it, gets the window's `xdg_foreign` handle and awaits it on the work pool; the answer
   is a message. A window that closes ends its request.
+- A pointer and a focus have one path, in `mynd`: `Documents::click_focus` sets the focus and the selection of a click,
+  and `press_at` gives its command. An overlay (`Documents::open_overlay`) keeps the pointer and Tab inside it and gives
+  the focus back when it closes; the palette is one, and a click outside closes it and runs nothing below.
 - A user's command has one door, `App::run_id` (the palette's choice, a chord, a click). A command that fails is one
   notice and never an error of the run loop. A command is `Exposure::Palette` only when the app runs it with no
   argument, or with a `path` that the palette's pick gives.

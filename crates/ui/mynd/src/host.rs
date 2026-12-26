@@ -351,6 +351,7 @@ impl Documents {
         let Some(x) = self.instances.get_mut(i.0 as usize).and_then(Option::take) else {
             return;
         };
+        self.end_overlay(i);
         self.drop_blocks(e, x.root);
         e.drop_slab(x.slab);
     }

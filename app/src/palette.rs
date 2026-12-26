@@ -428,8 +428,6 @@ impl App {
                 tracing::warn!("the palette could not be opened: {e}");
                 return Changed::Nothing;
             }
-            // the field takes the focus at the next frame
-            self.docs.documents().clear_focus(os);
         }
         self.palette.at = Some(os);
         self.all_dirty()
@@ -441,7 +439,6 @@ impl App {
             return Changed::Nothing;
         }
         self.docs.close_palette(&mut self.engine, os);
-        self.docs.documents().clear_focus(os);
         self.palette.at = None;
         self.all_dirty()
     }

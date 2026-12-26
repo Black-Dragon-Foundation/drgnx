@@ -11,6 +11,9 @@ a field and a list.
 | `Enter` | runs the selected row (the first one when none is selected) |
 | `Esc` | closes the card |
 
+A click outside the card closes it too, and does nothing else. While the card is open, Tab stays in it, and the focus
+goes back to where it was when it closes.
+
 The start page has an "All commands" row that opens the palette too.
 
 ## Commands

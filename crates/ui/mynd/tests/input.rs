@@ -222,6 +222,58 @@ fn tab_order_is_document_order() {
     .unwrap();
 }
 
+/// An overlay keeps the pointer and Tab inside it, and gives back the focus it took when it closes.
+#[test]
+fn an_overlay_keeps_tab_and_pointer_and_gives_the_focus_back() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let ids = Rc::new(Cell::new([None::<BlockId>; 2]));
+        let out = ids.clone();
+        let mut docs = Documents::new();
+        docs.register("under", move |ui, _| {
+            let a = ui.state("a", String::new());
+            ui.column(|ui| {
+                let mut got = out.get();
+                got[0] = Some(ui.input(a).label("Under").id());
+                out.set(got);
+            });
+            Ok(())
+        });
+        let out = ids.clone();
+        docs.register("over", move |ui, _| {
+            let a = ui.state("a", String::new());
+            ui.column(|ui| {
+                let mut got = out.get();
+                got[1] = Some(ui.input(a).label("Over").id());
+                out.set(got);
+            });
+            Ok(())
+        });
+        let under = docs
+            .open(&mut e, "under", Args::new(), at(400.0, 300.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[under]);
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        let taken = docs.focused(1);
+        let over = docs
+            .open(&mut e, "over", Args::new(), at(100.0, 50.0))
+            .expect("open");
+        docs.open_overlay(1, over);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[under, over]);
+        let [_, inner] = ids.get();
+        for _ in 0..2 {
+            docs.key(b2, &mut e, 1, key(Named::Tab));
+            assert_eq!(docs.focused(1), inner, "Tab stays in the overlay");
+        }
+        // a point of the window that only the document under covers: nothing is there while the overlay is open
+        assert!(docs.hit(1, (Lp(300.0), Lp(200.0))).is_none());
+        docs.close(&mut e, over);
+        assert_eq!(docs.focused(1), taken, "the focus comes back");
+        assert!(docs.hit(1, (Lp(300.0), Lp(200.0))).is_some());
+    })
+    .unwrap();
+}
 /// The plan's `focus_is_File_selects_a_binding`, in snake case (rustc's `non_snake_case`).
 #[test]
 fn focus_is_file_selects_a_binding() {

@@ -78,6 +78,15 @@ pub(crate) struct Input {
     pub picked: Option<AnyObj>,
     /// The block under each window's pointer that a click runs something on.
     pub hover: HashMap<u64, BlockId>,
+    /// The overlay over each window: while it is open, the window's pointer and focus stay inside it.
+    pub overlay: HashMap<u64, Overlay>,
+}
+
+/// An open overlay: its instance, and the focus it took, which comes back when it closes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Overlay {
+    pub instance: crate::block::InstanceId,
+    pub back: Option<BlockId>,
 }
 
 /// A press not yet released.
@@ -209,6 +218,47 @@ impl Documents {
             None => self.inp.hover.remove(&window),
         };
         old != over
+    }
+
+    /// A primary click at AT in window WINDOW sets the focus and the selection (the command it runs is the app's:
+    /// [`Documents::press_at`]): a row of a list is selected and the list takes the focus, unless the field that drives
+    /// that list has it; else the innermost block that takes the focus gets it. Whether anything changed.
+    pub fn click_focus(&mut self, e: &mut Engine, window: u64, at: (Lp, Lp)) -> bool {
+        let Some(h) = self.hit(window, at) else {
+            return false;
+        };
+        let row = h
+            .blocks
+            .iter()
+            .find_map(|l| match &self.tree.get(*l)?.kind {
+                Kind::Each {
+                    windowed: true,
+                    items,
+                    ..
+                } => items
+                    .iter()
+                    .find(|(_, row)| h.blocks.contains(row))
+                    .map(|(key, _)| (*l, *key)),
+                _ => None,
+            });
+        let before = self.focused(window);
+        let mut changed = false;
+        let target = match row {
+            Some((list, key)) => {
+                changed |= self.selection(e, list) != Some(key);
+                self.select(list, key);
+                let driven = before.is_some_and(|f| self.group_list(f) == Some(list));
+                if driven { None } else { Some(list) }
+            }
+            None => h.blocks.iter().copied().find(|b| self.focusable(*b)),
+        };
+        if let Some(t) = target
+            && before != Some(t)
+        {
+            self.inp.focus.insert(window, t);
+            changed = true;
+        }
+        changed
     }
 
     /// The command a click at AT in window WINDOW runs, and its object: the innermost button, or block that says what a

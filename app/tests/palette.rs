@@ -279,6 +279,21 @@ fn a_title_that_starts_with_what_is_typed_ranks_first(b) {
     (app, rt)
 }
 
+fn a_click_outside_the_palette_closes_it_and_runs_nothing_below(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    key(&mut app, b, W, named(Named::F(1)));
+    // the close button of the title row lies under the palette's window: it does not run
+    let got = click(&mut app, b, W, (1419.0, 19.0));
+    assert_eq!(app.palette_mode(W), None);
+    assert_ne!(got, Changed::Shell);
+    assert!(app.take_shell_acts().is_empty());
+    // the next click runs it
+    assert_eq!(click(&mut app, b, W, (1419.0, 19.0)), Changed::Shell);
+    (app, rt)
+}
+
 fn open_folder_asks_the_desktops_chooser_once_and_opens_what_it_answers(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();

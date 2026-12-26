@@ -66,8 +66,10 @@ impl App {
         // 2. the documents: Tab, a list's keys, a field's keys, Enter on a field of a list's group
         let handled = self.docs.documents().key(b, &mut self.engine, os, ev);
         if handled == Handled::Yes {
-            // what a row's command wrote (the palette's choice) is done now, as the run loop does after a step
+            // what a row's command wrote (the palette's choice, a file's intent) is done now, as the run loop does after
+            // a step
             let out = self.all_dirty();
+            self.do_intents(os);
             return match self.run_palette(b) {
                 Changed::Nothing => out,
                 c => c,

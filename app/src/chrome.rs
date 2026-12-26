@@ -597,6 +597,7 @@ impl ChromeDocs {
                 rect: palette_rect(size),
             },
         )?;
+        self.docs.open_overlay(w, i);
         if let Some(o) = self.open.get_mut(&w) {
             o.palette = Some(i);
         }

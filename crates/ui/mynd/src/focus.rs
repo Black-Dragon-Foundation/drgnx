@@ -2,8 +2,9 @@
 //! lists, presentations with a default command) that the last frame placed; the focus ring is a decoration of the
 //! focused block.
 
-use crate::block::{BlockId, BlockName, Kind};
+use crate::block::{BlockId, BlockName, InstanceId, Kind};
 use crate::host::Documents;
+use crate::input::Overlay;
 
 impl Documents {
     /// Window WINDOW's focused block.
@@ -45,6 +46,44 @@ impl Documents {
     /// Window WINDOW has no focus now (a document that opens on top says its own autofocus block takes it).
     pub fn clear_focus(&mut self, window: u64) {
         self.inp.focus.remove(&window);
+    }
+
+    /// Instance I is the overlay over window WINDOW: the pointer and Tab stay inside it, and the focus it takes comes
+    /// back when it closes ([`Documents::close`]).
+    pub fn open_overlay(&mut self, window: u64, i: InstanceId) {
+        let back = self.focused(window);
+        self.inp.focus.remove(&window);
+        self.inp.hover.remove(&window);
+        self.inp
+            .overlay
+            .insert(window, Overlay { instance: i, back });
+    }
+
+    /// Instance I closes: when it was an overlay, the focus it took comes back.
+    pub(crate) fn end_overlay(&mut self, i: InstanceId) {
+        let Some(window) = self
+            .inp
+            .overlay
+            .iter()
+            .find_map(|(w, o)| (o.instance == i).then_some(*w))
+        else {
+            return;
+        };
+        let Some(o) = self.inp.overlay.remove(&window) else {
+            return;
+        };
+        match o.back.filter(|b| self.tree.get(*b).is_some()) {
+            Some(b) => self.inp.focus.insert(window, b),
+            None => self.inp.focus.remove(&window),
+        };
+    }
+
+    /// Whether instance I is one the window WINDOW's pointer and Tab reach: any, or the overlay only.
+    pub(crate) fn reaches(&self, window: u64, i: usize) -> bool {
+        self.inp
+            .overlay
+            .get(&window)
+            .is_none_or(|o| o.instance.0 as usize == i)
     }
 
     /// Whether window WINDOW's focus is a text field: a typed character is its text, whatever else the character would do.
@@ -90,7 +129,9 @@ impl Documents {
         let order: Vec<BlockId> = self
             .instances
             .iter()
-            .flatten()
+            .enumerate()
+            .filter(|(i, _)| self.reaches(window, *i))
+            .filter_map(|(_, x)| x.as_ref())
             .filter(|x| x.at.window == window)
             .flat_map(|x| self.tree.subtree(x.root))
             .filter(|b| self.focusable(*b) && self.lay.placed.contains_key(b))

@@ -285,8 +285,11 @@ impl Documents {
     /// child that holds the point at each level (a child drawn later lies over an earlier one).
     pub fn hit(&self, window: u64, at: (Lp, Lp)) -> Option<Hit> {
         let holds = |b: BlockId| self.placed(b).is_some_and(|p| p.rect.contains(at));
-        for x in self.instances.iter().rev().flatten() {
-            if x.at.window != window || !holds(x.root) {
+        for (i, x) in self.instances.iter().enumerate().rev() {
+            let Some(x) = x else {
+                continue;
+            };
+            if !self.reaches(window, i) || x.at.window != window || !holds(x.root) {
                 continue;
             }
             let mut blocks = vec![x.root];
