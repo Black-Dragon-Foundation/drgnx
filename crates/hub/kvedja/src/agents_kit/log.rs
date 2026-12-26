@@ -16,6 +16,15 @@ pub fn path(state: &Path) -> PathBuf {
 /// The rule of a command that was allowed because the hub's answer was late.
 pub const LATE: &str = "allow-late";
 
+/// The event of a call of a drgnx tool: it is counted and never judged.
+pub const PRE_MCP: &str = "pre-mcp";
+
+/// The bridge's log, `<state>/hub/agents-bridge.jsonl`: one [`Call`] for each tool call an outside agent's bridge
+/// got an answer to.
+pub fn calls_path(state: &Path) -> PathBuf {
+    state.join("hub").join("agents-bridge.jsonl")
+}
+
 /// One judged command.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Entry {
@@ -52,15 +61,24 @@ pub const CMD_CHARS: usize = 400;
 
 /// Appends ENTRY to the log at PATH (its folder made when missing).
 pub fn append(b: &saman::Blocking, path: &Path, entry: &Entry) -> villa::Result<()> {
-    if let Some(dir) = path.parent() {
-        eitri::fs::create_dir_all(b, dir)?;
-    }
     let mut entry = entry.clone();
     if entry.cmd.chars().count() > CMD_CHARS {
         entry.cmd = entry.cmd.chars().take(CMD_CHARS).collect();
     }
-    let mut line = serde_json::to_string(&entry)
-        .map_err(|e| villa::Error::internal("the hook's log line does not write").with_source(e))?;
+    append_line(b, path, &entry)
+}
+
+/// Appends CALL to the bridge's log at PATH ([`calls_path`]).
+pub fn append_call(b: &saman::Blocking, path: &Path, call: &Call) -> villa::Result<()> {
+    append_line(b, path, call)
+}
+
+fn append_line(b: &saman::Blocking, path: &Path, value: &impl Serialize) -> villa::Result<()> {
+    if let Some(dir) = path.parent() {
+        eitri::fs::create_dir_all(b, dir)?;
+    }
+    let mut line = serde_json::to_string(value)
+        .map_err(|e| villa::Error::internal("the log line does not write").with_source(e))?;
     line.push('\n');
     let mut f = eitri::fs::append(b, path, true)?;
     f.write_all(line.as_bytes())?;
@@ -118,8 +136,35 @@ pub struct Call {
     pub failed: bool,
 }
 
-/// Counts the lines of the bridge's log CALLS into STATS, from SINCE_MS on.
-pub fn add_calls(_stats: &mut Stats, _calls: &str, _since_ms: Option<i64>) {}
+/// Counts the lines of the bridge's log CALLS into STATS, from SINCE_MS on. A line that does not read is skipped.
+pub fn add_calls(stats: &mut Stats, calls: &str, since_ms: Option<i64>) {
+    for c in calls
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Call>(l).ok())
+        .filter(|c| since_ms.is_none_or(|t| c.ts_ms >= t))
+    {
+        let name = match &c.op {
+            Some(op) => format!("{} {op}", c.tool),
+            None => c.tool,
+        };
+        let n = stats.ops.entry(name).or_default();
+        n.calls += 1;
+        n.errors += u64::from(c.failed);
+    }
+}
+
+/// The column of [`Uses`] that a call of this EVENT and TOOL is one of; `None`: it is not counted (a `post-` event is
+/// the same call again).
+fn column<'a>(uses: &'a mut Uses, event: &str, tool: Option<&str>) -> Option<&'a mut u64> {
+    match event {
+        PRE_MCP => Some(&mut uses.drgnx),
+        "pre-bash" | "pre-monitor" => Some(&mut uses.shell),
+        "pre-edit" => Some(&mut uses.edit),
+        "pre-grep" if tool == Some("Read") => Some(&mut uses.read),
+        "pre-grep" => Some(&mut uses.search),
+        _ => None,
+    }
+}
 
 /// The counts of the log TEXT from SINCE_MS on (all without it). A line that does not read is skipped.
 pub fn stats(text: &str, since_ms: Option<i64>) -> Stats {
@@ -129,6 +174,19 @@ pub fn stats(text: &str, since_ms: Option<i64>) -> Stats {
         .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
         .filter(|e| since_ms.is_none_or(|t| e.ts_ms >= t))
     {
+        let agent = match &e.agent_type {
+            Some(t) => format!("{}/{t}", e.kind),
+            None => e.kind.clone(),
+        };
+        let mut uses = s.callers.get(&agent).copied().unwrap_or_default();
+        if let Some(n) = column(&mut uses, &e.event, e.tool.as_deref()) {
+            *n += 1;
+            s.callers.insert(agent.clone(), uses);
+        }
+        // a drgnx call is counted, not judged
+        if e.event == PRE_MCP {
+            continue;
+        }
         s.judged += 1;
         if e.error.is_some() {
             s.errors += 1;
@@ -141,10 +199,6 @@ pub fn stats(text: &str, since_ms: Option<i64>) -> Stats {
         }
         s.refused += 1;
         *s.by_rule.entry(e.rule.clone()).or_default() += 1;
-        let agent = match &e.agent_type {
-            Some(t) => format!("{}/{t}", e.kind),
-            None => e.kind.clone(),
-        };
         *s.by_agent.entry(agent).or_default() += 1;
         if let Some(session) = &e.session {
             *s.by_session.entry(session.clone()).or_default() += 1;
@@ -172,6 +226,30 @@ pub fn render(stats: &Stats) -> String {
         out.push_str(&format!("{title}:\n"));
         for (name, n) in rows {
             out.push_str(&format!("  {n:>6}  {name}\n"));
+        }
+    }
+    if !stats.callers.is_empty() {
+        out.push_str("calls by agent (drgnx's tools and the built-in ones):\n");
+        for (name, u) in &stats.callers {
+            let all = u.drgnx + u.search + u.read + u.edit + u.shell;
+            out.push_str(&format!(
+                "  {name}: drgnx {}, search {}, read {}, edit {}, shell {}; drgnx {}%\n",
+                u.drgnx,
+                u.search,
+                u.read,
+                u.edit,
+                u.shell,
+                (u.drgnx * 100 + all / 2) / all.max(1)
+            ));
+        }
+    }
+    if !stats.ops.is_empty() {
+        out.push_str("drgnx calls by tool and op:\n");
+        for (name, n) in &stats.ops {
+            out.push_str(&format!(
+                "  {name}: {} calls, {} errors\n",
+                n.calls, n.errors
+            ));
         }
     }
     out

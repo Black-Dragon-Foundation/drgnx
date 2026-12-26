@@ -520,9 +520,46 @@ struct Live<W> {
     _reader: Task<()>,
 }
 
+/// A `tools/call`'s tool and `op`: names only, for [`Connector::counted`].
+struct Named {
+    tool: String,
+    op: Option<String>,
+}
+
+impl Named {
+    /// The names in PARAMS. A word that is no plain name is `?`: nothing else of a call is kept.
+    fn of(params: Option<&Value>) -> Named {
+        let word = |v: Option<&Value>| {
+            v.map(|v| match v.as_str() {
+                Some(s)
+                    if (1..=40).contains(&s.len())
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)) =>
+                {
+                    s.to_owned()
+                }
+                _ => "?".to_owned(),
+            })
+        };
+        Named {
+            tool: word(params.and_then(|p| p.get("name"))).unwrap_or_else(|| "?".to_owned()),
+            op: word(
+                params
+                    .and_then(|p| p.get("arguments"))
+                    .and_then(|a| a.get("op")),
+            ),
+        }
+    }
+}
+
+/// Is a tool call's RESULT an error?
+fn is_error(result: &Value) -> bool {
+    result.get("isError").and_then(Value::as_bool) == Some(true)
+}
+
 /// An agent request sent on the live connection, waiting for its answer.
 enum Sent {
-    Call { modern: bool },
+    Call { modern: bool, named: Named },
     Initialize(Value),
     Discover,
     List,
@@ -773,6 +810,11 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         id
     }
 
+    /// Tells the connector of one answered tool call.
+    fn counted(&self, named: &Named, failed: bool) {
+        self.conn.counted(&named.tool, named.op.as_deref(), failed);
+    }
+
     /// The socket closed (or a write to it failed): every request in flight is answered, never sent again.
     async fn dropped(&mut self) -> Result<(), BridgeEnd> {
         drop(self.live.take());
@@ -787,7 +829,8 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         }
         for (id, sent) in std::mem::take(&mut self.sent) {
             let answer = match sent {
-                Sent::Call { modern } => {
+                Sent::Call { modern, named } => {
+                    self.counted(&named, true);
                     glue::result(&id, tool_error(&Fail::retry(WENT_AWAY), modern))
                 }
                 _ => glue::error(
@@ -845,10 +888,13 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         };
         let modern = self.modern(params.as_ref());
         let tx = self.done_tx.clone();
+        let named = Named::of(params.as_ref());
+        let conn = Arc::clone(&self.conn);
         self.calls.retain(|t| !t.is_finished());
         self.calls
             .push(saman::spawn("mimir-local-call", async move {
                 let result = fut.await;
+                conn.counted(&named.tool, named.op.as_deref(), is_error(&result));
                 saman::delivered(tx.send((id, modern, result)).await, "a local tool's answer");
             }));
         true
@@ -936,6 +982,7 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
                 let sent = match method.as_str() {
                     "tools/call" => Sent::Call {
                         modern: self.modern(params.as_ref()),
+                        named: Named::of(params.as_ref()),
                     },
                     "initialize" => Sent::Initialize(params.unwrap_or(Value::Null)),
                     "server/discover" => Sent::Discover,
@@ -997,7 +1044,8 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         };
         let (_, sent) = self.sent.remove(i);
         let answer = match sent {
-            Sent::Call { modern } => {
+            Sent::Call { modern, named } => {
+                self.counted(&named, true);
                 glue::result(&id, tool_error(&Fail::args(why.as_str()), modern))
             }
             _ => glue::error(Some(&id), &ErrorObject::new(INTERNAL_ERROR, why)),
@@ -1014,6 +1062,10 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
             }
             if let Some(i) = self.sent.iter().position(|(s, _)| *s == id) {
                 let (_, sent) = self.sent.remove(i);
+                if let Sent::Call { named, .. } = &sent {
+                    let failed = result.as_ref().is_none_or(is_error);
+                    self.counted(named, failed);
+                }
                 if let Some(result) = result {
                     match sent {
                         Sent::Initialize(params) => self.init = Some(params),

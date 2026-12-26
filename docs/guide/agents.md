@@ -114,6 +114,7 @@ changed entry as drift.
 | `session-start` | when the session starts | joins the hook session to the agent's bridge (`agents/hook-session`), and prints the memory brief into the agent's context (see [memory](memory.md)) |
 | `prompt` | when the user sends a prompt | prints what memory recalls for it |
 | `pre-compact` | before the agent compacts | records the transcript's end as the next recap's boundary |
+| `pre-mcp` | before a call of a drgnx tool | counts the call for `hook stats`; it judges nothing and asks the hub nothing |
 
 **A hook refuses only when the named call can answer.** Before a refusal that names a call of the hub, the hook asks the
 hub (`agents/can-answer`) about these files. For an edit, the answer is yes when the agent's `change` and `tx commit`
@@ -218,10 +219,20 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 `drgnx agents hook EVENT --record DIR` also writes the event's payload, scrubbed, into DIR (for the recordings of
 `docs/develop/recordings.md`); a write that fails never stops the hook.
 
-The log is `<state>/hub/agents-hook.jsonl`, one line per judged event (`event`, the answering `rule` and every rule that
-`fired`). `drgnx agents hook stats [--since 2d |
-24h | 2026-11-28] [--json]` counts the refusals by rule, by agent (a subagent by its type) and by session, and the
-calls that ran because the hook failed or because the hub answered late.
+The log is `<state>/hub/agents-hook.jsonl`, one line per judged event (`event`, the answering `rule`, every rule that
+`fired`, and the agent's tool name). A `pre-mcp` line counts a call of a drgnx tool. `drgnx agents hook stats
+[--since 2d | 24h | 2026-11-28] [--json]` shows:
+
+- the refusals by rule, by agent (a subagent by its type) and by session, and the calls that ran because the hook
+  failed or because the hub answered late;
+- for each agent, the calls of drgnx's tools and of the built-in ones (search, read, edit and shell), and the share of
+  drgnx's. A built-in call that a hook refused counts too: the agent reached for it;
+- for each drgnx tool and op, the calls and the errors. The outside agent's bridge writes them to
+  `<state>/hub/agents-bridge.jsonl`, with the names only: no argument and no text. A session inside the hub is not
+  counted there.
+
+The counts start with the entries that `agents setup` writes for `pre-mcp`: run it again after an update. opencode's
+plugin has no `pre-mcp` entry, so for opencode the calls of drgnx's tools are only in the bridge's counts.
 
 ## Trusted folders
 
