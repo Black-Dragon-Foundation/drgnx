@@ -174,6 +174,13 @@ fn lines(app: &mut App) -> Vec<String> {
     app.explorer_rows().iter().map(|f| f.line()).collect()
 }
 
+/// The user asks the palette for "Open a file": the files light.
+fn ask_for_a_file(b: &saman::Blocking, app: &mut App) {
+    use lykill::{KeyCode, KeyEvent, Named};
+    common::key(app, b, 1, KeyEvent::plain(KeyCode::Named(Named::F(1))));
+    common::type_keys(app, b, 1, "open a file");
+    common::key(app, b, 1, KeyEvent::plain(KeyCode::Named(Named::Enter)));
+}
 tests! {
 fn a_frame_waits_for_its_done_and_says_so(b) {
     let rt = pool();
@@ -275,31 +282,51 @@ fn a_click_on_an_explorer_file_gives_the_path_a_palette_command_waits_for(b) {
     rt.block_on(told_listed(b, &mut app));
     assert_eq!(app.project().unwrap().root(), sub);
     // the palette: `file.open` asks for a file, so the palette closes and the files light
-    app.key(b, 1, lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::F(1))));
-    assert_eq!(app.palette_mode(1), Some(drgnx::palette::Mode::Commands), "F1 opens the palette");
-    common::draw(&mut app, b, 1);
-    for c in "open a file".chars() {
-        app.key(b, 1, lykill::KeyEvent::ch(c));
-    }
-    common::draw(&mut app, b, 1);
-    let text = app.palette_text(1);
-    assert!(text.contains("Open a file") && !text.contains("Open a project"), "the query keeps the command: {text}");
-    app.key(b, 1, lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter)));
-    assert_eq!(app.palette_mode(1), None, "Enter chose the row and closed the palette");
+    ask_for_a_file(b, &mut app);
     assert_eq!(app.picking().as_deref(), Some("File"));
-    common::draw(&mut app, b, 1);
-    // the click on the file's row, found by moving down the dock's column: the pick ends with the file
+    // the click on the file's row, found by moving down the dock's column (a click on no lit row ends the pick, so it
+    // is asked again)
     let mut y = 40.0;
-    while app.picking().is_some() && y < 800.0 {
-        app.click(1, (120.0, y));
+    while app.project().unwrap().root() == sub && y < 800.0 {
+        if app.picking().is_none() {
+            ask_for_a_file(b, &mut app);
+        }
+        common::click(&mut app, b, 1, (120.0, y));
         y += 6.0;
     }
     assert_eq!(app.picking(), None, "a click on the Explorer's file row gave it");
-    app.run_palette(b);
     assert_eq!(app.project().unwrap().root(), proj, "`file.open` ran with the file clicked");
     (stub, app, rt)
 }
 
+fn a_pick_ends_with_esc_and_with_a_click_on_no_lit_row_and_the_windows_buttons_work(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = Wire::start(&rt);
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    stub.answer("explorer/list", listing(&["only.rs"]));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(common::draw(&mut app, b, 1), "the first frame");
+    app.open_path(b, &root).unwrap();
+    common::draw(&mut app, b, 1);
+    rt.block_on(told_listed(b, &mut app));
+
+    ask_for_a_file(b, &mut app);
+    common::key(&mut app, b, 1, lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Escape)));
+    assert_eq!(app.picking(), None, "Esc ends the pick");
+
+    ask_for_a_file(b, &mut app);
+    common::click(&mut app, b, 1, (900.0, 500.0));
+    assert_eq!(app.picking(), None, "a click on no lit row ends the pick");
+
+    ask_for_a_file(b, &mut app);
+    // the minimise button of the title row
+    assert_eq!(common::click(&mut app, b, 1, (1359.0, 19.0)), Changed::Shell);
+    (stub, app, rt)
+}
 fn the_root_is_listed_with_a_watch_and_a_change_lists_it_again(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

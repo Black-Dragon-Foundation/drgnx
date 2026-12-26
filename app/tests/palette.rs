@@ -148,25 +148,20 @@ fn quick_open_is_the_palettes_files_mode(b) {
     (app, rt)
 }
 
-fn a_command_asking_for_a_file_lights_every_visible_file(b) {
+fn a_command_asking_for_a_file_with_none_to_click_starts_no_pick(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(b, &rt, dir.path());
-    app.key(b, W, ctrl_shift('p'));
-    frame(b, &mut app);
-    // `file.open` has a required `path`: the palette closes and the files are asked for
-    let (_, title) = app
-        .palette_rows()
-        .into_iter()
-        .find(|r| r.0 == "file.open")
-        .expect("file.open is in the palette");
-    type_text(b, &mut app, &title.to_lowercase());
-    app.key(b, W, named(Named::Enter));
+    key(&mut app, b, W, named(Named::F(1)));
+    let before = app.notices().len();
+    // `file.open` has a required `path` and no project is open: no file is shown, so a notice says so
+    type_keys(&mut app, b, W, "open a file");
+    key(&mut app, b, W, named(Named::Enter));
     assert_eq!(app.palette_mode(W), None);
-    assert_eq!(app.picking().as_deref(), Some("File"));
+    assert_eq!(app.picking(), None);
+    assert_eq!(app.notices().len(), before + 1);
     (app, rt)
 }
-
 fn the_palette_filters_10k_commands_natively(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();

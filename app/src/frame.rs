@@ -436,6 +436,7 @@ impl App {
         let (recent, root) = (self.recent.clone(), project.root().to_path_buf());
         self.io
             .run("app:recent", move |b| recent.remember(b, &root));
+        self.end_pick();
         // the index of the project before it ends with it; the new one reads once and then follows the bus
         self.held.clear(&mut self.engine);
         self._index = match &self.link {
@@ -777,6 +778,12 @@ impl App {
 
     /// Window ID is closed: its documents go too. [`Changed::Quit`] when it was the last one.
     pub fn window_closed(&mut self, id: u64) -> Changed {
+        if self.pick_window() == Some(id) {
+            self.end_pick();
+        }
+        if self.palette.at == Some(id) {
+            self.palette.at = None;
+        }
         self.windows.remove(&id);
         self.close_window_docs(id);
         if self.windows.is_empty() {

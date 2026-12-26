@@ -54,9 +54,14 @@ impl App {
     /// One key press in window OS.
     pub fn key(&mut self, b: &saman::Blocking, os: u64, ev: KeyEvent) -> Changed {
         let plain = !ev.ctrl && !ev.alt && !ev.sup;
-        // 1. Esc closes the palette
-        if plain && ev.key == KeyCode::Named(Named::Escape) && self.palette_mode(os).is_some() {
-            return self.palette_close(os);
+        // 1. Esc ends a pick, else closes the palette
+        if plain && ev.key == KeyCode::Named(Named::Escape) {
+            if self.end_pick() {
+                return self.all_dirty();
+            }
+            if self.palette_mode(os).is_some() {
+                return self.palette_close(os);
+            }
         }
         // 2. the documents: Tab, a list's keys, a field's keys, Enter on a field of a list's group
         let handled = self.docs.documents().key(b, &mut self.engine, os, ev);
@@ -106,6 +111,8 @@ impl App {
     /// The one door of a user's command (the palette's choice, a chord, a click), run in window OS with ARGS. A command
     /// that fails is one notice for the user and never an error of the run loop.
     pub fn run_id(&mut self, b: &saman::Blocking, os: u64, id: &str, args: Value) -> Changed {
+        // a new command ends the pick that waited for a file
+        self.end_pick();
         match self.run_command(b, os, id, args) {
             Ok(changed) => changed,
             Err(e) => self.command_failed(id, &e),

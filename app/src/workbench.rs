@@ -357,8 +357,14 @@ impl App {
         // the pointer is in the window's logical px; the documents lay out in zoomed ones
         let k = scale.output / scale.effective();
         let at = (Lp(at.0 * k), Lp(at.1 * k));
-        // a command waits for a file (the palette's choice): the click gives it, the next `App::run_palette` runs it
+        // a command waits for a file (the palette's choice): a click on a lit row gives it, the next `App::run_palette`
+        // runs it; any other click ends the pick. The window's own buttons work as always.
         if self.docs.docs().picking().is_some() {
+            if let Some((cmd, arg)) = self.docs.docs().press_at(os, at)
+                && cmd.0.starts_with("window.")
+            {
+                return self.press(os, &cmd.0, arg);
+            }
             for ev in [
                 mynd::PointerEv::Down {
                     window: os,
@@ -373,7 +379,11 @@ impl App {
             ] {
                 self.docs.documents().pointer(&mut self.engine, ev);
             }
-            return Changed::Redraw;
+            // nothing lit was under the click
+            if self.docs.docs().picking().is_some() {
+                self.end_pick();
+            }
+            return self.all_dirty();
         }
         let Some((cmd, arg)) = self.docs.docs().press_at(os, at) else {
             return Changed::Nothing;

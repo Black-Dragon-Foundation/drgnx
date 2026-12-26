@@ -546,15 +546,14 @@ impl App {
     pub fn run_palette(&mut self, b: &saman::Blocking) -> Changed {
         let mut out = Changed::Nothing;
         // the file the user clicked while a command waited for one: the command runs with its path
-        if self.palette.picking.is_some()
-            && let Some(file) = self.docs.documents().picked()
+        if let Some(file) = self.docs.documents().picked()
+            && let Some((id, os)) = self.palette.picking.take()
         {
-            let (id, os) = self.palette.picking.take().unwrap_or_default();
             let path = self
                 .explorer
                 .as_ref()
                 .and_then(|x| x.row_of(&mut self.engine, file))
-                .filter(|f| f.kind == "file")
+                .filter(|f| f.kind == "file" || f.kind == "folder")
                 .map(|f| f.path);
             if let Some(path) = path {
                 out = self.run_id(b, os, &id, json!({ "path": path }));
@@ -578,20 +577,44 @@ impl App {
     }
 
     /// Run the command ID the user chose in the palette: with no argument it runs; with a required `path` the files light
-    /// and the file clicked is the path (the next [`App::run_palette`]).
+    /// and the file clicked is the path (the next [`App::run_palette`]). With no file to click, no pick starts.
     fn palette_run(&mut self, b: &saman::Blocking, os: u64, id: &str) -> Changed {
         let needs_path = self
             .registry
             .get(id)
             .is_some_and(|c| c.args.args.iter().any(|a| a.required && a.name == "path"));
         if needs_path {
-            self.palette.picking = Some((id.to_owned(), os));
-            self.docs.documents().pick("File");
-            return Changed::Redraw;
+            return self.start_pick(id, os);
         }
         match self.run_id(b, os, id, Value::Null) {
             Changed::Nothing => Changed::Redraw,
             changed => changed,
         }
+    }
+
+    // The pick (the command ID in window OS that waits for a click on a file) has these two writers and no other: the
+    // files are lit only between them.
+
+    fn start_pick(&mut self, id: &str, os: u64) -> Changed {
+        self.end_pick();
+        if self.docs.documents().pick("File").is_empty() {
+            self.end_pick();
+            let why = villa::Error::invalid("No file is shown to click. Open a folder first.");
+            return self.command_failed(id, &why);
+        }
+        self.palette.picking = Some((id.to_owned(), os));
+        self.all_dirty()
+    }
+
+    /// The pick ends, with whatever it had: by Esc, a click on no lit row, a new command, a change of project, or the
+    /// end of its window. True when one was on.
+    pub(crate) fn end_pick(&mut self) -> bool {
+        self.docs.documents().end_pick();
+        self.palette.picking.take().is_some()
+    }
+
+    /// The window of the pick that is on.
+    pub(crate) fn pick_window(&self) -> Option<u64> {
+        self.palette.picking.as_ref().map(|(_, os)| *os)
     }
 }
