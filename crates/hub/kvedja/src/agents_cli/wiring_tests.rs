@@ -585,7 +585,7 @@ fn setup_writes_the_stable_path_and_check_calls_a_versioned_one_out_of_date() {
             1000,
         );
         let stable = crate::update::links::layout_of(&env).stable();
-        let versioned = data.join("versions/abc-1/bin/ratatoskr");
+        let versioned = data.join("versions/abc-1/bin/drgnx");
         let servers = home.join(".claude.json");
         let old = json!({"mcpServers": {"drgnx": {"command": versioned,
             "args": ["mcp-bridge", "--outside", "--kind", "claude"]}}});

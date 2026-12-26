@@ -105,7 +105,7 @@ fn stopped(why: &Broken) -> Error {
         ErrorCode::NotAllowed,
         format!(
             "the search is stopped: {why}. Nobody knows which files you keep out, so no file is shown or indexed. Repair \
-             the file: the search then works again by itself. Until then, only you can let it go on: `ratatoskr search \
+             the file: the search then works again by itself. Until then, only you can let it go on: `drgnx search \
              bypass-deny`"
         ),
         None,

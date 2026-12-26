@@ -271,7 +271,7 @@ mod tests {
         Some(Unreach::NoGrant {
             feature: "build-net".into(),
             machines: vec![m.into()],
-            command: "ratatoskr jobs allow p build-net".into(),
+            command: "drgnx jobs allow p build-net".into(),
             lost: None,
         })
     }

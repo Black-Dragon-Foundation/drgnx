@@ -441,7 +441,7 @@ it was recorded in, and computes the steps it rests on. `work/conclusions {sessi
   list's first state and not a change, so a quiet hub sends none; but a client that read the list before it
   (`Registry::read`, from `machines/list`) hears one change. A jobs service that goes away later, or comes back, is a
   change.
-- The CLI is `ratatoskr machines report --machine M --ttl S [--json FILE|-]` (`machines_cli`): exit 0, 1 on a hub
+- The CLI is `drgnx machines report --machine M --ttl S [--json FILE|-]` (`machines_cli`): exit 0, 1 on a hub
   error, 2 on bad arguments. jobq calls it; its side is jobq's plan.
 - Tests: `registry::*` (pattern D), `machines_cli::parses_and_reports` (D), conformance
   `work/machines-report-from-a-user`, `work/machines-report-from-an-agent-is-refused`,

@@ -1622,8 +1622,8 @@ fn check_out(env: &Env, cwd: &Path, out: Option<&Path>, tag: &str) -> PathBuf {
 fn fail_following(check: &str, e: villa::Error) -> i32 {
     if e.kind() == villa::Kind::Unavailable {
         annall::err_line(&format!(
-            "ratatoskr jobs: the check {check} has no result here: {e}. Its jobs are in the hub's store: run `ratatoskr \
-             jobs checks` to see where it stands, and the same `ratatoskr jobs check` command again, without --fresh, to \
+            "drgnx jobs: the check {check} has no result here: {e}. Its jobs are in the hub's store: run `ratatoskr \
+             jobs checks` to see where it stands, and the same `drgnx jobs check` command again, without --fresh, to \
              wait for it"
         ));
         return 75;
@@ -1660,7 +1660,7 @@ fn allow_warning(class: &str, value: Option<&str>, on: bool) -> Option<String> {
 }
 
 fn fail(what: &str, e: impl std::fmt::Display) -> i32 {
-    annall::err_line(&format!("ratatoskr jobs: {what}: {e}"));
+    annall::err_line(&format!("drgnx jobs: {what}: {e}"));
     1
 }
 

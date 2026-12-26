@@ -25,12 +25,7 @@ impl Fx {
         for d in ["w", "r", "t", "rt/s/S1", "bin", "elsewhere"] {
             eitri::fs::create_dir_all(b2, b.join(d)).unwrap();
         }
-        for f in [
-            "rt/s/S1/proxy.sock",
-            "bin/ratatoskr",
-            "w/.env",
-            "elsewhere/x",
-        ] {
+        for f in ["rt/s/S1/proxy.sock", "bin/drgnx", "w/.env", "elsewhere/x"] {
             eitri::replace_file(b2, &b.join(f), b"x").unwrap();
         }
         Fx { _dir: dir, b }
@@ -42,7 +37,7 @@ impl Fx {
 
     fn helper(&self) -> InnerCommand {
         InnerCommand {
-            source: self.p("bin/ratatoskr"),
+            source: self.p("bin/drgnx"),
             inner_args: vec!["sandbox-inner".into()],
             relay_args: vec!["relay".into()],
             browser_host_args: vec!["browser-host".into()],
@@ -379,7 +374,7 @@ fn reduced_invocation_runs_the_helper_directly() {
         )
         .unwrap();
         let inv = &p.invocation;
-        assert_eq!(inv.program, fx.p("bin/ratatoskr"));
+        assert_eq!(inv.program, fx.p("bin/drgnx"));
         assert_eq!(
             strings(&inv.args),
             [
@@ -399,7 +394,7 @@ fn reduced_invocation_runs_the_helper_directly() {
         assert_eq!(inner.landlock.tier, Tier::Reduced);
         assert!(inner.new_session);
         let relay = inner.relay.unwrap().argv;
-        assert_eq!(relay[0], fx.p("bin/ratatoskr").to_str().unwrap());
+        assert_eq!(relay[0], fx.p("bin/drgnx").to_str().unwrap());
         status_connected(&p);
     })
     .unwrap();

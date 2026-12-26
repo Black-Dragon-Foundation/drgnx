@@ -2227,7 +2227,7 @@ impl Queue {
                     LinkError::NeedsLogin(l) => Some(l.command(&cfg.host)),
                     // nothing pins a new key by itself: the user checks the fingerprint, then adds the runner again
                     LinkError::PinChanged { old, new } => Some(format!(
-                        "the host key is not the pinned one ({}; it presents {}): check it, then `ratatoskr runner remove {name} --yes` and `ratatoskr runner add {host} --trust {trust} --pin {pin}`",
+                        "the host key is not the pinned one ({}; it presents {}): check it, then `drgnx runner remove {name} --yes` and `drgnx runner add {host} --trust {trust} --pin {pin}`",
                         old.join(", "),
                         new.as_deref().unwrap_or("another key"),
                         name = cfg.name,

@@ -10,5 +10,5 @@
 {"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/net", "params": {"name": "r1"}}, "expect": {"id": 1, "result": {"runners": [{"name": "r1", "probed": true, "interfaces": [{"iface": "eth0", "kind": "ethernet", "mtu": 1500, "up": true, "addrs": [{"addr": "192.168.1.20/24", "class": "lan"}]}, {"iface": "wg0", "kind": "wireguard", "addrs": [{"addr": "100.64.1.9/32", "class": "cgnat"}]}]}]}}, "within_ms": 10000}
 {"do": "run", "args": ["runner", "net", "r1"], "expect_code": 0, "expect_stdout": "192.168.1.20/24 lan"}
 {"do": "run", "args": ["runner", "net", "r1"], "expect_code": 0, "expect_stdout": "wg0: MTU 1500 leaves no room"}
-{"do": "run", "args": ["runner", "net", "nope"], "expect_code": 1, "expect_stderr": "ratatoskr runner"}
+{"do": "run", "args": ["runner", "net", "nope"], "expect_code": 1, "expect_stderr": "drgnx runner"}
 {"do": "run", "args": ["runner", "net", "a", "b"], "expect_code": 2, "expect_stderr": "runner net [NAME]"}

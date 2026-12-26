@@ -9,8 +9,8 @@
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "streams/open", "params": {"root": "$ROOT/p", "branch": "main"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"trunk": "$any"}}, "within_ms": 15000}
 {"do": "journal", "conn": "c", "id": 4, "root": "$ROOT/p", "path": "src/a.rs", "at": 0, "inserted": "typed\n"}
-{"do": "install_bin", "to": "$ROOT/bin/ratatoskr"}
-{"do": "spawn_conn", "conn": "b", "argv": ["$ROOT/bin/ratatoskr", "mcp-bridge", "--outside", "--kind", "codex", "--cwd", "$ROOT/p"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}, "cwd": "$ROOT/p"}
+{"do": "install_bin", "to": "$ROOT/bin/drgnx"}
+{"do": "spawn_conn", "conn": "b", "argv": ["$ROOT/bin/drgnx", "mcp-bridge", "--outside", "--kind", "codex", "--cwd", "$ROOT/p"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}, "cwd": "$ROOT/p"}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}

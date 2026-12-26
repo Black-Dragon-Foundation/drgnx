@@ -111,7 +111,7 @@ There is no Lisp runtime. Ratatoskr is the whole server side, and the editor is 
   `exec/*` jobs; a server that stays up for days starts with `no_timebox`
   ([hub.md](hub.md#jobs-exec)).
 - **At start** the hub reaps the process groups `runtime.db` recorded.
-- **The doctor** reads the job sandbox's state from `ratatoskr doctor --json`.
+- **The doctor** reads the job sandbox's state from `drgnx doctor --json`.
 
 ## runstav: the contract
 
@@ -159,7 +159,7 @@ There is no Lisp runtime. Ratatoskr is the whole server side, and the editor is 
   checked (opened with `O_NOFOLLOW`).
 - **`registry`**, **`methods`**, **`types`**, **`events`**: every method with its classes, typed params and result,
   `writes` flag and doc; the named input types; the event types. The registry in code is the one source: the hub prints
-  its JSON and its method table (`ratatoskr methods --json|--markdown`), and no copy is kept in git. See
+  its JSON and its method table (`drgnx methods --json|--markdown`), and no copy is kept in git. See
   [hub.md, "The registry"](hub.md#the-registry-protocol-v1).
 
 `cargo test -p runstav` runs the unit tests (RFC 4231 case 2 for the HMAC, the socket fixture below), a
@@ -721,7 +721,7 @@ file table (`unshare(CLONE_FILES)`), which no other fork copies. That table star
 descriptor but 0, 1 and 2 first (a pipe another thread closes meanwhile still ends at once); the closure opens what it
 uses itself. Elsewhere than Linux the closure runs in place. Where `unshare` is refused (Docker's default seccomp profile answers
 EPERM; devcontainers and CI containers run under it) the crate falls back to a process-wide lock instead
-(`hlaup::mode()` says which: `private-table`, `lock` or `direct`; `ratatoskr doctor` prints it as `exe_mode`; `DRGNX_EXE_MODE=lock` forces the lock where `unshare` works, to run a suite as Docker's default profile would): every
+(`hlaup::mode()` says which: `private-table`, `lock` or `direct`; `drgnx doctor` prints it as `exe_mode`; `DRGNX_EXE_MODE=lock` forces the lock where `unshare` works, to run a suite as Docker's default profile would): every
 write holds it shared while its descriptor is open, and every spawn wrapped in `hlaup::spawn(|| cmd.spawn())` holds
 it exclusively from fork to exec, so no such child holds a write descriptor. draugr's spawn, which starts every job, is
 wrapped; a raw `Command::spawn` elsewhere is outside the lock, so in lock mode `write` and `copy` also wait, once their own descriptor is closed, until no process holds the file open for writing (`/proc/PID/fd` and `fdinfo`: a fork's copy, until its `exec`), at most 5 s: a file made here is never busy, whoever forked.
@@ -891,13 +891,13 @@ while marked fails the run, so the mark goes as soon as its task lands. A row is
 | `sqlite` | `path`, `sql_file`, `sql: [...]`, `query`, `expect` | write a database (bundled SQLite): the statements of `sql_file` (a schema such as `$SCENARIOS/../fixtures/work-db-6.sql`), then `sql`; `query`'s rows (read on a read-only probe), as `[[value…]…]`, must match the pattern `expect`. The write never comes from a second writer of a live store: while a hub of the case runs on the file, the hub's store owner makes it (`__test_sql`, test-hooks: `work.db` and `search.db`); else a new file is made (`urdr::seed`), and an existing file that no writer holds is written under its writer lease (`urdr::seed_into`, refused while a store holds it) |
 | `runner_listen` | `runner`, `record` (a runner registry record, JSON) | play a runner the hub links: bind `$ROOT/link/RUNNER.sock` and write the record beside it. After `root`, before `start`; the hub starts with `env` `{"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}` (a test-hooks build), seeds the record and dials the socket instead of ssh. `sh -c` commands of the registry all pass |
 | `runner_accept` | `runner`, `conn` (default: the runner), `within_ms` (10000) | the hub's dial to the played runner becomes connection `conn`: its lines are the hub's frames, and `send` writes the runner's (`hello-ok`, `disk`, …). `expect` reads the hub's frames |
-| `spawn_conn` | `conn`, `argv`, `env`, `cwd` | start a child (for example `ratatoskr mcp-bridge …`) whose stdin and stdout are connection `conn` for `send` / `expect`. `env` is its whole environment (`{}` is empty, never the harness's). Its stderr is kept in `spawn-conn-CONN.err` in the root, and a failed row's report shows its last lines and what the child waits on; it is killed at the scenario's end. `expect_closed` means its stdout closed; `expect_exit` with `conn` reads its status |
+| `spawn_conn` | `conn`, `argv`, `env`, `cwd` | start a child (for example `drgnx mcp-bridge …`) whose stdin and stdout are connection `conn` for `send` / `expect`. `env` is its whole environment (`{}` is empty, never the harness's). Its stderr is kept in `spawn-conn-CONN.err` in the root, and a failed row's report shows its last lines and what the child waits on; it is killed at the scenario's end. `expect_closed` means its stdout closed; `expect_exit` with `conn` reads its status |
 | `sql_expect` | `path` (`$DATA/work.db`), `sql`, `rows`, `within_ms` (0) | run a read-only query and match its rows (`[[value…]…]`) against the pattern `rows`; with `within_ms` the query is asked again until they match (a state the hub reaches in the background) |
 | `db_digest` | `path` (`$DATA/work.db`), `capture` or `same_as`, `except` (tables, each with a reason in the row) | a digest of every table (row count and sha256 of its rows); `same_as` fails when any table appeared, went or changed since the capture |
 | `capture_file` | `path`, `capture`, `json_path`, `within_ms` (5000) | read a JSON file (waiting for it to exist) and capture the value at `json_path` (dot-separated keys and array indexes, `$` or absent: the whole file), for example a socket path a helper wrote |
 | `pid` | `capture`, `alive` (true), `within_ms` (5000), `stays_for_ms` | a captured pid is (or is no longer) running; a reused pid does not count. With `stays_for_ms` a pid that is running must stay so that long (a signal sent a moment ago has landed by then) |
 | `class_matrix` | `table`, `args`, `env`, `agent`, `last`, `within_ms` | every method of `table` (`{method: [classes]}`, `class-matrix.json`) gets `{}` from `user` (a valid hello), `service` (no hello) and, with `agent: SID`, `agent` (that session's socket, which `args` such as `["--agent-socket", "s1:j1"]` makes the hub serve). A listed class must not get `not-allowed`; any other must. The step starts its own hubs with `args` and `env`: one for the table, and for each method of `last` (default `restart`, `shutdown`, which a user call runs) one per class |
-| `bad_params` | `conn`, `registry` (a file; none: the registry in code, as `ratatoskr methods --json` prints it), `within_ms` | every method of the registry with required params gets `{}` and a wrong type for its first required key (`true` where a list belongs, else `[]`) on `conn`; each must be `invalid-params` with a `path` (one of the required keys, then that key). `hello`, and a method whose classes leave out `user` (`mcp/attach`), go on a fresh connection (service class) each time |
+| `bad_params` | `conn`, `registry` (a file; none: the registry in code, as `drgnx methods --json` prints it), `within_ms` | every method of the registry with required params gets `{}` and a wrong type for its first required key (`true` where a list belongs, else `[]`) on `conn`; each must be `invalid-params` with a `path` (one of the required keys, then that key). `hello`, and a method whose classes leave out `user` (`mcp/attach`), go on a fresh connection (service class) each time |
 | `measure` | `name`, `repeat`, `steps` | times the steps, `repeat` times, and records the milliseconds for `--perf` (nothing when the row's bound runs out first) |
 
 **No wall-time waits.** The loader (`scenario::parse`) refuses a row that judges by wall time, with the line and what to
@@ -1056,7 +1056,7 @@ done for them.
 ```
 cargo build --locked --manifest-path Cargo.toml -p ratatoskr -p domr --features ratatoskr/test-hooks
 cargo test  --locked --manifest-path Cargo.toml -p ratatoskr --features test-hooks
-target/debug/domr --hub-bin target/debug/ratatoskr --scenarios test/conformance --only 'lifecycle/*'
+target/debug/domr --hub-bin target/debug/drgnx --scenarios test/conformance --only 'lifecycle/*'
 ```
 
 `tests/server.rs` starts the real binary in roots under `$TMPDIR`. It covers two hubs on one lock (the second exits
@@ -1073,7 +1073,7 @@ Rows with `"requires": ["v1"]` (all of them) run against Ratatoskr:
 |---|---|
 | `params/` | `bad-params-are-refused-with-a-path` (`bad_params` over the registry in code), `named-types-refuse` (ids, absolute local paths, a 17-item `env/set`, an uppercase nonce: each `invalid-params` with its path), `duplicate-key-refused`, `unknown-keys-dropped-and-listed` |
 | `hello/` | `challenge-on-accept`, `valid-proof-makes-user-and-hub-proves`, `wrong-proof-refused-and-logged`, `replayed-hello-is-refused` (SB-T12-6), `no-hello-is-service`, `newer-proto-refused`, `a-second-hello-is-refused`; with `test-hooks`: `an-agent-socket-is-agent-class` |
-| `debug/` (`test-hooks`) | `start-select-stop` (trust first, then launch.json's `pickString` input, a wrong answer refused at `inputs`; the mock adapter `ratatoskr debug-mock` started over stdio from the user's `adapters`; a stop's `debug-frame` with `open: true` and `debug-state`; `debug/select` of the caller's frame; `last`; `debug/control stop` and `debug-ended`) |
+| `debug/` (`test-hooks`) | `start-select-stop` (trust first, then launch.json's `pickString` input, a wrong answer refused at `inputs`; the mock adapter `drgnx debug-mock` started over stdio from the user's `adapters`; a stop's `debug-frame` with `open: true` and `debug-state`; `debug/select` of the caller's frame; `last`; `debug/control stop` and `debug-ended`) |
 | `class/` | `matrix` (`test-hooks`: `class_matrix` over `class-matrix.json`, the agent class through `--agent-socket s1:j1`) |
 | `agents/` (`test-hooks`, probe) | `probe-answers` (a mock ACP agent answers `agents/probe` with its name and version; no session; an unknown profile and `wait_s` over 60 are `invalid-params`), `probe-times-out` (an agent that never answers: `ok: false`, "did not answer within 1 seconds"), `probe-bad-command` (a missing program, and one that exits 7 with a line on stderr: `ok: false`, the status and the stderr tail), `send-if-free-never-interrupts` (`agents/send` with `if_free` on a busy steer-mode session: false, nothing queued, steered or cancelled; on a free one: a turn) |
 | `hub/` | `env-set-served-by-the-front` (no backend: the front answers, a `PATH` that is no list of absolute directories is `invalid-params`), `env-set-applies-path` (the next job's `PATH` has the sent directory), `env-set-refuses-key-names` (a secret-looking name and a provider's key variable are left out of `applied` and out of the job's environment), `env-set-refuses-path-rule-names` (`HOME`, `TMPDIR`, `XDG_RUNTIME_DIR`, `DRGNX_DIR`, `SSH_AUTH_SOCK` are left out of `applied` and out of the job's environment; a plain name is kept) |
@@ -1088,14 +1088,14 @@ Rows with `"requires": ["v1"]` (all of them) run against Ratatoskr:
 | `restart/` | `the-restart-method-exits-75`, `a-self-detached-hub-re-execs`; with `test-hooks` (a running turn of a mock agent is what keeps the hub): `a-changed-binary-sends-the-notice`, `a-busy-session-delays-it`, `a-missing-or-broken-new-binary-never-restarts` |
 | `reaper/` | `a-recorded-orphan-is-killed-at-start` (`linux`: the row plants a `runtime.db` record for a live process of its own group, as an older hub's backend child left one; the next hub kills it within 4 s and logs it), `a-row-without-a-pid-is-dropped-and-kills-nothing` (NULL rows in `runtime.db`: removed, nothing signalled) |
 | `mcp/` | the coordination tools on session sockets and outside bridges ([hub.md](hub.md#sessions-and-their-sockets)): `the-session-directory-is-private`, `a-gone-owners-sessions-are-closed` (a `spawn`ed owner killed), `a-closed-session-is-gone`, `an-unknown-tool-is-32602`, `a-fifth-connection-is-closed`, `a-session-socket-is-its-identity` (an `agent` argument changes nothing), `an-outside-bridge-is-ext-and-unverified`, `sessions-come-back-after-a-restart`, `bad-argument-is-a-tool-error-with-its-path`, `modern-and-legacy-handshakes`, `tool-writes-are-broadcast-as-events`, `drgnx-agent-in-the-environment-is-ignored`, `search-tools-read-the-index-only` (a session's `search.sock`: fourteen tools, `code op=index` and `code op=status` answer, a pause or delete tool is unknown), `search-files-answers-rows` (the `files` tool and `search/files` with no view answer the ranked paths; a `view` argument is refused); with `test-hooks`: `attach-needs-service-or-gets-not-allowed` |
-| `bridge/` | `ratatoskr mcp-bridge` ([hub.md](hub.md#the-mcp-bridge)), a copy of the hub under test (`install_bin`) run by `spawn_conn`: `outside-refuses-an-untrusted-directory` (the socket's directory at 0755: exit 1, the reason on stderr); more: `survives-a-hub-restart` and `survives-a-hub-restart-modern` (the gate rows: a TERM, a start on the same root, the next call works; both eras), `an-in-flight-call-is-an-error-never-a-retry` (a call to a STOPped hub, then KILL: the went-away tool error, one event after the restart), `a-call-while-away-waits-then-errors`, `tools-list-from-the-cache-while-away`, `drgnx-agent-in-the-environment-is-ignored`, `outside-is-service-class-and-ext`, `stdin-eof-ends-it`; with `test-hooks` (`--bridge-backoff-ms`, `--bridge-give-up-ms`): `gives-up` |
+| `bridge/` | `drgnx mcp-bridge` ([hub.md](hub.md#the-mcp-bridge)), a copy of the hub under test (`install_bin`) run by `spawn_conn`: `outside-refuses-an-untrusted-directory` (the socket's directory at 0755: exit 1, the reason on stderr); more: `survives-a-hub-restart` and `survives-a-hub-restart-modern` (the gate rows: a TERM, a start on the same root, the next call works; both eras), `an-in-flight-call-is-an-error-never-a-retry` (a call to a STOPped hub, then KILL: the went-away tool error, one event after the restart), `a-call-while-away-waits-then-errors`, `tools-list-from-the-cache-while-away`, `drgnx-agent-in-the-environment-is-ignored`, `outside-is-service-class-and-ext`, `stdin-eof-ends-it`; with `test-hooks` (`--bridge-backoff-ms`, `--bridge-give-up-ms`): `gives-up` |
 | `panel/` | what the agent panel reads from the hub: `tool-output-pages` (a 600000-byte output reaches the editor as head, tail and `outputBytes`; `agents/tool-output` pages it, 256 KiB at most, `truncated` only when the answer is short) |
 
 All rows run with one command:
 
 ```
 cargo build --locked --manifest-path Cargo.toml -p ratatoskr -p domr --features ratatoskr/test-hooks
-target/debug/domr --hub-bin target/debug/ratatoskr --scenarios test/conformance
+target/debug/domr --hub-bin target/debug/drgnx --scenarios test/conformance
 ```
 
 Run it as a child of a shell (`bash -c '…; exit $?'`) in a container: the outside-agent rows need the harness to have
@@ -1131,7 +1131,7 @@ user namespaces, a kernel below ABI 9), the browser rows are excused skips. The 
 ### The real browser tests
 
 `ratatoskr/tests/browser_real.rs` (`test-hooks`) runs the CDP broker against real browsers, one test per kind:
-Fedora's `chromium-headless` (the headless shell) and the full `chromium`. Each starts `ratatoskr browser-host
+Fedora's `chromium-headless` (the headless shell) and the full `chromium`. Each starts `drgnx browser-host
 --unconfined` with the real program, a broker over it, and `ratatoskr-mock cdp-drive` as the agent, which navigates a
 `data:` page and an `http-serve` page; a raw CDP client of the test then checks that `Target.exposeDevToolsProtocol` is
 refused, that a download lands in the browser's own `downloads/` with its `Browser.downloadProgress` event and the
@@ -1507,7 +1507,7 @@ so one vector serves every repo, clone, branch and worktree that has the text.
 
 ### Vector packs
 
-A **vector pack** (`hrafn::vector_pack`, written by `ratatoskr search export`, read by `search import`) is an index's
+A **vector pack** (`hrafn::vector_pack`, written by `drgnx search export`, read by `search import`) is an index's
 vectors as one file, for a machine that has the code and not the GPU hours: build on the desktop, import on the laptop.
 (Not a language pack: those are `packs.md`.)
 
@@ -1569,7 +1569,7 @@ latest layer with one decides), `ignore` (not indexed at all) and `no-embed` (li
 its chunks written `embed = 0`, so `missing()` never offers them). A `!` line takes a path back; within a layer the last
 matching line wins; `#` starts a comment; a leading or inner `/` anchors a line to the root, otherwise it matches at
 any depth; a trailing `/` names a directory. The fixed refusals (dot paths, secret-looking names, nested
-repositories, the hub's deny-list) are no layer's to lift. `ratatoskr search why ROOT PATH` (`search/why`) names the
+repositories, the hub's deny-list) are no layer's to lift. `drgnx search why ROOT PATH` (`search/why`) names the
 layer, list and rule that decided a file.
 
 The defaults' `ignore` list, verbatim (`builtin_rules`):
@@ -1710,7 +1710,7 @@ The pack's `chunks.scm` names what a top-level form defines: `defun`, `defsubst`
 `defvar-local`, `defface`, `defgroup`, `defvar-keymap`, `defalias`, `define-obsolete-function-alias`, `define-error`,
 `cl-defgeneric`, `cl-defmethod`, `cl-defstruct`, `define-minor-mode` and `define-derived-mode`. A symbol that a form
 makes only by convention (a struct's constructor and accessors, a mode's `-hook` and `-map`) is not one; a name another
-project's macro defines is not either. The grammar loads from the pack job's build (`ratatoskr packs install elisp`);
+project's macro defines is not either. The grammar loads from the pack job's build (`drgnx packs install elisp`);
 without it an `.el` file reads as text. Project code is read, never evaluated.
 
 Rust, C and shell (`tree-sitter-rust` 0.24, `tree-sitter-c` 0.24, `tree-sitter-bash` 0.25, all ABI 15) use the same
@@ -1953,11 +1953,11 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   `Search::builtin_ready`/`engine_ready` (`Installs::ready`) give a model only when its row is `Installed` and every
   file the row describes is there at its size; a missing one moves the row to `NotInstalled{FileGone}` through the
   same transition. `resolve` takes the row's installed engine assets, and the engine's key holds the row's version, so
-  another install is another engine. `search/model-import {model, from}` (`ratatoskr search model import MODEL FROM`)
+  another install is another engine. `search/model-import {model, from}` (`drgnx search model import MODEL FROM`)
   goes through the same transition (`By::Import`): `install::place` checks each file's size and sum, then hard-links it
   (same filesystem) or copies and checks it again, and renames it whole; the engine's archives are placed and unpacked
   (`engine_install::import`). The download's progress (`have`, `total`) is the only state kept beside the row.
-  `ratatoskr doctor` runs without the hub and still reads the engine's marker. The target of `resolve/` is a
+  `drgnx doctor` runs without the hub and still reads the engine's marker. The target of `resolve/` is a
   signed URL on another host, so redirects are followed by hand: at most 3, to https only (plain http only between loopback
   addresses, for a local mirror and the test host), with no credentials in the URL. Each file is written to `<file>.part`,
   verified and renamed. A failed run keeps its parts, and the next one asks `resolve/` again and resumes with `Range`. Nothing
@@ -1974,7 +1974,7 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   "qwen3-embedding-0.6b-q8_0"}` takes one consent whose bytes are the sum of the GGUF and every asset's archive and runtime
   archive, keeps it in `search.db` (the `engine` consent) and fetches them: the GGUF from the model host (or the mirror),
   the assets from their pinned URLs by the same redirect rules. A consent with another number is refused with each
-  file's bytes, the total and the exact command (`ratatoskr search download MODEL --consent-bytes N`); the CLI without
+  file's bytes, the total and the exact command (`drgnx search download MODEL --consent-bytes N`); the CLI without
   `--consent-bytes` asks for that list. A wrong sum of an asset keeps its `.part` and says where (the next install
   fetches it over); the GGUF's is removed as a model file's is. The archives are unpacked into `<cache>/engines/<asset
   id>/bin.new` by the hub's own unpackers (zip, or tar with flate2; a CUDA runtime is a second folder beside the
@@ -2204,7 +2204,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   the CPU path misses too, nothing embeds and only keyword and symbol results remain.
 - **Pacing (`hrafn_embed::pace`).** A batch's worst submit over 8 ms halves the token budget, under 4 ms doubles it, up to
   `TOKEN_CAP`; it starts at 2,048 and never stays below the chunk that leads the next batch.
-- **The embed worker (`ratatoskr embed-worker`, `muninn/src/search/worker.rs`).** A child process, the only one
+- **The embed worker (`drgnx embed-worker`, `muninn/src/search/worker.rs`).** A child process, the only one
   that opens a GPU, started by `WorkerEmbedder` on demand: JSON lines in (`{"id", "kind": "doc"|"query", "texts"}`) and
   out (`{"id", "vectors"}` or `{"id", "error"}`), first `{"ready": {"device", "name", "why"}}`, and `{"fallback": {"from",
   "reason"}}` when a lost GPU sends the batch again on the CPU path. A query that arrives during a request is answered
@@ -2247,7 +2247,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   access changes kind, cause or device set (`Access::sig`), with no new open; written together and one
   transition: a change of embedders or of the engine never reopens the project (its sig is its base alone), and tier 2
   with no source waits for one. `Project::add_sources` adds sources in tests.
-  **Remote sources (`search/remote.rs`, MP-18).** A `vectors` provider (another machine's `ratatoskr embed serve`,
+  **Remote sources (`search/remote.rs`, MP-18).** A `vectors` provider (another machine's `drgnx embed serve`,
   [vector-protocol.md](vector-protocol.md)) is a `RemoteVectors` source: `Lookup` (source 2: keys only) unless its
   entry says `trusted`, then `Embed` (source 3: its `embed` asks `/v1/lookup` for the batch first and sends only the
   misses as texts). Its identity is the first fingerprint of its `/v1/info`; its certificate is pinned on first use.
@@ -2365,7 +2365,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   - **The eval switches** `eval run … --no-centre` (sign bits around zero: `VectorCache::set_centring(false)`) and
     `--rerank-port N` (a running reranking server, proved first) measure the two policies, so each default is set by a
     number; the run's text names the policy it was taken with.
-- **The eval (`hrafn::eval`, `ratatoskr search eval`).** `eval gen ROOT` makes questions from the project's own history
+- **The eval (`hrafn::eval`, `drgnx search eval`).** `eval gen ROOT` makes questions from the project's own history
   (commit subjects without ticket ids, dropping those that name an identifier; the answer is the top-level forms the
   commit changed, found again at HEAD by name) into `crates/hub/hrafn/eval/<project>/{dev,test}.jsonl`, which are
   frozen once written. `eval run ROOT --model ID --device cpu|gpu:ADAPTER` indexes the project into a scratch store,
@@ -2411,7 +2411,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   from the base`. Without it the tool answers as before.
   An agent outside drgnx asks the same questions through the `code` tool of the one server `drgnx` (its `op` names the
   tool above: `files`, `symbols`, `outline`, `map`, `usages`, `commits`, `commit`, `index`, `status`, `why`, `at`,
-  `bases`, `searches`, `search`); `ratatoskr search mcp` and `mcp/search-attach` are gone. `ratatoskr search
+  `bases`, `searches`, `search`); `drgnx search mcp` and `mcp/search-attach` are gone. `drgnx search
   index|query|symbols|outline` are
   terminal clients of the `search/*` methods, and `search list|status|pause|resume|stop|delete` manage every root's
   index (`delete` asks first unless `--yes`). The tools `code op=index` and `code op=status` (no arguments) read every
@@ -2490,20 +2490,20 @@ Users get the binary from install.sh and `drgnx update`; both call `drgnx runtim
   (install.sh records it, with `RUSTUP_HOME`/`CARGO_HOME` lines for a private rustup), else `cargo` on `PATH`; neither:
   exit 1, "no Rust toolchain: run install.sh again". `CARGO_TARGET_DIR` is `<cache>/ratatoskr-target`, `CARGO_HOME`
   `<cache>/cargo` unless the record sets it, the binary's commit and checkout are no longer compiled in: they are
-  the stamp that `ratatoskr version --stamp` writes after the build (the install stage does it), and a binary nobody
+  the stamp that `drgnx version --stamp` writes after the build (the install stage does it), and a binary nobody
   stamped says `unknown` (`hub.md`, "The stamp"). On Linux with a user systemd
   the build runs in `systemd-run --user --scope` with `MemoryMax` min(jobs x 1536 MiB + 1 GiB, available - 1 GiB) and
   `MemorySwapMax=0`; without one, `-j` alone and a note. macOS has no cap. It then builds `drgnx-key` the same way
   (`-p sleipnir --no-default-features --features std-owners --bin drgnx-key`; a failure fails the build), and the relay sidecar and a static
   `drgnx-key` for `<arch>-unknown-linux-musl` into `<cache>/ratatoskr-px-target` (a failure there only warns).
 - `drgnx runtime install [--prefix DIR]`: refuses a binary whose `version --json` says `"test_hooks": true` (or says
-  nothing), copies it to `<data>/bin/ratatoskr.new` and renames it to `ratatoskr` (a running hub sees a new inode at
-  its resolved path); with `--prefix` links `DIR/bin/ratatoskr` and `DIR/bin/rtsk`. Beside it, the same way: `drgnx-key`
+  nothing), copies it to `<data>/bin/drgnx.new` and renames it to `drgnx` (a running hub sees a new inode at
+  its resolved path); with `--prefix` links `DIR/bin/drgnx` and `DIR/bin/rtsk`. Beside it, the same way: `drgnx-key`
   (a keyed command job here runs behind it), `drgnx-px-<arch>-linux-musl` and `drgnx-key-<arch>-linux-musl` (a
   container job's relay sidecar and a keyed one's entrypoint); one not built is named and skipped.
 - `drgnx update` runs `runtime build --install` as its third step; a failure rolls the update back
   (`DRGNX_UPDATE_RUNTIME_CMD` replaces the step in tests). The doctor's `ratatoskr` check (group Agents) reads
-  `ratatoskr doctor --json`: no binary, test hooks or a bad socket directory fail; a failed runtime update, a binary or
+  `drgnx doctor --json`: no binary, test hooks or a bad socket directory fail; a failed runtime update, a binary or
   hub older than the checkout, or a SQLite in 3.7.0 to 3.51.2 (WAL bug) warn.
 
 Tests set `DRGNX_INSTALL_RUNTIME=none` so install.sh runs no toolchain probe or build; `bin/drgnx test --install` builds

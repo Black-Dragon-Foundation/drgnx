@@ -1,6 +1,6 @@
 //! A commit in an agent's tree inside a real Gleipnir child (pattern C: the child's exit is what each test waits for,
 //! then the ref files are read).  The sandbox is a hard requirement, so these are the sandbox lane's (`#[ignore]`,
-//! run with `-- --ignored` in a `ctr.sh --sandbox` container after `cargo build -p ratatoskr --bin ratatoskr`,
+//! run with `-- --ignored` in a `ctr.sh --sandbox` container after `cargo build -p ratatoskr --bin drgnx`,
 //! whose binary is the sandbox's helper).  Fixtures live under /tmp/glp-XXXXXX, which is HOME and the runtime dir.
 
 use super::*;
@@ -95,7 +95,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
 
 /// The full tier, its helper this build's `ratatoskr` (in the test build's profile folder).
 fn sandbox(b: &saman::Blocking) -> Sandbox {
-    let bin = skuld::workspace_bin("ratatoskr", None, None);
+    let bin = skuld::workspace_bin("drgnx", None, None);
     assert!(
         eitri::fs::present(b, &bin),
         "build the ratatoskr binary first: {}",

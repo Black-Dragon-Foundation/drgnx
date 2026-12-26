@@ -313,7 +313,7 @@ impl ToStderr {
             }
             line.extend_from_slice(
                 format!(
-                    "ratatoskr: {} log lines dropped (stderr was full)\n",
+                    "drgnx: {} log lines dropped (stderr was full)\n",
                     dropped - told
                 )
                 .as_bytes(),
@@ -750,7 +750,7 @@ mod tests {
             assert!(text.contains("line 0 x"), "the first lines written");
             let told: usize = text
                 .lines()
-                .filter_map(|l| l.strip_prefix("ratatoskr: "))
+                .filter_map(|l| l.strip_prefix("drgnx: "))
                 .filter_map(|l| l.strip_suffix(" log lines dropped (stderr was full)"))
                 .map(|n| n.parse::<usize>().unwrap())
                 .sum();

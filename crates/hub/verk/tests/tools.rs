@@ -2267,12 +2267,12 @@ fn an_unbound_caller_is_told_the_bind_command() {
             ] {
                 let (error, text) = call_raw(&coord, &unbound, name, json!({})).await;
                 assert!(
-                    error && text.contains("ratatoskr outside bind --kind codex"),
+                    error && text.contains("drgnx outside bind --kind codex"),
                     "{name}: {text}"
                 );
             }
             let (_, text) = call_raw(&coord, &unbound, "report_test", json!({})).await;
-            assert!(!text.contains("ratatoskr outside bind"), "{text}");
+            assert!(!text.contains("drgnx outside bind"), "{text}");
         })
     })
     .unwrap()

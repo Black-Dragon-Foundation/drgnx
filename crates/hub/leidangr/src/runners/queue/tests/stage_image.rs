@@ -188,7 +188,7 @@ fn a_stages_image_not_on_the_list_waits_with_the_command() {
             let q = with_r1(b, dir.path(), &[]);
             q.submit_on_owner(on_digest("x1", 'a'), 101);
             assert_eq!(placed(&q, 101), None, "it was placed");
-            let command = format!("ratatoskr jobs allow p image {}", digest('a'));
+            let command = format!("drgnx jobs allow p image {}", digest('a'));
             let why = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
             for word in ["lint", reference('a').as_str(), "which p does", &command] {
                 assert!(why.contains(word), "{word}: {why}");
@@ -228,9 +228,9 @@ fn a_waiting_stage_names_image_any_as_the_second_way_and_it_works() {
             let q = with_r1(b, dir.path(), &[]);
             q.submit_on_owner(on_digest("x1", 'a'), 101);
             assert_eq!(placed(&q, 101), None, "it was placed");
-            let exact = format!("ratatoskr jobs allow p image {}", digest('a'));
+            let exact = format!("drgnx jobs allow p image {}", digest('a'));
             let why = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
-            let any = why.find("`ratatoskr jobs allow p image any`");
+            let any = why.find("`drgnx jobs allow p image any`");
             assert!(any.is_some() && why.find(&exact) < any, "{why}");
             assert!(
                 matches!(needs_user(&q, "x1").as_slice(), [NeedsUser::Allow { command, .. }] if *command == exact),

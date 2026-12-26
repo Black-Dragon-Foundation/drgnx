@@ -17,9 +17,9 @@ Out of the box an outside agent reads, reports and asks; it does not change your
 You let it by binding its kind to a role in one project:
 
 ```sh
-ratatoskr outside bind --kind claude --root ~/src/myproject --role worker
-ratatoskr outside list
-ratatoskr outside unbind binding:claude-0123456789ab
+drgnx outside bind --kind claude --root ~/src/myproject --role worker
+drgnx outside list
+drgnx outside unbind binding:claude-0123456789ab
 ```
 
 - `--root` is any folder of the project; drgnx binds the project's top-level (for a linked worktree, its main
@@ -28,7 +28,7 @@ ratatoskr outside unbind binding:claude-0123456789ab
 - `--role` is a column of the permissions matrix: `worker` (the usual choice), `manager` or `chat`. A chat changes no
   record of the project: it reads, reports, asks and sends messages, and every tool that changes a record refuses it
   with that reason.
-- `--kind any` binds every outside agent of the project, whatever kind its bridge says (`ratatoskr outside bind --kind
+- `--kind any` binds every outside agent of the project, whatever kind its bridge says (`drgnx outside bind --kind
   any --root DIR --role worker`; its id is `binding:any-…`). A binding for one kind wins over the `any` binding of the
   same project for that kind. No bridge has the kind `any`.
 - A binding is yours alone: no agent can write one, and one an agent's change touched no longer counts.
@@ -71,7 +71,7 @@ matrix's `debug.*` cells decide. The debugger's
   that does not read that message gets them when its bridge connects again. The conflict tools need no condition.
 - Some tools of the agents drgnx runs stay theirs, each for a reason: the job tools (`job_start` and the other three: a
   job ends the agent's turn and wakes the session with its result, and runs in the session's own worktree; an outside
-  agent has its shell and `ratatoskr jobs`), `report_submit` (it ends a job's task: report with `work op=report_edit` and
+  agent has its shell and `drgnx jobs`), `report_submit` (it ends a job's task: report with `work op=report_edit` and
   `work op=report_test`), `procedure_get` (the rule pack of a job), `extensions_suggest` (its card goes when the suggesting
   session ends), `huddle_reply` and `comment_reply` (the hub can tell a huddle or a comment only to a session it
   runs), the manager tools and the pair tools (they work through a hub session's children and its editor port).
@@ -79,7 +79,7 @@ matrix's `debug.*` cells decide. The debugger's
   `full` list plus these.
 - It never changes a setting by itself. Its `work op=setting_change` makes a card ("ext:claude:… asks to set fill-column to
   100") with the setting, the old and new value, the scope and its reason; nothing changes until you answer with
-  `ratatoskr card settle CARD once` (the change goes to the editor as the agent's, which you can undo) or `refuse`.
+  `drgnx card settle CARD once` (the change goes to the editor as the agent's, which you can undo) or `refuse`.
   Every change asks again: no grant of yours lets one through without a card. Security settings (the deny-list) are
   refused outright, with no card.
 - Only an agent you bound as `manager` records your decisions (`work op=decide` with `origin: needs-user` and your
@@ -90,7 +90,7 @@ matrix's `debug.*` cells decide. The debugger's
 - It reads the merge queue with `queue op=read`; only an agent you bound as `manager` changes it with `queue op=write` (add
   a merge of a repository, its home folder's unless it names `repo`; order, gating, ready with a green run on the
   merge's head, refuse with a reason). You see and change the same queue with
-  `ratatoskr queue list|add [--repo DIR]|order|refuse`. A merge queued again after it landed is a new one; a merge
+  `drgnx queue list|add [--repo DIR]|order|refuse`. A merge queued again after it landed is a new one; a merge
   whose branch is gone, whose target is not one of `work.integration-branches`, or that waits a day after its gate
   is refused, with the reason shown. These branches are the ones of the merge's own project, so a team's settings file in
   that repository counts; when it cannot be read, the merge is not added and the answer says why. drgnx marks a merge landed itself when its head is in one of
@@ -99,9 +99,9 @@ matrix's `debug.*` cells decide. The debugger's
 - It keeps its lane of a plan with `lane op=write` (its branch, worktree and base; its current task, next step, last run
   and waits) and reads the lanes with `lane op=read`: `lane op=read plan=PLAN` lists them, `lane op=read lane=LANE` answers
   the lane's resume brief, everything an agent picking the lane up needs first. drgnx keeps each lane's head and
-  uncommitted count current itself. You see the same with `ratatoskr lane list|brief`.
+  uncommitted count current itself. You see the same with `drgnx lane list|brief`.
 - It reads the flake register with `lane op=flake`: the tests that failed where their branch changed nothing. You own
-  and fix them with `ratatoskr flake own|fixed`, or end one with `ratatoskr flake wontfix TEST REASON`. A fix is
+  and fix them with `drgnx flake own|fixed`, or end one with `drgnx flake wontfix TEST REASON`. A fix is
   proved only by passing runs whose tree has the fix commit.
 - `work op=graph_overlap start=A end=B` forecasts where two plans, lanes or branches (`branch:NAME`, with `path` the
   repository) will collide: the paths both touch, now or in tasks to come, each `trivial` or a `conflict`.
@@ -109,10 +109,10 @@ matrix's `debug.*` cells decide. The debugger's
   tools to use (`work op=task_update`, `work op=plan_write`, `work op=records_write`). An outside agent's shell command that changes a mirror
   is held with its bytes (its harness hook claims the file before the command and releases it after), so the file is
   never rendered over until you answer.
-- Every change it makes is its own entry in the history, so `ratatoskr graph revert --tx N` undoes it.
+- Every change it makes is its own entry in the history, so `drgnx graph revert --tx N` undoes it.
 
 An agent can ask what the grants you made let it do: its tool `work op=grants` lists the active grants that apply to it (its
-kind's, any outside agent's, its project's) and no one else's; `ratatoskr graph grants show WHO` shows you the same set for
+kind's, any outside agent's, its project's) and no one else's; `drgnx graph grants show WHO` shows you the same set for
 an agent (`--project P` and `--profile NAME` add the project and profile it works under).
 
 Lists the agent reads (`work op=task_find`, `task_ready`, `task_mine` and the `work op=graph_*` ops) come back as a one-line header ("3 tasks (rows
@@ -120,7 +120,7 @@ in the structured result)") and the rows in the tool's structured result, so eac
 Resource links to the entities are sent only when the agent asks for them with `links: true`.
 
 When a bound tool is refused, the answer says why and what to do instead; an unbound agent is told the
-`ratatoskr outside bind` command to ask you for.
+`drgnx outside bind` command to ask you for.
 
 ### The tool table
 
@@ -323,24 +323,24 @@ What an agent asks, and the closing of work, is yours; these commands do it with
 hub's own method, so the checks are the hub's. `--json` prints the answer as JSON; exit 0 means it did what you asked.
 
 ```sh
-ratatoskr card list --open                 # what waits for you: questions, access requests, changes
-ratatoskr card settle 12 yes               # answer card 12 (the choices are the card's own)
-ratatoskr decision accept 3                # accept decision 3, which an agent only proposed: it becomes current
-ratatoskr message send agent:s-3 "go on"   # write to an agent as yourself
-ratatoskr message reply 41 "use the new API"   # answer a question message: it goes to the asker
-ratatoskr task list --status open --label docs   # tracker tasks by words (--query), status, assignee, labels, project; --cursor N for the next page
-ratatoskr task ready --project aa          # the tasks nothing blocks and nobody holds, by priority then age
-ratatoskr task show task:aa-00001 [--history]   # one task: its fields, links and notes (and every version)
-ratatoskr task status task:aa-00001 done   # set a task's status (a status the tracker knows)
-ratatoskr task approve task:aa-00001 plan  # approve a task's spec or plan: only you can; the task moves on by itself
-ratatoskr plan status plan:aa-00002 3 done # set a task of a plan; done also ticks its steps in the file
-ratatoskr records status                   # the record files and their conflicts
-ratatoskr records conflict spec:aa-00004   # a conflicted record: the file's text and the graph's
-ratatoskr records resolve spec:aa-00004 --keep file   # keep the file's text (or `graph`: write the graph's back)
-ratatoskr records adopt docs/plans/x.md --dry-run   # adopt a plan, spec or decision as a mirror of its records (once)
-ratatoskr records mirrors                  # the mirrors and their states: edit them by hand; agents change the records by tools
-ratatoskr records release --agent ID       # end every claim an agent's session still holds (its hook does this at the end)
-ratatoskr graph settings only-user-closes on          # "only I close my tasks" (no argument shows it)
+drgnx card list --open                 # what waits for you: questions, access requests, changes
+drgnx card settle 12 yes               # answer card 12 (the choices are the card's own)
+drgnx decision accept 3                # accept decision 3, which an agent only proposed: it becomes current
+drgnx message send agent:s-3 "go on"   # write to an agent as yourself
+drgnx message reply 41 "use the new API"   # answer a question message: it goes to the asker
+drgnx task list --status open --label docs   # tracker tasks by words (--query), status, assignee, labels, project; --cursor N for the next page
+drgnx task ready --project aa          # the tasks nothing blocks and nobody holds, by priority then age
+drgnx task show task:aa-00001 [--history]   # one task: its fields, links and notes (and every version)
+drgnx task status task:aa-00001 done   # set a task's status (a status the tracker knows)
+drgnx task approve task:aa-00001 plan  # approve a task's spec or plan: only you can; the task moves on by itself
+drgnx plan status plan:aa-00002 3 done # set a task of a plan; done also ticks its steps in the file
+drgnx records status                   # the record files and their conflicts
+drgnx records conflict spec:aa-00004   # a conflicted record: the file's text and the graph's
+drgnx records resolve spec:aa-00004 --keep file   # keep the file's text (or `graph`: write the graph's back)
+drgnx records adopt docs/plans/x.md --dry-run   # adopt a plan, spec or decision as a mirror of its records (once)
+drgnx records mirrors                  # the mirrors and their states: edit them by hand; agents change the records by tools
+drgnx records release --agent ID       # end every claim an agent's session still holds (its hook does this at the end)
+drgnx graph settings only-user-closes on          # "only I close my tasks" (no argument shows it)
 ```
 
 - Write grants: with none, an outside agent has exactly the rights above. You can give one more, as narrow as you like:
@@ -350,10 +350,10 @@ ratatoskr graph settings only-user-closes on          # "only I close my tasks" 
   user entry in the history, and an outside agent can never make or edit one.
 
   ```sh
-  ratatoskr graph grants grant --who kind:claude --where plan:aa-00002 --what note --what status.done --until 7d
-  ratatoskr graph grants edit grant:xxxxxxxx --what note,claim --until none   # new operations; `none` removes the expiry
-  ratatoskr graph grants list [--who W] [--json]      ratatoskr graph grants revoke grant:xxxxxxxx
-  ratatoskr graph grants show ext:claude:4242-ab      # the active grants that apply to one agent
+  drgnx graph grants grant --who kind:claude --where plan:aa-00002 --what note --what status.done --until 7d
+  drgnx graph grants edit grant:xxxxxxxx --what note,claim --until none   # new operations; `none` removes the expiry
+  drgnx graph grants list [--who W] [--json]      drgnx graph grants revoke grant:xxxxxxxx
+  drgnx graph grants show ext:claude:4242-ab      # the active grants that apply to one agent
   ```
 
   A revoke or an expiry takes effect on the agent's next write. While "only I close my tasks" is on, `status.done`

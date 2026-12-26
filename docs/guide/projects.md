@@ -31,7 +31,7 @@ The editor keeps the recent projects in `recent.toml` in its state folder (`sche
   editor reads the copy, and the next open writes the list again.
 - A file with another `schema` is not changed. The editor says the file and the line, and does not write the list.
 
-The recent list is not the runners' project list (`ratatoskr jobs`).
+The recent list is not the runners' project list (`drgnx jobs`).
 
 ## The project's index
 

@@ -121,7 +121,7 @@ The stage `clippy-macos` runs clippy for `aarch64-apple-darwin` and `x86_64-appl
 code still type-checks, and no more. Some build scripts compile C for the target (ring), and there is no Apple
 toolchain on Linux: zig's C compiler does it, against the macOS headers that zig carries. The CI image holds both
 standard libraries (`test/container/mise.toml`). It is a stage of the gate. Run it alone with
-`ratatoskr jobs check WORKTREE clippy-macos` for a change to macOS code.
+`drgnx jobs check WORKTREE clippy-macos` for a change to macOS code.
 
 ## The workflows check
 

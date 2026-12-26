@@ -1,6 +1,6 @@
 //! Live: what-if forks of Python and JS programs in Gleipnir's full tier, through the hub's [`Forks`] with the real
 //! trees and seal. Run alone, in the adapter image with bwrap (`test/container/Containerfile.debug`, `ctr.sh
-//! --sandbox`), the hub built beside the tests (`cargo build --bin ratatoskr`):
+//! --sandbox`), the hub built beside the tests (`cargo build --bin drgnx`):
 //! `ratatoskr-* --ignored --test-threads=1 debug::tests_fork_live`. `DRGNX_DEBUG_LIVE_PYTHON` (default
 //! `python3`, with debugpy) and `DRGNX_DEBUG_LIVE_JS_DEBUG` (default `/opt/js-debug/src/dapDebugServer.js`) say where
 //! the adapters are; the tests give them a tools folder of their own, as Debug: Install Adapter would.
@@ -51,7 +51,7 @@ impl Runs for OneRun {
 
 /// The hub built beside the tests is the sandbox's helper (as `exec::tests` does).
 fn pin_hub(b: &saman::Blocking) {
-    let hub = skuld::workspace_bin("ratatoskr", None, None);
+    let hub = skuld::workspace_bin("drgnx", None, None);
     assert!(
         eitri::fs::is_file(b, &hub),
         "{} is not built",

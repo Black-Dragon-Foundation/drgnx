@@ -55,7 +55,7 @@ drgnx takes the unfashionable way: we write the editor.
 | The agent | A chat panel with ambitions | A user of the editor, with its own commands, history and sandbox |
 | Search for the agent | `grep`, and hope | One engine for exact text, symbols and meaning, on your GPU |
 | Builds and tests | Your laptop, and its fan | Your own machines, with a queue, limits and a memory |
-| "Why is it slow?" | Restart it | `ratatoskr jobs why J` gives the reason |
+| "Why is it slow?" | Restart it | `drgnx jobs why J` gives the reason |
 
 To be fair: VS Code is a very successful program, and other people write native editors too. Our text core stands on a
 sum tree from Zed, and we say thank you in [THIRD_PARTY.md](THIRD_PARTY.md). Our quarrel is with the idea that a text
@@ -77,7 +77,7 @@ table, a server, a Mac. drgnx sends your builds and tests there and leaves your 
   knowledge. You do not have to guess a number in a YAML file.
 - **It is polite.** If memory gets short, it can pause a less important job, move its memory to swap and let it go on
   later. It does not simply shoot the largest process and call that scheduling.
-- **It explains itself.** `ratatoskr jobs why J` says what a job waits for, and what that waits for. "Pending" is not
+- **It explains itself.** `drgnx jobs why J` says what a job waits for, and what that waits for. "Pending" is not
   an answer.
 - **It cleans its room.** A runner removes only what drgnx made there, and nothing that is in use.
 - **It works for any project.** The pack in `.drgnx/jobs.toml` names no language and no tool. Every command in it is
@@ -140,7 +140,7 @@ exact text, regular expressions, symbols and meaning.
 
 ## What works today
 
-The hub, `ratatoskr`, is one background service for each user. Agents, jobs, search, records and stores all live in
+The hub, the program `drgnx`, is one background service for each user. Agents, jobs, search, records and stores all live in
 it. These parts of it work now. Each section names the command to start with and the guide page that has the details.
 
 ### Agents and MCP
@@ -152,11 +152,11 @@ The hub serves its tools to an agent CLI through MCP: search, jobs, work trackin
 One command gives an agent CLI the search tools, the rules for using them and a hook that enforces the rules:
 
 ```sh
-ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]
+drgnx agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]
 ```
 
 Setup shows each file it will change and asks first. A second run changes nothing. It touches only drgnx's own
-entries, so your own servers, hooks and text stay as they are. `ratatoskr doctor` says whether the kit of each
+entries, so your own servers, hooks and text stay as they are. `drgnx doctor` says whether the kit of each
 CLI is current.
 
 An agent that runs in its own terminal or editor can also join the hub's work. It connects with `drgnx coord mcp
@@ -164,8 +164,8 @@ An agent that runs in its own terminal or editor can also join the hub's work. I
 project:
 
 ```sh
-ratatoskr outside bind --kind claude --root ~/src/myproject --role worker
-ratatoskr outside list
+drgnx outside bind --kind claude --root ~/src/myproject --role worker
+drgnx outside list
 ```
 
 A binding is yours alone: no agent can write one. A change to a record that the agent did not make asks you first.
@@ -200,10 +200,10 @@ store, so a restart reads back what waited and what ran.
 ```sh
 drgnx runner add HOST --trust mine     # add a machine
 drgnx runner list                      # see the machines and their state
-ratatoskr jobs                         # live jobs and machines
-ratatoskr jobs check WORKTREE [STAGE...]
-ratatoskr jobs why J                   # what job J waits for
-ratatoskr jobs log J -f                # follow the log of J
+drgnx jobs                         # live jobs and machines
+drgnx jobs check WORKTREE [STAGE...]
+drgnx jobs why J                   # what job J waits for
+drgnx jobs log J -f                # follow the log of J
 ```
 
 A check freezes your worktree once. Every stage runs on that snapshot, whatever you edit meanwhile. A stage that
@@ -227,7 +227,7 @@ and gets the answer for that worktree, with its uncommitted changes. The tools a
 `outline`, `code op=map`, `code op=usages` and more. Symbols need the language grammars. Build them once:
 
 ```sh
-ratatoskr packs install
+drgnx packs install
 ```
 
 The command needs git, the network and a C compiler. A markdown file needs no grammar: its headings are
@@ -242,10 +242,10 @@ numbered sources. A rule needs your own words, and only you can forget or replac
 When you correct an agent, it proposes what lasts as a candidate. A candidate is never recalled until you confirm it:
 
 ```sh
-ratatoskr memory candidates
-ratatoskr memory confirm ID
-ratatoskr memory forget ID "why"
-ratatoskr memory check
+drgnx memory candidates
+drgnx memory confirm ID
+drgnx memory forget ID "why"
+drgnx memory check
 ```
 
 A memory file or a research file in your project is a mirror of the records. drgnx writes it from the records, and a
@@ -262,10 +262,10 @@ One command installs a new build of the hub and moves its stores to it. It keeps
 go back:
 
 ```sh
-ratatoskr store plan         # look first: what the new build would do to each store
-ratatoskr update             # install a new build
-ratatoskr update --back      # return to the build that ran before
-ratatoskr doctor             # list files that were moved, made again or refused
+drgnx store plan         # look first: what the new build would do to each store
+drgnx update             # install a new build
+drgnx update --back      # return to the build that ran before
+drgnx doctor             # list files that were moved, made again or refused
 ```
 
 If the check after an update fails, the update rolls back by itself. See [store files](docs/guide/stores.md) and
@@ -279,7 +279,7 @@ a value that comes from the first level that sets it. The levels, from highest t
 project, machine, user and default. An edit applies at once, with no restart.
 
 ```sh
-ratatoskr settings set jobs.wait-limit 7200 --level user
+drgnx settings set jobs.wait-limit 7200 --level user
 ```
 
 A repository is not you. The `.drgnx/settings.toml` file that comes with a repository cannot change what an agent or a
@@ -308,7 +308,7 @@ the hub.
 **[Open the interactive map](https://black-dragon-foundation.github.io/drgnx/architecture/map.html)**: click a box to
 go inside it, from the whole system down to the crates. A dashed border means that the part is still in development.
 
-- **The hub** (`ratatoskr`) is one service for each user. It serves the hub protocol, and it serves the same tools to
+- **The hub** (`drgnx hub`) is one service for each user. It serves the hub protocol, and it serves the same tools to
   agents through an MCP server.
 - **Its services** are crates. The sandbox, the ACP client, the job scheduler, the runners, code search, the model
   gateway, the MCP server and the storage layer each have their own.
@@ -364,7 +364,7 @@ All crate names are Old Norse, in ASCII and lower case. This table lists the mai
 | Crate | Role |
 |---|---|
 | `holl` | The hub: drgnx's agent runtime and the server of the hub protocol |
-| `ratatoskr` | The hub's binary, and the tests that run it |
+| `ratatoskr` | The crate of the program `drgnx` (commands and hub), and the tests that run it |
 | `runstav` | The hub protocol's contract: wire types, strict lines and HMAC proofs |
 | `gleipnir` | The sandbox: a spec and the bwrap, Landlock, seccomp and Seatbelt layers that enforce it |
 | `njosn` | The one seccomp reader: the listener, the call table, the task table, live path resolution and nesting |
@@ -447,14 +447,14 @@ Fedora, or `libwayland-dev` and `libxkbcommon-dev` on Debian and Ubuntu. The ter
 
 ### Install and update the hub
 
-Run `ratatoskr update` to install a build of the hub from your checkout. The command takes a lock, builds the commit
+Run `drgnx update` to install a build of the hub from your checkout. The command takes a lock, builds the commit
 your tree is on, and puts it in your data folder. It moves your stores forward, and it starts the hub from the new
 build. A commit with no green record is refused unless you pass `--force`.
 
 ```sh
-ratatoskr store plan      # writes nothing: what would change
-ratatoskr update          # install this build and move the stores
-ratatoskr update --back   # go back to the build that ran before
+drgnx store plan      # writes nothing: what would change
+drgnx update          # install this build and move the stores
+drgnx update --back   # go back to the build that ran before
 ```
 
 The update keeps the previous build and a backup of every store it changed. If the new hub does not start, the update
@@ -465,12 +465,12 @@ puts the old build back. See [installing and updating](docs/guide/update.md).
 Run the setup command in the folder of your project, or with `--user` for every folder:
 
 ```sh
-ratatoskr agents setup --kind claude
+drgnx agents setup --kind claude
 ```
 
 This writes the one MCP server `drgnx` (its tools are `code`, `work`, `memory` and `tools`), the rules and the hook for the agent CLI.
-Use `--kind opencode` or `--kind zed` for those CLIs. Check the result with `ratatoskr doctor` or with
-`ratatoskr agents setup --check`. To take drgnx's entries out again, use `--remove`. For an agent that you start
+Use `--kind opencode` or `--kind zed` for those CLIs. Check the result with `drgnx doctor` or with
+`drgnx agents setup --check`. To take drgnx's entries out again, use `--remove`. For an agent that you start
 yourself, put `drgnx coord mcp --kind KIND` in its MCP configuration. See [your agent's
 tools](docs/guide/agents.md) and [agents outside drgnx](docs/guide/outside-agents.md).
 

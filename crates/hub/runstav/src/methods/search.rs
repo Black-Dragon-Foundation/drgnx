@@ -241,7 +241,7 @@ impl QueryViewLag {
             "editor-unread" => return None,
             "no-grammar" => format!(
                 "this hub has no grammar for {}, so it did not look for definitions and uses in their files; \
-                 `ratatoskr packs install` builds the grammars",
+                 `drgnx packs install` builds the grammars",
                 self.files.join(", ")
             ),
             "base-pass" if self.files.is_empty() => {

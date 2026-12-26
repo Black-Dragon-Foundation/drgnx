@@ -19,8 +19,8 @@ use crate::supervise::ENSURE_TIMEOUT;
 /// How long one call to the hub may take (a project's first call runs git once).
 const CALL: Duration = Duration::from_secs(30);
 
-pub const USAGE: &str = "usage: ratatoskr settings get KEY [--project DIR] [--json]\n\
-    \x20      ratatoskr settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]";
+pub const USAGE: &str = "usage: drgnx settings get KEY [--project DIR] [--json]\n\
+    \x20      drgnx settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct SettingsCommand {
@@ -196,7 +196,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: SettingsCommand) -> i32 {
             0
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr settings: {e}"));
+            annall::err_line(&format!("drgnx settings: {e}"));
             1
         }
     }

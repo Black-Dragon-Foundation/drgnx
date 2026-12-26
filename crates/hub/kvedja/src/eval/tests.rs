@@ -26,7 +26,7 @@ fn the_twenty_task_files_parse_and_are_distinct() {
             t.name
         );
         assert!(
-            t.check.starts_with("ratatoskr jobs check "),
+            t.check.starts_with("drgnx jobs check "),
             "{}: the check runs on the runners",
             t.name
         );

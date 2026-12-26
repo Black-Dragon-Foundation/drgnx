@@ -231,7 +231,7 @@ fn each_call_says_why_the_store_ended() {
                 .await
                 .expect("the write is answered")
                 .expect_err("nothing is written");
-            let words = ["jobs.db", "moved", "ratatoskr stop", "ratatoskr ensure"];
+            let words = ["jobs.db", "moved", "drgnx stop", "drgnx ensure"];
             for word in words {
                 assert!(e.message().contains(word), "{word:?} is not in {e:?}");
             }

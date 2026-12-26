@@ -251,7 +251,7 @@ pub fn section_lines(v: &Value) -> String {
     for a in v["assets"].as_array().into_iter().flatten() {
         if a["installed"] == false {
             out.push_str(&format!(
-                "\nengine: {} is not installed ({} bytes to download: `ratatoskr search download MODEL` lists it)",
+                "\nengine: {} is not installed ({} bytes to download: `drgnx search download MODEL` lists it)",
                 a["asset"].as_str().unwrap_or("?"),
                 a["bytes"]
             ));

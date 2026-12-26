@@ -160,7 +160,7 @@ pub fn wait_text(r: &WaitReason) -> String {
                 hints.push(format!("on the Mac, brew install {}", brew.join(" ")));
             }
             if f.iter().any(|x| x.starts_with("tool:")) {
-                hints.push("`ratatoskr runner check` on the Mac installs the toolchains".to_string());
+                hints.push("`drgnx runner check` on the Mac installs the toolchains".to_string());
             }
             if hints.is_empty() {
                 // one machine's refusal: what it lacks ("no /dev/kvm"), the machine named beside it

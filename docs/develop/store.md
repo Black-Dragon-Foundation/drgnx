@@ -758,7 +758,7 @@ schema manager of `urdr::schema` on the file first, the one decision for every s
 | missing or empty | made at the schema, with a new `instance` in `meta` |
 | the schema | kept: `Ready { schema }` |
 | older, down to the chain's base | migrated forward in one transaction after a checked backup (`VACUUM INTO`, under `<data>/backup/pre-<commit>/`) |
-| below the base, or a failed step | a refusal at hub start: a source store that a rebuild would empty is left as it is; only `ratatoskr update` with the user's answer, or `ratatoskr store reset NAME`, makes it again (backup first) |
+| below the base, or a failed step | a refusal at hub start: a source store that a rebuild would empty is left as it is; only `drgnx update` with the user's answer, or `drgnx store reset NAME`, makes it again (backup first) |
 | newer than the chain | a refusal (a source store is never made again by a start) |
 
 A store that is made again is filled from the docs by an adoption of the org folder (`stjorn::records::adopt::adopt`:
@@ -787,12 +787,12 @@ The rule, by the store's `Class` (`urdr::schema`):
   them, so they are made empty and NOCOW at every open of a derived store (a file that is there is left as it is).
   `eitri` owns the call (`FS_IOC_SETFLAGS`); it sets the flag only on btrfs (`statfs` says so), and on any other file
   system, and on macOS, it sets nothing and says nothing.
-- A store that exists keeps its state: its file stays copy-on-write until the store is made again (`ratatoskr store
+- A store that exists keeps its state: its file stays copy-on-write until the store is made again (`drgnx store
   reset`, or a rebuild by the schema manager). Only its `-wal` and `-shm`, which are transient, get the flag at the
   next open.
 - A refused flag (a read-only mount, a missing right) does not stop the store: the file is made copy-on-write and the
   hub log has the line `NOCOW was refused for a derived store file`.
-- `ratatoskr doctor --json` has `store.nocow`: one entry `{file, path, nocow}` for each derived store file that exists:
+- `drgnx doctor --json` has `store.nocow`: one entry `{file, path, nocow}` for each derived store file that exists:
   `true` (the flag is set), `false` (copy-on-write: made before this rule, or a flag refused) or `null` (the file system
   has no such flag). Source and live stores are not listed.
 
@@ -1050,8 +1050,8 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
 - **Copies:** `graph/export {project?, out?, since?, history?, …}` (default `<data>/export/`), `graph/import {dir,
   …}` (never a `grant`: grants are made only through `graph/grants`), `graph/backup` (a dated
   `backup/work-YYYYMMDD.db`, rotated), `graph/compact {dry_run?}` and `graph/scrub` (Task 17: "The nightly copy and
-  compaction"). `ratatoskr graph …` (`drgnx graph …`) is a client of these methods (`graph_cli.rs`); the doctor's
-  `store` section is `ratatoskr doctor --json`'s: the schema, a failed move, the WAL (a warning above 64 MiB), the last
+  compaction"). `drgnx graph …` (`drgnx graph …`) is a client of these methods (`graph_cli.rs`); the doctor's
+  `store` section is `drgnx doctor --json`'s: the schema, a failed move, the WAL (a warning above 64 MiB), the last
   backup's age (above 48 h) and check, the opt-in file's warnings and count, and the pre-migration copies. It does not
   open the live file: the full-text and integrity checks run on each copy before it is kept.
 - **Tasks for the editor:** `tasks/ready {labels?, limit?, project?}` and `tasks/find {query?, status?, assignee?,

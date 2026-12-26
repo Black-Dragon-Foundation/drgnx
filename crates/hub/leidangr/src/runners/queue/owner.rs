@@ -197,7 +197,7 @@ fn batches(
                 );
                 if !limit.allow(base.elapsed(), q.rebuild_cap()) {
                     q.goes_down(format!(
-                        "the queue's owner thread panicked {} times in a minute, the last time with: {text}. `ratatoskr stop` and `ratatoskr ensure` start it again",
+                        "the queue's owner thread panicked {} times in a minute, the last time with: {text}. `drgnx stop` and `drgnx ensure` start it again",
                         q.rebuild_cap() + 1
                     ));
                     return;

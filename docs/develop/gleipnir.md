@@ -167,8 +167,8 @@ this returns.
     passes): the full tier, else the reduced tier; neither: refused with the full tier's reason and fix (so a bwrap that
     is installed but cannot run, as in a container without `unmask=ALL`, never gets picked). `launch::launch` and the
     `spawn*` functions are async for it; the check runs on a blocking thread with a runtime of its own.
-- `ratatoskr relay --parent-pid PID [--ready-fd N] (PORT=SOCKET | fd:N=SOCKET)…` runs [the relay](#the-relay-task-11).
-- `ratatoskr sandbox check` and the doctor's `sandbox` section run [the check](#the-check); `sandbox::run_probe`
+- `drgnx relay --parent-pid PID [--ready-fd N] (PORT=SOCKET | fd:N=SOCKET)…` runs [the relay](#the-relay-task-11).
+- `drgnx sandbox check` and the doctor's `sandbox` section run [the check](#the-check); `sandbox::run_probe`
   spawns its probe, and `sandbox::check_blocking` gives it a runtime of its own. On the reduced tier both add
   `sandbox_settings::REDUCED_CANNOT_PIN` (the text line, and `pins_note` in the JSON; null elsewhere).
 - Your settings files (`crates/hub/dromi/src/sandbox_settings.rs`, unified settings design §13), for phase 6's job
@@ -189,7 +189,7 @@ this returns.
     pinned at its target when that lies in a write root, else not at all (it is not writable); the link itself, like a
     missing file, stays replaceable. The reduced tier has no mount namespace and Landlock only adds rights, so a pin
     there does nothing: the review gate (workspace trust) guards those files, and the check says so.
-- `ratatoskr sandbox run --spec FILE --result FILE [--tier full|reduced] [--bwrap PATH] [--pause-before-spawn FIFO]
+- `drgnx sandbox run --spec FILE --result FILE [--tier full|reduced] [--bwrap PATH] [--pause-before-spawn FIFO]
   [--landlock-omit PATH]… [--landlock-abi-cap N] [--settings-guards] [--browser-probe ARG]… -- CMD…` exists only with
   `test-hooks`, for the escape rows. `--settings-guards` applies both settings guards above, as a job will.
   `--browser-probe`, one per argument, puts the probe in the browser host's place (the `TestHooks::browser_argv` hook:
@@ -472,7 +472,7 @@ There is no unit test that runs a real bwrap (review S15): containers skip it. T
 
 ## The inner helper
 
-`gleipnir::inner` (Task 8). The helper is the `ratatoskr` binary itself: `ratatoskr sandbox-inner --spec-fd 3 --
+`gleipnir::inner` (Task 8). The helper is the `ratatoskr` binary itself: `drgnx sandbox-inner --spec-fd 3 --
 CMD…`. bwrap runs it as `/run/gleipnir/helper` (the full tier); the reduced tier runs it directly. It runs between
 the namespace setup and the program, and it is the only code that applies Landlock and seccomp. `main` dispatches it
 before any thread or tokio runtime exists.
@@ -1102,7 +1102,7 @@ nothing unread (a close with unread data resets it, and the client could lose th
   `run_on(listeners, ready)` is the same.
 - **Interface:** `RelayPair`, `parse_pair` (port 1-65535, absolute path), `run(pairs, ready)`, `run_on(listeners,
   ready)` and `main(args)` (`--parent-pid PID [--ready-fd N] PAIR...`, a PAIR is `PORT=SOCKET` or `fd:N=SOCKET`, the
-  options anywhere; exit 0 normal, 1 failed to bind or not under `PID`, 2 bad arguments). Ratatoskr runs it as `ratatoskr relay`. It builds on every target; nothing
+  options anywhere; exit 0 normal, 1 failed to bind or not under `PID`, 2 bad arguments). Ratatoskr runs it as `drgnx relay`. It builds on every target; nothing
   starts it on Android, which has no sandbox backend.
 
 ## The proxy (Task 10)
@@ -1289,11 +1289,11 @@ and `Refused` stay said once.
 ## The check
 
 `gleipnir::check` (`src/check.rs`) says whether the sandbox starts on this host, and when it does not, why and what
-to do. `ratatoskr sandbox check [--json] [--tier full|reduced]` runs it (exit 0 when it works, else 1; the text is
+to do. `drgnx sandbox check [--json] [--tier full|reduced]` runs it (exit 0 when it works, else 1; the text is
 `backend bwrap 0.12.0: ok (Landlock ABI 10, seccomp)`, or `not available: REASON` and `fix: FIX`; a probe that did not
 finish in time is `not decided: REASON`, with `late: true` in the JSON, because we stopped waiting and the sandbox is
 not judged by that), and
-`ratatoskr doctor` carries its answer as a `sandbox` section `{backend, version, ok, reason, fix, landlock_abi,
+`drgnx doctor` carries its answer as a `sandbox` section `{backend, version, ok, reason, fix, landlock_abi,
 in_use}`. `in_use` is true: every session starts in the sandbox (`agents/launch.rs`), and a host where the check fails starts none.
 
 **The probe is the real invocation.** `check(helper, tier, bwrap_override, timeout, run)` detects the backend, makes a
@@ -1320,7 +1320,7 @@ namespace switches under `/proc/sys`, a root-owned bwrap and its version, the La
 | `setting up uid map: Permission denied`, or (full tier, bwrap's own failure) `apparmor_restrict_unprivileged_userns` | AppArmor restricts unprivileged user namespaces (Ubuntu 23.10 and later) | load `bwrap-userns-restrict` (`sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict`). Never the global sysctl |
 | bwrap's namespace message, or (full tier, bwrap's own failure) `max_user_namespaces == 0` or `unprivileged_userns_clone == 0` | the kernel does not allow unprivileged user namespaces | `sudo sysctl -w user.max_user_namespaces=15000` (Debian: `kernel.unprivileged_userns_clone=1`) |
 | Landlock ABI below the tier's floor (1 full, 9 reduced) | Landlock is off or too old (ABI N; the sandbox needs ABI M) | boot with Landlock in the kernel's `lsm=` list, on a kernel with ABI M or newer |
-| anything else | the sandbox cannot start here: the first stderr line | run `ratatoskr sandbox check --json` and see the stderr |
+| anything else | the sandbox cannot start here: the first stderr line | run `drgnx sandbox check --json` and see the stderr |
 
 The bwrap and user-namespace rows apply to the full tier only: the reduced tier makes no namespaces. The kernel
 switches count only when the failure was bwrap's (or there was no run), so a Landlock failure on a restricted Ubuntu
@@ -1333,7 +1333,7 @@ gleipnir's `test-hooks`; it turns on `escape-fixture`, which only exposes the pr
 workspace build that unifies it into `ratatoskr` changes nothing there). It has two binaries and a directory of rows:
 
 - `gleipnir-probe` tries one channel per probe from inside the sandbox;
-- `gleipnir-escape` runs each row: it builds a fixture, runs `ratatoskr sandbox run` with the probe as the program,
+- `gleipnir-escape` runs each row: it builds a fixture, runs `drgnx sandbox run` with the probe as the program,
   and compares what the probe saw with what the row expects;
 - `rows/{any,linux,macos}/*.jsonl` are the rows, as data; `rows/container/` holds the rows that only hold inside a
   container (`check-in-a-container`), which only the container run passes (`--rows rows/container`).
@@ -1590,7 +1590,7 @@ session's sandbox: relays from 3128 to `${RUN}/proxy.sock`, 3130 to `web.sock` a
 rows, keeping one already there); the local port 5173 as `extra_tcp_ports`; and a `browser` whose program is the probe
 copy (its directory an `extra_read`), with its own dir `/tmp/drgnx-browser`. What the row's spec says itself is kept.
 
-The run is `ratatoskr sandbox run --browser-probe …`, so the inner helper forks the probe under the browser layer and
+The run is `drgnx sandbox run --browser-probe …`, so the inner helper forks the probe under the browser layer and
 filter in the browser host's place, and then becomes the agent, which is the probe's stand-in:
 
 1. the browser probe (`--as-browser`) writes its pid to `/tmp/drgnx-browser/browser.pid` and says `ready` on fd 4;

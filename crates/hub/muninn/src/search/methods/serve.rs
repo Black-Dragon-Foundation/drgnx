@@ -91,7 +91,7 @@ impl Hub {
             return;
         };
         let text = format!(
-            "The search started again, so the vector server on {listen} is off. `ratatoskr embed serve --listen {listen}` starts it."
+            "The search started again, so the vector server on {listen} is off. `drgnx embed serve --listen {listen}` starts it."
         );
         tracing::warn!("{text}");
         let notice = json!({

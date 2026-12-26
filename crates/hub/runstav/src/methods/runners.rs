@@ -334,7 +334,7 @@ impl RunnerStatus {
                 format!("unproven: its health check failed: {why}")
             }
             RunnerStatus::OldProtocol { theirs, ours } => {
-                format!("old protocol {theirs} (hub {ours}): ratatoskr runner upgrade NAME")
+                format!("old protocol {theirs} (hub {ours}): drgnx runner upgrade NAME")
             }
             RunnerStatus::Benched { reason, strikes_at } => {
                 let times: Vec<String> = strikes_at
