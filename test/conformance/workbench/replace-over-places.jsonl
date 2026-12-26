@@ -19,8 +19,8 @@
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "replace", "args": {"handles": ["src/c.rs:2@00ccb5"], "pattern": "log($A)", "rewrite": "trace($A)"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["replaced 1 matches in 1 files", "src/c.rs:2 -log(1); +trace(1);"]}}]}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check"}}}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["token: 35a406b6053dd015ec0c11d72364a8b82698e85c1e01c0ca734c596eed2c679b"]}}]}}, "within_ms": 20000}
-{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "35a406b6053dd015ec0c11d72364a8b82698e85c1e01c0ca734c596eed2c679b"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["token: 389222881554322067826eba3adbecd6662e1a66d998a29f50dd32df171bbe35"]}}]}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "389222881554322067826eba3adbecd6662e1a66d998a29f50dd32df171bbe35"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "result": {"content": [{"type": "text", "text": {"$text": ["committed 3 files"]}}]}}, "within_ms": 20000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && test \"$(cat src/a.rs)\" = \"$(printf 'new_name();\\n// old_name stays here\\nnew_name(); // again')\" && test \"$(sed -n 2p src/c.rs)\" = 'trace(1);'"], "expect_code": 0}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "read", "args": {"path": "src/b.rs"}}}}}
