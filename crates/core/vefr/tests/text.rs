@@ -1,12 +1,10 @@
 //! The buffer against a plain text: random edits checked char by char against a `Vec<char>` model, offsets over ASCII,
-//! CJK and emoji, a mapped file edited without copying its base, and idle compaction that resumes and keeps the text.
+//! CJK and emoji, a mapped file edited without copying its base, and an edit while the rest of a file is not indexed.
 //!
-//! test-pattern: property (P) and pure (D). Files are written in the sandbox's temp HOME; the clock is the sandbox's
-//! virtual one, so a compaction budget never waits on real time.
+//! test-pattern: property (P) and pure (D). Files are written in the sandbox's temp HOME.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use proptest::prelude::*;
 use vefr::{Buffer, Edit, Stamp, WriterKey};
@@ -237,48 +235,6 @@ fn a_file_cut_or_rewritten_under_the_map_is_a_conflict() {
         );
     })
     .unwrap();
-}
-
-#[test]
-fn compaction_resumes_and_keeps_the_text() {
-    let sb = raun::Sandbox::new();
-    let start: String = (0..30_000).map(|i| format!("row {i}\n")).collect();
-    let mut b = Buffer::from_bytes(start.as_bytes());
-    let mut model: Vec<char> = start.chars().collect();
-    // many small edits: many small chunks
-    for i in 0..3_000usize {
-        let at = (i * 7919) % model.len();
-        edit(&mut b, at, 0, "ab", i as u64);
-        model.splice(at..at, "ab".chars());
-    }
-    let want: String = model.iter().collect();
-    let before = b.rope().chunk_count();
-    // a zero budget: every call does one step, and the clock never moves
-    let mut calls = 0;
-    let mut step = 0usize;
-    loop {
-        calls += 1;
-        if calls == 3 {
-            // an edit between two steps does not break the pass
-            let at = 11;
-            edit(&mut b, at, 2, "Q", 9_999);
-            model.splice(at..at + 2, "Q".chars());
-        }
-        if b.compact_idle(Duration::ZERO).is_ok() {
-            break;
-        }
-        step += 1;
-        assert!(step < 10_000, "the pass does not end");
-    }
-    assert!(calls > 2, "the budget cut the pass mid-way ({calls} calls)");
-    let want2: String = model.iter().collect();
-    assert_ne!(want, want2);
-    assert_eq!(text(&b), want2, "the text is kept");
-    assert!(b.rope().chunk_count() < before, "fewer, fuller chunks");
-    // a budget the virtual clock never reaches: one call, the whole pass
-    assert!(b.compact_idle(Duration::from_secs(1)).is_ok());
-    assert_eq!(text(&b), want2);
-    drop(sb);
 }
 
 #[test]

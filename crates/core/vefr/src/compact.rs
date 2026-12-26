@@ -1,6 +1,5 @@
-//! Idle compaction: after many edits the owned chunks are many and small, and their allocations are churned. In idle
-//! time the buffer rewrites them into fewer, fuller chunks, one bounded step at a time, so a pass never holds the UI
-//! thread. The text never changes; a pass resumes where it stopped, even when edits came between two calls.
+//! Idle compaction: the pages of the text tree stay full enough without it, so a pass ends at its first step. This file
+//! goes away when the old tree does.
 
 use std::time::Duration;
 

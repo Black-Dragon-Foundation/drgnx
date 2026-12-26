@@ -9,18 +9,21 @@ of a mapped file (through `eitri`). It runs on the UI thread, so nothing in it w
 
 - **Positions are chars** everywhere (the events of `skra` use chars too). `len_chars`, `len_bytes` and `lines` give the
   size; `char_to_byte` and `line_of_char` convert; `slice(chars)` gives the text.
-- **The rope** is a tree of chunks on a vendored sum tree (`vefr::sum_tree`, from Zed's `sum_tree`, Apache-2.0; see
-  `THIRD_PARTY.md`). A chunk is either a byte range of the mapped file (no RAM for text that no edit touched) or owned
-  bytes (2 KiB at most). A chunk never splits a UTF-8 sequence. Each tree node carries a summary: bytes, chars, UTF-16
-  units, lines, the longest row and a digest. The char and line dimensions are seeks in that tree.
+- **The rope** is on the text tree (`vefr/src/text_tree.rs`): a B+ tree whose nodes are shared between copies, so a
+  copy of the text costs one counter. An entry of a leaf is a byte range of the mapped file (no RAM for text that no
+  edit touched) or a page of typed text. Pages have fixed sizes (256, 512, 1,024 or 2,048 bytes), so freed pages are
+  used again. An edit changes a page in place; if a copy holds the page, only the page and its path are copied. A full
+  page gives text to a neighbour page before it becomes more pages. An entry never splits a UTF-8 sequence. Each node
+  holds the bytes, chars and newlines of its children in three flat arrays.
 - **Huge files:** `Buffer::open_mapped(path)` maps the file read-only (`memmap2`, opened through `eitri`) and keeps the
   map as the base. The first 1,000 edits to a 64 MiB file copy under 1 MiB of it. A truncation under the map (SIGBUS) or
   a write in place (inotify on Linux; the length and time elsewhere) is a `Conflict` on the next read or edit, never a
   crash. The SIGBUS guard reads the system page size once (`sysconf`) before its handler is installed, keeps `errno` as
   it found it, and every caller of `install_guard` gets the install outcome, not only the first.
-- **Idle compaction:** `Buffer::compact_idle(budget)` rewrites small owned chunks into full ones, one bounded step at a
-  time, until the budget has passed on `stund`'s clock. It returns `true` at the end of a pass and `false` when it
-  stopped for the budget; the next call resumes. The text never changes.
+- **The index of a mapped file:** `Rope::first_paint` indexes the start of the file; `Rope::index_rest` indexes the
+  rest on several threads. Between the two, the indexed part can be edited, and `is_pending` says that the lengths and
+  the number of lines are not final. An edit past the indexed part is `Kind::Unavailable`.
+- **No idle compaction:** the pages stay full enough without it. `Buffer::compact_idle(budget)` returns at once.
 
 ## Stamps, emit and apply
 
