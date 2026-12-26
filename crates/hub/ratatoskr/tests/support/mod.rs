@@ -26,6 +26,7 @@ impl Root {
     }
 
     /// The text of every `.jsonl` log under this root's state folder: the hub's and its services'.
+    #[cfg(feature = "test-hooks")]
     pub fn logs(&self, b: &saman::Blocking) -> String {
         let mut files = Vec::new();
         hub::files_under(b, &self.dir.path().join("s"), 6, &mut files);
