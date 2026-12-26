@@ -2,8 +2,68 @@
 //! test-pattern: [D] `serve` driven by hand over an outbox whose writer the test holds; no clock, the order is the test's
 //! own.
 
+use super::pool_per_job::start_job;
 use super::*;
 use std::time::Duration;
+
+/// [D] An end that waits for the hub's credit holds back no other end: the rows of an attempt that ends after it go at once,
+/// and its `finished` too, with no credit given. The end that waits goes on when the hub gives credit.
+#[test]
+fn an_end_that_waits_for_credit_holds_back_no_end_after_it() {
+    let window = (outbox::RETURNED_WINDOW / hofr::MAX_CHUNK as u64) as usize;
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        for job in ["j1", "j2"] {
+            start_job(b, &mut s, &out, job, forseti::Priority::P3);
+        }
+        let ended = |frames: &[Frame]| -> Vec<String> {
+            frames
+                .iter()
+                .filter_map(|f| match f {
+                    Frame::Finished { r, .. } => Some(r.job.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let chunks = |frames: &[Frame]| {
+            frames
+                .iter()
+                .filter(|f| matches!(f, Frame::Returned { .. }))
+                .count()
+        };
+        // `j1` is first in the order of the ends, and gives back one chunk more than the window
+        let first = ("j1".to_string(), 1);
+        assert!(s.end_returning_for_test(b, &first, window + 1) == Next::Go);
+        let frames = out.take();
+        assert_eq!(chunks(&frames), window, "the window is full");
+        assert_eq!(ended(&frames), Vec::<String>::new(), "`j1` waits");
+        // `j2` ends with rows only, and the hub gave nothing back
+        let second = ("j2".to_string(), 1);
+        assert!(s.end_with_rows_for_test(b, &second, 3) == Next::Go);
+        let frames = out.take();
+        let rows: Vec<&str> = frames
+            .iter()
+            .filter_map(|f| match f {
+                Frame::Row { r, name, .. } if r.job == "j2" => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows, ["t0", "t1", "t2"], "the rows of `j2` go past `j1`");
+        assert_eq!(ended(&frames), ["j2"]);
+        assert_eq!(s.endings_left_for_test(), 1, "only `j1` waits");
+        // the hub took one chunk: `j1` sends its last one and ends
+        let bytes = hofr::MAX_CHUNK as u64;
+        assert!(s.handle(b, Frame::ReturnedTaken { bytes }) == Next::Go);
+        assert!(s.ending_step(b) == Next::Go);
+        let frames = out.take();
+        assert_eq!(chunks(&frames), 1);
+        assert_eq!(ended(&frames), ["j1"]);
+    })
+    .unwrap();
+}
 
 /// [D] (C14 of the concurrency audit) An attempt's end gives back outputs of more chunks than the link's queue holds. The
 /// chunks wait for the hub's credit: with none given back they stop at the window, and the link goes on (a ping is
