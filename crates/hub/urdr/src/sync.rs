@@ -24,7 +24,7 @@ use std::time::Duration;
 pub(crate) enum At {
     /// Before a checkpoint.
     Checkpoint,
-    /// The checkpoint ran, and nothing of its result is noted.
+    /// A checkpoint that can cut the log ran, and nothing of its result is noted.
     Ran,
     /// Its result is noted, and the store is not told.
     Noted,
@@ -230,6 +230,7 @@ impl Syncer {
                     Msg::Passive => (checkpoint(&conn, Kind::Passive), None),
                     Msg::Truncate(reply) => {
                         let ran = checkpoint(&conn, Kind::Truncate);
+                        hold(At::Ran);
                         if ran.as_ref().is_ok_and(|r| r.log == 0) {
                             state.emptied();
                             look();

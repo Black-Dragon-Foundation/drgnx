@@ -641,6 +641,80 @@ fn a_commit_between_a_cut_and_its_report_is_cut_too() {
     }
 }
 
+/// A log of a MIB whose cut a reader of another program has held, in DIR; that reader has ended, and the size of the failed cut
+/// is still what the next commit is compared with.
+async fn failed_cut(dir: &Path, h: &Handle) {
+    write(h, 0).await;
+    let program = crate::open_readonly(&dir.join("log.db")).unwrap();
+    let tx = program.unchecked_transaction().unwrap();
+    tx.query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    let tries = 1 + u64::from(crate::cuts::CUT_WAITS);
+    write(h, 1).await;
+    until("the cut has failed", || async { h.checkpoints() == tries }).await;
+    drop(tx);
+}
+
+/// The scrub cuts the log too: the next commit at the limit asks for a cut, also when it is no larger than the log of the last
+/// cut that failed.
+#[test]
+fn a_large_commit_after_a_scrub_is_cut() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, h) = open(b, dir.path(), MIB, None);
+        saman::block_on_current(async {
+            failed_cut(dir.path(), &h).await;
+            assert!(h.checkpoint_truncate().await.unwrap());
+            write(&h, 1).await;
+            until("the log is cut", || async {
+                log_size(dir.path()).await == 0
+            })
+            .await;
+            shutdown(store).await;
+        });
+    })
+    .unwrap();
+}
+
+/// The same for a commit that comes between the scrub's cut and its note, and is the last one.
+#[test]
+fn a_large_commit_before_the_note_of_a_scrub_is_cut() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (at_ran, release) = held_at(At::Ran);
+        let armed = Arc::new(AtomicBool::new(false));
+        let is_armed = armed.clone();
+        let before: Before = Arc::new(move |at| {
+            if is_armed.load(Ordering::SeqCst) {
+                at_ran(at);
+            }
+        });
+        let (store, h) = open(b, dir.path(), MIB, Some(before));
+        saman::block_on_current(async {
+            failed_cut(dir.path(), &h).await;
+            armed.store(true, Ordering::SeqCst);
+            let scrub = h.clone();
+            let scrub = saman::spawn("urdr-test", async move {
+                scrub.checkpoint_truncate().await.unwrap()
+            });
+            until("the scrub has cut the log", || async {
+                log_size(dir.path()).await == 0
+            })
+            .await;
+            write(&h, 1).await;
+            assert!(log_size(dir.path()).await >= MIB);
+            drop(release);
+            assert!(scrub.await.unwrap());
+            until("the log is cut", || async {
+                log_size(dir.path()).await == 0
+            })
+            .await;
+            shutdown(store).await;
+        });
+    })
+    .unwrap();
+}
+
 /// Catches: a cut whose tries were used up by questions of this process that followed each other, with writes between them,
 /// was not asked again at the end of the last question: with no more write the log stayed. The background work does not wait
 /// for that last question.
