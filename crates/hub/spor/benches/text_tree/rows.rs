@@ -276,6 +276,49 @@ pub fn memory(sizes: &Sizes) -> villa::Result<Vec<Line>> {
     ])
 }
 
+/// The heap of a buffer through random inserts until the text has doubled, as a multiple of the final text. As `memory`,
+/// it must run in its own process.
+pub fn memory_grow(sizes: &Sizes) -> villa::Result<Vec<Line>> {
+    let base = heap()?;
+    let mut buf = {
+        let text = Corpus::bytes(sizes.memory_text)?;
+        Buffer::from_bytes(&text)
+    };
+    let goal = buf.len_bytes() * 2;
+    let used = || -> villa::Result<f64> { Ok((heap()? - base).max(0.0)) };
+    let mut peak = used()?;
+    let mut rng = Rng::new(4);
+    let mut seq = 0u64;
+    while buf.len_bytes() < goal {
+        let at = rng.below(buf.len_chars() + 1);
+        let ins: String = (0..1 + rng.below(8))
+            .map(|_| match rng.below(20) {
+                0 => '\n',
+                n => char::from(b'a' + n as u8),
+            })
+            .collect();
+        buf.apply(Edit { at, del: 0, ins }, stamp(seq))?;
+        if seq.is_multiple_of(10_000) {
+            peak = peak.max(used()?);
+        }
+        seq += 1;
+    }
+    let end = used()?;
+    let peak = peak.max(end);
+    let len = buf.len_bytes() as f64;
+    Ok(vec![
+        Line::of(
+            "memory: heap / final text, end of the inserts to double",
+            "x",
+            vec![end / len],
+        ),
+        Line::of(
+            "memory: heap / final text, peak of the inserts to double",
+            "x",
+            vec![peak / len],
+        ),
+    ])
+}
 /// One insert far from the start of a mapped file: at the same place each time, and at random places of the far half.
 pub fn far_edit(b: &saman::Blocking, dir: &Path, sizes: &Sizes) -> villa::Result<Vec<Line>> {
     let file = CorpusFile::new(b, dir, "far.txt", sizes.far_file)?;

@@ -78,6 +78,8 @@ fn every_row_runs_at_a_small_size() {
         let s = SMALL;
         let memory = rows::memory(&s).expect("memory");
         assert_eq!(memory.len(), 4);
+        let grow = rows::memory_grow(&s).expect("memory grow");
+        assert_eq!(grow.len(), 2);
         let far = rows::far_edit(b, dir.path(), &s).expect("far edit");
         let all = named(&far, "far edit: one insert near the end, all inserts");
         assert_eq!(all.n, s.far_edits * s.far_runs);
@@ -95,7 +97,7 @@ fn every_row_runs_at_a_small_size() {
             named(&display, "display: sync after one typed char").n,
             s.display_keys
         );
-        for lines in [memory, far, open, regex, merge, display] {
+        for lines in [memory, grow, far, open, regex, merge, display] {
             for l in lines {
                 assert!(l.p50.is_finite(), "{}", l.text());
             }
