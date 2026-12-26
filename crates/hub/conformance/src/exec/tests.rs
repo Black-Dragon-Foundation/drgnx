@@ -1,4 +1,5 @@
 use super::*;
+use std::io::{BufRead as _, Write as _};
 
 #[test]
 fn a_row_past_its_bound_fails_alone_with_what_it_had_done() {
@@ -26,6 +27,133 @@ fn a_row_past_its_bound_fails_alone_with_what_it_had_done() {
             "{e}"
         );
         assert!(perf.is_empty(), "a measure cut short records nothing");
+    })
+    .unwrap();
+}
+
+/// The failure of the row with the STEPS (JSON lines after a `root`) and a bound of 2 s.
+fn cut_row(b: &saman::Blocking, steps: &str) -> String {
+    let text =
+        format!("{{\"scenario\": \"t/cut\", \"bound_s\": 2}}\n{{\"do\": \"root\"}}\n{steps}\n");
+    let s = crate::scenario::parse(&text).unwrap();
+    run_scenario(b, &no_hub(), &s, &mut Vec::new()).unwrap_err()
+}
+
+fn no_hub() -> Config {
+    Config {
+        hub_bin: PathBuf::from("/nonexistent"),
+        scenarios: PathBuf::from("/nonexistent"),
+        evidence: PathBuf::from("/nonexistent"),
+        watch: None,
+    }
+}
+
+/// The bound ends a step in the middle of a repeat: the failure has the repeats that were done and what the step says.
+#[test]
+fn a_measure_that_the_bound_cuts_inside_a_step_says_its_repeats() {
+    saman::entry(|b| {
+        let measure = |script: &str| {
+            format!(
+                "{{\"do\": \"measure\", \"name\": \"m\", \"repeat\": 9, \"steps\": [{{\"do\": \"run\", \
+                 \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"{script}\"], \"expect_code\": 0}}]}}"
+            )
+        };
+        let e = cut_row(b, &measure("test -e x && exec sleep 60; touch x"));
+        assert!(
+            e.contains("bound of 2 s ran out in m after 1 of 9 repeats, ")
+                && e.contains(" ms each on average")
+                && e.contains("in run (m): /bin/sh -c test -e x"),
+            "{e}"
+        );
+        let e = cut_row(b, &measure("exec sleep 60"));
+        assert!(
+            e.contains("bound of 2 s ran out in m after 0 of 9 repeats"),
+            "{e}"
+        );
+    })
+    .unwrap();
+}
+
+/// The bound ends a try of a `retry_ms` step: the failure still says why the try before it was not good.
+#[test]
+fn a_retry_that_the_bound_cuts_says_why_it_tried_again() {
+    saman::entry(|b| {
+        let e = cut_row(
+            b,
+            "{\"do\": \"run\", \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"test -e x && exec tail -f /dev/null; touch x; exit 3\"], \
+             \"retry_ms\": 60000, \"expect_code\": 0}",
+        );
+        assert!(
+            e.contains("bound of 2 s ran out") && e.contains("exit code Some(3), wanted 0"),
+            "{e}"
+        );
+    })
+    .unwrap();
+}
+
+/// The bound ends a poll that waits for its next reply: the failure still has the last reply that did not match.
+#[test]
+fn a_poll_that_the_bound_cuts_has_its_last_reply() {
+    saman::entry(|b| {
+        let s = crate::scenario::parse(
+            "{\"scenario\": \"t/poll\", \"bound_s\": 2}\n\
+             {\"do\": \"poll\", \"conn\": \"c\", \"json\": {\"id\": 1}, \"expect\": {\"id\": 1, \"result\": \"new\"}, \
+              \"within_ms\": 1900, \"every_ms\": 10}\n",
+        )
+        .unwrap();
+        let (cfg, mut perf) = (no_hub(), Vec::new());
+        let mut r = Runner::new(&cfg, &s, &mut perf);
+        // the row's time ends before the poll's own window
+        hub::row_waits_until(stund::real::instant() + Duration::from_millis(500));
+        let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        r.conns.insert("c".into(), Conn::from_stream(ours).unwrap());
+        // one reply, and then none: the second request waits until the row's time is over
+        theirs
+            .write_all(b"{\"id\": 1, \"result\": \"old\"}\n")
+            .unwrap();
+        let e = r.scenario(b, &s).unwrap_err();
+        r.end(b);
+        assert!(
+            e.contains("bound of 2 s ran out") && e.contains("\"result\":\"old\""),
+            "{e}"
+        );
+    })
+    .unwrap();
+}
+
+/// A row that the bound cut still asks its `on_failure` questions and waits for the answers: the last part of the bound is
+/// for them.
+#[test]
+fn a_row_that_the_bound_cut_still_gets_its_answers() {
+    saman::entry(|b| {
+        let s = crate::scenario::parse(
+            "{\"scenario\": \"t/asks\", \"bound_s\": 2, \
+              \"on_failure\": [{\"conn\": \"c\", \"json\": {\"id\": 90, \"method\": \"status\"}}]}\n\
+             {\"do\": \"expect\", \"conn\": \"c\", \"json\": {\"id\": 1}, \"within_ms\": 1900}\n",
+        )
+        .unwrap();
+        let (cfg, mut perf) = (no_hub(), Vec::new());
+        let mut r = Runner::new(&cfg, &s, &mut perf);
+        hub::row_waits_until(stund::real::instant() + Duration::from_millis(300));
+        let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        r.conns.insert("c".into(), Conn::from_stream(ours).unwrap());
+        let peer = saman::spawn_thread("test:peer", move |_b| {
+            let mut line = String::new();
+            std::io::BufReader::new(theirs.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            // the answer takes the peer a moment
+            stund::sleep_blocking(Duration::from_millis(100));
+            theirs
+                .write_all(b"{\"id\": 90, \"result\": \"it hangs\"}\n")
+                .unwrap();
+            line
+        })
+        .unwrap();
+        let e = r.scenario(b, &s).unwrap_err();
+        r.end(b);
+        assert!(saman::join(b, peer).unwrap().contains("\"id\":90"));
+        assert!(e.contains("status answered: {\"id\":90"), "{e}");
     })
     .unwrap();
 }

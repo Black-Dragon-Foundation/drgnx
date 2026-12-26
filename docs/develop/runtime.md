@@ -819,16 +819,17 @@ A scenario is one file, `test/conformance/<group>/<name>.jsonl`. Line 1 is the h
 
 Every other line is a step `{"do": VERB, ...}`. Steps are numbered from 1 in failure messages.
 
-**The row's bound** (`"bound_s": N` in the header, 120 without it): once N seconds have passed since the row started,
-its next step, or the next repeat of a `measure`, fails the row with "the scenario's bound of N s ran out" (for a
-`measure`, how many repeats it did and their mean), and the run goes on with the next row. A step in flight is not cut
-short: it stops at its own `within_ms`. A step that still waits when the bound ends (a peer that never answers, a wait
-with no deadline of its own) is caught by the run's watchdog: it prints `FAIL <row>: the row ran past its bound of N s
+**The row's bound** (`"bound_s": N` in the header, 120 without it): the steps have the bound without its last 10 s (a
+quarter of a bound under 40 s). That one moment ends everything a row does in its steps: a wait ends there in real time,
+also when its window does not charge the hub's disk time, and no step and no repeat of a `measure` starts after it. The row
+then fails with "the scenario's bound of N s ran out" and what the step says. For a `measure` the failure always has how
+many repeats it did and their mean, whether the bound ended a repeat's step or came between two repeats. A `run` with
+`retry_ms` and a `poll` that end in a later try say why the try before it was not good. The last part of the bound is for
+the failure: the row's `on_failure` is asked and the hub's log is read. Then the run goes on with the next row. A row with a
+`within_ms` longer than its steps have is refused when it is loaded. A step that still waits when the whole bound ends (a
+wait with no deadline of its own) is caught by the run's watchdog: it prints `FAIL <row>: the row ran past its bound of N s
 … in step S (VERB)` and ends the run with exit 1, so no stage guard stops a shard with no row named. The default is
 under the shortest window of a stage's progress guard (3 min).
-So that a failure says what it waited for, no step waits into the last 10 s of the bound (a quarter of a bound under 40 s): a
-row with a longer `within_ms` is refused when it is loaded, and a wait whose window does not charge the hub's disk time ends
-there in real time, "before the row's bound". Then the row's `on_failure` is asked and the hub's log is read.
 
 **What a failure asks** (`"on_failure": [{"conn": NAME, "json": REQUEST}, …]` in the header, each request with an
 `id`): when a row that is not `pending` fails, after the steps' timing and the hubs' log tails (loro's block
