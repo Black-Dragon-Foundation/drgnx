@@ -55,6 +55,9 @@ pub(crate) struct RunTree {
     /// each run, with its leaf
     runs: Vec<(Run, u32)>,
     root: u32,
+    /// the calls of `next`: a test counts them, not the time
+    #[cfg(test)]
+    visited: std::cell::Cell<u64>,
 }
 
 impl Default for RunTree {
@@ -68,6 +71,8 @@ impl Default for RunTree {
             }],
             runs: Vec::new(),
             root: 0,
+            #[cfg(test)]
+            visited: std::cell::Cell::new(0),
         }
     }
 }
@@ -202,6 +207,8 @@ impl RunTree {
     }
 
     pub(crate) fn next(&self, id: RunId) -> villa::Result<Option<RunId>> {
+        #[cfg(test)]
+        self.visited.set(self.visited.get() + 1);
         let (mut n, mut kid) = (self.runs[id as usize].1, id);
         while n != NONE {
             let node = self.node(n);
@@ -265,6 +272,12 @@ impl RunTree {
             (over_x, over_y) = (self.node(x).parent, self.node(y).parent);
         }
         Ok(self.index(over_x, x)?.cmp(&self.index(over_y, y)?))
+    }
+
+    /// How many times `next` was called.
+    #[cfg(test)]
+    pub(crate) fn visited(&self) -> u64 {
+        self.visited.get()
     }
 
     /// The broken rule of the tree, if one: the sums, the links and the one depth of the leaves.

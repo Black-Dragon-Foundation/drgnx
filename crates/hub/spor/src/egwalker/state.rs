@@ -403,3 +403,51 @@ impl State {
         self.tree.audit()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The chars that each writer types.
+    const N: u64 = 400;
+    /// The first char of the writer with the smaller key, and of the writer with the larger key.
+    const SMALL: Cid = BASE_SPAN;
+    const LARGE: Cid = BASE_SPAN + N;
+
+    fn tie(c: Cid) -> Tie {
+        let writer = if c < LARGE { 1 } else { 2 };
+        ([writer; 16], c, 0)
+    }
+
+    /// One writer types forward at position 500, and then the other one types at the same place, not knowing it.
+    /// Gives the runs that the second writer's inserts visited, and where the first char of each writer stands.
+    fn typed_at_one_place(first: Cid, second: Cid) -> (u64, [u64; 2]) {
+        let mut s = State::new(true).expect("a state");
+        for k in 0..N {
+            s.insert(500 + k, first + k, 1, &tie).expect("an insert");
+        }
+        s.update(first, N, &|_| Ok(Prep::NotYet))
+            .expect("a retreat");
+        let before = s.tree.visited();
+        for k in 0..N {
+            s.insert(500 + k, second + k, 1, &tie).expect("an insert");
+        }
+        let visited = s.tree.visited() - before;
+        assert_eq!(s.audit(), Ok(()));
+        let at = |c| s.locate(c).expect("the char is there").1;
+        (visited, [at(SMALL), at(LARGE)])
+    }
+
+    #[test]
+    fn an_insert_does_not_walk_the_runs_of_the_other_writer() {
+        for (first, second) in [(LARGE, SMALL), (SMALL, LARGE)] {
+            let (visited, at) = typed_at_one_place(first, second);
+            // the smaller writer goes first, whoever typed first
+            assert_eq!(at, [500, 500 + N]);
+            assert!(
+                visited <= 4 * N,
+                "{N} inserts after {N} concurrent ones visited {visited} runs"
+            );
+        }
+    }
+}
