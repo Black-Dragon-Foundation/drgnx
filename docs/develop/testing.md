@@ -169,7 +169,9 @@ I5, the control plane is strict (`saman::plane::strict`), so a blocking call on 
 calm suffix resumes every job and takes the faults away; then at each step it dials every runner that has no link, runs
 every call, delivers every frame and passes every running attempt, and it moves the clock deadline by deadline to the
 largest protocol bound plus a grace. Then I3 also says that each stopped job ended with no unit of it up, I2 that each
-runner is in rotation or out of it with a reason, and I6 that no job's processes still stand frozen. Three entries, 8
+runner is in rotation or out of it with a reason, and I6 that no job's processes still stand frozen. After each op, I7
+says that no detached job waits for an attempt that nothing will end: the attempt protocol holds it open, or its log is
+being read. Three entries, 8
 cases each: `model_jobs_and_links` (the network and the calls), `model_restarts` and `model_control` (weighted toward
 restarts and toward the user's control). `model_runs_a_job_to_its_end` proves that the world runs jobs at all.
 

@@ -57,6 +57,7 @@ mod retention;
 mod retry_settings;
 mod rk;
 mod room_fit;
+mod row_reads;
 mod sandbox_feature;
 mod says;
 use says::*;

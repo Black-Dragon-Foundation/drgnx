@@ -1345,7 +1345,7 @@ fn an_old_end_row_without_a_failure_still_reads() {
     let phase: Phase = serde_json::from_str(old).expect("the old row decodes");
     let end = phase.ended().expect("ended");
     assert_eq!((end.at, end.failure.as_ref()), (5, None));
-    // a detached row of an older hub has no `since`
+    // a detached row of an older hub has no `since`, and the grace that the attempt holds now
     let old = r#"{"Detached":{"runner":"r1","attempt":1,"grace_until":9}}"#;
     let phase: Phase = serde_json::from_str(old).expect("the old detached row decodes");
     assert!(

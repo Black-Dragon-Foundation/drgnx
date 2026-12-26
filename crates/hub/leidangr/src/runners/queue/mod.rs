@@ -63,6 +63,7 @@ mod place;
 mod refusals;
 mod results;
 mod routes;
+mod row_reads;
 mod slot;
 mod stored;
 mod tests_feed;

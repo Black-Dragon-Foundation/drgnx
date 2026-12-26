@@ -129,8 +129,10 @@ impl Queue {
         for name in names {
             self.health(b, st, &name, now);
         }
-        // the clock: deadlines of waits, the stop waits, the graces of detached attempts: only the jobs whose time has
-        // come are looked at ([`jb::Store::run_due`])
+        // the logs that were not read in time: their jobs go back with no rows
+        self.give_up_reads(b, st, now, &mut t.outcomes);
+        // the clock: deadlines of waits, time boxes of frozen jobs, the stop waits: only the jobs whose time has come are
+        // looked at ([`jb::Store::run_due`]). A grace is not among them: the attempt protocol ended it above
         let ctx = st.ctx_local(now);
         match st.store.run_due(&ctx) {
             Ok(fx) => self.carry(b, st, fx, None, now, &mut t.outcomes),

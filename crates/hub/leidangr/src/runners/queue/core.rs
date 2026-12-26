@@ -156,6 +156,8 @@ pub(crate) struct Core {
     pub(super) keyed: BTreeMap<(String, u32), Vec<String>>,
     /// Each job's rows so far, by attempt (`rq_rows`).
     pub(super) rows: BTreeMap<String, Rows>,
+    /// The logs that are being read before their jobs go back to the queue ([`super::row_reads`]).
+    pub(super) row_reads: super::row_reads::RowReads,
     /// The last runs of each history key on each machine (`rq_history`), and what placement learned from all of them.
     pub(super) history: BTreeMap<String, BTreeMap<String, Vec<HistRow>>>,
     pub(super) learned: Learned,
@@ -319,6 +321,7 @@ impl Core {
             returned_hashes: Default::default(),
             keyed: Default::default(),
             rows: Default::default(),
+            row_reads: Default::default(),
             history: Default::default(),
             learned: Default::default(),
             on: Default::default(),

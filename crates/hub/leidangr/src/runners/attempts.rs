@@ -151,7 +151,8 @@ pub enum Event {
     CloudGone { runner: String },
     /// RUNNER's machine is being preempted.
     Preempting { runner: String },
-    /// The hub started again with these attempts from its database: every open one is detached.
+    /// The hub started again with these attempts from its database: every open one is detached, for its whole grace from
+    /// now on (no runner could be heard while the hub was down, so that time counts against none).
     HubRestarted,
     /// The clock reached NOW: an open attempt with no frame past its wall maximum ([`Attempt::box_s`]) is asked once (an
     /// `attach`, which its runner answers with its state), and ended with [`EndWhy::NoWordPastWallMax`] when
@@ -412,9 +413,7 @@ impl Core {
                 let keys: Vec<_> = self
                     .attempts
                     .iter()
-                    .filter(|(_, a)| {
-                        matches!(a.state, AttemptState::Offered | AttemptState::Running)
-                    })
+                    .filter(|(_, a)| a.state.open())
                     .map(|(k, _)| k.clone())
                     .collect();
                 for key in keys {
@@ -594,7 +593,8 @@ impl Core {
             .collect()
     }
 
-    /// KEY's runner can't be heard: detached for its grace, or ended now when it has none.
+    /// KEY's runner can't be heard: detached for its grace from NOW on, or ended now when it has none. One that is detached
+    /// already (a hub restart) keeps the time since when.
     fn detach(&mut self, now: u64, key: &(String, u32), out: &mut Vec<Effect>) {
         let a = self.attempts.get_mut(key).expect("an attempt");
         a.held = false;
@@ -602,8 +602,12 @@ impl Core {
             self.end(key, RUNNER_LOST, out);
             return;
         }
+        let since = match a.state {
+            AttemptState::Detached { since, .. } => since,
+            _ => now,
+        };
         a.state = AttemptState::Detached {
-            since: now,
+            since,
             grace_until: now + a.grace_s,
         };
     }
@@ -1400,6 +1404,17 @@ mod tests {
             c.step(150, Event::LinkLost { runner: A.into() });
             c
         };
+        // a restart of the hub gives one that is detached already its whole grace again: no runner could be heard while no
+        // hub ran. It is unreachable since the first loss
+        let mut c = detached();
+        assert_eq!(c.step(700, Event::HubRestarted), []);
+        assert_eq!(
+            state(&c),
+            AttemptState::Detached {
+                since: 150,
+                grace_until: 1300
+            }
+        );
         // hello lists it running: running, the log resumes from the hub's offset
         let mut c = detached();
         let e = hello(&mut c, listed(ListedState::Running));

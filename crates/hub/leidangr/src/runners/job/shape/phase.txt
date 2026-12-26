@@ -1,7 +1,6 @@
 # The fields that a stored phase cannot be read without (job_event.phase, and the phase inside job.body), one per line.
 # A line is added only after its field is checked: a field that an older row lacks needs #[serde(default)] and has no line.
 Detached.attempt
-Detached.grace_until
 Detached.runner
 Ended.at
 Ended.how

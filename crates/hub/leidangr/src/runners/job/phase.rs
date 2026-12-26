@@ -505,11 +505,12 @@ pub enum Phase {
         site: Site,
         attempt: u32,
     },
-    /// Its runner can't be heard; the attempt keeps running there until GRACE_UNTIL.
+    /// Its runner can't be heard; the attempt keeps running there for its grace. When that ends is the attempt's own fact
+    /// (`attempts::AttemptState::Detached`): this phase means that the attempt protocol holds the attempt open, or that the
+    /// rows of its log are being read before the job goes back to the queue (`queue::row_reads`).
     Detached {
         runner: String,
         attempt: u32,
-        grace_until: u64,
         /// When it could not be heard any more (seconds since the epoch; 0 in a row an older hub wrote).
         #[serde(default)]
         since: u64,

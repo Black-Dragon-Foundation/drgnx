@@ -1483,21 +1483,22 @@ impl Queue {
         eitri::fs::rename(b, &part, file(""))
     }
 
-    /// The second transition of a requeue of JOB's attempt N whose job's suite reads rows (the first read the attempt's
-    /// LOG on the queue's file thread): the rows it shows are recorded, so the next attempt runs only the rest;
-    /// with every listed row done the job ends from them, judged as a finish is; else it goes back to the queue for WHY.
+    /// The second transition of a requeue of JOB whose suite reads rows (READ, the first, read the attempt's LOG on the
+    /// queue's file thread: [`Queue::requeue_after_read`]): the rows it shows are recorded, so the next attempt runs only the
+    /// rest; with every listed row done the job ends from them, judged as a finish is; else it goes back to the queue.
     /// A job that moved on meanwhile (stopped, ended, another attempt) changes nothing. The outcomes are this
     /// transition's own: they go out with its batch, after the ack of the rows' write and the transition, never at a
     /// later tick.
-    fn requeued_with_rows(
+    pub(super) fn requeued_with_rows(
         &self,
         b: &saman::Blocking,
         st: &mut Core,
-        r: RowsRequeue<'_>,
+        job: &str,
+        read: &super::row_reads::RowRead,
         log: &[u8],
+        now: u64,
     ) -> Vec<Outcome> {
-        let RowsRequeue { job, n, suite, why } = r;
-        let now = crate::clock::wall_secs() as u64;
+        let (n, suite) = (read.attempt, &read.suite);
         let Some(j) = st
             .job(job)
             .filter(|j| j.attempt == n && j.phase.ended().is_none() && !j.phase.queued())
@@ -1540,7 +1541,7 @@ impl Queue {
                 return out;
             }
         }
-        let fx = st.apply(job, jb::Event::Requeued(why), now);
+        let fx = st.apply(job, jb::Event::Requeued(read.why.clone()), now);
         self.carry(b, st, fx, None, now, &mut out);
         // the requeued job is placed again at the next tick
         self.tick_soon();
@@ -2378,10 +2379,8 @@ impl Queue {
                     site: Site::Runner(_),
                     ..
                 },
-                attempts::AttemptState::Detached { grace_until, .. },
-            ) => jb::Event::LinkLost {
-                grace_until: Some(grace_until),
-            },
+                attempts::AttemptState::Detached { .. },
+            ) => jb::Event::LinkLost { runs_on: true },
             // the runner's own list says whether it holds the attempt frozen (a hello is the only time it says it)
             (Phase::Detached { .. }, attempts::AttemptState::Running) => jb::Event::Reattached {
                 frozen: reported.get(id).cloned(),
@@ -2607,40 +2606,18 @@ impl Queue {
                     };
                     // the rows its log shows have their results, so the next attempt runs only the rest: two
                     // transitions, the log read on the file thread, the rows and the requeue decided on the owner
-                    let log = self.exec_root.join(&job).join("log");
-                    Self::file_effect(
-                        st,
-                        "a requeued attempt's rows",
-                        move |b| {
-                            let mut log = eitri::fs::read(b, &log).unwrap_or_default();
-                            log.truncate(
-                                log.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1),
-                            );
-                            log
-                        },
-                        Some(Box::new(
-                            move |b: &saman::Blocking, q: &Queue, st: &mut Core, log: Vec<u8>| {
-                                let r = RowsRequeue {
-                                    job: &job,
-                                    n,
-                                    suite: &suite,
-                                    why,
-                                };
-                                q.requeued_with_rows(b, st, r, &log)
-                            },
-                        )),
-                    );
+                    self.requeue_after_read(st, job, n, suite, why, now);
                 }
                 Effect::Lost { job } if is_canary(&job) => {
                     let lost =
                         forseti::Verdict::Infra(forseti::classify::infra::RUNNER_LOST.into());
-                    self.canary_event(b2, st, &job, jb::Event::LinkLost { grace_until: None }, now);
+                    self.canary_event(b2, st, &job, jb::Event::LinkLost { runs_on: false }, now);
                     Self::canary_ended(st, &job, Some(lost), None, "");
                 }
                 Effect::Lost { job } => {
                     let ev = match st.job(&job).map(|j| j.phase) {
                         Some(Phase::Detached { .. }) => jb::Event::GraceEnded,
-                        _ => jb::Event::LinkLost { grace_until: None },
+                        _ => jb::Event::LinkLost { runs_on: false },
                     };
                     let fx = st.apply(&job, ev, now);
                     self.carry(b2, st, fx, Some(&job), now, out);
@@ -2763,14 +2740,6 @@ struct SyncAsk<'a> {
     blobs: &'a [Sha256],
     commit: bool,
     refs: &'a [String],
-}
-
-/// A requeue of JOB's attempt N, whose SUITE reads rows, for WHY: what [`Queue::requeued_with_rows`] records.
-struct RowsRequeue<'a> {
-    job: &'a str,
-    n: u32,
-    suite: &'a Suite,
-    why: jb::Requeue,
 }
 
 /// How an attempt on a runner ended: its number, its verdict and the job's ([`verdicts_of`]), the result, the runner when

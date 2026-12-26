@@ -118,6 +118,8 @@ pub(super) enum Deadline {
     Ask,
     /// An offer gets no answer.
     Offer,
+    /// The log of a lost attempt is not read in its time.
+    RowRead,
     /// A job of the store has a time (a deadline, a stop's wait).
     StoreDue,
     /// A runner's health check is due.
@@ -245,6 +247,7 @@ impl Queue {
             out.push((d, at));
         }
         out.extend(st.store.next_due().map(|t| (Deadline::StoreDue, t)));
+        out.extend(st.row_reads.deadlines().map(|t| (Deadline::RowRead, t)));
         for (name, r) in &st.runners {
             let jobs_off = self.paused_in(st, name);
             let up = matches!(

@@ -441,7 +441,6 @@ fn a_detached_job_row_says_its_runner_is_unreachable() {
     j.phase = Phase::Detached {
         runner: "r1".into(),
         attempt: 1,
-        grace_until: 900,
         since: 300,
         kept: None,
     };
@@ -479,15 +478,9 @@ fn the_row_of_a_detached_job_carries_the_unreachable_mark() {
                     &testkit::ctx(101),
                 )
                 .unwrap();
-                // the link is lost at 300 with a grace far past any clock the test sees
-                s.apply(
-                    "xin",
-                    Event::LinkLost {
-                        grace_until: Some(4_000_000_000),
-                    },
-                    &testkit::ctx(300),
-                )
-                .unwrap();
+                // the link is lost at 300; no attempt protocol runs here to end its grace
+                s.apply("xin", Event::LinkLost { runs_on: true }, &testkit::ctx(300))
+                    .unwrap();
             }
             let r = open(b, d.path());
             let row = r.get("xin").await.unwrap().expect("the job");

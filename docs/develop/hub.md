@@ -5192,7 +5192,9 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   `running` when the `hello` lists it running or finished (the log resumes from the hub's offset, and a finished one
   then sends its `finished`); requeued (`infra: runner lost`) when the `hello` doesn't list it or lists it lost, when
   the grace ends (`graces_due(now)`, read at each tick), or when the cloud says the machine is gone; `lost` instead
-  when the job isn't restartable.
+  when the job isn't restartable. The attempt alone holds the grace: the job's own row has no time for it, so one place
+  decides, and the rows that the attempt gave are read before its job goes back. A restart of the hub gives each open
+  attempt its whole grace from then on (no runner could be heard while no hub ran) and keeps the first `since`.
 - **The grace** is the runner's, passed in at `Placed`: the registry's (`RunnerCfg::grace()`, 600 s with linger) while
   the runner's last `hello` says it lingers, 0 when it says it doesn't, where a lost link ends the attempt at once (the
   runner's jobs die with the login). Each `hello` is read again: one without linger sets the grace of the runner's open
@@ -5327,7 +5329,7 @@ the reason names the table, the key, the value and the ways back.
   `Held(Needs(ids) | StatePath {path, holder})`, `Ready {why, since, deadline}` with `Why = New(requeue) | Behind(p) |
   Drain(m) | Card(reason) | Machines(each machine's Refusal)`, `Starting {site, attempt, since, unit}`, `Offered
   {runner, attempt}`, `Running {site, attempt}`,
-  `Detached {runner, attempt, grace_until}`, `Stopping {stop, site, attempt, since}` and `Ended(End {verdict, at,
+  `Detached {runner, attempt, since}` (its grace is the attempt's), `Stopping {stop, site, attempt, since}` and `Ended(End {verdict, at,
   how})`. A `Refusal` is one machine's: its `WaitReason`, its class (`Transient`, `NeedsUser(command)`, `Never`) and
   when it was last heard from. The words are rendered from these (`job/render.rs`), never stored.
 - **The one rule** (`job/transition.rs`): `transition(job, event, ctx) -> (Phase, Vec<Effect>)` is pure. A wait on
@@ -5448,6 +5450,10 @@ the reason names the table, the key, the value and the ways back.
   - a batch that was not acknowledged is not on the file: the job is as before it, and no effect of it left;
   - `Starting` on a runner becomes `Detached` (its grace): the runner's `hello` lists the attempt (it runs) or not
     (lost, and back to the queue when it may run again);
+  - a `Detached` job whose attempt is not open (`Queue::unheld`: the hub stopped before it wrote the attempt's row, while
+    it read the lost attempt's log, or before it wrote the job's end) gets its end at once: back to the queue with the
+    rows of its log when it may run again or its attempt says `requeued`, else lost. No job waits for an attempt that
+    nothing will end;
   - `Starting` here with no process kept (the hub stopped between the launch and its record): the command never ran. The
     job's wrapper waits for one line on its input, which the hub sends only when the store holds the process
     (`exec::unit::go`); a hub that ends closes the pipe, and the wrapper exits with no command, no log and no exit file.
@@ -5482,7 +5488,10 @@ the reason names the table, the key, the value and the ways back.
   rows read back from a requeued attempt's log run on one thread of the queue, `queue-files`, in order, each after the
   ack of its batch. The file thread is the owner's servant: it does the IO and decides nothing. Work whose answer the
   owner decides from comes back as `Msg::FileDone`: a requeue whose suite reads rows is two transitions (the log is
-  kept and read, then the owner records the rows and decides the requeue or the end). The outcome of that second
+  kept and read, then the owner records the rows and decides the requeue or the end). Until then the job stays on its
+  runner in the store, so no second attempt starts (`queue/row_reads.rs`). A read that does not end in 30 s
+  (`READ_WAIT_S`: a dead disk says nothing) is given up: the job goes back with no rows of that attempt, all its rows run
+  again, and what the read gives later is dropped. The outcome of that second
   transition is the owner's own: it goes in that turn's output, after the ack of the batch that holds the rows' write
   and the transition, never into a later tick and never from a read of the rows back. Before the restore the owner runs
   only setups and acks and holds every other message, `Msg::FileDone` too (`Core::restored`); a hub restores before any
@@ -5657,7 +5666,7 @@ worktrees (what a runner returns goes to the job's own), or from before and afte
 
 **The queue waits on events** (`runners/queue/wake.rs`; the plan `2026-12-15-runners-repair.md`, batch 5). The owner is the
 only driver: it alone decides when a pass runs, and an idle queue with a proven local runner wakes nothing.
-- *A pass* is the clock half of the old tick (graces, the wall maximum, the outbox, the health checks, the store's due jobs, the
+- *A pass* is the clock half of the old tick (graces, the wall maximum, the outbox, the health checks, the log reads whose time is over, the store's due jobs, the
   hub's disk sources, sent to the disk thread) and, when something asked for it or the clock half changed what placement reads, the placement half
   (held inputs, drains, the queue's order, the head's reservation, each job placed). `Core::wake` (`Wake { pass, place }`)
   holds what the batch asked; only the owner thread writes it, and a pass clears it. A new or rebuilt state asks for one
@@ -5668,7 +5677,8 @@ only driver: it alone decides when a pass runs, and an idle queue with a proven 
   figure, disk, slots, images, battery and holds) changed across it; every other event always. An ask over the state (`Core::around`) asks when
   that key or the store's write count changed.
 - *Time:* `Queue::deadlines_in` gives each time the state waits for, typed (`Deadline`: a grace, a wall maximum, an ask's wait,
-  a stored job's time, a health check, a check's wait, a canary gap, a runner's gap, a drain, the day's retention), and
+  the read of a lost attempt's log, a stored job's time, a health check, a check's wait, a canary gap, a runner's gap, a
+  drain, the day's retention), and
   the owner publishes the least of them at the end of each batch on a `watch` (`Clock { due, sampling }`). The task
   `exec:queue-clock` sleeps to that one deadline and sends `Msg::Due`; with none it sets no timer. The pass of the hub's disk sources (10 min)
   has no deadline of its own: it runs in the first pass after it is due.

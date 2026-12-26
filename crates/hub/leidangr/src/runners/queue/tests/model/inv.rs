@@ -28,6 +28,18 @@ pub fn reasons(w: &World) {
     }
 }
 
+/// I7 (after every step): no job waits, detached, for an attempt that nothing will end: the attempt protocol holds it open,
+/// or its log is being read.
+pub fn detached_are_held(w: &World) {
+    let left =
+        w.q.core(|st| -> Vec<String> { Queue::unheld(st).iter().map(|j| j.id.clone()).collect() });
+    assert!(
+        left.is_empty(),
+        "I7: detached, and nothing will end the wait: {left:?}\n{}",
+        w.trace.join("\n")
+    );
+}
+
 /// I3 (at the end of the calm suffix): a job the user stopped is ended, and no unit of it is up on any runner.
 pub fn stopped(w: &World) {
     for (id, stopped) in &w.jobs {
