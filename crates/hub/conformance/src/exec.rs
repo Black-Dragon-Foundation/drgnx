@@ -2424,11 +2424,15 @@ impl Runner<'_> {
                 .map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         // An existing file is written where it stands: a row that rewrites a lock file the hub holds must keep its
-        // inode (a replaced file would carry no lock), as the `std::fs::write` this step began with did.
-        let written = if eitri::fs::present(b, &path) {
-            eitri::fs::write_in_place(b, &path, text)
+        // inode (a replaced file would carry no lock), as the `std::fs::write` this step began with did. That empties
+        // the file first, and a hub that reads it then sees an empty one; `replace` gives the new text in one step.
+        let replace = step.obj.get("replace").and_then(Value::as_bool);
+        let written = if replace.unwrap_or(false) {
+            eitri::replace_file(b, &path, text.as_bytes()).map_err(|e| e.to_string())
+        } else if eitri::fs::present(b, &path) {
+            eitri::fs::write_in_place(b, &path, text).map_err(|e| e.to_string())
         } else {
-            eitri::fs::write(b, &path, text)
+            eitri::fs::write(b, &path, text).map_err(|e| e.to_string())
         };
         written.map_err(|e| format!("{}: {e}", path.display()))?;
         if let Some(mode) = str_of(&step.obj, "mode") {
