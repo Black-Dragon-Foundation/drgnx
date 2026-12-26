@@ -518,6 +518,11 @@ image's build: it is copied from a machine that has it, or pulled where its dige
 names `ratatoskr jobs allow P image sha256:DIGEST`). No base is pulled by hand. A `FROM` by tag is no input. When the
 base is there, the build starts from it (`podman build --from`), so only the first `FROM` by digest is the base.
 
+**A changed download script needs one allow.** A job that may use the network waits once more when a script that it runs changed,
+at a gate too, until you allow it: `jobs why J` names the script and the command. After this release a networked entry that
+is new or changed from the base's and runs a script asks once, also when you allowed it before
+([job packs](job-packs.md#the-net-allow-class)).
+
 **Artifacts go where the job runs.** drgnx first picks the machine for the job that uses an artifact (a stage and its
 toolchain image, a build and its fetched packages), then makes the artifact present there: it is already there, or it
 is copied from a machine that has it (the hub relays the bytes; a lost link resumes where it stopped), or it is built

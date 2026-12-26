@@ -572,7 +572,9 @@ pass.
 
 A `net` entry is `host:port`, `*.suffix:port` or `NAME@HASH`. A suffix entry covers the names under it and never the
 bare name: `*.huggingface.co:443` lets `cdn-lfs.huggingface.co:443` through, not `huggingface.co:443`; add the bare
-name as its own entry. `NAME@HASH` is your approval of a changed networked entry NAME of the job pack. When you add
+name as its own entry. `NAME@HASH` is your approval of a new or changed networked entry NAME of the job pack, with the content
+of the scripts that it runs: when a script changes, drgnx asks again and names the script; a changed lock file asks nothing
+([job packs](job-packs.md#the-net-allow-class)). Take the value from the job's line in `ratatoskr jobs`. When you add
 `NAME@HASH`, the list takes out every other `NAME@…` entry of that project in the same write, because only the newest
 hash is the one in the pack; the command says `replaces NAME@OLD` for each one it took out. Entries of other names, and
 host entries, stay.

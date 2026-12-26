@@ -7624,12 +7624,18 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
 
 ## Runners: net identity and fetch trees (pack fetch)
 
-- A pack entry with `hosts` has a `net_hash` (`jobpack::net_hash`: the entry hash of the resolved entry). `Derived`
-  holds `hosts`, `net_hash`, `net_base` and `fetch`. A gate's `net_base` is its own hash. An author's is the hash of
-  the gate found by `discover(Role::Gate, ..)` (`Found.base_net`). The queue waits on `NAME@HASH` only when
-  `net_hash` is set and differs from `net_base` (`queue::net_wait`).
+- A pack entry with `hosts` has an identity, `net_hash`. `runners/netid.rs` is the only maker of it (`netid::net_hash`): the entry
+  hash of the resolved entry, then `+PATH=BLOB` for each script that the entry runs (`netid::scripts_of`, one function with its
+  rules), BLOB the git blob id from the tree's listing. `Derived` holds `hosts`, `net_hash`, `net_base` and `fetch`.
+- `netid::net_of` makes both for a job. `net_hash` is over the files that the job gets: the frozen tree's, and for a gate's fetch the
+  base's `config` files. `net_base` is the base pack's entry over the base's files (`Found.base_net`, from
+  `discover(Role::Gate, ..)` and `Source::base_files`), for a gate and for an author. So a gate of a branch with a changed script
+  differs from its base and asks. Nothing is read from the live folder.
+- The queue waits on `NAME@HASH` only when `net_hash` is set and differs from `net_base` (`queue::net_wait`). `netid::value` makes
+  that value: `NAME@` and the entry hash with no script; else the SHA-256 of the whole identity and 8-digit marks (the entry's, then one
+  for each script), at most 256 bytes. The whole hash decides; `netid::says` compares the marks with the last permission, to name what is new.
 - A fetch build gets inputs from `Frozen::for_fetch` and its own `net_hosts`. `sync::fetch_manifest` builds the
   manifest. `keep_fetches` stores the empty blobs and input keys.
-- `TreeFacts` carries `base_listing` and `now`. The refresh period is `forseti::period_index(r, now)`.
+- `TreeFacts` carries `base_listing`, `base_files` and `now`. The refresh period is `forseti::period_index(r, now)`.
 - `exec::net::hosts_for` gives the proxy hosts of a submit. `Frame::Start.net` carries the project's net entries
   to the runner.

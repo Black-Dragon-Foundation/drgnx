@@ -1,4 +1,4 @@
-{"scenario": "container-net/fetch-net-allow-list", "requires": ["v1", "test-hooks"], "doc": "[B] a project's `net` list is the user's, and is stored under the project's id: the user's connection adds an exact host, a suffix entry and a `NAME@HASH` (the full 64 hex digits) under the project's name and reads them back in their normal form (lower case, no trailing dot); a suffix over a public suffix, a metadata name or a bare `*`, a short hash and the old `fetch` class are refused; an agent's connection is not-allowed to add one."}
+{"scenario": "container-net/fetch-net-allow-list", "requires": ["v1", "test-hooks"], "doc": "[B] a project's `net` list is the user's, and is stored under the project's id: the user's connection adds an exact host, a suffix entry and a `NAME@HASH` (the full 64 hex digits, and 8-digit `+` marks when the entry runs scripts) under the project's name and reads them back in their normal form (lower case, no trailing dot); a newer `NAME@HASH` replaces the one of that name; a suffix over a public suffix, a metadata name or a bare `*`, a short hash, a short mark and the old `fetch` class are refused; an agent's connection is not-allowed to add one."}
 {"do": "root"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m first"], "expect_code": 0}
 {"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
@@ -24,5 +24,9 @@
 {"do": "expect", "conn": "c", "json": {"id": 7, "error": {"code": "invalid-params"}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "jobs/allow", "params": {"project": "fx", "class": "net", "value": "lint@0123456789abcdef"}}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 11, "method": "jobs/allow", "params": {"project": "fx", "class": "net", "value": "lint@0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef+0123"}}}
+{"do": "expect", "conn": "c", "json": {"id": 11, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 12, "method": "jobs/allow", "params": {"project": "fx", "class": "net", "value": "lint@fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210+01234567+89abcdef"}}}
+{"do": "expect", "conn": "c", "json": {"id": 12, "result": {"project": "$pid", "class": "net", "values": ["*.crates.io:443", "crates.io:443", "lint@fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210+01234567+89abcdef"]}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 9, "method": "jobs/allow", "params": {"project": "fx", "class": "fetch", "value": "x"}}}
 {"do": "expect", "conn": "c", "json": {"id": 9, "error": {"code": "invalid-params"}}, "within_ms": 10000}
