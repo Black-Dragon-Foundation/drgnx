@@ -288,7 +288,10 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, dim: bool, entry: bool) {
             move |r| f.get(r).kind == "more",
             move |ui| {
                 ui.icon(|_| mynd::Icon("info")).colour(T::Subtle);
-                ui.text(move |r| f.get(r).name).style(mynd::Style::Muted);
+                // cut, so that the button keeps its room
+                ui.text(move |r| f.get(r).name)
+                    .style(mynd::Style::Muted)
+                    .cut();
                 ui.when(
                     move |r| f.get(r).tone != "whole",
                     move |ui| {
@@ -1034,7 +1037,7 @@ impl Explorer {
                     let text = if whole {
                         format!("{left} more. Filter to find one.")
                     } else {
-                        format!("{left} more. Filter to find one or show all.")
+                        format!("{left} more.")
                     };
                     let mut more = File::row("more", &dir.join("#more"), text, depth);
                     more.path = format!("{}#more", dir.to_string_lossy());

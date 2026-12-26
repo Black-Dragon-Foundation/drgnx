@@ -251,10 +251,7 @@ fn a_listing_with_more_entries_than_it_holds_says_how_many_are_left() {
         Ok((vec![item("a", false), item("b", false)], 5)),
     );
     f.x.sync(&mut f.e);
-    assert_eq!(
-        f.lines(),
-        ["  a", "  b", "  3 more. Filter to find one or show all."]
-    );
+    assert_eq!(f.lines(), ["  a", "  b", "  3 more."]);
 }
 
 #[test]
@@ -344,7 +341,7 @@ fn show_all_asks_for_the_whole_folder_and_the_note_goes() {
     f.x.sync(&mut f.e);
     let note = f.x.shown(&mut f.e)[2].clone();
     assert_eq!(note.kind, "more");
-    assert_eq!(note.line(), "  2 more. Filter to find one or show all.");
+    assert_eq!(note.line(), "  2 more.");
     // the note's own command: the folder shows whole, and is asked for again
     f.x.show_all(PathBuf::from(ROOT));
     assert!(f.x.all().contains(Path::new(ROOT)));
