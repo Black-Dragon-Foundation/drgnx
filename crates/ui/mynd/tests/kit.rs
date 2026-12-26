@@ -253,6 +253,29 @@ fn a_chip_and_a_button_use_the_control_token_and_a_quiet_selection_its_own() {
     assert_eq!(fills, [c(Token::Control), c(Token::SelQuiet)]);
     assert_ne!(c(Token::Control), c(Token::SelQuiet));
 }
+
+#[test]
+fn a_rows_ring_lies_over_the_surface_of_its_state() {
+    let (prims, _, t) = drawn(|ui| {
+        ui.list_row(|ui| {
+            ui.label("row");
+        })
+        .shows(State::SelectedQuiet)
+        .ring(Token::BorderStrong);
+    });
+    let surface = t.colour(Token::SelQuiet).to_argb();
+    let ring = t.colour(Token::BorderStrong).to_argb();
+    let fill = prims
+        .iter()
+        .position(|p| matches!(p, Prim::Quad { fill, .. } if *fill == surface));
+    let edge = prims
+        .iter()
+        .position(|p| matches!(p, Prim::Ring { argb, .. } if *argb == ring));
+    assert!(
+        fill.is_some() && edge > fill,
+        "surface {fill:?}, ring {edge:?}"
+    );
+}
 #[test]
 fn an_icon_button_has_no_surface_and_a_subtle_picture() {
     let (prims, _, t) = drawn(|ui| {
