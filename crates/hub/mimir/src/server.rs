@@ -342,6 +342,9 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
             if t.read_only() {
                 entry["annotations"] = json!({"readOnlyHint": true});
             }
+            if t.always_load() {
+                entry["_meta"] = json!({"anthropic/alwaysLoad": true});
+            }
             listing.push(entry);
         }
         self.tools = tools;

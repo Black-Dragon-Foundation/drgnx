@@ -525,6 +525,10 @@ struct Shared {
 }
 
 impl Tool<Ctx> for Shared {
+    fn always_load(&self) -> bool {
+        self.bodies[self.at].always_load()
+    }
+
     fn name(&self) -> &str {
         self.bodies[self.at].name()
     }

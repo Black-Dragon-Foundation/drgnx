@@ -82,6 +82,10 @@ impl Tool<Ctx> for Code {
         })
     }
 
+    fn always_load(&self) -> bool {
+        true
+    }
+
     fn check(&self, args: &Value) -> Result<(), ArgsError> {
         parts(args).map(drop)
     }

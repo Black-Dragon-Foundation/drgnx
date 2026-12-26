@@ -55,6 +55,10 @@ impl Tool<Ctx> for Change {
         })
     }
 
+    fn always_load(&self) -> bool {
+        true
+    }
+
     fn check(&self, args: &Value) -> Result<(), ArgsError> {
         check_of(args, "change", &OPS)
     }

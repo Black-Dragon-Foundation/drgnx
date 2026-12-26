@@ -136,9 +136,13 @@ and `tools` (and the bridge's own `hub`, with the ops `status`, `stacks` and `he
 a higher tier than the bridge's is refused with its tier. The rare tools (`queue`, `lane`, `debug` and `conflict`) are
 not listed at first: `tools op=load args={tool: "queue"}` lists one, and the server tells the client that the tool list
 changed. `op=help` of each tool (`work`, `memory`, `code`, `change`, `tx`, `hub` and the rare ones) lists its ops,
-whether each reads or writes, and its arguments with their types; `*` marks a required one. `tools op=help args={tool,
-op}` shows one op's full argument schema. The first column below is the body's name; the agent names the row as `tool
-op=OP`.
+whether each reads or writes, and its arguments with their types; `*` marks a required one. `op=help args={op}` of
+the same tool gives that one op's line. `tools op=help args={tool, op}` shows one op's full argument schema. The first
+column below is the body's name; the agent names the row as `tool op=OP`.
+
+`code`, `change` and `tx` are loaded at the start of a session: the list marks them `anthropic/alwaysLoad`, so Claude
+Code does not search for them first. To turn that off, set `alwaysLoad` to `false` on the server's entry in the
+agent's settings. A `limit` over an op's maximum gives the maximum, and the answer says so.
 
 A tool that only reads says so in the list (`readOnlyHint`). A refusal or a failure is a tool error, with its code, the
 argument's path when it is about one, and the message in `_meta["dev.drgnx/error"]`. A key that an op does not take is

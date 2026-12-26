@@ -37,6 +37,10 @@ impl Tool<Ctx> for Tx {
         })
     }
 
+    fn always_load(&self) -> bool {
+        true
+    }
+
     fn check(&self, args: &Value) -> Result<(), ArgsError> {
         super::change::check_of(args, "tx", &OPS)
     }
