@@ -47,6 +47,21 @@ fn released(paths: &[&str]) -> OverlayEvent {
     }
 }
 
+/// A commit that wrote the files of WRITTEN, whose overlay texts have the hashes of NOW.
+fn wrote_over(written: &[(&str, &str)], now: &[(&str, &str)]) -> OverlayEvent {
+    OverlayEvent::Committed {
+        commit: None,
+        written: base(written),
+        now: base(now),
+    }
+}
+
+/// A commit that wrote PATHS, whose overlay texts are the written ones.
+fn wrote(paths: &[&str]) -> OverlayEvent {
+    let all: Vec<(&str, &str)> = paths.iter().map(|p| (*p, "w")).collect();
+    wrote_over(&all, &all)
+}
+
 fn differs(path: &str) -> OverlayEvent {
     OverlayEvent::DiskDiffers {
         files: vec![path.into()],
@@ -109,7 +124,7 @@ fn a_change_of_another_file_keeps_the_token() {
     );
     let writing = step(&s, &start("ta")).unwrap();
     assert_eq!(
-        step(&writing, &released(&["a.rs"])).unwrap(),
+        step(&writing, &wrote(&["a.rs"])).unwrap(),
         OverlayState::Open {
             changes: 2,
             base: base(&[("b.rs", "h2")]),
@@ -138,6 +153,31 @@ fn a_failed_commit_of_a_part_goes_back_to_open() {
     assert!(step(&after, &start("ta")).is_err());
 }
 
+/// A file whose overlay text is another one than the commit wrote stays, in every state, with the written text as its
+/// base and no token of it.
+#[test]
+fn a_file_with_another_text_than_the_written_one_stays() {
+    let open = run(&[
+        changed("a.rs", "h1"),
+        changed("b.rs", "h2"),
+        checked("t", &["a.rs", "b.rs"]),
+    ]);
+    let writing = step(&open, &start("t")).unwrap();
+    let cut = step(&writing, &OverlayEvent::Restart).unwrap();
+    let late = wrote_over(
+        &[("a.rs", "w"), ("b.rs", "w")],
+        &[("a.rs", "x"), ("b.rs", "w")],
+    );
+    let stays = OverlayState::Open {
+        changes: 1,
+        base: base(&[("a.rs", "w")]),
+        tokens: Tokens::new(),
+    };
+    for from in [writing, cut] {
+        assert_eq!(step(&from, &late).unwrap(), stays, "{from:?}");
+    }
+}
+
 /// The disk changed under one file: the files of another token are still committed, and the state stays diverged.
 #[test]
 fn a_diverged_file_does_not_stop_the_commit_of_other_files() {
@@ -153,7 +193,7 @@ fn a_diverged_file_does_not_stop_the_commit_of_other_files() {
     let writing = step(&s, &start("tb")).unwrap();
     assert!(step(&writing, &changed("a.rs", "h")).is_err());
     assert_eq!(
-        step(&writing, &released(&["b.rs"])).unwrap(),
+        step(&writing, &wrote(&["b.rs"])).unwrap(),
         OverlayState::Diverged {
             files: vec!["a.rs".into()],
             base: base(&[("a.rs", "h1")]),
@@ -172,13 +212,12 @@ fn two_checks_give_two_commits() {
         checked("ta", &["a.rs"]),
         checked("tb", &["b.rs"]),
         start("ta"),
-        released(&["a.rs"]),
+        wrote(&["a.rs"]),
     ]);
     // the one file that is left has its token, which names every file
     assert_eq!(s.word(), "checked");
     let writing = step(&s, &start("tb")).unwrap();
-    let done = OverlayEvent::Committed { commit: None };
-    assert_eq!(step(&writing, &done).unwrap().word(), "ended");
+    assert_eq!(step(&writing, &wrote(&["b.rs"])).unwrap().word(), "ended");
 }
 
 #[test]
@@ -214,9 +253,12 @@ fn a_commit_needs_a_check_and_ends_the_overlay_for_good() {
     let open = run(&[changed("a.rs", "h1")]);
     let commit = OverlayEvent::Committed {
         commit: Some("abc".into()),
+        written: base(&[("a.rs", "w")]),
+        now: base(&[("a.rs", "w")]),
     };
+    // a commit of nothing is no end
     assert_eq!(
-        step(&open, &commit),
+        step(&open, &wrote(&[])),
         Err(Refused {
             state: "open",
             event: "committed"
@@ -225,7 +267,6 @@ fn a_commit_needs_a_check_and_ends_the_overlay_for_good() {
     let done = step(&open, &checked("t", &["a.rs"])).unwrap();
     // the commit begins only from the check's own token, and takes no change while it writes
     assert!(step(&done, &start("other")).is_err());
-    assert!(step(&done, &commit).is_err());
     let writing = step(&done, &start("t")).unwrap();
     assert!(step(&writing, &changed("a.rs", "h")).is_err());
     assert!(step(&writing, &start("t")).is_err());
@@ -272,7 +313,7 @@ fn a_disk_that_differs_diverges_the_overlay_and_a_rebase_opens_it_again() {
         }
     );
     // a diverged overlay is not committed, and no check of the diverged file counts
-    assert!(step(&diverged, &OverlayEvent::Committed { commit: None }).is_err());
+    assert!(step(&diverged, &start("t")).is_err());
     assert!(step(&diverged, &checked("t", &["a.rs"])).is_err());
     // the files must be named: a state with a reason
     assert!(step(&open, &OverlayEvent::DiskDiffers { files: Vec::new() }).is_err());
@@ -418,6 +459,17 @@ fn a_row_of_the_version_with_one_token_reads() {
     );
 }
 
+/// The files that STATE holds.
+fn held(state: &OverlayState) -> Vec<String> {
+    match state {
+        OverlayState::Open { base, .. }
+        | OverlayState::Checked { base, .. }
+        | OverlayState::Committing { base, .. }
+        | OverlayState::Diverged { base, .. } => base.keys().cloned().collect(),
+        OverlayState::Empty | OverlayState::Ended { .. } => Vec::new(),
+    }
+}
+
 fn event() -> impl Strategy<Value = OverlayEvent> {
     let path = prop::sample::select(vec!["a.rs", "b.rs"]);
     let part = prop::sample::select(vec![vec!["a.rs"], vec!["b.rs"], vec!["a.rs", "b.rs"]]);
@@ -428,7 +480,11 @@ fn event() -> impl Strategy<Value = OverlayEvent> {
         3 => (token.clone(), part.clone()).prop_map(|(t, p)| checked(t, &p)),
         1 => path.clone().prop_map(differs),
         1 => Just(OverlayEvent::Rebased { base: base(&[("a.rs", "h9")]) }),
-        2 => Just(OverlayEvent::Committed { commit: None }),
+        2 => (part.clone(), prop::sample::select(vec!["w", "x"])).prop_map(|(p, now)| {
+            let written: Vec<(&str, &str)> = p.iter().map(|p| (*p, "w")).collect();
+            let now: Vec<(&str, &str)> = p.iter().map(|p| (*p, now)).collect();
+            wrote_over(&written, &now)
+        }),
         3 => token.prop_map(start),
         2 => part.prop_map(|p| released(&p)),
         1 => Just(OverlayEvent::CommitFailed),
@@ -458,6 +514,14 @@ proptest! {
                     prop_assert_eq!(&s, &was);
                 }
                 prop_assert_eq!(step(&s, &OverlayEvent::Restart).unwrap(), s.clone());
+            }
+            // a commit takes no file whose overlay text is another one than the written
+            if let OverlayEvent::Committed { written, now, .. } = &ev {
+                for (path, hash) in written {
+                    if now.get(path) != Some(hash) && held(&was).contains(path) {
+                        prop_assert!(held(&s).contains(path), "{was:?} {ev:?} {s:?}");
+                    }
+                }
             }
             if let OverlayState::Diverged { files, .. } = &s {
                 prop_assert!(!files.is_empty());

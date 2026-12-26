@@ -571,8 +571,16 @@ async fn commit(
                     GitDone::NotAsked => String::new(),
                     other => format!("; {other}"),
                 };
+                let stayed = if done.stayed.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        ". These changed while the commit ran and stay in the overlay: {}",
+                        done.stayed.join(", ")
+                    )
+                };
                 ok(format!(
-                    "committed {} files: {}{git}",
+                    "committed {} files: {}{git}{stayed}",
                     done.files.len(),
                     done.files.join(", ")
                 ))
@@ -581,7 +589,7 @@ async fn commit(
             Err(Refusal::GitFailed { files, why }) => {
                 report_edit(f, seat, &files).await;
                 refused(format!(
-                    "these files are written to the disk and are NOT committed: {}. They left the overlay. git said: {why}",
+                    "these files are written to the disk and are NOT committed: {}. They left the overlay (a file that changed during the commit stays). git said: {why}",
                     files.join(", ")
                 ))
             }
@@ -594,7 +602,13 @@ async fn commit(
                     "{why}. The overlay can still hold these files: compare the disk, then `tx check` or `tx discard`."
                 ))
             }
-            Err(why) => not_committed(why, !svc.overlay_files(seat).await?.is_empty()),
+            Err(why) => {
+                // the files that were written before another one failed are edits all the same
+                if let Refusal::NotWritten { written, .. } = &why {
+                    report_edit(f, seat, written).await;
+                }
+                not_committed(why, !svc.overlay_files(seat).await?.is_empty())
+            }
         },
     )
 }

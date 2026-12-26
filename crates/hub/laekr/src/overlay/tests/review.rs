@@ -207,11 +207,21 @@ fn a_store_that_does_not_take_the_end_names_the_written_files() {
         let root = d.path().join("w");
         let s = two_changed(&svc, &root).await;
         let token = check_all(&svc, &s).await.token;
-        let stream = stream_of(&svc, &s).await;
+        let db = d.path().join("streams").join("streams.db");
         let refused = svc
             .overlay_commit(&s, token, None, Default::default(), |_| async {
-                // the commit is ended under it: the store takes no second end
-                svc.end_commit(stream, OverlayEvent::CommitFailed).await;
+                // from here the store does not take the end of an overlay
+                crate::clock::blocking(move |_| {
+                    urdr::open_fixture(&db)
+                        .unwrap()
+                        .execute_batch(
+                            "create trigger no_end before update on overlay when new.state = 'ended' \
+                             begin select raise(abort, 'no end'); end;",
+                        )
+                        .unwrap();
+                })
+                .await
+                .unwrap();
                 Ok(())
             })
             .await
@@ -454,5 +464,266 @@ proptest! {
     #[test]
     fn two_agents_in_one_file_lose_nothing_without_a_word(steps in prop::collection::vec(step(), 1..14)) {
         run(never_lost(steps));
+    }
+}
+
+// --- invariant A: text that was told `in` leaves the overlay only when it is on the disk, or by a discard ---
+
+/// The text of PATH as a read of the overlay shows it, else the disk's.
+async fn read_of(svc: &Service, s: &Seat, path: &str) -> String {
+    let held = svc.overlay_files(s).await.unwrap();
+    match held.into_iter().find(|c| c.path == path) {
+        Some(c) => c.after.unwrap_or_default(),
+        None => on_disk(&s.root, path).await.unwrap_or_default(),
+    }
+}
+
+async fn check_of(svc: &Service, s: &Seat, only: &[&str]) -> String {
+    let only = only.iter().map(|p| (*p).to_owned()).collect();
+    svc.overlay_check(
+        s,
+        set().await,
+        Commands::default(),
+        Default::default(),
+        Some(only),
+    )
+    .await
+    .unwrap()
+    .token
+}
+
+/// A settle and an edit that wait in the store's queue directly behind the start of a commit: the commit is held from the
+/// same step that starts it, so the settle ends nothing and the edit is refused.
+#[test]
+fn a_settle_behind_the_start_of_a_commit_ends_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        let s = two_changed(&svc, &root).await;
+        let token = check_of(&svc, &s, &["a.rs"]).await;
+        let (edited, wait) = tokio::sync::oneshot::channel::<()>();
+        let commit = svc.overlay_commit(&s, token, None, Default::default(), |_| async {
+            wait.await.unwrap();
+            Ok(())
+        });
+        // the store takes the commit's start, the settle and this job one after the other, while this thread waits, so
+        // that the commit's own task does not run between them
+        let (ran, wait_ran) = std::sync::mpsc::channel::<()>();
+        let marker = svc.call(move |_, _| ran.send(()).unwrap());
+        let hold = async { saman::recv_held(&wait_ran) };
+        let settle = svc.overlay_settle(&s);
+        let other = async {
+            let (settled, marked, waited) = tokio::join!(settle, marker, hold);
+            settled.unwrap();
+            marked.unwrap();
+            waited.unwrap();
+            let late = svc.overlay_edit(&s, vec![line("a.rs", 2, "LATE\n")]).await;
+            edited.send(()).unwrap();
+            late
+        };
+        let (done, late) = tokio::join!(commit, other);
+        if late.is_ok() {
+            assert!(read_of(&svc, &s, "a.rs").await.contains("LATE"), "lost");
+        }
+        assert!(late.is_err(), "{late:?}");
+        done.unwrap().unwrap();
+    });
+}
+
+/// A file whose overlay text is another one than the commit wrote stays in the overlay, however the text changed: here
+/// the commit is ended under its feet and an edit goes in before it writes.
+#[test]
+fn a_file_that_changed_during_its_commit_stays_in_the_overlay() {
+    for only in [&["a.rs"][..], &["a.rs", "b.rs"][..]] {
+        let d = tempfile::tempdir().unwrap();
+        run(async {
+            let svc = service(d.path()).await;
+            let root = d.path().join("w");
+            let s = two_changed(&svc, &root).await;
+            let token = check_of(&svc, &s, only).await;
+            let stream = stream_of(&svc, &s).await;
+            let done = svc
+                .overlay_commit(&s, token, None, Default::default(), |_| async {
+                    svc.call(move |_, st| st.overlay_event(stream, &OverlayEvent::Restart))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let out = svc.overlay_edit(&s, vec![line("a.rs", 2, "LATE\n")]).await;
+                    assert!(matches!(out.unwrap()[0], Outcome::In { .. }));
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(done.is_ok(), "{only:?}: {done:?}");
+            assert!(read_of(&svc, &s, "a.rs").await.contains("LATE"), "{only:?}");
+            assert!(
+                held(&svc, &s).await.contains(&"a.rs".to_owned()),
+                "{only:?}"
+            );
+            // what was written is the base of the file that stays: a check and a commit of it go on
+            let token = check_of(&svc, &s, &["a.rs"]).await;
+            commit_of(&svc, &s, &token).await.unwrap();
+            let on = on_disk(&root, "a.rs").await.unwrap();
+            assert!(on.contains("LATE"), "{only:?}: {on}");
+        });
+    }
+}
+
+/// What two agents of one key do to one overlay, while a commit runs too.
+#[derive(Clone, Debug)]
+enum Act {
+    Edit(usize),
+    Check(usize),
+    Settle,
+    Discard(Option<usize>),
+    /// A running commit ended under its feet, as a settle that does not see it would.
+    Cut,
+}
+
+fn one_act() -> impl Strategy<Value = Act> {
+    prop_oneof![
+        4 => (0..2usize).prop_map(Act::Edit),
+        2 => (0..3usize).prop_map(Act::Check),
+        2 => Just(Act::Settle),
+        1 => prop::option::of(0..2usize).prop_map(Act::Discard),
+        1 => Just(Act::Cut),
+    ]
+}
+
+const FILES: [&str; 2] = ["a.rs", "b.rs"];
+
+struct Told {
+    /// The lines that were told `in` and not discarded, with their files.
+    lines: Vec<(&'static str, String)>,
+    token: Option<String>,
+    next: usize,
+}
+
+async fn take(svc: &Service, s: &Seat, step: &Act, told: &std::sync::Mutex<Told>) {
+    match step {
+        Act::Edit(f) => {
+            let path = FILES[*f];
+            let n = read_of(svc, s, path).await.lines().count() as u32;
+            let new = {
+                let mut t = saman::lock(told);
+                t.next += 1;
+                format!("w{}w\n", t.next)
+            };
+            let change = Change {
+                at: Target::Insert {
+                    path: path.to_owned(),
+                    after: n,
+                },
+                new: new.clone(),
+            };
+            if let Ok(out) = svc.overlay_edit(s, vec![change]).await
+                && matches!(out[0], Outcome::In { .. })
+            {
+                saman::lock(told).lines.push((path, new));
+            }
+        }
+        Act::Check(which) => {
+            let only = match which {
+                0 => vec!["a.rs".to_owned()],
+                1 => vec!["b.rs".to_owned()],
+                _ => vec!["a.rs".to_owned(), "b.rs".to_owned()],
+            };
+            let verdict = svc
+                .overlay_check(
+                    s,
+                    set().await,
+                    Commands::default(),
+                    Default::default(),
+                    Some(only),
+                )
+                .await;
+            if let Ok(v) = verdict {
+                saman::lock(told).token = Some(v.token);
+            }
+        }
+        Act::Settle => svc.overlay_settle(s).await.unwrap(),
+        Act::Cut => {
+            let at = s.clone();
+            svc.call(move |_, st| -> villa::Result<()> {
+                if let Some(x) = find(st, &at)?
+                    && matches!(st.overlay_state(x)?, OverlayState::Committing { .. })
+                {
+                    st.overlay_event(x, &OverlayEvent::Restart)?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        }
+        Act::Discard(which) => {
+            let only = which.map(|f| vec![FILES[f].to_owned()]);
+            if svc.overlay_discard(s, only).await.is_ok() {
+                saman::lock(told)
+                    .lines
+                    .retain(|(p, _)| which.is_some_and(|f| FILES[f] != *p));
+            }
+        }
+    }
+}
+
+/// Invariant A over orders of commit, settle, edit and discard: a commit with the steps in its way, then the next one.
+async fn told_lines_stay(runs: Vec<(Vec<Act>, Vec<Act>)>) {
+    let d = tempfile::tempdir().unwrap();
+    let svc = service(d.path()).await;
+    let root = d.path().join("w");
+    for path in FILES {
+        disk(&root, path, A).await;
+    }
+    let s = seat(&svc, &root, ONE).await;
+    let told = std::sync::Mutex::new(Told {
+        lines: Vec::new(),
+        token: None,
+        next: 0,
+    });
+    for (before, during) in runs {
+        for step in &before {
+            take(&svc, &s, step, &told).await;
+        }
+        let token = saman::lock(&told).token.clone();
+        if let Some(token) = token {
+            let (ran, wait) = tokio::sync::oneshot::channel::<()>();
+            let commit = svc.overlay_commit(&s, token, None, Default::default(), |_| async {
+                wait.await.unwrap();
+                Ok(())
+            });
+            let steps = async {
+                for step in &during {
+                    take(&svc, &s, step, &told).await;
+                }
+                // a commit that was refused at its start has no door to wait at
+                ran.send(()).unwrap_or_default();
+            };
+            let (done, ()) = tokio::join!(commit, steps);
+            drop(done.unwrap());
+        }
+        let lines = saman::lock(&told).lines.clone();
+        for (path, new) in lines {
+            let disk = on_disk(&root, path).await.unwrap_or_default();
+            assert!(
+                disk.contains(&new) || read_of(&svc, &s, path).await.contains(&new),
+                "{path}: {new:?} is lost"
+            );
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    #[test]
+    fn no_order_of_commit_settle_edit_and_discard_loses_a_told_line(
+        runs in prop::collection::vec(
+            (prop::collection::vec(one_act(), 0..4), prop::collection::vec(one_act(), 0..4)),
+            1..4,
+        )
+    ) {
+        run(told_lines_stay(runs));
     }
 }

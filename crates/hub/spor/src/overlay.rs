@@ -44,8 +44,8 @@ pub enum OverlayState {
         tokens: Tokens,
     },
     /// A commit of the files of TOKEN is writing them: no change goes in until it ends. It ends by `Committed`,
-    /// `Released`, `CommitFailed` or `DiskDiffers`, or a restart of the hub. DIVERGED: the files that differed when it
-    /// began, none of them its own.
+    /// `CommitFailed` or `DiskDiffers`, or a restart of the hub. DIVERGED: the files that differed when it began, none
+    /// of them its own.
     Committing {
         token: String,
         base: BTreeMap<String, String>,
@@ -100,11 +100,16 @@ pub enum OverlayEvent {
     },
     /// The commit wrote nothing, or not all.
     CommitFailed,
-    /// Every file of the overlay was written (COMMIT is the git commit, when there is one).
+    /// A commit wrote files (COMMIT is the git commit, when there is one): WRITTEN has the hash of each text it wrote
+    /// (or [`ABSENT`]), NOW the hash of the overlay's text of each of them as it is now. A file leaves the overlay only
+    /// when the two are the same; else it stays, with the written text as its base. Only
+    /// [`Store::overlay_committed`] sends it, which reads NOW.
     Committed {
         commit: Option<String>,
+        written: BTreeMap<String, String>,
+        now: BTreeMap<String, String>,
     },
-    /// PATHS left the overlay, which keeps its other files: a commit wrote them, or a discard dropped them.
+    /// A discard dropped PATHS, and the overlay keeps its other files.
     Released {
         paths: Vec<String>,
     },
@@ -223,11 +228,11 @@ pub fn step(s: &OverlayState, ev: &OverlayEvent) -> Result<OverlayState, Refused
             diverged,
             ..
         } => match ev {
-            OverlayEvent::Committed { commit } => Ok(OverlayState::Ended {
-                why: EndWhy::Committed {
-                    commit: commit.clone(),
-                },
-            }),
+            OverlayEvent::Committed {
+                commit,
+                written,
+                now,
+            } => committed(commit, written, now, base, tokens, diverged).ok_or_else(refused),
             OverlayEvent::CommitFailed => Ok(settle(
                 count(base),
                 base.clone(),
@@ -240,9 +245,6 @@ pub fn step(s: &OverlayState, ev: &OverlayEvent) -> Result<OverlayState, Refused
                     base: base.clone(),
                     tokens: tokens.clone(),
                 })
-            }
-            OverlayEvent::Released { paths } => {
-                released(paths, count(base), base, tokens, diverged).ok_or_else(refused)
             }
             _ => common(s, ev, refused),
         },
@@ -315,6 +317,12 @@ fn live(
         OverlayEvent::Released { paths } => {
             released(paths, changes, base, tokens, diverged).ok_or_else(refused)
         }
+        // a commit that was ended under its feet (a restart) wrote all the same
+        OverlayEvent::Committed {
+            commit,
+            written,
+            now,
+        } => committed(commit, written, now, base, tokens, diverged).ok_or_else(refused),
         OverlayEvent::CommitStarted { token } => match tokens.get(token) {
             Some(c) if !diverged.iter().any(|f| c.paths.contains(f)) => {
                 Ok(OverlayState::Committing {
@@ -328,6 +336,43 @@ fn live(
         },
         _ => common(s, ev, refused),
     }
+}
+
+/// The state after a commit wrote WRITTEN: each of those files whose overlay text (NOW) is the written one leaves; the
+/// others stay, with the written text as their base. None when nothing was written.
+fn committed(
+    commit: &Option<String>,
+    written: &BTreeMap<String, String>,
+    now: &BTreeMap<String, String>,
+    base: &BTreeMap<String, String>,
+    tokens: &Tokens,
+    diverged: &[String],
+) -> Option<OverlayState> {
+    if written.is_empty() {
+        return None;
+    }
+    let mut left = base.clone();
+    for (path, hash) in written {
+        if now.get(path) == Some(hash) {
+            left.remove(path);
+        } else if let Some(base) = left.get_mut(path) {
+            base.clone_from(hash);
+        }
+    }
+    if left.is_empty() {
+        return Some(OverlayState::Ended {
+            why: EndWhy::Committed {
+                commit: commit.clone(),
+            },
+        });
+    }
+    let gone: Vec<&String> = written.keys().collect();
+    let diverged = diverged
+        .iter()
+        .filter(|f| !written.contains_key(*f))
+        .cloned()
+        .collect();
+    Some(settle(count(base), left, without(tokens, &gone), diverged))
 }
 
 /// The state without the files PATHS; none when PATHS is empty or no file would be left (that is the end of the
@@ -698,8 +743,43 @@ impl Store {
     }
 
     /// Applies EV to overlay stream S (one commit); the state after it. An event that the state does not take is a conflict
-    /// and changes nothing.
+    /// and changes nothing. A `Committed` is refused here: [`Store::overlay_committed`] sends it.
     pub fn overlay_event(&mut self, s: StreamId, ev: &OverlayEvent) -> villa::Result<OverlayState> {
+        if matches!(ev, OverlayEvent::Committed { .. }) {
+            return Err(villa::Error::invalid(
+                "a commit ends through `overlay_committed`, which reads the overlay's texts",
+            ));
+        }
+        self.apply_event(s, ev)
+    }
+
+    /// The end of a commit of overlay stream S that wrote WRITTEN (the hash of each text, or [`ABSENT`]); COMMIT is the
+    /// git commit. The hashes of the overlay's texts are read here, in the step that ends the commit: a file whose text
+    /// is another one than the written stays in the overlay.
+    pub fn overlay_committed(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        commit: Option<String>,
+        written: BTreeMap<String, String>,
+    ) -> villa::Result<OverlayState> {
+        let mut now = BTreeMap::new();
+        for path in written.keys() {
+            let hash = match self.text(b, s, std::path::Path::new(path))? {
+                Some(bytes) => hash_text(&String::from_utf8_lossy(&bytes)),
+                None => ABSENT.to_owned(),
+            };
+            now.insert(path.clone(), hash);
+        }
+        let ev = OverlayEvent::Committed {
+            commit,
+            written,
+            now,
+        };
+        self.apply_event(s, &ev)
+    }
+
+    fn apply_event(&mut self, s: StreamId, ev: &OverlayEvent) -> villa::Result<OverlayState> {
         self.run(
             s,
             &StreamEvent::Overlay(OverlayCmd::Event(ev.clone())),

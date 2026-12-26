@@ -75,6 +75,8 @@ pub struct Committed {
     pub files: Vec<String>,
     /// The git commit, when the call had a message.
     pub git: GitDone,
+    /// Those of FILES that changed while the commit ran: they stay in the overlay.
+    pub stayed: Vec<String>,
 }
 
 /// What git did of a commit.
@@ -431,13 +433,13 @@ fn edit_in<T>(
     Ok((out, extra))
 }
 
-/// What a commit that has begun works from: the overlay's stream, the token's files and their base, and whether they
-/// are every file of the overlay.
+/// What a commit that has begun works from: the overlay's stream, the token's files and their base, and the hold that
+/// says that it runs.
 struct Started {
     stream: StreamId,
     files: Vec<Changed>,
     base: BTreeMap<String, String>,
-    every: bool,
+    running: Running,
 }
 
 /// ONLY, when each name is one of HELD (all of HELD without it); else the refusal that names the others.
@@ -486,12 +488,14 @@ fn files_of_token(state: &OverlayState, token: &str) -> Result<Vec<String>, Refu
 }
 
 /// The start of a commit of TOKEN, with the overlay marked as being committed; a refusal when the token is not one of a
-/// check whose files have their texts still.
+/// check whose files have their texts still. It is held in RUNNING from the same step on: a settle that waits behind
+/// this one in the store's queue finds it held.
 fn commit_starts(
     b: &saman::Blocking,
     st: &mut Store,
     seat: &Seat,
     token: &str,
+    running: &Commits,
 ) -> villa::Result<Result<Started, Refusal>> {
     let Some(s) = find(st, seat)? else {
         return Ok(Err(Refusal::StaleToken));
@@ -503,7 +507,6 @@ fn commit_starts(
     };
     let mut files = files_in(b, st, seat)?;
     let base = base_of(&state);
-    let every = paths.len() == base.len();
     files.retain(|c| paths.contains(&c.path));
     if spor::overlay::overlay_hash(&texts_of(&files)) != token {
         return Ok(Err(Refusal::StaleToken));
@@ -518,7 +521,7 @@ fn commit_starts(
         stream: s,
         files,
         base,
-        every,
+        running: Running::hold(running, s),
     }))
 }
 
@@ -1062,22 +1065,21 @@ impl Service {
     ) -> villa::Result<Result<Committed, Refusal>> {
         // one step of the store's writer: no change of this session goes in between the check of the token, the texts
         // that are written and the state that says so
-        let (seat_at, of) = (seat.clone(), token.clone());
+        let (seat_at, of, running) = (seat.clone(), token.clone(), self.running.clone());
         let started = self
-            .call(move |b, st| commit_starts(b, st, &seat_at, &of))
+            .call(move |b, st| commit_starts(b, st, &seat_at, &of, &running))
             .await??;
+        // the hold lives until this call is over, also when it is dropped or fails: [`Service::overlay_settle`] ends a
+        // commit that is in the state and is not held
         let Started {
             stream,
             files,
             base,
-            every,
+            running: _running,
         } = match started {
             Ok(x) => x,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        // held until this call is over, also when it is dropped or fails: [`Service::overlay_settle`] ends a commit that
-        // is in the state and is not held
-        let _running = Running::hold(&self.running, stream);
         // the door is asked here, after every wait and after a card of the user: the deny list may have changed since the
         // first question. Nothing that waits lies between its answer and the write
         let paths: Vec<String> = files.iter().map(|c| c.path.clone()).collect();
@@ -1086,6 +1088,7 @@ impl Service {
             return Ok(Err(Refusal::Denied(why)));
         }
         let (texts, root, disk) = (texts_of(&files), seat.root.clone(), self.disk.clone());
+        let wrote = texts.clone();
         // from here on an error answers with the files: they are written, or can be
         let done = crate::clock::blocking(move |b| {
             write_all(
@@ -1142,25 +1145,21 @@ impl Service {
             Ok(None) => GitDone::NotAsked,
             Err(e) => GitDone::Failed(e.to_string()),
         };
-        let ev = if every {
-            OverlayEvent::Committed {
-                commit: match &git {
-                    GitDone::Made(id) => Some(id.clone()),
-                    _ => None,
-                },
-            }
-        } else {
-            OverlayEvent::Released {
-                paths: written.files.clone(),
+        let commit = match &git {
+            GitDone::Made(id) => Some(id.clone()),
+            _ => None,
+        };
+        let done = self.commit_written(stream, &seat.key, commit, wrote).await;
+        let stayed = match done {
+            Ok(stayed) => stayed,
+            Err(e) => {
+                return Ok(Err(Refusal::NotRecorded {
+                    files: written.files,
+                    git: git.to_string(),
+                    why: e.to_string(),
+                }));
             }
         };
-        if let Err(e) = self.commit_event(stream, ev).await {
-            return Ok(Err(Refusal::NotRecorded {
-                files: written.files,
-                git: git.to_string(),
-                why: e.to_string(),
-            }));
-        }
         match git {
             GitDone::Failed(why) => Ok(Err(Refusal::GitFailed {
                 files: written.files,
@@ -1169,6 +1168,7 @@ impl Service {
             git => Ok(Ok(Committed {
                 files: written.files,
                 git,
+                stayed,
             })),
         }
     }
@@ -1195,6 +1195,53 @@ impl Service {
                 st.overlay_event(s, &OverlayEvent::Restart)?;
             }
             Ok(())
+        })
+        .await?
+    }
+
+    /// The end of a commit of overlay stream STREAM that wrote WROTE (the texts, none for a deleted file): the files
+    /// whose overlay text is another one stay, with the written text as their base. Those files.
+    async fn commit_written(
+        &self,
+        stream: StreamId,
+        key: &str,
+        commit: Option<String>,
+        wrote: BTreeMap<String, Option<String>>,
+    ) -> villa::Result<Vec<String>> {
+        let (key, now) = (key.to_owned(), now_ms());
+        self.call(move |b, st| -> villa::Result<Vec<String>> {
+            if matches!(st.overlay_state(stream)?, OverlayState::Ended { .. }) {
+                return Ok(Vec::new());
+            }
+            let written = wrote
+                .iter()
+                .map(|(path, t)| {
+                    let hash = t.as_deref().map_or_else(|| ABSENT.to_owned(), text_hash);
+                    (path.clone(), hash)
+                })
+                .collect();
+            let after = st.overlay_committed(b, stream, commit, written)?;
+            let stayed: Vec<String> = base_of(&after)
+                .into_keys()
+                .filter(|p| wrote.contains_key(p))
+                .collect();
+            if stayed.is_empty() {
+                return Ok(stayed);
+            }
+            // the written text is the base of a file that stays, for a rebase too
+            let cause = Cause {
+                session: Some(key.clone()),
+                turn: Some(now.to_string()),
+                ..Cause::default()
+            };
+            let disk_writer = bru::outside_writer(st, DISK_BASE)?;
+            for path in &stayed {
+                let text = wrote.get(path).and_then(|t| t.as_deref());
+                let evs =
+                    whole_text_events(b, st, stream, disk_writer, None, &base_path(path), text)?;
+                put(b, st, stream, evs, &cause)?;
+            }
+            Ok(stayed)
         })
         .await?
     }
@@ -1282,6 +1329,12 @@ fn rebase_in(b: &saman::Blocking, st: &mut Store, seat: &Seat, now: u64) -> vill
         });
     };
     let state = st.overlay_state(s)?;
+    // a rebase writes the texts before its event: a running commit is refused before
+    if matches!(state, OverlayState::Committing { .. }) {
+        return Err(villa::Error::conflict(
+            "a commit of this overlay is running: call again when it has answered",
+        ));
+    }
     let mut base = base_of(&state);
     if base.is_empty() {
         return Ok(Rebased {
