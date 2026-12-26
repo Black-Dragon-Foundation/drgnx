@@ -180,6 +180,12 @@ fn ask_for_a_file(b: &saman::Blocking, app: &mut App) {
     common::key(app, b, 1, KeyEvent::plain(KeyCode::Named(Named::F(1))));
     common::type_keys(app, b, 1, "open a file");
     common::key(app, b, 1, KeyEvent::plain(KeyCode::Named(Named::Enter)));
+    // without this, a test that ends a pick passes when no pick started
+    assert_eq!(
+        app.picking().as_deref(),
+        Some("File"),
+        "the palette asks for a file"
+    );
 }
 tests! {
 fn a_folder_the_hub_could_not_list_offers_to_copy_its_path(b) {
@@ -521,11 +527,17 @@ fn the_head_buttons_and_the_rows_run_their_commands_through_the_app(b) {
     app.press(1, "explorer.filter", None);
     assert!(app.explorer_head().unwrap().filtering);
     app.press(1, "file.new", None);
-    app.press(1, "file.open-folder", None);
-    assert_eq!(
-        app.take_file_intents(),
-        vec![Intent::New(root.clone()), Intent::OpenFolder]
+    let new = app.take_chooser().expect("New file asks the chooser");
+    assert!(
+        matches!(&new.ask, skel::dialog::Ask::NewFile { folder: Some(f), .. } if f == &root),
+        "{:?}",
+        new.ask
     );
+    // one dialog at a time: the next one is asked after this one is answered
+    new.answer(skel::dialog::Answer::Cancelled);
+    app.poll_hub(b).unwrap();
+    app.press(1, "file.open-folder", None);
+    assert_eq!(app.take_chooser().map(|r| r.ask), Some(skel::dialog::Ask::Folder));
     // a click on a file row previews the file
     let rows = app.explorer_objects();
     let a = rows.iter().find(|(_, f)| f.name == "a.rs").unwrap().0;

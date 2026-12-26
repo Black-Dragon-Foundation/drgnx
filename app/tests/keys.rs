@@ -89,7 +89,7 @@ fn the_chord_ctrl_o_asks_for_a_folder(b) {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_with(b, &rt, dir.path(), &[]);
     app.key(b, W, KeyEvent::ctrl('o'));
-    assert_eq!(app.take_file_intents(), vec![Intent::OpenFolder]);
+    assert_eq!(app.take_chooser().map(|r| r.ask), Some(skel::dialog::Ask::Folder));
     (app, rt)
 }
 
@@ -99,7 +99,7 @@ fn enter_runs_the_row_that_has_the_focus_and_the_first_action_has_it_at_the_firs
     let mut app = app_with(b, &rt, dir.path(), &[]);
     // no Tab: the page's first action took the focus when the page was first drawn
     app.key(b, W, enter());
-    assert_eq!(app.take_file_intents(), vec![Intent::OpenFolder]);
+    assert_eq!(app.take_chooser().map(|r| r.ask), Some(skel::dialog::Ask::Folder));
     (app, rt)
 }
 

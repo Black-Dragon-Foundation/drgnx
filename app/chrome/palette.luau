@@ -17,17 +17,18 @@ ui.doc("palette", function(ui, p)
       -- the field has no box of its own: a line parts it from the list
       ui.row({ width = "fill", height = 1, fill = "border" }, function() end)
       -- LIST's rows, and a line of words when nothing matches
-      local function listed(list)
+      -- it takes the UI of the build that calls it: the UI of the column here ends before a conditional block builds
+      local function listed(ui, list)
         ui.list(list, function(ui, it) ui.show(it) end, { group = "palette", max_rows = 9 })
         ui.when(function() return #list == 0 end, function(ui)
           ui.row({ pad = { x = 6, y = 4 } }, function(ui) ui.text("No match", { colour = "muted" }) end)
         end)
       end
       ui.when(function() return p.mode == "commands" end, function(ui)
-        listed(ui.match(ui.field(p, "commands"), "title", function() return q.query end, "place"))
+        listed(ui, ui.match(ui.field(p, "commands"), "title", function() return q.query end, "place"))
       end)
       ui.when(function() return p.mode == "files" end, function(ui)
-        listed(ui.match(ui.field(p, "files"), "name", function() return q.query end, "place"))
+        listed(ui, ui.match(ui.field(p, "files"), "name", function() return q.query end, "place"))
       end)
     end)
   end)

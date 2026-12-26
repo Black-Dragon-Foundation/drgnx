@@ -130,7 +130,7 @@ fn a_gone_folder_stays_listed_and_opening_the_start_action_asks_for_a_folder(b) 
     assert_eq!(kept, vec![one.clone()]);
     // the Start column's action asks for a folder, though no Explorer is made yet
     app.press(W, "file.open-folder", None);
-    assert_eq!(app.take_file_intents(), vec![drgnx::explorer::Intent::OpenFolder]);
+    assert_eq!(app.take_chooser().map(|r| r.ask), Some(skel::dialog::Ask::Folder));
     (app, rt)
 }
 
