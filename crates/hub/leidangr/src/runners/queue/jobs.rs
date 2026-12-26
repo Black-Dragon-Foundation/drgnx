@@ -412,9 +412,10 @@ impl Queue {
     ) -> Option<End> {
         if let Some(j) = st.job(id).filter(|j| j.phase.here()) {
             let mut result = e.result();
-            st.keep_counts(id, &result);
+            let rows = st.keep_counts(id, &result);
             st.apply(id, jb::Event::Exited(e.exit), now);
             let mut ev = Self::evidence_of(st, id, &mut result, None);
+            ev.rows = rows;
             ev.failure = e.failure.clone();
             ev.cache = e.cache;
             let fx = st.apply_ended(id, e.verdict.clone(), &ev, None, now);
@@ -455,6 +456,7 @@ impl Queue {
         fx.extend(st.apply(
             id,
             jb::Event::Verdict {
+                attempt: verdict.clone(),
                 verdict,
                 ran_on: None,
                 failure,
