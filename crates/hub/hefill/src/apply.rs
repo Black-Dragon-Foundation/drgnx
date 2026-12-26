@@ -73,6 +73,8 @@ pub enum RefuseWhy {
     PartMoved(u32, u32),
     /// The handle's window is at these two lines, and that is not certain enough to follow ([`Place::Near`]).
     MovedUnsure(u32, u32),
+    /// The text is at the first two lines and the handle's window at the last two ([`Place::Either`]).
+    TwoPlaces(u32, u32, u32, u32),
 }
 
 /// Names the refusal of a handle that is of UNSAVED text: of the outcomes of CHANGES that say the hash differs, those whose
@@ -116,6 +118,9 @@ pub enum Outcome {
         moved: Option<Moved>,
         /// With MOVED: the new lines of the place, with their numbers, so that a wrong place is seen at once.
         place: Option<String>,
+        /// The lines that the change replaced, with their numbers: of a place that moved, and of a text that stands
+        /// elsewhere too.
+        replaced: Option<String>,
     },
     /// The change did not go in. CURRENT is the handle of the lines now (for a stale handle), DIFF what changed since the
     /// text the agent was sent (when the hub still has it); for a place with no hash, the lines as they are.
@@ -154,6 +159,10 @@ impl RefuseWhy {
             RefuseWhy::Repeats => format!(
                 "these lines repeat, also with {MAX_K} lines on each side: name a longer range"
             ),
+            RefuseWhy::TwoPlaces(a, b, c, d) => format!(
+                "the text of the handle is at lines {a}-{b}, and the lines as they were shown stand at {c}-{d} too: \
+                 read both and send the handle of the right one"
+            ),
             RefuseWhy::PartMoved(a, b) => format!(
                 "the text of the handle is at lines {a}-{b} now: name the part by the numbers of that place"
             ),
@@ -172,12 +181,18 @@ impl Outcome {
             Outcome::In {
                 handle,
                 moved: None,
+                replaced,
                 ..
-            } => format!("in {}", handle.fmt()),
+            } => {
+                let mut s = format!("in {}", handle.fmt());
+                push_replaced(&mut s, replaced.as_deref());
+                s
+            }
             Outcome::In {
                 handle,
                 moved: Some(Moved { was, now }),
                 place,
+                replaced,
             } => {
                 let mut s = format!(
                     "in {} (moved: lines {}-{} are now {}-{})",
@@ -191,6 +206,7 @@ impl Outcome {
                     s.push('\n');
                     s.push_str(place);
                 }
+                push_replaced(&mut s, replaced.as_deref());
                 s
             }
             Outcome::Refused { why, current, diff } => {
@@ -205,6 +221,13 @@ impl Outcome {
                 s
             }
         }
+    }
+}
+
+fn push_replaced(s: &mut String, replaced: Option<&str>) {
+    if let Some(replaced) = replaced {
+        s.push_str("\nreplaced:\n");
+        s.push_str(replaced);
     }
 }
 
@@ -264,6 +287,8 @@ struct Edit {
     held: Option<(usize, usize)>,
     /// Where the handle's text was, when it was not at the handle's numbers.
     moved: Option<Moved>,
+    /// [`Outcome::In`]'s replaced lines.
+    replaced: Option<String>,
 }
 
 /// A file as the call found it, and the changes accepted so far.
@@ -292,9 +317,9 @@ fn held_by(
     path: &str,
     h: &Handle,
     seen: &dyn Fn(&Handle) -> Option<String>,
-) -> Result<(usize, usize, Option<Moved>), Outcome> {
+) -> Result<(usize, usize, Option<Moved>), Box<Outcome>> {
     if h.start == 0 {
-        return Err(refused(RefuseWhy::PastEnd));
+        return Err(Box::new(refused(RefuseWhy::PastEnd)));
     }
     let n = file.line_count();
     let why = match file.find(h.start, h.end, &h.hash) {
@@ -309,34 +334,57 @@ fn held_by(
         }
         Place::Near(at) => {
             let last = at + (h.end - h.start);
-            return Err(Outcome::Refused {
-                why: RefuseWhy::MovedUnsure(at, last),
-                current: Some(file.handle(path, h.symbol.as_deref(), at, last)),
-                diff: None,
-            });
+            return Err(Box::new(refused_at(
+                file,
+                path,
+                h,
+                RefuseWhy::MovedUnsure(at, last),
+                (at, last),
+            )));
         }
-        Place::Gone if h.end as usize > n => return Err(refused(RefuseWhy::PastEnd)),
+        Place::Either(at) => {
+            let last = at + (h.end - h.start);
+            let why = RefuseWhy::TwoPlaces(h.start, h.end, at, last);
+            return Err(Box::new(refused_at(file, path, h, why, (at, last))));
+        }
+        Place::Gone if h.end as usize > n => return Err(Box::new(refused(RefuseWhy::PastEnd))),
         Place::Gone => RefuseWhy::HashDiffers,
         Place::Several => RefuseWhy::Several,
         Place::Repeats => RefuseWhy::Repeats,
     };
     let last = (h.end as usize).min(n) as u32;
     let current = (h.start <= last).then(|| file.handle(path, h.symbol.as_deref(), h.start, last));
-    let diff = current.as_ref().and_then(|_| {
+    let diff = current.as_ref().map(|_| {
         let now = file.text(h.start, last);
-        seen(h).map(|old| diff(&old, &now, h.start))
+        let shown = place_of(&now, h.start);
+        match seen(h) {
+            Some(old) => format!("{}{shown}", diff(&old, &now, h.start)),
+            None => shown,
+        }
     });
-    Err(Outcome::Refused { why, current, diff })
+    Err(Box::new(Outcome::Refused { why, current, diff }))
+}
+
+/// The refusal that names the lines AT of FILE: their handle, with their text.
+fn refused_at(file: &Index, path: &str, h: &Handle, why: RefuseWhy, at: (u32, u32)) -> Outcome {
+    let (start, end) = at;
+    Outcome::Refused {
+        why,
+        current: Some(file.handle(path, h.symbol.as_deref(), start, end)),
+        diff: Some(place_of(&file.text(start, end), start)),
+    }
 }
 
 /// The refusal of a part of H whose text is at MOVED's lines now: the handle of that place, to name the part again.
 fn part_moved(file: &Index, path: &str, h: &Handle, moved: Moved) -> Outcome {
     let (start, end) = moved.now;
-    Outcome::Refused {
-        why: RefuseWhy::PartMoved(start, end),
-        current: Some(file.handle(path, h.symbol.as_deref(), start, end)),
-        diff: None,
-    }
+    refused_at(
+        file,
+        path,
+        h,
+        RefuseWhy::PartMoved(start, end),
+        (start, end),
+    )
 }
 
 /// Where the line boundary AT of the file as the call found it is after EDITS, which are in the file's order: the start
@@ -427,7 +475,7 @@ pub fn apply_as(
                     (s, e)
                 }
                 Err(refusal) => {
-                    out[i] = Some(refusal);
+                    out[i] = Some(*refusal);
                     continue;
                 }
             },
@@ -449,7 +497,7 @@ pub fn apply_as(
                     (*start as usize - 1, *end as usize)
                 }
                 Err(refusal) => {
-                    out[i] = Some(refusal);
+                    out[i] = Some(*refusal);
                     continue;
                 }
             },
@@ -467,7 +515,7 @@ pub fn apply_as(
                     (*after as usize, *after as usize)
                 }
                 Err(refusal) => {
-                    out[i] = Some(refusal);
+                    out[i] = Some(*refusal);
                     continue;
                 }
             },
@@ -513,6 +561,15 @@ pub fn apply_as(
         {
             last.pop();
         }
+        // a place that moved, or whose text stands elsewhere too, is shown as it was: the agent sees what it replaced
+        let by_handle = matches!(
+            ch.at,
+            Target::Handle(_) | Target::Within { .. } | Target::WithinAfter { .. }
+        );
+        let (from, to) = held.unwrap_or((s, e));
+        let replaced =
+            (handles && by_handle && e > s && (moved.is_some() || !index.alone(from, to - from)))
+                .then(|| place_of(&file.lines[s..e].concat(), s as u32 + 1));
         file.edits.push(Edit {
             change: i,
             start: s,
@@ -520,6 +577,7 @@ pub fn apply_as(
             new,
             held,
             moved,
+            replaced,
         });
     }
     drop(indexes);
@@ -534,7 +592,7 @@ pub fn apply_as(
         // of each edit: its lines of the file as it was (start, end) and of the result (from, to)
         let mut placed: Vec<(usize, usize, usize, usize)> = Vec::new();
         // of each edit: its change and the lines of its new text, for the handle that the whole result gives
-        let mut placed_as: Vec<(usize, u32, u32, Option<Moved>)> = Vec::new();
+        let mut placed_as: Vec<(&Edit, u32, u32)> = Vec::new();
         for edit in &file.edits {
             result.extend_from_slice(&file.lines[cursor.min(edit.start)..edit.start]);
             // lines put after a last line with no line end do not join it
@@ -551,7 +609,7 @@ pub fn apply_as(
             result.extend(edit.new.iter().cloned());
             placed.push((edit.start, edit.end, from, result.len()));
             cursor = cursor.max(edit.end);
-            placed_as.push((edit.change, first, last, edit.moved));
+            placed_as.push((edit, first, last));
         }
         result.extend_from_slice(&file.lines[cursor.min(file.lines.len())..]);
         let whole = result.concat();
@@ -563,11 +621,14 @@ pub fn apply_as(
                 Handle::of(&path, None, &index.text(first, last), first, last)
             }
         };
-        for (change, first, last, moved) in placed_as {
-            out[change] = Some(Outcome::In {
+        for (edit, first, last) in placed_as {
+            out[edit.change] = Some(Outcome::In {
                 handle: handle_of(first, last),
-                moved,
-                place: moved.map(|_| place_of(&index.text(first, last), first)),
+                moved: edit.moved,
+                place: edit
+                    .moved
+                    .map(|_| place_of(&index.text(first, last), first)),
+                replaced: edit.replaced.clone(),
             });
         }
         // a part of a handle's range answers with the whole range, which the next change can name
@@ -580,6 +641,7 @@ pub fn apply_as(
                 handle: handle_of(from as u32 + 1, to as u32),
                 moved: None,
                 place: None,
+                replaced: edit.replaced.clone(),
             });
         }
         made.push((path, whole));
@@ -596,6 +658,7 @@ pub fn apply_as(
             },
             moved: None,
             place: None,
+            replaced: None,
         });
         made.push((path, text));
     }

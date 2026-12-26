@@ -50,6 +50,7 @@ fn three_changes_in_one_file_are_one_call_and_move_the_later_handles() {
         handle: h(&t["a.rs"], start, end),
         moved: None,
         place: None,
+        replaced: None,
     };
     // the handles name the lines as the call leaves them
     assert_eq!(out, vec![at(2, 4), at(6, 7), at(10, 10),]);
@@ -79,7 +80,11 @@ fn a_stale_handle_is_refused_with_the_current_handle_and_a_diff_and_the_others_g
         Outcome::Refused {
             why: RefuseWhy::HashDiffers,
             current: Some(h(&f, 2, 3)),
-            diff: Some(diff(old, "line 2\nline 3\n", 2)),
+            diff: Some(format!(
+                "{}{}",
+                diff(old, "line 2\nline 3\n", 2),
+                place_of("line 2\nline 3\n", 2)
+            )),
         }
     );
     assert!(matches!(out[1], Outcome::In { .. }), "{out:?}");
@@ -265,6 +270,7 @@ fn an_outcome_is_one_line_and_a_refusal_names_the_current_handle() {
         handle: h(&f, 1, 2),
         moved: None,
         place: None,
+        replaced: None,
     };
     assert_eq!(ok.line(), format!("in {}", h(&f, 1, 2).fmt()));
     let refused = Outcome::Refused {
@@ -437,6 +443,7 @@ fn covering(text: &str, start: u32, end: u32) -> Outcome {
         handle: h(text, start, end),
         moved: None,
         place: None,
+        replaced: None,
     }
 }
 
@@ -512,7 +519,15 @@ fn a_part_is_refused_when_any_line_of_the_handles_range_changed() {
         Outcome::Refused {
             why: RefuseWhy::HashDiffers,
             current: Some(h(&changed, 5, 12)),
-            diff: None,
+            // the lines that the handle names, with their text: no handle goes out without it
+            diff: Some(place_of(
+                &changed
+                    .split_inclusive('\n')
+                    .skip(4)
+                    .take(8)
+                    .collect::<String>(),
+                5
+            )),
         }
     );
     assert_eq!(t["a.rs"], changed);

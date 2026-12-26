@@ -64,3 +64,21 @@ fn a_line_in_a_run_of_equal_lines_costs_each_window_size_once() {
     });
     assert!(cost <= (MAX_K as u64 + 2) * LINES, "{cost}");
 }
+
+/// What a call keeps of a file is a few entries for each line, however many lines a window needs to be one.
+#[test]
+fn the_index_keeps_a_few_entries_for_each_line() {
+    let file = format!("{}{}", distinct(60_000), "x\n".repeat(130));
+    let index = Index::new(&file);
+    for n in [100, 60_002, 60_040, 60_065, 60_129] {
+        index.handle("a.rs", None, n, n);
+    }
+    let h = index.handle("a.rs", None, 60_040, 60_040);
+    assert_eq!(index.find(60_040, 60_040, &h.hash), Found::At(60_040));
+    let lines = 60_130;
+    assert!(
+        index.kept_entries() <= 2 * lines,
+        "{}",
+        index.kept_entries()
+    );
+}

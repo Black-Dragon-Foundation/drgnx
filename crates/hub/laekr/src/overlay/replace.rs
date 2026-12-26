@@ -578,6 +578,12 @@ impl<'a> File<'a> {
                             "{name}: these lines repeat too often to name a place: name a longer range"
                         ));
                     }
+                    Found::Either(at) => {
+                        return refuse(format!(
+                            "{name}: the text is at these lines and the lines as shown stand at line {at} too: read \
+                             them again"
+                        ));
+                    }
                     Found::Several => {
                         return refuse(format!(
                             "{name}: this text stands in more than one place: read it again"

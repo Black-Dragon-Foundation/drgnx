@@ -6,7 +6,9 @@
 //! **A handle names the place that was shown, not a text at a number.** With repeated text, lines added above can put
 //! the same text at the same number in another place. So a handle that was made from the whole file carries a window:
 //! `HASH.K.WINDOW`, the K lines on each side of the range (at least [`MOVE_K`], fewer at the start and end of the file)
-//! that make it stand in one place. When [`MAX_K`] lines are not enough (long runs of equal lines), the handle says so
+//! that make it stand in one place. WINDOW is 32 bits of the hash of the window with [`MOVE_K`] lines and 32 bits of the
+//! hash of the window with K lines: the first finds the places, the second compares them, so one map of a file serves
+//! every K. When [`MAX_K`] lines are not enough (long runs of equal lines), the handle says so
 //! (`HASH.0`) and no change takes it. [`Index::find`] judges a place against a file by it.
 //!
 //! An [`Index`] is one file as one call reads it: each pass over it is made once, so that the handles of many places cost
@@ -75,8 +77,11 @@ pub enum Found {
     /// The place is here: its first line (1-based). It can differ from the number that the proof names.
     At(u32),
     /// The window names the place that starts at this line, and that is not certain enough to follow it: the text stands
-    /// in another place too, or the window has fewer than [`MOVE_K`] lines on a side.
+    /// in another place too.
     Near(u32),
+    /// The text is at the numbers that were shown, and the window stands once, at this line: which of the two is meant,
+    /// no text says.
+    Either(u32),
     /// The text is not there.
     Gone,
     /// More than one place can be the one that was shown.
@@ -151,25 +156,32 @@ impl Rolling {
         (at - lo, hi - (at + len), run)
     }
 
-    /// [`Rolling::key`] as a handle holds it.
-    fn window(&self, at: usize, len: usize, k: usize) -> String {
-        hex_of(self.key(at, len, k))
+    /// 32 bits of [`Rolling::key`], as a handle holds it.
+    fn short(&self, at: usize, len: usize, k: usize) -> u32 {
+        (mix(self.key(at, len, k)) >> 32) as u32
     }
 }
 
 /// A window: the lines before and after the range that are in it, and the rolling hash of all its lines.
 type Key = (usize, usize, u64);
 
-fn hex_of((before, after, run): Key) -> String {
-    let mut h = Sha256::new();
-    h.update(before.to_le_bytes());
-    h.update(after.to_le_bytes());
-    h.update(run.to_le_bytes());
-    h.finalize()
-        .iter()
-        .take(WINDOW_BYTES)
-        .map(|b| format!("{b:02x}"))
-        .collect()
+/// One number of a window: the three of them, well mixed (splitmix64).
+fn mix((before, after, run): Key) -> u64 {
+    let mut x = run
+        .wrapping_add((before as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        .wrapping_add((after as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9));
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// The two 32 bits of a window of a proof ([`Rolling::short`] with [`MOVE_K`] lines, and with its own K).
+fn halves(window: &str) -> Option<(u32, u32)> {
+    let (three, full) = window.split_at_checked(WINDOW_HEX / 2)?;
+    Some((
+        u32::from_str_radix(three, 16).ok()?,
+        u32::from_str_radix(full, 16).ok()?,
+    ))
 }
 
 /// Whether the text of the range of LEN lines at AT (from 0) has the hash BASE: of one line as a search shows it
@@ -185,15 +197,16 @@ fn holds(lines: &[&str], at: usize, len: usize, base: &str) -> bool {
 /// The fewest lines on each side of a range that a move of it is followed with.
 pub const MOVE_K: usize = 3;
 
-/// For each window of one size, the places (from 0) where it stands.
-type Windows = Rc<HashMap<String, Vec<usize>>>;
+/// For each window of one size, the places (from 0) where it stands. With no line on a side the key is the whole number
+/// of the window, else its 32 bits ([`Rolling::short`]).
+type Windows = Rc<HashMap<u64, Vec<usize>>>;
 
 /// One file as one call reads it: its lines, and each pass over them that a handle needs, made once.
 pub struct Index<'a> {
     lines: Vec<&'a str>,
     rolling: OnceCell<Rolling>,
-    /// The windows by the length of the range and the lines on each side. With no line on a side, a window is the text of
-    /// the range.
+    /// The windows by the length of the range and the lines on each side: none (the text of the range) or [`MOVE_K`].
+    /// A larger window is compared at the places of the smaller one.
     windows: RefCell<HashMap<(usize, usize), Windows>>,
 }
 
@@ -212,6 +225,13 @@ impl<'a> Index<'a> {
         }
     }
 
+    /// How many places the maps of this file keep.
+    #[cfg(test)]
+    fn kept_entries(&self) -> usize {
+        let maps = self.windows.borrow();
+        maps.values().flat_map(|m| m.values()).map(Vec::len).sum()
+    }
+
     fn rolling(&self) -> &Rolling {
         self.rolling.get_or_init(|| Rolling::of(&self.lines))
     }
@@ -223,21 +243,23 @@ impl<'a> Index<'a> {
         let rolling = self.rolling();
         let places = (self.lines.len() + 1).saturating_sub(len);
         count(places);
-        let mut equal: HashMap<Key, Vec<usize>> = HashMap::new();
+        let mut made: HashMap<u64, Vec<usize>> = HashMap::new();
         for p in 0..places {
-            equal.entry(rolling.key(p, len, k)).or_default().push(p);
+            let key = if k == 0 {
+                mix(rolling.key(p, len, k))
+            } else {
+                u64::from(rolling.short(p, len, k))
+            };
+            made.entry(key).or_default().push(p);
         }
-        // hashed once for each distinct window: in a file of equal lines there are few
-        let made: HashMap<String, Vec<usize>> =
-            equal.into_iter().map(|(w, at)| (hex_of(w), at)).collect();
         let made = Rc::new(made);
         self.windows.borrow_mut().insert((len, k), made.clone());
         made
     }
 
     /// Whether the text of the LEN lines at AT (from 0) stands nowhere else.
-    fn alone(&self, at: usize, len: usize) -> bool {
-        let text = self.rolling().window(at, len, 0);
+    pub(crate) fn alone(&self, at: usize, len: usize) -> bool {
+        let text = mix(self.rolling().key(at, len, 0));
         self.windows(len, 0)
             .get(&text)
             .is_some_and(|p| p.len() == 1)
@@ -252,25 +274,52 @@ impl<'a> Index<'a> {
             return base;
         }
         let (at, len) = (start - 1, end - start + 1);
-        for k in MOVE_K..=MAX_K {
-            let window = self.rolling().window(at, len, k);
-            if self
-                .windows(len, k)
-                .get(&window)
-                .is_some_and(|p| p.len() == 1)
-            {
-                return format!("{base}.{k}.{window}");
+        let rolling = self.rolling();
+        let three = rolling.short(at, len, MOVE_K);
+        let windows = self.windows(len, MOVE_K);
+        let near: &[usize] = windows.get(&u64::from(three)).map_or(&[], Vec::as_slice);
+        let unique = |k: usize| self.places(near, at, len, k).take(2).count() == 1;
+        if !unique(MAX_K) {
+            return format!("{base}.0");
+        }
+        // a larger window of two places is equal only when the smaller one is: the fewest lines are found by halves
+        let (mut low, mut high) = (MOVE_K, MAX_K);
+        while low < high {
+            let mid = low.midpoint(high);
+            if unique(mid) {
+                high = mid;
+            } else {
+                low = mid + 1;
             }
         }
-        format!("{base}.0")
+        format!(
+            "{base}.{low}.{three:08x}{:08x}",
+            rolling.short(at, len, low)
+        )
+    }
+
+    /// Those of the places NEAR whose window of K lines is the one of the range of LEN lines at AT.
+    fn places<'b>(
+        &'b self,
+        near: &'b [usize],
+        at: usize,
+        len: usize,
+        k: usize,
+    ) -> impl Iterator<Item = usize> + 'b {
+        let want = self.rolling().short(at, len, k);
+        near.iter().copied().filter(move |&p| {
+            count(1);
+            self.rolling().short(p, len, k) == want
+        })
     }
 
     /// The place that PROOF names, shown as the lines START to END, in the file as it is now:
     /// - a proof that says that it has no window (`HASH.0`) names no place;
     /// - a full window that stands once, at START, names that place;
-    /// - a full window that stands once, elsewhere, while the text is at START too: in doubt, so no place;
-    /// - a full window that stands once, elsewhere, names that place when it has [`MOVE_K`] lines on a side and the text
-    ///   of the range stands nowhere else; else it is [`Found::Near`] that place;
+    /// - a full window that stands once, elsewhere, while the text is at START too: in doubt, so no place
+    ///   ([`Found::Either`]);
+    /// - a full window that stands once, elsewhere, names that place when the text of the range stands nowhere else; else
+    ///   it is [`Found::Near`] that place;
     /// - a full window in more than one place names none;
     /// - with no full window, the text must stand at START and in no other place.
     pub fn find(&self, start: u32, end: u32, proof: &str) -> Found {
@@ -293,19 +342,24 @@ impl<'a> Index<'a> {
         let here = holds(&self.lines, at, len, base);
         if let Some((k, window)) = window
             && let Ok(k) = k.parse::<usize>()
+            && let Some((three, full)) = halves(window)
             && len <= self.lines.len()
         {
-            let windows = self.windows(len, k);
+            let windows = self.windows(len, MOVE_K);
+            let rolling = self.rolling();
             let mut places = windows
-                .get(window)
+                .get(&u64::from(three))
                 .into_iter()
                 .flatten()
                 .copied()
-                .filter(|&p| holds(&self.lines, p, len, base));
+                .filter(|&p| {
+                    count(1);
+                    rolling.short(p, len, k) == full && holds(&self.lines, p, len, base)
+                });
             match (places.next(), places.next()) {
                 (Some(p), None) if p == at => return Found::At(start),
-                (Some(_), None) if here => return Found::Several,
-                (Some(p), None) if k >= MOVE_K && self.alone(p, len) => {
+                (Some(p), None) if here => return Found::Either(p as u32 + 1),
+                (Some(p), None) if self.alone(p, len) => {
                     return Found::At(p as u32 + 1);
                 }
                 (Some(p), None) => return Found::Near(p as u32 + 1),

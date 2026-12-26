@@ -239,11 +239,13 @@ fn window(lines: &[Line], at: usize, len: usize, k: usize) -> (Vec<u8>, Vec<u8>)
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2_000))]
 
-    /// Whatever happened to the file, a change that goes in replaces the lines that were shown. Two cases besides:
-    /// - the shown lines are no longer there (changed or removed), and their text is at the same number, or a copy of
-    ///   the whole window stands elsewhere and the text is nowhere else;
-    /// - the shown numbers still read as they were shown, window and all (equal lines or a copy of the block came or
-    ///   went before them): no text tells which of the lines was shown.
+    /// Whatever happened to the file, a change that goes in replaces the lines that were shown. Three cases besides:
+    /// - the shown lines are no longer there (changed or removed), and their text is once in the file at the same number,
+    ///   or a copy of the whole window stands elsewhere and the text is nowhere else;
+    /// - the shown lines moved, and the shown numbers still read as they were shown, window and all (equal lines or a copy
+    ///   of the block came or went before them): no text tells which of the lines was shown;
+    /// - the shown lines are gone, and a copy of the whole window stands at their numbers, with the text elsewhere too:
+    ///   the same, no text tells.
     #[test]
     fn a_change_goes_to_the_shown_lines_or_nowhere(
         was in prop::collection::vec(0u8..5, 1..20),
@@ -277,7 +279,7 @@ proptest! {
         }
         let alone = now.windows(len).filter(|w| texts(w) == texts(&was[at..at + len])).count() == 1;
         prop_assert!(
-            (to == at && (alone || copied)) || (to != at && alone && copied && k >= 3),
+            (to == at && (alone || copied)) || (to != at && alone && copied),
             "{:?} -> {:?}, {} lines at {} to {}", was, now, len, at, to
         );
     }
@@ -292,4 +294,59 @@ proptest! {
         prop_assert!(went);
         prop_assert_eq!(after.lines().position(|l| l == "new"), Some(at));
     }
+}
+
+// --- a handle in an answer stands beside the text that it names ---
+
+/// Whether SAID shows the line with number N and the text TEXT.
+fn shows(said: &str, n: u32, text: &str) -> bool {
+    said.lines().any(|l| {
+        l.ends_with(text)
+            && l.split(|c: char| !c.is_ascii_digit())
+                .any(|d| d == n.to_string())
+    })
+}
+
+#[test]
+fn a_refused_stale_handle_shows_the_lines_that_its_current_handle_names() {
+    let h = shown(BLOCK, 4, 4);
+    let now = BLOCK.replace("shown();", "other();");
+    let (_, out) = outcome(&now, &h, "new();\n");
+    let said = out.line();
+    assert!(said.contains("current H:a.rs:4-4"), "{said}");
+    assert!(shows(&said, 4, "other();"), "{said}");
+}
+
+#[test]
+fn a_doubt_names_the_other_place_of_the_window_and_shows_it() {
+    let h = shown(BLOCK, 4, 4);
+    let edited = BLOCK.replace("b\n", "B\n");
+    let now = format!("{edited}{BLOCK}");
+    let (same, out) = outcome(&now, &h, "new();\n");
+    assert_eq!(same, now);
+    let said = out.line();
+    assert!(said.contains("current H:a.rs:11-11"), "{said}");
+    assert!(shows(&said, 11, "shown();"), "{said}");
+}
+
+#[test]
+fn a_change_of_text_that_stands_elsewhere_shows_what_it_replaced() {
+    let was = "x\none\nx\n";
+    let (after, out) = outcome(was, &shown(was, 1, 1), "new\n");
+    assert_eq!(after, "new\none\nx\n");
+    let said = out.line();
+    assert!(said.contains("replaced"), "{said}");
+    assert!(shows(&said, 1, "x"), "{said}");
+    // text that stands once needs no second look
+    let (_, out) = outcome(was, &shown(was, 2, 2), "new\n");
+    assert!(!out.line().contains("replaced"), "{}", out.line());
+}
+
+#[test]
+fn a_followed_move_shows_what_it_replaced() {
+    let h = shown(BLOCK, 4, 4);
+    let (_, out) = outcome(&format!("top\n{BLOCK}"), &h, "new();\n");
+    let said = out.line();
+    assert!(said.contains("replaced"), "{said}");
+    assert!(shows(&said, 5, "shown();"), "{said}");
 }
