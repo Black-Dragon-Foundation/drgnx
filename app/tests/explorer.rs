@@ -52,6 +52,18 @@ fn click_row(b: &saman::Blocking, app: &mut App, name: &str) {
     common::click(app, b, 1, at);
 }
 
+/// Click the last block that says NAME (a field above the rows may say it too).
+fn click_last(b: &saman::Blocking, app: &mut App, name: &str) {
+    let r = app
+        .window_boxes(1)
+        .iter()
+        .rfind(|x| x.text == name)
+        .unwrap_or_else(|| panic!("no {name}"))
+        .rect;
+    let at = (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0);
+    common::click(app, b, 1, at);
+}
+
 fn key_named(b: &saman::Blocking, app: &mut App, n: lykill::Named) {
     common::key(
         app,
@@ -382,7 +394,7 @@ fn a_click_on_an_explorer_file_gives_the_path_a_palette_command_waits_for(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let stub = Wire::start(&rt);
-    // the folder `sub` is the project; its file's project is `proj`, the folder above with a `.git`
+    // the folder `sub` is the project; the folder above has a `.git`, and `file.open` must not leave `sub` for it
     let proj = dir.path().join("proj");
     eitri::fs::create_dir_all(b, proj.join("sub")).unwrap();
     eitri::fs::create_dir_all(b, proj.join(".git")).unwrap();
@@ -403,7 +415,7 @@ fn a_click_on_an_explorer_file_gives_the_path_a_palette_command_waits_for(b) {
     // the click on the file's row, found by moving down the dock's column (a click on no lit row ends the pick, so it
     // is asked again)
     let mut y = 40.0;
-    while app.project().unwrap().root() == sub && y < 800.0 {
+    while !tab_shows(&mut app, "only.rs") && y < 800.0 {
         if app.picking().is_none() {
             ask_for_a_file(b, &mut app);
         }
@@ -411,7 +423,8 @@ fn a_click_on_an_explorer_file_gives_the_path_a_palette_command_waits_for(b) {
         y += 6.0;
     }
     assert_eq!(app.picking(), None, "a click on the Explorer's file row gave it");
-    assert_eq!(app.project().unwrap().root(), proj, "`file.open` ran with the file clicked");
+    assert!(tab_shows(&mut app, "only.rs"), "`file.open` ran with the file clicked: {}", app.window_text(1));
+    assert_eq!(app.project().unwrap().root(), sub, "the project stays");
     (stub, app, rt)
 }
 
@@ -675,6 +688,11 @@ fn a_lit_folder_is_not_a_file_and_does_not_become_the_project(b) {
     ask_for_a_file(b, &mut app);
     click_row(b, &mut app, "sub");
     assert_eq!(app.project().map(|p| p.root().to_path_buf()), Some(root));
+    assert!(
+        !app.window_text(1).contains("The text view is not built yet."),
+        "a tab opened for a folder: {}",
+        app.window_text(1)
+    );
     (stub, app, rt)
 }
 
@@ -711,8 +729,10 @@ fn a_folder_that_came_back_is_listed_again(b) {
                 .is_some_and(|c| c.iter().any(|c| c["store"] == "explorer"))
     }));
     changed(&stub, 1);
+    rt.drive(told(b, &mut app, |m| matches!(m, Msg::Folders(_))));
     answered(b, &rt, &mut stub, &mut app, &root, Some(tree(&[], &[])));
     changed(&stub, 2);
+    rt.drive(told(b, &mut app, |m| matches!(m, Msg::Folders(_))));
     answered(b, &rt, &mut stub, &mut app, &root, Some(tree(&["sub"], &[])));
     answered(b, &rt, &mut stub, &mut app, &sub, Some(listing(&["after.rs"])));
     assert!(app.window_text(1).contains("after.rs"), "{}", app.window_text(1));
@@ -750,9 +770,10 @@ fn a_click_on_a_folder_in_the_filter_closes_it_and_opens_it_again(b) {
     common::press(&mut app, b, 1, "explorer.filter", None);
     common::type_keys(&mut app, b, 1, "sub");
     assert!(app.window_text(1).contains("sub-file.rs"));
-    click_row(b, &mut app, "sub");
+    // the field says `sub` too: the row is the last
+    click_last(b, &mut app, "sub");
     assert!(!app.window_text(1).contains("sub-file.rs"), "{}", app.window_text(1));
-    click_row(b, &mut app, "sub");
+    click_last(b, &mut app, "sub");
     assert!(app.window_text(1).contains("sub-file.rs"), "{}", app.window_text(1));
     (stub, app, rt)
 }
@@ -760,7 +781,8 @@ fn a_click_on_a_folder_in_the_filter_closes_it_and_opens_it_again(b) {
 fn enter_in_the_filter_opens_a_file_that_is_outside_the_built_rows(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let dirs: Vec<String> = (0..80).map(|i| format!("x-{i:02}")).collect();
+    // more folders than the list builds: the file's row is not built
+    let dirs: Vec<String> = (0..200).map(|i| format!("x-{i:02}")).collect();
     let dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
     let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&dirs, &["x-file.rs"]));
     common::press(&mut app, b, 1, "explorer.filter", None);

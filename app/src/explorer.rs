@@ -707,15 +707,19 @@ impl Explorer {
                     ui.list(rows, |ui, f| {
                         ui.show(f);
                     })
-                    .group("explorer");
+                    .group("explorer")
+                    .height(mynd::Size::Fill(1.0));
                 })
+                // the list takes the room the card has left: it scrolls in it
+                .height(mynd::Size::Fill(1.0))
                 .pad(mynd::Pad {
                     left: mynd::kit::size::TREE_PAD,
                     top: 2.0,
                     right: mynd::kit::size::TREE_PAD,
                     bottom: mynd::kit::size::S2,
                 });
-            });
+            })
+            .height(mynd::Size::Fill(1.0));
             Ok(())
         });
     }
@@ -803,8 +807,9 @@ impl Explorer {
         if !self.open.insert(dir.clone()) {
             return;
         }
-        // a folder that was listed is listed again: it may have been refused, timed out, or made again
-        if self.listed.contains_key(&dir) {
+        // a folder that was refused or timed out is listed again (one that was made again comes back in its parent's
+        // listing, which lists it: a kept folder is watched and asks nothing)
+        if matches!(self.listed.get(&dir), Some(Listed::Failed(_))) {
             self.want_list(dir.clone());
         }
         // a kept folder is listed and watched already: it shows at once
