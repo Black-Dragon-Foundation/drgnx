@@ -4353,7 +4353,10 @@ own.
 - **What no grant opens** (`browser/nevers.rs`, shared by every session's proxy, started with the hub):
   - `HostAddrsWatch`: every interface address of the host (`getifaddrs`, at the start and at each address change the
     kernel announces on a netlink route socket; every 5 s only where it announces none), which the policy treats as
-    loopback;
+    loopback. The kernel's netlink dump waits for the lock that each change of an interface holds, so each read runs on
+    a thread of its own: one read at a time, and a change during a read gives one more read. A read that hangs holds
+    neither a runtime worker nor the stop. Until the first read ends the set is `HostAddrs::Unread`: the policy takes
+    every address for the host's own, so it connects nothing but `host.drgnx.internal` under its grant.
   - `NeverSetWatch`: the hub's own TCP ports on the host's loopback: the gateway's (registered once it listens), every
     listener the hub registers (`hold`, `release`), and an Emacs TCP server's port, read every 30 s from the first line
     (`HOST:PORT PID`) of each server file in `~/.emacs.d/server/` and `$XDG_CONFIG_HOME/emacs/server/` (the hub's
