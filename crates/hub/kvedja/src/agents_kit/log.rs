@@ -59,6 +59,30 @@ pub struct Entry {
 /// The most of a command the log keeps.
 pub const CMD_CHARS: usize = 400;
 
+/// The most bytes of a log: the line that finds it this large first moves it to `NAME.1`, in place of the one before, and
+/// starts a new one. So each log keeps between one and two times this much.
+pub const LOG_MAX: u64 = 8 << 20;
+
+/// The file that holds the older half of the log at PATH.
+fn older(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".1");
+    PathBuf::from(name)
+}
+
+/// The log at PATH, the older half first; empty when there is none.
+pub fn read(b: &saman::Blocking, path: &Path) -> std::io::Result<String> {
+    let mut out = String::new();
+    for p in [older(path), path.to_path_buf()] {
+        match eitri::fs::read_to_string(b, &p) {
+            Ok(t) => out.push_str(&t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
 /// Appends ENTRY to the log at PATH (its folder made when missing).
 pub fn append(b: &saman::Blocking, path: &Path, entry: &Entry) -> villa::Result<()> {
     let mut entry = entry.clone();
@@ -80,6 +104,13 @@ fn append_line(b: &saman::Blocking, path: &Path, value: &impl Serialize) -> vill
     let mut line = serde_json::to_string(value)
         .map_err(|e| villa::Error::internal("the log line does not write").with_source(e))?;
     line.push('\n');
+    if eitri::fs::metadata(b, path).is_ok_and(|m| m.len() >= LOG_MAX) {
+        match eitri::fs::rename_unsynced(b, path, older(path)) {
+            // another hook moved it first
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
     let mut f = eitri::fs::append(b, path, true)?;
     f.write_all(line.as_bytes())?;
     Ok(())
@@ -288,6 +319,29 @@ pub fn since(text: &str, now_ms: i64) -> villa::Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A log at its limit moves aside and a new one starts; both are read, and no third one grows.
+    #[test]
+    fn a_log_keeps_two_halves_and_no_more() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("hub").join("x.jsonl");
+        saman::entry(|b| {
+            let full = "x".repeat(super::LOG_MAX as usize);
+            for round in ["a", "b"] {
+                eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+                eitri::fs::write(b, &p, format!("{round}{full}\n")).unwrap();
+                append_line(b, &p, &round).unwrap();
+            }
+            let held = super::read(b, &p).unwrap();
+            assert!(
+                held.starts_with('b') && held.ends_with("\n\"b\"\n"),
+                "{}",
+                held.len()
+            );
+            assert!(held.len() < 2 * super::LOG_MAX as usize);
+        })
+        .unwrap();
+    }
 
     fn line(event: &str, tool: &str, agent: Option<&str>) -> String {
         let e = Entry {

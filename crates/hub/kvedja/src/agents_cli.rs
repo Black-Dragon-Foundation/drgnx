@@ -1295,9 +1295,8 @@ fn stats(b: &saman::Blocking, env: &Env, since: Option<&str>, as_json: bool) -> 
         }
     };
     let path = log::path(&runstav::paths::state_dir(env));
-    let text = match eitri::fs::read_to_string(b, &path) {
+    let text = match log::read(b, &path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
             annall::err_line(&format!("drgnx agents: {}: {e}", path.display()));
             return 1;
@@ -1305,9 +1304,8 @@ fn stats(b: &saman::Blocking, env: &Env, since: Option<&str>, as_json: bool) -> 
     };
     let mut s = log::stats(&text, since_ms);
     let calls = log::calls_path(&runstav::paths::state_dir(env));
-    match eitri::fs::read_to_string(b, &calls) {
+    match log::read(b, &calls) {
         Ok(t) => log::add_calls(&mut s, &t, since_ms),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
             annall::err_line(&format!("drgnx agents: {}: {e}", calls.display()));
             return 1;
