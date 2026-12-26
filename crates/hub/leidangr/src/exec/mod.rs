@@ -2289,7 +2289,7 @@ pub async fn wait_gone(pid: i32, start_time: u64) {
         .and_then(|p| rustix::process::pidfd_open(p, rustix::process::PidfdFlags::empty()).ok())
     {
         // checked once the descriptor is held, so a reused pid is never waited on
-        if !unit::same_process_async(pid, start_time).await {
+        if !unit::runs_async(pid, start_time).await {
             return;
         }
         // SAFETY: `fd` is an open pidfd that the `AsyncFd` now owns for as long as it lives.
@@ -2305,12 +2305,13 @@ pub async fn wait_gone(pid: i32, start_time: u64) {
 }
 
 /// [`wait_gone`] with no pidfd to wait on (not Linux, or the kernel gave none): another process's end raises no event here.
+/// A zombie is gone, as its pidfd says it is: its parent may never wait for it.
 async fn looked_gone(pid: i32, start_time: u64) {
     let mut look = stund::Schedule::every(
         "a process's end, where no pidfd can be had",
         Duration::from_millis(100),
     );
-    while unit::same_process_async(pid, start_time).await {
+    while unit::runs_async(pid, start_time).await {
         look.next().await;
     }
 }

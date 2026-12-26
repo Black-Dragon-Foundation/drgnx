@@ -104,7 +104,7 @@ pub enum LockError {
 
 /// What the lock needs to know about other processes; the tests give their own.
 pub trait Procs {
-    /// `kill(pid, 0)` succeeds or fails with EPERM.
+    /// `kill(pid, 0)` succeeds or fails with EPERM, and the process has not ended (a zombie has).
     fn alive(&self, pid: u32) -> bool;
 }
 
@@ -315,9 +315,10 @@ pub fn signal_target(
     Ok(pid)
 }
 
-/// Is PID a process ([`draugr::alive`]; a number above `i32::MAX` is none)?
+/// Does PID run ([`draugr::alive`]; a number above `i32::MAX` is none)? A process that ended and that nobody has waited for
+/// yet (a zombie) does not.
 pub fn alive(pid: u32) -> bool {
-    i32::try_from(pid).is_ok_and(draugr::alive)
+    i32::try_from(pid).is_ok_and(|p| draugr::alive(p) && !stofn::peer::zombie(p))
 }
 
 #[cfg(test)]

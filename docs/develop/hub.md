@@ -791,6 +791,8 @@ dump (the other parts still work). The tokio version in use (1.54) names only `t
   the last `)` of the command name) and `proc_pidinfo`'s start in microseconds on macOS (asked with arg 1, so a zombie
   is found and reads as one, as `/proc` shows it on Linux; with 0 it is ESRCH). `boot_id()` is Linux's
   `/proc/sys/kernel/random/boot_id` and macOS's `kern.bootsessionuuid` (the pid of a job is checked against the boot it started in).
+  Whether a recorded process still runs is `running_start_time(pid) == Some(its start time)`: a reused pid does not, and
+  neither does a zombie, whose `start_time` still reads the same.
 - **The process rows:** `runtime.db`'s `proc` table is the record of the process groups of the hub's children, kept by one
   writer (`holl::proc_record`). `draugr::groups` is the one place that knows the live groups (`register` at a
   spawn, `forget` when `Child::wait` saw the end) and raises a change count on each move. The writer task takes the count
