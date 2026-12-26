@@ -787,6 +787,11 @@ fn enter_in_the_filter_opens_a_file_that_is_outside_the_built_rows(b) {
     let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&dirs, &["x-file.rs"]));
     common::press(&mut app, b, 1, "explorer.filter", None);
     common::type_keys(&mut app, b, 1, "x");
+    assert!(app.window_text(1).contains("x-file.rs"), "the selected row is shown");
+    // the wheel takes the list away from the selected row, which is then not built
+    let at = common::middle(&mut app, 1, "x-file.rs");
+    common::wheel(&mut app, b, 1, at, -100_000.0, 0);
+    assert!(!app.window_text(1).contains("x-file.rs"), "{}", app.window_text(1));
     key_named(b, &mut app, lykill::Named::Enter);
     assert!(app.window_text(1).contains("The text view is not built yet."), "{}", app.window_text(1));
     (stub, app, rt)
