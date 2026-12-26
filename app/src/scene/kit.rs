@@ -68,13 +68,12 @@ fn left(ui: &mut Ui) {
             });
             state(&mut row, s);
         }
-        // selected without focus, the two ways it can be told from hover: A the tint alone, B the tint and a neutral ring
-        ui.section_title("Selected without focus: A tint, B tint and ring");
-        for (name, state_of, ringed) in [
-            ("hover", State::Hover, false),
-            ("A: tint", State::SelectedQuiet, false),
-            ("B: tint and ring", State::SelectedQuiet, true),
-            ("selected", State::Selected, false),
+        // selected without focus, beside hover and the focused selection: the theme says whether the quiet one has a ring
+        ui.section_title("Selected without focus");
+        for (name, state_of) in [
+            ("hover", State::Hover),
+            ("selected, not focused", State::SelectedQuiet),
+            ("selected", State::Selected),
         ] {
             let mut row = ui.list_row(move |ui| {
                 icon(ui, "folder");
@@ -86,9 +85,6 @@ fn left(ui: &mut Ui) {
                 ui.keycap("1");
             });
             row.shows(state_of);
-            if ringed {
-                row.ring(T::BorderStrong);
-            }
         }
     })
     .width(kvardi::Lp(360.0))

@@ -69,7 +69,8 @@ Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `
 
 States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`; a disabled
 one does not, and the hover ends when the pointer leaves or a key is pressed); a row of a list gets the selection's
-surface, quieter while its list has no focus (`sel-quiet`, a faded tint of the selection, for rows and text only);
+surface, quieter while its list has no focus (`sel-quiet`, a faded tint of the selection, for rows and text only, and
+with the theme's 1 px `sel-quiet-ring`, which is clear except in high contrast);
 `.disabled()` draws what the block holds in the disabled colour and a click runs nothing; `.dim()` draws it at 55 % and
 it still works. A button has a surface (`control`, as a chip has) and a ring, a focused one the focus ring; an icon
 button has no surface until the pointer is over it. A row's ring lies over its state surface. `.shows(State::..)`

@@ -283,6 +283,17 @@ impl Emit<'_> {
                 fill: t.colour(fill).to_argb(),
             });
         }
+        // a quiet selection has the theme's ring too, where the theme's is not clear (high contrast)
+        let edge = t.colour(Token::SelQuietRing).to_argb();
+        if surface == Some(Token::SelQuiet) && edge >> 24 != 0 {
+            self.push(Prim::Ring {
+                id: name.item(12),
+                rect: r,
+                radius: t.metric(Token::RBtn).to_px_f32(s),
+                width: hairline(s),
+                argb: edge,
+            });
+        }
         // a block's ring lies over its state surface: a surface drawn later would cover it (a button draws its own ring)
         if let Some(ring) = n.mods.ring.filter(|_| own) {
             self.push(Prim::Ring {

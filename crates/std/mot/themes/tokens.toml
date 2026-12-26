@@ -42,6 +42,10 @@ kind = "colour"
 doc = "the selected row in an unfocused view"
 
 [[token]]
+name = "sel-quiet-ring"
+kind = "colour"
+doc = "the 1 px ring of the selected row in an unfocused view; clear where the tint alone says it"
+[[token]]
 name = "control"
 kind = "colour"
 doc = "the surface of a default button, a chip and other quiet controls (not a selection)"

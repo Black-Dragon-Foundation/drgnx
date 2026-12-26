@@ -171,10 +171,17 @@ fn a_cut_text_ends_in_an_ellipsis_only_when_it_does_not_fit() {
 
 /// What one frame drew of BUILD's parts in the dark theme, at scale 1, with the placed boxes and the theme.
 fn drawn(build: impl Fn(&mut mynd::Ui) + 'static) -> (Vec<Prim>, Vec<BoxFact>, mot::Theme) {
+    drawn_in("dark", build)
+}
+
+/// [`drawn`] in THEME.
+fn drawn_in(
+    theme: &str,
+    build: impl Fn(&mut mynd::Ui) + 'static,
+) -> (Vec<Prim>, Vec<BoxFact>, mot::Theme) {
     saman::entry(|b| {
         let (_sb, mut e) = engine();
-        let mut w = win("dark");
-        let mut docs = Documents::new();
+        let mut w = win(theme);
         docs.register("one", move |ui, _| {
             build(ui);
             Ok(())
@@ -273,6 +280,27 @@ fn a_quiet_selection_is_neither_hover_nor_selection_in_any_theme() {
         let c = |x: Token| t.colour(x).to_argb();
         assert_ne!(c(Token::SelQuiet), c(Token::Hover));
         assert_ne!(c(Token::SelQuiet), c(Token::Sel));
+    }
+}
+
+#[test]
+fn a_quiet_selection_has_a_ring_in_high_contrast_only() {
+    for (theme, ringed) in [("dark", false), ("light", false), ("high-contrast", true)] {
+        let (prims, _, t) = drawn_in(theme, |ui| {
+            ui.list_row(|ui| {
+                ui.label("row");
+            })
+            .shows(State::SelectedQuiet);
+        });
+        let (fills, rings) = surfaces(&prims);
+        assert_eq!(fills[0].0, t.colour(Token::SelQuiet).to_argb(), "{theme}");
+        let edge = t.colour(Token::SelQuietRing).to_argb();
+        assert_eq!(
+            rings.iter().any(|r| r.0 == edge),
+            ringed,
+            "{theme}: {rings:?}"
+        );
+        assert_eq!(rings.is_empty(), !ringed, "{theme}: {rings:?}");
     }
 }
 
