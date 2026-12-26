@@ -350,7 +350,7 @@ fn every_chrome_element_of_the_old_list_has_a_document_part() {
         app.commit(b);
         let text = app.window_text(W);
         for part in [
-            "orchard", SEARCH, "Ctrl P", "Minimise", "Maximise", "Close", "Explorer",
+            "orchard", SEARCH, "Ctrl P", "Minimise", "Maximise", "Close", "Agents",
         ] {
             assert!(text.contains(part), "the window lacks `{part}`: {text:?}");
         }

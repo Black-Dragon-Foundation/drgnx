@@ -432,7 +432,7 @@ fn the_document_draws_a_row_per_entry_with_its_name_and_its_letter() {
     // the head (the project's name and its buttons), then a row per entry with its name and its letter
     assert_eq!(
         f.docs.text(&mut f.e, root),
-        "p New file Filter Collapse all Changed files only d m.rs M"
+        "p New file Filter Changed files only d m.rs M"
     );
 }
 

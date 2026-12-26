@@ -189,8 +189,12 @@ fn drawn(build: impl Fn(&mut mynd::Ui) + 'static) -> (Vec<Prim>, Vec<BoxFact>, m
     .unwrap()
 }
 
-/// The colours of the fills and of the rings (with their widths) that were drawn.
-fn surfaces(prims: &[Prim]) -> (Vec<(u32, f32)>, Vec<(u32, u32)>) {
+/// A colour and a corner radius (a fill), or a colour and a width (a ring).
+type Fills = Vec<(u32, f32)>;
+type Rings = Vec<(u32, u32)>;
+
+/// The fills and the rings that were drawn.
+fn surfaces(prims: &[Prim]) -> (Fills, Rings) {
     let mut fills = Vec::new();
     let mut rings = Vec::new();
     for p in prims {
