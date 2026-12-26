@@ -1572,9 +1572,10 @@ impl Queue {
     /// (never a change to the log) go to the user, read off the queue's lock.
     pub(super) fn end_redaction(&self, st: &mut Core, runner: &str, r: &JobRef) {
         st.keyed.remove(&(r.job.clone(), r.attempt));
-        let Some(late) = st.attempts.frame_ok(runner, r) else {
+        if st.attempts.frame_ok(runner, r).is_none() {
             return;
-        };
+        }
+        let late = st.attempts.late_log(&r.job, r.attempt);
         let path = log_file(&self.exec_root, r, late);
         let tail = self
             .redactors()
@@ -2657,7 +2658,10 @@ impl Queue {
                     // live job; with the job pruned nothing can use the attempt, and it is stopped too
                     let facts = st.store.late_facts(&job);
                     let stop = a.state == super::super::attempts::AttemptState::Requeued
-                        && facts.as_ref().is_none_or(|j| j.selects_rows);
+                        && (a.stop.is_some() || facts.as_ref().is_none_or(|j| j.selects_rows));
+                    if stop && st.runners.contains_key(&runner) {
+                        st.attempts.stop_sent(&r, now);
+                    }
                     let Some(facts) = facts else {
                         // nobody knows which keys its log holds, so none of it is taken in. With no attach its runner
                         // sends no end of it: the hub forgets it here, and its next list lets the folder there go

@@ -38,6 +38,8 @@ pub enum Op {
     UnitEnds { r: usize, nth: usize, pass: bool },
     /// Runner R's Nth running attempt dies with no result.
     UnitDies { r: usize, nth: usize },
+    /// The user starts the Nth job submitted again on runner R, which can be the runner that has it now.
+    Again { n: usize, r: usize },
 }
 
 /// One op, weighted toward the network and the calls (they make the orders a live system can take).
@@ -90,6 +92,7 @@ pub fn control_op() -> impl Strategy<Value = Op> {
         4 => (0usize..2, 0usize..3).prop_map(|(r, nth)| Op::RunCall { r, nth }),
         1 => (1u64..60).prop_map(Op::Advance),
         2 => unit_op(),
+        2 => (0usize..8, 0usize..2).prop_map(|(n, r)| Op::Again { n, r }),
     ]
 }
 
@@ -171,6 +174,17 @@ impl Op {
             }
             Op::UnitDies { r, nth } => {
                 w.unit_ends(b, r, nth, None);
+            }
+            Op::Again { n, r } => {
+                if w.jobs.is_empty() {
+                    return;
+                }
+                let id = w.jobs[n % w.jobs.len()].0.clone();
+                let to = super::super::Machine::Runner(w.runners[r].name.to_string());
+                // a job that does not run on a runner now refuses it, and stays as it is
+                let said = w.q.restart_on_on_owner(&id, to, "user", w.now());
+                w.trace.push(format!("{id}: {}", said.is_ok()));
+                w.rest();
             }
         }
     }

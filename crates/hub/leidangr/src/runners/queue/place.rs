@@ -93,7 +93,7 @@ impl Queue {
         }
         // a running attempt silent past its wall maximum is asked once, then ended: the hub's own bound
         let effects = st.attempts.step(now, AEvent::Tick);
-        let jobs: std::collections::BTreeSet<String> = effects
+        let mut jobs: std::collections::BTreeSet<String> = effects
             .iter()
             .filter_map(|e| match e {
                 Effect::ResumeLog { job, .. }
@@ -103,6 +103,10 @@ impl Queue {
                 _ => None,
             })
             .collect();
+        // a runner that did not say in time that a stopped attempt ended may get its job again: placement reads that
+        let over = st.attempts.stops_over(now);
+        place |= !over.is_empty();
+        jobs.extend(over);
         self.apply(b, st, effects, now, &mut t.outcomes);
         for job in jobs {
             Self::put_attempts(st, &job);
@@ -516,6 +520,10 @@ impl Queue {
                 {
                     continue;
                 }
+                // its last attempt there has not ended: nothing that ends there now lets the job in
+                if st.attempts.stopping_on(&job.id.0, &c.name).is_some() {
+                    continue;
+                }
                 can.insert(c.name.clone());
                 let ready = st.runners.get(&c.name).and_then(|r| r.ready.as_ref());
                 if let Some(d) = ready.and_then(|r| r.disk)
@@ -843,6 +851,14 @@ impl Queue {
             // the jobs that start from its result run on its machine: it goes where they can run
             if let Some(Err(why)) = users.get(name) {
                 off.push(refusal(name, why.clone(), Class::Never, None));
+                continue;
+            }
+            // its last attempt there was told to stop and has not ended: one machine never has two attempts of a job
+            if at.is_some()
+                && let Some((attempt, until)) = st.attempts.stopping_on(&job.id.0, name)
+            {
+                let why = WaitReason::LastAttempt { attempt, until };
+                off.push(refusal(name, why, Class::Transient, None));
                 continue;
             }
             // it refused this job after it started one (a busy thread, slot family, island, output folder, lock, disk or

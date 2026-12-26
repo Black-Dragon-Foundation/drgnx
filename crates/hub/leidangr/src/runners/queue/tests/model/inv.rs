@@ -67,6 +67,24 @@ pub fn stopped(w: &World) {
     }
 }
 
+/// I8 (after every step): no runner has an attempt of a job while it was told to stop another one of it and has not said
+/// that it ended.
+pub fn one_attempt_there(w: &World) {
+    let two = w.q.core(|st| -> Vec<String> {
+        st.attempts
+            .attempts()
+            .filter(|(_, a)| a.state.open())
+            .filter(|((job, _), a)| st.attempts.stopping_on(job, &a.runner).is_some())
+            .map(|((job, n), a)| format!("{job}.{n} on {}", a.runner))
+            .collect()
+    });
+    assert!(
+        two.is_empty(),
+        "I8: beside an attempt that was told to stop: {two:?}\n{}",
+        w.trace.join("\n")
+    );
+}
+
 /// I2 (at the end of the calm suffix, every runner dialled and the network drained): each runner is in rotation, or out
 /// of it with a reason that names what lifts it; none is left unlinked.
 pub fn runners_end(w: &World) {

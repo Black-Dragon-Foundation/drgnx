@@ -215,6 +215,11 @@ pub fn wait_text(r: &WaitReason) -> String {
             "the hub's job store is behind ({depth} writes wait, the oldest for {} s): no new start until it catches up",
             age_ms / 1000
         ),
+        // the machine is named beside it; the limit is a time of the clock, so the words say the longest wait
+        WaitReason::LastAttempt { .. } => format!(
+            "waits until its last attempt has ended there ({} minutes at most)",
+            super::super::attempts::LAST_ATTEMPT_WAIT_S / 60
+        ),
     }
 }
 

@@ -193,6 +193,8 @@ impl Queue {
         self.keys.leases(|l| l.release(id));
         if st.job(id).is_some_and(|j| j.phase.queued()) {
             self.keep_log(st, id, attempt);
+            // what its runner still sends of it is a late attempt's log, never the start of the next attempt's
+            st.refresh_routes(id);
         }
     }
 
@@ -953,6 +955,7 @@ impl Queue {
         );
         let mut out = vec![];
         self.apply(b, st, effects, now, &mut out);
+        Self::put_attempts(st, id);
         st.ask_place();
         Ok(out)
     }

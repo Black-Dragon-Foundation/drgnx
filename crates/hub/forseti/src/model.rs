@@ -810,6 +810,13 @@ pub enum WaitReason {
         depth: u64,
         age_ms: u64,
     },
+    /// The runner was told to stop the job's attempt ATTEMPT and has not said that it ended: it does not get the job again
+    /// before UNTIL (seconds since the epoch), so one machine never has two attempts of a job. Any other machine may take
+    /// the job at once.
+    LastAttempt {
+        attempt: u32,
+        until: u64,
+    },
 }
 
 /// One entry a project's allow-list lacks for a job: CLASS (`net`, `host`, `image`) and VALUE as `ratatoskr jobs allow` takes

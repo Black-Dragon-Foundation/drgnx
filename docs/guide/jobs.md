@@ -101,6 +101,9 @@ snapshot, whatever you edit meanwhile.
   in the queue's order that fits. A job that no runner can take yet waits with the words of the runner's state: `no room`
   with the need and what is free, or the reason its controller holds (a pressure, a settle, a mode change). The job that
   waited longest (the head) is drained for on one runner only, after 6 s.
+- One machine never runs two attempts of a job side by side. When the hub stopped an attempt there (you started the job
+  again, or the machine gave no answer to an offer), the job says `waits until its last attempt has ended there` for that
+  machine, for 2 minutes at most. Another machine that is free takes the job at once.
 - No stage words: the project file's `default-pipeline` runs. A file without one asks you to name the stages.
 - A stage ended because what it needs (an artifact, another stage) failed shows `setup rc=1` first in `summary.txt`, and
   the stages after it `rc=no-result`.

@@ -13,7 +13,7 @@
 //! test-pattern: pure (D): [`skuld::shape`] reads the type, no store is opened.
 
 use super::super::artifact::state::CopyState;
-use super::super::attempts::Attempt;
+use super::super::attempts::{Attempt, StopSent};
 use super::super::fitness::Fitness;
 use super::super::sync::Frozen;
 use super::check::Held;
@@ -143,6 +143,12 @@ fn the_attempt_row_needs_only_its_runner_and_state() {
             "state.state",
         ],
     );
+}
+
+/// The stop that an attempt keeps (under a default).
+#[test]
+fn the_kept_stop_needs_only_its_limit() {
+    assert_required::<StopSent>("attempt.body.stop", &["Waits.until"]);
 }
 
 /// `runner_health.fitness`: the health of the bundle and the strikes, bench, unknown checks and link losses beside it.

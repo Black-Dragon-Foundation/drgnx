@@ -5185,6 +5185,14 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   frame of it) for `OFFER_WAIT_S` (600 s) is taken back at the next tick: its runner gets `cancel`, and the job goes back
   to the queue as a refusal (`refused`), or ends cancelled when it was stopped. Its time is the clock's deadline
   `Due::Offer` (a peer that may vanish: no event can say a dropped offer).
+- **One machine has one attempt of a job at a time.** When the hub tells a runner to stop an attempt and its job goes back to
+  the queue (an offer taken back, the user's restart, an eviction by a drain, a late attempt that a `hello` lists), the
+  attempt's record keeps the stop (`Attempt::stop`, `StopSent::Waits {until}`). Until the attempt ends there, `Queue::candidates`
+  keeps that runner off the job with the reason `WaitReason::LastAttempt {attempt, until}`; any other machine may take the job
+  at once. The wait ends on the runner's word (`finished`, a `refuse`, or a `hello` that does not list the attempt), or at the
+  limit of `LAST_ATTEMPT_WAIT_S` (120 s, `Due::LastAttempt`: a runner that dropped the attempt has nothing to say). At the
+  limit the record says `StopSent::Over`. A second stop does not move the limit, and it is in the store, so a hub that starts
+  again waits only for what is left. A `hello` that still lists such an attempt gets the `cancel` again.
 - **A cancel is its attempt's** (audit D4): `Cancel {job}` notes the attempt it was owed to (the job's current one), and
   only that attempt ends cancelled by it; a later attempt of the same job starts with no cancel.
 - **`detached`** is exactly the design's (§6.9): no verdict, and the runner's control link is down (`LinkLost`), or the
@@ -5230,7 +5238,9 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   holds after the job has ended, also by the user's stop. The log route and the redactor read the same record: the log of a
   late attempt keeps its redaction after the job's end. With the record pruned nobody knows if the log holds keys, so none
   of it is taken in: the late attempt gets a `cancel` and no `attach`, and the hub forgets it, so its next `named` list
-  lets the runner remove the attempt's folder.
+  lets the runner remove the attempt's folder. The log of an attempt is a late one's (`log.N`, `Core::late_log`) from the
+  moment its job goes back to the queue, not from the next offer: else what the runner still sends would begin the next
+  attempt's `log`.
   The label `shared` (it keeps a result out of a gate) comes from the machines of the rows that count, not only from the
   last runner: one row of a shared runner, or of a runner that was removed, gives it (`Queue::shared_of`). When the rows
   are done while another runner has the offer, the end names the attempt and the runner that gave the latest row.
@@ -5678,7 +5688,7 @@ only driver: it alone decides when a pass runs, and an idle queue with a proven 
   that key or the store's write count changed.
 - *Time:* `Queue::deadlines_in` gives each time the state waits for, typed (`Deadline`: a grace, a wall maximum, an ask's wait,
   the read of a lost attempt's log, a stored job's time, a health check, a check's wait, a canary gap, a runner's gap, a
-  drain, the day's retention), and
+  drain, the end of a stopped attempt, the day's retention), and
   the owner publishes the least of them at the end of each batch on a `watch` (`Clock { due, sampling }`). The task
   `exec:queue-clock` sleeps to that one deadline and sends `Msg::Due`; with none it sets no timer. The pass of the hub's disk sources (10 min)
   has no deadline of its own: it runs in the first pass after it is due.

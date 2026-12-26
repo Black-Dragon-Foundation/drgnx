@@ -4,8 +4,8 @@
 //! (`sleipnir::serve::Hand`), the control plane's work meter (`saman::plane::spend`) and the wall-clock jump
 //! (`stund::Manual::jump_wall`). The world (`world.rs`), the ops (`ops.rs`) and the invariants (`inv.rs`: I1 reasons, I2
 //! runners at the end, I3 stops, I4 a second restart of a `serve` or of the hub changes nothing, I5 the strict control
-//! plane, I6 no job left frozen, I7 no detached job that nothing will end); each case is a fresh world, random ops, then
-//! the calm suffix.
+//! plane, I6 no job left frozen, I7 no detached job that nothing will end, I8 no attempt beside one of the same job that
+//! its runner was told to stop); each case is a fresh world, random ops, then the calm suffix.
 //! test-pattern: [D] model: real queue owner and real `serve`s on the fake platform, the network, the calls and the clock
 //! driven by the test (no sleeps, no threads of its own); `proptest` over the op lists.
 
@@ -21,7 +21,7 @@ use world::World;
 /// The calm suffix's bound, seconds: the largest protocol bound the D2 ops reach (the link's lost bound) plus a grace.
 const CALM_S: u64 = 45 + 60;
 
-/// One case: a fresh world, OPS with I1 and I7 after each, the calm suffix, then every invariant. Returns the trace.
+/// One case: a fresh world, OPS with I1, I7 and I8 after each, the calm suffix, then every invariant. Returns the trace.
 fn run(ops: &[Op]) -> Vec<String> {
     saman::entry(|b| {
         let clock = stund::Manual::default();
@@ -33,11 +33,13 @@ fn run(ops: &[Op]) -> Vec<String> {
             o.apply(b, &mut w);
             inv::reasons(&w);
             inv::detached_are_held(&w);
+            inv::one_attempt_there(&w);
         }
         w.trace.push("calm".into());
         w.calm(b, CALM_S);
         inv::reasons(&w);
         inv::detached_are_held(&w);
+        inv::one_attempt_there(&w);
         inv::stopped(&w);
         inv::runners_end(&w);
         inv::none_frozen(&w);

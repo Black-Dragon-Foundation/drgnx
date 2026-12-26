@@ -25,6 +25,7 @@ mod job_controls;
 mod jobs_end;
 mod jobs_off;
 mod keyed;
+mod last_attempt;
 mod late_cancel;
 mod link_health;
 mod live_facts;

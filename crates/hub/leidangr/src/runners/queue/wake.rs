@@ -118,6 +118,8 @@ pub(super) enum Deadline {
     Ask,
     /// An offer gets no answer.
     Offer,
+    /// A runner does not say that the attempt it was told to stop has ended.
+    LastAttempt,
     /// The log of a lost attempt is not read in its time.
     RowRead,
     /// A job of the store has a time (a deadline, a stop's wait).
@@ -237,6 +239,7 @@ impl Queue {
                 attempts::Due::WallMax => Deadline::WallMax,
                 attempts::Due::Ask => Deadline::Ask,
                 attempts::Due::Offer => Deadline::Offer,
+                attempts::Due::LastAttempt => Deadline::LastAttempt,
             };
             // the wall maximum moves with each frame of its attempt: on a grid, so the published value moves rarely
             let at = if d == Deadline::WallMax {
