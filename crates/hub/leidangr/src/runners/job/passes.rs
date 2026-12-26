@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use super::store::{Store, db, decode, encode};
-use super::transition::{Ctx, Effect, Event};
+use super::transition::{Ctx, Effect, Event, Verdicts};
 use forseti::Verdict;
 use forseti::passkey::{self, UnitDef};
 use forseti::stage::StageId;
@@ -101,11 +101,20 @@ pub struct UnitResult {
     pub empty: bool,
 }
 
+/// The test rows of a job's end: how many it has, and how many of them did not pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowCounts {
+    pub ran: u32,
+    pub failed: u32,
+}
+
 /// What a job's end carries to the store: the units it ran for the pass index (empty for a job that is no stage's, and
 /// for one whose machine is not the user's own: a shared runner's word is no pass), and what it failed with.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Evidence {
     pub units: Vec<UnitResult>,
+    /// The rows of every attempt, counted: the store writes no pass over a row that did not pass.
+    pub rows: RowCounts,
     /// An output-keyed stage: why a unit that ran got no record, known only at the job's end (its view failed, the run
     /// made no view). It joins [`Listed::no_key`] in the transaction that ends the job.
     pub no_key: Vec<(String, forseti::unitkey::Unkeyed)>,
@@ -322,18 +331,42 @@ fn record_recorded(
 }
 
 impl Store {
-    /// Job ID's verdict VERDICT, with the units it ran: the job's end and, in the same transaction, a pass for each unit
-    /// of EV that passed (only when the job ends passed or red: a timeout, a kill or an infra end leaves rows half
-    /// written, so it records nothing). An event the job's phase can't take is refused and nothing is written.
+    /// Job ID's attempt ended with VERDICTS, with the units it ran: the job's end and, in the same transaction, a pass for
+    /// each unit of EV that passed (only when the job ends passed or red: a timeout, a kill or an infra end leaves rows
+    /// half written, so it records nothing). An event the job's phase can't take is refused and nothing is written.
+    ///
+    /// A pass whose rows say that one did not pass is never written: it is a fault of the caller, the log says so as an
+    /// error, and the job ends red with no pass of any unit.
     pub fn apply_ended(
         &mut self,
         id: &str,
-        verdict: Verdict,
+        verdicts: impl Into<Verdicts>,
         ev: &Evidence,
         oom: Option<super::transition::OomRun>,
         ctx: &Ctx,
     ) -> villa::Result<Vec<(String, Effect)>> {
-        let event = Self::end_event(verdict, ev, oom);
+        let mut verdicts = verdicts.into();
+        let RowCounts { ran, failed } = ev.rows;
+        let refused = (verdicts.job == Verdict::Pass && failed > 0).then(|| {
+            tracing::error!(
+                "runners: job {id}: a pass with {failed} of {ran} rows that did not pass: the job ends red, and no unit \
+                 of it has a pass record"
+            );
+            verdicts.job = Verdict::Red;
+            Evidence {
+                units: vec![],
+                recorded: Default::default(),
+                pending: None,
+                failure: Some(super::phase::Failure::Tests {
+                    ran,
+                    failed,
+                    first: vec![],
+                }),
+                ..ev.clone()
+            }
+        });
+        let ev = refused.as_ref().unwrap_or(ev);
+        let event = Self::end_event(verdicts, ev, oom);
         Ok(self
             .apply_cmd(id, event, ctx, None, None, Some(ev))?
             .effects)
@@ -344,26 +377,31 @@ impl Store {
     pub fn goes_back(
         &self,
         id: &str,
-        verdict: Verdict,
+        verdicts: Verdicts,
         ev: &Evidence,
         oom: Option<super::transition::OomRun>,
         ctx: &Ctx,
     ) -> bool {
-        let event = Self::end_event(verdict, ev, oom);
+        let event = Self::end_event(verdicts, ev, oom);
         self.live_job(id)
             .and_then(|j| super::transition::transition(&j, &event, ctx).ok())
             .is_some_and(|(phase, _)| phase.ended().is_none())
     }
 
-    /// The event of an attempt that ended VERDICT with the evidence EV and, for an `oom`, its re-run facts.
-    fn end_event(verdict: Verdict, ev: &Evidence, oom: Option<super::transition::OomRun>) -> Event {
+    /// The event of an attempt that ended with VERDICTS, the evidence EV and, for an `oom`, its re-run facts.
+    fn end_event(
+        verdicts: Verdicts,
+        ev: &Evidence,
+        oom: Option<super::transition::OomRun>,
+    ) -> Event {
         // an `oom` with its re-run facts is the re-run rule's event: back to the queue larger, or ended for its reason
-        match (&verdict, oom, &ev.evict) {
+        match (&verdicts.attempt, oom, &ev.evict) {
             (Verdict::Oom, Some(run), _) => Event::Oom(run),
             // an eviction with its facts is the eviction rule's event: back to the queue, counted, or ended `evicted`
             (Verdict::Shed | Verdict::ContentionOom, _, Some(run)) => Event::Evicted(run.clone()),
             _ => Event::Verdict {
-                verdict,
+                verdict: verdicts.job,
+                attempt: verdicts.attempt,
                 ran_on: ev.ran_on.clone(),
                 failure: ev.failure.clone(),
                 cache: ev.cache,

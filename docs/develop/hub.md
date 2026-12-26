@@ -5892,7 +5892,12 @@ as a finish is (a `Pass` judged over the union), and the job layer gets its `Out
 At the verdict, `attempts::union_result` gives the runner's `result.json` the union's `counts`, `rows` (each with its
 attempt and machine) and `failing`: each row once, from its latest attempt. A `Pass` is judged again over the union
 (`sleipnir::jobs::parse::judge` with the job's `expect`), so a row an earlier attempt failed keeps the job red; any other
-verdict stands. When the rows came from more than one attempt the result carries `split`, `exec::summary::split_line`'s
+verdict stands. An end has two verdicts (`job::Verdicts`), made in one place (`queue::verdicts_of`): `job`, over the rows of
+every attempt, is what the store's end, the result, the failure, the summary and the unit passes say; `attempt`, of the
+attempt that ended alone, decides its runner's strike, whether it goes back to the queue, its `oom` or eviction rule and its
+history row. As the last guard the store's writer (`Store::apply_ended`) writes no pass over a row that did not pass: the log has
+an error, the job ends red and no unit of it has a pass record. When the rows came from more than one attempt the result
+carries `split`, `exec::summary::split_line`'s
 words ("rows 1–212 on desktop (attempt 1), 213–240 on laptop (attempt 2)"), which the job layer puts first in the
 summary (the job folder's `split` file).
 

@@ -63,6 +63,7 @@ mod sizing;
 mod stage_image;
 mod state_hold;
 mod unread_job;
+mod verdict_rows;
 mod writer;
 
 use super::super::transport::{Channel, Channels, LinkError, Login, Transport};
@@ -160,8 +161,7 @@ fn one_slot_runner(b2: &saman::Blocking, dir: &std::path::Path) -> LocalRunner {
     })
 }
 
-/// [`crate::runners::here::start`] as a step on a thread of its own (the test's runtime is the step's, so the
-/// supervisor starts there).
+/// [`crate::runners::here::start`] as a step on a thread of its own, on the test's runtime.
 fn start_here(
     b2: &saman::Blocking,
     q: &Arc<Queue>,
