@@ -1,6 +1,7 @@
 //! The project's history index: opened on first use, read from the refs, and its status.
 
 use super::*;
+use hrafn::work::Needs;
 
 impl Project {
     /// The project's history index (`<state>/history/<id>.db`), opened on first use.
@@ -25,6 +26,11 @@ impl Project {
             .await
             .map_err(io::Error::other)??;
         let report = h.sync(&filter, clock::wall_secs() as i64, None).await?;
+        if report.read > 0 {
+            self.inner
+                .history_new
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         {
             let mut held = saman::lock(&self.inner.history_held);
             held.clear();
@@ -36,29 +42,31 @@ impl Project {
         Ok(report)
     }
 
-    /// The history index's state: its commits, the vectors it still lacks in the proved models' caches (all its keys
-    /// when no model is proved), and why they wait, in the file index's words.
+    /// The history index's state: its commits, the messages that want a vector and lack one in the proved models' caches
+    /// (all of them when no model is proved), those a source refused, and why they wait, in the file index's words.
     pub async fn history_status(&self) -> Result<HistoryStatus, ProjectError> {
         let h = self.inner.history().await?;
         let commits = h.counts().await?.commits;
         let models = self.inner.models().await?;
-        let missing = if models.is_empty() {
-            h.missing_count(None, HISTORY_COUNT_CAP).await?
-        } else {
-            let mut n = 0;
-            for c in &models {
-                n += h.missing_count(Some(c), HISTORY_COUNT_CAP).await?;
-            }
-            n
-        };
+        let (mut needed, mut missing, mut refused) = (0, 0, 0);
+        if models.is_empty() {
+            needed = h.messages().await?;
+            missing = needed;
+        }
+        for c in &models {
+            let count = h.count(c).await?;
+            needed += count.needed;
+            missing += count.missing;
+            refused += count.refused;
+        }
         let waiting = (missing > 0)
             .then(|| self.state().why().map(|w| w.text()))
             .flatten();
         Ok(HistoryStatus {
             commits,
-            needed: 0,
+            needed,
             missing,
-            refused: 0,
+            refused,
             waiting,
         })
     }

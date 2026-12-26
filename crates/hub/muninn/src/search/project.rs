@@ -559,6 +559,8 @@ struct Inner {
     history: tokio::sync::OnceCell<Arc<History>>,
     /// The fingerprints (hex) whose cache holds the history's keys as of its last read.
     history_held: Mutex<HashSet<String>>,
+    /// A read of the history brought new commits: tier 2's next round starts its history cursors again.
+    history_new: std::sync::atomic::AtomicBool,
     /// The query-time fresh steps that run, by the cache's fingerprint (hex): each ends by sending true. A question
     /// that finds one waits for it within its limit and starts no second one over the same keys ([`Project::embed_dirty`]).
     fresh_flights: Mutex<HashMap<String, watch::Receiver<bool>>>,
@@ -871,6 +873,7 @@ impl Project {
                 listing: Default::default(),
                 history: tokio::sync::OnceCell::new(),
                 history_held: Mutex::new(HashSet::new()),
+                history_new: std::sync::atomic::AtomicBool::new(false),
                 fresh_flights: Mutex::new(HashMap::new()),
                 #[cfg(feature = "test-hooks")]
                 permits: spec.test_permits,
@@ -1625,11 +1628,6 @@ impl Project {
         self.refresh_now().await
     }
 }
-
-/// Keys of the history one tier-2 round asks a slot for.
-const HISTORY_BATCH: usize = 64;
-/// The most missing history keys [`Project::history_status`] counts.
-const HISTORY_COUNT_CAP: usize = 100_000;
 
 /// The store's meta key naming the checkout its base was built from.
 pub const META_BASE_ROOT: &str = "base_root";

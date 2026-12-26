@@ -7,6 +7,7 @@
 //! - `files`: its whole file list with each file's [`super::Treat`]; `hunks`: the hunk rows kept, `key` the vector key
 //!   (none: keyword only); `syms`: the definitions a commit added, changed or removed.
 //! - `fts`: the messages (`hunk` 0) and the hunk rows, for the keyword route.
+//! - `key_state`: the messages a source refused, for each model, and when to try again (the code store's table).
 
 use hrafn::KeyKind;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -29,7 +30,13 @@ const TABLES: &str = "create table tip(name text primary key, sha text not null)
      create table syms(sha text not null, path text not null, name text not null, change text not null,
                        primary key(sha, path, name)) without rowid;
      create index syms_name on syms(name);
-     create virtual table fts using fts5(text, sha unindexed, hunk unindexed);";
+     create virtual table fts using fts5(text, sha unindexed, hunk unindexed);
+     create table key_state(fp text not null, kind integer not null, key blob not null, reason text not null,
+                            attempts integer not null, next_try integer, primary key(fp, kind, key)) without rowid;";
+
+/// The step to 5: the table of the refused keys.
+const KEY_STATE: &str = "create table key_state(fp text not null, kind integer not null, key blob not null,
+     reason text not null, attempts integer not null, next_try integer, primary key(fp, kind, key)) without rowid;";
 
 fn create() -> String {
     TABLES.to_string()
@@ -37,14 +44,18 @@ fn create() -> String {
 
 /// The commit history's schema chain: derived (the history is read again from git, no backup), base 4. Base 4 (B1): a
 /// file with a secret inside keeps its name and no hunk, so a history built at base 3, which may hold such hunks, is
-/// below the base and is read again.
+/// below the base and is read again. 5: `key_state`.
 pub(crate) static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
     file: "history/<id>.db",
     place: urdr::schema::Place::Pattern(urdr::schema::Root::State, "history/*.db"),
     class: urdr::schema::Class::Derived,
     base: 4,
     create,
-    steps: &[],
+    steps: &[urdr::schema::Step {
+        to: 5,
+        up: urdr::schema::Up::Sql(KEY_STATE),
+        foreign_keys_off: false,
+    }],
     refill: urdr::schema::Refill::OwnerPass,
     commit: None,
 };
@@ -245,7 +256,8 @@ pub(super) fn commit_keys(c: &Connection, sha: &str) -> urdr::sql::Result<Vec<[u
     Ok(out)
 }
 
-/// The commits gone since before CUTOFF dropped, rows and all: how many, and the keys no commit left uses.
+/// The commits gone since before CUTOFF dropped, rows and all: how many, and the keys no commit left uses. The refusals
+/// of those keys go too.
 pub(super) fn drop_gone(c: &Connection, cutoff: i64) -> urdr::sql::Result<(usize, Vec<[u8; 32]>)> {
     let due: Vec<String> = c
         .prepare("select sha from commits where gone_since is not null and gone_since <= ?1")?
@@ -273,6 +285,10 @@ pub(super) fn drop_gone(c: &Connection, cutoff: i64) -> urdr::sql::Result<(usize
         }
     }
     removed.sort();
+    let mut forget = c.prepare("delete from key_state where kind = ?1 and key = ?2")?;
+    for k in &removed {
+        forget.execute(params![KIND.as_i64(), k.as_slice()])?;
+    }
     Ok((due.len(), removed))
 }
 
@@ -324,44 +340,54 @@ pub(super) fn words_only(c: &Connection, paths: &[String]) -> urdr::sql::Result<
 
 /// Nothing stays, and the next read of the refs reads each commit again.
 pub(super) fn clear(c: &Connection) -> urdr::sql::Result<()> {
-    for table in ["fts", "hunks", "files", "syms", "commits", "tip"] {
+    for table in [
+        "fts",
+        "hunks",
+        "files",
+        "syms",
+        "commits",
+        "tip",
+        "key_state",
+    ] {
         c.execute(&format!("delete from {table}"), [])?;
     }
     Ok(())
 }
 
-/// The embed texts of the history, newest commit first: each commit's message, then its hunk rows that embed; a key
-/// once. OFFSET and LIMIT count commits.
-pub(super) fn embed_items(
+/// The messages the history wants a vector for: up to LIMIT of the newest commits after (TIME, SHA) whose message has
+/// no vector in the cache attached as `vc` and no refusal in force, one for each key, and the place after the last.
+pub(super) fn window(
     c: &Connection,
-    offset: usize,
+    time: i64,
+    sha: &str,
     limit: usize,
-) -> urdr::sql::Result<Vec<([u8; 32], String)>> {
-    let page: Vec<(String, Vec<u8>, String, String)> = c
-        .prepare(
-            "select sha, msg_key, subject, body from commits order by time desc, sha limit ?1 offset ?2",
-        )?
-        .query_map(params![limit as i64, offset as i64], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?
-        .collect::<Result<_, _>>()?;
-    let mut hunks =
-        c.prepare("select key, text from hunks where sha = ?1 and key is not null order by ord")?;
-    let mut out = Vec::new();
-    for (sha, key, subject, body) in page {
-        if let Some(k) = key_of(Some(key)) {
-            out.push((k, super::message_text(&subject, &body)));
+) -> urdr::sql::Result<(Vec<([u8; 32], String)>, Option<(i64, String)>)> {
+    let mut q = c.prepare(
+        "select c.time, c.sha, c.msg_key, c.subject, c.body from commits c
+         where c.time <= ?1 and (c.time < ?1 or c.sha > ?2)
+           and not exists (select 1 from vc.chunk_vec v where v.key = c.msg_key)
+           and not exists (select 1 from key_state s
+                 where s.fp = (select value from vc.meta where key = 'fingerprint') and s.kind = ?3
+                   and s.key = c.msg_key and coalesce(s.next_try, 1) > 0)
+         order by c.time desc, c.sha",
+    )?;
+    let mut rows = q.query(params![time, sha, KIND.as_i64()])?;
+    let (mut out, mut last) = (Vec::new(), None);
+    let mut seen: HashSet<[u8; 32]> = HashSet::new();
+    while out.len() < limit
+        && let Some(r) = rows.next()?
+    {
+        let Some(key) = key_of(Some(r.get(2)?)) else {
+            continue;
+        };
+        if !seen.insert(key) {
+            continue;
         }
-        for row in hunks.query_map([&sha], |r| {
-            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
-        })? {
-            let (k, t) = row?;
-            if let Some(k) = key_of(Some(k)) {
-                out.push((k, t));
-            }
-        }
+        let (subject, body): (String, String) = (r.get(3)?, r.get(4)?);
+        out.push((key, super::message_text(&subject, &body)));
+        last = Some((r.get(0)?, r.get(1)?));
     }
-    Ok(out)
+    Ok((out, last))
 }
 
 pub(super) fn counts(c: &Connection) -> urdr::sql::Result<(u64, u64, u64)> {

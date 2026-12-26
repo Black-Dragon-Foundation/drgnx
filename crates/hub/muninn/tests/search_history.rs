@@ -11,7 +11,7 @@
 #![cfg(feature = "test-hooks")]
 
 use hrafn::state::{POISON_RETRY, SkipReason};
-use hrafn::work::{Cursor, Needs};
+use hrafn::work::{After, Cursor, Needs};
 use hrafn::{KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use muninn::search::caches::Caches;
@@ -41,7 +41,7 @@ use muninn::search::history::{
 };
 use muninn::search::manage::{PauseWhy, RootState};
 use muninn::search::project::{Project, ProjectSpec, Tier2, Wait};
-use muninn::search::sources::{FillOutcome, Item, Slot, Source, SourceChain, SourceKind};
+use muninn::search::sources::{FillOutcome, Item, Source, SourceChain, SourceKind};
 use muninn::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use shared_caches::Shared as _;
 use std::path::{Path, PathBuf};
@@ -169,12 +169,16 @@ fn open_history(b: &saman::Blocking, r: &Repo, state: &Path) -> History {
     .unwrap()
 }
 
+/// The keys the history lacks in CACHE.
+async fn lacking_items(h: &History, cache: &VectorCache) -> Vec<Item> {
+    h.window(cache, &After::Start, 10_000).await.unwrap().items
+}
+
 /// The texts of the vectors the history lacks in a cache of the test model.
 async fn lacking(h: &History, caches: &Caches) -> Vec<String> {
     let cache = caches.get(&ident("main")).await.unwrap();
-    h.missing(&cache, 10_000)
+    lacking_items(h, &cache)
         .await
-        .unwrap()
         .into_iter()
         .map(|(_, _, t)| t)
         .collect()
@@ -472,18 +476,16 @@ fn an_oversized_hunk_and_message_are_split_under_the_budget() {
             h.sync(&f, T0, None).await.unwrap();
             let texts = lacking(&h, &caches).await;
             let budget = hrafn::chunk::BUDGET;
-            for t in &texts {
+            let view = h.commit(&sha, None).await.unwrap().unwrap();
+            let pieces: Vec<&str> = view.hunks.iter().map(|x| x.text.as_str()).collect();
+            for t in texts.iter().map(String::as_str).chain(pieces.clone()) {
                 assert!(
                     nws(t) <= budget,
                     "a text of {} over the budget {budget}",
                     nws(t)
                 );
             }
-            let hunk: usize = texts
-                .iter()
-                .filter(|t| !t.starts_with("ship the bundle"))
-                .map(|t| nws(t))
-                .sum();
+            let hunk: usize = pieces.iter().map(|t| nws(t)).sum();
             assert_eq!(
                 hunk,
                 nws(&line) + 1,
@@ -493,7 +495,6 @@ fn an_oversized_hunk_and_message_are_split_under_the_budget() {
                 texts.iter().any(|t| t.starts_with("ship the bundle")),
                 "the message is embedded (its first piece)"
             );
-            let view = h.commit(&sha, None).await.unwrap().unwrap();
             assert_eq!(
                 view.body.trim(),
                 body.trim(),
@@ -546,7 +547,7 @@ fn a_merge_indexes_its_conflict_resolution() {
     .unwrap()
 }
 
-/// 27b. The same change on two branches, and under another path, is one vector: its second commit embeds no hunk text.
+/// 27b. A hunk's text is sent to no model, on two branches and under another path: the history sends messages only.
 #[test]
 fn a_cherry_pick_reuses_the_hunk_vector() {
     saman::entry(|b| {
@@ -575,33 +576,14 @@ fn a_cherry_pick_reuses_the_hunk_vector() {
             h.sync(&f, T0, None).await.unwrap();
             let id = ident("main");
             let src = Gated::new(SourceKind::Embed, &id);
-            let cache = caches.get(&id).await.unwrap();
-            // the loop below ends when nothing is filled: a slow disk must not be the reason
-            cache
-                .observe_pressure(urdr::pressure::Event::JudgeBy(
-                    urdr::pressure::Limits::never_moved(),
-                ))
-                .await
-                .unwrap();
-            let mut slots = vec![Slot::new(
-                SourceChain::new(id.fp, vec![src.clone() as Arc<dyn Source>]),
-                cache,
-            )];
-            loop {
-                let b = h
-                    .backfill(&mut slots, eykt::clock::now(), 64)
-                    .await
-                    .unwrap();
-                if b.embedded == 0 {
-                    break;
-                }
-            }
+            let cache = quiet_cache(&caches, &id).await;
+            fill_history(&h, &mut chain_of(&id, &src), &mut Cursor::default(), &cache).await;
             let n = src
                 .texts()
                 .iter()
                 .filter(|t| t.contains("cherryword"))
                 .count();
-            assert_eq!(n, 1, "one hunk vector for three commits: {:?}", src.texts());
+            assert_eq!(n, 0, "no hunk text is sent: {:?}", src.texts());
         })
     })
     .unwrap()
@@ -1344,10 +1326,8 @@ async fn fill(h: &History, caches: &Caches) {
     let id = ident("main");
     let cache = caches.get(&id).await.unwrap();
     let dims = id.record.dims as usize;
-    let rows: Vec<([u8; 32], Vec<f32>)> = h
-        .missing(&cache, 10_000)
+    let rows: Vec<([u8; 32], Vec<f32>)> = lacking_items(h, &cache)
         .await
-        .unwrap()
         .into_iter()
         .map(|(_, k, _)| (k, (0..dims).map(|i| f32::from(k[i]) + 1.0).collect()))
         .collect();
@@ -1521,10 +1501,8 @@ fn an_imported_pack_drops_unknown_shas() {
             );
             // what b lacks now is none of the shared commit's, and every one of the other's
             let cache = b_caches.get(&ident("main")).await.unwrap();
-            let lacking: Vec<String> = hb
-                .missing(&cache, 10_000)
+            let lacking: Vec<String> = lacking_items(&hb, &cache)
                 .await
-                .unwrap()
                 .into_iter()
                 .map(|(_, _, t)| t)
                 .collect();
@@ -1533,14 +1511,10 @@ fn an_imported_pack_drops_unknown_shas() {
                 "the shared commit's vectors came in: {lacking:?}"
             );
             let ka = a_caches.get(&ident("main")).await.unwrap();
-            let only_texts: Vec<[u8; 32]> = ha
-                .missing(&ka, 10_000)
-                .await
-                .unwrap()
-                .into_iter()
-                .map(|(_, k, _)| k)
-                .collect();
-            assert!(only_texts.is_empty(), "a has all its vectors");
+            assert!(
+                lacking_items(&ha, &ka).await.is_empty(),
+                "a has all its vectors"
+            );
             let a_only_keys = ha.commit_keys(&only_a).await.unwrap();
             assert!(!a_only_keys.is_empty());
             let has = cache.has(KeyKind::Chunk, &a_only_keys).await.unwrap();

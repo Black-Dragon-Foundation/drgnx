@@ -323,7 +323,7 @@ fn ro_uri(path: &Path) -> String {
 /// is detached first). What is attached is the connection's own state, so the connection is asked. SQLite names a file by
 /// its true path: a PATH with a link in it is attached again for each read, which is right and a little slower. Outside
 /// a transaction only.
-fn attach_vc(c: &Connection, path: &Path) -> rusqlite::Result<()> {
+pub fn attach_vc(c: &Connection, path: &Path) -> rusqlite::Result<()> {
     let attached: Option<String> = c
         .prepare("select file from pragma_database_list where name = 'vc'")?
         .query_map([], |r| r.get(0))?

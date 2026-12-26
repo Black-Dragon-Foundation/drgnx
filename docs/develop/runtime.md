@@ -1866,9 +1866,14 @@ that its row draws as `+N lines` and a hover.
 - **Symbols** (`symbols.rs`): for each changed file of a commit that is not a merge, the file chunker's definitions of
   its text before (the old path's, for a rename) and after; a name is `added`, `removed`, or `changed` when an added line
   falls in its new range or a removed one in its old.
-- **Tier 2**: after a file pass that filled nothing and was not held, `History::backfill` asks the same slots (the same
-  chains, backoffs and gates: battery and load hold the local sources, the disk floor and the user's pause hold all) for
-  the missing history keys, newest commit first; a wake looks for missing history keys too. With no source,
+- **Vector work** (`hrafn::work`): one piece of code for the files and the history. An owner (`Needs`) says which keys a
+  cache lacks, counts them, and keeps the refused ones (`key_state`); a `Cursor` walks it a window at a time and `end`
+  proves that nothing is left. Missing work is calculated (needed keys, minus vectors, minus refusals) and never stored.
+  The history's needed keys are its messages only; a hunk gets no new vector, and one that exists stays held.
+- **Tier 2**: after a file pass that filled nothing and was not held, `history_pass` steps each of the same slots (the
+  same chains, backoffs and gates: battery and load hold the local sources, the disk floor and the user's pause hold
+  all) over the messages, newest commit first, with the slot's history cursor; a wake looks for missing messages too.
+  A project whose history file exists opens it when tier 2 starts, so the fill goes on after a restart. With no source,
   `history_status` says why with the file index's own words (`RootState::why`).
 - **Questions** (`query.rs`): `search/commits` fuses by RRF (k = 60) a keyword route (FTS5 over messages and hunk rows),
   a vector route (the question's vector, from the first model that answers, against every message and the keyword route's

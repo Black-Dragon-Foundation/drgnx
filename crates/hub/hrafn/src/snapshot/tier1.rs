@@ -148,8 +148,8 @@ pub(super) fn due(c: &Connection, stamps: &mut Stamps, cause: Cause, at: i64) ->
 }
 
 /// KEY of KIND is skipped for the fingerprint FP (hex) for REASON at NOW (milliseconds): a skip in force, its attempts
-/// counted.
-pub(super) fn skip_key(
+/// counted. C is a store with a `key_state` table: the code store, and the commit history of `muninn`.
+pub fn skip_key(
     c: &Connection,
     fp: &str,
     kind: KeyKind,
@@ -193,7 +193,7 @@ pub(super) fn skip_key(
 
 /// The skips of FP (hex) whose `next_try` has come by NOW are lifted: their keys are missing again (their attempts kept,
 /// so a next failure waits longer). How many.
-pub(super) fn revive_keys(c: &Connection, fp: &str, now: i64) -> urdr::Result<u32> {
+pub fn revive_keys(c: &Connection, fp: &str, now: i64) -> urdr::Result<u32> {
     let n = c.execute(
         "update key_state set next_try = 0 where fp = ?1 and next_try > 0 and next_try <= ?2",
         params![fp, now],

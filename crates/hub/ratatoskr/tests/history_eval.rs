@@ -10,6 +10,7 @@
 //! message and hunk of the history: the long part), and a later run embeds only the commits added since.
 
 use hrafn::eval::history::{HISTORY_FLOOR, HISTORY_K, passes, read_history, score};
+use hrafn::work::{After, Needs};
 use muninn::search::EMBED_TEXT_VERSION;
 use muninn::search::engine::{EngineSpec, LocalEngine, SelfCheck};
 use muninn::search::history::CommitsQuery;
@@ -110,7 +111,11 @@ fn history_questions_recall_at_5() {
             let cache = p.cache(&id).await.unwrap();
             let (t, mut embedded) = (stund::real::instant(), 0usize);
             loop {
-                let items = h.missing(&cache, FILL_BATCH).await.unwrap();
+                let items = h
+                    .window(&cache, &After::Start, FILL_BATCH as u32)
+                    .await
+                    .unwrap()
+                    .items;
                 let Some(&(kind, _, _)) = items.first() else {
                     break;
                 };

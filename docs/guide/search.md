@@ -293,9 +293,14 @@ and in one that changes another line of it. A history built before this rule is 
 keeps its whole list and the changed lines of its first 50 files.
 
 The local branches and tags are read; each new commit is read once. A commit that no branch or tag reaches any more (a
-rebase, a deleted branch) stays 14 days, then goes. Its vectors are made by the same engine, under the same pauses
-(battery, load, the disk floor, your pause) as the files', after them; until then the words and paths still answer, and
-the last line says how many vectors wait and why.
+rebase, a deleted branch) stays 14 days, then goes.
+
+Only commit messages get new vectors. The changed lines are found by their words and paths, and a vector that they got
+earlier still answers. The messages are embedded by the same engine, under the same pauses (battery, load, the disk
+floor, your pause) as the files', after them; until then the words and paths still answer, and the last line says how
+many messages wait and why. A message that is too long for the model is not sent again; a message that broke the model
+is sent again after a wait that grows. Once a project's history was asked about, its messages are filled after a restart
+too, with no new question.
 
 A vector pack holds the history only when exported with `--history` (a commit message can name people and machines). On
 import, rows of commits your clone does not have are dropped with their vectors.

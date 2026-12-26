@@ -40,6 +40,7 @@ use std::sync::{Arc, Mutex};
 
 pub use crate::published::{Entry, Fold, Snapshot, Stat};
 pub(crate) use ngram::{drop_building, tier};
+pub use tier1::{revive_keys, skip_key};
 
 /// The base's files whose parse is owed. Each question reads them.
 pub const OWED_PATHS_SQL: &str = "select path from file where tree = 0 and owed = 1 order by path";
