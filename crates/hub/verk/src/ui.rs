@@ -32,7 +32,7 @@ pub fn tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
 struct Args {
     /// ui.panes, ui.read, ui.commands, ui.run, ui.subscribe, ui.poll or ui.unsubscribe
     command: String,
-    /// That command's arguments, an object
+    /// An object
     args: Option<Value>,
 }
 
@@ -41,7 +41,8 @@ struct UiCallTool;
 impl RichTool for UiCallTool {
     type Args = Args;
     const NAME: &'static str = "ui_call";
-    const DESCRIPTION: &'static str = "Read the editor's open panes as typed objects, list an object's commands, run one, follow a pane. command ui.panes lists the panes";
+    const DESCRIPTION: &'static str =
+        "The editor's panes: read them, run their commands. Start with ui.panes";
 
     fn run<'a>(
         &'a self,

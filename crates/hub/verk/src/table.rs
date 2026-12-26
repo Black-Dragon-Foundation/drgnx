@@ -535,7 +535,7 @@ pub const TOOL_TABLE: &[ToolRow] = &[
         "ui_call",
         CORE,
         Writes::Bound,
-        "the editor's UI as typed objects; the matrix's ui.read and ui.run rows decide",
+        "read and run the editor's UI",
     ),
     write_verb(
         "task_write",
