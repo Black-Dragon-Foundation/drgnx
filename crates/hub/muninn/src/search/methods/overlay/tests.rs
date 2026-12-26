@@ -85,8 +85,6 @@ fn a_question_gets_the_unsaved_text_of_its_own_checkout_also_while_its_index_is_
             let main = eitri::fs::canonicalize(b, repo(b, dir.path())).unwrap();
             git(b, &main, &["worktree", "add", "-q", "-b", "wt", "../wt"]);
             let tree = eitri::fs::canonicalize(b, main.join("../wt")).unwrap();
-            // a file of the main checkout alone
-            eitri::fs::write(b, main.join("c.txt"), "same_zulu\n").unwrap();
             // the index of the main checkout is ready
             asked(&hub, &host, &main).await;
             let project = hub.project(&*host, &main).await.unwrap();
@@ -111,10 +109,7 @@ fn a_question_gets_the_unsaved_text_of_its_own_checkout_also_while_its_index_is_
             };
             let text = |s: &str| std::sync::Arc::<[u8]>::from(s.as_bytes());
             *saman::lock(&host.editor) = Ok(EditorTexts {
-                texts: vec![
-                    ("a.txt".into(), text("typed_zulu\n")),
-                    ("c.txt".into(), text("same_zulu\n")),
-                ],
+                texts: vec![("a.txt".into(), text("typed_zulu\n"))],
                 unplaced: Vec::new(),
             });
             *saman::lock(&host.overlay) = vec![(
@@ -149,15 +144,6 @@ fn a_question_gets_the_unsaved_text_of_its_own_checkout_also_while_its_index_is_
                         }
                     }
                 }
-                // unsaved is what the file of the same checkout does not have, whatever another checkout has there
-                *saman::lock(&host.held_in) = Some(tree.clone());
-                let q = json!({"root": tree, "text": "same_zulu", "mode": "text", "scope": "all"});
-                let q = serde_json::from_value(q).unwrap();
-                let same = hub.query(&*host, &q).await.unwrap().exact;
-                let sources: Vec<_> = same.iter().map(|hit| hit.source).collect();
-                if sources != [Some(w::TextSource::Unsaved)] {
-                    wrong.push(format!("{state}: a file of another checkout: {same:?}"));
-                }
                 let (answer, _) = asked(&hub, &host, &tree).await;
                 if (answer.view.state == "seeding") != (state != "ready") {
                     wrong.push(format!("{state}: {}", answer.view.state));
@@ -167,6 +153,43 @@ fn a_question_gets_the_unsaved_text_of_its_own_checkout_also_while_its_index_is_
             host.end().await;
             // after the end: a hold that nobody lets go keeps the project from its end
             assert_eq!(wrong, Vec::<String>::new());
+        })
+    })
+    .unwrap();
+}
+
+/// Unsaved is a text that the file of its own checkout does not have. While the main checkout answers for a worktree, a file
+/// of the main checkout with the same bytes does not make the worktree's text a saved one.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn an_unsaved_text_is_compared_with_the_file_of_its_own_checkout() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (hub, host, _runtime, _kept) = rig(dir.path()).await;
+            let main = eitri::fs::canonicalize(b, repo(b, dir.path())).unwrap();
+            git(b, &main, &["worktree", "add", "-q", "-b", "wt", "../wt"]);
+            let tree = eitri::fs::canonicalize(b, main.join("../wt")).unwrap();
+            // the worktree has no such file
+            eitri::fs::write(b, main.join("c.txt"), "same_zulu\n").unwrap();
+            asked(&hub, &host, &main).await;
+            let project = hub.project(&*host, &main).await.unwrap();
+            project.set_gate_wait(std::time::Duration::ZERO);
+            let hold = project.hold_tree_job();
+            *saman::lock(&host.held_in) = Some(tree.clone());
+            *saman::lock(&host.editor) = Ok(EditorTexts {
+                texts: vec![("c.txt".into(), Arc::from(&b"same_zulu\n"[..]))],
+                unplaced: Vec::new(),
+            });
+            let q = json!({"root": tree, "text": "same_zulu", "mode": "text", "scope": "all"});
+            let q = serde_json::from_value(q).unwrap();
+            let answer = hub.query(&*host, &q).await.unwrap();
+            hold.let_go();
+            hub.close_projects().await;
+            host.end().await;
+            assert_eq!(answer.view.state, "seeding");
+            let sources: Vec<_> = answer.exact.iter().map(|hit| hit.source).collect();
+            assert_eq!(sources, [Some(w::TextSource::Unsaved)], "{answer:?}");
         })
     })
     .unwrap();
