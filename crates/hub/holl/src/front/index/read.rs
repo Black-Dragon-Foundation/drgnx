@@ -64,7 +64,13 @@ pub(crate) async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> 
             let done = db
                 .write(move |c| {
                     let read = hefill::read::through(
-                        c, &key, &target, &file, fresh, whole, limit, max_calls,
+                        c,
+                        &key,
+                        &target,
+                        &file,
+                        hefill::read::Asked { fresh, whole },
+                        limit,
+                        max_calls,
                     );
                     match read {
                         Ok(text) => Ok(Ok(text)),

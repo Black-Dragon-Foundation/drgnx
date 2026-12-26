@@ -138,16 +138,24 @@ fn push_numbered(out: &mut Vec<String>, file: &str, start: u32, end: u32) {
     }
 }
 
+/// How a read under a key is to be answered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// The caller says that it lost what it was sent.
+    pub fresh: bool,
+    /// More than one agent can ask under the key and the request does not say which, so every line of the range is
+    /// answered ([`crate::ledger::may_serve_many`]).
+    pub whole: bool,
+}
+
 /// [`read`] for the agent KEY, over its ledger in the store: the ledger is read, the read is judged, and what it sent is
-/// recorded (and, for a `fresh` read, what the client lost is dropped) in the caller's transaction. WHOLE: more than one
-/// agent can ask under KEY and the request does not say which, so every line of the range is answered.
+/// recorded (and, for a `fresh` read, what the client lost is dropped) in the caller's transaction.
 pub fn through(
     c: &urdr::Connection,
     key: &str,
     t: &Target,
     file: &str,
-    fresh: bool,
-    whole: bool,
+    asked: Asked,
     limit: Option<u32>,
     max_calls: u64,
 ) -> Result<String, Failure> {
@@ -156,8 +164,8 @@ pub fn through(
         None => 0,
     };
     let ledger = ledger_of(c, key)?;
-    let mut outcome = read(&ledger, t, file, fresh, limit, calls + 1, max_calls)?;
-    if whole {
+    let mut outcome = read(&ledger, t, file, asked.fresh, limit, calls + 1, max_calls)?;
+    if asked.whole {
         let all = read(&[], t, file, true, limit, calls + 1, max_calls)?;
         (outcome.text, outcome.puts) = (all.text, all.puts);
     }
