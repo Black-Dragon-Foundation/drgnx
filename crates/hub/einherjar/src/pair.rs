@@ -319,6 +319,8 @@ mod tests {
                 ".drgnx/presets/mine.toml",
                 ".cargo/config.toml",
                 "sub/.cargo/config",
+                "rust-toolchain.toml",
+                "sub/rust-toolchain",
             ] {
                 let r = gate(b, &e, &root, &root.join(rel)).unwrap_err();
                 assert!(r.0.contains("code.ci-config"), "{rel}: {r}");

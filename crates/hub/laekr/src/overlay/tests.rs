@@ -476,12 +476,14 @@ fn a_commit_of_the_job_pack_needs_the_card_however_it_was_written() {
             assert_eq!(needs_card(&root, files.clone()).await, want, "{files:?}");
         }
         disk(&root, ".cargo/config.toml", A).await;
+        disk(&root, "rust-toolchain.toml", A).await;
         let at = root.clone();
         crate::clock::blocking(move |b| {
             eitri::fs::symlink(b, ".drgnx/jobs.toml", at.join("alias")).unwrap();
             eitri::fs::symlink(b, ".drgnx", at.join("folder")).unwrap();
             eitri::fs::symlink(b, ".cargo/config.toml", at.join("cfg")).unwrap();
             eitri::fs::symlink(b, ".cargo", at.join("linked")).unwrap();
+            eitri::fs::symlink(b, "rust-toolchain.toml", at.join("tc")).unwrap();
             eitri::replace_file(b, &at.join(".drgnx/jobs.toml"), b"jobs = 1\n").unwrap();
         })
         .await
@@ -493,6 +495,9 @@ fn a_commit_of_the_job_pack_needs_the_card_however_it_was_written() {
             ".cargo/config.toml",
             "cfg",
             "linked/config.toml",
+            "rust-toolchain.toml",
+            "sub/rust-toolchain",
+            "tc",
         ] {
             assert!(needs_card(&root, vec![p.to_owned()]).await, "{p}");
         }

@@ -251,6 +251,10 @@ fn the_files_that_hold_the_runners_commands_are_ci_or_build() {
         "sub/deep/.cargo/config.toml",
         ".cargo",
         "sub/.cargo",
+        "rust-toolchain.toml",
+        "rust-toolchain",
+        "sub/deep/rust-toolchain.toml",
+        "sub/rust-toolchain",
     ] {
         assert!(super::is_ci_or_build(p), "{p}");
     }
@@ -264,17 +268,25 @@ fn the_files_that_hold_the_runners_commands_are_ci_or_build() {
         "cargo/config.toml",
         "a.cargo/config.toml",
         ".cargo/sub/config.toml",
+        "rust-toolchain.toml.bak",
+        "rust-toolchain.md",
+        "my-rust-toolchain",
+        "rust-toolchain/notes.md",
     ] {
         assert!(!super::is_ci_or_build(p), "{p}");
     }
 }
 
-/// A tip that adds a preset of the runners, or a cargo configuration (it can name the program that runs a build), asks
-/// the user at its merge.
+/// A tip that adds a preset of the runners, a cargo configuration or a toolchain file (both can name the program that
+/// runs a build) asks the user at its merge.
 #[test]
 fn a_preset_of_the_runners_is_a_card_at_the_merge() {
     saman::block_on_current(async move {
-        for file in [".drgnx/presets/mine.toml", "sub/.cargo/config"] {
+        for file in [
+            ".drgnx/presets/mine.toml",
+            "sub/.cargo/config",
+            "sub/rust-toolchain.toml",
+        ] {
             let e = env().await;
             let dbdir = tempfile::tempdir().unwrap();
             let db = store_at(dbdir.path().join("work.db")).await;
