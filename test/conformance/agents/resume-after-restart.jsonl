@@ -29,6 +29,6 @@
 {"do": "send", "conn": "e2", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e2", "json": {"id": 1, "result": true}}
 {"do": "poll", "conn": "e2", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}, "expect": {"id": 901, "result": {"seq": "$number"}}, "within_ms": 20000}
-{"do": "expect", "conn": "e2", "json": {"event": "agent-entries", "data": {"id": "$sid", "entries": {"$contains": [["$any", {"type": "stop"}]]}}}, "within_ms": 20000}
+{"do": "expect", "conn": "e2", "label": "the queued prompt goes as the next turn (an earlier turn's stop says nothing about it)", "json": {"event": "agent-entries", "data": {"id": "$sid", "entries": {"$contains": [["$any", {"type": "user", "text": "silent 2"}]]}}}, "within_ms": 20000}
 {"do": "send", "conn": "c2", "json": {"id": 2, "method": "agents/get", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "c2", "json": {"id": 2, "result": {"session": {"id": "$sid", "profile": "mock-agent", "cwd": "$ROOT/work"}, "seq": "$number", "entries": {"$contains": [{"type": "user", "text": "hello"}, {"type": "user", "text": "silent 30"}, {"type": "user", "text": "silent 2"}, {"type": "stop", "stop": "Interrupted", "why": "hub-restarted"}]}}}}
