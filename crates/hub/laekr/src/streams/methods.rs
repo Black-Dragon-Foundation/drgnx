@@ -14,7 +14,7 @@ use runstav::methods::streams::{
     JOURNAL_PATHS_MAX, Journal, JournalDoc, JournalParams, ListParams, Listed, MergeParams, Merged,
     OpenParams, Opened, ResolveParams, Resolved, STREAMS_DEFAULT_LIMIT, STREAMS_MAX_LIMIT,
     SettingRow, SettingSet, SettingSetParams, Settings, Status, StatusParams, StreamRef,
-    StreamView, TEXT_DEFAULT_BYTES, Taken, TextParams, UndoParams, Undone,
+    StreamView, TEXT_DEFAULT_BYTES, Taken, Text, TextParams, UndoParams, Undone,
 };
 use runstav::page::{Multi, Page, page_offset, page_vec};
 use runstav::registry::Class;
@@ -25,6 +25,7 @@ use spor::{
 };
 
 use super::Service;
+use super::door::{self, Names};
 use super::edit::{Agent, ids_of, version_of};
 use super::intake::docs_in;
 use crate::host::Host;
@@ -197,9 +198,15 @@ impl Service {
         .await?
     }
 
-    pub async fn status(&self, p: StreamRef) -> villa::Result<Status> {
-        self.call(move |b, st| -> villa::Result<Status> {
+    /// The status of a stream; when NAMED, with the names of its documents for the deny list, read at the same moment.
+    pub(super) async fn status(
+        &self,
+        p: StreamRef,
+        named: bool,
+    ) -> villa::Result<(Status, Option<Names>)> {
+        self.call(move |b, st| {
             let s = StreamId(p.stream);
+            let names = named.then(|| Names::read(b, st, s)).transpose()?;
             let stream = view(st, s)?;
             let version = st.version()?;
             let mut writers = BTreeSet::new();
@@ -246,53 +253,74 @@ impl Service {
                     task: t.cause.task,
                 })
                 .collect();
-            Ok(Status {
+            let status = Status {
                 stream,
                 version,
                 writers: writers.into_iter().collect(),
                 conflicts,
                 coarse,
                 takes,
+                kept_out: None,
                 next: None,
                 remaining: None,
-            })
+            };
+            Ok((status, names))
         })
         .await?
     }
 
-    pub async fn events(&self, p: EventsParams) -> villa::Result<Events> {
+    /// The events after a version, and the stream's version; when NAMED, with the names of the stream's documents for the
+    /// deny list, read at the same moment.
+    async fn events(
+        &self,
+        p: EventsParams,
+        named: bool,
+    ) -> villa::Result<(Vec<Event>, Vec<String>, Option<Names>)> {
         let from = version_of(&p.from)?;
-        self.call(move |b, st| -> villa::Result<Events> {
+        self.call(move |b, st| {
             let s = StreamId(p.stream);
             st.stream(s)?;
-            let events = st
-                .events(b, s, p.doc.map(DocId), &from)?
-                .iter()
-                .map(event_hex)
-                .collect();
-            Ok(Events {
-                events,
-                version: ids_of(&st.stream_version(b, s)?),
-                next: None,
-                remaining: None,
-            })
+            let names = named.then(|| Names::read(b, st, s)).transpose()?;
+            let events = st.events(b, s, p.doc.map(DocId), &from)?;
+            Ok((events, ids_of(&st.stream_version(b, s)?), names))
         })
         .await?
     }
 
-    pub async fn text(&self, p: TextParams) -> villa::Result<runstav::methods::streams::Text> {
-        self.call(move |b, st| -> villa::Result<_> {
+    /// The text at a path and the document there; when NAMED, with the names of the stream's documents for the deny list,
+    /// read at the same moment.
+    async fn text(
+        &self,
+        p: TextParams,
+        named: bool,
+    ) -> villa::Result<(Text, Option<DocId>, Option<Names>)> {
+        self.call(move |b, st| {
             let s = StreamId(p.stream);
             st.stream(s)?;
+            let names = named.then(|| Names::read(b, st, s)).transpose()?;
+            let at = Path::new(&p.path);
+            let doc = st.paths(b, s)?.get(at).copied();
             let text = st
-                .text(b, s, Path::new(&p.path))?
+                .text(b, s, at)?
                 .map(|b| String::from_utf8_lossy(&b).into_owned());
-            Ok(runstav::methods::streams::Text {
+            let text = Text {
                 bytes: text.as_ref().map(|t| t.len() as u64),
                 text,
                 version: ids_of(&st.stream_version(b, s)?),
                 next_byte: None,
-            })
+            };
+            Ok((text, doc, names))
+        })
+        .await?
+    }
+
+    /// The document at PATH of the stream, and the names of the stream's documents for the deny list.
+    async fn names_at(&self, stream: u64, path: String) -> villa::Result<(Option<DocId>, Names)> {
+        self.call(move |b, st| {
+            let s = StreamId(stream);
+            let names = Names::read(b, st, s)?;
+            let doc = st.paths(b, s)?.get(Path::new(&path)).copied();
+            Ok((doc, names))
         })
         .await?
     }
@@ -623,8 +651,22 @@ pub async fn list(f: &dyn Host, _c: &Caller, p: ListParams) -> Result<Listed, Er
     Ok(all)
 }
 
-pub async fn status(f: &dyn Host, _c: &Caller, p: StatusParams) -> Result<Status, Error> {
-    let scope = format!("streams/status|{}", p.stream);
+pub async fn status(f: &dyn Host, c: &Caller, p: StatusParams) -> Result<Status, Error> {
+    let svc = service(f)?;
+    let (mut s, names) = svc
+        .status(StreamRef { stream: p.stream }, door::asks(c))
+        .await
+        .map_err(wire)?;
+    // a conflict holds the texts of both sides
+    let mut scope = format!("streams/status|{}", p.stream);
+    if let Some(names) = &names {
+        let kept = door::judge(f, svc, c, names, None).await?;
+        let all = s.conflicts.len() + s.coarse.len();
+        s.conflicts.retain(|r| kept.refuse(DocId(r.doc)).is_ok());
+        s.coarse.retain(|r| kept.refuse(DocId(r.doc)).is_ok());
+        s.kept_out = count(all - s.conflicts.len() - s.coarse.len());
+        scope.push_str(&kept.scope());
+    }
     let page = Page::resolve(
         p.limit,
         p.cursor.as_ref(),
@@ -633,10 +675,6 @@ pub async fn status(f: &dyn Host, _c: &Caller, p: StatusParams) -> Result<Status
         &scope,
     )?;
     let mut pager = Multi::new(&page, 4)?;
-    let mut s = service(f)?
-        .status(StreamRef { stream: p.stream })
-        .await
-        .map_err(wire)?;
     // each list is named by its place in its own order
     s.writers = pager.take_indexed("writers", std::mem::take(&mut s.writers))?;
     s.conflicts = pager.take_indexed("conflicts", std::mem::take(&mut s.conflicts))?;
@@ -648,8 +686,26 @@ pub async fn status(f: &dyn Host, _c: &Caller, p: StatusParams) -> Result<Status
     Ok(s)
 }
 
-pub async fn events(f: &dyn Host, _c: &Caller, p: EventsParams) -> Result<Events, Error> {
-    let scope = format!("streams/events|{}|{:?}|{:?}", p.stream, p.doc, p.from);
+/// N as the wire's count of what the deny list keeps from an agent: missing for none.
+fn count(n: usize) -> Option<u64> {
+    (n > 0).then_some(n as u64)
+}
+
+pub async fn events(f: &dyn Host, c: &Caller, p: EventsParams) -> Result<Events, Error> {
+    let svc = service(f)?;
+    let mut scope = format!("streams/events|{}|{:?}|{:?}", p.stream, p.doc, p.from);
+    let (mut events, version, names) = svc.events(p.clone(), door::asks(c)).await.map_err(wire)?;
+    let mut kept_out = None;
+    if let Some(names) = &names {
+        let kept = door::judge(f, svc, c, names, None).await?;
+        if let Some(doc) = p.doc {
+            kept.refuse(DocId(doc))?;
+        }
+        let all = events.len();
+        events.retain(|ev| !kept.any(&names.of(&ev.id)));
+        kept_out = count(all - events.len());
+        scope.push_str(&kept.scope());
+    }
     let page = Page::resolve(
         p.limit,
         p.cursor.as_ref(),
@@ -657,26 +713,31 @@ pub async fn events(f: &dyn Host, _c: &Caller, p: EventsParams) -> Result<Events
         STREAMS_MAX_LIMIT,
         &scope,
     )?;
-    let mut e = service(f)?.events(p).await.map_err(wire)?;
     // the events after a version come in the store's order, which only grows at its end: an event is named by its place
-    let (events, info) = page_offset(std::mem::take(&mut e.events), &page, &scope)?;
-    e.events = events;
-    e.next = info.next;
-    e.remaining = info.remaining;
-    Ok(e)
+    let hexes = events.iter().map(event_hex).collect();
+    let (events, info) = page_offset(hexes, &page, &scope)?;
+    Ok(Events {
+        events,
+        version,
+        kept_out,
+        next: info.next,
+        remaining: info.remaining,
+    })
 }
 
-pub async fn text(
-    f: &dyn Host,
-    _c: &Caller,
-    p: TextParams,
-) -> Result<runstav::methods::streams::Text, Error> {
+pub async fn text(f: &dyn Host, c: &Caller, p: TextParams) -> Result<Text, Error> {
     let from = p.from_byte.unwrap_or(0);
     let max = p
         .max_bytes
         .map_or(TEXT_DEFAULT_BYTES as usize, |m| m as usize)
         .clamp(1, REPLY_BUDGET);
-    let mut t = service(f)?.text(p).await.map_err(wire)?;
+    let svc = service(f)?;
+    let path = p.path.clone();
+    let (mut t, doc, names) = svc.text(p, door::asks(c)).await.map_err(wire)?;
+    if let Some(names) = &names {
+        let kept = door::judge(f, svc, c, names, Some(&path)).await?;
+        kept.refuse_path(doc)?;
+    }
     if let Some(whole) = t.text.take() {
         // a read starts and ends at a character
         let mut start = usize::try_from(from).unwrap_or(usize::MAX).min(whole.len());
@@ -749,5 +810,9 @@ pub async fn edit(f: &dyn Host, c: &Caller, p: EditParams) -> Result<Edited, Err
             "an edit tool is an agent session's: the user edits through the editor",
         ));
     };
-    service(f)?.edit_as(&Agent { sid }, p).await.map_err(wire)
+    let svc = service(f)?;
+    let (doc, names) = svc.names_at(p.stream, p.path.clone()).await.map_err(wire)?;
+    let kept = door::judge(f, svc, c, &names, Some(&p.path)).await?;
+    kept.refuse_path(doc)?;
+    svc.edit_as(&Agent { sid }, p).await.map_err(wire)
 }

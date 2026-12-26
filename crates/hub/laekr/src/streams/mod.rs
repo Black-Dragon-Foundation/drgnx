@@ -11,6 +11,7 @@
 
 pub mod branches;
 mod disk;
+mod door;
 pub(crate) mod edit;
 mod intake;
 pub mod merged;
@@ -329,6 +330,13 @@ impl Service {
     /// The branch the editor opened the project at `root` on.
     pub fn opened_branch(&self, root: &Path) -> Option<String> {
         saman::lock(&self.opened).get(root).cloned()
+    }
+
+    /// The projects that an editor opened on `branch`.
+    pub(crate) fn opened_on(&self, branch: &str) -> Vec<PathBuf> {
+        let opened = saman::lock(&self.opened);
+        let on = opened.iter().filter(|(_, b)| b.as_str() == branch);
+        on.map(|(root, _)| root.clone()).collect()
     }
 
     /// The branch the checkout at `root` follows: the one the editor opened it on, else the one its `HEAD` names (read on

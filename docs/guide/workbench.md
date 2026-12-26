@@ -98,7 +98,9 @@ that drgnx runs): commit or discard first.
     type check finds it). A comment is not a use: the name changes in a code span or a doc link written as `` `name` ``
     (for a method only as `` `Type::name` ``), in the files where code changes. A link without backticks stays.
   - Run `tx check` and then your type check: they are the proof of the rename.
-  - A file on the deny list, and a link that leaves the worktree, are not read.
+  - A file on the deny list, and a link that leaves the worktree, are not read. The answer says how many Rust files the
+    deny list kept out, without their names, because they can hold a use; `imports`, `signature` and `move` say it too.
+    While the hub cannot tell what the deny list says, the whole call is refused.
 - **`change imports`** changes the `use` declarations at the top level of Rust files. `add` and `remove` are lists of
   `{"path": …, "item": …}`, with the item as written after `use` (`a::b::C`, `a::b::C as D`; `remove` also takes the
   name the file uses). An added import joins the declaration of its module when there is one. `prune: true` removes the

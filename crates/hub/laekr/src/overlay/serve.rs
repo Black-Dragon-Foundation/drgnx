@@ -238,7 +238,7 @@ async fn replace(
 ) -> villa::Result<WorkbenchAnswer> {
     let mut replace = super::replace::from_args(args)?;
     if replace.places.iter().any(super::replace::Place::is_glob) {
-        replace = super::replace::expand(replace, &allowed_files(f, svc, seat).await?)?;
+        replace = super::replace::expand(replace, &allowed_files(f, svc, seat).await?.files)?;
     }
     let paths: Vec<String> = replace.places.iter().map(|p| p.path.clone()).collect();
     if let Err(why) = super::door::paths(f, &seat.root, paths).await {
@@ -251,15 +251,49 @@ async fn replace(
     Ok(ok(done.text()))
 }
 
-/// The files of SEAT's worktree that an op may read for the agent: a file on the deny list is no part of the project.
-async fn allowed_files(f: &dyn Host, svc: &Service, seat: &Seat) -> villa::Result<Vec<String>> {
-    let mut files = Vec::new();
-    for path in svc.overlay_listing(seat).await? {
-        if f.denied(seat.root.join(&path)).await.is_none() {
-            files.push(path);
+/// What an op of an agent may look at in a worktree.
+struct Allowed {
+    files: Vec<String>,
+    /// How many Rust files the deny list keeps out: each can hold a use that the op does not see.
+    kept_out: usize,
+}
+
+impl Allowed {
+    /// The answer TEXT of an op that looked for uses, with the number of the files that it did not look at. No name: the
+    /// agent does not learn which files the user keeps out.
+    fn answer(&self, mut text: String) -> WorkbenchAnswer {
+        if self.kept_out > 0 {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!(
+                "Not looked at, because the user keeps them out (deny list): {} Rust file(s). They can hold uses that are \
+                 not changed.",
+                self.kept_out
+            ));
+        }
+        ok(text)
+    }
+}
+
+/// The files of SEAT's worktree that an op may read for the agent, by one look at the deny list. An error while nobody
+/// knows what the list keeps out: an op that then went on would leave files out and say nothing.
+async fn allowed_files(f: &dyn Host, svc: &Service, seat: &Seat) -> villa::Result<Allowed> {
+    let listing = svc.overlay_listing(seat).await?;
+    let paths = listing.iter().map(|path| seat.root.join(path)).collect();
+    let whys = f.refusals(paths).await?;
+    let mut allowed = Allowed {
+        files: Vec::with_capacity(listing.len()),
+        kept_out: 0,
+    };
+    for (path, why) in listing.into_iter().zip(whys) {
+        match why {
+            None => allowed.files.push(path),
+            Some(_) if path.ends_with(".rs") => allowed.kept_out += 1,
+            Some(_) => {}
         }
     }
-    Ok(files)
+    Ok(allowed)
 }
 
 async fn rename(
@@ -272,7 +306,8 @@ async fn rename(
     if let Err(why) = super::door::paths(f, &seat.root, [rename.def.path.clone()]).await {
         return Ok(refused(why));
     }
-    let files = allowed_files(f, svc, seat).await?;
+    let allowed = allowed_files(f, svc, seat).await?;
+    let files = allowed.files.clone();
     let seen = f.seen(seat.key.clone()).await?;
     let would = svc
         .overlay_rename(
@@ -292,7 +327,7 @@ async fn rename(
     let done = svc
         .overlay_rename(seat, rename, f.parser_set(), seen, files, approved)
         .await?;
-    Ok(ok(done.text()))
+    Ok(allowed.answer(done.text()))
 }
 
 async fn imports(
@@ -305,11 +340,11 @@ async fn imports(
     if let Err(why) = super::door::paths(f, &seat.root, imports.named()).await {
         return Ok(refused(why));
     }
-    let files = allowed_files(f, svc, seat).await?;
+    let allowed = allowed_files(f, svc, seat).await?;
     let done = svc
-        .overlay_imports(seat, imports, f.parser_set(), files)
+        .overlay_imports(seat, imports, f.parser_set(), allowed.files.clone())
         .await?;
-    Ok(ok(done.text()))
+    Ok(allowed.answer(done.text()))
 }
 
 async fn signature(
@@ -322,12 +357,13 @@ async fn signature(
     if let Err(why) = super::door::paths(f, &seat.root, [signature.def.path.clone()]).await {
         return Ok(refused(why));
     }
-    let files = allowed_files(f, svc, seat).await?;
+    let allowed = allowed_files(f, svc, seat).await?;
+    let files = allowed.files.clone();
     let seen = f.seen(seat.key.clone()).await?;
     let done = svc
         .overlay_signature(seat, signature, f.parser_set(), seen, files)
         .await?;
-    Ok(ok(done.text()))
+    Ok(allowed.answer(done.text()))
 }
 
 async fn move_item(
@@ -341,12 +377,13 @@ async fn move_item(
     if let Err(why) = super::door::paths(f, &seat.root, named).await {
         return Ok(refused(why));
     }
-    let files = allowed_files(f, svc, seat).await?;
+    let allowed = allowed_files(f, svc, seat).await?;
+    let files = allowed.files.clone();
     let seen = f.seen(seat.key.clone()).await?;
     let done = svc
         .overlay_move(seat, moving, f.parser_set(), seen, files)
         .await?;
-    Ok(ok(done.text()))
+    Ok(allowed.answer(done.text()))
 }
 
 async fn patch(

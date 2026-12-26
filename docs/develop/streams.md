@@ -214,6 +214,23 @@ of a task that holds it. The text the editor holds of a file is the stream's tex
 - `git/blame`, `git/blame/line`, `git/stage-hunk`, `history/hunks/head`, `history/eol-fit`, `history/line-positions` take the
   trunk's text of the file; the git side is `git_actions::views::Checkout`.
 
+### What an agent gets of a file that the user keeps out
+
+A stream holds the text of files, so the stream methods that an agent may call ask the deny list
+([store.md](store.md), "The deny-list"). The user's own editor is not asked about and has its whole view.
+`streams/door.rs` is the one place:
+
+- The documents and what the call gives of them are read first. Then one look judges every path that each document ever
+  had (a rename does not free a text), and what is kept out is left out.
+- `streams/text` and `streams/edit` refuse a document or a path that is kept out (`not-allowed`). `streams/events` and
+  `streams/status` leave it out and count what is missing in `kept_out`, without a name. `streams/list`, `streams/fork` and
+  the settings give no text and no path.
+- While nobody knows what the list says, all four are an error.
+- A stream has paths below a project and the name of a branch, no folder. The folders are the stream's worktrees, the
+  projects that an editor opened on the branch since the hub started, and the agent's own checkout when it is on that
+  branch. A document that none of them explains (for one that the user's editor made: whose id is not the one of that
+  folder and path) is kept from the agent, and the error says so.
+
 ## Worktrees and the disk
 
 A stream's worktree is its text as files under `<streams folder>/worktrees/<stream id>`, made on need (a build, a test, an

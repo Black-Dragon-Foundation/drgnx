@@ -762,7 +762,8 @@ fn status_names_a_coarse_budget_fallback() {
             )
             .await
             .unwrap();
-            let st = svc.status(StreamRef { stream: trunk.0 }).await.unwrap();
+            let asked = StreamRef { stream: trunk.0 };
+            let (st, _) = svc.status(asked, false).await.unwrap();
             assert_eq!(st.coarse.len(), 1, "{:?}", st.coarse);
             assert_eq!(
                 (

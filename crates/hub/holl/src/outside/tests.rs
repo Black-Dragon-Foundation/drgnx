@@ -66,6 +66,7 @@ fn repo(b: &saman::Blocking, dir: &Path, name: &str) -> PathBuf {
 struct World {
     /// The hub's runtime.db, open for the settings.
     _runtime: urdr::Store,
+    runtime: urdr::Handle,
     dir: tempfile::TempDir,
     f: Arc<Front>,
     /// The project the agent works in, and another one.
@@ -105,7 +106,7 @@ fn world_in(b: &saman::Blocking) -> World {
     let config = dir.path().join("config");
     eitri::fs::create_dir_all(b, &config).unwrap();
     let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();
-    f.settings.open(config, runtime);
+    f.settings.open(config, runtime.clone());
     let root = repo(b, dir.path(), "org");
     let other = repo(b, dir.path(), "other");
     let mine = format!(
@@ -114,6 +115,7 @@ fn world_in(b: &saman::Blocking) -> World {
     );
     World {
         _runtime: store,
+        runtime,
         dir,
         f,
         root,
@@ -191,6 +193,36 @@ impl World {
         let pid = kid.id() as i32;
         saman::lock(&self.kids).push(kid);
         pid
+    }
+
+    /// The search as the hub's start sets it up, with a deny list that keeps the file AT out. The store that it needs is open
+    /// while the caller has it.
+    async fn search_keeps_out(&self, at: &Path) -> urdr::Store {
+        let home = self.dir.path().join("home");
+        let env = runstav::paths::Env::new(
+            &[(stig::HOME_VAR, home.to_str().unwrap())],
+            rustix::process::geteuid().as_raw(),
+        );
+        let config = runstav::paths::config_dir(&env);
+        let list = json!({"version": 1, "entries": [{"kind": "file", "path": at}]}).to_string();
+        let deny = crate::clock::blocking(move |b| {
+            eitri::fs::create_dir_all(b, &config).unwrap();
+            eitri::fs::write(b, config.join(norn::deny::DENY_FILE), list).unwrap();
+            norn::deny::SharedDeny::load(b, &home, &config)
+        })
+        .await
+        .unwrap();
+        let disks = urdr::disk::Disks::default();
+        let db = &self.runtime;
+        let (store, kept) = muninn::search::kept::open(self.dir.path(), db, &disks)
+            .await
+            .unwrap();
+        self.f.gate.open_store(db.clone());
+        let parsers = Arc::new(hrafn::chunk::Parsers::text_only());
+        self.f
+            .search
+            .configure(&self.f, &env, deny, kept, parsers, disks);
+        store
     }
 
     async fn exec(&self, id: &str, method: &'static str, p: Value) -> Result<Value, String> {
@@ -2330,8 +2362,8 @@ fn a_bound_outside_agent_reaches_the_debugger_and_an_unattached_id_does_not() {
 }
 
 /// A bound outside agent lists no stream tool (the edit tools are the editor's, not the MCP server's), and it still
-/// reaches the stream methods through the hub as its `ext:` id: it reads a file of a stream, and its edit is refused for
-/// a path no plan names (the hub's streams, here with no task).
+/// reaches the stream methods through the hub as its `ext:` id: it reads a file of a stream, but not one that the user keeps
+/// out, and its edit is refused for a path no plan names (the hub's streams, here with no task).
 #[test]
 fn a_bound_outside_agent_lists_no_stream_tool_and_reaches_the_stream_methods() {
     saman::entry(|b2| {
@@ -2357,12 +2389,20 @@ fn a_bound_outside_agent_lists_no_stream_tool_and_reaches_the_stream_methods() {
             .unwrap();
             let (trunk, _) = svc.open_project(&w.root, "main").await.unwrap();
             let id = a.who.id().unwrap().to_owned();
-            let read = w
-                .exec(
-                    &id,
-                    "streams/text",
-                    json!({"stream": trunk.0, "path": "a.rs"}),
-                )
+            let text = async |path: &str| {
+                let p = json!({"stream": trunk.0, "path": path});
+                w.exec(&id, "streams/text", p).await
+            };
+            // nobody has said yet what the user keeps out
+            let early = text("a.rs").await.unwrap_err();
+            assert!(early.contains("search is not set up"), "{early}");
+            let _kept = w.search_keeps_out(&w.root.join("mine.rs")).await;
+            let denied = text("mine.rs").await.unwrap_err();
+            assert!(denied.contains("deny-list"), "{denied}");
+            let p = json!({"stream": trunk.0, "path": "mine.rs", "text": "x\n"});
+            let denied = w.exec(&id, "streams/edit", p).await.unwrap_err();
+            assert!(denied.contains("deny-list"), "{denied}");
+            let read = text("a.rs")
                 .await
                 .unwrap_or_else(|e| panic!("a bound agent's read was refused: {e}"));
             assert_eq!(read["text"], json!(null), "no document at the path: {read}");
