@@ -504,7 +504,6 @@ fn typing_filters_the_rows_the_hub_listed(b) {
 }
 
 fn the_head_buttons_and_the_rows_run_their_commands_through_the_app(b) {
-    use drgnx::explorer::Intent;
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let mut stub = Wire::start(&rt);
@@ -541,8 +540,11 @@ fn the_head_buttons_and_the_rows_run_their_commands_through_the_app(b) {
     // a click on a file row previews the file
     let rows = app.explorer_objects();
     let a = rows.iter().find(|(_, f)| f.name == "a.rs").unwrap().0;
+    common::configure(&mut app, 1, (1440, 900));
+    common::draw(&mut app, b, 1);
     app.press(1, "file.preview", Some(a.erase()));
-    assert_eq!(app.take_file_intents(), vec![Intent::Preview(root.join("a.rs"))]);
+    common::draw(&mut app, b, 1);
+    assert!(app.window_text(1).contains("The text view is not built yet."));
     // "Show all" on the row that says how many are left asks for the folder whole
     let more = rows.iter().find(|(_, f)| f.kind == "more").unwrap().0;
     app.press(1, "file.show-all", Some(more.erase()));

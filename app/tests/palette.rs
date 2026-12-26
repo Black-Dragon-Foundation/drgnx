@@ -155,13 +155,13 @@ fn a_command_asking_for_a_file_with_none_to_click_starts_no_pick(b) {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(b, &rt, dir.path());
     key(&mut app, b, W, named(Named::F(1)));
-    let before = app.notices().len();
-    // `file.open` has a required `path` and no project is open: no file is shown, so a notice says so
+    // `file.open` has a required `path` and no project is open: no file is shown to click, so the desktop's chooser
+    // asks for one
     type_keys(&mut app, b, W, "open a file");
     key(&mut app, b, W, named(Named::Enter));
     assert_eq!(app.palette_mode(W), None);
     assert_eq!(app.picking(), None);
-    assert_eq!(app.notices().len(), before + 1);
+    assert_eq!(app.take_chooser().map(|r| r.ask), Some(skel::dialog::Ask::File));
     (app, rt)
 }
 fn the_palette_filters_10k_commands_natively(b) {
@@ -227,9 +227,14 @@ fn a_click_on_a_palette_row_that_fails_is_one_notice_and_the_editor_goes_on(b) {
     key(&mut app, b, W, ctrl_shift('p'));
     type_keys(&mut app, b, W, "pause indexing");
     let before = app.notices().len();
-    // no project is open: the command fails. Click down the palette's column until the row takes it
+    // no project is open: the command fails. Click down the palette's column until the row takes it (a click outside
+    // the palette closes it and runs nothing, so it is opened again)
     let mut y = 60.0;
-    while app.palette_mode(W).is_some() && y < 600.0 {
+    while app.notices().len() == before && y < 600.0 {
+        if app.palette_mode(W).is_none() {
+            key(&mut app, b, W, ctrl_shift('p'));
+            type_keys(&mut app, b, W, "pause indexing");
+        }
         click(&mut app, b, W, (720.0, y));
         y += 6.0;
     }

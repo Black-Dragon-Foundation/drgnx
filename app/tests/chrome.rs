@@ -461,7 +461,6 @@ fn the_dock_with_a_view_in_it_is_resized_by_its_divider() {
     saman::entry(|b| {
         let mut app = shown(b, (1440, 900));
         let _dir = open_project(b, &mut app);
-        next_frame(b, &mut app);
         let left = app.cards(W)[0];
         let y = f64::from(left.y.0 + left.h.0 / 2.0);
         let x = f64::from(left.x.0 + left.w.0 + 3.0);

@@ -4,7 +4,6 @@
 //! test-pattern: the `App` is made on a hub that is not there (as in `start.rs`), the first frame is `App::scene_frame`
 //! (it places the blocks, so Tab and the autofocus have a layout), and a key is `App::key`, the step's own function.
 
-use drgnx::explorer::Intent;
 use drgnx::frame::{App, Changed};
 use drgnx::project::Recent;
 use drgnx::settings::Files;

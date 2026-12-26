@@ -118,9 +118,11 @@ fn a_gone_folder_stays_listed_and_opening_the_start_action_asks_for_a_folder(b) 
     assert_eq!(rows, [("two".to_owned(), true), ("one".to_owned(), false)]);
     // a click on a row that is gone opens nothing and the page stays
     let (gone, _) = app.start_rows().remove(0);
+    let before = app.notices().len();
     app.press(W, "welcome.open-recent", Some(gone.erase()));
-    assert_eq!(app.run_start(b).unwrap(), Changed::Nothing);
+    assert!(app.run_start(b).unwrap().redraws());
     assert!(app.project().is_none() && app.start_state().shown);
+    assert_eq!(app.notices().len(), before + 1, "one notice says that it did not open");
     // its X takes it out of the list: the page and the file both
     app.press(W, "welcome.forget", Some(gone.erase()));
     assert!(app.run_start(b).unwrap().redraws());

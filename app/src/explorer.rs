@@ -1224,15 +1224,21 @@ impl App {
             args,
             Origin::User,
         )?;
+        Ok(self.explorer_take_raised())
+    }
+
+    /// Take what the file commands wrote in the documents, whatever ran them (a click, or a key on a row): a folder
+    /// opens or closes here, and what else they ask of the app waits in [`App::take_file_intents`].
+    pub(crate) fn explorer_take_raised(&mut self) -> Changed {
         if let Some(x) = self.explorer.as_mut() {
             let got = x.pump(&mut self.engine);
             self.file_intents.extend(got);
         }
-        Ok(if self.explorer_step() {
+        if self.explorer_step() {
             self.all_dirty()
         } else {
             Changed::Nothing
-        })
+        }
     }
 
     /// `explorer.collapse-all`: every folder but the project's own closes.

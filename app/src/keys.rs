@@ -75,6 +75,7 @@ impl App {
             // what a row's command wrote (the palette's choice, a file's intent) is done now, as the run loop does after
             // a step
             let out = self.all_dirty();
+            self.explorer_take_raised();
             self.do_intents(os);
             return match self.run_palette(b) {
                 Changed::Nothing => out,
