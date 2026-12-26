@@ -16,6 +16,8 @@
 #   kinds          one job of each kind on the updated fleet
 #   back           `update --back`: the last release, both runners, one job of each kind
 # The first row that fails ends the run. Exit 0 only when every row passed.
+# The path up to `back` is also the row `update/from-the-old-name-and-back`: while the last release has the old program
+# name, `update` goes to the new name and `update --back` to the old one, and `names_are` looks after each.
 set -euo pipefail
 ROWS=(up first-install install kits update-broken update kinds back)
 usage="usage: fleet-update.sh FLEET_BASE_DIR FLEET_RUNNER_ROOTFS PREV_BUILD NEXT_BUILD [ROW]"
@@ -107,12 +109,29 @@ as_user() {
   podman exec -e HOME="$state/home" -e XDG_RUNTIME_DIR="$state/run" -w "$state/project" "$hub" timeout "$s" "$@"
 }
 installed=$state/home/.local/share/drgnx
-# the installed command, by the stable path
-drgnx() { local s=$1; shift; as_user "$s" "$installed/bin/ratatoskr" "$@"; }
+# as `as_user`, with the caller's standard input
+as_user_in() {
+  local s=$1; shift
+  podman exec -i -e HOME="$state/home" -e XDG_RUNTIME_DIR="$state/run" -w "$state/project" "$hub" timeout "$s" "$@"
+}
+# the name of the hub's program in the build or version DIR: `ratatoskr` in a release from before the rename
+program_of() { jq -r 'if .sha256 | has("bin/ratatoskr") then "ratatoskr" else "drgnx" end' "$1/manifest.json"; }
+# the installed command, by the stable path of the current version's program
+drgnx() { local s=$1; shift; as_user "$s" "$installed/bin/$(program_of "$installed/current")" "$@"; }
+# `update --from DIR` by the installed program. A release with the old name cannot read a build with another program's
+# name (docs/guide/update.md, "One command"): then that build's own program runs it.
+update_from() {
+  local s=$1 dir=$2 name program
+  shift 2
+  name=$(program_of "$dir")
+  program=$installed/bin/$name
+  [ "$name" = "$(program_of "$installed/current")" ] || program=$dir/bin/$name
+  as_user "$s" "$program" update --from "$dir" "$@"
+}
 # one that must pass: its output is shown only when it does not
 must() {
   local out
-  out=$(drgnx "$@" 2>&1) || no "ratatoskr ${*:2}: $out"
+  out=$(drgnx "$@" 2>&1) || no "drgnx ${*:2}: $out"
 }
 commit_of() { jq -r .commit "$1/manifest.json"; }
 
@@ -162,11 +181,63 @@ runners_passed() {
 kit_stands() {
   local got
   got=$(jq -r '.mcpServers.drgnx.command' "$state/home/.claude.json")
-  [ "$got" = "$installed/bin/ratatoskr" ] || no "the kit's server is [$got], not the stable path" || return 1
+  [ "$got" = "$installed/bin/$(program_of "$installed/current")" ] || no "the kit's server is [$got], not the stable path" || return 1
   jq -e '.mcpServers.drgnx.args | index("--tier") as $t | $t != null and .[$t + 1] == "full"' "$state/home/.claude.json" >/dev/null ||
     no "the kit lost its tier: $(jq -c .mcpServers.drgnx "$state/home/.claude.json")" || return 1
   got=$(jq -c '.mcpServers.mine' "$state/home/.claude.json")
   [ "$got" = '{"command":"/usr/bin/true","args":["mine"]}' ] || no "the user's own server is now $got"
+}
+
+# The looks of the row `update/from-the-old-name-and-back`: the one program name of the current version in the user's
+# command, the stable path, the hub's process, one hook of the kit and one call of its MCP server. The fleet's hub has no
+# user manager, so there is no unit to look at: the process is the look.
+names_are() {
+  local name other got pid prog cmd line ask answers mcp_pid
+  local -a args
+  name=$(program_of "$installed/current")
+  other=ratatoskr
+  [ "$name" != ratatoskr ] || other=drgnx
+  prog=$installed/bin/$name
+  got=$(readlink "$state/home/.local/bin/$name") && [ "$got" = "$prog" ] ||
+    no "the command $name is [$got], not a link to $prog" || return 1
+  for got in "$state/home/.local/bin/$other" "$installed/bin/$other"; do
+    [ ! -L "$got" ] && [ ! -e "$got" ] || no "$got stands beside $name" || return 1
+  done
+
+  pid=$(drgnx 30 status --json | jq -r .pid)
+  got=$(as_user 10 readlink "/proc/$pid/exe") || got=""
+  case $got in
+    "$installed/versions/"*"/bin/$name") ;;
+    *) no "the hub's process $pid is [$got], not a $name of the install" || return 1 ;;
+  esac
+
+  cmd=$(jq -r '[.hooks.PreToolUse[]? | .hooks[].command | select(endswith(" agents hook pre-bash"))][0] // ""' \
+    "$state/home/.claude/settings.json")
+  [ "$cmd" = "$prog agents hook pre-bash" ] || no "the hook command is [$cmd]" || return 1
+  printf '{"tool_name":"Bash","tool_input":{"command":"true"},"cwd":"%s"}' "$state/project" |
+    as_user_in 30 sh -c "$cmd" > "$state/hook.txt" 2>&1 ||
+    no "the hook ended with $?: $(cat "$state/hook.txt")" || return 1
+
+  cmd=$(jq -r .mcpServers.drgnx.command "$state/home/.claude.json")
+  mapfile -t args < <(jq -r '.mcpServers.drgnx.args[]' "$state/home/.claude.json")
+  coproc MCP { as_user_in 60 "$cmd" "${args[@]}"; }
+  mcp_pid=$MCP_PID
+  exec {ask}>&"${MCP[1]}" {answers}<&"${MCP[0]}"
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fleet-update","version":"1"}}}' >&"$ask"
+  got=""
+  while read -r -t 30 line <&"$answers"; do
+    case $line in *'"serverInfo"'*) got=up; break ;; esac
+  done
+  if [ "$got" = up ]; then
+    printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' >&"$ask"
+    while read -r -t 30 line <&"$answers"; do
+      case $line in *'"tools":['*) got=listed; break ;; esac
+    done
+  fi
+  exec {ask}>&- {answers}<&-
+  kill "$mcp_pid" 2>/dev/null || true
+  wait "$mcp_pid" 2>/dev/null || true
+  [ "$got" = listed ] || no "the MCP server $cmd gave no list of tools (it stopped at [$got])" || return 1
 }
 
 row_up() {
@@ -230,7 +301,7 @@ row_first_install() {
   local installed=$state/home/.local/share/drgnx
   mkdir -p "$state/home" "$state/project" "$state/run" && chmod 700 "$state/run"
   [ -z "$(ls -A "$state/run")" ] || no "the runtime folder is not empty: $(ls -A "$state/run")" || return 1
-  as_user 180 "$build/bin/ratatoskr" update --from "$build" --force > "$state/update.txt" 2>&1 ||
+  as_user 180 "$build/bin/$(program_of "$build")" update --from "$build" --force > "$state/update.txt" 2>&1 ||
     no "the first install ended with $?: $(cat "$state/update.txt")" || return 1
   must 60 ensure --timeout 50 || return 1
   hub_is "$build" || return 1
@@ -238,19 +309,11 @@ row_first_install() {
   echo "first-install: this tree's build installs where no hub has run"
 }
 
-# The release 9e04732e1 cannot install where no hub has run: its update stops, as the folder of the hub's lock is not there
-# (the row `first-install` proves that this tree's update makes it). So the folder is made here for that release only, by
-# its commit: with a later one in prev-release.pin this does nothing, and it can go.
-make_lock_folder() {
-  [ "$(commit_of "$state/prev")" != 9e04732e1d130ea4ffd6a216433fd41b6319a029 ] || mkdir -m 700 "$state/run/drgnx"
-}
-
 row_install() {
   local i out
   copy_build "$prev_build" prev
   mkdir -p "$state/project" "$state/run" && chmod 700 "$state/run"
-  make_lock_folder
-  as_user 180 "$state/prev/bin/ratatoskr" update --from "$state/prev" --force > "$state/update.txt" 2>&1 ||
+  as_user 180 "$state/prev/bin/$(program_of "$state/prev")" update --from "$state/prev" --force > "$state/update.txt" 2>&1 ||
     no "the install ended with $?: $(cat "$state/update.txt")" || return 1
   must 60 ensure --timeout 50 || return 1
   hub_is "$state/prev" || return 1
@@ -282,7 +345,7 @@ row_update_broken() {
   cp -r --reflink=auto "$state/next" "$state/broken"
   # one byte more: the program is still one, and its hash is not the manifest's
   printf 'x' >> "$state/broken/bundle/x86_64/sleipnir"
-  drgnx 180 update --from "$state/broken" --force --accept-loss > "$state/update.txt" 2>&1 || rc=$?
+  update_from 180 "$state/broken" --force --accept-loss > "$state/update.txt" 2>&1 || rc=$?
   rm -r "$state/broken"
   # `timeout` ends with 124: a hang is no refusal
   [ "$rc" != 0 ] && [ "$rc" != 124 ] || no "the broken build ended with $rc: $(cat "$state/update.txt")" || return 1
@@ -296,7 +359,7 @@ row_update() {
   local rc=0 ensured=0 line
   # an `ensure` made while the update runs (after its first line of the plan) starts no other build. It may be answered
   # by the old hub before the stop, or wait for the new one: both are right, so its end is asserted and not its time
-  exec {told}< <(drgnx 600 update --from "$state/next" --force --accept-loss 2>&1; echo "rc=$?")
+  exec {told}< <(update_from 600 "$state/next" --force --accept-loss 2>&1; echo "rc=$?")
   : > "$state/update.txt"
   local asked=""
   while read -r -t 610 line <&"$told"; do
@@ -317,8 +380,8 @@ row_update() {
     no "an installed file is not the manifest's" || return 1
   jq -e '.sha256 | has("bundle/aarch64/sleipnir")' "$installed/current/manifest.json" >/dev/null ||
     no "the build has no arm64 bundle" || return 1
-  # the update writes nothing in the user's agent files (docs/guide/update.md, step 12)
-  kit_stands || return 1
+  # in the user's agent files the update changes only the program path of drgnx's own entries (docs/guide/update.md)
+  kit_stands && names_are || return 1
   echo "update: the hub and two runners are this tree's; arm64: the files' hashes only"
 }
 
@@ -463,8 +526,10 @@ row_back() {
   local rc=0
   drgnx 600 update --back --accept-loss > "$state/update.txt" 2>&1 || rc=$?
   [ "$rc" = 0 ] || no "update --back ended with $rc: $(cat "$state/update.txt")" || return 1
-  hub_is "$state/prev" && runners_passed && runners_are "$state/prev" && kit_stands || return 1
+  hub_is "$state/prev" && runners_passed && runners_are "$state/prev" && kit_stands && names_are || return 1
   echo "back: the hub and two runners are the last release again"
+  [ "$(program_of "$state/prev")" = "$(program_of "$state/next")" ] ||
+    echo "update/from-the-old-name-and-back: the old name, the new one and the old one again"
   kinds_run back
 }
 

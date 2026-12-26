@@ -222,7 +222,7 @@ archive, builds the rows' binaries (each row runs the test binary that cargo's J
 guessed under `target/`), runs the job's own rows (`nested`: sleipnir's
 `nested_job`; `up` compiles nothing and only brings the fleet up and down, the quick check of the fleet itself), then brings the fleet up offline and runs the runner and harness rows (`host:BIN::FILTER`,
 `BIN::FILTER`, `sleipnir:BIN::FILTER` for a harness binary of sleipnir, `hub:BIN::FILTER` for a fleet binary of
-ratatoskr that runs in every fake runner with the hub's program at `/fleet/share/ratatoskr`; the runner's root file system is copied to the job's `/tmp` first, because an overlay over the
+ratatoskr that runs in every fake runner with the hub's program at `/fleet/share/drgnx`; the runner's root file system is copied to the job's `/tmp` first, because an overlay over the
 artifact's folder passes the kernel's stacking depth), and always takes it down. With no row named it runs its default list (the job's rows, the fake runner's
 own checks and the jump-host row of `fleet_link`).
 
