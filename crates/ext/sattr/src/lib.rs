@@ -23,6 +23,15 @@ pub mod wasm;
 pub struct Caller {
     pub extension: String,
     pub origin: bod::Origin,
+    /// Which host the call came through: a script's model patch applies at once, a component's at the next frame.
+    pub host: HostKind,
+}
+
+/// The host an extension runs in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HostKind {
+    Luau,
+    Wasm,
 }
 
 /// What one extension may use, in both hosts.

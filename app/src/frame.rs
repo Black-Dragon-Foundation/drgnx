@@ -142,10 +142,32 @@ pub struct App {
     pub(crate) wins: BTreeMap<u64, smidja::WinId>,
     /// The documents of the windows: the Luau parts and the frame (docs/guide/customising.md).
     pub(crate) docs: ChromeDocs,
+    /// The agents that called the UI's agent API, in the order they first called: an agent's number is its place here
+    /// (what tafl writes as the origin of its commands).
+    pub(crate) agents: Vec<String>,
+    /// The Luau line that built the block under the pointer (the hover link of show markup), as the last pointer move
+    /// found it.
+    pub(crate) hover: Option<mynd::Site>,
     /// Window actions that wait for the run loop (it owns the shell): closed, minimised, maximised.
     pub(crate) shell_acts: Vec<(u64, WindowAct)>,
     /// What tells the UI thread that the hub link's state changed.
     _hub_watch: Option<saman::Task<()>>,
+    /// The open project's Explorer, and the task that follows the bus store `explorer` for it.
+    pub(crate) explorer: Option<crate::explorer::Explorer>,
+    pub(crate) _explorer_watch: Option<saman::Task<()>>,
+    /// What the file commands asked of the app (preview, open, reveal, rename, copy, move), until the app takes them.
+    pub(crate) file_intents: Vec<crate::explorer::Intent>,
+    /// The start page's models: [`crate::start::Welcome::sync`] writes them.
+    pub(crate) welcome: crate::start::Welcome,
+    /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
+    pub(crate) palette: crate::palette::Models,
+    /// The embedder the hub last said, while the link is ready ([`crate::embedder`]); [`App::poll_hub_told`] is its one
+    /// writer, and the start page's line is made from it.
+    pub(crate) embedder: Option<runstav::methods::hub::EmbedderStatus>,
+    /// The keymap the chords resolve through (the profile `vscode`).
+    pub(crate) keymap: lykill::Keymap,
+    /// The keys the step took and the run loop has not done yet.
+    pub(crate) keys_in: Vec<(u64, lykill::KeyEvent)>,
     /// The theme of the `ui.theme` setting: `poll_settings` applies a change.
     pub(crate) theme: ThemeSwitch,
     /// The shaped lines of the windows' text.
@@ -186,6 +208,31 @@ impl App {
             Recent::none(),
             None,
         )
+    }
+
+    /// [`App::new`] with a link to HUB, which POOL runs: the editor whose hub is not there, for a scene that must say the
+    /// same about the hub as the live window does.
+    pub fn with_hub(
+        b: &saman::Blocking,
+        hub: erindi::Hub,
+        pool: saman::Handle,
+    ) -> villa::Result<App> {
+        let notices = Arc::new(Notices::new());
+        let (inbox, post) = inbox::inbox()?;
+        let link = Link::new(hub, pool, post.clone());
+        App::with(
+            b,
+            Settings::in_memory(notices.clone())?,
+            notices,
+            (inbox, post),
+            Recent::none(),
+            Some(link),
+        )
+    }
+
+    /// The hub link's state now (none: the app has no link).
+    pub fn hub_state(&self) -> Option<erindi::State> {
+        self.link.as_ref().map(|l| l.hub().state())
     }
 
     /// An app that reads its settings from FILES and talks to the hub through the link that POOL runs: HUB is opened by
@@ -233,6 +280,14 @@ impl App {
         let io = Background::new(pool.clone(), notices.clone());
         let mut engine = Engine::new(pool, Arc::new(crate::displays::Clock));
         let held = index::Held::new(&mut engine);
+        let mut welcome = crate::start::Welcome::new(&mut engine);
+        // the start page lists the recent projects the file holds now; a list that cannot be read is an empty page
+        let roots = recent.list(b).unwrap_or_else(|e| {
+            tracing::warn!("the recent projects were not read: {e}");
+            Vec::new()
+        });
+        let gone = crate::start::gone(b, &roots);
+        welcome.set_recent(roots, gone);
         let hub_state = models::hub::Link::new(
             &mut engine,
             // an app with no link has no hub to wait for: its link is closed
@@ -252,6 +307,9 @@ impl App {
         let saved = post.clone();
         docs.documents()
             .on_save_done(move || saved.send(Msg::Saved));
+        welcome.install(docs.documents());
+        let palette = crate::palette::Models::new(&mut engine);
+        palette.install(docs.documents());
         let _hub_watch = link.as_ref().map(|l| {
             let (link, mut rx) = (l.clone(), l.hub().watch_state());
             l.pool().spawn("app:hub-state-watch", async move {
@@ -260,6 +318,10 @@ impl App {
                 }
             })
         });
+        // a link that is ready already gets no message for it: the embedder is read now
+        if let Some(l) = link.as_ref().filter(|l| l.hub().state().is_ready()) {
+            crate::embedder::read(l);
+        }
         Ok(App {
             engine,
             held,
@@ -270,8 +332,18 @@ impl App {
             views: models::view::Views::default(),
             wins: BTreeMap::new(),
             docs,
+            agents: Vec::new(),
+            hover: None,
             shell_acts: Vec::new(),
             _hub_watch,
+            explorer: None,
+            _explorer_watch: None,
+            file_intents: Vec::new(),
+            welcome,
+            palette,
+            embedder: None,
+            keymap: crate::keys::default_keymap(),
+            keys_in: Vec::new(),
             windows: BTreeMap::new(),
             commits: 0,
             presented: false,
@@ -371,7 +443,11 @@ impl App {
             Some(link) => Index::open(link, project.root().to_string_lossy().into_owned()),
             None => Index::none(),
         };
+        // the start page lists the root first (the file's own rule, [`crate::start::after`])
+        self.welcome
+            .remember(b2, project.root(), crate::project::MAX_RECENT);
         self.project = Some(project);
+        self.open_explorer();
         self.sync_chrome();
         Ok(self.all_dirty())
     }
@@ -392,6 +468,16 @@ impl App {
                     villa::Error::not_found(format!("There is no recent project at {i}."))
                 })?;
                 self.open_path(b, root)
+            }
+            Open::Forget(i) => {
+                let list = self.recent.list(b)?;
+                let root = list.get(i).ok_or_else(|| {
+                    villa::Error::not_found(format!("There is no recent project at {i}."))
+                })?;
+                self.recent.forget(b, root)?;
+                self.welcome.forget(root);
+                self.sync_chrome();
+                Ok(self.all_dirty())
             }
         }
     }
@@ -532,8 +618,30 @@ impl App {
                 }
                 Msg::Hub => {
                     if let Some(l) = &self.link {
-                        shown |= self.hub_state.set(&mut self.engine, l.hub().state());
+                        let state = l.hub().state();
+                        // the embedder is read each time the link becomes ready, and is not known while it is not
+                        if state.is_ready() {
+                            crate::embedder::read(l);
+                        } else if self.embedder.take().is_some() {
+                            shown = true;
+                        }
+                        shown |= self.hub_state.set(&mut self.engine, state);
                     }
+                    shown |= self.explorer_away();
+                }
+                Msg::Embedder(read) => {
+                    // the answer of a link that is down again is dropped: the line is only for a hub that answers
+                    let up = self
+                        .link
+                        .as_ref()
+                        .is_some_and(|l| l.hub().state().is_ready());
+                    if up && self.embedder != **read {
+                        self.embedder = (**read).clone();
+                        shown = true;
+                    }
+                }
+                Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
+                    shown |= self.explorer_told(m);
                 }
             }
         }
@@ -731,6 +839,13 @@ impl App {
                 }
                 false
             }
+            // a key waits for the run loop's turn (no I/O here): [`App::run_keys`]
+            ShellEvent::Key(k) => {
+                if let Some(key) = lykill::KeyEvent::from_skel(&k) {
+                    self.queue_key(ev.window, key);
+                }
+                return Ok(scaled);
+            }
             ShellEvent::FrameDone(_) => {
                 w.in_flight = false;
                 if !self.presented {
@@ -776,6 +891,12 @@ impl App {
             .map(|(&id, _)| id)
             .collect();
         ready.into_iter().find_map(|id| self.draw(b, id))
+    }
+
+    /// Window ID has a frame that the compositor has not shown yet (`FrameDone` clears it): [`App::commit`] draws no
+    /// frame of it until then, whatever changed.
+    pub fn frame_in_flight(&self, id: u64) -> bool {
+        self.windows.get(&id).is_some_and(|w| w.in_flight)
     }
 
     /// Window ID's frame, when its scene changed (or a configure waits for its ack).

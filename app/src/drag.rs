@@ -20,7 +20,7 @@ pub(crate) struct Active {
 
 impl App {
     /// The pointer's px in the window's units, as the documents' logical px.
-    fn lp_at(&self, os: u64, at: (f32, f32)) -> (Lp, Lp) {
+    pub(crate) fn lp_at(&self, os: u64, at: (f32, f32)) -> (Lp, Lp) {
         let k = self.pointer_per_lp(os);
         (Lp(at.0 / k), Lp(at.1 / k))
     }
@@ -150,6 +150,8 @@ impl App {
 
     /// The pointer moved to AT: a live divider resize applies at once (one per call).
     pub fn pointer_move(&mut self, os: u64, at: (f32, f32)) -> Changed {
+        // the hover link: the markup pane decorates the line of the block under the pointer (`App::hover_link`)
+        self.hover = self.hover_site(os, at);
         let Some(mut a) = self.active_drag.take() else {
             return Changed::Nothing;
         };

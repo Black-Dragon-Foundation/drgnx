@@ -12,8 +12,12 @@ let bg = theme.colour(mot::Token::Panel);      // an Rgba
 let row = theme.metric(mot::Token::Row);       // a kvardi::Lp (logical px)
 ```
 
-A theme file is `(drgnx-theme :version 1 :name "dark" (gap "#0a0b0d") … (row 26))`. A token the table does not have, a
-colour given as a number (or the other way round), a token twice and a token left out are errors that name the token.
+A theme file is TOML: `schema = 1`, `name = "dark"` and a `[tokens]` table of `token = value` (`gap = "#0a0b0d"`,
+`row = 26`). A token the table does not have, a colour given as a number (or the other way round), a token twice and a
+token left out are errors that name the token. The header can also hold the fact `rings = "current"` (or `"none"`, the
+default): the theme draws a hairline in its own colour around a tinted item, as high contrast does
+(`Theme::current_rings`; `ring = "current"` in Luau). It is a fact of the theme, not a token: it is neither a colour
+nor a length. Any other word is an error.
 
 **In tests.** A test that needs a colour takes it from a token: `Theme::builtin()[0].colour(Token::X).to_argb()` (the
 number Glitnir's `argb` fields hold). A test of the pixel arithmetic itself uses named bit patterns that are not

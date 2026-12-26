@@ -94,7 +94,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     plan.set_mode(mode);
     let gpu = logi::Gpu::new(pool.clone(), clock, app.notices().clone());
     let raster = Raster::start(Scenes::with_units(
-        premultiplied(fill),
+        fill.to_argb(),
         crate::raster::Units::new(plan, gpu),
     ))?;
     // the loop's every way out (the last window closing, an error) ends the raster thread where the loop was
@@ -114,6 +114,10 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
             }
             // what the hub link posted, and a setting that changed (`ui.zoom`), show with the next frame
             app.poll_hub(b)?;
+            // the keys of the step, then what a key or a click asked: the palette's choice, a recent project to open
+            app.run_keys(b)?;
+            app.run_palette(b)?;
+            app.run_start(b)?;
             if let Some(m) = app.take_cost_model() {
                 raster.set_cost_model(m);
             }
@@ -214,13 +218,6 @@ fn present(shell: &mut Native, app: &mut App, pic: &Composed) -> villa::Result<(
     copy(&buf, pic, fill);
     win.set_buffer(ROOT, b, &pic.damage)?;
     win.commit()
-}
-
-/// COLOUR as premultiplied ARGB, as the buffers hold it.
-fn premultiplied(colour: mot::Rgba) -> u32 {
-    let a = u32::from(colour.a);
-    let pre = |c: u8| (u32::from(c) * a + 127) / 255;
-    (a << 24) | (pre(colour.r) << 16) | (pre(colour.g) << 8) | pre(colour.b)
 }
 
 /// Copy PIC's pixels in RECTS (clipped to the buffer and the picture) into BUF.

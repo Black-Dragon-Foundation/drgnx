@@ -33,7 +33,8 @@ pub fn declarations() -> Vec<Decl> {
         Decl::Place {
             place: "files".into(),
             icon: "files".into(),
-            view: None,
+            // the Explorer: the document of that name is what the left dock shows (`ui.embed`)
+            view: Some("explorer".into()),
             sections: Vec::new(),
             home: None,
             foot: false,
@@ -116,6 +117,8 @@ impl App {
         }
         self.docs =
             crate::chrome::ChromeDocs::new(b, &mut self.engine, mode, self.notices.clone())?;
+        self.install_explorer();
+        self.welcome.install(self.docs.documents());
         for id in ids {
             let size = self.windows.get(&id).map_or((1, 1), |w| w.size);
             self.open_docs(id, size)?;
@@ -223,7 +226,25 @@ impl App {
         let draft = snap.read();
         let parts = self.chrome_parts(snap.parts(), &draft);
         self.chrome.sync(&mut self.engine, parts);
+        // the start page: shown while the window has no project and no document of its own (a tab in a group), so it
+        // never covers a document
+        let no_project = self.project.is_none()
+            && !self.wins.values().any(|w| {
+                draft
+                    .groups(*w)
+                    .iter()
+                    .any(|g| !draft.tabs_of(*g).is_empty())
+            });
+        let away = self
+            .link
+            .as_ref()
+            .map(|l| crate::views::away_text(&l.hub().state()))
+            .unwrap_or_default();
+        let gpu = crate::embedder::Gpu::of(self.embedder.as_ref());
+        self.welcome
+            .sync(&mut self.engine, !no_project, &away, &gpu);
         let objs = ChromeObjs {
+            start: self.welcome.start(),
             title: self.chrome.title().obj(),
             status: self.chrome.status().obj(),
             crumbs: self.chrome.crumbs().obj(),
@@ -231,7 +252,13 @@ impl App {
             right: self.chrome.right().obj(),
         };
         for (&os, &w) in &self.wins {
-            if let Some(spec) = spec_of(&draft, w) {
+            if let Some(mut spec) = spec_of(&draft, w) {
+                spec.left_gen = self.views.left_gen();
+                spec.welcome = no_project;
+                // a view that is not made yet (no project, no Explorer) leaves the dock with its header only
+                if !self.docs.documents().has(&spec.left_view) {
+                    spec.left_view.clear();
+                }
                 self.views
                     .sync(&mut self.engine, &self.workbench, os, spec, objs);
             }
@@ -318,6 +345,24 @@ impl App {
         // the pointer is in the window's logical px; the documents lay out in zoomed ones
         let k = scale.output / scale.effective();
         let at = (Lp(at.0 * k), Lp(at.1 * k));
+        // a command waits for a file (the palette's choice): the click gives it, the next `App::run_palette` runs it
+        if self.docs.docs().picking().is_some() {
+            for ev in [
+                mynd::PointerEv::Down {
+                    window: os,
+                    at,
+                    button: mynd::Button::Primary,
+                },
+                mynd::PointerEv::Up {
+                    window: os,
+                    at,
+                    button: mynd::Button::Primary,
+                },
+            ] {
+                self.docs.documents().pointer(&mut self.engine, ev);
+            }
+            return Changed::Redraw;
+        }
         let Some((cmd, arg)) = self.docs.docs().press_at(os, at) else {
             return Changed::Nothing;
         };
@@ -357,7 +402,23 @@ impl App {
                 let on = !self.windows.get(&os).is_some_and(|w| w.maximised);
                 self.shell_act(os, WindowAct::Maximise(on))
             }
-            _ => Changed::Nothing,
+            // the index's buttons: the same commands as the palette's
+            "index.pause" | "index.resume" | "index.stop" | "index.delete" => {
+                if let Err(e) = self.index_command(id) {
+                    tracing::warn!("`{id}` was refused: {e}");
+                }
+                Changed::Nothing
+            }
+            // the start page's rows and button
+            "welcome.open-recent" | "welcome.forget" => self.welcome_press(id, arg),
+            // the palette: a row's choice (the app runs it after the step: [`App::run_palette`]) and the commands that open it
+            "palette.run" | "palette.open-file" => self.palette_press(id, arg),
+            "palette.open" => self.palette_open(os, crate::palette::Mode::Commands),
+            "palette.quick-open" => self.palette_open(os, crate::palette::Mode::Files),
+            // with no project the Explorer is not made: the start page's own action takes it
+            "file.open-folder" if self.project.is_none() => self.welcome_press(id, arg),
+            // the Explorer's rows, head and cards
+            _ => self.explorer_press(id, arg),
         }
     }
 

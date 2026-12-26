@@ -1,0 +1,591 @@
+//! The palette and quick open (docs/guide/palette.md): one overlay document over the window, in the commands' mode
+//! (`palette.open`: every command the registry lists for the palette) or the files' mode (`palette.quick-open`: the files
+//! the Explorer has listed). The field takes the typed text and keeps the focus; Up and Down move the list's selection (the
+//! group of the field and the list is mynd's own rule), Enter runs the selected row, Esc closes. [`Models`] is the one
+//! owner of the rows: [`Models::set_commands`] and [`Models::set_files`] are its writers, and what the user chose waits in an
+//! outbox that [`crate::frame::App::run_palette`] takes after the step, as the start page's is.
+//!
+//! With nothing typed the commands are the recent ones first (what ran since the editor started, the newest first), then
+//! by name. A query filters natively (`ui.match` in `app/chrome/palette.luau`). A command with a required `path` asks for a
+//! file: the palette closes and every visible file lights ([`mynd::Documents::pick`]); the file clicked is the path.
+
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use serde_json::{Value, json};
+use tafl::{AnyObj, Engine, Formula, InstanceKey, List, Obj, Origin, Stage};
+
+use crate::frame::{App, Changed};
+
+tafl::model! {
+    /// One command the palette lists.
+    pub struct Command {
+        /// The registry's id.
+        pub id: String,
+        pub title: String,
+        pub doc: String,
+        /// The chord that runs it, in the Emacs spelling; empty when it has none.
+        pub chord: String,
+    }
+}
+
+tafl::model! {
+    /// One file quick open lists.
+    pub struct Entry {
+        pub path: String,
+        pub name: String,
+        /// The folder that holds it, as the project shows it.
+        pub dir: String,
+    }
+}
+
+tafl::model! {
+    /// What the palette document shows.
+    pub struct Palette {
+        /// `commands` or `files`.
+        pub mode: String,
+        pub commands: List<Command>,
+        pub files: List<Entry>,
+    }
+}
+
+/// What the palette lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Commands,
+    Files,
+}
+
+impl Mode {
+    /// The word the document reads.
+    fn word(self) -> &'static str {
+        match self {
+            Mode::Commands => "commands",
+            Mode::Files => "files",
+        }
+    }
+}
+
+bod::command! {
+    id: "palette.open",
+    title: "Show all commands",
+    doc: "Open the palette over the window, with every command it lists. Type to filter, Up and Down to choose, Enter to run, Esc to close.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "palette": "commands" })),
+}
+
+bod::command! {
+    id: "palette.quick-open",
+    title: "Go to file",
+    doc: "Open the palette over the window with the project's files (the ones the Explorer has listed). Type part of a name, Enter opens the file.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "palette": "files" })),
+}
+
+/// One command as the palette lists it (a plain value: the model's fields).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub id: String,
+    pub title: String,
+    pub doc: String,
+    pub chord: String,
+}
+
+/// ROWS in the palette's order with nothing typed: the commands that ran (RAN, the newest first) first, then the rest by
+/// title, with no regard to case.
+pub fn order(rows: Vec<Row>, ran: &[String]) -> Vec<Row> {
+    let (mut recent, mut rest): (Vec<Row>, Vec<Row>) =
+        rows.into_iter().partition(|r| ran.contains(&r.id));
+    recent.sort_by_key(|r| ran.iter().position(|c| *c == r.id));
+    rest.sort_by_cached_key(|r| r.title.to_lowercase());
+    recent.extend(rest);
+    recent
+}
+
+/// A stable number for an id: a row keeps its object while its id holds.
+fn number(id: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    id.hash(&mut h);
+    h.finish()
+}
+
+impl mynd::Present for Command {
+    fn present(ui: &mut mynd::Ui, it: Obj<Self>) {
+        use mot::Token as T;
+        ui.row(move |ui| {
+            ui.icon(|_| mynd::Icon("terminal")).colour(T::Subtle);
+            ui.text(move |r| it.title(r));
+            ui.spacer();
+            // the chord as its cap, for a command that has one
+            ui.when(
+                move |r| !it.chord(r).is_empty(),
+                move |ui| {
+                    ui.keycap_of(move |r| it.chord(r));
+                },
+            );
+        })
+        .gap(kvardi::Lp(8.0))
+        .centre()
+        .pad(mynd::Pad::xy(10.0, 6.0))
+        .press("palette.run", Some(it.erase()));
+    }
+
+    fn commands(c: &mut mynd::Commands<Self>) {
+        c.default("palette.run");
+    }
+}
+
+impl mynd::Present for Entry {
+    fn present(ui: &mut mynd::Ui, it: Obj<Self>) {
+        use mot::Token as T;
+        ui.row(move |ui| {
+            ui.icon(|_| mynd::Icon("file")).colour(T::Subtle);
+            ui.text(move |r| it.name(r));
+            ui.spacer();
+            ui.text(move |r| it.dir(r))
+                .style(mynd::Style::Subtle)
+                .colour(T::Subtle);
+        })
+        .gap(kvardi::Lp(8.0))
+        .centre()
+        .pad(mynd::Pad::xy(10.0, 6.0))
+        .press("palette.open-file", Some(it.erase()));
+    }
+
+    fn commands(c: &mut mynd::Commands<Self>) {
+        c.default("palette.open-file");
+    }
+}
+
+/// The palette's models and their one writer.
+pub struct Models {
+    obj: Obj<Palette>,
+    commands: List<Command>,
+    files: List<Entry>,
+    shown_commands: Formula<Vec<(Obj<Command>, Command)>>,
+    shown_files: Formula<Vec<(Obj<Entry>, Entry)>>,
+    now: Formula<Palette>,
+    /// What the user chose since the last [`Models::take_chosen`].
+    chosen: Rc<RefCell<Vec<AnyObj>>>,
+    /// The commands that ran since the editor started, the newest first.
+    ran: Vec<String>,
+    /// The window the palette is open in.
+    pub(crate) at: Option<u64>,
+    /// The command waiting for the file the user picks, and the window it was chosen in.
+    pub(crate) picking: Option<(String, u64)>,
+}
+
+impl Models {
+    pub fn new(e: &mut Engine) -> Models {
+        let slab = e.slab(InstanceKey {
+            doc: "palette".into(),
+            path: std::sync::Arc::from(&[][..]),
+        });
+        let commands = e.list::<Command>();
+        let files = e.list::<Entry>();
+        let shown_commands = e.formula(slab, Stage::Formula, move |r| {
+            let n = commands.len(r);
+            commands
+                .window(r, 0..n)
+                .iter()
+                .map(|o| (o, o.get(r)))
+                .collect::<Vec<_>>()
+        });
+        let shown_files = e.formula(slab, Stage::Formula, move |r| {
+            let n = files.len(r);
+            files
+                .window(r, 0..n)
+                .iter()
+                .map(|o| (o, o.get(r)))
+                .collect::<Vec<_>>()
+        });
+        let obj = e.write(Origin::Model, |w| {
+            w.insert(Palette {
+                mode: Mode::Commands.word().to_owned(),
+                commands,
+                files,
+            })
+        });
+        let now = e.formula(slab, Stage::Formula, move |r| obj.get(r));
+        Models {
+            obj,
+            commands,
+            files,
+            shown_commands,
+            shown_files,
+            now,
+            chosen: Rc::default(),
+            ran: Vec::new(),
+            at: None,
+            picking: None,
+        }
+    }
+
+    /// The model the `palette` document is opened on.
+    pub fn palette(&self) -> Obj<Palette> {
+        self.obj
+    }
+
+    /// The presentations and the commands of the rows, in DOCS.
+    pub fn install(&self, docs: &mut mynd::Documents) {
+        docs.present::<Command>();
+        docs.present::<Entry>();
+        let out = self.chosen.clone();
+        docs.command::<Command>(
+            "palette.run",
+            move |_w: &mut tafl::Wr, row: Obj<Command>| {
+                out.borrow_mut().push(row.erase());
+                Ok(())
+            },
+        );
+        let out = self.chosen.clone();
+        docs.command::<Entry>(
+            "palette.open-file",
+            move |_w: &mut tafl::Wr, row: Obj<Entry>| {
+                out.borrow_mut().push(row.erase());
+                Ok(())
+            },
+        );
+    }
+
+    /// The mode the document shows now.
+    pub fn mode(&self, e: &mut Engine) -> Mode {
+        if e.pull(self.now).mode == Mode::Files.word() {
+            Mode::Files
+        } else {
+            Mode::Commands
+        }
+    }
+
+    /// The mode the document shows (a writer: nothing else sets it).
+    fn set_mode(&self, e: &mut Engine, mode: Mode) {
+        let obj = self.obj;
+        if self.mode(e) != mode {
+            e.write(Origin::Model, |w| {
+                obj.update(w, |m| m.mode = mode.word().to_owned())
+            });
+        }
+    }
+
+    /// The commands the palette lists are ROWS, in the palette's order ([`order`]); a row keeps its object while its id holds.
+    pub fn set_commands(&mut self, e: &mut Engine, mode: Mode, rows: Vec<Row>) {
+        self.set_mode(e, mode);
+        let want = order(rows, &self.ran);
+        let have: Vec<(u64, Obj<Command>, Command)> = e
+            .pull(self.shown_commands)
+            .into_iter()
+            .map(|(o, c)| (number(&c.id), o, c))
+            .collect();
+        let list = self.commands;
+        e.write(Origin::Model, |w| {
+            let held: Vec<(u64, Obj<Command>)> = have.iter().map(|(n, o, _)| (*n, *o)).collect();
+            let mut wanted = Vec::with_capacity(want.len());
+            for r in &want {
+                let n = number(&r.id);
+                let row = Command {
+                    id: r.id.clone(),
+                    title: r.title.clone(),
+                    doc: r.doc.clone(),
+                    chord: r.chord.clone(),
+                };
+                match held.iter().find(|(h, _)| *h == n) {
+                    Some((_, o)) => {
+                        o.update(w, |m| *m = row);
+                        wanted.push((n, *o));
+                    }
+                    None => wanted.push((n, w.insert(row))),
+                }
+            }
+            crate::models::order(w, list, &held, &wanted);
+        });
+    }
+
+    /// The files quick open lists are FILES (paths), in the order given.
+    pub fn set_files(&mut self, e: &mut Engine, files: &[PathBuf]) {
+        self.set_mode(e, Mode::Files);
+        let have: Vec<(u64, Obj<Entry>)> = e
+            .pull(self.shown_files)
+            .into_iter()
+            .map(|(o, f)| (number(&f.path), o))
+            .collect();
+        let list = self.files;
+        e.write(Origin::Model, |w| {
+            let mut wanted = Vec::with_capacity(files.len());
+            for p in files {
+                let path = p.to_string_lossy().into_owned();
+                let n = number(&path);
+                let row = Entry {
+                    name: p
+                        .file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                    dir: p
+                        .parent()
+                        .map_or_else(String::new, |d| d.to_string_lossy().into_owned()),
+                    path,
+                };
+                match have.iter().find(|(h, _)| *h == n) {
+                    Some((_, o)) => {
+                        o.update(w, |m| *m = row);
+                        wanted.push((n, *o));
+                    }
+                    None => wanted.push((n, w.insert(row))),
+                }
+            }
+            crate::models::order(w, list, &have, &wanted);
+        });
+    }
+
+    /// The commands listed now, in order: id and title.
+    pub fn rows(&self, e: &mut Engine) -> Vec<(String, String)> {
+        e.pull(self.shown_commands)
+            .into_iter()
+            .map(|(_, c)| (c.id, c.title))
+            .collect()
+    }
+
+    /// COMMAND ran: it is the first of the recent ones.
+    pub fn ran(&mut self, command: &str) {
+        self.ran.retain(|c| c != command);
+        self.ran.insert(0, command.to_owned());
+    }
+
+    /// The rows the user chose since the last call: a command's id, or a file's path, each with which it is.
+    pub fn take_chosen(&self, e: &mut Engine) -> Vec<Chosen> {
+        let asked = std::mem::take(&mut *self.chosen.borrow_mut());
+        let commands = e.pull(self.shown_commands);
+        let files = e.pull(self.shown_files);
+        asked
+            .into_iter()
+            .filter_map(|a| {
+                commands
+                    .iter()
+                    .find(|(o, _)| o.erase() == a)
+                    .map(|(_, c)| Chosen::Command(c.id.clone()))
+                    .or_else(|| {
+                        files
+                            .iter()
+                            .find(|(o, _)| o.erase() == a)
+                            .map(|(_, f)| Chosen::File(PathBuf::from(&f.path)))
+                    })
+            })
+            .collect()
+    }
+}
+
+/// What the user chose in the palette.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Chosen {
+    Command(String),
+    File(PathBuf),
+}
+
+impl App {
+    /// The palette's mode while it is open over window OS.
+    pub fn palette_mode(&mut self, os: u64) -> Option<Mode> {
+        if self.palette.at == Some(os) {
+            Some(self.palette.mode(&mut self.engine))
+        } else {
+            None
+        }
+    }
+
+    /// The palette opens over window OS in MODE (it changes mode when it is open): its rows are made now, and its field takes
+    /// the focus at the next frame.
+    pub fn palette_open(&mut self, os: u64, mode: Mode) -> Changed {
+        if self.palette_mode(os) == Some(mode) {
+            return Changed::Nothing;
+        }
+        if let Some(was) = self.palette.at
+            && was != os
+        {
+            self.docs.close_palette(&mut self.engine, was);
+            self.palette.at = None;
+        }
+        match mode {
+            Mode::Commands => {
+                let rows = self.palette_command_rows();
+                self.palette.set_commands(&mut self.engine, mode, rows);
+            }
+            Mode::Files => {
+                let files = self.palette_file_paths();
+                self.palette.set_files(&mut self.engine, &files);
+            }
+        }
+        if self.palette.at != Some(os) {
+            let size = self.palette_area(os);
+            let obj = self.palette.palette();
+            if let Err(e) = self.docs.open_palette(&mut self.engine, os, obj, size) {
+                tracing::warn!("the palette could not be opened: {e}");
+                return Changed::Nothing;
+            }
+            // the field takes the focus at the next frame
+            self.docs.documents().clear_focus(os);
+        }
+        self.palette.at = Some(os);
+        self.all_dirty()
+    }
+
+    /// The palette closes (when it is open over window OS).
+    pub fn palette_close(&mut self, os: u64) -> Changed {
+        if self.palette.at != Some(os) {
+            return Changed::Nothing;
+        }
+        self.docs.close_palette(&mut self.engine, os);
+        self.docs.documents().clear_focus(os);
+        self.palette.at = None;
+        self.all_dirty()
+    }
+
+    /// Where the palette sits in window OS (logical px): centred under the title row.
+    fn palette_area(&self, os: u64) -> (f32, f32) {
+        self.windows
+            .get(&os)
+            .map_or((1024.0, 768.0), |w| (w.size.0 as f32, w.size.1 as f32))
+    }
+
+    /// The registry's commands for the palette, with their chords.
+    fn palette_command_rows(&self) -> Vec<Row> {
+        self.registry
+            .palette()
+            .into_iter()
+            .map(|c| Row {
+                id: c.id.0.clone(),
+                title: c.title.clone(),
+                doc: c.doc.clone(),
+                chord: self.chord_of(&c.id.0),
+            })
+            .collect()
+    }
+
+    /// The files the Explorer has listed, by path.
+    fn palette_file_paths(&mut self) -> Vec<PathBuf> {
+        self.explorer
+            .as_ref()
+            .map(|x| {
+                x.plan()
+                    .into_iter()
+                    .filter(|f| f.kind == "file")
+                    .map(|f| PathBuf::from(f.path))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The commands the palette lists now, in order: id and title (a test reads them).
+    pub fn palette_rows(&mut self) -> Vec<(String, String)> {
+        self.palette.rows(&mut self.engine)
+    }
+
+    /// What the palette document shows, in reading order.
+    pub fn palette_text(&mut self, os: u64) -> String {
+        match self.docs.palette_root(os) {
+            Some(root) => {
+                let docs = self.docs.documents();
+                docs.root(root)
+                    .map(|b| docs.text(&mut self.engine, b))
+                    .unwrap_or_default()
+            }
+            None => String::new(),
+        }
+    }
+
+    /// The palette lists ROWS (id, title, doc) in place of the registry's: what a test needs to fill it with 10,000.
+    pub fn palette_set_commands(&mut self, rows: Vec<(String, String, String)>) {
+        let rows = rows
+            .into_iter()
+            .map(|(id, title, doc)| Row {
+                id,
+                title,
+                doc,
+                chord: String::new(),
+            })
+            .collect();
+        self.palette
+            .set_commands(&mut self.engine, Mode::Commands, rows);
+    }
+
+    /// Quick open lists FILES in place of the Explorer's (the Explorer's listing needs the hub).
+    pub fn palette_set_files(&mut self, files: Vec<PathBuf>) {
+        self.palette.set_files(&mut self.engine, &files);
+    }
+
+    /// The type of the argument a command is waiting for (the files light), while a pick is on.
+    pub fn picking(&self) -> Option<String> {
+        self.docs.docs().picking().map(str::to_owned)
+    }
+
+    /// A click on a row of the palette: the typed command of the row runs (it says what was chosen).
+    pub(crate) fn palette_press(&mut self, id: &str, arg: Option<AnyObj>) -> Changed {
+        if let Some(row) = arg
+            && let Err(e) = self.docs.documents().run(
+                &mut self.engine,
+                &bod::CommandId::from(id),
+                &[row],
+                Origin::User,
+            )
+        {
+            tracing::warn!("`{id}` was refused: {e}");
+        }
+        Changed::Nothing
+    }
+
+    /// What the user chose in the palette since the last call is done, as the run loop does after a step: a command runs,
+    /// a file opens, a command that asks for a file lights the files.
+    pub fn run_palette(&mut self, b: &saman::Blocking) -> villa::Result<Changed> {
+        let mut out = Changed::Nothing;
+        // the file the user clicked while a command waited for one: the command runs with its path
+        if self.palette.picking.is_some()
+            && let Some(file) = self.docs.documents().picked()
+        {
+            let (id, os) = self.palette.picking.take().unwrap_or_default();
+            let path = self
+                .explorer
+                .as_ref()
+                .and_then(|x| x.row_of(&mut self.engine, file))
+                .map(|f| f.path);
+            if let Some(path) = path {
+                out = self.run_id(b, os, &id, json!({ "path": path }))?;
+            }
+        }
+        for chosen in self.palette.take_chosen(&mut self.engine) {
+            let Some(os) = self.palette.at else {
+                continue;
+            };
+            let closed = self.palette_close(os);
+            let ran = match chosen {
+                Chosen::Command(id) => {
+                    self.palette.ran(&id);
+                    self.palette_run(b, os, &id)?
+                }
+                Chosen::File(path) => self.run_id(b, os, "file.open", json!({ "path": path }))?,
+            };
+            out = if ran == Changed::Nothing { closed } else { ran };
+        }
+        Ok(out)
+    }
+
+    /// Run the command ID the user chose in the palette: with no argument it runs; with a required `path` the files light
+    /// and the file clicked is the path (the next [`App::run_palette`]).
+    fn palette_run(&mut self, b: &saman::Blocking, os: u64, id: &str) -> villa::Result<Changed> {
+        let needs_path = self
+            .registry
+            .get(id)
+            .is_some_and(|c| c.args.args.iter().any(|a| a.required && a.name == "path"));
+        if needs_path {
+            self.palette.picking = Some((id.to_owned(), os));
+            self.docs.documents().pick("File");
+            return Ok(Changed::Redraw);
+        }
+        let changed = self.run_id(b, os, id, Value::Null)?;
+        Ok(if changed == Changed::Nothing {
+            Changed::Redraw
+        } else {
+            changed
+        })
+    }
+}

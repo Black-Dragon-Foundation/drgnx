@@ -20,7 +20,11 @@ local function centre(ui, s, axis, v)
     if ui.field(s, "focused") then opts.ring = "accent" end
     ui.card(opts, function(ui)
       ui.show(group)
-      if ui.field(s, "focused") then ui.show(ui.field(v, "crumbs")) end
+      if ui.field(s, "focused") then
+        ui.show(ui.field(v, "crumbs"))
+        -- a window with no project and no document: its editor area is the start page
+        ui.when(function() return v.welcome end, function(ui) ui.embed("welcome", ui.field(v, "start")) end)
+      end
     end)
     return
   end
@@ -32,12 +36,21 @@ local function centre(ui, s, axis, v)
   end)
 end
 
--- A dock's card: its header, then the room for what the dock shows (the places and panels fill it).
-local function dock(ui, header, width, focused)
+-- A dock's card: its header, then the view it shows (BODY: the name of a document, "" for none, read when the key changes;
+-- the document host is `ui.embed`).
+local function dock(ui, header, width, focused, body)
   local opts = { level = "raised", width = width, height = "fill" }
   if focused then opts.ring = "accent" end
   ui.card(opts, function(ui)
     ui.show(header)
+    if body then
+      ui.switch(body, function(ui, key)
+        -- BODY's key is the view's name, a bar, and the count of times its objects were made again; no name (the view
+        -- is not made yet: no project is open) leaves the card with its header only. A view that fails shows why.
+        local name = string.match(key, "^[^|]*")
+        if name ~= "" then ui.embed(name) end
+      end)
+    end
   end)
 end
 
@@ -53,7 +66,9 @@ ui.doc("window", function(ui, v)
     ui.row({ width = "fill", height = "fill", gap = GAP, pad = { x = GAP } }, function(ui)
       ui.when(function() return v.rail end, function(ui) rail(ui) end)
       ui.switch(function() return v.left and v.left_width or 0 end, function(ui, w)
-        if tonumber(w) > 0 then dock(ui, ui.field(v, "left_header"), tonumber(w), ui.field(v, "left_focus")) end
+        if tonumber(w) > 0 then
+          dock(ui, ui.field(v, "left_header"), tonumber(w), ui.field(v, "left_focus"), function() return v.left_view .. "|" .. v.left_gen end)
+        end
       end)
       ui.switch(function() return v.tree_gen end, function(ui)
         local root = ui.field(v, "center")

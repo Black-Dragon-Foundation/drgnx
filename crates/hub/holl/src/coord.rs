@@ -784,6 +784,23 @@ impl Hub for ToolHub {
         Box::pin(self.editors.propose(event, wait))
     }
 
+    /// An agent's UI call: the hub's side checks the matrix's `ui.*` rows and routes it to the session's editor.
+    fn ui_call(
+        &self,
+        sid: &str,
+        command: String,
+        args: Value,
+        wait: Duration,
+    ) -> BoxFuture<'_, Result<Value, String>> {
+        let (front, sid) = (self.front(), sid.to_owned());
+        Box::pin(async move {
+            let f = front.ok_or("the hub is starting")?;
+            crate::ui_agent::call(&f, &sid, command, args, wait)
+                .await
+                .map_err(|e| e.message().to_owned())
+        })
+    }
+
     fn explain(
         &self,
         scope: runstav::methods::settings::SettingScope,

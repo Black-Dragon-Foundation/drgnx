@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use glitnir::atlas::Atlases;
-use glitnir::frames::{HAIRLINE, premultiplied};
+use glitnir::frames::HAIRLINE;
 use glitnir::geom::Rect;
 use glitnir::path::Path;
 use glitnir::prim::Prim;
@@ -42,6 +42,12 @@ pub(crate) struct Emit<'a> {
     pub views: &'a std::collections::HashMap<BlockId, crate::view::ViewIn>,
     /// The canvas shape being dragged, drawn again on a layer of its own.
     pub drag: Option<crate::drag::ShapeDrag>,
+    /// The blocks of the hover link (`Documents::link`): each is drawn with an accent ring.
+    pub linked: &'a [BlockId],
+    /// The window's focus, and the selected row of each list (the row's block, and whether its list has the focus): the
+    /// focus ring and the selection surface are drawn from these, for every list and every block that takes the focus.
+    pub focus: Option<BlockId>,
+    pub selected: &'a std::collections::HashMap<BlockId, bool>,
 }
 
 /// A floating layer's block, its items and its origin in the window (device px).
@@ -178,6 +184,61 @@ impl Emit<'_> {
                 argb: t.colour(ring).to_argb(),
             });
         }
+        // the look's `currentColor` ring on a tinted item: the block's own colour, in a theme that has such rings
+        if n.mods.ring_current && own && t.current_rings() {
+            let (_, text) = text_style(n.mods.style, false);
+            self.push(Prim::Ring {
+                id: name.item(6),
+                rect: r,
+                radius,
+                width: hairline(s),
+                argb: t.colour(n.mods.colour.unwrap_or(text)).to_argb(),
+            });
+        }
+        // the focus state, one for every list and every block that takes the focus: the selected row of a list has a surface
+        // (the quiet one; the selection's own while its list has the focus, with the focus ring), and a focused block that
+        // is no list or view (a row with a `press`, a button, a field) has the ring (and the selection's surface when it is
+        // a row that runs something)
+        let (surface, ring) = match self.selected.get(&b) {
+            Some(true) => (Some(Token::Sel), true),
+            Some(false) => (Some(Token::SelQuiet), false),
+            None if self.focus == Some(b)
+                && !matches!(
+                    n.kind,
+                    Kind::Each { .. } | Kind::View(_) | Kind::Input { .. }
+                ) =>
+            {
+                (n.mods.press.is_some().then_some(Token::Sel), true)
+            }
+            None => (None, false),
+        };
+        if let Some(fill) = surface {
+            self.push(Prim::Quad {
+                id: name.item(7),
+                rect: r,
+                radius: t.metric(Token::RBtn).to_px_f32(s),
+                fill: t.colour(fill).to_argb(),
+            });
+        }
+        if ring {
+            self.push(Prim::Ring {
+                id: name.item(8),
+                rect: r,
+                radius: t.metric(Token::RBtn).to_px_f32(s),
+                width: hairline(s),
+                argb: t.colour(Token::Focus).to_argb(),
+            });
+        }
+        // the hover link's blocks lie under their content
+        if self.linked.contains(&b) {
+            self.push(Prim::Ring {
+                id: name.item(5),
+                rect: r,
+                radius,
+                width: hairline(s) * 2,
+                argb: t.colour(Token::Accent).to_argb(),
+            });
+        }
         match &n.kind {
             Kind::Card(level) => {
                 let (radius, shadow, blur, fall, ring) = match level {
@@ -206,7 +267,7 @@ impl Emit<'_> {
                         blur: t.metric(blur).to_px_f32(s),
                         offset: (0.0, t.metric(fall).to_px_f32(s)),
                         spread: 0.0,
-                        argb: premultiplied(t.colour(shadow)),
+                        argb: t.colour(shadow).to_argb(),
                     });
                 }
                 self.push(Prim::Quad {
@@ -221,7 +282,7 @@ impl Emit<'_> {
                         rect: r,
                         radius,
                         width: hairline(s),
-                        argb: premultiplied(t.colour(ring)),
+                        argb: t.colour(ring).to_argb(),
                     });
                 }
                 // a card's own `ring` (a focus ring) lies over its surface
@@ -276,7 +337,14 @@ impl Emit<'_> {
                     rect: r,
                     radius: t.metric(Token::RBtn).to_px_f32(s),
                     width: hairline(s),
-                    argb: t.colour(Token::Border).to_argb(),
+                    // the field that has the focus has the focus ring
+                    argb: t
+                        .colour(if self.focus == Some(b) {
+                            Token::Focus
+                        } else {
+                            Token::Border
+                        })
+                        .to_argb(),
                 });
                 let pad = Lp(PAD / 2.0).to_px(s).0;
                 match n.mods.hint.as_deref() {
@@ -453,7 +521,7 @@ impl Emit<'_> {
         let mut run = (*run).clone();
         run.x = r.x + inset;
         run.baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
-        run.color = premultiplied(self.theme.colour(colour));
+        run.color = self.theme.colour(colour).to_argb();
         run.clip = r.intersect(&clip);
         Ok(Some(Prim::Text { id, run }))
     }
@@ -473,7 +541,7 @@ impl Emit<'_> {
             id,
             at: (r.x + (r.w - size) / 2, r.y + (r.h - size) / 2),
             key,
-            tint: premultiplied(self.theme.colour(colour)),
+            tint: self.theme.colour(colour).to_argb(),
         });
     }
 }

@@ -719,6 +719,42 @@ max = 400.0
 doc = "The height of a line of a window title, in logical pixels."
 
 [[setting]]
+name = "font.display.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of page titles."
+
+[[setting]]
+name = "font.display.size"
+kind = "float"
+default = 20.0
+min = 4.0
+max = 200.0
+doc = "The size of page titles, in logical pixels."
+
+[[setting]]
+name = "font.display.weight"
+kind = "int"
+default = 650
+min = 100
+max = 900
+doc = "The weight of page titles, 100 to 900."
+
+[[setting]]
+name = "font.display.italic"
+kind = "bool"
+default = false
+doc = "Whether page titles are italic."
+
+[[setting]]
+name = "font.display.line-height"
+kind = "float"
+default = 28.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a page title, in logical pixels."
+
+[[setting]]
 name = "text.antialias"
 kind = "str"
 default = "auto"

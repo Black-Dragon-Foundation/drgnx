@@ -113,10 +113,19 @@ impl Recent {
         };
         let root = eitri::fs::canonicalize(b, root).map_err(villa::Error::from)?;
         let _turn = self.write.enter(b);
+        let rows = crate::start::after(&read(b, file)?, &root, MAX_RECENT);
+        write(b, file, &rows)
+    }
+
+    /// ROOT is no longer in the list (a root that is not in it changes nothing). ROOT is a root as the list holds it, so a
+    /// folder that is gone can be forgotten too.
+    pub fn forget(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        let _turn = self.write.enter(b);
         let mut rows = read(b, file)?;
-        rows.retain(|r| *r != root);
-        rows.insert(0, root);
-        rows.truncate(MAX_RECENT);
+        rows.retain(|r| r != root);
         write(b, file, &rows)
     }
 }
@@ -165,6 +174,27 @@ bod::command! {
 }
 
 bod::command! {
+    id: "project.forget-recent",
+    title: "Forget a recent project",
+    doc: "Take the recent project at INDEX (0 is the newest) out of the list. The folder is not touched; the project opens again from `project.open` and is then the newest.",
+    args: bod::ArgSpec {
+        args: vec![bod::Arg {
+            name: "index".into(),
+            kind: bod::ArgKind::Number,
+            required: true,
+            doc: "The place in the list of recent projects, 0 first.".into(),
+        }],
+    },
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, args| {
+        let index = args["index"].as_u64().ok_or_else(|| {
+            villa::Error::invalid("project.forget-recent needs an `index`, a whole number.")
+        })?;
+        action("forget", "index", json!(index))
+    },
+}
+
+bod::command! {
     id: "file.open",
     title: "Open a file",
     doc: "Open the file PATH, read only. Its project is the nearest folder above it with a `.git`, else its folder.",
@@ -180,6 +210,8 @@ pub enum Open {
     Path(PathBuf),
     /// The recent project at an index.
     Recent(usize),
+    /// Take the recent project at an index out of the list.
+    Forget(usize),
 }
 
 impl Open {
@@ -195,6 +227,11 @@ impl Open {
                 .and_then(|i| usize::try_from(i).ok())
                 .map(Open::Recent)
                 .ok_or_else(|| villa::Error::invalid("An open action names no index.")),
+            Some("forget") => v["index"]
+                .as_u64()
+                .and_then(|i| usize::try_from(i).ok())
+                .map(Open::Forget)
+                .ok_or_else(|| villa::Error::invalid("A forget action names no index.")),
             _ => Err(villa::Error::invalid("An open action names no kind.")),
         }
     }

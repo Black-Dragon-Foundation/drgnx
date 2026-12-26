@@ -59,5 +59,11 @@ path = "tests/nested.rs"
 name = "resources"
 path = "tests/resources.rs"
 
+# the generated bindings of tests/wit-variants name their module by a path from the crate root (`crate::g`): they work
+# only in a program whose root holds them
+[[test]]
+name = "variants"
+path = "tests/variants.rs"
+
 [lints]
 workspace = true

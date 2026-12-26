@@ -7,6 +7,7 @@
 - [Installing and updating](guide/update.md)
 - [drgnx's folders](guide/folders.md)
 - [Projects and files](guide/projects.md)
+- [The palette and quick open](guide/palette.md)
 - [Settings](guide/settings.md)
 - [Zoom](guide/zoom.md)
 - [Folding and colour](guide/folding.md)

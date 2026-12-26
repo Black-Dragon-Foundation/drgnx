@@ -72,6 +72,7 @@ impl LuauHost {
         let caller = Arc::new(RwLock::new(Caller {
             extension: extension.to_string(),
             origin: Origin::Extension(extension.to_string()),
+            host: crate::HostKind::Luau,
         }));
         let handles = Arc::new(Mutex::new(HandleTable::new(limits.handles)));
         crate::generated::install_luau(&lua, api, &caller, &handles, limits.max_list)

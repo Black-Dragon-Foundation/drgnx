@@ -41,6 +41,18 @@ impl Args {
         self
     }
 
+    /// An object whose type is known by name only (Luau's) as the next argument.
+    pub(crate) fn with_any_obj(mut self, o: AnyObj) -> Args {
+        self.0.push(Arg::Obj(o));
+        self
+    }
+
+    /// A collection whose type is known by name only (Luau's) as the next argument.
+    pub(crate) fn with_any_list(mut self, l: AnyList) -> Args {
+        self.0.push(Arg::List(l));
+        self
+    }
+
     /// Argument I as an object of type T.
     pub fn obj<T: Model>(&self, i: usize) -> villa::Result<Obj<T>> {
         match self.0.get(i) {
@@ -78,7 +90,7 @@ pub struct Placement {
     pub rect: LpRect,
 }
 
-type DocFn = Rc<dyn Fn(&mut Ui, &Args) -> villa::Result<()>>;
+pub(crate) type DocFn = Rc<dyn Fn(&mut Ui, &Args) -> villa::Result<()>>;
 
 /// A live instance: its document's name, its slab, its root block, where it is, its key path (the named states'
 /// path) and its arguments (a rebuild runs the document on them again).
@@ -108,6 +120,8 @@ pub struct Documents {
     pub(crate) text: crate::view::Texts,
     /// The states shared by every instance of a document (`Ui::state_shared`), kept across a rebuild.
     pub(crate) shared: crate::ui::Shared,
+    /// The agent API's subscriptions and the log of commands that ran (`crate::agent`).
+    pub(crate) agent: crate::agent::State,
 }
 
 impl Documents {
@@ -131,6 +145,11 @@ impl Documents {
         f: impl Fn(&mut Ui, &Args) -> villa::Result<()> + 'static,
     ) {
         self.docs.insert(Arc::from(name), Rc::new(f));
+    }
+
+    /// Document NAME is registered (a view that a host embeds is made).
+    pub fn has(&self, name: &str) -> bool {
+        self.docs.contains_key(name)
     }
 
     /// T's presentation and menu, from its `Present` impl.
@@ -213,6 +232,8 @@ impl Documents {
                 path,
                 parent: root,
                 shared: &mut self.shared,
+                docs: &self.docs,
+                depth: 0,
             };
             if let Err(err) = f(&mut ui, &args) {
                 tracing::warn!("the document `{name}` failed to build again: {err}");
@@ -288,6 +309,8 @@ impl Documents {
                 path: path.clone(),
                 parent: root,
                 shared: &mut self.shared,
+                docs: &self.docs,
+                depth: 0,
             };
             f(&mut ui, &args)
         };
@@ -468,12 +491,14 @@ impl Documents {
             path,
             parent: b,
             shared: &mut self.shared,
+            docs: &self.docs,
+            depth: 0,
         };
         f(&mut ui);
     }
 
     /// The document name of B's instance.
-    fn doc_of(&self, b: BlockId) -> Arc<str> {
+    pub(crate) fn doc_of(&self, b: BlockId) -> Arc<str> {
         self.tree
             .get(b)
             .and_then(|n| self.instance(n.key.instance))

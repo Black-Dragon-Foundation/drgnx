@@ -93,7 +93,52 @@ impl Documents {
         }
         // the placed children's positions, the canvases' shapes, and each view's focus, blink and decorations (a
         // formula whose reads did not change is not run)
+        // a block that asks for the focus (`autofocus`) takes it when the window has none: the topmost document's first one
+        if self.focused(window).is_none() {
+            let asking = mine
+                .iter()
+                .rev()
+                .flat_map(|r| self.tree.subtree(r.block))
+                .find(|b| {
+                    self.tree.get(*b).is_some_and(|n| n.mods.autofocus) && self.focusable(*b)
+                });
+            if let Some(b) = asking {
+                self.inp.focus.insert(window, b);
+            }
+        }
         let focus = self.focused(window);
+        // the selected row of each list: its block, and whether the list has the focus (the list itself, or a field of its
+        // group: the palette's field keeps the focus while Up and Down move the list's selection)
+        let focus_group = focus
+            .and_then(|f| self.tree.get(f))
+            .and_then(|n| n.mods.group.clone());
+        let mut selected: HashMap<BlockId, bool> = HashMap::new();
+        for r in &mine {
+            for b in self.tree.subtree(r.block) {
+                let Some(Kind::Each {
+                    windowed: true,
+                    items,
+                    list,
+                    ..
+                }) = self.tree.get(b).map(|n| &n.kind)
+                else {
+                    continue;
+                };
+                let group = self.tree.get(b).and_then(|n| n.mods.group.clone());
+                let has = focus == Some(b) || (group.is_some() && group == focus_group);
+                // a list that has the focus and no selection shows its first row as the selected one: Enter runs that row
+                // ([`Documents::activate`])
+                let Some(k) = self
+                    .selection(e, b)
+                    .or_else(|| if has { list.key_now(e, 0) } else { None })
+                else {
+                    continue;
+                };
+                if let Some((_, row)) = items.iter().find(|(key, _)| *key == k) {
+                    selected.insert(*row, has);
+                }
+            }
+        }
         let mut views: HashMap<BlockId, ViewIn> = HashMap::new();
         for r in &mine {
             for b in self.tree.subtree(r.block) {
@@ -145,6 +190,9 @@ impl Documents {
             text: &mut self.text,
             views: &views,
             drag: self.inp.drag.as_ref().and_then(|d| d.shape),
+            linked: &self.inp.linked,
+            focus,
+            selected: &selected,
         };
         let mut full = Rect::default();
         for r in &mine {

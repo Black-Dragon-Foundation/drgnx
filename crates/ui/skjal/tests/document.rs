@@ -275,7 +275,7 @@ fn undo_sends_and_returns_without_waiting() {
         )
         .expect("yours");
         assert_eq!(text(&d), "!!hello world");
-        let req = d.undo(ME, &port);
+        let req = d.undo(ME, &port).expect("the document has a stream");
         {
             let sent = skjal_lock(&port.undos);
             assert_eq!(sent.len(), 1, "the request was sent");

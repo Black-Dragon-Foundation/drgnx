@@ -1,0 +1,258 @@
+//! The folders a connection watches for the Explorer (`explorer/list` with `watch`).
+//!
+//! One owner: [`Dirs`] holds, per connection, the set of watched folders (one `eitri::watch` subscription each) and one
+//! thread; every change of the set goes through [`Dirs::set`] (one writer). A connection has an entry exactly while it
+//! watches a folder: the last folder taken off, or [`Dirs::gone`], ends the thread and the watches. The hub keeps
+//! nothing across a restart: a connection comes back by listing its open folders again.
+//!
+//! The thread hears the watches, waits until a burst of changes settles, then tells the connection each watched
+//! folder that changed, once. The editor lists the folder again.
+
+use super::{Tell, invalid};
+use eitri::watch::{Event, Kinds, Spec, Watch, watch_with};
+use runstav::wire::Error;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// A burst of changes is told once no change came for this long ...
+const SETTLE: Duration = Duration::from_millis(30);
+/// ... or this long after its first change, whichever comes first.
+const SETTLE_MAX: Duration = Duration::from_millis(100);
+
+/// The changes of a folder that matter: the listing shows names only, so a change of a file's data is not asked for.
+const NAMES: Kinds = Kinds::CREATE
+    .union(Kinds::MOVED_IN)
+    .union(Kinds::MOVED_OUT)
+    .union(Kinds::REMOVE)
+    .union(Kinds::REMOVE_SELF);
+
+/// What a connection's thread hears.
+enum Heard {
+    Changed(PathBuf),
+    /// The OS lost events: every watched folder may have changed.
+    Rescan,
+    Stop,
+}
+
+/// The folders a connection watches now, by the names it asked with.
+type Watched = Mutex<HashMap<PathBuf, Watch>>;
+
+struct Conn {
+    watched: Arc<Watched>,
+    tx: Sender<Heard>,
+}
+
+/// The folders each connection watches.
+#[derive(Clone)]
+pub struct Dirs {
+    conns: Arc<Mutex<BTreeMap<u64, Conn>>>,
+    /// What a watch does when a folder changed.
+    tell: Tell,
+}
+
+impl Dirs {
+    /// The hub's watches: a change of a watched folder is one change of the bus store `explorer` (instance INSTANCE, made
+    /// for this run of the hub), which names the folder; every editor that follows the store hears it.
+    pub fn publishing(bus: &straumr::Bus, instance: String) -> Dirs {
+        let owner = straumr::Volatile::new(bus, "explorer", instance);
+        Dirs::telling(Arc::new(move |dir: &Path| {
+            owner.transition(straumr::Delta::Folders {
+                dirs: BTreeSet::from([dir.to_string_lossy().into_owned()]),
+            });
+        }))
+    }
+
+    /// Watches that do TELL when a folder changed.
+    pub fn telling(tell: Tell) -> Dirs {
+        Dirs {
+            conns: Arc::default(),
+            tell,
+        }
+    }
+
+    /// CONN watches DIR from now (ON), or no longer does. A folder that cannot be watched is an error and stays out.
+    pub(crate) fn set(
+        &self,
+        b: &saman::Blocking,
+        conn: u64,
+        dir: PathBuf,
+        on: bool,
+    ) -> Result<(), Error> {
+        // the folder's true name where a link above it makes it differ: read before any lock is held
+        let true_name = if on {
+            eitri::fs::canonicalize(b, &dir).ok().filter(|t| *t != dir)
+        } else {
+            None
+        };
+        let mut conns = saman::lock(&self.conns);
+        let c = match conns.entry(conn) {
+            Entry::Occupied(o) => o.into_mut(),
+            Entry::Vacant(_) if !on => return Ok(()),
+            Entry::Vacant(v) => v.insert(start(&self.tell)?),
+        };
+        let (result, empty) = {
+            let mut g = saman::lock(&c.watched);
+            let result = if on {
+                add(&mut g, &c.tx, dir, true_name)
+            } else {
+                g.remove(&dir);
+                Ok(())
+            };
+            (result, g.is_empty())
+        };
+        if empty && let Some(c) = conns.remove(&conn) {
+            end(&c);
+        }
+        result
+    }
+
+    /// CONN is gone: its watch ends.
+    pub(crate) fn gone(&self, conn: u64) {
+        if let Some(c) = saman::lock(&self.conns).remove(&conn) {
+            end(&c);
+        }
+    }
+
+    /// The folders CONN watches.
+    #[cfg(test)]
+    pub(super) fn watched(&self, conn: u64) -> Vec<PathBuf> {
+        saman::lock(&self.conns)
+            .get(&conn)
+            .map(|c| saman::lock(&c.watched).keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// How many connections have a watch.
+    #[cfg(test)]
+    pub(super) fn conns(&self) -> usize {
+        saman::lock(&self.conns).len()
+    }
+}
+
+/// A connection's first watch: the thread that tells.
+fn start(tell: &Tell) -> Result<Conn, Error> {
+    let (tx, rx) = channel();
+    let watched: Arc<Watched> = Arc::default();
+    let (heard, tell) = (watched.clone(), tell.clone());
+    saman::spawn_thread("explorer-watch", move |b| run(b, &rx, &heard, &tell))
+        .map_err(|e| invalid("watch", e.message()))?;
+    Ok(Conn { watched, tx })
+}
+
+/// End a connection's thread and drop its watches.
+fn end(c: &Conn) {
+    saman::lock(&c.watched).clear();
+    annall::done(c.tx.send(Heard::Stop), "tx send");
+}
+
+fn add(
+    g: &mut HashMap<PathBuf, Watch>,
+    tx: &Sender<Heard>,
+    dir: PathBuf,
+    true_name: Option<PathBuf>,
+) -> Result<(), Error> {
+    if g.contains_key(&dir) {
+        return Ok(());
+    }
+    // the folder is watched by its true name, and an event is told by the name the connection asked with
+    let real = true_name.unwrap_or_else(|| dir.clone());
+    let spec = Spec {
+        path: real.clone(),
+        kinds: NAMES,
+        recursive: false,
+    };
+    let (tx, asked) = (tx.clone(), dir.clone());
+    let watch = watch_with(spec, move |e: Event| {
+        let heard = if e.kinds.intersects(Kinds::OVERFLOW) {
+            Heard::Rescan
+        } else {
+            Heard::Changed(as_asked(&real, &asked, e.path))
+        };
+        // a watch that is being dropped may still tell its last event to a thread that ended
+        if tx.send(heard).is_err() {
+            tracing::debug!("an explorer watch ended");
+        }
+    })
+    .map_err(|e| {
+        invalid(
+            "dir",
+            &format!("this folder cannot be watched: {}", e.message()),
+        )
+    })?;
+    g.insert(dir, watch);
+    Ok(())
+}
+
+/// The folders a burst changed, by the names the connection asked with.
+#[derive(Default)]
+struct Burst {
+    dirty: HashSet<PathBuf>,
+    all: bool,
+}
+
+impl Burst {
+    /// Take H into the burst; false when the thread is to end.
+    fn hear(&mut self, h: Heard) -> bool {
+        match h {
+            Heard::Changed(p) => {
+                if let Some(parent) = p.parent() {
+                    self.dirty.insert(parent.to_path_buf());
+                }
+                self.dirty.insert(p);
+            }
+            Heard::Rescan => self.all = true,
+            Heard::Stop => return false,
+        }
+        true
+    }
+}
+
+/// P, a path under the folder REAL, under the name ASKED.
+fn as_asked(real: &Path, asked: &Path, p: PathBuf) -> PathBuf {
+    match p.strip_prefix(real) {
+        Ok(rest) if rest.as_os_str().is_empty() => asked.to_path_buf(),
+        Ok(rest) => asked.join(rest),
+        Err(_) => p,
+    }
+}
+
+/// The thread: wait for a change, let the burst settle, tell each watched folder it changed. Ends on `Stop` or when its
+/// owner is gone.
+fn run(b: &saman::Blocking, rx: &Receiver<Heard>, watched: &Watched, tell: &Tell) {
+    loop {
+        let Ok(first) = saman::recv(b, rx) else {
+            return;
+        };
+        let mut burst = Burst::default();
+        if !burst.hear(first) {
+            return;
+        }
+        // the watcher's thread waits for the file system, outside the hub: real time, whatever clock the hub runs on
+        let end = crate::clock::real_now() + SETTLE_MAX;
+        loop {
+            let left = end.saturating_duration_since(crate::clock::real_now());
+            if left.is_zero() {
+                break;
+            }
+            match saman::recv_timeout(b, rx, SETTLE.min(left)) {
+                Ok(h) => {
+                    if !burst.hear(h) {
+                        return;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+        let dirs: Vec<PathBuf> = saman::lock(watched).keys().cloned().collect();
+        for d in dirs {
+            if burst.all || burst.dirty.contains(&d) {
+                tell(&d);
+            }
+        }
+    }
+}

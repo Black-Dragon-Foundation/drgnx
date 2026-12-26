@@ -62,5 +62,22 @@ fn generate(b: &saman::Blocking) -> villa::Result<()> {
                 .with_detail(format!("{e:?}"))
         },
     )?;
+    // a fourth, for variants with a resource (tests/variants.rs)
+    annall::cli_out("cargo::rerun-if-changed=tests/wit-variants")?;
+    let var = mal_gen::Options {
+        generated: "crate::g".into(),
+        bindings: "crate::b".into(),
+        state: "crate::S<A>".into(),
+        api_field: "api".into(),
+        global: "var".into(),
+        caller: "crate::C".into(),
+    };
+    let out = mal_gen::generate(Path::new("tests/wit-variants"), "w", &var)?;
+    eitri::replace_file(b, &Path::new(&dir).join("var_gen.rs"), out.rust.as_bytes()).map_err(
+        |e| {
+            villa::Error::io("The variant test bindings could not be written.")
+                .with_detail(format!("{e:?}"))
+        },
+    )?;
     Ok(())
 }

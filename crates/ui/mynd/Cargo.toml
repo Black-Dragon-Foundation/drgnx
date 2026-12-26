@@ -78,6 +78,21 @@ path = "tests/present.rs"
 name = "spatial"
 path = "tests/spatial.rs"
 
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "agent"
+path = "tests/agent.rs"
+
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "markup"
+path = "tests/markup.rs"
+
+# gives the shared common::File its own `impl Present` (a trait has one impl per type in a program)
+[[test]]
+name = "why"
+path = "tests/why.rs"
+
 # The measured gates (spec §17): each writes a vag::Report and exits 1 on a missed bar
 [[bench]]
 name = "ui_keystroke_100k"
@@ -97,6 +112,14 @@ harness = false
 
 [[bench]]
 name = "mynd_lua_cells"
+harness = false
+
+[[bench]]
+name = "ui_stream_tokens"
+harness = false
+
+[[bench]]
+name = "ui_hour"
 harness = false
 
 [lints]

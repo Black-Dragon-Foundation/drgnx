@@ -1181,6 +1181,14 @@ limit (`amount` in a `Unit`).
     asker's own; another agent's or outside agent's tx is refused. The hub's tx may name any agent as the asker (it
     relays the agent it serves). The card changes nothing by itself.
   - Both rows are in `OUTSIDE_NEVER`: an outside agent never accepts and never changes a level.
+- **The UI's agent API** (two rows; the tool `work op=ui_call`, `ratatoskr::ui_agent`, [the agent API](ui.md)):
+  - `ui.read` gates `ui.panes`, `ui.read`, `ui.subscribe`, `ui.poll` and `ui.unsubscribe`: Ask in every column under
+    Cautious; Allow for a manager and a worker (Ask for chat) under Balanced; Allow everywhere under Autonomous.
+  - `ui.run` gates `ui.commands` and `ui.run`, the commands of an object that the agent may run: Never under Cautious;
+    Ask for a manager and a worker under Balanced; Allow for them under Autonomous; Never for a chat. It is in
+    `OUTSIDE_ASK_AT_MOST`: an outside agent gets at most an Ask.
+  - A call that the row allows reaches the editor with the grant `*` (every command the editor offers for the object);
+    one that it does not is refused with the matrix's reason, or waits on its card.
 
 Tests: `cargo test -p norn matrix` (the Balanced table cell by cell, the browser rows in every preset, the Ask cap
 in every layer, combination, overrides, narrowing as a property test and for the browser rows, units, time presets).

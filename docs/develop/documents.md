@@ -99,6 +99,34 @@ both edit through it, and neither waits on the other's thread.
   `DocStore::sync_journals` takes the journals' handles under the lock and waits for the disk off it. A new store is a
   new instance on its bus, so a follower of an earlier one resyncs once.
 
+## The document state
+
+A document's state is one enum, `skjal::DocState`, in one place: the `Document`. Its one pure function is
+`DocState::next(&DocEvent)`; its one writer is `Document::transition` (the store's is `DocStore::transition`, under the
+lock). A constructor gives the first state; nothing else assigns it. An event that a state does not take is
+`Kind::Refused`, names the state, and changes nothing (and publishes no version).
+
+| State | Data | Moves on |
+|---|---|---|
+| `Opening` | the path | `Loaded` gives `Clean` or `ReadOnly`; `Restored` gives `Clean`, `Dirty` or `Conflicted` |
+| `Clean` | `v`: the last event the file holds | `Edited` gives `Dirty`; `SaveStarted` gives `Saving`; `DiskChanged` of a gone file gives `Conflicted` |
+| `Dirty` | `since`: the first unsaved event | `SaveStarted` gives `Saving`; `DiskChanged` gives `Conflicted` |
+| `Saving` | `since`, `upto` (the event the save reaches), `edited` (the first edit made meanwhile) | `Saved` gives `Clean`, or `Dirty` since `edited`; `SaveFailed` gives `Conflicted` |
+| `Conflicted` | `why` (`OutsideChange` or `SaveFailed{kind}`), `since` | `Reloaded` gives `Clean`; `KeepMine` gives `Dirty`; `SaveStarted` retries |
+| `ReadOnly` | `why` (`Mapped`, `Perm`, `Large`) | refuses `Edited` and `SaveStarted` |
+| `Closed` | `why` (`User`, `OpenFailed`, `Deleted`) | ends: it takes no event |
+
+`Close` works from every state but `Closed`. Every edit path (`edit`, `stage` and `commit`, `apply_remote`) goes through
+the state, so an edit and its state change are one step. `Document::save_job` is the `SaveStarted` event; `saved` and
+`save_failed` end the save. The store publishes one version of `docs` for each change of state, so a view of the state
+(a tab's dot, the status line) follows the bus. A failed save posts one notice.
+
+**Restart.** The journal is the story: `Document::restore` gives `Dirty` since the first unsaved event, and `Clean`
+when nothing is unsaved. A save, a conflict and a close are not kept: after a restart a document that was `Saving` or
+`Conflicted` with unsaved events is `Dirty`, and one with none is `Clean`. A property test (`doc_state_rules_hold_over_random_events_and_restarts`)
+runs random edits, saves, failures, outside changes, restarts and closes. `Document::undo` with no stream is
+`Unavailable`, with a reason, not a silent nothing.
+
 ## Event numbers
 
 The hub drops an event whose `(writer, seq)` its stream already has, so two documents of one writer must not draw the same

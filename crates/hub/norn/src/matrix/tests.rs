@@ -67,7 +67,9 @@ fn balanced_is_the_mockups_table() {
         (StreamAccept, [Ask, Never, Never]),
         (AcceptLevelChange, [Never, Never, Never]),
     ];
-    assert_eq!(p.cells.len(), 41 * 3);
+    // the table above is the 41 rows before the two UI rows, which have their own test
+    assert_eq!(p.cells.len(), Action::ALL.len() * 3);
+    assert_eq!(Action::ALL.len(), 41 + 2);
     for (a, vs) in rows {
         for (r, want) in [Role::Manager, Role::Worker, Role::Chat]
             .into_iter()
@@ -117,7 +119,7 @@ fn browser_rows_per_preset() {
             assert_eq!(decide(&eff(&[&m], &who(r)), a, None), want);
         }
     }
-    assert_eq!(Action::ALL.len(), 41);
+    assert_eq!(Action::ALL.len(), 43);
     let at = |a| Action::ALL.iter().position(|x| *x == a).unwrap();
     assert_eq!(
         (at(Browser), at(BrowserWeb), at(BrowserPrivate)),
@@ -748,10 +750,43 @@ fn debug_rows_per_preset() {
     }
 }
 
+/// The UI's agent API rows: reading the panes asks under Cautious and is allowed otherwise (a chat asks under Balanced);
+/// running a command of an object is never under Cautious, asked under Balanced and allowed to a manager and a worker
+/// under Autonomous; a chat never runs one. The ids are the wire's.
+#[test]
+fn the_ui_rows_follow_their_presets() {
+    use Action::{UiRead, UiRun};
+    use Verdict::*;
+    let table = [
+        (UiRead, Preset::Cautious, [Ask, Ask, Ask]),
+        (UiRead, Preset::Balanced, [Allow, Allow, Ask]),
+        (UiRead, Preset::Autonomous, [Allow, Allow, Allow]),
+        (UiRun, Preset::Cautious, [Never, Never, Never]),
+        (UiRun, Preset::Balanced, [Ask, Ask, Never]),
+        (UiRun, Preset::Autonomous, [Allow, Allow, Never]),
+    ];
+    for (a, p, vs) in table {
+        let m = preset(p);
+        for (r, want) in [Role::Manager, Role::Worker, Role::Chat]
+            .into_iter()
+            .zip(vs)
+        {
+            let c = m.cells[&(a, Column::Role(r))];
+            assert_eq!((c.verdict, c.limit), (want, None), "{} {p:?} {r:?}", a.id());
+            assert_eq!(decide(&eff(&[&m], &who(r)), a, None), want);
+        }
+    }
+    for (a, id) in [(UiRead, "ui.read"), (UiRun, "ui.run")] {
+        assert_eq!(a.id(), id);
+        assert_eq!(Action::from_id(id), Some(a));
+    }
+}
+
 /// The rows an outside agent's cells take from the matrix as they are (the others are [`OUTSIDE_NEVER`] or
 /// [`OUTSIDE_ASK_AT_MOST`]): a new action fails [`every_action_is_classified_for_outside_agents`] until it is placed
 /// in one list or the other.
-const OUTSIDE_BY_MATRIX: [Action; 14] = [
+const OUTSIDE_BY_MATRIX: [Action; 15] = [
+    Action::UiRead,
     Action::GraphChange,
     Action::CodeRead,
     Action::CodeEdit,
@@ -776,7 +811,8 @@ const MUST_NEVER: [Action; 3] = [
 ];
 
 /// What an outside agent gets at most as an Ask (a card), written out here as the design lists it.
-const MUST_ASK: [Action; 24] = [
+const MUST_ASK: [Action; 25] = [
+    Action::UiRun,
     Action::JobMove,
     Action::JobForce,
     Action::JobSendMode,

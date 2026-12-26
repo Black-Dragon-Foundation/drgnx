@@ -1929,7 +1929,7 @@ mod tools {
                 ..ToolSets::default()
             })
             .len(),
-            43
+            44
         );
     }
 
@@ -1940,7 +1940,7 @@ mod tools {
             tracker: false,
             debug: true,
         });
-        assert_eq!(off.len(), 37);
+        assert_eq!(off.len(), 38);
         for name in [
             "settings_get",
             "settings_change",

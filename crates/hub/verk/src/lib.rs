@@ -47,6 +47,7 @@ pub mod surface;
 pub mod table;
 pub mod tracker;
 pub mod tx;
+pub mod ui;
 
 pub use tracker::{ToolSets, tools_for};
 
@@ -150,6 +151,20 @@ pub trait Hub: Send + Sync {
         _root: Option<String>,
     ) -> BoxFuture<'_, Option<Vec<serde_json::Value>>> {
         Box::pin(async { None })
+    }
+
+    /// The agent API of the UI: session SID's call of the UI command COMMAND with ARGS. The hub checks the matrix's
+    /// `ui.read` or `ui.run` row for the session, sends the call to the editor the session is attached to and waits at
+    /// most WAIT for its answer. The editor's result, or the reason it has none: a refusal, no editor attached, no
+    /// answer in time. The default (a hub with no editor link): no editor.
+    fn ui_call(
+        &self,
+        _sid: &str,
+        _command: String,
+        _args: serde_json::Value,
+        _wait: std::time::Duration,
+    ) -> BoxFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async { Err(crate::ui::NO_EDITOR.to_string()) })
     }
 
     /// A view proposal (Task 14b): ID read (`accept` none) or decided; SESSION is the agent asking.  The answer is
@@ -559,6 +574,7 @@ pub fn tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
     all.extend(code::tools());
     all.extend(change::tools());
     all.extend(tx::tools());
+    all.extend(ui::tools());
     all
 }
 

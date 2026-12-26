@@ -20,6 +20,14 @@ pub enum Msg {
     Saved,
     /// The link's state changed (`erindi::Hub::watch_state`): the UI thread reads it again.
     Hub,
+    /// The hub listed a folder of the Explorer (`app::explorer`): the UI thread's Explorer takes the answer.
+    Listed(Box<crate::explorer::Told>),
+    /// The bus store `explorer` says these folders changed: each that is listed is listed again.
+    Folders(Vec<String>),
+    /// The bus store `explorer` could not say what changed: every listed folder is listed again.
+    FoldersResync,
+    /// The hub's status was read once the link was ready (`app::embedder`): the embedder it names, none when it names none.
+    Embedder(Box<Option<runstav::methods::hub::EmbedderStatus>>),
 }
 
 /// The hub, the pool and the way to the UI thread. Cheap to clone.

@@ -1,0 +1,13 @@
+# ui_idle: three phases of 60 s each, the editor's wakeups at most 0 in each (plan Task 18).
+{"cmd": "focus", "surface": "toplevel"}
+{"wait_frames": 120}
+{"measure": "wakeups", "secs": 60}
+{"expect": {"measure": "wakeups", "at_most": 0}}
+{"cmd": "focus", "surface": null}
+{"wait_frames": 120}
+{"measure": "wakeups", "secs": 60}
+{"expect": {"measure": "wakeups", "at_most": 0}}
+{"cmd": "occlude"}
+{"wait_frames": 120}
+{"measure": "wakeups", "secs": 60}
+{"expect": {"measure": "wakeups", "at_most": 0}}

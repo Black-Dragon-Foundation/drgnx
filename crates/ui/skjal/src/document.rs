@@ -15,6 +15,7 @@ use vefr::{Buffer, Edit, Stamp, WriterKey};
 
 use crate::port::{ReqId, StreamPort, UndoScope};
 use crate::seq::SeqSpace;
+use crate::state::{DocEvent, DocState, ReadOnlyWhy};
 
 /// The settings key a document's language is saved under (`Level::Document`).
 pub const LANGUAGE_KEY: &str = "language";
@@ -118,7 +119,8 @@ pub struct Document {
     pub stream_name: Option<String>,
     pub binding: Option<PathBuf>,
     pub language: LanguageId,
-    pub read_only: bool,
+    /// The one state; only [`Document::transition`] moves it (a constructor gives the first one).
+    state: DocState,
     buffer: Buffer,
     /// Shared with a [`JournalSync`], so a wait for the disk is made off the document set's lock.
     journal: Option<Arc<Journal>>,
@@ -277,7 +279,7 @@ impl Document {
             stream_name: None,
             binding: Some(path.to_path_buf()),
             language: LanguageId::detect(path),
-            read_only,
+            state: DocState::loaded(read_only.then_some(ReadOnlyWhy::Mapped)),
             buffer,
             journal: None,
             journal_root: None,
@@ -297,7 +299,7 @@ impl Document {
             stream_name: None,
             binding: None,
             language: LanguageId("text".to_string()),
-            read_only: false,
+            state: DocState::loaded(None),
             buffer: Buffer::from_bytes(b""),
             journal: None,
             journal_root: None,
@@ -311,10 +313,11 @@ impl Document {
 
     /// What a save writes, taken now: the document's file and text. `Refused` on a read-only document, `Invalid` on one
     /// with no file. The job is `Send`: run it on any thread (`SaveJob::run`), then hand its receipt to [`Self::saved`].
-    pub fn save_job(&self) -> villa::Result<SaveJob> {
-        if self.read_only {
-            return Err(villa::Error::refused("This document is read-only."));
-        }
+    pub fn save_job(&mut self) -> villa::Result<SaveJob> {
+        // the state decides first: a read-only, closed or already saving document is refused here
+        let next = self.state.next(&DocEvent::SaveStarted {
+            upto: self.last_journaled,
+        })?;
         let Some(path) = self.binding.clone() else {
             return Err(villa::Error::invalid(
                 "This document has no file to save to.",
@@ -327,6 +330,7 @@ impl Document {
         let (doc, upto, seqs) = (self.id, self.last_journaled, self.seqs_list());
         // a document that was never edited has no journal open, and nothing of it to save a point in
         let journal = self.journal.clone();
+        self.state = next;
         Ok(SaveJob {
             doc,
             path,
@@ -335,6 +339,12 @@ impl Document {
             seqs,
             journal,
         })
+    }
+
+    /// The save did not reach the file: the document is `Conflicted` with the failure's kind (its unsaved events stay in
+    /// the journal).
+    pub fn save_failed(&mut self, kind: villa::Kind) -> villa::Result<()> {
+        self.transition(DocEvent::SaveFailed { kind }).map(|_| ())
     }
 
     /// Each writer's next event number, as a journal record holds them.
@@ -350,19 +360,31 @@ impl Document {
         if receipt.doc != self.id {
             return Err(villa::Error::invalid("This save is of another document."));
         }
-        Ok(())
+        self.transition(DocEvent::Saved).map(|_| ())
     }
 
     /// The save for a caller that may wait on the disk (a test, a command line): the job, run here, then its receipt.
     pub fn save(&mut self, b: &saman::Blocking) -> villa::Result<()> {
-        let receipt = self.save_job()?.run(b)?;
-        self.saved(receipt)
+        let job = self.save_job()?;
+        match job.run(b) {
+            Ok(receipt) => self.saved(receipt),
+            Err(e) => {
+                self.save_failed(e.kind())?;
+                Err(e)
+            }
+        }
     }
 
     /// [`Self::save`], and the job asks `port` how far the hub has taken the journal ([`SaveJob::run_on`]).
     pub fn save_on(&mut self, b: &saman::Blocking, port: &dyn StreamPort) -> villa::Result<()> {
-        let receipt = self.save_job()?.run_on(b, port)?;
-        self.saved(receipt)
+        let job = self.save_job()?;
+        match job.run_on(b, port) {
+            Ok(receipt) => self.saved(receipt),
+            Err(e) => {
+                self.save_failed(e.kind())?;
+                Err(e)
+            }
+        }
     }
 
     /// A scratch document of USER: untitled, in the user's own stream (`scratch:<user>`), so it survives a restart and
@@ -412,6 +434,14 @@ impl Document {
             d.writers.insert(*w);
         }
         d.last_journaled = unsaved.events.last().map(|e| e.id);
+        // the one restart story: unsaved events in the journal make the document dirty since the first of them
+        d.state = DocState::Opening {
+            path: binding.map(Path::to_path_buf),
+        };
+        d.transition(DocEvent::Restored {
+            unsaved: unsaved.events.first().map(|e| e.id),
+            outside: None,
+        })?;
         // opened now, not at the first edit: a save job takes the handle (`save_job` cannot open it), and the replayed
         // events still need their save point
         d.journal(b)?;
@@ -500,9 +530,7 @@ impl Document {
 
     /// The edits `e` is made of, each one event: the delete, then the insert. `Refused` on a read-only document.
     pub fn pieces(&self, e: Edit) -> villa::Result<Vec<Edit>> {
-        if self.read_only {
-            return Err(villa::Error::refused("This document is read-only."));
-        }
+        self.state.editable()?;
         let mut out = Vec::new();
         if e.del > 0 {
             out.push(Edit {
@@ -553,6 +581,7 @@ impl Document {
     /// [`Document::commit`]s. One caller at a time stages and commits for one writer: the number is drawn here and
     /// taken there.
     pub fn stage(&self, by: WriterId, e: Edit) -> villa::Result<Staged> {
+        self.state.editable()?;
         self.check_range(&e)?;
         let seq = self.space.next(by);
         let event = self.event_for(by, seq, &e);
@@ -571,8 +600,7 @@ impl Document {
             },
         )?;
         self.space.raise(by, seq + 1);
-        self.took(by, event.id);
-        Ok(())
+        self.took(by, event.id)
     }
 
     /// The event of the edit `e` (a delete or an insert, from [`Document::pieces`]) with number `seq` by `by`.
@@ -601,10 +629,12 @@ impl Document {
     }
 
     /// The document took the event `id` by `by` as its own latest.
-    fn took(&mut self, by: WriterId, id: EventId) {
+    /// The state sees the edit (`Edited`) in the same step.
+    fn took(&mut self, by: WriterId, id: EventId) -> villa::Result<()> {
         self.writers.insert(by);
         self.version = Version(vec![id]);
         self.last_journaled = Some(id);
+        self.transition(DocEvent::Edited { id }).map(|_| ())
     }
 
     /// The edit `e` is inside the text: the buffer would take it.
@@ -623,6 +653,7 @@ impl Document {
     /// queued in the journal, and only then do the buffer, the writer's number, the version and the save point's event
     /// change. A journal that refuses the event leaves the document as it was.
     fn edit_one(&mut self, b: &saman::Blocking, by: WriterId, e: Edit) -> villa::Result<()> {
+        self.state.editable()?;
         self.check_range(&e)?;
         // the journal opens first, before the turn: the open seeds the numbers from every journal under the root, and the
         // seed takes the space's turn itself
@@ -646,8 +677,7 @@ impl Document {
         )?;
         space.raise(by, seq + 1);
         drop(turn);
-        self.took(by, ev.id);
-        Ok(())
+        self.took(by, ev.id)
     }
 
     /// Applies events from the bus: others' changes (positions are against this document's text now, as the hub
@@ -664,6 +694,10 @@ impl Document {
             }
             self.apply_event(ev)?;
             self.last_journaled = Some(ev.id);
+            // a remote edit is an edit too; a read-only document takes the text and keeps its state
+            if self.state.editable().is_ok() {
+                self.transition(DocEvent::Edited { id: ev.id })?;
+            }
         }
         Ok(())
     }
@@ -704,15 +738,35 @@ impl Document {
         Ok(())
     }
 
+    /// The document's state.
+    pub fn state(&self) -> &DocState {
+        &self.state
+    }
+
+    /// The one writer of the state: EV moves it, or is refused (`Kind::Refused`) and the state stays.
+    pub fn transition(&mut self, ev: DocEvent) -> villa::Result<&DocState> {
+        self.state = self.state.next(&ev)?;
+        Ok(&self.state)
+    }
+
+    /// Whether the document refuses edits.
+    pub fn read_only(&self) -> bool {
+        matches!(self.state, DocState::ReadOnly { .. })
+    }
+
     /// Asks the hub to undo `by`'s latest change; returns at once. The inverse events come back through
-    /// `apply_remote`. Without a stream (the document has not joined one yet) nothing is sent.
-    pub fn undo(&mut self, by: WriterId, port: &dyn StreamPort) -> ReqId {
+    /// `apply_remote`. Without a stream (the document has not joined one yet) nothing is sent, and the answer says why:
+    /// `Unavailable`.
+    pub fn undo(&mut self, by: WriterId, port: &dyn StreamPort) -> villa::Result<ReqId> {
+        let Some(stream) = self.stream else {
+            return Err(villa::Error::unavailable(
+                "This document has not joined a stream yet, so there is nothing to undo.",
+            ));
+        };
         let req = ReqId(self.next_req);
         self.next_req += 1;
-        if let Some(stream) = self.stream {
-            port.undo(stream, by, UndoScope::Last, req);
-        }
-        req
+        port.undo(stream, by, UndoScope::Last, req);
+        Ok(req)
     }
 }
 

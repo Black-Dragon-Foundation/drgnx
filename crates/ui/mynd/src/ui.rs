@@ -37,7 +37,14 @@ pub struct Ui<'a> {
     pub(crate) path: Arc<[u32]>,
     pub(crate) parent: BlockId,
     pub(crate) shared: &'a mut Shared,
+    /// The documents by name, for [`Ui::embed`].
+    pub(crate) docs: &'a std::collections::HashMap<Arc<str>, crate::host::DocFn>,
+    /// How many documents embed this one (a document that embeds itself fails at [`MAX_EMBED`]).
+    pub(crate) depth: u8,
 }
+
+/// How deep documents embed one another.
+const MAX_EMBED: u8 = 8;
 
 /// A block just built: its modifiers are set through this.
 pub struct BlockRef<'b> {
@@ -123,6 +130,14 @@ impl BlockRef<'_> {
     /// The block's ring: a colour token (one hairline).
     pub fn ring(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.ring = Some(colour))
+    }
+    /// The block takes the window's focus at the first frame where the window has none: the first action of a page.
+    pub fn autofocus(&mut self) -> &mut Self {
+        self.mods(|m| m.autofocus = true)
+    }
+    /// A ring in the block's own colour, only where the theme has rings of that kind (`rings = "current"`).
+    pub fn ring_current(&mut self) -> &mut Self {
+        self.mods(|m| m.ring_current = true)
     }
     /// The corner radius of the block's surface and ring: a metric token.
     pub fn round(&mut self, radius: mot::Token) -> &mut Self {
@@ -250,6 +265,29 @@ impl<'a> Ui<'a> {
         })
     }
 
+    /// A key as its cap (the look's `kbd`/`.k`: the key's name in subtle caption text, a hairline in `border-strong` around
+    /// it, the chip radius, 5 and 2 logical px of room).
+    pub fn keycap(&mut self, key: &str) -> BlockRef<'_> {
+        let key = key.to_string();
+        self.keycap_of(move |_| key.clone())
+    }
+
+    /// A key as its cap, with the key's name that F computes (a row's chord, which a rebind changes).
+    pub fn keycap_of(&mut self, f: impl Fn(&Rd) -> String + 'static) -> BlockRef<'_> {
+        let mut b = self.row(move |ui| {
+            ui.text(f).style(Style::Subtle);
+        });
+        b.pad(crate::block::Pad {
+            left: 5.0,
+            top: 2.0,
+            right: 5.0,
+            bottom: 2.0,
+        })
+        .ring(mot::Token::BorderStrong)
+        .round(mot::Token::RChip);
+        b
+    }
+
     pub fn heading(&mut self, f: impl Fn(&Rd) -> String + 'static) -> BlockRef<'_> {
         let v = self.formula(f);
         let mut b = self.add(Kind::Text { v, heading: true });
@@ -327,6 +365,30 @@ impl<'a> Ui<'a> {
 
     pub fn card(&mut self, level: Level, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         self.track(Kind::Card(level), f)
+    }
+
+    /// The blocks of the document NAME, built here: it is the host of another document (a dock or a pane shows a view).
+    /// Its cells and named states are this document's, at this place in its tree. A name no document has, or documents
+    /// that embed one another more than eight deep, is an error.
+    pub fn embed(&mut self, name: &str) -> villa::Result<()> {
+        self.embed_with(name, &crate::host::Args::new())
+    }
+
+    /// [`Ui::embed`] with ARGS: the embedded document's arguments, as `Documents::open` gives them (a view over a model
+    /// that its host holds). An argument of the wrong type is the embedded document's own error.
+    pub fn embed_with(&mut self, name: &str, args: &crate::host::Args) -> villa::Result<()> {
+        let f = self.docs.get(name).cloned().ok_or_else(|| {
+            villa::Error::not_found(format!("There is no document `{name}` to embed."))
+        })?;
+        if self.depth >= MAX_EMBED {
+            return Err(villa::Error::invalid(format!(
+                "The document `{name}` is embedded more than {MAX_EMBED} deep: a document embeds itself."
+            )));
+        }
+        self.depth += 1;
+        let built = f(self, args);
+        self.depth -= 1;
+        built
     }
 
     /// Room that takes what its track has left.
