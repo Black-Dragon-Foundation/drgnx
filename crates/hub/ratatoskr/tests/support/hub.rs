@@ -378,6 +378,8 @@ impl Drop for Hub {
             saman::unwinding(|b| {
                 hung_evidence(b, &self.root, &self.stderr, &self.stalls, self.pid)
             });
+        }
+        if self.exited().is_none() {
             unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
         }
         if !std::thread::panicking() {
