@@ -34,6 +34,27 @@ pub(super) fn block<F: Future>(fut: F) -> F::Output {
     panic!("the queue's owner did not answer within 30 s");
 }
 
+/// What a test's settle waits for ([`Msg::Settle`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Upto {
+    /// The owner took the messages.
+    Taken,
+    /// The file work that they asked for has ended too, and its result is in the mailbox. No pass is made for it.
+    Files,
+    /// The pass that they asked for is made too, and its output is sent.
+    Pass,
+}
+
+impl Ticked {
+    /// This output, then LATER's.
+    fn and(mut self, later: Ticked) -> Ticked {
+        self.starts.extend(later.starts);
+        self.outcomes.extend(later.outcomes);
+        self.evict.extend(later.evict);
+        self
+    }
+}
+
 impl Queue {
     /// F run on the owner thread over its state, with the owner thread's token, and its answer: the one door of
     /// everything below. The caller gives no token: these calls block the caller only on the owner's answer.
@@ -82,9 +103,14 @@ impl Queue {
     /// way a test reads what the one driver made of the events it fed. A hand-fed owner passes for the messages that drive
     /// it; PASS makes this settle one of them (what the others asked is made then).
     pub fn settle_owner(&self, pass: bool) -> Ticked {
+        self.settle_upto(if pass { Upto::Pass } else { Upto::Taken })
+    }
+
+    /// [`Queue::settle_owner`] with UPTO.
+    fn settle_upto(&self, upto: Upto) -> Ticked {
         let mut seen = Ticked::default();
         match self.mail.ask_within(
-            |reply| Msg::Settle(pass, reply),
+            |reply| Msg::Settle(upto, reply),
             self.local.store_bounds().ask_bound(),
         ) {
             Ok(mut link_outcomes) => seen.outcomes.append(&mut link_outcomes),
@@ -101,20 +127,24 @@ impl Queue {
     }
 
     /// One tick message at NOW, after the checks that ended since are told (what the job layer does in two steps): fed to
-    /// the owner, settled. What came out since the last look: a start that an earlier pass of the owner made is in it.
+    /// the owner, settled. What came out since the last look: a start that an earlier pass of the owner made is in it. The
+    /// file work that earlier messages asked for has ended before it, and its result is taken first: which of the two the
+    /// owner reads first is never the file thread's speed.
     pub fn tick(&self, now: u64) -> Ticked {
+        let before = self.settle_upto(Upto::Files);
         self.sync_clock(now);
         self.hand(|b, q, st| q.take_check_ends_in(b, st));
         self.mail.tell(Msg::Tick);
-        self.settle_owner(true)
+        before.and(self.settle_owner(true))
     }
 
     /// What the owner made of the messages since the last look at NOW: its output, and `None` when it made no pass (the
-    /// messages asked for none).
+    /// messages asked for none). Their file work has ended before it, as for [`Queue::tick`].
     pub fn batch_end(&self, now: u64) -> Option<Ticked> {
+        let before = self.settle_upto(Upto::Files);
         self.sync_clock(now);
         self.hand(|b, q, st| q.take_check_ends_in(b, st));
-        let seen = self.settle_owner(true);
+        let seen = before.and(self.settle_owner(true));
         let passes = self.passes.load(std::sync::atomic::Ordering::SeqCst);
         (self
             .passes_seen
@@ -129,11 +159,13 @@ impl Queue {
         self.hand(move |_, q, st| q.next_due_in(st, now))
     }
 
-    /// The clock reached the published deadline at NOW: the owner takes the message of the clock task.
+    /// The clock reached the published deadline at NOW: the owner takes the message of the clock task, after the file work of
+    /// earlier messages, as for [`Queue::tick`].
     pub fn due(&self, now: u64) -> Ticked {
+        let before = self.settle_upto(Upto::Files);
         self.sync_clock(now);
         self.mail.tell(Msg::Due);
-        self.settle_owner(true)
+        before.and(self.settle_owner(true))
     }
 
     /// A runner's link event at NOW: fed to the owner, settled; what the owner sent out since the last look. A panic names

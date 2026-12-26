@@ -5707,8 +5707,9 @@ only driver: it alone decides when a pass runs, and an idle queue with a proven 
 - *Tests* feed the queue as the hub does: `hand.rs` sends real messages to the real owner and `settle_owner` answers when the
   owner has ended its batch. A hand-fed queue (`for_test`) is in step mode: it passes only for a message that drives it (a
   `Tick`, `Due`, `Sample`, the restore, or a settle that asks for a pass), reads the time its helpers name
-  (`Queue::sync_clock`, never back) and takes link events before a restore. A test of the owner's own loop calls
-  `free_run`.
+  (`Queue::sync_clock`, never back) and takes link events before a restore. Before a hand-fed `tick`, `due` or `batch_end`
+  the file work of the earlier messages has ended and its result is in the mailbox, so no test depends on the speed of the
+  file thread. A test of the owner's own loop calls `free_run`.
 
 **Priority** (`priority_of(starter, background, from: Origin)`, design §6.8.1): 1 for the user's request, 2 for the
 splitter's (`Origin::Splitter`), 3 for an agent's `job_start`, 4 for a plan's or gate's bulk (`Origin::Bulk`), 5 for

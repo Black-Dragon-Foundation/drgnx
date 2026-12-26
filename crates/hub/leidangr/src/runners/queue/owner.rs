@@ -322,7 +322,10 @@ fn run(
     let mut stop = false;
     let mut waiting: Vec<(String, core::SubmitReply)> = vec![];
     #[cfg(any(test, feature = "test-support"))]
-    let mut settles: Vec<(bool, tokio::sync::oneshot::Sender<Vec<Outcome>>)> = vec![];
+    let mut settles: Vec<(
+        super::hand::Upto,
+        tokio::sync::oneshot::Sender<Vec<Outcome>>,
+    )> = vec![];
     // a hand-fed queue passes only for a message that drives it ([`Queue::step`]); the hub's owner for each batch
     let stepping = q.stepping();
     let mut driven = !stepping;
@@ -409,9 +412,9 @@ fn run(
                 core.around(|core| fx.outcomes.append(&mut then(b, q, core)));
             }
             #[cfg(any(test, feature = "test-support"))]
-            Msg::Settle(pass, reply) => {
-                driven |= pass;
-                settles.push((pass, reply));
+            Msg::Settle(upto, reply) => {
+                driven |= upto == super::hand::Upto::Pass;
+                settles.push((upto, reply));
             }
             Msg::Told(checks) => {
                 for c in checks {
@@ -581,9 +584,9 @@ fn run(
     // a test's settle with a pass is answered after everything this batch made: the output goes through the same file
     // thread, in order
     #[cfg(any(test, feature = "test-support"))]
-    for (pass, reply) in settles {
+    for (upto, reply) in settles {
         let mine = std::mem::take(&mut core.taken);
-        if pass {
+        if upto != super::hand::Upto::Taken {
             core.gate.push(Box::new(move |_, q, _| {
                 q.files.run(Box::new(move |_b| {
                     saman::delivered(reply.send(mine), "a test's settle");
