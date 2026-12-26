@@ -58,12 +58,34 @@ pub enum Class {
 }
 
 /// The host's own interface addresses, which the hub keeps live; each counts as loopback.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HostAddrs(pub BTreeSet<IpAddr>);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostAddrs {
+    /// The interfaces were not read yet: any address may be the host's own, so each one is taken for it.
+    Unread,
+    /// The addresses as last read.
+    Read(BTreeSet<IpAddr>),
+}
+
+impl Default for HostAddrs {
+    /// Read, with no address: for a caller that has no interfaces to speak of.
+    fn default() -> Self {
+        HostAddrs::Read(BTreeSet::new())
+    }
+}
 
 impl FromIterator<IpAddr> for HostAddrs {
     fn from_iter<I: IntoIterator<Item = IpAddr>>(it: I) -> Self {
-        HostAddrs(it.into_iter().collect())
+        HostAddrs::Read(it.into_iter().collect())
+    }
+}
+
+impl HostAddrs {
+    /// Whether `ip` is the host's own, or may be.
+    pub fn has(&self, ip: &IpAddr) -> bool {
+        match self {
+            HostAddrs::Unread => false,
+            HostAddrs::Read(addrs) => addrs.contains(ip),
+        }
     }
 }
 
@@ -142,7 +164,7 @@ pub fn classify(ip: IpAddr, host_addrs: &HostAddrs) -> Class {
         Embedded::Plain(IpAddr::V4(a)) => classify_v4(a, host_addrs),
         Embedded::Plain(IpAddr::V6(a)) => classify_v6(a, host_addrs),
         Embedded::Wrapped { outer, v4 } => match classify_v4(v4, host_addrs) {
-            Class::Public if host_addrs.0.contains(&IpAddr::V6(outer)) => Class::HostOwn,
+            Class::Public if host_addrs.has(&IpAddr::V6(outer)) => Class::HostOwn,
             // Teredo and local-use NAT64 are not routed publicly, whatever they carry
             Class::Public if !is_public(IpAddr::V6(outer)) => Class::Never,
             c => c,
@@ -157,7 +179,7 @@ fn classify_v4(a: Ipv4Addr, host_addrs: &HostAddrs) -> Class {
         Class::Never
     } else if a0 == 127 {
         Class::Loopback
-    } else if host_addrs.0.contains(&ip) {
+    } else if host_addrs.has(&ip) {
         Class::HostOwn
     } else if a0 == 169 && a1 == 254 {
         Class::LinkLocal
@@ -179,7 +201,7 @@ fn classify_v6(a: Ipv6Addr, host_addrs: &HostAddrs) -> Class {
         Class::Never
     } else if a.is_loopback() {
         Class::Loopback
-    } else if host_addrs.0.contains(&ip) {
+    } else if host_addrs.has(&ip) {
         Class::HostOwn
     } else if (w0 & 0xffc0) == 0xfe80 {
         Class::LinkLocal
