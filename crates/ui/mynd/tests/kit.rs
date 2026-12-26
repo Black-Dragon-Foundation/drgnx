@@ -255,6 +255,19 @@ fn a_chip_and_a_button_use_the_control_token_and_a_quiet_selection_its_own() {
 }
 
 #[test]
+fn a_dimmed_block_is_drawn_at_55_per_cent_in_premultiplied_colour() {
+    let (prims, _, t) = drawn(|ui| {
+        ui.label("mm").dim();
+    });
+    let full = t.colour(Token::Fg).to_argb();
+    let want = [24, 16, 8, 0]
+        .map(|s| (((full >> s) & 0xff) * 55 / 100) << s)
+        .iter()
+        .fold(0, |out, c| out | c);
+    assert_eq!(runs(&prims)[0].2, want);
+}
+
+#[test]
 fn a_quiet_selection_is_neither_hover_nor_selection_in_any_theme() {
     for t in mot::Theme::builtin() {
         let c = |x: Token| t.colour(x).to_argb();
