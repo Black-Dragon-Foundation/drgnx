@@ -1,4 +1,4 @@
--- The window: the approved look's `.win` (docs/specs/drgnx/the-look/window-dark.html). Islands on the gap: the title row,
+-- The window: the approved look's `.win`. Islands on the gap: the title row,
 -- a row of cards (the left dock, the centre's groups, the right dock; 6 px between them and from the window's edge) and
 -- the status bar. The cards come from the window's view (`WindowView`): a region that is hidden or folded has no card,
 -- and a closed group has none either, at the next frame. A width is a `ui.switch` key, so a resize of a dock builds its

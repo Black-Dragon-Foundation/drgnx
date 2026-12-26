@@ -290,7 +290,7 @@ your own project-local file instead. See [settings](docs/guide/settings.md) and 
 
 The text core (edit history, documents and multi-writer edit streams), the native window with its text stack, and the
 Living Document UI on top of them. The guide already has pages for the parts of the window that are taking shape:
-[projects](docs/guide/projects.md), [the palette](docs/guide/palette.md), [zoom](docs/guide/zoom.md),
+[projects](docs/guide/projects.md), [the Explorer](docs/guide/explorer.md), [the palette](docs/guide/palette.md), [zoom](docs/guide/zoom.md),
 [folding](docs/guide/folding.md) and [customising the window](docs/guide/customising.md). These describe the design. They do not mean that you can use the editor today.
 
 ## Architecture

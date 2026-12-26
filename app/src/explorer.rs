@@ -1400,7 +1400,7 @@ bod::command! {
 bod::command! {
     id: "explorer.filter",
     title: "Filter the Explorer",
-    doc: "Show the filter field of the Explorer and move the typing to it. Typing in the tree does the same. Esc clears the filter.",
+    doc: "Show the filter field of the Explorer and move the typing to it. Esc clears the filter.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
     handler: |_cx, _args| Ok(json!({ "explorer": "filter" })),

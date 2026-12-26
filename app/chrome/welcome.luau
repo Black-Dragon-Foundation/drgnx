@@ -1,4 +1,4 @@
--- The start page, built to the approved `welcome-draft.html` (docs/specs/drgnx/the-look/): a block 720 px wide (the
+-- The start page, built to the approved welcome draft: a block 720 px wide (the
 -- editor card is the card) with the name (the heading size), one line under it, and the columns: Recent (the project's
 -- recent folders, each row a `Recent`, which has a presentation of its own and opens on a click) and Start (the actions
 -- to get into a project, each a row: an icon, its name and its key). With no recent project the Start column is the page's

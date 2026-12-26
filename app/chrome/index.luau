@@ -1,7 +1,7 @@
 -- The index's state and its controls: what the open project's index is doing, why it waits when it does, and the buttons
 -- that fit its state (pause, resume, stop, delete). `c` is the `Controls` model that the app keeps from the hub's typed
 -- state; a button runs its command, and `index.delete` still asks before it deletes anything.
--- Its look is the approved `search-draft.html` (docs/specs/drgnx/the-look/): the state is an in-place line (`.inplace`: a
+-- Its look is the approved search draft: the state is an in-place line (`.inplace`: a
 -- tinted box, radius r-btn, an icon and 12.5 px text), a warn line with the pause icon for a reason to wait, an info line
 -- with the clock for the detail. It holds no place: the Search view embeds it above its results with
 -- `ui.embed("index", controls)`.

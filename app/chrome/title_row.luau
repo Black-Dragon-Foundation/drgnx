@@ -1,4 +1,4 @@
--- The title row: the approved look's `.titlebar` (docs/specs/drgnx/the-look/window-dark.html). 38 px high, 14 px of room
+-- The title row: the approved look's `.titlebar`. 38 px high, 14 px of room
 -- before and 8 px after, 10 px between the parts: the project, the branch, the search box (440 px, centred between the
 -- two runs, left out when its room would not hold), the needs-you and agents chips, the window's buttons.
 -- A part that does not fit goes in the order of its `drop` (the lowest first); the project and the buttons stay.

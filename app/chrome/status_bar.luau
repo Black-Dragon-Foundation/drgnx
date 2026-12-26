@@ -1,4 +1,4 @@
--- The status bar: the approved look's `.status` (docs/specs/drgnx/the-look/window-dark.html). 24 px high, 8 px of room at
+-- The status bar: the approved look's `.status`. 24 px high, 8 px of room at
 -- each end, 2 px between the segments (20 px high, 6 px of room, radius 4). A segment with no text is not shown; the
 -- ones at the right go first when the bar is narrow (the `drop` order).
 local ui = require "drgnx.ui"
