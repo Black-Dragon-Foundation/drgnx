@@ -2,33 +2,37 @@
 //! real engine and read as the text a screen reader reads.
 
 use super::*;
+use crate::models::hub::Now;
 use erindi::{CloseReason, DialFailure, State};
 use std::sync::Arc;
 use tafl::Engine;
 
 #[test]
-fn the_hub_away_text_follows_the_typed_state() {
-    // the hub answers, or is dialled for the first time: nothing is away
-    assert_eq!(away_text(&State::Connecting { attempt: 0 }), "");
-    assert_eq!(away_text(&State::Handshake { attempt: 0 }), "");
+fn the_hubs_words_follow_the_typed_state_and_keep_the_failure_while_it_dials_again() {
+    let first = Now {
+        state: State::Connecting { attempt: 0 },
+        failed: None,
+    };
+    // dialled for the first time: nothing is away
+    assert_eq!(first.words().away, "");
+    assert_eq!(first.words().segment, "hub connecting");
     // a failure says its typed reason, in the one sentence
-    let gave_up = State::GaveUp {
+    let gave_up = first.then(State::GaveUp {
         why: DialFailure::NoSocket,
-    };
-    assert_eq!(away_text(&gave_up), "Hub not connected: no hub is running.");
-    let refused = State::GaveUp {
-        why: DialFailure::Refused,
-    };
+    });
     assert_eq!(
-        away_text(&refused),
-        "Hub not connected: the hub refused the connection."
+        gave_up.words().away,
+        "Hub not connected: no hub is running."
     );
-    let closed = State::Closed {
+    // while it dials again the failure stays
+    let again = gave_up.then(State::Connecting { attempt: 1 });
+    assert_eq!(again.words().away, "Hub not connected: no hub is running.");
+    assert_eq!(again.words().segment, "hub reconnecting");
+    let closed = again.then(State::Closed {
         why: CloseReason::AppExit,
-    };
-    assert_eq!(away_text(&closed), "The link to the hub is closed.");
+    });
+    assert_eq!(closed.words().away, "The link to the hub is closed.");
 }
-
 #[test]
 fn the_filter_matches_names_without_regard_to_case() {
     assert!(matches("gate", "gateway.rs"));

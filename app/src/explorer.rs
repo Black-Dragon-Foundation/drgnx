@@ -1199,13 +1199,13 @@ impl App {
         }
     }
 
-    /// The hub link's state is the Explorer's away note ([`crate::views::away_text`]), written through when the link says
-    /// its state changed. True when the head changed.
+    /// What the hub's cell says of an away hub is the Explorer's note, written through when the link says its state
+    /// changed. True when the head changed.
     pub(crate) fn explorer_away(&mut self) -> bool {
-        let (Some(x), Some(link)) = (self.explorer.as_mut(), self.link.as_ref()) else {
+        let (Some(x), Some(_)) = (self.explorer.as_mut(), self.link.as_ref()) else {
             return false;
         };
-        x.set_away(&crate::views::away_text(&link.hub().state()));
+        x.set_away(&self.hub_state.words(&self.engine).away);
         x.sync(&mut self.engine)
     }
 

@@ -140,9 +140,9 @@ fn explorer(app: &mut App, name: &str) {
         if name == "explorer-filter" {
             x.set_filter("rs");
         }
-        // the Explorer reads the link for this, and a scene's app has none: put in here, as the link would
-        if let Some(state) = &away {
-            x.set_away(&crate::views::away_text(state));
+        // the Explorer takes this from the cell when there is a link, and a scene's app has none: put in here
+        if away.is_some() {
+            x.set_away(&app.hub_state.words(&app.engine).away);
         }
         x.sync(&mut app.engine);
     }

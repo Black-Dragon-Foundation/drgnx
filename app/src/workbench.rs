@@ -255,10 +255,11 @@ impl App {
                     .iter()
                     .any(|g| !draft.tabs_of(*g).is_empty())
             });
+        // an app with no link has no hub to say anything of
         let away = self
             .link
             .as_ref()
-            .map(|l| crate::views::away_text(&l.hub().state()))
+            .map(|_| self.hub_state.words(&self.engine).away)
             .unwrap_or_default();
         let gpu = crate::embedder::Gpu::of(self.embedder.as_ref());
         self.welcome
@@ -292,15 +293,8 @@ impl App {
             .as_ref()
             .map_or_else(|| UNTITLED.to_owned(), crate::project::Project::name);
         let attention = draft.attention().count;
-        let (hub, tone) = match self.hub_state.get(&self.engine) {
-            s if s.is_ready() => ("hub", "ok"),
-            erindi::State::Connecting { .. } | erindi::State::Handshake { .. } => {
-                ("hub connecting", "muted")
-            }
-            erindi::State::Backoff { .. } => ("hub reconnecting", "warn"),
-            erindi::State::GaveUp { .. } => ("hub down", "error"),
-            _ => ("no hub", "muted"),
-        };
+        let words = self.hub_state.words(&self.engine);
+        let (hub, tone) = (words.segment, words.tone);
         let index = self
             .held
             .get(&self.engine)

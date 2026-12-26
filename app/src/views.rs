@@ -30,23 +30,6 @@ tafl::model! {
     }
 }
 
-/// The note that says the hub is away, from the link's typed state; empty when the hub answers or is still being dialled
-/// for the first time. A failure names its typed reason.
-pub fn away_text(state: &erindi::State) -> String {
-    match state {
-        erindi::State::Backoff { why, .. } | erindi::State::GaveUp { why } => {
-            format!("Hub not connected: {why}.")
-        }
-        erindi::State::Mismatch { ours, theirs, .. } => {
-            format!("The hub is another build (hub {theirs}, editor {ours}): restart it.")
-        }
-        erindi::State::Closed { .. } => "The link to the hub is closed.".to_owned(),
-        erindi::State::Connecting { .. }
-        | erindi::State::Handshake { .. }
-        | erindi::State::Ready { .. } => String::new(),
-    }
-}
-
 /// Whether NAME matches the query QUERY: the query is in the name in one piece, without regard to case. An empty query
 /// matches every name.
 pub fn matches(query: &str, name: &str) -> bool {
