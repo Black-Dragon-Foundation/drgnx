@@ -21,7 +21,7 @@ pub const MAX_LINE: usize = 4096;
 /// The most clients served at once.
 pub const MAX_CLIENTS: usize = 8;
 
-/// How long a client has to send a whole line before it is closed.
+/// How long a client has to send a whole line before its place goes to another client that needs one.
 pub const LINE_WITHIN: Duration = Duration::from_secs(2);
 
 /// What a row is.

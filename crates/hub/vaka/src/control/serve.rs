@@ -1,6 +1,6 @@
 //! The control thread's loop: the socket, its clients, the six methods, the fd reserve, and, each turn, the watchdog's
 //! look and the stop's clock. Nothing here waits: sockets are non-blocking, the poll has a 100 ms timeout, and a client
-//! that is slow, silent or too large is closed.
+//! that takes no answer or sends too much is closed. One that sends nothing leaves when another needs its place.
 
 use super::forced::{self, Drain};
 use super::hangs::{self, Hangs};
@@ -194,8 +194,40 @@ pub(super) fn start(
 struct Client {
     stream: UnixStream,
     buf: Vec<u8>,
-    /// When it connected: its line is due within [`LINE_WITHIN`] of that.
+    /// When it connected: its line is due within [`LINE_WITHIN`] of that ([`room`]).
     since: stund::Pace,
+}
+
+/// Whether CLIENTS have a place for one more at NOW. With all places taken, the client that waits longest leaves, once its
+/// line is late. A late client leaves for no other reason: a machine under load can hold its process between the connect
+/// and the line, and it is then that the user asks what the hub does.
+fn room(clients: &mut Vec<Client>, now: stund::Instant) -> bool {
+    if clients.len() < MAX_CLIENTS {
+        return true;
+    }
+    let waits = |c: &Client| c.since.since(now);
+    let longest = (0..clients.len()).max_by_key(|&i| waits(&clients[i]));
+    match longest.filter(|&i| waits(&clients[i]) >= LINE_WITHIN) {
+        Some(late) => {
+            clients.remove(late);
+            true
+        }
+        None => false,
+    }
+}
+
+/// The clients of CLIENTS that sent their whole line, each with it. The ones with no whole line yet stay; one that closed,
+/// or that sent too much, is gone.
+fn lines(clients: &mut Vec<Client>) -> Vec<(Client, Vec<u8>)> {
+    let mut whole = Vec::new();
+    for mut c in std::mem::take(clients) {
+        match read_line(&mut c) {
+            Read1::More => clients.push(c),
+            Read1::Close => {}
+            Read1::Line(line) => whole.push((c, line)),
+        }
+    }
+    whole
 }
 
 /// What reading a client came to.
@@ -312,32 +344,22 @@ impl Server {
                 return;
             }
         }
-        if self.clients.len() >= MAX_CLIENTS || s.set_nonblocking(true).is_err() {
+        let now = eykt::clock::now();
+        if s.set_nonblocking(true).is_err() || !room(&mut self.clients, now) {
             return;
         }
         self.clients.push(Client {
             stream: s,
             buf: Vec::new(),
-            since: stund::Pace::sent_at(eykt::clock::now()),
+            since: stund::Pace::sent_at(now),
         });
     }
 
     fn serve_clients(&mut self) {
-        let clients = std::mem::take(&mut self.clients);
-        for mut c in clients {
-            match read_line(&mut c) {
-                Read1::More => {
-                    if c.since.since(eykt::clock::now()) < LINE_WITHIN {
-                        self.clients.push(c);
-                    }
-                }
-                Read1::Close => {}
-                Read1::Line(line) => {
-                    let answer = self.answer(&line);
-                    // one answer, written at once: a client that cannot take it is closed
-                    write_line(&mut c.stream, &answer);
-                }
-            }
+        for (mut c, line) in lines(&mut self.clients) {
+            let answer = self.answer(&line);
+            // one answer, written at once: a client that cannot take it is closed
+            write_line(&mut c.stream, &answer);
         }
     }
 
@@ -629,5 +651,72 @@ fn write_line(s: &mut UnixStream, line: &str) {
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(_) => return,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: plain (A): the clients are given with their age on a clock that the test moves, so no test waits.
+    use super::*;
+
+    /// A clock of this thread on which each client of a test can be old already.
+    fn late_clock() -> (stund::ThreadClock, stund::Instant) {
+        let clock = stund::Manual::default();
+        let on = clock.on_this_thread();
+        clock.advance(LINE_WITHIN * 10);
+        (on, eykt::clock::now())
+    }
+
+    /// A client that connected AGO before NOW, and its own end of the stream.
+    fn client(now: stund::Instant, ago: Duration) -> (Client, UnixStream) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let client = Client {
+            stream: ours,
+            buf: Vec::new(),
+            since: stund::Pace::sent_at(now - ago),
+        };
+        (client, theirs)
+    }
+
+    /// A loaded machine holds the process of a client between its connect and its line. Catches: a hub that closes it with
+    /// free places left, so the command gets `Broken pipe` from a hub that is well.
+    #[test]
+    fn a_client_whose_line_is_late_is_answered_while_there_is_a_place() {
+        let (_on, now) = late_clock();
+        let (late, mut theirs) = client(now, LINE_WITHIN * 5);
+        let mut clients = vec![late];
+        assert!(lines(&mut clients).is_empty(), "it sent nothing yet");
+        theirs.write_all(b"{\"id\":1}\n").expect("the hub reads it");
+        let whole = lines(&mut clients);
+        assert_eq!(whole.len(), 1);
+        assert_eq!(whole[0].1, b"{\"id\":1}");
+    }
+
+    /// With all places taken, a new client gets the one of the client that is late the longest, and none when no line is
+    /// late. Catches: eight silent clients that shut the control socket for all others.
+    #[test]
+    fn a_new_client_gets_the_place_of_the_latest_one_only() {
+        let (_on, now) = late_clock();
+        let mut ends = Vec::new();
+        let mut of_ages = |ages: [u32; MAX_CLIENTS]| -> Vec<Client> {
+            ages.iter()
+                .map(|age| {
+                    let (client, theirs) = client(now, LINE_WITHIN * *age / 4);
+                    ends.push(theirs);
+                    client
+                })
+                .collect()
+        };
+        let mut clients = of_ages([0, 1, 5, 9, 4, 3, 2, 1]);
+        assert!(room(&mut clients, now));
+        assert_eq!(clients.len(), MAX_CLIENTS - 1);
+        let oldest = clients.iter().map(|c| c.since.since(now)).max();
+        assert_eq!(oldest, Some(LINE_WITHIN * 5 / 4), "the latest one left");
+        assert!(room(&mut clients, now), "a free place");
+        assert_eq!(clients.len(), MAX_CLIENTS - 1, "and nobody leaves for it");
+        let mut clients = of_ages([0, 1, 2, 3, 3, 2, 1, 0]);
+        assert!(!room(&mut clients, now), "no line is late");
+        assert_eq!(clients.len(), MAX_CLIENTS);
     }
 }
