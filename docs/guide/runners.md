@@ -130,6 +130,12 @@ runner's folder). Both `jobs run` and `jobs check` ask a Mac for them, and a job
 one has them. A tree that pins a toolchain (`rust-toolchain.toml`, `mise.toml`, `.tool-versions`) that the settings do
 not name is refused before a Mac stage starts, so that no other `cargo` or `node` of the Mac runs it.
 
+## One hub for each account
+
+Give each account on a runner to one hub only. Two hubs that use one account of one machine are not supported: each
+removes the images that its own records do not have, so each removes the other's. To use a machine from two hubs, add it
+to each hub with an account of its own.
+
 ## The host key
 
 When you add a runner, drgnx checks the machine's host key first. If your own `known_hosts` already knows the host,

@@ -284,7 +284,8 @@ impl Files {
     ) -> Option<&str> {
         use std::os::unix::fs::FileExt as _;
         if matches!(slot, Slot::Unopened) {
-            *slot = match eitri::open_read(b, std::path::Path::new(&dir.join(name))) {
+            // the kernel's own files only, and `/proc/net` is a link (to this process's network)
+            *slot = match eitri::open_following(b, &dir.join(name)) {
                 Ok(f) => Slot::Open(f),
                 Err(_) => Slot::Missing,
             };

@@ -2097,9 +2097,9 @@ The owner caps what drgnx keeps on a machine in its `runner.conf`: `[disk] quota
 (`platform::disk_quota_gb`); the hub's quota for the machine, when it sets one, is capped by it
 (`forseti::disk::owners_quota`, the smaller). A `quota_gb` line that is no number (`platform::disk_quota_reading`) is an
 unknown quota: none applies, and the policy carries the notice `disk.quota` with the raw value. On a btrfs, `statvfs` can report room the file system cannot allocate,
-so the report carries btrfs's unallocated bytes too: the device sizes under `/sys/fs/btrfs/<uuid>/devices/` less the
-`disk_total` of `allocation/{data,metadata,system}`, for the file system that holds the runner root
-(`/proc/self/mountinfo`, the longest mount point).
+so the report carries btrfs's unallocated bytes too: the figure of the runner folder's own reading (`DiskReport.fs`, its
+first entry, from `sync::fs::btrfs`; below). A `/proc` file behind a link (`/proc/self/…`, `/proc/net/…`) is read with
+`eitri::fs`, which follows the kernel's link; `eitri::read_string` and `eitri::open_read` follow none and refuse it.
 
 ### Disk health on every filesystem (`sync::fs`)
 
@@ -2181,13 +2181,13 @@ cgroups and PSI); `DarwinPlatform` is a Mac's ("A Mac runner", above). What a pl
 | attempts | `launch`, `active`, `kill` | `job.json`, `sleipnir job-exec` in a transient unit; the kill (`resize::kill_job`, with the pool's `KILL` writes) takes the memory limit off the job's slice, because job-exec is in that slice too and a small limit holds its verdict back, then writes `cgroup.kill` of the job's container scope; it asks `podman kill` only when no scope is there |
 | caps | `current_mib`, `pause`, `unpause`, `weight_unit`, `set_properties` | the job slice's cgroup (`set_properties` takes the pool's `Order`s, the one writer), `linux::resize` |
 | cleanup | `cleanup` | containers, units, attempt folders, bundles (`serve::cleanup`) |
-| disk | `df`, `btrfs_unallocated`, `disk_quota_gb` | `statvfs` of the root (with `test-hooks`, the facts file's disk); `/sys/fs/btrfs`; `runner.conf`'s `[disk] quota_gb` |
+| disk | `df`, `fs_readings`, `disk_quota_gb` | `statvfs` of the root (with `test-hooks`, the facts file's disk); the adapters of `sync::fs`; `runner.conf`'s `[disk] quota_gb` |
 
 **No method has a default body**, so each platform states its own answer for each. A platform that lacks a feature says
 so with a type, never with a success that did nothing: an action answers an error that names why (`reclaim`,
 `set_properties`, `arm_pressure`, `arm_presence`, `island` on, `artifact_done`, `pause`), and a question answers none or
 false (`weight_unit`, `cgroups`, `job_procs`, `job_cgroup`, `telemetry_source`, `pressure_read`, `can_view`,
-`view_classes`, `btrfs_unallocated`, `podman_df`). A Mac reads its `runner.conf` as Linux does (`OwnerConf`), says that
+`view_classes`, `podman_df`). A Mac reads its `runner.conf` as Linux does (`OwnerConf`), says that
 it has no IO pressure information, and has no cgroups, so the pool writes no runner weight there.
 
 A platform that has no pause or CPU weights says so (`weight_unit` answers none), and the

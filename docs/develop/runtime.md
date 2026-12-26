@@ -309,7 +309,9 @@ history (git writes a linked worktree's `gitdir:` resolved, so the main tree and
 Links inside an agent's tree or a plugin's source stay refused. The explorer's watcher may report a watched folder
 by its true name (macOS's FSEvents), so a reported path is put back under the folder's listed name. On macOS the
 runners' ssh socket folder goes under `/tmp` when `$TMPDIR` (`/var/folders/…/T/`) is too long for a socket path.
-`TMPDIR` set to a folder behind a link reproduces the class on Linux.
+`TMPDIR` set to a folder behind a link reproduces the class on Linux. A test that puts its files under `TMPDIR` meets the
+same rule: on a Mac, run the tests with the folder's true name, `TMPDIR="$(cd "$TMPDIR" && pwd -P)"`, or the file steps
+refuse the link `/var`.
 
 `cargo test -p eitri` runs the unit tests (links in every component, `..` refused with no syscall made, a FIFO
 refused within 100 ms, the cap, a write over a link, no temporary file left, `ENOSYS`/`EINVAL` from `openat2`

@@ -124,7 +124,7 @@ first, then the shortest expected job (`3rd of 7 (priority gate, then shortest f
 MiB`; fairness between projects moves a job a little at placement). The expected time of a job is the one on the
 machine it waits for (the machine whose refusal holds it), and the head's need is what that machine said it lacks; the
 list and the scheduler use one order. Under a machine it shows its notes: the btrfs
-allocation with an alarm line when under 4 GiB is unallocated (`runner disk` shows the balance
+allocation with an alarm line when under 4 GiB is unallocated (no job waits for it; `runner disk` shows the balance
 command). A job that waits for disk space says "the disk is below its
 floor"; while a disk pass runs, it adds the step of the pass and how much it frees (`step 2, freeing 12.5 GB`).
 

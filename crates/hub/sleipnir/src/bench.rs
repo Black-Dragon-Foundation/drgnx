@@ -147,12 +147,7 @@ pub fn argv(image: &str, src: &Path, target: &Path) -> villa::Result<Vec<String>
 
 /// The kernel's table of routes.
 fn routes(b: &saman::Blocking) -> Option<String> {
-    eitri::read_string(
-        b,
-        std::path::Path::new("/proc/net/route"),
-        eitri::SMALL_FILE,
-    )
-    .ok()
+    eitri::fs::read_to_string(b, "/proc/net/route").ok()
 }
 
 /// The default route's interface speed (`/sys/class/net/<if>/speed`), in Mbit/s.

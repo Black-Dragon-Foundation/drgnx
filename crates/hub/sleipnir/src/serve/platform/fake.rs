@@ -704,9 +704,6 @@ impl Platform for Fake {
             ids: items.iter().map(|(id, _)| id.clone()).collect(),
         }]
     }
-    fn btrfs_unallocated(&self, _b: &saman::Blocking, _root: &Path) -> Option<u64> {
-        Some(3 * GB)
-    }
     fn disk_quota_gb(&self) -> Option<u64> {
         saman::lock(&self.calls).quota_gb
     }

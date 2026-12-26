@@ -37,9 +37,6 @@ mod linux;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "linux/net_tests.rs"]
 mod net_tests;
-#[cfg(all(test, target_os = "linux"))]
-#[path = "linux/sysfs_tests.rs"]
-mod sysfs_tests;
 
 #[cfg(target_os = "macos")]
 pub use darwin::DarwinPlatform;
@@ -50,7 +47,7 @@ pub use linux::LinuxPlatform;
 #[cfg(target_os = "linux")]
 use linux::native_platform;
 #[cfg(all(test, target_os = "linux"))]
-pub(in crate::serve) use linux::{job_caps, mount_of, net_helper, unallocated};
+pub(in crate::serve) use linux::{job_caps, net_helper};
 
 /// This machine's own platform for CFG (its binary, [`super::Config::exe_path`]).
 pub fn native(b: &saman::Blocking, cfg: &super::Config) -> villa::Result<Box<dyn Platform>> {
@@ -433,8 +430,6 @@ pub trait Platform: Send + Sync {
         root: &Path,
         items: &[(String, std::path::PathBuf)],
     ) -> Vec<forseti::disk::real::Volume>;
-    /// The unallocated bytes of ROOT's filesystem when it is btrfs (sysfs, no root); none otherwise.
-    fn btrfs_unallocated(&self, b: &saman::Blocking, root: &Path) -> Option<u64>;
     /// Every filesystem the runner's roots (ROOTS: the runner folder first) live on, as the adapters read them; the
     /// common readings only where a platform has no adapters.
     fn fs_readings(

@@ -1008,23 +1008,6 @@ impl Platform for LinuxPlatform {
         crate::sync::guard::df(b, root)
     }
 
-    fn btrfs_unallocated(&self, b: &saman::Blocking, root: &Path) -> Option<u64> {
-        let mountinfo = eitri::read_string(
-            b,
-            std::path::Path::new("/proc/self/mountinfo"),
-            eitri::SMALL_FILE,
-        )
-        .ok()?;
-        let (fstype, source) = mount_of(&mountinfo, root)?;
-        if fstype != "btrfs" {
-            return None;
-        }
-        // a mapper name (`/dev/mapper/luks-…`) is a link to its `dm-N`, which sysfs lists
-        let dev = eitri::fs::canonicalize(b, &source).unwrap_or_else(|_| PathBuf::from(&source));
-        let name = dev.file_name()?.to_str()?;
-        unallocated(b, Path::new("/sys/fs/btrfs"), name)
-    }
-
     fn volumes(
         &self,
         b: &saman::Blocking,
@@ -1132,8 +1115,8 @@ impl Platform for LinuxPlatform {
 
 /// The memory pressure file of the runner's own cgroup; none where the kernel says no cgroup.
 fn own_memory_pressure(b: &saman::Blocking) -> Vec<PathBuf> {
-    let text = eitri::read_string(b, Path::new("/proc/self/cgroup"), eitri::SMALL_FILE)
-        .unwrap_or_default();
+    // through a link of `/proc` (`self`), which `eitri::fs` follows and `eitri::read_string` refuses
+    let text = eitri::fs::read_to_string(b, "/proc/self/cgroup").unwrap_or_default();
     text.lines()
         .find_map(|l| l.strip_prefix("0::"))
         .map(|rel| {
@@ -1179,67 +1162,6 @@ fn count_procs(b: &saman::Blocking, dir: &Path, proc_root: &Path, comm: &str, de
         }
     }
     n
-}
-
-/// The file system type and source of the mount FOLDER is on, from MOUNTINFO (`/proc/self/mountinfo`): the longest
-/// mount point that holds it.
-pub(in crate::serve) fn mount_of(mountinfo: &str, folder: &Path) -> Option<(String, String)> {
-    let mut best: Option<(usize, String, String)> = None;
-    for line in mountinfo.lines() {
-        let Some((left, right)) = line.split_once(" - ") else {
-            continue;
-        };
-        let mut r = right.split(' ');
-        let (Some(point), Some(fstype), Some(source)) =
-            (left.split(' ').nth(4), r.next(), r.next())
-        else {
-            continue;
-        };
-        // mountinfo escapes a space and the like as octal
-        let point = point.replace("\\040", " ");
-        if folder.starts_with(&point) && best.as_ref().is_none_or(|(n, _, _)| point.len() > *n) {
-            best = Some((point.len(), fstype.to_string(), source.to_string()));
-        }
-    }
-    best.map(|(_, t, s)| (t, s))
-}
-
-/// The bytes no chunk holds yet on the btrfs whose device is DEV (a name under `/sys/class/block`), from sysfs at
-/// BTRFS (`/sys/fs/btrfs`): the devices' sizes less what each allocation class takes on disk (`disk_total`).
-pub(in crate::serve) fn unallocated(b: &saman::Blocking, btrfs: &Path, dev: &str) -> Option<u64> {
-    let read = |p: PathBuf| -> Option<u64> {
-        eitri::read_string(b, std::path::Path::new(&p), eitri::SMALL_FILE)
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
-    };
-    for fs_dir in eitri::fs::read_dir(b, btrfs).ok()?.flatten() {
-        let devices = fs_dir.path().join("devices");
-        if !eitri::fs::present(b, devices.join(dev)) {
-            continue;
-        }
-        let mut size = 0u64;
-        for d in eitri::fs::read_dir(b, &devices).ok()?.flatten() {
-            // a block device's size is in 512-byte sectors
-            size = size.saturating_add(read(d.path().join("size"))?.saturating_mul(512));
-        }
-        let mut taken = 0u64;
-        for class in ["data", "metadata", "system"] {
-            taken = taken.saturating_add(
-                read(
-                    fs_dir
-                        .path()
-                        .join("allocation")
-                        .join(class)
-                        .join("disk_total"),
-                )
-                .unwrap_or(0),
-            );
-        }
-        return Some(size.saturating_sub(taken));
-    }
-    None
 }
 
 /// A networked job's relay as its `job.json` names it: the sidecar ([`podman::JobNet`]) and the sidecar's `podman`

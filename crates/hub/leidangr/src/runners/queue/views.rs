@@ -1002,7 +1002,8 @@ impl Queue {
                 })
                 .collect()
         };
-        // the filesystem's allocation, and the alarm when an io-heavy job would wait on it (Task 28)
+        // the filesystem's allocation, and the alarm when little of it is left (no job waits for it: forseti's space rules
+        // are off)
         let notes_of = |name: &str| -> Vec<String> {
             let mut notes: Vec<String> = disks
                 .iter()
@@ -1012,10 +1013,7 @@ impl Queue {
                     let gib = b as f64 / (1u64 << 30) as f64;
                     let mut v = vec![format!("btrfs: {gib:.1} GiB unallocated")];
                     if b < 4 << 30 {
-                        v.push(
-                            "ALARM: btrfs has under 4 GiB unallocated; io-heavy jobs wait for a balance"
-                                .to_string(),
-                        );
+                        v.push("ALARM: btrfs has under 4 GiB unallocated".to_string());
                     }
                     v
                 })

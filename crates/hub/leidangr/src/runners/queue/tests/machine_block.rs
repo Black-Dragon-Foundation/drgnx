@@ -129,7 +129,6 @@ fn the_machine_block_says_what_btrfs_has_and_no_wait_that_is_not_there() {
             let local = block.iter().find(|l| l.name == LOCAL).unwrap();
             let said = local.notes.join("\n");
             assert!(said.contains("2.5 GiB unallocated"), "{said}");
-            assert!(!forseti::disk::SPACE_RULES_ACT);
             assert!(!said.contains("wait"), "{said}");
         })
         .unwrap();
