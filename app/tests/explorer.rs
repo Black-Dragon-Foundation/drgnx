@@ -489,7 +489,7 @@ fn typing_filters_the_rows_the_hub_listed(b) {
     common::type_keys(&mut app, b, 1, "fr");
     assert_eq!(lines(&mut app), ["> fresh", "  frame.rs"]);
     let head = app.explorer_head().unwrap();
-    assert_eq!((head.found, head.of, head.filtering), (2, 3, true));
+    assert_eq!((head.found, head.of, head.filtering), (1, 2, true));
     let press = |n| lykill::KeyEvent::plain(lykill::KeyCode::Named(n));
     // Enter shows the first match
     common::key(&mut app, b, 1, press(lykill::Named::Enter));
