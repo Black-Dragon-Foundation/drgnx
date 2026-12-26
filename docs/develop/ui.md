@@ -69,10 +69,11 @@ Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `
 
 States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`; a disabled
 one does not, and the hover ends when the pointer leaves or a key is pressed); a row of a list gets the selection's
-surface, quieter while its list has no focus; `.disabled()` draws what the block holds in the disabled colour and a
-click runs nothing; `.dim()` draws it at 55 % and it still works. A button has a surface and a ring, a focused one the
-focus ring; an icon button has no surface until the pointer is over it. `.shows(State::..)` draws a state for a picture
-of the kit. The scenes `kit-dark`, `kit-light` and `kit-hc` show each part in each state.
+surface, quieter while its list has no focus (`sel-quiet`, a faded tint of the selection, for rows and text only);
+`.disabled()` draws what the block holds in the disabled colour and a click runs nothing; `.dim()` draws it at 55 % and
+it still works. A button has a surface (`control`, as a chip has) and a ring, a focused one the focus ring; an icon
+button has no surface until the pointer is over it. A ring lies over every surface of its block. `.shows(State::..)`
+draws a state for a picture of the kit. The scenes `kit-dark`, `kit-light` and `kit-hc` show each part in each state.
 
 `app/tests/look.json` holds the numbers of named parts of the approved mockups, and `app/tests/scene.rs` compares the
 placed blocks with them, 1 px off at most.

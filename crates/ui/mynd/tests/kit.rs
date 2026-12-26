@@ -224,7 +224,7 @@ fn a_button_draws_its_surface_ring_and_focus_in_the_looks_tokens() {
     let c = |x: Token| t.colour(x).to_argb();
     let radius = t.metric(Token::RBtn).0;
     let (fills, rings) = surfaces(&prims);
-    assert_eq!(fills, [(c(Token::SelQuiet), radius)]);
+    assert_eq!(fills, [(c(Token::Control), radius)]);
     assert_eq!(rings, [(c(Token::Border), 1)]);
     assert_eq!(rows(&all), Vec::<f32>::new());
     let (_, rings) = surfaces(&button(Some(State::Focus), false).0);
@@ -239,6 +239,20 @@ fn a_button_draws_its_surface_ring_and_focus_in_the_looks_tokens() {
     assert!(rings.is_empty(), "a primary button has no ring: {rings:?}");
 }
 
+#[test]
+fn a_chip_and_a_button_use_the_control_token_and_a_quiet_selection_its_own() {
+    let (prims, _, t) = drawn(|ui| {
+        ui.chip(None, None, "c");
+        ui.list_row(|ui| {
+            ui.label("row");
+        })
+        .shows(State::SelectedQuiet);
+    });
+    let c = |x: Token| t.colour(x).to_argb();
+    let fills: Vec<u32> = surfaces(&prims).0.iter().map(|f| f.0).collect();
+    assert_eq!(fills, [c(Token::Control), c(Token::SelQuiet)]);
+    assert_ne!(c(Token::Control), c(Token::SelQuiet));
+}
 #[test]
 fn an_icon_button_has_no_surface_and_a_subtle_picture() {
     let (prims, _, t) = drawn(|ui| {

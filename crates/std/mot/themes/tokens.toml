@@ -42,6 +42,11 @@ kind = "colour"
 doc = "the selected row in an unfocused view"
 
 [[token]]
+name = "control"
+kind = "colour"
+doc = "the surface of a default button, a chip and other quiet controls (not a selection)"
+
+[[token]]
 name = "current-line"
 kind = "colour"
 doc = "the editor's current line"

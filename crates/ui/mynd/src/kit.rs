@@ -204,7 +204,7 @@ impl Ui<'_> {
         icon: Option<&'static str>,
         text: &str,
     ) -> BlockRef<'_> {
-        let (colour, tint) = tone.map_or((Token::Muted, Token::SelQuiet), Tone::colours);
+        let (colour, tint) = tone.map_or((Token::Muted, Token::Control), Tone::colours);
         let text = text.to_owned();
         let mut b = self.row(move |ui| {
             if let Some(icon) = icon {

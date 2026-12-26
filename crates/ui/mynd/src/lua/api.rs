@@ -322,6 +322,7 @@ fn token(v: &Value) -> mlua::Result<mot::Token> {
         "hover" => T::Hover,
         "sel" => T::Sel,
         "sel-quiet" => T::SelQuiet,
+        "control" => T::Control,
         "fg" => T::Fg,
         "muted" => T::Muted,
         "subtle" => T::Subtle,

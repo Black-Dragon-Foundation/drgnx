@@ -85,6 +85,8 @@ fn a_start_or_explorer_scene_shows_its_state() {
             ("explorer-paused", "index paused"),
             ("explorer-ready", "main.rs"),
             ("explorer-ready", "docs"),
+            // a project is open and no agent runs
+            ("explorer-ready", "No agent is running"),
             ("explorer-empty", "This folder is empty"),
             ("explorer-empty", "New file"),
             ("explorer-listing", "Listing"),

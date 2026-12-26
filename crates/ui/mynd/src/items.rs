@@ -233,42 +233,6 @@ impl Emit<'_> {
                 fill: t.colour(fill).to_argb(),
             });
         }
-        if let Some(ring) = n.mods.ring.filter(|_| own) {
-            self.push(Prim::Ring {
-                id: name.item(4),
-                rect: r,
-                radius,
-                width: hairline(s),
-                argb: t.colour(ring).to_argb(),
-            });
-            if n.mods.lifted {
-                // the lower hairline, a px above the ring's own
-                let line = hairline(s) as i32;
-                let corner = radius.round() as i32;
-                self.push(Prim::Quad {
-                    id: name.item(11),
-                    rect: Rect::new(
-                        Px(r.x + corner),
-                        Px(r.y + r.h - 2 * line),
-                        Px((r.w - 2 * corner).max(0)),
-                        Px(line),
-                    ),
-                    radius: 0.0,
-                    fill: t.colour(ring).to_argb(),
-                });
-            }
-        }
-        // the look's `currentColor` ring on a tinted item: the block's own colour, in a theme that has such rings
-        if n.mods.ring_current && own && t.current_rings() {
-            let (_, text) = text_style(n.mods.style, false);
-            self.push(Prim::Ring {
-                id: name.item(6),
-                rect: r,
-                radius,
-                width: hairline(s),
-                argb: t.colour(n.mods.colour.unwrap_or(text)).to_argb(),
-            });
-        }
         // the focus state, one for every list and every block that takes the focus: the selected row of a list has a surface
         // (the quiet one; the selection's own while its list has the focus, with the focus ring), and a focused block that
         // is no list or view (a row with a `press`, a button, a field) has the ring (and the selection's surface when it is
@@ -317,6 +281,43 @@ impl Emit<'_> {
                 rect: r,
                 radius: t.metric(Token::RBtn).to_px_f32(s),
                 fill: t.colour(fill).to_argb(),
+            });
+        }
+        // every ring lies over every surface of the block: a surface drawn later would cover it
+        if let Some(ring) = n.mods.ring.filter(|_| own) {
+            self.push(Prim::Ring {
+                id: name.item(4),
+                rect: r,
+                radius,
+                width: hairline(s),
+                argb: t.colour(ring).to_argb(),
+            });
+            if n.mods.lifted {
+                // the lower hairline, a px above the ring's own
+                let line = hairline(s) as i32;
+                let corner = radius.round() as i32;
+                self.push(Prim::Quad {
+                    id: name.item(11),
+                    rect: Rect::new(
+                        Px(r.x + corner),
+                        Px(r.y + r.h - 2 * line),
+                        Px((r.w - 2 * corner).max(0)),
+                        Px(line),
+                    ),
+                    radius: 0.0,
+                    fill: t.colour(ring).to_argb(),
+                });
+            }
+        }
+        // the look's `currentColor` ring on a tinted item: the block's own colour, in a theme that has such rings
+        if n.mods.ring_current && own && t.current_rings() {
+            let (_, text) = text_style(n.mods.style, false);
+            self.push(Prim::Ring {
+                id: name.item(6),
+                rect: r,
+                radius,
+                width: hairline(s),
+                argb: t.colour(n.mods.colour.unwrap_or(text)).to_argb(),
             });
         }
         if ring {
@@ -414,7 +415,7 @@ impl Emit<'_> {
                     && self.cache.get(b2, self.fonts, role, text, None, s).width() > r.w + 1
                 {
                     // a text its row made narrower than its words ends in an ellipsis; "narrower" is by the width the
-                    // layout measured (whole glyph advances), with a pixel of rounding
+                    // cached shaped line has, not by the sum of the rounded glyph advances
                     let words = ellipsize(b2, self.fonts, role, text, r.w, s);
                     self.text(b2, name.item(0), style, &words, Placed { r, clip }, 0)?;
                 } else {
@@ -450,7 +451,7 @@ impl Emit<'_> {
                     };
                     (None, fg)
                 } else {
-                    (Some(Token::SelQuiet), Token::Fg)
+                    (Some(Token::Control), Token::Fg)
                 };
                 let fg = ink(n.mods.colour.unwrap_or(fg));
                 let radius = t.metric(Token::RBtn).to_px_f32(s);

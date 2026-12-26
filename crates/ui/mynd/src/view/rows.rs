@@ -502,7 +502,7 @@ impl Emit<'_> {
                 id: row_id(name, 0, 1),
                 rect: Rect::new(Px(x0), Px(r.y + top * row), Px(strip), Px(shown * row)),
                 radius: 0.0,
-                fill: self.theme.colour(Token::SelQuiet).to_argb(),
+                fill: self.theme.colour(Token::Control).to_argb(),
             });
         }
         let float = match self.into {
