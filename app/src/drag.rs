@@ -152,8 +152,15 @@ impl App {
     pub fn pointer_move(&mut self, os: u64, at: (f32, f32)) -> Changed {
         // the hover link: the markup pane decorates the line of the block under the pointer (`App::hover_link`)
         self.hover = self.hover_site(os, at);
+        // the row or button under the pointer gets the hover surface
+        let (x, y) = self.lp_at(os, at);
+        let hovered = if self.docs.documents().hover(os, Some((x, y))) {
+            Changed::Redraw
+        } else {
+            Changed::Nothing
+        };
         let Some(mut a) = self.active_drag.take() else {
-            return Changed::Nothing;
+            return hovered;
         };
         if a.os != os {
             self.active_drag = Some(a);

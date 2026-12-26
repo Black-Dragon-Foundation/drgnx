@@ -47,8 +47,12 @@ pub(crate) struct Emit<'a> {
     pub linked: &'a [BlockId],
     /// The window's focus, and the selected row of each list (the row's block, and whether its list has the focus): the
     /// focus ring and the selection surface are drawn from these, for every list and every block that takes the focus.
+    /// The window's focus, and the selected row of each list (the row's block, and whether its list has the focus): the
+    /// same focus state for every list and for every block that takes it.
     pub focus: Option<BlockId>,
     pub selected: &'a std::collections::HashMap<BlockId, bool>,
+    /// The block under the pointer that a click runs something on.
+    pub hover: Option<BlockId>,
 }
 
 /// A floating layer's block, its items and its origin in the window (device px).
@@ -144,9 +148,42 @@ impl Emit<'_> {
                 }
                 None => self.place(b2, k, x + dx, y + dy, inner)?,
             }
+            self.cover(b, k);
         }
         self.into = outer;
         Ok(())
+    }
+
+    /// The holders between K and B (a `when`, an `each`, an item whose blocks B laid out as its own) cover K's place:
+    /// each has the box around what it holds, so a point on K is a point in them.
+    fn cover(&mut self, b: BlockId, k: BlockId) {
+        let Some(LayoutPlaced { rect: r, .. }) = self.lay.placed.get(&k).copied() else {
+            return;
+        };
+        let mut at = self.tree.get(k).and_then(|n| n.parent);
+        while let Some(p) = at.filter(|p| *p != b) {
+            let rect = self.lay.placed.get(&p).map_or(r, |old| {
+                let o = old.rect;
+                let (x, y) = (o.x.0.min(r.x.0), o.y.0.min(r.y.0));
+                let right = (o.x.0 + o.w.0).max(r.x.0 + r.w.0);
+                let bottom = (o.y.0 + o.h.0).max(r.y.0 + r.h.0);
+                LpRect::new(Lp(x), Lp(y), Lp(right - x), Lp(bottom - y))
+            });
+            self.lay.placed.insert(
+                p,
+                LayoutPlaced {
+                    rect,
+                    baseline: None,
+                },
+            );
+            at = self.tree.get(p).and_then(|n| n.parent);
+        }
+    }
+
+    /// Whether B, or a block above it, is disabled.
+    fn disabled(&self, b: BlockId) -> bool {
+        std::iter::successors(Some(b), |x| self.tree.get(*x).and_then(|n| n.parent))
+            .any(|x| self.tree.get(x).is_some_and(|n| n.mods.disabled))
     }
 
     /// Block B's items at R (device px), inside CLIP; TEXT is what it shows.
@@ -200,7 +237,12 @@ impl Emit<'_> {
         // (the quiet one; the selection's own while its list has the focus, with the focus ring), and a focused block that
         // is no list or view (a row with a `press`, a button, a field) has the ring (and the selection's surface when it is
         // a row that runs something)
-        let (surface, ring) = match self.selected.get(&b) {
+        let shown = n.mods.shows.map(|state| match state {
+            crate::kit::State::Hover => (Some(Token::Hover), false),
+            crate::kit::State::Selected => (Some(Token::Sel), true),
+            crate::kit::State::SelectedQuiet => (Some(Token::SelQuiet), false),
+        });
+        let (surface, ring) = shown.unwrap_or_else(|| match self.selected.get(&b) {
             Some(true) => (Some(Token::Sel), true),
             Some(false) => (Some(Token::SelQuiet), false),
             None if self.focus == Some(b)
@@ -211,8 +253,11 @@ impl Emit<'_> {
             {
                 (n.mods.press.is_some().then_some(Token::Sel), true)
             }
-            None => (None, false),
-        };
+            // a selection's surface is stronger than hover, so a selected block has no hover surface
+            None => ((self.hover == Some(b)).then_some(Token::Hover), false),
+        });
+        let off = self.disabled(b);
+        let ink = |colour: Token| if off { Token::Disabled } else { colour };
         if let Some(fill) = surface {
             self.push(Prim::Quad {
                 id: name.item(7),
@@ -299,7 +344,7 @@ impl Emit<'_> {
             }
             Kind::Text { heading, .. } => {
                 let (role, colour) = text_style(n.mods.style, *heading);
-                let style = (role, n.mods.colour.unwrap_or(colour));
+                let style = (role, ink(n.mods.colour.unwrap_or(colour)));
                 if n.mods.wrap {
                     let line = self.fonts.metrics(b2, role, s).line_height.0;
                     let lines = wrap_lines(b2, self.fonts, role, text, r.w, s);
@@ -320,25 +365,30 @@ impl Emit<'_> {
                 name.item(0),
                 text,
                 r,
-                n.mods.colour.unwrap_or(Token::Subtle),
+                ink(n.mods.colour.unwrap_or(Token::Subtle)),
             ),
             Kind::Button { icon, .. } => {
+                let (surface, fg) = if n.mods.primary && !off {
+                    (Token::AccentFill, Token::OnAccent)
+                } else {
+                    (Token::Raised, ink(n.mods.colour.unwrap_or(Token::Fg)))
+                };
                 if !n.mods.flat {
                     self.push(Prim::Quad {
                         id: name.item(0),
                         rect: r,
                         radius: t.metric(Token::RBtn).to_px_f32(s),
-                        fill: t.colour(Token::Raised).to_argb(),
+                        fill: t.colour(surface).to_argb(),
                     });
                 }
                 match icon {
-                    Some(i) => self.icon(name.item(1), i.0, r, n.mods.colour.unwrap_or(Token::Fg)),
+                    Some(i) => self.icon(name.item(1), i.0, r, fg),
                     None => {
                         let pad = Lp(PAD).to_px(s).0;
                         self.text(
                             b2,
                             name.item(1),
-                            (TextRole::Ui, Token::Fg),
+                            (TextRole::Ui, fg),
                             text,
                             Placed { r, clip },
                             pad,

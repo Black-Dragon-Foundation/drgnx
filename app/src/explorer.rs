@@ -189,140 +189,140 @@ fn letter(
     );
 }
 
+/// The row of one entry, one line.
+fn tree_row(ui: &mut mynd::Ui, f: Obj<File>) {
+    use mot::Token as T;
+    ui.tree_row(move |ui| {
+        ui.tree_indent(move |r| f.get(r).depth);
+        // the chevron's column: a folder's chevron, else its room
+        ui.when(
+            move |r| {
+                let k = f.get(r).kind;
+                is_entry(&k) || k == "skeleton"
+            },
+            move |ui| {
+                ui.tree_chevron(move |r| {
+                    let f = f.get(r);
+                    match (f.kind.as_str(), f.open) {
+                        ("folder", true) => 2,
+                        ("folder", false) => 1,
+                        _ => 0,
+                    }
+                });
+            },
+        );
+        ui.when(
+            move |r| f.get(r).kind == "note",
+            move |ui| {
+                ui.icon(move |r| {
+                    mynd::Icon(match f.get(r).tone.as_str() {
+                        "error" => "circle-alert",
+                        _ => "info",
+                    })
+                })
+                .colour(T::Subtle);
+                ui.text(move |r| f.get(r).name)
+                    .style(mynd::Style::Muted)
+                    .cut();
+            },
+        );
+        // the first listing: bars where the rows will be (nothing moves while nothing changes)
+        ui.when(
+            move |r| f.get(r).kind == "skeleton",
+            move |ui| {
+                ui.row(|_| {}).width(Lp(16.0));
+                for w in [92u32, 120, 74] {
+                    ui.when(
+                        move |r| f.get(r).bar == w,
+                        move |ui| {
+                            ui.row(|_| {})
+                                .width(Lp(w as f32))
+                                .height(Lp(9.0))
+                                .fill(T::Hover)
+                                .round(T::RChip);
+                        },
+                    );
+                }
+            },
+        );
+        // a folder with more entries than its window: the count, and the way to see them all
+        ui.when(
+            move |r| f.get(r).kind == "more",
+            move |ui| {
+                ui.icon(|_| mynd::Icon("info")).colour(T::Subtle);
+                ui.text(move |r| f.get(r).name).style(mynd::Style::Muted);
+                ui.when(
+                    move |r| f.get(r).tone != "whole",
+                    move |ui| {
+                        ui.button("file.show-all", f);
+                    },
+                );
+            },
+        );
+        ui.when(
+            move |r| is_entry(&f.get(r).kind),
+            move |ui| {
+                ui.icon(move |r| {
+                    let f = f.get(r);
+                    mynd::Icon(match (f.kind.as_str(), f.open) {
+                        ("folder", true) => "folder-open",
+                        ("folder", false) => "folder",
+                        _ => file_icon(&f.name),
+                    })
+                })
+                .colour(T::Muted);
+                ui.text(move |r| f.get(r).name).cut();
+            },
+        );
+        ui.spacer();
+        ui.text(move |r| f.get(r).agents).colour(T::Accent);
+        ui.when(
+            move |r| f.get(r).errors > 0,
+            move |ui| {
+                ui.text(move |r| format!("{}", f.get(r).errors))
+                    .colour(T::Error);
+            },
+        );
+        letter(ui, f, &["modified"], "M", T::Warn);
+        letter(ui, f, &["added", "untracked"], "A", T::Ok);
+        letter(ui, f, &["deleted"], "D", T::Error);
+        letter(ui, f, &["conflict"], "C", T::Error);
+        letter(ui, f, &["renamed"], "R", T::Info);
+        ui.text(move |r| f.get(r).git_age)
+            .style(mynd::Style::Subtle);
+    })
+    // a click on the row runs the type's default command (the app takes it: `App::press`)
+    .press("file.preview", Some(f.erase()));
+}
+
 /// A row of a file or a folder.
 fn is_entry(kind: &str) -> bool {
     kind == "folder" || kind == "file"
 }
 
-/// A row's height, and the room a chevron takes (logical px).
-const ROW: f32 = 26.0;
-const CHEVRON: f32 = 16.0;
-
 impl mynd::Present for File {
-    /// The row of the approved look: indent, chevron (a folder's), icon, name, then the end column (agents, error count,
-    /// git letter, its age); a note is an icon and a sentence in the tone of its state.
+    /// A tree row of the kit: indent, chevron column, icon, name, then the end column (agents, error count, git letter,
+    /// its age); a note is an icon and a sentence in the tone of its state. An empty project folder is the kit's empty
+    /// state instead.
     fn present(ui: &mut mynd::Ui, f: Obj<Self>) {
-        use mot::Token as T;
-        ui.row(move |ui| {
-            ui.text(move |r| "\u{2003}".repeat(2 * f.get(r).depth as usize));
-            ui.when(
-                move |r| f.get(r).kind == "note",
-                move |ui| {
-                    ui.icon(move |r| {
-                        mynd::Icon(match f.get(r).tone.as_str() {
-                            "error" => "circle-alert",
-                            _ => "info",
-                        })
-                    })
-                    .colour(T::Subtle);
-                    ui.text(move |r| f.get(r).name).style(mynd::Style::Muted);
-                },
-            );
-            // the first listing: bars where the rows will be (nothing moves while nothing changes)
-            ui.when(
-                move |r| f.get(r).kind == "skeleton",
-                move |ui| {
-                    for w in [92u32, 120, 74] {
-                        ui.when(
-                            move |r| f.get(r).bar == w,
-                            move |ui| {
-                                ui.row(|_| {})
-                                    .width(Lp(w as f32))
-                                    .height(Lp(10.0))
-                                    .fill(T::Raised)
-                                    .round(T::RChip);
-                            },
-                        );
-                    }
-                },
-            );
-            // a folder with more entries than its window: the count, and the way to see them all
-            ui.when(
-                move |r| f.get(r).kind == "more",
-                move |ui| {
-                    ui.icon(|_| mynd::Icon("info")).colour(T::Subtle);
-                    ui.text(move |r| f.get(r).name).style(mynd::Style::Muted);
-                    ui.when(
-                        move |r| f.get(r).tone != "whole",
+        ui.switch(
+            move |r| f.get(r).kind == "empty",
+            move |ui, empty| {
+                if *empty {
+                    ui.empty_state(
+                        "folder-open",
+                        "",
+                        move |r| f.get(r).name,
                         move |ui| {
-                            ui.button("file.show-all", f);
+                            ui.button("file.new", f).primary();
+                            ui.button("file.open-folder", f);
                         },
                     );
-                },
-            );
-            // the project's own folder, empty: what to do, never a blank card
-            ui.when(
-                move |r| f.get(r).kind == "empty",
-                move |ui| {
-                    ui.icon(|_| mynd::Icon("folder-open")).colour(T::Subtle);
-                    ui.text(move |r| f.get(r).name);
-                    ui.button("file.new", f);
-                    ui.button("file.open-folder", f);
-                },
-            );
-            // one line for a folder and a file: the chevron (a file keeps its room), the icon, the name
-            ui.when(
-                move |r| f.get(r).kind == "folder",
-                move |ui| {
-                    ui.icon(move |r| {
-                        mynd::Icon(if f.get(r).open {
-                            "chevron-down"
-                        } else {
-                            "chevron-right"
-                        })
-                    })
-                    .colour(T::Subtle);
-                },
-            );
-            ui.when(
-                move |r| f.get(r).kind == "file",
-                |ui| {
-                    ui.row(|_| {}).width(Lp(CHEVRON));
-                },
-            );
-            ui.when(
-                move |r| is_entry(&f.get(r).kind),
-                move |ui| {
-                    ui.icon(move |r| {
-                        let f = f.get(r);
-                        mynd::Icon(match (f.kind.as_str(), f.open) {
-                            ("folder", true) => "folder-open",
-                            ("folder", false) => "folder",
-                            _ => file_icon(&f.name),
-                        })
-                    })
-                    .colour(T::Muted);
-                },
-            );
-            ui.when(
-                move |r| is_entry(&f.get(r).kind),
-                move |ui| {
-                    ui.text(move |r| f.get(r).name).cut();
-                },
-            );
-            ui.spacer();
-            ui.text(move |r| f.get(r).agents).colour(T::Accent);
-            ui.when(
-                move |r| f.get(r).errors > 0,
-                move |ui| {
-                    ui.text(move |r| format!("{}", f.get(r).errors))
-                        .colour(T::Error);
-                },
-            );
-            letter(ui, f, &["modified"], "M", T::Warn);
-            letter(ui, f, &["added", "untracked"], "A", T::Ok);
-            letter(ui, f, &["deleted"], "D", T::Error);
-            letter(ui, f, &["conflict"], "C", T::Error);
-            letter(ui, f, &["renamed"], "R", T::Info);
-            ui.text(move |r| f.get(r).git_age)
-                .style(mynd::Style::Subtle);
-        })
-        .pad(mynd::Pad::xy(8.0, 0.0))
-        .gap(Lp(6.0))
-        .height(Lp(ROW))
-        .centre()
-        // a click on the row runs the type's default command (the app takes it: `App::press`)
-        .press("file.preview", Some(f.erase()));
+                } else {
+                    tree_row(ui, f);
+                }
+            },
+        );
     }
     fn commands(c: &mut mynd::Commands<Self>) {
         c.default("file.preview")

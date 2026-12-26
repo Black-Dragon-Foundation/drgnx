@@ -117,7 +117,7 @@ fn number(id: &str) -> u64 {
 impl mynd::Present for Command {
     fn present(ui: &mut mynd::Ui, it: Obj<Self>) {
         use mot::Token as T;
-        ui.row(move |ui| {
+        ui.menu_row(move |ui| {
             ui.icon(|_| mynd::Icon("terminal")).colour(T::Subtle);
             ui.text(move |r| it.title(r));
             ui.spacer();
@@ -129,9 +129,6 @@ impl mynd::Present for Command {
                 },
             );
         })
-        .gap(kvardi::Lp(8.0))
-        .centre()
-        .pad(mynd::Pad::xy(10.0, 6.0))
         .press("palette.run", Some(it.erase()));
     }
 
@@ -143,7 +140,7 @@ impl mynd::Present for Command {
 impl mynd::Present for Entry {
     fn present(ui: &mut mynd::Ui, it: Obj<Self>) {
         use mot::Token as T;
-        ui.row(move |ui| {
+        ui.menu_row(move |ui| {
             ui.icon(|_| mynd::Icon("file")).colour(T::Subtle);
             ui.text(move |r| it.name(r));
             ui.spacer();
@@ -151,9 +148,6 @@ impl mynd::Present for Entry {
                 .style(mynd::Style::Subtle)
                 .colour(T::Subtle);
         })
-        .gap(kvardi::Lp(8.0))
-        .centre()
-        .pad(mynd::Pad::xy(10.0, 6.0))
         .press("palette.open-file", Some(it.erase()));
     }
 

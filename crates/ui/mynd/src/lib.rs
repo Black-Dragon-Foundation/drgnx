@@ -19,6 +19,7 @@ mod host;
 mod input;
 mod items;
 mod keys;
+pub mod kit;
 mod layers;
 pub mod layout;
 mod link;

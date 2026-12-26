@@ -260,6 +260,12 @@ pub(crate) struct Mods {
     pub cut: bool,
     /// A text that breaks into lines at its width.
     pub wrap: bool,
+    /// A button that is the one action of its view: the accent's surface.
+    pub primary: bool,
+    /// A block that does nothing now: its texts and icons are in the disabled colour, and a click runs nothing.
+    pub disabled: bool,
+    /// The state the block is drawn in whatever the pointer and the focus say (a picture of the kit).
+    pub shows: Option<crate::kit::State>,
     /// A click on the block (or on what it holds) runs this command on this object, as a button does.
     pub press: Option<(bod::CommandId, Option<AnyObj>)>,
 }

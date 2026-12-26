@@ -76,6 +76,8 @@ pub(crate) struct Input {
     /// The type a command is picking an argument of, and the object picked.
     pub picking: Option<String>,
     pub picked: Option<AnyObj>,
+    /// The block under each window's pointer that a click runs something on.
+    pub hover: HashMap<u64, BlockId>,
 }
 
 /// A press not yet released.
@@ -184,10 +186,34 @@ impl Documents {
         }
     }
 
+    /// The pointer is at AT in window WINDOW, or left it (`None`): the block it is over that a click runs something on
+    /// gets the hover surface. Whether that block changed, so that the window must be drawn again.
+    pub fn hover(&mut self, window: u64, at: Option<(Lp, Lp)>) -> bool {
+        let over = at.and_then(|at| self.hit(window, at)).and_then(|h| {
+            h.blocks.iter().copied().find(|x| {
+                self.tree.get(*x).is_some_and(|n| {
+                    matches!(n.kind, Kind::Button { .. }) || n.mods.press.is_some()
+                })
+            })
+        });
+        let old = match over {
+            Some(b) => self.inp.hover.insert(window, b),
+            None => self.inp.hover.remove(&window),
+        };
+        old != over
+    }
+
     /// The command a click at AT in window WINDOW runs, and its object: the innermost button, or block that says what a
     /// click on it runs (`press`), at that point. The app runs it (a `bod` command is the app's, not a typed command's).
+    /// A disabled block, or one under a disabled one, runs nothing.
     pub fn press_at(&self, window: u64, at: (Lp, Lp)) -> Option<(bod::CommandId, Option<AnyObj>)> {
         let h = self.hit(window, at)?;
+        if h.blocks
+            .iter()
+            .any(|x| self.tree.get(*x).is_some_and(|n| n.mods.disabled))
+        {
+            return None;
+        }
         h.blocks.iter().find_map(|x| {
             let n = self.tree.get(*x)?;
             match &n.kind {

@@ -602,6 +602,29 @@ impl ChromeDocs {
         Ok(())
     }
 
+    /// DOC opens over the whole of window W, on top of its chrome, in the palette's place: a scene's page.
+    pub(crate) fn open_page(
+        &mut self,
+        e: &mut Engine,
+        w: u64,
+        doc: &str,
+        size: (f32, f32),
+    ) -> villa::Result<()> {
+        let i = self.docs.open(
+            e,
+            doc,
+            Args::new(),
+            Placement {
+                window: w,
+                rect: whole(size),
+            },
+        )?;
+        if let Some(o) = self.open.get_mut(&w) {
+            o.palette = Some(i);
+        }
+        Ok(())
+    }
+
     /// The palette over window W closes.
     pub fn close_palette(&mut self, e: &mut Engine, w: u64) {
         if let Some(i) = self.open.get_mut(&w).and_then(|o| o.palette.take()) {

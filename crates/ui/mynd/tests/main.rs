@@ -8,6 +8,7 @@ mod common;
 mod build;
 mod graph;
 mod items;
+mod kit;
 mod layout;
 mod link;
 mod lists_conformance;

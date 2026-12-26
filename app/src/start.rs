@@ -55,10 +55,11 @@ tafl::model! {
 impl mynd::Present for Recent {
     fn present(ui: &mut mynd::Ui, it: Obj<Self>) {
         use mot::Token as T;
-        ui.row(move |ui| {
-            ui.icon(|_| mynd::Icon("folder")).colour(T::Subtle);
-            ui.text(move |r| it.name(r));
-            ui.spacer();
+        ui.list_row(move |ui| {
+            ui.icon(|_| mynd::Icon("folder"))
+                .width(Lp(mynd::kit::size::CHEVRON))
+                .colour(T::Subtle);
+            ui.text(move |r| it.name(r)).style(mynd::Style::Strong);
             ui.text(move |r| {
                 if it.missing(r) {
                     "Folder not found".to_owned()
@@ -66,10 +67,15 @@ impl mynd::Present for Recent {
                     it.dir(r)
                 }
             })
-            .cut()
+            .width(mynd::Size::Fill(1.0))
             .style(mynd::Style::Subtle)
             .colour(T::Muted);
-            ui.text(move |r| it.chord(r)).style(mynd::Style::Subtle);
+            ui.when(
+                move |r| !it.chord(r).is_empty(),
+                move |ui| {
+                    ui.keycap_of(move |r| it.chord(r));
+                },
+            );
             // a folder that is gone can be taken out of the list: the X
             ui.when(
                 move |r| it.missing(r),
@@ -80,10 +86,6 @@ impl mynd::Present for Recent {
                 },
             );
         })
-        .pad(mynd::Pad::xy(8.0, 0.0))
-        .gap(Lp(8.0))
-        .height(Lp(28.0))
-        .centre()
         // a click on the row runs the type's default command (the app takes it: `App::press`)
         .press("welcome.open-recent", Some(it.erase()));
     }

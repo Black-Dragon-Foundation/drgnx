@@ -29,7 +29,7 @@ local d = ...
 local t = {}
 for _, n in ipairs({ "text", "label", "heading", "input", "row", "column", "card", "spacer", "list", "each",
     "show", "state", "shared", "match", "filter", "canvas", "when", "button", "icon_button", "stack", "split", "view",
-    "excerpts", "minimap", "icon", "switch", "field", "items", "embed", "keycap" }) do
+    "excerpts", "minimap", "icon", "switch", "field", "items", "embed", "keycap", "list_row", "section", "notice" }) do
   t[n] = function(...) return d(n, ...) end
 end
 return t
@@ -478,7 +478,7 @@ fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::R
             apply(ctx, &mut b, opts(&args, 2))?;
             none()
         }
-        "row" | "column" | "card" | "stack" => {
+        "row" | "column" | "card" | "stack" | "list_row" => {
             let f = func(&args, name)?;
             let o = opts(&args, 0);
             let lv = level(&o)?;
@@ -488,6 +488,7 @@ fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::R
                     "row" => ui.row(|u| inner(u)),
                     "column" => ui.column(|u| inner(u)),
                     "stack" => ui.stack(|u| inner(u)),
+                    "list_row" => ui.list_row(|u| inner(u)),
                     _ => ui.card(lv, |u| inner(u)),
                 };
                 id = Some(b.id());
@@ -495,6 +496,39 @@ fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::R
             if let Some(id) = id {
                 apply(ctx, &mut ui.block(id), o)?;
             }
+            none()
+        }
+        "section" => {
+            let title = match args.first() {
+                Some(v) => text_of(v.clone())?,
+                None => return Err(err("`ui.section` needs a title")),
+            };
+            let mut b = ui.section_title(&title);
+            apply(ctx, &mut b, opts(&args, 1))?;
+            none()
+        }
+        "notice" => {
+            let Some(Value::String(icon)) = args.first() else {
+                return Err(err("`ui.notice` needs an icon's name, a tone and a text"));
+            };
+            let icon = icon.to_str()?.to_string();
+            let icon = glitnir::icon::names()
+                .find(|n| *n == icon)
+                .ok_or_else(|| err(format!("there is no icon `{icon}`")))?;
+            let tone = match args.get(1).map(|v| text_of(v.clone())).transpose()? {
+                Some(t) if t == "info" => crate::kit::Tone::Info,
+                Some(t) if t == "ok" => crate::kit::Tone::Ok,
+                Some(t) if t == "warn" => crate::kit::Tone::Warn,
+                Some(t) if t == "error" => crate::kit::Tone::Error,
+                _ => return Err(err("a notice's tone is `info`, `ok`, `warn` or `error`")),
+            };
+            let Some(Value::Function(f)) = args.get(2) else {
+                return Err(err("`ui.notice` needs a function that gives its text"));
+            };
+            let (c, f) = (ctx.clone(), f.clone());
+            let text = move |r: &tafl::Rd| c.formula(r, || f.call::<Value>(()).and_then(text_of));
+            let mut b = ui.notice(icon, tone, text);
+            apply(ctx, &mut b, opts(&args, 3))?;
             none()
         }
         "split" => {

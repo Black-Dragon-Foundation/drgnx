@@ -119,6 +119,21 @@ impl BlockRef<'_> {
     pub fn pad(&mut self, p: crate::block::Pad) -> &mut Self {
         self.mods(|m| m.pad = Some(p))
     }
+
+    /// The one action of its view (a button): the accent's surface.
+    pub fn primary(&mut self) -> &mut Self {
+        self.mods(|m| m.primary = true)
+    }
+
+    /// The block does nothing now: what it holds is drawn disabled and a click runs nothing.
+    pub fn disabled(&mut self) -> &mut Self {
+        self.mods(|m| m.disabled = true)
+    }
+
+    /// Draw the block in STATE whatever the pointer and the focus say (a picture of the kit).
+    pub fn shows(&mut self, state: crate::kit::State) -> &mut Self {
+        self.mods(|m| m.shows = Some(state))
+    }
     /// A row centres its blocks on its cross axis.
     pub fn centre(&mut self) -> &mut Self {
         self.mods(|m| m.centre = true)
@@ -285,14 +300,11 @@ impl<'a> Ui<'a> {
         let mut b = self.row(move |ui| {
             ui.text(f).style(Style::Subtle);
         });
-        b.pad(crate::block::Pad {
-            left: 5.0,
-            top: 2.0,
-            right: 5.0,
-            bottom: 2.0,
-        })
-        .ring(mot::Token::BorderStrong)
-        .round(mot::Token::RChip);
+        b.pad(crate::block::Pad::xy(5.0, 0.0))
+            .height(Lp(crate::kit::size::KEY))
+            .centre()
+            .ring(mot::Token::BorderStrong)
+            .round(mot::Token::RChip);
         b
     }
 

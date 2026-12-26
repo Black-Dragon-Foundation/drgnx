@@ -153,6 +153,98 @@ fn a_when_in_a_row_lays_its_blocks_along_the_row() {
     .unwrap();
 }
 
+/// The boxes of a document that shows BUILD's blocks, by their texts.
+fn rects(build: impl Fn(&mut mynd::Ui) + 'static) -> std::collections::HashMap<String, LpRect> {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("one", move |ui, _| {
+            build(ui);
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new(), at(800.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        docs.boxes(docs.root(i).expect("a root"))
+            .into_iter()
+            .map(|x| (x.text, x.rect))
+            .collect()
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_when_in_a_column_takes_the_gap_of_the_column() {
+    let at = rects(|ui| {
+        ui.column(|ui| {
+            ui.label("a").height(Lp(20.0));
+            ui.when(
+                |_| true,
+                |ui| {
+                    ui.label("b").height(Lp(20.0));
+                    ui.label("c").height(Lp(20.0));
+                },
+            );
+        })
+        .gap(Lp(8.0));
+    });
+    assert_eq!(
+        (at["a"].y, at["b"].y, at["c"].y),
+        (Lp(0.0), Lp(28.0), Lp(56.0))
+    );
+}
+
+#[test]
+fn a_fill_inside_a_when_takes_the_room_of_the_row() {
+    let at = rects(|ui| {
+        ui.row(|ui| {
+            ui.when(
+                |_| true,
+                |ui| {
+                    ui.label("long").width(Size::Fill(1.0));
+                    ui.label("end").width(Lp(20.0));
+                },
+            );
+        })
+        .width(Lp(200.0))
+        .gap(Lp(8.0));
+    });
+    assert_eq!((at["long"].w, at["end"].x), (Lp(172.0), Lp(180.0)));
+}
+
+#[test]
+fn each_in_a_row_lays_its_items_along_the_row_with_its_gap() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _) = files(&mut e, 2);
+        let mut docs = Documents::new();
+        docs.register("one", move |ui, _| {
+            ui.row(|ui| {
+                ui.each(l, |ui, _| {
+                    ui.label("item").width(Lp(30.0));
+                });
+            })
+            .gap(Lp(8.0));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new(), at(800.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let xs: Vec<f32> = docs
+            .boxes(docs.root(i).expect("a root"))
+            .iter()
+            .filter(|x| x.text == "item")
+            .map(|x| x.rect.x.0)
+            .collect();
+        assert_eq!(xs, [0.0, 38.0]);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_cut_text_gives_up_width_so_the_row_holds_it() {
     saman::entry(|b| {

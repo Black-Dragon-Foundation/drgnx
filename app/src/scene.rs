@@ -5,6 +5,7 @@
 //! the shipped chrome parts) and the same compose puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a
 //! statement about the live window. The scenes are the window scene and the palette scene, one per theme.
 
+mod kit;
 mod made;
 
 use crate::frame::App;
@@ -21,8 +22,9 @@ use std::process::ExitCode;
 /// The scenes, each with the theme it shows. A `window` scene is the editor with no project and a hub that is not there; a
 /// `palette` scene is the same window with the palette open over it and [`PALETTE_QUERY`] typed. A `start` scene is the
 /// start page of a hub that answers, with recent projects and what indexing runs on. An `explorer` scene is a project
-/// with its Explorer (folders, a long name, change marks, an empty folder) and the index in the state of the name.
-pub const SCENES: [(&str, &str); 12] = [
+/// with its Explorer (folders, a long name, change marks, an empty folder) and the index in the state of the name. A
+/// `kit` scene is every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 15] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -35,6 +37,9 @@ pub const SCENES: [(&str, &str); 12] = [
     ("explorer-ready", "dark"),
     ("explorer-at-work", "dark"),
     ("explorer-paused", "dark"),
+    ("kit-dark", "dark"),
+    ("kit-light", "light"),
+    ("kit-hc", "high-contrast"),
 ];
 
 /// What a `palette` scene has typed in the palette's field.
@@ -163,7 +168,9 @@ pub fn render(
     // the live window's frame function and compose, with its shipped chrome and the shipped fonts.
     let rt = saman::Executor::new(1)
         .map_err(|e| villa::Error::internal("The scene's pool did not start.").with_source(e))?;
-    let made_up = name.starts_with("start") || name.starts_with("explorer");
+    let made_up = ["start", "explorer", "kit"]
+        .iter()
+        .any(|p| name.starts_with(p));
     let mut app = if made_up {
         // the state is set by hand: no hub, nothing read from disk
         App::new(b)?
@@ -188,8 +195,16 @@ pub fn render(
         app
     };
     app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
-    if made_up {
+    if name.starts_with("start") || name.starts_with("explorer") {
         made::state(&mut app, name)?;
+    }
+    if name.starts_with("kit") {
+        app.docs.documents().register("kit", |ui, _| {
+            kit::page(ui);
+            Ok(())
+        });
+        let size = (SIZE.0 as f32, SIZE.1 as f32);
+        app.docs.open_page(&mut app.engine, WINDOW, "kit", size)?;
     }
     if name.starts_with("palette") {
         // the palette opens, its field takes the focus at the first frame, and the query is typed as the keys come

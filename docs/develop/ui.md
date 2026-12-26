@@ -31,8 +31,9 @@ pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
   `drop_order`, `hint`, `label`, `gap`, `focused`, `max_rows`, `group`, `pad`, `centre`, `cut`, `wrap`.
 - Text in too little room: in a row, a `cut` text gives up width when the row does not hold its blocks. A text that is
   narrower than its words ends in an ellipsis. A `wrap` text breaks into lines at spaces and grows in height.
-- `when` and `switch` in a row lay their blocks along that row, with its gap and its centring. In a column they
-  stack them.
+- `when`, `switch` and `each` have no box of their own: their blocks are blocks of the track that holds them, with its
+  axis, gap, alignment and room. A `when` or an `each` with a width, height, gap, padding, surface, press, role or
+  `drop_order` is a box. A box of blocks in a row (also a `show`) lays them along that row.
 - `ui.state(name, init)` is a state found by its name and the instance's key path: a list item scrolled out and back,
   or a document closed and opened again, finds it.
 - Structure: `when(cond, f)` builds F's blocks when COND becomes true and drops them, with their own slab of cells,
@@ -42,6 +43,32 @@ pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
   stays in the rows.
 - `Documents::sync(e)` brings these structure blocks to their formulas, in document order; the frame runs it.
 
+## The kit
+
+`mynd::kit` has the parts that a view is made of, and one table of their sizes (`kit::size`: the spacing steps 4, 8, 12,
+16, 24 and the named heights). A view puts parts together. It sets no row height, padding or indent of its own, and it
+uses no blank characters for space. Each part is a method of `Ui`; Luau has `ui.list_row`, `ui.section`, `ui.notice`
+and `ui.keycap`.
+
+| Part | Size | What it is |
+|---|---|---|
+| `tree_row`, `tree_indent`, `tree_chevron` | 26 high; 12 per level; chevron column 14 | A tree's row. A file keeps the chevron's room, so that names of one level stand in one column |
+| `list_row` | 30 | An icon, a name, what it is, a key at the end |
+| `menu_row` | 32 | A row of the palette or a menu |
+| `pane_head` | 34 | A pane's title and its buttons |
+| `section_title` | 24 | The title over a section |
+| `keycap` | 18 | A key hint |
+| `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
+| `empty_state` | as high as its blocks | An icon, a title, a sentence and what to do |
+| `command_button` | | A button that runs a command; `.primary()` is the one action of its view |
+
+States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`); a row of
+a list gets the selection's surface, quieter while its list has no focus; `.disabled()` draws what the block holds in
+the disabled colour and a click runs nothing. `.shows(State::..)` draws a state for a picture of the kit. The scenes
+`kit-dark`, `kit-light` and `kit-hc` show each part in each state.
+
+`app/tests/look.json` holds the numbers of named parts of the approved mockups, and `app/tests/scene.rs` compares the
+placed blocks with them, 1 px off at most.
 ## Presentations and typed commands
 
 A model type has one presentation everywhere it is shown, and a menu:

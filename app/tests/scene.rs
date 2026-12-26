@@ -241,11 +241,12 @@ fn an_explorer_row_is_one_line_with_its_mark_after_the_name() {
                 );
             }
             heights.push(all[row].h);
-            // nothing of the row touches the pane's edge
+            // nothing of the row touches the pane's edge: the kit's tree padding
             let left = leaves(&all, row)
                 .iter()
                 .fold(f64::MAX, |m, &i| m.min(all[i].x));
-            assert!(left >= all[row].x + 8.0, "{name}: no padding at the left");
+            let pad = f64::from(mynd::kit::size::TREE_PAD);
+            assert!(left >= all[row].x + pad, "{name}: no padding at the left");
         }
         assert!(
             heights.iter().all(|h| *h == heights[0]),
@@ -277,7 +278,139 @@ fn a_recent_row_has_room_between_its_parts() {
             let (l, r) = (&all[w[0]], &all[w[1]]);
             assert!(l.x + l.w + 4.0 <= r.x, "{l:?} touches {r:?}");
         }
-        assert_eq!(all[row].h, 28.0);
+        assert_eq!(all[row].h, f64::from(mynd::kit::size::LIST_ROW));
+    })
+    .unwrap();
+}
+
+/// The numbers of named parts of the approved mockups (`look.json`): positions and sizes only.
+fn mockup(part: &str, item: &str, i: usize, key: &str) -> f64 {
+    let all: serde_json::Value =
+        serde_json::from_str(include_str!("look.json")).expect("look.json");
+    all[part]["items"][item][i][key]
+        .as_f64()
+        .unwrap_or_else(|| panic!("no {part} {item} {i} {key}"))
+}
+
+/// The pixel of room a box may be off the mockup's.
+fn near(what: &str, got: f64, want: f64) {
+    assert!(
+        (got - want).abs() <= 1.0,
+        "{what}: {got}, the mockup has {want}"
+    );
+}
+
+#[test]
+fn the_explorer_rows_and_head_have_the_mockups_sizes() {
+    saman::entry(|b| {
+        let all = boxes(b, "explorer-ready");
+        let m = |item: &str, i: usize, key: &str| mockup("explorer", item, i, key);
+        let folder = row_of(&all, text(&all, "src"));
+        let at = |i: usize| all[i].x - all[folder].x;
+        let parts = leaves(&all, folder);
+        let (chevron, icon, name) = (parts[0], parts[1], parts[2]);
+        near("row height", all[folder].h, m("row", 0, "h"));
+        near(
+            "chevron x",
+            at(chevron),
+            m("chevron", 0, "x") - m("row", 0, "x"),
+        );
+        near("chevron width", all[chevron].w, m("chevron", 0, "w"));
+        near("icon x", at(icon), m("icon", 0, "x") - m("row", 0, "x"));
+        near("icon width", all[icon].w, m("icon", 0, "w"));
+        near("name x", at(name), m("name", 0, "x") - m("row", 0, "x"));
+        let (lib, main) = (
+            row_of(&all, text(&all, "lib.rs")),
+            row_of(&all, text(&all, "main.rs")),
+        );
+        near(
+            "row step",
+            all[main].y - all[lib].y,
+            m("row", 1, "y") - m("row", 0, "y"),
+        );
+        // a file one folder deep starts one step to the right
+        near(
+            "indent",
+            all[text(&all, "lib.rs")].x - all[text(&all, "src")].x,
+            m("row", 1, "pad_left") - m("row", 0, "pad_left"),
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_start_page_column_has_the_mockups_sizes() {
+    saman::entry(|b| {
+        let all = boxes(b, "start-ready");
+        let m = |item: &str, i: usize, key: &str| mockup("start", item, i, key);
+        let first = row_of(&all, text(&all, "aurora"));
+        let parts = leaves(&all, first);
+        near("row height", all[first].h, m("row", 0, "h"));
+        near("row width", all[first].w, m("row", 0, "w"));
+        near(
+            "icon x",
+            all[parts[0]].x - all[first].x,
+            m("row_icon", 0, "x") - m("row", 0, "x"),
+        );
+        near(
+            "name x",
+            all[parts[1]].x - all[first].x,
+            m("row_name", 0, "x") - m("row", 0, "x"),
+        );
+        let section = row_of(&all, text(&all, "Recent"));
+        near("section height", all[section].h, m("section", 0, "h"));
+        let start = row_of(&all, text(&all, "Start"));
+        near(
+            "column step",
+            all[start].x - all[section].x,
+            m("column", 1, "x") - m("column", 0, "x"),
+        );
+        let open = row_of(&all, text(&all, "Open folder\u{2026}"));
+        let commands = row_of(&all, text(&all, "All commands"));
+        near(
+            "row step",
+            all[commands].y - all[open].y,
+            m("row", 1, "y") - m("row", 0, "y"),
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_title_row_and_the_explorer_head_have_the_mockups_sizes() {
+    saman::entry(|b| {
+        let all = boxes(b, "explorer-ready");
+        let title = (0..all.len())
+            .find(|&i| all[i].kind == "row" && all[i].y == 0.0 && all[i].w > 1000.0)
+            .expect("the title row");
+        let root: serde_json::Value =
+            serde_json::from_str(include_str!("look.json")).expect("json");
+        near(
+            "title height",
+            all[title].h,
+            root["title_row"]["root"]["h"].as_f64().expect("h"),
+        );
+        let button = all
+            .iter()
+            .position(|x| x.kind == "button")
+            .expect("a button");
+        let head = (0..all.len())
+            .filter(|&i| all[i].kind == "button" && all[i].y > 38.0)
+            .map(|i| row_of(&all, i))
+            .next()
+            .unwrap_or(button);
+        let m = |item: &str, i: usize, key: &str| mockup("explorer", item, i, key);
+        near("head height", all[head].h, m("head", 0, "h"));
+        let buttons: Vec<usize> = (0..all.len())
+            .filter(|&i| all[i].kind == "button" && all[i].parent == Some(head))
+            .collect();
+        let last = *buttons.last().expect("a button of the head");
+        near("button size", all[last].w, m("head_button", 0, "w"));
+        near(
+            "room after the buttons",
+            all[head].x + all[head].w - (all[last].x + all[last].w),
+            m("head", 0, "w") - (m("head_button", 2, "x") + m("head_button", 2, "w")),
+        );
     })
     .unwrap();
 }

@@ -7,32 +7,20 @@
 -- local, so the page works with no hub.
 local ui = require "drgnx.ui"
 
--- A section line: 11.5 px, subtle, strong.
-local function section(ui, title)
-  ui.row({ pad = { x = 8, y = 4 } }, function(ui)
-    ui.text(title, { style = "subtle", colour = "subtle" })
-  end)
-end
-
--- One action of the Start column: the draft's `.arow` (30 px, radius r-btn, an icon, the name, the key at the end).
+-- One action of the Start column: the kit's list row with an icon, the name and the key at the end.
 local function action(ui, icon, name, command, key, first)
-  ui.row({ press = command, width = "fill", center = true, gap = 8, pad = { x = 8, y = 6 }, round = "r-btn", label = name,
-           autofocus = first }, function(ui)
-    ui.icon(icon, { colour = "subtle" })
+  ui.list_row({ press = command, width = "fill", label = name, autofocus = first }, function(ui)
+    ui.icon(icon, { colour = "subtle", width = 14 })
     ui.text(name)
     ui.spacer()
     ui.keycap(key)
   end)
 end
 
--- One status line: an icon and its words in a tinted row (the draft's `.inplace`).
-local function note(ui, icon, tint, colour, text)
-  ui.row({ center = true, gap = 8, pad = { x = 9, y = 7 }, fill = tint, ring = "current", round = "r-btn" }, function(ui)
-    ui.icon(icon, { colour = colour })
-    ui.text(text, { style = "subtle", colour = "fg", width = "fill", wrap = true })
-  end)
+local function starts(ui)
+  action(ui, "folder-open", "Open folder\u{2026}", "file.open-folder", "Ctrl O", true)
+  action(ui, "search", "All commands", "palette.open", "Ctrl Shift P", false)
 end
-
 ui.doc("welcome", function(ui, s)
   ui.when(function() return s.shown end, function(ui)
     ui.column({ width = 720, pad = { x = 40, y = 36 }, gap = 14, label = "Welcome" }, function(ui)
@@ -40,32 +28,34 @@ ui.doc("welcome", function(ui, s)
       ui.text("Open a project to start.", { colour = "muted" })
       ui.row({ gap = 28 }, function(ui)
         ui.when(function() return s.has_recent end, function(ui)
-          ui.column({ gap = 2, width = 300 }, function(ui)
-            section(ui, "Recent")
+          ui.column({ gap = 2, width = "fill" }, function(ui)
+            ui.section("Recent")
             ui.each(ui.field(s, "recent"), function(ui, r) ui.show(r) end)
           end)
+          ui.column({ gap = 2, width = "fill" }, function(ui)
+            ui.section("Start")
+            starts(ui)
+          end)
         end)
-        ui.column({ gap = 2, width = 300 }, function(ui)
-          -- the draft's first run has no heading: the rows follow the line directly; with a Recent column, "Start" names it
-          ui.when(function() return s.has_recent end, function(ui) section(ui, "Start") end)
-          action(ui, "folder-open", "Open folder\u{2026}", "file.open-folder", "Ctrl O", true)
-          action(ui, "search", "All commands", "palette.open", "Ctrl Shift P", false)
+        -- the draft's first run has no heading and no Recent column: the rows follow the line directly
+        ui.when(function() return not s.has_recent end, function(ui)
+          ui.column({ gap = 2, width = 360 }, starts)
         end)
       end)
       -- the status lines at the foot: a hub that is away says why, with what needs it (the draft's `.inplace.warn`); a hub that
       -- answers says what indexing runs on, or why there is no GPU for it (the draft's `.inplace.info` and `.inplace.err`)
       ui.when(function() return s.away ~= "" end, function(ui)
-        note(ui, "unplug", "warn-tint", "warn",
-             function() return s.away .. " Search, agents and the index need it; files open without it." end)
+        ui.notice("unplug", "warn",
+                  function() return s.away .. " Search, agents and the index need it; files open without it." end)
       end)
       ui.when(function() return s.gpu ~= "" and s.gpu_tone == "ok" end, function(ui)
-        note(ui, "circle-check", "info-tint", "info", function() return s.gpu end)
+        ui.notice("circle-check", "info", function() return s.gpu end)
       end)
       ui.when(function() return s.gpu ~= "" and s.gpu_tone == "warn" end, function(ui)
-        note(ui, "circle-alert", "warn-tint", "warn", function() return s.gpu end)
+        ui.notice("circle-alert", "warn", function() return s.gpu end)
       end)
       ui.when(function() return s.gpu ~= "" and s.gpu_tone == "error" end, function(ui)
-        note(ui, "circle-alert", "error-tint", "error", function() return s.gpu end)
+        ui.notice("circle-alert", "error", function() return s.gpu end)
       end)
     end)
   end)

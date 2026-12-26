@@ -74,7 +74,7 @@ impl mynd::Present for Head {
     fn present(ui: &mut mynd::Ui, h: Obj<Self>) {
         use mot::Token as T;
         ui.column(move |ui| {
-            ui.row(move |ui| {
+            ui.pane_head(move |ui| {
                 ui.text(move |r| h.get(r).title).style(mynd::Style::Strong);
                 ui.when(
                     move |r| h.get(r).changed_on,

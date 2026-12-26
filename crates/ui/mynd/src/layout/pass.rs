@@ -101,6 +101,11 @@ fn pad_of(tree: &Tree, b: BlockId) -> crate::block::Pad {
     tree.get(b).and_then(|n| n.mods.pad).unwrap_or_default()
 }
 
+/// The gap of block B's own, or none.
+fn pad_gap(tree: &Tree, b: BlockId) -> Option<Lp> {
+    tree.get(b).and_then(|n| n.mods.gap)
+}
+
 /// C inside the padding P: what a track gives its blocks.
 fn inner(c: Cons, p: crate::block::Pad) -> Cons {
     Cons {
@@ -180,6 +185,10 @@ impl<'a> Pass<'a> {
         for r in roots {
             for b in tree.subtree(r.block) {
                 let Some(n) = tree.get(b) else { continue };
+                // it has no box of its own: the track above holds its blocks, and compares them
+                if self.spliced(b) {
+                    continue;
+                }
                 let content = content_of(self.e, &n.kind);
                 let list = match &n.kind {
                     Kind::Each {
@@ -194,8 +203,7 @@ impl<'a> Pass<'a> {
                     Some(en) => {
                         en.content != content
                             || en.list != list
-                            || en.kids.len() != n.children.len()
-                            || en.kids.iter().zip(&n.children).any(|(a, c)| a.0 != *c)
+                            || !en.kids.iter().map(|k| k.0).eq(self.laid(b))
                     }
                 };
                 if let Some(c) = content {
@@ -262,19 +270,87 @@ impl<'a> Pass<'a> {
         own
     }
 
-    /// The row a `when` or a `switch` (B) stands in, through the ones above it: it lays its blocks along that row, with
-    /// its gap, not under each other. `None`: B is no such block, or stands in no row.
-    fn row_above(&self, b: BlockId) -> Option<BlockId> {
+    /// Whether B is only a holder of blocks (a `when`, a `switch`, an `each` and its items) with no modifier that makes
+    /// it a box of its own: its blocks are then blocks of the track that holds it, with that track's axis, gap and
+    /// alignment, and it has no place itself.
+    fn spliced(&self, b: BlockId) -> bool {
+        let Some(n) = self.tree.get(b) else {
+            return false;
+        };
+        let Some(up) = n.parent.and_then(|p| self.tree.get(p)) else {
+            return false;
+        };
+        let holder = match n.kind {
+            Kind::Branch { .. }
+            | Kind::Each {
+                windowed: false, ..
+            } => true,
+            Kind::Item { .. } => matches!(
+                up.kind,
+                Kind::Each {
+                    windowed: false,
+                    ..
+                }
+            ),
+            _ => false,
+        };
+        let m = &n.mods;
+        holder
+            && !matches!(
+                up.kind,
+                Kind::Stack | Kind::Split { .. } | Kind::Each { windowed: true, .. }
+            )
+            && m.width.is_none()
+            && m.height.is_none()
+            && m.drop_order.is_none()
+            && m.gap.is_none()
+            && m.pad.is_none()
+            && m.fill.is_none()
+            && m.ring.is_none()
+            && m.press.is_none()
+            && m.label.is_none()
+            && m.role.is_none()
+    }
+
+    /// The blocks B lays out: its children, a holder among them replaced by what it holds. A stack, a split and a
+    /// windowed list lay their own children.
+    fn laid(&self, b: BlockId) -> Vec<BlockId> {
+        let mut out = Vec::new();
+        for c in self.tree.children(b) {
+            if self.spliced(c) {
+                out.extend(self.laid(c));
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// The row or column a box of blocks (B: a `show`, or a `when` with modifiers) stands in, through the holders above
+    /// it: B lays its blocks along that track. `None`: B is no such box, or stands in no track.
+    fn track_above(&self, b: BlockId) -> Option<(BlockId, Axis)> {
+        let holds = |k: &Kind| {
+            matches!(
+                k,
+                Kind::Branch { .. }
+                    | Kind::Show { .. }
+                    | Kind::Item { .. }
+                    | Kind::Each {
+                        windowed: false,
+                        ..
+                    }
+            )
+        };
         let n = self.tree.get(b)?;
-        if !matches!(n.kind, Kind::Branch { .. }) {
+        if !holds(&n.kind) {
             return None;
         }
         let mut at = n.parent;
         while let Some(p) = at {
             let up = self.tree.get(p)?;
             match up.kind {
-                Kind::Branch { .. } => at = up.parent,
-                Kind::Track(Axis::Row) => return Some(p),
+                Kind::Track(axis) => return Some((p, axis)),
+                ref k if holds(k) => at = up.parent,
                 _ => return None,
             }
         }
@@ -329,7 +405,11 @@ impl<'a> Pass<'a> {
             | Kind::Minimap { .. }
             | Kind::Spacer => self.leaf(b2, b, c),
             Kind::Track(Axis::Row) => self.row(b2, b, c),
-            Kind::Branch { .. } if self.row_above(b).is_some() => self.row(b2, b, c),
+            Kind::Branch { .. }
+            | Kind::Show { .. }
+            | Kind::Each {
+                windowed: false, ..
+            } if matches!(self.track_above(b), Some((_, Axis::Row))) => self.row(b2, b, c),
             Kind::Split { .. } => self.split(b2, b, c),
             Kind::Stack => self.stack(b2, b, c),
             Kind::Each { windowed: true, .. } => self.list(b2, b, c),
@@ -403,11 +483,12 @@ impl<'a> Pass<'a> {
         let tree = self.tree;
         let p = pad_of(tree, b);
         let c = inner(outer, p);
-        // a `when` or a `switch` in a row centres and spaces its blocks as that row does
-        let like = tree.get(self.row_above(b).unwrap_or(b));
+        // a `show` or a boxed `when` in a row centres and spaces its blocks as that row does
+        let like = tree.get(self.track_above(b).map_or(b, |t| t.0));
         let centre = like.is_some_and(|n| n.mods.centre);
-        let kids = tree.children(b);
-        let gap = like.and_then(|n| n.mods.gap).map_or(0.0, |g| g.0);
+        let kids = self.laid(b);
+        let gap = pad_gap(tree, b).or_else(|| like.and_then(|n| n.mods.gap));
+        let gap = gap.map_or(0.0, |g| g.0);
         let n = kids.len();
         let mut size = vec![(0.0f32, 0.0f32); n];
         let mut fill: Vec<Option<f32>> = vec![None; n];
@@ -608,8 +689,10 @@ impl<'a> Pass<'a> {
         let tree = self.tree;
         let p = pad_of(tree, b);
         let c = inner(outer, p);
-        let kids = tree.children(b);
-        let gap = tree.get(b).and_then(|n| n.mods.gap).map_or(0.0, |g| g.0);
+        let kids = self.laid(b);
+        let like = self.track_above(b).and_then(|t| tree.get(t.0));
+        let gap = pad_gap(tree, b).or_else(|| like.and_then(|n| n.mods.gap));
+        let gap = gap.map_or(0.0, |g| g.0);
         let n = kids.len();
         let mut size = vec![(0.0f32, 0.0f32); n];
         let sizings: Vec<Sizing> = kids.iter().map(|k| self.sizing(*k)).collect();
