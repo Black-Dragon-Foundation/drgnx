@@ -319,29 +319,6 @@ impl Sim {
         t.into_iter().collect()
     }
 
-    /// The engine's text at `v` with the order keys' largest step set to `step`.
-    fn text_step(&self, v: &Frontier, step: u64) -> String {
-        let (ops, _) = self
-            .g
-            .transform_with_key_step(&Frontier::root(), v, 0, step)
-            .expect("a transform from the start");
-        let mut t = Vec::new();
-        apply(&mut t, &self.chars, &ops);
-        t.into_iter().collect()
-    }
-
-    /// `moved` with the order keys' largest step set to `step`.
-    fn moved_step(&self, from: &[usize], to: &[usize], step: u64) -> String {
-        let fv = self.version(from);
-        let mut t: Vec<char> = self.text_step(&fv, step).chars().collect();
-        let (ops, _) = self
-            .g
-            .transform_with_key_step(&fv, &self.version(to), t.len(), step)
-            .expect("a transform");
-        apply(&mut t, &self.chars, &ops);
-        t.into_iter().collect()
-    }
-
     fn all(&self) -> Vec<usize> {
         (0..self.evs.len()).collect()
     }
@@ -568,24 +545,6 @@ proptest! {
         prop_assert_eq!(s.moved(&from, &to), s.oracle_text(&union));
     }
 
-    // The order keys are spread again whenever two neighbours have no gap. A step of 1 fills the gaps at once, so these
-    // runs meet that path all the time.
-    #[test]
-    fn small_key_steps_give_the_same_texts_as_the_oracle(
-        st in steps(),
-        from in picks(),
-        to in picks(),
-    ) {
-        let s = build(&st);
-        for e in 0..s.evs.len() {
-            prop_assert_eq!(s.text_step(&s.version(&[e]), 1), s.oracle_text(&[e]));
-        }
-        prop_assert_eq!(s.text_step(&s.version(&s.all()), 1), s.oracle_text(&s.all()));
-        let (from, to) = (roots(&s, &from), roots(&s, &to));
-        let union: Vec<usize> = from.iter().chain(&to).copied().collect();
-        prop_assert_eq!(s.moved_step(&from, &to, 1), s.oracle_text(&union));
-    }
-
     // Two versions after a shared prefix: the merge starts at a version that is not the empty one, so the start text is
     // a run, and a char of it is cut, retreated and advanced.
     #[test]
@@ -593,7 +552,6 @@ proptest! {
         st in steps(),
         from in picks(),
         to in picks(),
-        small in any::<bool>(),
     ) {
         let (s, base) = build_after_prefix(&st);
         let n = s.evs.len();
@@ -605,8 +563,7 @@ proptest! {
         };
         let (from, to) = (after(&from), after(&to));
         let union: Vec<usize> = from.iter().chain(&to).copied().collect();
-        let step = if small { 1 } else { 1 << 20 };
-        prop_assert_eq!(s.moved_step(&from, &to, step), s.oracle_text(&union));
+        prop_assert_eq!(s.moved(&from, &to), s.oracle_text(&union));
     }
 
     #[test]
@@ -967,76 +924,6 @@ fn overflow_gives_errors_not_panics() {
         .transform(&Frontier::root(), &last, 0)
         .expect_err("65,536 deletes of one char");
     assert_eq!(err.kind(), villa::Kind::Invalid);
-}
-
-const MAX_RESPREADS_36K: u64 = 2;
-
-#[test]
-fn key_respreads_stay_few() {
-    // 36k one-char events typed at one place, forward, backward at the start (pos 0) and backward after the first char
-    // (pos 1), with one concurrent event so that the merge builds a state: the order keys of the runs take steps of 2^20
-    // from the neighbour that was typed later, and never need all the keys spread again
-    for (name, at_pos) in [
-        ("forward", None),
-        ("backward at 0", Some(0)),
-        ("backward at 1", Some(1)),
-    ] {
-        let mut g = Graph::new();
-        let mut at = Frontier::root();
-        for i in 0..36_000usize {
-            let pos = match at_pos {
-                None => i,
-                Some(p) => p.min(i),
-            };
-            at = g
-                .add(key(1), i as u64 + 1, &at, ListOp::Ins { pos, len: 1 })
-                .expect("add");
-        }
-        let z = g
-            .add(key(2), 1, &Frontier::root(), ListOp::Ins { pos: 0, len: 1 })
-            .expect("z");
-        let (_, stats) = g
-            .transform_with_stats(&Frontier::root(), &at.union(&z), 0)
-            .expect("merge");
-        assert_eq!(stats.states, 1);
-        assert!(
-            stats.respreads <= MAX_RESPREADS_36K,
-            "{} respreads typing {name}",
-            stats.respreads,
-        );
-    }
-}
-
-#[test]
-fn a_key_step_of_1_makes_the_keys_spread_again() {
-    // type three chars forward, then insert 12 times between the first two. With the smallest step the three keys are
-    // next to each other, so the first insert has no gap and the keys are spread again: the path that the large step
-    // (a gap of 2^20, halved by each insert) never meets in 12 inserts
-    let mut g = Graph::new();
-    let mut at = Frontier::root();
-    for i in 0..15usize {
-        let pos = if i < 3 { i } else { 1 };
-        at = g
-            .add(key(1), i as u64 + 1, &at, ListOp::Ins { pos, len: 1 })
-            .expect("add");
-    }
-    let z = g
-        .add(key(2), 1, &Frontier::root(), ListOp::Ins { pos: 0, len: 1 })
-        .expect("z");
-    let to = at.union(&z);
-    let (small, a) = g
-        .transform_with_key_step(&Frontier::root(), &to, 0, 1)
-        .expect("merge");
-    let (large, b) = g
-        .transform_with_stats(&Frontier::root(), &to, 0)
-        .expect("merge");
-    assert!(
-        a.respreads > b.respreads,
-        "a step of 1 spread the keys again {} times, the large step {} times",
-        a.respreads,
-        b.respreads
-    );
-    assert_eq!(small, large, "the keys do not change the ops");
 }
 
 #[test]

@@ -6,62 +6,300 @@
 
 use std::cmp::Ordering;
 
-use super::state::Run;
+use super::state::{Prep, Run};
 
 /// The handle of a run: it stays the same while the tree lives.
 pub(crate) type RunId = u32;
 
-#[derive(Default)]
+/// The most children of a node.
+const FAN: usize = 16;
+/// The parent of the root.
+const NONE: u32 = u32::MAX;
+
+/// The prepare chars and the effect chars of a part of the document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Sum {
+    prep: u64,
+    eff: u64,
+}
+
+impl Sum {
+    fn of(run: &Run) -> Sum {
+        Sum {
+            prep: if run.prep == Prep::Ins { run.len } else { 0 },
+            eff: if run.eff { run.len } else { 0 },
+        }
+    }
+
+    fn add(&mut self, o: Sum) {
+        self.prep += o.prep;
+        self.eff += o.eff;
+    }
+
+    fn take(&mut self, o: Sum) {
+        self.prep -= o.prep;
+        self.eff -= o.eff;
+    }
+}
+
+/// A node: the handles of its runs (a leaf) or of its nodes, and the sums of all below it.
+struct Node {
+    parent: u32,
+    leaf: bool,
+    sum: Sum,
+    kids: Vec<u32>,
+}
+
 pub(crate) struct RunTree {
-    runs: Vec<Run>,
+    nodes: Vec<Node>,
+    /// each run, with its leaf
+    runs: Vec<(Run, u32)>,
+    root: u32,
+}
+
+impl Default for RunTree {
+    fn default() -> RunTree {
+        RunTree {
+            nodes: vec![Node {
+                parent: NONE,
+                leaf: true,
+                sum: Sum::default(),
+                kids: Vec::new(),
+            }],
+            runs: Vec::new(),
+            root: 0,
+        }
+    }
 }
 
 impl RunTree {
+    fn node(&self, n: u32) -> &Node {
+        &self.nodes[n as usize]
+    }
+
+    fn node_mut(&mut self, n: u32) -> &mut Node {
+        &mut self.nodes[n as usize]
+    }
+
+    fn kid_sum(&self, leaf: bool, kid: u32) -> Sum {
+        if leaf {
+            Sum::of(self.run(kid))
+        } else {
+            self.node(kid).sum
+        }
+    }
+
+    /// Where the child `kid` stands in the node `n`.
+    fn index(&self, n: u32, kid: u32) -> usize {
+        let at = self.node(n).kids.iter().position(|&k| k == kid);
+        at.unwrap_or_default()
+    }
+
+    fn leftmost_leaf(&self, mut n: u32) -> u32 {
+        while !self.node(n).leaf {
+            n = self.node(n).kids[0];
+        }
+        n
+    }
+
     /// The chars of all runs that are in the prepare version, and in the effect version.
     pub(crate) fn total(&self) -> (u64, u64) {
-        (0, 0)
+        let sum = self.node(self.root).sum;
+        (sum.prep, sum.eff)
     }
 
     /// Puts `run` after the run `prev` (none: at the start) and gives its handle.
-    pub(crate) fn insert_after(&mut self, _prev: Option<RunId>, run: Run) -> RunId {
-        self.runs.push(run);
-        (self.runs.len() - 1) as RunId
+    pub(crate) fn insert_after(&mut self, prev: Option<RunId>, run: Run) -> RunId {
+        let id = self.runs.len() as RunId;
+        let (leaf, at) = match prev {
+            Some(p) => {
+                let leaf = self.runs[p as usize].1;
+                (leaf, self.index(leaf, p) + 1)
+            }
+            None => (self.leftmost_leaf(self.root), 0),
+        };
+        let sum = Sum::of(&run);
+        self.runs.push((run, leaf));
+        self.node_mut(leaf).kids.insert(at, id);
+        let mut n = leaf;
+        while n != NONE {
+            self.node_mut(n).sum.add(sum);
+            n = self.node(n).parent;
+        }
+        self.split(leaf);
+        id
+    }
+
+    /// Cuts `n` and the nodes above it while they have too many children.
+    fn split(&mut self, mut n: u32) {
+        while self.node(n).kids.len() > FAN {
+            let half = self.node(n).kids.len() / 2;
+            let kids = self.node_mut(n).kids.split_off(half);
+            let (leaf, parent) = (self.node(n).leaf, self.node(n).parent);
+            let right = self.nodes.len() as u32;
+            let mut sum = Sum::default();
+            for &k in &kids {
+                sum.add(self.kid_sum(leaf, k));
+                if leaf {
+                    self.runs[k as usize].1 = right;
+                } else {
+                    self.node_mut(k).parent = right;
+                }
+            }
+            self.node_mut(n).sum.take(sum);
+            self.nodes.push(Node {
+                parent,
+                leaf,
+                sum,
+                kids,
+            });
+            if parent == NONE {
+                let root = self.nodes.len() as u32;
+                let mut total = self.node(n).sum;
+                total.add(sum);
+                self.nodes.push(Node {
+                    parent: NONE,
+                    leaf: false,
+                    sum: total,
+                    kids: vec![n, right],
+                });
+                self.node_mut(n).parent = root;
+                self.node_mut(right).parent = root;
+                self.root = root;
+                return;
+            }
+            let at = self.index(parent, n) + 1;
+            self.node_mut(parent).kids.insert(at, right);
+            n = parent;
+        }
     }
 
     pub(crate) fn run(&self, id: RunId) -> &Run {
-        &self.runs[id as usize]
+        &self.runs[id as usize].0
     }
 
     /// Changes a run; the sums above it follow.
-    pub(crate) fn change(&mut self, _id: RunId, _f: impl FnOnce(&mut Run)) {}
-
-    pub(crate) fn first(&self) -> Option<RunId> {
-        None
+    pub(crate) fn change(&mut self, id: RunId, f: impl FnOnce(&mut Run)) {
+        let (run, leaf) = &mut self.runs[id as usize];
+        let old = Sum::of(run);
+        f(run);
+        let new = Sum::of(run);
+        let mut n = *leaf;
+        while n != NONE {
+            let node = self.node_mut(n);
+            node.sum.add(new);
+            node.sum.take(old);
+            n = node.parent;
+        }
     }
 
-    pub(crate) fn next(&self, _id: RunId) -> Option<RunId> {
+    pub(crate) fn first(&self) -> Option<RunId> {
+        self.node(self.leftmost_leaf(self.root))
+            .kids
+            .first()
+            .copied()
+    }
+
+    pub(crate) fn next(&self, id: RunId) -> Option<RunId> {
+        let (mut n, mut kid) = (self.runs[id as usize].1, id);
+        while n != NONE {
+            let node = self.node(n);
+            if let Some(&after) = node.kids.get(self.index(n, kid) + 1) {
+                if node.leaf {
+                    return Some(after);
+                }
+                return self.node(self.leftmost_leaf(after)).kids.first().copied();
+            }
+            (n, kid) = (node.parent, n);
+        }
         None
     }
 
     /// The run that holds char `p` of the prepare version, and the char's offset in it.
-    pub(crate) fn at_prep(&self, _p: u64) -> Option<(RunId, u64)> {
-        None
+    pub(crate) fn at_prep(&self, p: u64) -> Option<(RunId, u64)> {
+        let (mut n, mut left) = (self.root, p);
+        loop {
+            let node = self.node(n);
+            let mut down = None;
+            for &k in &node.kids {
+                let prep = self.kid_sum(node.leaf, k).prep;
+                if left < prep {
+                    down = Some(k);
+                    break;
+                }
+                left -= prep;
+            }
+            let k = down?;
+            if node.leaf {
+                return Some((k, left));
+            }
+            n = k;
+        }
     }
 
     /// The prepare chars and the effect chars before a run.
-    pub(crate) fn before(&self, _id: RunId) -> (u64, u64) {
-        (0, 0)
+    pub(crate) fn before(&self, id: RunId) -> (u64, u64) {
+        let mut sum = Sum::default();
+        let (mut n, mut kid) = (self.runs[id as usize].1, id);
+        while n != NONE {
+            let node = self.node(n);
+            for &k in node.kids.iter().take_while(|&&k| k != kid) {
+                sum.add(self.kid_sum(node.leaf, k));
+            }
+            (n, kid) = (node.parent, n);
+        }
+        (sum.prep, sum.eff)
     }
 
-    /// The order of two runs in the document.
-    pub(crate) fn cmp(&self, _a: RunId, _b: RunId) -> Ordering {
-        Ordering::Equal
+    /// The order of two runs in the document: their order in the first node that holds both.
+    pub(crate) fn cmp(&self, a: RunId, b: RunId) -> Ordering {
+        if a == b {
+            return Ordering::Equal;
+        }
+        let (mut x, mut y) = (a, b);
+        let (mut over_x, mut over_y) = (self.runs[a as usize].1, self.runs[b as usize].1);
+        // all leaves have one depth, so the two paths meet at one step
+        while over_x != over_y {
+            (x, y) = (over_x, over_y);
+            (over_x, over_y) = (self.node(x).parent, self.node(y).parent);
+        }
+        self.index(over_x, x).cmp(&self.index(over_y, y))
     }
 
     /// The broken rule of the tree, if one: the sums, the links and the one depth of the leaves.
     #[cfg(test)]
     pub(crate) fn audit(&self) -> Result<(), String> {
-        Ok(())
+        self.audit_node(self.root, NONE).map(|_| ())
+    }
+
+    #[cfg(test)]
+    fn audit_node(&self, n: u32, parent: u32) -> Result<usize, String> {
+        let node = self.node(n);
+        if node.parent != parent {
+            return Err(format!("node {n} has a wrong parent"));
+        }
+        if node.kids.len() > FAN || (node.kids.is_empty() && parent != NONE) {
+            return Err(format!("node {n} has {} children", node.kids.len()));
+        }
+        let mut sum = Sum::default();
+        let mut depth = None;
+        for &k in &node.kids {
+            sum.add(self.kid_sum(node.leaf, k));
+            if node.leaf {
+                if self.runs[k as usize].1 != n {
+                    return Err(format!("run {k} has a wrong leaf"));
+                }
+            } else {
+                let d = self.audit_node(k, n)?;
+                if depth.replace(d).is_some_and(|had| had != d) {
+                    return Err("leaves at two depths".into());
+                }
+            }
+        }
+        if sum != node.sum {
+            return Err(format!("node {n} has wrong sums"));
+        }
+        Ok(depth.unwrap_or(0) + 1)
     }
 }
 
@@ -80,7 +318,6 @@ mod tests {
             origin_right: None,
             prep: Prep::Ins,
             eff: true,
-            key: 0,
         }
     }
 

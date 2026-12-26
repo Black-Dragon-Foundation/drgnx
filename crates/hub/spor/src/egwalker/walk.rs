@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::graph::{CharId, Frontier, Graph, Lv};
-use super::state::{BASE_SPAN, Cid, Prep, STEP, State};
+use super::state::{BASE_SPAN, Cid, Prep, State};
 
 /// An op moved to the position it has in the effect version (the text of `from` plus the ops before it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,8 +41,6 @@ pub struct Stats {
     pub states: u64,
     /// How many events were applied to the state.
     pub applied: u64,
-    /// How many times all the order keys were spread again.
-    pub respreads: u64,
     /// How many retreats and advances of one event the merge made, to move the prepare version between events.
     pub moved: u64,
 }
@@ -74,11 +72,11 @@ struct Merge<'g> {
 }
 
 impl<'g> Merge<'g> {
-    /// A merge that starts at the version `v`; `cap` is the largest step of an order key.
-    fn new(g: &'g Graph, v: &[usize], cap: u64) -> Merge<'g> {
+    /// A merge that starts at the version `v`.
+    fn new(g: &'g Graph, v: &[usize]) -> Merge<'g> {
         Merge {
             g,
-            st: State::new(!v.is_empty(), cap),
+            st: State::new(!v.is_empty()),
             vp: v.to_vec(),
             targets: BTreeMap::new(),
             out: Vec::new(),
@@ -238,18 +236,6 @@ impl Graph {
         to: &Frontier,
         from_len: usize,
     ) -> villa::Result<(Vec<XfOp>, Stats)> {
-        self.transform_with_key_step(from, to, from_len, STEP)
-    }
-
-    /// `transform_with_stats` with a smaller largest step for the order keys (for the tests: a step of 1 fills the gaps
-    /// between the keys at once, so that the keys are spread again often, and the property tests meet that path).
-    pub fn transform_with_key_step(
-        &self,
-        from: &Frontier,
-        to: &Frontier,
-        from_len: usize,
-        step: u64,
-    ) -> villa::Result<(Vec<XfOp>, Stats)> {
         let a = self.nodes_of(from)?;
         let b = self.nodes_of(to)?;
         let w = self.window(&a, &b, &BTreeSet::new())?;
@@ -286,7 +272,7 @@ impl Graph {
             }
             return Ok((ops, Stats::default()));
         }
-        let mut m = Merge::new(self, &w.v, step);
+        let mut m = Merge::new(self, &w.v);
         m.apply_set(&w.shared, false)?;
         m.apply_set(&w.only_a, false)?;
         // The start text is a placeholder of BASE_SPAN chars. Its real length is what `from_len` leaves after the
@@ -311,7 +297,6 @@ impl Graph {
         let stats = Stats {
             states: 1,
             applied: m.applied,
-            respreads: m.st.respreads,
             moved: m.moved,
         };
         Ok((m.out, stats))
@@ -339,7 +324,7 @@ impl Graph {
         b.dedup();
         let forbid: BTreeSet<usize> = b.iter().copied().collect();
         let w = self.window(&a, &b, &forbid)?;
-        let mut m = Merge::new(self, &w.v, STEP);
+        let mut m = Merge::new(self, &w.v);
         m.apply_set(&w.shared, false)?;
         m.apply_set(&w.only_a, false)?;
         let mut out = Vec::with_capacity(ids.len());
