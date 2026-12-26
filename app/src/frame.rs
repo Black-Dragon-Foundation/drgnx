@@ -354,6 +354,7 @@ impl App {
             explorer: None,
             _explorer_watch: None,
             file_intents: Vec::new(),
+            chooser: crate::chooser::Chooser::default(),
             welcome,
             palette,
             embedder: None,

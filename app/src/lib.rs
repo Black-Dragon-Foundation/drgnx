@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod args;
 pub mod background;
+pub mod chooser;
 pub mod chrome;
 pub mod displays;
 pub mod drag;

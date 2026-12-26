@@ -14,6 +14,8 @@ use std::rc::Rc;
 use kvardi::Lp;
 use tafl::{Engine, Formula, InstanceKey, List, Obj, Origin, Stage};
 
+use crate::link::Msg;
+
 #[cfg(test)]
 mod tests;
 

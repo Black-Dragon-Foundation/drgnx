@@ -63,7 +63,6 @@ tafl::model! {
         /// The "Changed" chip is on.
         pub changed_on: bool,
         /// The filter field shows (the user started it, or it holds text).
-        /// The filter field shows (the user started it, or it holds text).
         pub filtering: bool,
         /// How many rows match, of how many there are.
         pub found: u32,

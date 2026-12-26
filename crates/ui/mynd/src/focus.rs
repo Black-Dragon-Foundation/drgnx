@@ -35,6 +35,7 @@ impl Documents {
         }
         self.press_of(&blocks)
     }
+
     /// The command of the innermost button or `press` among BLOCKS (innermost first), with its object.
     pub(crate) fn press_of(
         &self,

@@ -188,6 +188,7 @@ fn drawn_in(
     saman::entry(|b| {
         let (_sb, mut e) = engine();
         let mut w = win(theme);
+        let mut docs = Documents::new();
         docs.register("one", move |ui, _| {
             build(ui);
             Ok(())

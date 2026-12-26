@@ -96,7 +96,7 @@ fn item(name: &str, folder: bool, git: &str) -> Item {
 /// that gave up.
 fn explorer(app: &mut App, name: &str) {
     let root = PathBuf::from(ROOT);
-    let away = name.starts_with("explorer-away").then_some(gave_up);
+    app.project = Some(Project::unread(root.clone()));
     let gave_up = erindi::State::GaveUp {
         why: erindi::DialFailure::NoSocket,
     };

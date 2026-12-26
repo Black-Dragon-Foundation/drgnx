@@ -29,6 +29,12 @@ impl Documents {
         self.inp.picked.take()
     }
 
+    /// The pick ends with no argument: nothing is lit any more.
+    pub fn end_pick(&mut self) {
+        self.inp.picking = None;
+        self.inp.lit.clear();
+        self.inp.picked = None;
+    }
     /// A click on BLOCKS (innermost first) showing OBJ while a pick is on: when one of them is lit, OBJ is picked, the
     /// pick ends and the click is used.
     pub(crate) fn take_picked(&mut self, blocks: &[BlockId], obj: AnyObj) -> bool {
