@@ -246,6 +246,11 @@ fn the_files_that_hold_the_runners_commands_are_ci_or_build() {
         ".drgnx/presets/mine.toml",
         ".drgnx/presets",
         ".drgnx",
+        ".cargo/config.toml",
+        ".cargo/config",
+        "sub/deep/.cargo/config.toml",
+        ".cargo",
+        "sub/.cargo",
     ] {
         assert!(super::is_ci_or_build(p), "{p}");
     }
@@ -254,35 +259,43 @@ fn the_files_that_hold_the_runners_commands_are_ci_or_build() {
         ".drgnx/presets/deep/mine.toml",
         "sub/.drgnx/jobs.toml",
         "jobs.toml",
+        ".cargo/registry.toml",
+        ".cargo/config.toml.bak",
+        "cargo/config.toml",
+        "a.cargo/config.toml",
+        ".cargo/sub/config.toml",
     ] {
         assert!(!super::is_ci_or_build(p), "{p}");
     }
 }
 
-/// A tip that adds a preset of the runners asks the user at its merge.
+/// A tip that adds a preset of the runners, or a cargo configuration (it can name the program that runs a build), asks
+/// the user at its merge.
 #[test]
 fn a_preset_of_the_runners_is_a_card_at_the_merge() {
     saman::block_on_current(async move {
-        let e = env().await;
-        let dbdir = tempfile::tempdir().unwrap();
-        let db = store_at(dbdir.path().join("work.db")).await;
-        let (h, p) = shared(
-            &e,
-            TreeMode::Worktree,
-            Policy {
-                ci: Some((db.clone(), MatrixGate::default())),
-                ..Policy::default()
-            },
-            None,
-        );
-        let t = h
-            .task_worktree(&e.repo, "r1", "t1", &base(&e).await)
-            .await
-            .unwrap();
-        commit(&e, &t, ".drgnx/presets/mine.toml", "run = [\"x\"]\n").await;
-        accept_all(&h, &e, &t, &p.marks).await;
-        let g = h.merge_gate(&e.repo, &t).await.unwrap();
-        assert!(matches!(g, Gate::Ask(_)), "{g:?}");
+        for file in [".drgnx/presets/mine.toml", "sub/.cargo/config"] {
+            let e = env().await;
+            let dbdir = tempfile::tempdir().unwrap();
+            let db = store_at(dbdir.path().join("work.db")).await;
+            let (h, p) = shared(
+                &e,
+                TreeMode::Worktree,
+                Policy {
+                    ci: Some((db.clone(), MatrixGate::default())),
+                    ..Policy::default()
+                },
+                None,
+            );
+            let t = h
+                .task_worktree(&e.repo, "r1", "t1", &base(&e).await)
+                .await
+                .unwrap();
+            commit(&e, &t, file, "run = [\"x\"]\n").await;
+            accept_all(&h, &e, &t, &p.marks).await;
+            let g = h.merge_gate(&e.repo, &t).await.unwrap();
+            assert!(matches!(g, Gate::Ask(_)), "{file}: {g:?}");
+        }
     })
 }
 

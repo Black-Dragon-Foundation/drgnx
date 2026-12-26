@@ -475,15 +475,25 @@ fn a_commit_of_the_job_pack_needs_the_card_however_it_was_written() {
             assert_eq!(files.len(), 1);
             assert_eq!(needs_card(&root, files.clone()).await, want, "{files:?}");
         }
+        disk(&root, ".cargo/config.toml", A).await;
         let at = root.clone();
         crate::clock::blocking(move |b| {
             eitri::fs::symlink(b, ".drgnx/jobs.toml", at.join("alias")).unwrap();
             eitri::fs::symlink(b, ".drgnx", at.join("folder")).unwrap();
+            eitri::fs::symlink(b, ".cargo/config.toml", at.join("cfg")).unwrap();
+            eitri::fs::symlink(b, ".cargo", at.join("linked")).unwrap();
             eitri::replace_file(b, &at.join(".drgnx/jobs.toml"), b"jobs = 1\n").unwrap();
         })
         .await
         .unwrap();
-        for p in ["alias", "folder/jobs.toml", ".drgnx/jobs.toml"] {
+        for p in [
+            "alias",
+            "folder/jobs.toml",
+            ".drgnx/jobs.toml",
+            ".cargo/config.toml",
+            "cfg",
+            "linked/config.toml",
+        ] {
             assert!(needs_card(&root, vec![p.to_owned()]).await, "{p}");
         }
     });
