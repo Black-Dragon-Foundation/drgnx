@@ -340,7 +340,8 @@ allow it. A branch that changes one asks you again at its merge. A paired chat n
 tool in its own worktree does not ask at the write; the merge asks.
 
 A cargo configuration (`.cargo/config.toml` or the older `.cargo/config`, in the tree or in any folder of it, and a
-`.cargo` folder or link) can name the program that runs a build, so it asks in the same way.
+`.cargo` folder or link) can name the program that runs a build, so it asks in the same way. So does a toolchain file
+(`rust-toolchain.toml` or `rust-toolchain`, in any folder), which can name the toolchain that runs a build.
 
 ### Reused output folders
 

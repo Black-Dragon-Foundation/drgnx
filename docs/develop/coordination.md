@@ -1296,7 +1296,8 @@ its title is `ID wants METHOD on RECORD`; so another call is another card.
 - **Verdicts.** Paths under the lock's protected list (`.claude`, `.codex`, `.gemini`, `.envrc`, `.git/hooks`,
   `mise.toml`) are refused (`Never`). Files not all accepted against the current diff hash wait (`Never` with the
   count). `.github/`, `Makefile*`, `build.rs`, `*.sh`, a cargo configuration (`.cargo/config.toml`, `.cargo/config`,
-  at any depth, and a `.cargo` folder or link), the job pack and the project's presets
+  at any depth, and a `.cargo` folder or link), a toolchain file (`rust-toolchain.toml`, `rust-toolchain`, at any
+  depth), the job pack and the project's presets
   (`vordr::jobs::holds_commands`) ask as `code.ci-config` (a card under Balanced): one judge,
   `runner::git::is_ci_or_build`, for this gate, `tx commit` and a paired chat. Otherwise
   `Allow`. The tip checked is remembered; `HubGit::merge` merges exactly that tip with `merge --no-ff` and refuses a

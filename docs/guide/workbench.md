@@ -186,7 +186,8 @@ Without one, the first `change` is refused with the command to run, not the comm
   change after the edit stops it.
 - `commit` asks the permissions matrix for the agent: `code.edit`, `code.ci-config` when a file is a CI or build file
   (`.github/`, `Makefile*`, `build.rs`, `*.sh`, a cargo configuration `.cargo/config.toml` or `.cargo/config` at any
-  depth, the job pack `.drgnx/jobs.toml` or a preset `.drgnx/presets/NAME.toml`; a path whose links lead to one
+  depth, a toolchain file `rust-toolchain.toml` or `rust-toolchain` at any depth, the job pack `.drgnx/jobs.toml` or a
+  preset `.drgnx/presets/NAME.toml`; a path whose links lead to one
   counts), and `commit` when there is a `message`. It asks only for a commit that can happen (the token is valid and the files
   are as they were). When the matrix asks you, the commit is refused and names your cards, one for each of these that
   asks, each with the message and the files. After you allow them, the agent commits again with the same token. A

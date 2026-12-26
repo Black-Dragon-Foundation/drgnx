@@ -210,6 +210,8 @@ pub fn is_ci_or_build(p: &str) -> bool {
         || base.starts_with("Makefile")
         || base == "build.rs"
         || base.ends_with(".sh")
+        // rustup reads one in any folder, and it can name the toolchain that runs a build
+        || matches!(base, "rust-toolchain.toml" | "rust-toolchain")
         || is_cargo_config(p)
         || vordr::jobs::holds_commands(p)
 }
