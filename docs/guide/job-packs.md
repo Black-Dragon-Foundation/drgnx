@@ -331,6 +331,14 @@ Built in (one file each, shipped with the hub):
 A project adds its own under `.drgnx/presets/NAME.toml` (same schema); one of the same name as a built-in wins and
 `jobs pack show` lists it. Adding a language is adding a file.
 
+### Who changes a pack
+
+The pack and the project's presets decide which commands run on your machines. An agent's change of
+`.drgnx/jobs.toml` or `.drgnx/presets/NAME.toml` through the hub (`tx commit`) is a `code.ci-config` change, as of a
+shell script: under the Balanced permissions you get a card that names the files, and nothing is written until you
+allow it. A branch that changes one asks you again at its merge. A paired chat never writes them. An agent's own edit
+tool in its own worktree does not ask at the write; the merge asks.
+
 ### Reused output folders
 
 What a build leaves in the output folders that its preset declares is kept on the runner as the **result** of that build. A

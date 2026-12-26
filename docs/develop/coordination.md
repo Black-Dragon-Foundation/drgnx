@@ -1295,7 +1295,9 @@ its title is `ID wants METHOD on RECORD`; so another call is another card.
   and status, so a mark made before the tip moved does not count.
 - **Verdicts.** Paths under the lock's protected list (`.claude`, `.codex`, `.gemini`, `.envrc`, `.git/hooks`,
   `mise.toml`) are refused (`Never`). Files not all accepted against the current diff hash wait (`Never` with the
-  count). `.github/`, `Makefile*`, `build.rs` and `*.sh` ask as `code.ci-config` (a card under Balanced). Otherwise
+  count). `.github/`, `Makefile*`, `build.rs`, `*.sh`, the job pack and the project's presets
+  (`vordr::jobs::holds_commands`) ask as `code.ci-config` (a card under Balanced): one judge,
+  `runner::git::is_ci_or_build`, for this gate, `tx commit` and a paired chat. Otherwise
   `Allow`. The tip checked is remembered; `HubGit::merge` merges exactly that tip with `merge --no-ff` and refuses a
   branch that moved since the check; a conflict is aborted and listed.
 - **Trial merges** (`trial_merge`) merge the branches in order into a scratch worktree (hooks off) and list the

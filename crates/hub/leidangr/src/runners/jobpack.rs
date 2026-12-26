@@ -100,7 +100,7 @@ pub fn discover(b: &saman::Blocking, role: Role, src: &dyn Source) -> villa::Res
         }
     }
     for (name, text) in src.presets(role)? {
-        let file = format!(".drgnx/presets/{name}.toml");
+        let file = format!("{}{name}.toml", vordr::jobs::PRESETS_DIR);
         let preset =
             vordr::preset::parse(&text, &file, &name).map_err(|errs| invalid(errs.iter()))?;
         found.pack.notes.extend(preset.notes.iter().cloned());
