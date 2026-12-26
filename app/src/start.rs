@@ -48,6 +48,9 @@ tafl::model! {
         /// (`ok`, `warn` or `error`).
         pub gpu: String,
         pub gpu_tone: String,
+        /// The keys of the two actions of the Start column, as they show (empty: none).
+        pub open_key: String,
+        pub palette_key: String,
         pub recent: List<Recent>,
     }
 }
@@ -186,6 +189,8 @@ impl Welcome {
                 away: String::new(),
                 gpu: String::new(),
                 gpu_tone: String::new(),
+                open_key: String::new(),
+                palette_key: String::new(),
                 recent: list,
             })
         });
@@ -211,7 +216,20 @@ impl Welcome {
     pub fn state(&self, e: &mut Engine) -> Start {
         e.pull(self.now)
     }
-
+    /// The keys of the Start column's two actions are OPEN and PALETTE, as the keymap says them.
+    pub fn set_keys(&self, e: &mut Engine, open: &str, palette: &str) {
+        let now = self.state(e);
+        if now.open_key == open && now.palette_key == palette {
+            return;
+        }
+        let start = self.start;
+        e.write(Origin::Model, |w| {
+            start.update(w, |m| {
+                m.open_key = open.to_owned();
+                m.palette_key = palette.to_owned();
+            });
+        });
+    }
     /// The presentation and the command of the rows, in DOCS.
     pub fn install(&self, docs: &mut mynd::Documents) {
         docs.present::<Recent>();

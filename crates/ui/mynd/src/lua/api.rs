@@ -464,11 +464,16 @@ fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::R
             none()
         }
         "keycap" => {
-            let key = match args.first() {
-                Some(v) => text_of(v.clone())?,
+            let mut b = match args.first() {
+                Some(Value::Function(f)) => {
+                    let (c, f) = (ctx.clone(), f.clone());
+                    ui.keycap_of(move |r: &tafl::Rd| {
+                        c.formula(r, || f.call::<Value>(()).and_then(text_of))
+                    })
+                }
+                Some(v) => ui.keycap(&text_of(v.clone())?),
                 None => return Err(err("`ui.keycap` needs the key's name")),
             };
-            let mut b = ui.keycap(&key);
             apply(ctx, &mut b, opts(&args, 1))?;
             none()
         }

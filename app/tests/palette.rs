@@ -294,6 +294,16 @@ fn a_click_outside_the_palette_closes_it_and_runs_nothing_below(b) {
     (app, rt)
 }
 
+fn the_title_rows_search_box_opens_quick_open(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    // the box is in the middle of the title row
+    click(&mut app, b, W, (720.0, 19.0));
+    assert!(app.palette_mode(W).is_some(), "{}", app.window_text(W));
+    (app, rt)
+}
+
 fn open_folder_asks_the_desktops_chooser_once_and_opens_what_it_answers(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();

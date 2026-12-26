@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub use key::{KeyCode, KeyEvent, Named, format_chord, parse_chord};
+pub use key::{KeyCode, KeyEvent, Named, format_chord, parse_chord, shown_chord};
 pub use when::{KeyContext, Term, When};
 
 /// The schema number of a profile file and of the user's `keys.toml`: any other number is refused.

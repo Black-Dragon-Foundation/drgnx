@@ -26,12 +26,12 @@ pub fn default_keymap() -> Keymap {
 }
 
 impl App {
-    /// The chord that runs command ID, in the Emacs spelling; empty when it has none.
+    /// The chord that runs command ID, as the user reads it ([`lykill::shown_chord`]); empty when it has none.
     pub(crate) fn chord_of(&self, id: &str) -> String {
         self.keymap
             .bindings_of(id)
             .first()
-            .map(|b| lykill::format_chord(&b.chord))
+            .map(|b| lykill::shown_chord(&b.chord))
             .unwrap_or_default()
     }
 

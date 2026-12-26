@@ -24,7 +24,7 @@ use std::process::ExitCode;
 /// start page of a hub that answers, with recent projects and what indexing runs on. An `explorer` scene is a project
 /// with its Explorer (folders, a long name, change marks, an empty folder) and the index in the state of the name. A
 /// `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 26] = [
+pub const SCENES: [(&str, &str); 29] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -46,6 +46,9 @@ pub const SCENES: [(&str, &str); 26] = [
     ("explorer-listing", "dark"),
     ("explorer-filter", "dark"),
     ("explorer-away", "dark"),
+    ("explorer-away-light", "light"),
+    ("explorer-away-hc", "high-contrast"),
+    ("explorer-refused", "dark"),
     ("explorer-at-work", "dark"),
     ("explorer-paused", "dark"),
     ("kit-dark", "dark"),
@@ -226,13 +229,10 @@ pub fn render(
         }
     }
     // a selected row or a focused button: the first frame places the blocks, then the focus goes where the scene says
-    if name == "explorer-selected" || name == "explorer-focus" {
+    let row = name == "explorer-selected" || name.starts_with("explorer-away-");
+    if row || name == "explorer-focus" {
         app.scene_frame(b, WINDOW, &theme)?;
-        let kind = if name == "explorer-selected" {
-            "list"
-        } else {
-            "button"
-        };
+        let kind = if row { "list" } else { "button" };
         let blocks = app.window_boxes(WINDOW);
         let at = blocks
             .iter()

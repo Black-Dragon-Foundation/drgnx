@@ -154,7 +154,7 @@ fn mark_name(m: Mark) -> &'static str {
 }
 
 /// The icons a row draws (Lucide, the look's set): `tests::the_icons_of_a_row_are_in_the_look_set` holds each to the set.
-pub const ICONS: [&str; 9] = [
+pub const ICONS: [&str; 10] = [
     "chevron-down",
     "chevron-right",
     "folder",
@@ -164,6 +164,7 @@ pub const ICONS: [&str; 9] = [
     "file-text",
     "info",
     "circle-alert",
+    "lock",
 ];
 
 /// The icon of a file by its name's end.
@@ -202,6 +203,30 @@ fn letter(
     );
 }
 
+/// A folder the hub could not read: the reason in a box where its rows would be, with the folder's path to copy.
+fn refused(ui: &mut mynd::Ui, f: Obj<File>) {
+    use mynd::kit::{Tone, size};
+    ui.row(move |ui| {
+        ui.tree_indent(move |r| f.get(r).depth);
+        ui.switch(
+            move |r| f.get(r).name.to_ascii_lowercase().contains("denied"),
+            move |ui, denied| {
+                let icon = if *denied { "lock" } else { "circle-alert" };
+                ui.notice_with(
+                    icon,
+                    Tone::Error,
+                    move |r| f.get(r).name,
+                    move |ui| {
+                        ui.button("file.copy-path", f);
+                    },
+                )
+                .width(mynd::Size::Fill(1.0));
+            },
+        );
+    })
+    .pad(mynd::Pad::xy(size::TREE_PAD, size::S1));
+}
+
 /// The row of one entry, one line.
 fn tree_row(ui: &mut mynd::Ui, f: Obj<File>) {
     use mot::Token as T;
@@ -229,13 +254,7 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>) {
         ui.when(
             move |r| f.get(r).kind == "note",
             move |ui| {
-                ui.icon(move |r| {
-                    mynd::Icon(match f.get(r).tone.as_str() {
-                        "error" => "circle-alert",
-                        _ => "info",
-                    })
-                })
-                .colour(T::Subtle);
+                ui.icon(|_| mynd::Icon("info")).colour(T::Subtle);
                 ui.text(move |r| f.get(r).name)
                     .style(mynd::Style::Muted)
                     .cut();
@@ -330,9 +349,16 @@ impl mynd::Present for File {
     /// state instead.
     fn present(ui: &mut mynd::Ui, f: Obj<Self>) {
         ui.switch(
-            move |r| f.get(r).kind == "empty",
-            move |ui, empty| {
-                if *empty {
+            move |r| {
+                let f = f.get(r);
+                match (f.kind.as_str(), f.tone.as_str()) {
+                    ("empty", _) => 1u8,
+                    ("note", "error") => 2,
+                    _ => 0,
+                }
+            },
+            move |ui, shape| match *shape {
+                1 => {
                     ui.empty_state(
                         "folder-open",
                         "This folder is empty",
@@ -342,9 +368,9 @@ impl mynd::Present for File {
                             ui.button("file.open-folder", f);
                         },
                     );
-                } else {
-                    tree_row(ui, f);
                 }
+                2 => refused(ui, f),
+                _ => tree_row(ui, f),
             },
         );
     }
@@ -849,6 +875,8 @@ impl Explorer {
                 }
                 let mut n = note(format!("{why}: {}", dir.display()));
                 n.tone = "error".into();
+                // the folder itself: what "Copy path" copies
+                n.path = dir.to_string_lossy().into_owned();
                 out.push(n);
             }
             Some(Listed::Ready { entries, total }) => {
@@ -1395,7 +1423,7 @@ bod::command! {
 
 bod::command! {
     id: "file.copy-path",
-    title: "Copy the path of a file",
+    title: "Copy path",
     doc: "Put the full path of the file or folder PATH on the clipboard.",
     args: bod::ArgSpec::of(&[("path", "The file or folder.")]),
     exposure: bod::Exposure::KeyOnly,

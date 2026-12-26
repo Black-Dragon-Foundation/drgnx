@@ -26,8 +26,11 @@ impl Gpu {
         let Some(e) = read else {
             return Gpu::default();
         };
+        // a name the engine made up for its device (`CUDA0`, `Vulkan0`) says nothing to the user; the card's own does
         let device = |verb: &str| match &e.device {
+            Some(d) if d.kind == "gpu" && engine_id(&d.name) => format!("Indexing {verb} the GPU."),
             Some(d) if d.kind == "gpu" => format!("Indexing {verb} the GPU ({}).", d.name),
+            Some(d) if engine_id(&d.name) => format!("Indexing {verb} the CPU: {}", d.why),
             Some(d) => format!("Indexing {verb} the CPU ({}): {}", d.name, d.why),
             None => format!("Indexing {verb} the engine's device."),
         };
@@ -45,19 +48,30 @@ impl Gpu {
                 },
                 "warn",
             ),
-            (EmbedderState::None, None) => (
-                format!(
-                    "No GPU for indexing: {} Indexing is off; it never falls back to the CPU in silence.",
-                    e.why.as_deref().unwrap_or("the hub gave no reason.")
-                ),
-                "error",
-            ),
+            (EmbedderState::None, None) => {
+                // the hub's reason may say it already
+                let why = e.why.as_deref().unwrap_or("the hub gave no reason.");
+                let head = if why.starts_with("No GPU") {
+                    why.to_owned()
+                } else {
+                    format!("No GPU for indexing: {why}")
+                };
+                (
+                    format!("{head} Indexing is off; it never falls back to the CPU in silence."),
+                    "error",
+                )
+            }
         };
         Gpu {
             text,
             tone: tone.to_owned(),
         }
     }
+}
+
+/// Whether NAME is an engine's own id of a device: letters, then a number, in one word.
+fn engine_id(name: &str) -> bool {
+    !name.contains(' ') && name.ends_with(|c: char| c.is_ascii_digit())
 }
 
 /// Read the hub's status once: the embedder it names comes back as a [`Msg::Embedder`]. Nothing here waits.

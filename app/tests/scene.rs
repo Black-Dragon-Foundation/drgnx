@@ -79,7 +79,7 @@ fn a_start_or_explorer_scene_shows_its_state() {
         for (name, shown) in [
             ("start-ready", "Indexing runs on the GPU"),
             ("start-waiting", "Indexing waits for its engine"),
-            ("start-no-gpu", "No GPU for indexing"),
+            ("start-no-gpu", "Indexing is off"),
             ("explorer-ready", "index idle"),
             ("explorer-at-work", "index running"),
             ("explorer-paused", "index paused"),
@@ -92,6 +92,8 @@ fn a_start_or_explorer_scene_shows_its_state() {
             ("explorer-listing", "Listing"),
             ("explorer-filter", "rs"),
             ("explorer-away", "Hub away"),
+            ("explorer-refused", "Permission denied"),
+            ("explorer-refused", "Copy path"),
             ("start-long", "Folder not found"),
         ] {
             let text = render(b, name, 1, None).unwrap().facts["text"].to_string();

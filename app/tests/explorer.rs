@@ -2,7 +2,7 @@
 //! store `explorer` listing the folder again. test-pattern: real socket (the stub hub of `erindi::stub`); the hub's
 //! answers are fixed by the test and its bus changes pushed as the hub would.
 
-use drgnx::frame::{App, Changed};
+use drgnx::frame::{App, Changed, WindowAct};
 use drgnx::link::Msg;
 use drgnx::settings::Files;
 use erindi::stub::Stub;
@@ -182,6 +182,36 @@ fn ask_for_a_file(b: &saman::Blocking, app: &mut App) {
     common::key(app, b, 1, KeyEvent::plain(KeyCode::Named(Named::Enter)));
 }
 tests! {
+fn a_folder_the_hub_could_not_list_offers_to_copy_its_path(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = Wire::start(&rt);
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    // an answer that is no listing
+    stub.answer("explorer/list", json!({"nonsense": true}));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(common::draw(&mut app, b, 1), "the first frame");
+    assert!(app.open_path(b, &root).unwrap().redraws());
+    common::draw(&mut app, b, 1);
+    rt.block_on(told_listed(b, &mut app));
+    common::draw(&mut app, b, 1);
+    let boxes = app.window_boxes(1);
+    let button = boxes
+        .iter()
+        .find(|x| x.text == "Copy path")
+        .unwrap_or_else(|| panic!("no button: {}", app.window_text(1)));
+    let r = button.rect;
+    let at = (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0);
+    common::click(&mut app, b, 1, at);
+    assert_eq!(
+        app.take_shell_acts(),
+        vec![(1, WindowAct::Copy(root.display().to_string()))]
+    );
+    (stub, app, rt)
+}
 fn a_frame_waits_for_its_done_and_says_so(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

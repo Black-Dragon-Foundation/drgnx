@@ -264,6 +264,11 @@ impl App {
         let gpu = crate::embedder::Gpu::of(self.embedder.as_ref());
         self.welcome
             .sync(&mut self.engine, !no_project, &away, &gpu);
+        let (open, palette) = (
+            self.chord_of("file.open-folder"),
+            self.chord_of("palette.open"),
+        );
+        self.welcome.set_keys(&mut self.engine, &open, &palette);
         let objs = ChromeObjs {
             start: self.welcome.start(),
             title: self.chrome.title().obj(),
@@ -305,6 +310,7 @@ impl App {
                 project,
                 needs_you: attention,
                 maximised: self.windows.values().any(|w| w.maximised),
+                quick_open_key: self.chord_of("palette.quick-open"),
                 ..TitleRow::default()
             },
             status: StatusBar {
@@ -486,7 +492,10 @@ impl App {
                 Intent::Open(p) => ("file.open", self.open_tab(os, &p, How::Pin)),
                 Intent::Reveal(_) => ("file.reveal", Err(not_yet())),
                 Intent::Rename(_) => ("file.rename", Err(not_yet())),
-                Intent::CopyPath(_) => ("file.copy-path", Err(not_yet())),
+                Intent::CopyPath(p) => (
+                    "file.copy-path",
+                    Ok(self.shell_act(os, WindowAct::Copy(p.display().to_string()))),
+                ),
                 Intent::Move { .. } => ("file.move", Err(not_yet())),
             };
             let got = done.unwrap_or_else(|e| self.command_failed(id, &e));

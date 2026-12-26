@@ -96,7 +96,7 @@ fn explorer(app: &mut App, name: &str) {
     let gave_up = erindi::State::GaveUp {
         why: erindi::DialFailure::NoSocket,
     };
-    let away = (name == "explorer-away").then_some(gave_up);
+    let away = name.starts_with("explorer-away").then_some(gave_up);
     if let Some(state) = &away {
         app.hub_state.set(&mut app.engine, state.clone());
     }
@@ -135,6 +135,9 @@ fn explorer(app: &mut App, name: &str) {
                 x.open_folder(dir.clone());
                 let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
                 x.listed(dir, Ok((entries, total)));
+            }
+            if name == "explorer-refused" {
+                x.listed(root.join("docs"), Err("permission denied".to_owned()));
             }
         }
         if name == "explorer-filter" {

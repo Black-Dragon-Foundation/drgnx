@@ -118,8 +118,19 @@ impl mynd::Present for Head {
                     ui.label("Listing\u{2026}").style(mynd::Style::Small);
                 },
             );
-            ui.icon_button(mynd::Icon("file-plus"), "New file", "file.new");
-            ui.icon_button(mynd::Icon("filter"), "Filter", "explorer.filter");
+            // a new file and the filter need the listing, which needs the hub
+            ui.when(
+                move |r| h.get(r).away.is_empty(),
+                move |ui| {
+                    ui.icon_button(mynd::Icon("file-plus"), "New file", "file.new");
+                },
+            );
+            ui.when(
+                move |r| h.get(r).away.is_empty(),
+                move |ui| {
+                    ui.icon_button(mynd::Icon("filter"), "Filter", "explorer.filter");
+                },
+            );
             ui.icon_button(
                 mynd::Icon("ellipsis"),
                 "Changed files only",
@@ -140,7 +151,7 @@ pub fn install_agents(docs: &mut mynd::Documents) {
             ui.empty_state(
                 "bot",
                 "No agent is running",
-                |_| "Start one on this project, or connect an agent you use.".to_owned(),
+                |_| "No agent is connected to this project.".to_owned(),
                 |_| {},
             );
         });

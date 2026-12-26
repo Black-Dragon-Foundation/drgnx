@@ -178,16 +178,48 @@ impl Ui<'_> {
         tone: Tone,
         text: impl Fn(&Rd) -> String + 'static,
     ) -> BlockRef<'_> {
+        self.notice_box(icon, tone, move |ui| {
+            ui.text(text)
+                .style(Style::Label)
+                .width(Size::Fill(1.0))
+                .wrap();
+        })
+    }
+
+    /// A notice with what the user can do about it: ACTIONS stand under the text.
+    pub fn notice_with(
+        &mut self,
+        icon: &'static str,
+        tone: Tone,
+        text: impl Fn(&Rd) -> String + 'static,
+        actions: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
+        self.notice_box(icon, tone, move |ui| {
+            ui.column(move |ui| {
+                ui.text(text)
+                    .style(Style::Label)
+                    .width(Size::Fill(1.0))
+                    .wrap();
+                ui.row(actions);
+            })
+            .width(Size::Fill(1.0))
+            .gap(Lp(size::S1));
+        })
+    }
+
+    fn notice_box(
+        &mut self,
+        icon: &'static str,
+        tone: Tone,
+        body: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
         let (colour, tint) = tone.colours();
         let mut b = self.row(move |ui| {
             ui.icon(move |_| Icon(icon))
                 .width(Lp(size::CHEVRON))
                 .height(Lp(size::KEY))
                 .colour(colour);
-            ui.text(text)
-                .style(Style::Label)
-                .width(Size::Fill(1.0))
-                .wrap();
+            body(ui);
         });
         b.pad(Pad::xy(size::NOTICE_SIDE, size::NOTICE_PAD))
             .gap(Lp(size::S2))

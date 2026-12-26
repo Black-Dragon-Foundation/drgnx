@@ -187,13 +187,15 @@ pub struct App {
     pub(crate) lines: stafr::LineCache,
 }
 
-/// What a click on the window's own buttons asks of the shell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowAct {
     Close,
     Minimise,
     /// Maximise (true) or restore (false).
     Maximise(bool),
+    /// Put this text on the clipboard.
+    Copy(String),
 }
 
 /// The engine and the handles of the UI's models: what a document or a test reads through ([`App::models`]).

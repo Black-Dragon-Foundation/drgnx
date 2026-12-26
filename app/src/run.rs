@@ -182,7 +182,7 @@ fn start_chooser(shell: &mut Native, pool: &saman::Executor, request: crate::cho
 fn shell_acts(shell: &mut Native, app: &mut App) -> Changed {
     let mut out = Changed::Nothing;
     for (id, act) in app.take_shell_acts() {
-        let done = match act {
+        let done = match &act {
             WindowAct::Close => {
                 let r = shell.backend().window_destroy(id);
                 if app.window_closed(id) == Changed::Quit {
@@ -191,7 +191,18 @@ fn shell_acts(shell: &mut Native, app: &mut App) -> Changed {
                 r
             }
             WindowAct::Minimise => shell.backend().minimize(id),
-            WindowAct::Maximise(on) => shell.backend().set_maximized(id, on),
+            WindowAct::Maximise(on) => shell.backend().set_maximized(id, *on),
+            WindowAct::Copy(text) => {
+                let bytes = text.as_bytes();
+                shell.backend().selection_own(
+                    skel::api::NHSHELL_SEL_CLIPBOARD,
+                    &[
+                        ("text/plain;charset=utf-8", bytes),
+                        ("text/plain", bytes),
+                        ("UTF8_STRING", bytes),
+                    ],
+                )
+            }
         };
         if let Err(e) = done {
             tracing::warn!("the window {id} could not do {act:?}: {e:?}");

@@ -159,6 +159,20 @@ fn the_embedder_line_follows_the_hubs_state_and_never_says_cpu_unasked() {
         none.text
     );
     assert!(!none.text.contains("runs on the CPU"));
+    // a reason that says "no GPU" itself is not said twice
+    let twice = line(&embedder(
+        EmbedderState::None,
+        None,
+        Some("No GPU with Vulkan is here."),
+    ));
+    assert_eq!(twice.text.matches("No GPU").count(), 1, "{}", twice.text);
+    // the engine's own id of the device is not shown
+    let id = line(&embedder(
+        EmbedderState::Running,
+        Some(("gpu", "CUDA0")),
+        None,
+    ));
+    assert_eq!(id.text, "Indexing runs on the GPU.");
     // a lost GPU is said as the hub says it
     let mut lost = embedder(EmbedderState::Running, Some(("cpu", "host")), None);
     lost.fallback = Some("the driver reset.".to_owned());

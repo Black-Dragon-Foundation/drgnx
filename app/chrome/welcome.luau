@@ -13,14 +13,15 @@ local function action(ui, icon, name, command, key, first)
     ui.icon(icon, { colour = "subtle", width = 14 })
     ui.text(name, { style = "label" })
     ui.spacer()
-    ui.keycap(key)
+    ui.when(function() return key() ~= "" end, function(ui) ui.keycap(key) end)
   end)
 end
 
--- FIRST: the first action takes the focus (with recent projects, the first of those has it instead).
-local function starts(ui, first)
-  action(ui, "folder-open", "Open folder\u{2026}", "file.open-folder", "Ctrl O", first)
-  action(ui, "search", "All commands", "palette.open", "Ctrl Shift P", false)
+-- FIRST: the first action takes the focus (with recent projects, the first of those has it instead). KEY is a function:
+-- the action's key from the keymap.
+local function starts(ui, s, first)
+  action(ui, "folder-open", "Open folder\u{2026}", "file.open-folder", function() return s.open_key end, first)
+  action(ui, "search", "All commands", "palette.open", function() return s.palette_key end, false)
 end
 ui.doc("welcome", function(ui, s)
   ui.when(function() return s.shown end, function(ui)
@@ -38,12 +39,12 @@ ui.doc("welcome", function(ui, s)
           end)
           ui.column({ gap = 2, width = "fill" }, function(ui)
             ui.section("Start")
-            starts(ui, false)
+            starts(ui, s, false)
           end)
         end)
         -- the draft's first run has no heading and no Recent column: the rows follow the line directly
         ui.when(function() return not s.has_recent end, function(ui)
-          ui.column({ gap = 2, width = 360 }, function(ui) starts(ui, true) end)
+          ui.column({ gap = 2, width = 360 }, function(ui) starts(ui, s, true) end)
         end)
       end)
       -- the status lines at the foot: a hub that is away says why, with what needs it (the draft's `.inplace.warn`); a hub that
