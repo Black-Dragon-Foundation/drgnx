@@ -108,7 +108,7 @@ pub async fn adopt(
             report.problems.push(whole(
                 path,
                 "a ledger is not adopted until the user turns that on \
-                 (`ratatoskr records adopt --ledgers`)"
+                 (`drgnx records adopt --ledgers`)"
                     .into(),
             ));
             continue;

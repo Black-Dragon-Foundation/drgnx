@@ -228,7 +228,7 @@ fn bind_again(conn: &Connection) -> Result<(), urdr::SqliteError> {
     for b in crate::bindings::list(conn)? {
         if project::around(conn, &b.root)?.is_some() {
             tracing::info!(
-                "to let the agents in {} read the records of the project folder around it, run `ratatoskr outside \
+                "to let the agents in {} read the records of the project folder around it, run `drgnx outside \
                  bind --kind {} --root {} --role {}`",
                 b.root.display(),
                 b.kind,

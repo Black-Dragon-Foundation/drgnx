@@ -311,8 +311,12 @@ mod live_frame_path {
         if let Some(p) = path {
             args.push(p.as_os_str());
         }
-        let ed = raun::proc::TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx")), &args, &env)
-            .expect("spawn drgnx");
+        let ed = raun::proc::TestChild::start(
+            Path::new(env!("CARGO_BIN_EXE_drgnx-editor")),
+            &args,
+            &env,
+        )
+        .expect("spawn drgnx");
         rec.wait_first_commit(b);
         let sent = rec.control(
             b,

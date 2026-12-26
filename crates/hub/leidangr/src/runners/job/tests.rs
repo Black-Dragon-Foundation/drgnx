@@ -524,7 +524,7 @@ fn every_machine_needing_the_user_ends_the_job_naming_each() {
         refusal(
             "r1",
             WaitReason::Benched,
-            Class::NeedsUser("ratatoskr runner unbench r1".into()),
+            Class::NeedsUser("drgnx runner unbench r1".into()),
         ),
         refusal("local", WaitReason::Pinned("local".into()), Class::Never),
     ];
@@ -541,7 +541,7 @@ fn every_machine_needing_the_user_ends_the_job_naming_each() {
     );
     assert!(fx.iter().any(|e| matches!(e, Effect::Ended(_))), "{fx:?}");
     let text = render::phase(&p);
-    for want in ["r1", "ratatoskr runner unbench r1", "local"] {
+    for want in ["r1", "drgnx runner unbench r1", "local"] {
         assert!(text.contains(want), "{want} in {text:?}");
     }
 }
@@ -653,7 +653,7 @@ fn a_card_waits_without_a_deadline() {
         project: "p".into(),
         class: "image".into(),
         value: "sha256:aa".into(),
-        text: "ratatoskr jobs allow p image sha256:aa".into(),
+        text: "drgnx jobs allow p image sha256:aa".into(),
     }]);
     let (p, _) = transition(&j, &Event::Waits(Why::Card(card)), &ctx(101)).unwrap();
     assert!(matches!(p, Phase::Ready { deadline: None, .. }), "{p:?}");
@@ -1319,6 +1319,7 @@ fn a_failed_fetch_job_keeps_its_typed_reason() {
             "xf",
             Event::Verdict {
                 verdict: Verdict::Red,
+                attempt: Verdict::Red,
                 ran_on: None,
                 failure: Some(failure.clone()),
                 cache: None,
@@ -1557,13 +1558,7 @@ fn a_stop_takes_a_starting_job() {
 }
 
 fn red() -> Event {
-    Event::Verdict {
-        verdict: Verdict::Red,
-        ran_on: None,
-        failure: None,
-        cache: None,
-        phases: vec![],
-    }
+    Event::verdict(Verdict::Red)
 }
 
 // [D] pure: a build's record keeps the last red end of each tree, oldest first, and no more than `RED_ENDS` of them
@@ -1604,32 +1599,102 @@ fn a_builds_red_ends_are_one_for_each_tree_and_bounded() {
     assert_eq!(last.first(), Some(&end(2, "e")), "the oldest went");
 }
 
+/// Job xz, which may start again, runs on r1 as attempt 1, which the runner's controller froze and let go on.
+fn thawed(b: &saman::Blocking, dir: &std::path::Path) -> Store {
+    let mut s = store(b, dir);
+    let mut j = job("xz", &[]);
+    j.spec.restartable = true;
+    s.submit(j, &ctx(100)).unwrap();
+    running_on(&mut s, "xz", "r1", 101);
+    let why = super::phase::FrozenWhy::Control {
+        need_mib: 4000,
+        signal: Some(forseti::control::Signal::MemSomeUser),
+        pct: 5,
+    };
+    let deadline = 5000;
+    s.apply("xz", Event::Froze { why, deadline }, &ctx(110))
+        .unwrap();
+    s.apply("xz", Event::Thawed, &ctx(170)).unwrap();
+    s
+}
+
+// [D] the attempt that was frozen passed, and a row of an attempt before it did not: the job is red, and it does not run once
+// more for the freeze, which hurt nothing
+#[test]
+fn a_pass_after_a_freeze_does_not_rerun_for_an_earlier_red_row() {
+    use super::{Evidence, Verdicts};
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = thawed(b, t.path());
+        let verdicts = Verdicts {
+            attempt: Verdict::Pass,
+            job: Verdict::Red,
+        };
+        let ev = Evidence::default();
+        assert!(!s.goes_back("xz", verdicts.clone(), &ev, None, &ctx(200)));
+        s.apply_ended("xz", verdicts, &ev, None, &ctx(200)).unwrap();
+        assert!(
+            matches!(phase(&s, "xz").ended(), Some(e) if e.verdict == Verdict::Red),
+            "{:?}",
+            phase(&s, "xz")
+        );
+    })
+    .unwrap();
+}
+
+// [D] the store's last guard: a pass whose rows say that one did not pass is written as red, with what failed, and no unit
+// of it gets a pass record; with no such row it is a pass with its record
+#[test]
+fn a_pass_with_a_failed_row_is_written_as_red() {
+    use super::{Evidence, RowCounts, StageRef, UnitResult};
+    saman::entry(|b| {
+        for (failed, want, records) in [(0, Verdict::Pass, 1), (1, Verdict::Red, 0)] {
+            let t = tempfile::tempdir().unwrap();
+            let mut s = store(b, t.path());
+            let mut j = job("x1", &[]);
+            j.stage = Some(StageRef {
+                digest: "d".into(),
+                tree: "t".into(),
+            });
+            s.submit(j, &ctx(100)).unwrap();
+            running_on(&mut s, "x1", "r1", 101);
+            let ev = Evidence {
+                rows: RowCounts { ran: 3, failed },
+                units: vec![UnitResult {
+                    unit: "u1".into(),
+                    key: "k".into(),
+                    passed: true,
+                    tests: 3,
+                    empty: false,
+                }],
+                ..Evidence::default()
+            };
+            s.apply_ended("x1", Verdict::Pass, &ev, None, &ctx(103))
+                .unwrap();
+            let end = phase(&s, "x1").ended().cloned().expect("the job ended");
+            assert_eq!(
+                (&end.verdict, s.pass_count()),
+                (&want, records),
+                "{failed} failed"
+            );
+            let tests = Failure::Tests {
+                ran: 3,
+                failed: 1,
+                first: vec![],
+            };
+            assert_eq!(end.failure, (failed > 0).then_some(tests));
+        }
+    })
+    .unwrap();
+}
+
 // [D] pure (allocator design, 5.3.5): a fail of the attempt a runner's controller froze runs the job once more, with its
 // own reason and counted as no fail (a restart keeps the count); a second fail, of an attempt not frozen, ends it red
 #[test]
 fn a_fail_after_a_freeze_reruns_once_exempt() {
     saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
-        let mut s = store(b, t.path());
-        let mut j = job("xz", &[]);
-        j.spec.restartable = true;
-        s.submit(j, &ctx(100)).unwrap();
-        running_on(&mut s, "xz", "r1", 101);
-        let why = super::phase::FrozenWhy::Control {
-            need_mib: 4000,
-            signal: Some(forseti::control::Signal::MemSomeUser),
-            pct: 5,
-        };
-        s.apply(
-            "xz",
-            Event::Froze {
-                why,
-                deadline: 5000,
-            },
-            &ctx(110),
-        )
-        .unwrap();
-        s.apply("xz", Event::Thawed, &ctx(170)).unwrap();
+        let mut s = thawed(b, t.path());
         let fx = s.apply("xz", red(), &ctx(200)).unwrap();
         assert!(
             matches!(

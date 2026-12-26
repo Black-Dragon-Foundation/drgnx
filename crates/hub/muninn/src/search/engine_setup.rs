@@ -220,7 +220,7 @@ pub fn consent_text(model: &str, given: u64, items: &[(String, u64)]) -> (u64, S
         ));
     }
     text.push_str(&format!(
-        "\nin all {total} bytes ({} MiB). To consent, run:\n  ratatoskr search download {model} --consent-bytes {total}",
+        "\nin all {total} bytes ({} MiB). To consent, run:\n  drgnx search download {model} --consent-bytes {total}",
         total.div_ceil(1 << 20)
     ));
     (total, text)

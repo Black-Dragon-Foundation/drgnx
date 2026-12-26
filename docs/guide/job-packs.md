@@ -34,7 +34,7 @@ check = ["unit"]
 
 `jobs = N` is the pack's format version. A hub reads the present format and the one before it (now 1 and 2). A new key
 that an older hub does not know raises the number. A pack of a newer format is refused with the number it needs and the
-way out: "the pack needs format 3: this hub reads formats 1 and 2; install a newer hub (`ratatoskr update`)". It is never
+way out: "the pack needs format 3: this hub reads formats 1 and 2; install a newer hub (`drgnx update`)". It is never
 refused as an unknown key.
 
 ## Scripts
@@ -174,7 +174,7 @@ A job's tree is read-only. Two stage fields say what comes back from the job:
   the job ends, only if each file is unchanged since the job's tree; if one changed, the patch is kept with a review card.
   A lock file, a `.git` entry and a changed file mode are never applied.
 - `outputs = ["GLOB", …]` names files the job makes. They come back whole into the job's folder, and
-  `ratatoskr jobs check --out OUT` copies them to `OUT/STAGE/`.
+  `drgnx jobs check --out OUT` copies them to `OUT/STAGE/`.
 
 A runner never returns a file under `target/`: a stage that wants one back copies it out first. Such a stage changes the
 tree, so it stays out of the gate and out of the pipelines. drgnx's own pack has five (the old shell's write-back stages):
@@ -203,9 +203,9 @@ go to another.
 A stage runs in the image that its key names, and so does the build of an artifact:
 
 - `toolchain = NAME` where NAME is an image by digest (`image = "REPO@sha256:HEX"`): the stage runs in that image. The
-  digest must be on the project's `image` list: `ratatoskr jobs allow PROJECT image sha256:HEX`. Until then the stage
+  digest must be on the project's `image` list: `drgnx jobs allow PROJECT image sha256:HEX`. Until then the stage
   waits, `jobs why` names the command, and `jobs check` ends with exit 1 and "waits for you". The entry is per project and
-  per digest, so a stage with a new image waits again. For a project whose pack you trust, `ratatoskr jobs allow PROJECT
+  per digest, so a stage with a new image waits again. For a project whose pack you trust, `drgnx jobs allow PROJECT
   image any` allows every image at once ([jobs](jobs.md)).
 - `toolchain = NAME` where NAME is an `image` artifact: the stage runs in the image that the runner built or copied. Its
   own list entry is for its base image only.
@@ -225,7 +225,7 @@ artifact whose Containerfile begins with `FROM REPO@sha256:HEX` (the runner gets
 ## Stages on the host
 
 A stage with `host = true` runs on the runner's machine with no container (a benchmark that needs the real hardware).
-It runs only on your own runners, and only after you allow it: `ratatoskr jobs allow PROJECT host STAGE@HASH`, where HASH is
+It runs only on your own runners, and only after you allow it: `drgnx jobs allow PROJECT host STAGE@HASH`, where HASH is
 a hash of the stage's command and environment. Until then the job waits and `jobs why` names that command, with the
 value to allow. The value follows the command: a branch that changes the stage's command is a stage you have not
 allowed, so a change in a pull request can never ride on an allow you gave the stage by name. It may not use artifacts
@@ -562,7 +562,7 @@ a stage that writes one names its `dialect` there too. A stage with `split = "un
   a shared or cloud runner (its first attempt, lost before the rest reran on yours) records nothing. A
   gate's `max-age` (`[gate] max-age = { deny = "24h" }`) makes older records count as missing. (The stage key
   `record-max-age` is gone: `pack lint` refuses it and names `[gate] max-age`.) Records unused for 14 days are dropped
-  daily; `ratatoskr jobs records prune` does it now. `ratatoskr jobs records forget STAGE` drops all records of one
+  daily; `drgnx jobs records prune` does it now. `drgnx jobs records forget STAGE` drops all records of one
   stage at once, whatever their age.
 - `--fresh` ignores the records and still writes them. A stage filtered with `STAGE=ROW` is never skipped and never
   recorded.
@@ -574,7 +574,7 @@ a stage that writes one names its `dialect` there too. A stage with `split = "un
   `key-paths` also keeps one whole-tree record (unit `.`, keyed on every input, claimed or not), written by a green run
   that recorded every unit; `jobs green` asks for that record and never for a unit's. A gate check that finds it
   missing runs every unit.
-- The `[gate]` (`stages`, `max-age`) is what `ratatoskr jobs green` asks the records about ([jobs](jobs.md)).
+- The `[gate]` (`stages`, `max-age`) is what `drgnx jobs green` asks the records about ([jobs](jobs.md)).
 
 ## Your own overlay
 
@@ -600,15 +600,15 @@ are named caches, and the stages are `fmt`, `clippy` (every feature, `--all-feat
 every machine), `build`, `nextest` (the `junit` parser, its report from nextest's
 `ci` profile in `.config/nextest.toml`, and `select = "args:--filterset={?class:binary_id(={class}) & :?}test(={test})"`),
 `doctest`, `deny`, `xtask`, `bundle` (the runner bundle for the musl target, `xtask/runner-bundle.sh --arch x86_64`: a
-change that breaks that build is red; it is in `full`, not in the gate), `ship` (clippy `-D warnings` over the shipped packages for both musl targets), `registry` (the wire registry's test), `workflows` (the workflow files' check, with its tools from the `workflows-tools` fetch), `workspaces` (clippy over each workspace of its own below `crates/`: the fuzz targets, the plugin fixtures and the template) and `measure` (the timing lane). `full` has every stage but `measure`. Every stage that runs cargo names the `cargo` preset, so its
+change that breaks that build is red; it is in `full`, not in the gate), `ship` (clippy `-D warnings` over the shipped packages for both musl targets), `registry` (the wire registry's test), `workflows` (the workflow files' check, with its tools from the `workflows-tools` fetch), `workspaces` (clippy over each workspace of its own below `crates/`: the fuzz targets, the plugin fixtures and the template), `measure` (the timing lane) and `bench-text` (the text-tree benchmark, on the timing lane). `full` has every stage but `measure` and `bench-text`. Every stage that runs cargo names the `cargo` preset, so its
 `target` folder is a pooled output that stays warm between runs. No stage but `fmt` has a network: the stages that build
 set `deps = true` and read their crates from the `deps-cargo` fetch; `deny` reads the advisory database from the
 `deny-data` fetch; the grammars are built from the `grammar-sources` fetch (`.gitlinks`, the packs' own pins), and the
 models are the `test-models` fetch (`.github/ci/models.files`, the `files` preset). A test keeps each list equal to the
 pins it copies. The stages that compile give `-j {jobs}`
 and no `mem` and no `cores`: the runner sizes them from their own runs. Two pipelines: `quick` (`fmt clippy build`) and `full`. It names no machine; the timing stage's island is the `{island}` the runner fills in, and anything that pins a
-stage to one of your machines goes in your overlay (`ratatoskr jobs pack show` marks what the overlay adds or replaces).
-Run it with `ratatoskr jobs check WORKTREE quick` ([jobs](jobs.md)).
+stage to one of your machines goes in your overlay (`drgnx jobs pack show` marks what the overlay adds or replaces).
+Run it with `drgnx jobs check WORKTREE quick` ([jobs](jobs.md)).
 
 The pack is format 2. Recorded keys (see "Recorded keys" above) are for one stage, `nextest`, with
 `facts = ["kernel", "gpu"]` (its sandbox, frame and embedding tests depend on both), but they are off for now
@@ -624,7 +624,7 @@ traced (the recorder's cost would be in their numbers) and in no pipeline; `meas
 An artifact asks for runner features with `features`, as a stage does. The `hub-grammars` artifact asks for `sandbox`: its
 script loads each grammar in the parse worker's sandbox, which a runner's container allows only with that feature. A runner
 without the feature refuses the build with a typed reason that names the command to grant it
-(`ratatoskr runner feature NAME sandbox on --project PROJECT`). One feature is for a stage only: `nested-containers` (a job
+(`drgnx runner feature NAME sandbox on --project PROJECT`). One feature is for a stage only: `nested-containers` (a job
 that runs its own containers, [Runners](runners.md)); the pack reader refuses it on an artifact. drgnx's `fleet` stage asks
 for it: it runs the fake fleet in its own containers, in its own toolchain `ci-fleet`, with its images as the artifacts
 `fleet-base` and `fleet-runner-image` (`test/runners/README.md`, "The fleet in a runner job"). It is in no pipeline and not
@@ -776,7 +776,7 @@ once ("an offline stage with a missing package fails fast"), it does not hang.
 
 ## The `net` allow class
 
-`ratatoskr jobs allow` has a fourth class, `net`, beside `image`, `tool` and `host`. A `net` value is one of:
+`drgnx jobs allow` has a fourth class, `net`, beside `image`, `tool` and `host`. A `net` value is one of:
 
 - an exact target, `name:port`;
 - a suffix entry, `*.name.tld:port`. It matches names under the suffix at a dot boundary and the exact port. It never
@@ -785,10 +785,10 @@ once ("an offline stage with a missing package fails fast"), it does not hang.
 - `NAME@HASH`: a networked entry by name and its hash: 64 hex digits, and `+` parts after them when the entry runs scripts.
   It lets one version of the entry, with one content of its scripts, reach the network.
 
-`ratatoskr jobs allow PROJECT net '*.hf.co:443'` prints a warning on stderr for a suffix of fewer than three labels
+`drgnx jobs allow PROJECT net '*.hf.co:443'` prints a warning on stderr for a suffix of fewer than three labels
 (it covers every name under a registrable domain); the entry is still added.
 
-A job whose hosts are not all on the list waits for the project's allow list, and its line in `ratatoskr jobs` and
+A job whose hosts are not all on the list waits for the project's allow list, and its line in `drgnx jobs` and
 `jobs why` gives the command for each host.
 
 A networked entry that is new, or that is not the same as in the base commit, waits for `NAME@HASH` too. The line says what is

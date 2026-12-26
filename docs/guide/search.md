@@ -131,7 +131,7 @@ not found. No other `GIT_` variable counts: `GIT_DIR` and its like name one repo
 
 `symbols`, `outline` and `code op=usages` read code through tree-sitter grammars. Without them every file reads as text:
 words and vectors still answer, but an empty answer of these three says "not known: this hub has no grammar for rust", and
-`ratatoskr doctor` prints `pack rust not built` for each one missing. Build them once with `ratatoskr packs install` (it needs
+`drgnx doctor` prints `pack rust not built` for each one missing. Build them once with `drgnx packs install` (it needs
 git, the network and a C compiler, and takes a few minutes). It tells a running hub to read them (no restart); a hub that is
 not running reads them when it starts. The index parses its files again by itself; nothing needs an edit.
 
@@ -234,18 +234,18 @@ problem when it had entries, because an editor may be writing it again. The erro
 deleted the file on purpose, write an empty list, `{"version": 1, "entries": []}`, or start the hub again. A hub that
 starts while the file is away knows of no list, so then you keep nothing out until the file is there.
 
-**To search before you repair the deny-list**, run `ratatoskr search bypass-deny` in a terminal. It shows the problem, what
+**To search before you repair the deny-list**, run `drgnx search bypass-deny` in a terminal. It shows the problem, what
 still holds and what can show, and asks you. There is no `--yes`, and no agent can do it.
 
 - The built-in entries always hold. If only some entries are bad, all the good ones hold. If no entry can be read, or the
   file is gone, your last list that had no problem holds; a hub that started with the problem has no such list, so then
   only the built-in entries hold. Files that you opted in are not opened.
 - Other files that you keep out can show in answers, also to agents. What an agent reads now cannot be taken back.
-- Each answer that shows files says that a bypass is on, and `ratatoskr doctor` says it too.
+- Each answer that shows files says that a bypass is on, and `drgnx doctor` says it too.
 - No text gets a new vector, and no vector pack is exported.
 - The hub's tasks and notes take files in and give them out again, with the same entries that hold.
 - It is for the problem that you saw. It ends when the file changes, when the hub starts again, or with
-  `ratatoskr search bypass-deny --off`. If the file then still has a problem, the search is stopped, and the error does not
+  `drgnx search bypass-deny --off`. If the file then still has a problem, the search is stopped, and the error does not
   say that you had a bypass before. When the file is right, all that it names leaves the index before the first answer.
 
 The text and regex modes read only the files that can hold a match: an index of short byte sequences (sparse n-grams)
@@ -283,7 +283,7 @@ changed or removed. Agents ask with the `commits` tool, or with `search` and `sc
 - `author`, `since` and `until` (seconds), and `ref` (a branch or tag) narrow any of them.
 
 The `commit` tool shows one commit: its message, its files and its changed lines (with `query`, only the hunks that hold
-one of its words). From a terminal: `ratatoskr search commits ROOT why is TEI off`, or `--path`, `--symbol`, `--author`.
+one of its words). From a terminal: `drgnx search commits ROOT why is TEI off`, or `--path`, `--symbol`, `--author`.
 
 What is kept follows the file index's rules. A file your `.drgnx/search.toml` or `search.rules` ignores, or marks
 `no-embed`, is found by its words but gets no vectors; a lock, vendored, generated or secret-named file (`.env`, `*.pem`, `id_rsa`, …) is
@@ -302,7 +302,7 @@ import, rows of commits your clone does not have are dropped with their vectors.
 
 ## The download and its total
 
-`ratatoskr search download qwen3-embedding-0.6b-q8_0` lists every file it would fetch, each with its bytes, the total
+`drgnx search download qwen3-embedding-0.6b-q8_0` lists every file it would fetch, each with its bytes, the total
 and the exact command to run. Run that command (`--consent-bytes N`) to consent and start the download. A wrong number
 is refused with the right command.
 
@@ -320,7 +320,7 @@ for your GPU, and the total is the sum:
 | Intel, and any GPU the vendor build cannot drive, Linux x64 | Vulkan | 1,314,186,714 |
 | The same, Linux arm64 | Vulkan | 1,307,496,708 |
 
-`ratatoskr doctor` names the build chosen for your machine and why a vendor build was not used (an old driver, no
+`drgnx doctor` names the build chosen for your machine and why a vendor build was not used (an old driver, no
 `/dev/kfd`, an AMD card outside ROCm's list).
 
 Your consent and the record of what is installed stay across updates. The hub keeps them in their own file, `search.db`
@@ -334,10 +334,10 @@ On a machine without the network, copy the model's files into a folder (from a m
 the model host by hand), then:
 
 ```
-ratatoskr search model import MODEL FROM
+drgnx search model import MODEL FROM
 ```
 
-MODEL is the model's name (`ratatoskr search embedders` lists them); FROM is the folder. For the built-in model, the
+MODEL is the model's name (`drgnx search embedders` lists them); FROM is the folder. For the built-in model, the
 folder holds its files as the host names them (`model.safetensors`, `tokenizer.json`, …). For the engine, it holds
 the GGUF and the engine archive (and the runtime archive) of this machine's build, as the download names them.
 
@@ -397,7 +397,7 @@ five idle minutes. The charger starts it again.
 The built-in model runs on the device that was the fastest when it was measured. That choice is kept. One that was measured on
 battery counts only on battery: the first start on AC measures again and keeps the new choice.
 
-`ratatoskr search index ROOT --now` fills the index now, also on battery and on a busy machine (not when the disk is near its
+`drgnx search index ROOT --now` fills the index now, also on battery and on a busy machine (not when the disk is near its
 floor). This holds until the index is complete: each source of vectors has answered, and nothing is missing. When a source
 is down, it goes on holding, for days if necessary, and your own machine's engine works on battery in that time. A pause or a
 stop ends the work at once. After you resume, it goes on.
@@ -419,17 +419,17 @@ and the lag line says
 
 The search is a process of its own, which the hub starts and keeps. When it ends, only the search stops: your sessions,
 your jobs and `code op=read` go on. The hub starts the search again by itself, in some seconds. A question at that time gets
-the error `unavailable`. The question of an agent waits for the search and is asked once more, and `ratatoskr search` waits
+the error `unavailable`. The question of an agent waits for the search and is asked once more, and `drgnx search` waits
 for it too. A change that had reached the search (a build of an index) is not made again by itself: nobody knows whether it was made.
-When it ends again and again within a minute, the hub leaves it down and tells you. `ratatoskr services restart index` then
+When it ends again and again within a minute, the hub leaves it down and tells you. `drgnx services restart index` then
 starts it again, with no restart of the hub.
 
 One project can be the cause: its index ends the search each time that it opens. A project that was opening at two ends is
-closed for search, and a question about it says so. The other projects go on. `ratatoskr search index ROOT` tries that
+closed for search, and a question about it says so. The other projects go on. `drgnx search index ROOT` tries that
 project once more. When three projects in a row end the search and no other one opened between them, the fault is not in the
 projects: the search is then down, as above.
 
-This machine's vector server (`ratatoskr embed serve`) is a part of the search. After a restart of the search it is off, a
+This machine's vector server (`drgnx embed serve`) is a part of the search. After a restart of the search it is off, a
 notice tells you, and it stays off until you start it.
 
 A part that is down or reduced is named, never skipped quietly. An answer lists each one as a notice, with its kind and
@@ -439,12 +439,12 @@ failed, and the fused order stands) and `cpu-fallback` (the built-in model lost 
 question that asks for no vectors (`mode: text`, `regex` or `pattern`) carries no notice and prints no vectors line:
 nothing is missing from it, and you chose the mode. Any other answer with no vectors gives the reason as `no-model` or
 `embed-down`; the text of a reason is never a default. The same
-rows are in `ratatoskr doctor --json` as `degraded`, with the machine's job admission (`jobs-off`: you switched this
+rows are in `drgnx doctor --json` as `degraded`, with the machine's job admission (`jobs-off`: you switched this
 machine's jobs off) and in `jobs --once` under the machine.
 
 With no project open, the hub's `status` names the embedder as `embedder` from the hub's start. `state` is one of:
 - `planned`: `device` is the GPU the engine is planned on (what the machine offers; the same reading as the `vendors`
-  rows of `ratatoskr doctor`), or the CPU when you chose it with `search.no-gpu`.
+  rows of `drgnx doctor`), or the CPU when you chose it with `search.no-gpu`.
 - `running`: `device` is what a built-in worker said it runs on (and, after a lost GPU, `fallback`: the same facts as
   `worker` in `search status`), or the planned device once the engine is up.
 - `waiting`: the engine would run and cannot yet; `why` says it (not installed or not consented, a build that cannot
@@ -458,7 +458,7 @@ The engine starts when the hub chooses it and stays up between requests (`search
 default), so even the first question costs milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s
 on an RTX 2060. On battery it stops after five idle minutes, and only work or the charger starts it. With the default model
 at its whole context (8,192 tokens) it holds about 1.9 GB of video memory while it's up, or less where less is free
-(it then starts at a smaller context). `"on-demand"` stops it after five idle minutes. `ratatoskr doctor` and `search status`
+(it then starts at a smaller context). `"on-demand"` stops it after five idle minutes. `drgnx doctor` and `search status`
 say which one runs.
 
 ## Limits
@@ -475,7 +475,7 @@ Each is enforced; hitting one slows indexing and never fails it silently.
 ## A game or a job on the GPU
 
 While another program works on the engine's GPU, indexing waits after the batch it is on and goes on when the program
-stops. `ratatoskr search status` names the program (`held`, with the reason). Two things count: a process other than
+stops. `drgnx search status` names the program (`held`, with the reason). Two things count: a process other than
 our own engines that uses at least 10 percent of the GPU (NVIDIA: the driver's library, read inside the hub, so a look runs no program; AMD and Intel: the DRM client list in
 `/proc`), and free video memory under what the engine needs. A program that only holds a context open and does nothing
 (a compositor) does not hold the GPU, and the hub's own engines and its own looks at the GPU never count: an engine's
@@ -494,7 +494,7 @@ limit rests on the engine's thread count alone.
 
 llama.cpp is the built-in engine and the only one drgnx installs. TEI (Hugging Face's text-embeddings-inference) is an
 optional provider you run yourself: add a `tei` provider that points at it. drgnx never downloads, installs or starts
-TEI; it only tells you whether your hardware can run it and prints the command. `ratatoskr doctor` has the verdict per
+TEI; it only tells you whether your hardware can run it and prints the command. `drgnx doctor` has the verdict per
 device, as `TEI on <device>: supported | experimental | unsupported | CPU only: <reason>`, and, where it runs, the
 container command (a `podman run` line; on macOS, `brew install text-embeddings-inference`).
 

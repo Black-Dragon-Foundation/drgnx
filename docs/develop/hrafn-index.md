@@ -170,7 +170,7 @@ that it lags. When the code store's reading is `saturated` (fresh) and tier 1 is
 pass that waits), the answer's lag carries `store-busy` (`LagWhy::StoreBusy`) with the owed files. The pressure of each
 store file also goes out on the change bus as `store-pressure/<folder>/<file>`; see [bus.md](bus.md).
 
-**Grammars and the answer.** A hub whose built-in packs are not built (`ratatoskr packs sync --builtin`) reads their
+**Grammars and the answer.** A hub whose built-in packs are not built (`drgnx packs sync --builtin`) reads their
 files as text, so `symbols`, `outline`, `map` and `usages` find no definitions in them. Such an answer is never `exact`:
 its lag carries `no-grammar` (`LagWhy::NoGrammar`) and names each pack whose grammar is missing and that the view has files
 of; an outline names only the language of its file. A grammar that no file needs is no lag.

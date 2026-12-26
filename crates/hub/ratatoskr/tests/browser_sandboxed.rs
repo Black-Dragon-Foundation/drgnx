@@ -16,7 +16,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const RATATOSKR: &str = env!("CARGO_BIN_EXE_ratatoskr");
+const RATATOSKR: &str = env!("CARGO_BIN_EXE_drgnx");
 
 fn data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data")

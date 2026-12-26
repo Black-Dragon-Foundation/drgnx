@@ -101,7 +101,7 @@ cargo test -p ratatoskr --features fleet --test fleet_link --no-run      # in th
 cargo test -p ratatoskr --features fleet --test fleet --no-run   # fleet_runners:: and fleet_registry::, fleet_sync::, fleet_keys::, term_scope:: are rows of it too
 ```
 
-`fleet_real_path::` (same binary, built with `test-hooks`) starts the real hub binary: `target/debug/ratatoskr`, copied
+`fleet_real_path::` (same binary, built with `test-hooks`) starts the real hub binary: `target/debug/drgnx`, copied
 beside the test's `deps/` with the bundle binaries. It adds `r1` with `runner add` and runs one check through `jobs
 check` (docs/develop/ci.md, "The real-path row"). The fleet's hub and runners are containers on one kernel, so they
 share its boot id, by which `runner add` refuses the hub's own machine: the row's hub takes `DRGNX_TEST_HUB_BOOT_ID`
@@ -222,7 +222,7 @@ archive, builds the rows' binaries (each row runs the test binary that cargo's J
 guessed under `target/`), runs the job's own rows (`nested`: sleipnir's
 `nested_job`; `up` compiles nothing and only brings the fleet up and down, the quick check of the fleet itself), then brings the fleet up offline and runs the runner and harness rows (`host:BIN::FILTER`,
 `BIN::FILTER`, `sleipnir:BIN::FILTER` for a harness binary of sleipnir, `hub:BIN::FILTER` for a fleet binary of
-ratatoskr that runs in every fake runner with the hub's program at `/fleet/share/ratatoskr`; the runner's root file system is copied to the job's `/tmp` first, because an overlay over the
+ratatoskr that runs in every fake runner with the hub's program at `/fleet/share/drgnx`; the runner's root file system is copied to the job's `/tmp` first, because an overlay over the
 artifact's folder passes the kernel's stacking depth), and always takes it down. With no row named it runs its default list (the job's rows, the fake runner's
 own checks and the jump-host row of `fleet_link`).
 

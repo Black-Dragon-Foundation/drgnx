@@ -176,7 +176,8 @@ async fn guarded_call<T: CoordTool>(
 pub const CHAT_CHANGES_NO_RECORD: &str = "a chat changes no record of the project";
 
 /// The refusal's words for a caller other than the manager that calls a manager's tool.
-pub const MANAGERS_ONLY: &str = "is the manager's: the user binds an agent as manager (`ratatoskr outside bind --role manager`)";
+pub const MANAGERS_ONLY: &str =
+    "is the manager's: the user binds an agent as manager (`drgnx outside bind --role manager`)";
 
 /// The role rule of the tool TOOL's row ([`super::table::TOOL_TABLE`]) for WHO, checked before the body runs. The role
 /// is read once per call: a hub session's from its session record (a session the hub has no record of is a worker),

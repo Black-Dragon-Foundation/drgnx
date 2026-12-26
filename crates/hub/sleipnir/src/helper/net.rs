@@ -448,7 +448,7 @@ mod tests {
         );
         for t in ["cdn.example.org:443", "mirror.example.net:443"] {
             assert!(
-                why.contains(&format!("ratatoskr jobs allow drgnx net {t}")),
+                why.contains(&format!("drgnx jobs allow drgnx net {t}")),
                 "{why}"
             );
         }

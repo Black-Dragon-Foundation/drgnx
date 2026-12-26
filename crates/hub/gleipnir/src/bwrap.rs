@@ -456,7 +456,7 @@ mod tests {
                 })
                 .collect(),
             helper: mount(
-                Path::new("/opt/drgnx/bin/ratatoskr"),
+                Path::new("/opt/drgnx/bin/drgnx"),
                 Path::new(HELPER_INSIDE),
                 Mode::Ro,
             ),

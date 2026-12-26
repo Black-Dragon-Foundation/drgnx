@@ -359,7 +359,7 @@ pub fn no_record_line(
             (kebab(reason), "reads")
         };
         return Some(format!(
-            "warning: {stage}: not recorded ({reason}): every unit runs again: ratatoskr jobs {look} {job}"
+            "warning: {stage}: not recorded ({reason}): every unit runs again: drgnx jobs {look} {job}"
         ));
     }
     // the silent case: units passed and the recorder has no reads for any of them, so no unit has a report at all
@@ -367,7 +367,7 @@ pub fn no_record_line(
         let n = stats.passed;
         let units = if n == 1 { "unit" } else { "units" };
         return Some(format!(
-            "warning: {stage}: {n} {units} passed and the recorder has no reads for any of them (outcome: {}): every unit runs again: ratatoskr jobs reads {job}",
+            "warning: {stage}: {n} {units} passed and the recorder has no reads for any of them (outcome: {}): every unit runs again: drgnx jobs reads {job}",
             stats.outcome
         ));
     }
@@ -402,7 +402,7 @@ pub fn no_record_line(
     };
     let why: Vec<String> = by_reason.iter().map(|(w, c)| format!("{w} {c}")).collect();
     Some(format!(
-        "warning: {stage}: {n} {units} not recorded, {they} again ({}): ratatoskr jobs reads {job}",
+        "warning: {stage}: {n} {units} not recorded, {they} again ({}): drgnx jobs reads {job}",
         why.join(", ")
     ))
 }

@@ -1245,7 +1245,7 @@ fn read(text: &str, file: &str, output_keys: bool) -> Result<JobPack, Vec<LintEr
         Some(v) if v > VERSION => cx.err(
             root.get("jobs").and_then(|v| v.span()),
             format!(
-                "the pack needs format {v}: this hub reads formats {OLDEST} and {VERSION}; install a newer hub (`ratatoskr update`)"
+                "the pack needs format {v}: this hub reads formats {OLDEST} and {VERSION}; install a newer hub (`drgnx update`)"
             ),
         ),
         _ => cx.err(

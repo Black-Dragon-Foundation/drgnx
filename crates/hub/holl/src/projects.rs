@@ -138,7 +138,7 @@ impl fmt::Display for ClosedWhy {
                  tries again"
             }
             ClosedWhy::IndexDown => {
-                "the project is not open: the search ended too often and is down. `ratatoskr services restart index` starts \
+                "the project is not open: the search ended too often and is down. `drgnx services restart index` starts \
                  it again"
             }
             ClosedWhy::OpenFailed(FailKind::Gone) => "the folder of the project is not there",
@@ -148,7 +148,7 @@ impl fmt::Display for ClosedWhy {
             ClosedWhy::OpenFailed(FailKind::Index) => "the index of the project cannot be opened",
             ClosedWhy::OpenFailed(FailKind::EndedIndex) => {
                 "the search process ended two times while it opened this project, so the project is closed for search. \
-                 `ratatoskr search index ROOT` opens it again"
+                 `drgnx search index ROOT` opens it again"
             }
         })
     }

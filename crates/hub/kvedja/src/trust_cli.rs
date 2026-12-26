@@ -19,7 +19,7 @@ use crate::supervise::ENSURE_TIMEOUT;
 /// How long one call to the hub may take.
 const CALL: Duration = Duration::from_secs(30);
 
-pub const USAGE: &str = "usage: ratatoskr trust add PATH | remove PATH | list   [--json]";
+pub const USAGE: &str = "usage: drgnx trust add PATH | remove PATH | list   [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct TrustCommand {
@@ -112,7 +112,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: TrustCommand) -> i32 {
             0
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr trust: {e}"));
+            annall::err_line(&format!("drgnx trust: {e}"));
             1
         }
     }

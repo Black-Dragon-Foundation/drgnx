@@ -11,7 +11,7 @@
 {"do": "start", "hub": "h2", "same_root_as": "h"}
 {"do": "connect", "conn": "c2", "hub": "h2"}
 {"do": "send", "conn": "c2", "json": {"id": 1, "method": "status"}}
-{"do": "expect", "conn": "c2", "json": {"id": 1, "result": {"pid": "$PID(h2)", "degraded": {"$contains": [{"part": "runners", "kind": "store-missing", "why": {"$text": ["jobs.db was missing", "ratatoskr stop", "ratatoskr store restore jobs.db"]}}]}}}, "within_ms": 10000}
+{"do": "expect", "conn": "c2", "json": {"id": 1, "result": {"pid": "$PID(h2)", "degraded": {"$contains": [{"part": "runners", "kind": "store-missing", "why": {"$text": ["jobs.db was missing", "drgnx stop", "drgnx store restore jobs.db"]}}]}}}, "within_ms": 10000}
 {"do": "send", "conn": "c2", "json": {"id": 2, "method": "exec/list", "params": {}}}
 {"do": "expect", "conn": "c2", "json": {"id": 2, "result": {}}, "within_ms": 10000}
 {"do": "kill", "hub": "h2", "signal": "TERM"}

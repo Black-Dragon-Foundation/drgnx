@@ -239,7 +239,7 @@ async fn bound(f: &Arc<Front>, sid: &str) -> Result<(), String> {
     };
     match f.outside().get(sid) {
         Some(a) if e.message == stjorn::outside::NOT_BOUND => Err(format!(
-            "{} in this project, so `tx commit` would refuse: the user runs `ratatoskr outside bind --kind {} --root {} \
+            "{} in this project, so `tx commit` would refuse: the user runs `drgnx outside bind --kind {} --root {} \
              --role worker`",
             e.message,
             a.kind,
@@ -415,7 +415,7 @@ pub async fn can_answer(f: &Front, p: CanAnswerParams) -> Result<CanAnswer, Erro
             Ok(taken) => {
                 annall::done(taken, "the hook's late mark");
             }
-            Err(e) => annall::err_line(&format!("ratatoskr: the hook's late mark: {e}")),
+            Err(e) => annall::err_line(&format!("drgnx: the hook's late mark: {e}")),
         }
     }
     Ok(found.unwrap_or_else(|why| CanAnswer {

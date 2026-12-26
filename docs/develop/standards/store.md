@@ -145,7 +145,7 @@ left a log of 34 GB. So a commit that leaves the log at the limit asks for a cut
   (16 MiB), and so it is after an error of the disk. So the log has no upper bound while that reader stays open: it grows by
   all that is written meanwhile. The hub's log names the condition, with the size, after the second cut that failed. When
   the reader has ended, the log is cut when it has grown by 16 MiB since the last try. No part of drgnx is such a reader
-  while the hub runs: `ratatoskr update` stops the hub before it copies the stores. It takes another program that opens
+  while the hub runs: `drgnx update` stops the hub before it copies the stores. It takes another program that opens
   the file.
 - Who waits: only the store's own writer thread (for `streams.db`, the thread of its mailbox) waits for the lock, never a
   runtime worker. The caller of an interactive write gets its answer when the cut lets the write go on. A disk that is
@@ -272,8 +272,8 @@ one `BEGIN IMMEDIATE` transaction after a backup (`VACUUM INTO` and `integrity_c
 `<data>/backup/pre-<commit>/`), with `foreign_key_check`, `quick_check` and a schema compare against `create` before the
 commit; below the base, a failed step or a failed check is a rebuild (backup first for a source or live store, none for
 a derived one); a newer file is a rebuild for a live or derived store and a refusal for a source store. At hub start
-a source store that a rebuild would empty is refused and left as it is; only `ratatoskr update` with the user's answer
-and `ratatoskr store reset NAME` rebuild it. A file of another application (`application_id`) is refused. A backup that
+a source store that a rebuild would empty is refused and left as it is; only `drgnx update` with the user's answer
+and `drgnx store reset NAME` rebuild it. A file of another application (`application_id`) is refused. A backup that
 cannot finish is a refusal, never a change.
 
 Each owner gets three generated tests from `urdr::schema_tests!(CHAIN)`: the committed dump `schema/<file>/<N>.sql` is

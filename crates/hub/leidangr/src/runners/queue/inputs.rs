@@ -198,12 +198,12 @@ impl Queue {
         }
         if mine {
             refuse(
-                format!("ratatoskr jobs allow {project} build-net mine"),
+                format!("drgnx jobs allow {project} build-net mine"),
                 st.allow.lost(project, "build-net"),
             )
         } else {
             refuse(
-                format!("ratatoskr runner feature {m} build-net on --project {project}"),
+                format!("drgnx runner feature {m} build-net on --project {project}"),
                 None,
             )
         }
@@ -242,7 +242,7 @@ impl Queue {
             return Some(Unreach::NoAllow {
                 class: "image".into(),
                 value: d.into(),
-                command: format!("ratatoskr jobs allow {project} image {d}"),
+                command: format!("drgnx jobs allow {project} image {d}"),
                 lost: st.allow.lost(project, "image"),
             });
         }
@@ -261,7 +261,7 @@ impl Queue {
             let command = if f == "podman" {
                 "drgnx doctor".to_string()
             } else {
-                format!("ratatoskr runner feature {m} {f} on --project {project}")
+                format!("drgnx runner feature {m} {f} on --project {project}")
             };
             return Some(Unreach::NoGrant {
                 feature: f.clone(),

@@ -120,7 +120,7 @@ fn a_gate_with_a_changed_script_asks_and_the_authors_permission_answers_it() {
             let author = super::super::allowed::net_value(&job_of("x9", "b2", "b1").spec);
             let why = waiting(&q, "x1");
             assert!(
-                why.contains(&format!("ratatoskr jobs allow drgnx net {author}")),
+                why.contains(&format!("drgnx jobs allow drgnx net {author}")),
                 "{why}"
             );
             assert_eq!(value_asked(&q, "x1"), author);

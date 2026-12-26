@@ -143,7 +143,7 @@ pub struct Listed {
 
 /// The first line of a file the writer makes.
 const HEADER: &str =
-    "# drgnx: the folders you trusted (ratatoskr trust add|remove; docs/guide/agents.md)\n";
+    "# drgnx: the folders you trusted (drgnx trust add|remove; docs/guide/agents.md)\n";
 
 /// FILE's names as written, or none when it is missing. A file that does not read, or is of another schema, is an
 /// error: the writer never writes over it.

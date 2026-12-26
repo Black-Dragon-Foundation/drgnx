@@ -675,7 +675,7 @@ const KIMI_RECORD_EVENTS: [&str; 12] = [
 /// The command of a record hook: it writes the payload into DIR (a recording hub's `hooks` folder) and judges nothing.
 fn record_command(kind: &str, dir: &Path) -> String {
     format!(
-        "ratatoskr agents hook record-only --kind {kind} --record {}",
+        "drgnx agents hook record-only --kind {kind} --record {}",
         dir.display()
     )
 }

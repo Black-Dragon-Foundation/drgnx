@@ -6,7 +6,7 @@
 use holl::proc::Output;
 use std::process::Stdio;
 
-const RATATOSKR: &str = env!("CARGO_BIN_EXE_ratatoskr");
+const RATATOSKR: &str = env!("CARGO_BIN_EXE_drgnx");
 
 fn abi_9(test: &str) -> bool {
     let abi = gleipnir::landlock::kernel_abi();

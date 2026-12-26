@@ -57,7 +57,7 @@ fn net_wait(allow: &super::super::allow::Allow, spec: &JobSpec) -> Vec<forseti::
             needs.push(need(
                 h,
                 format!(
-                    "it reaches {h}, which {project} does not allow: `ratatoskr jobs allow {project} net {h}`"
+                    "it reaches {h}, which {project} does not allow: `drgnx jobs allow {project} net {h}`"
                 ),
             ));
         }
@@ -70,7 +70,7 @@ fn net_wait(allow: &super::super::allow::Allow, spec: &JobSpec) -> Vec<forseti::
             needs.push(need(
                 &value,
                 format!(
-                    "its entry `{name}` {}; it reaches {}: `ratatoskr jobs allow {project} net {value}`",
+                    "its entry `{name}` {}; it reaches {}: `drgnx jobs allow {project} net {value}`",
                     netid::says(&d.net_hash, d.net_base.as_deref(), last),
                     d.hosts.join(", "),
                 ),
@@ -119,7 +119,7 @@ fn image_wait(
         (digest, None, format!("{who} runs in the image {image}"))
     };
     (!allow.image_allowed(project, digest, index)).then(|| {
-        let command = format!("ratatoskr jobs allow {project} image {digest}");
+        let command = format!("drgnx jobs allow {project} image {digest}");
         let any = super::super::allow::any_image_way(&command, digest).unwrap_or_default();
         let text = format!("{says}, which {project} does not allow: `{command}`, {any}");
         need(allow, project, "image", digest, text)
@@ -141,7 +141,7 @@ pub(super) fn not_allowed(
         if !allow.allowed(&job.spec.project, "host", &value) {
             let project = &job.spec.project;
             let text = format!(
-                "it runs on the host, which {project} does not allow for the stage {} as it is now: `ratatoskr jobs allow {project} host {value}`",
+                "it runs on the host, which {project} does not allow for the stage {} as it is now: `drgnx jobs allow {project} host {value}`",
                 job.spec.name
             );
             return Some(WaitReason::NotAllowed(vec![need(

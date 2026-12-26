@@ -112,7 +112,7 @@ pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
             let left = WAIT.saturating_sub(waited.elapsed());
             let Some(watch) = watch.as_ref().filter(|_| !left.is_zero()) else {
                 annall::err_line(&format!(
-                    "ratatoskr debug stacks: the hub took the request, but {} did not appear within {} s",
+                    "drgnx debug stacks: the hub took the request, but {} did not appear within {} s",
                     file.display(),
                     WAIT.as_secs()
                 ));
@@ -128,13 +128,13 @@ pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
     let (pid, start) = match lock::holder(b, &lock_path) {
         Err(e) => {
             annall::err_line(&format!(
-                "ratatoskr debug stacks: cannot look at {}: {e}",
+                "drgnx debug stacks: cannot look at {}: {e}",
                 lock_path.display()
             ));
             return 1;
         }
         Ok(Holder::Nobody) => {
-            annall::err_line("ratatoskr debug stacks: no hub runs here");
+            annall::err_line("drgnx debug stacks: no hub runs here");
             return 1;
         }
         Ok(Holder::Ratatoskr {
@@ -144,7 +144,7 @@ pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
         }) => (pid, start),
         Ok(Holder::Ratatoskr { .. }) => {
             annall::err_line(
-                "ratatoskr debug stacks: the lock is held but does not name a process: signal the hub yourself",
+                "drgnx debug stacks: the lock is held but does not name a process: signal the hub yourself",
             );
             return 1;
         }
@@ -153,7 +153,7 @@ pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
     let watch = Folder::of(&log_dir, i32::try_from(pid).ok().map(|p| (p, WAIT)));
     let before = dumps_in(b, &log_dir);
     if let Err(e) = send(b, pid, start) {
-        annall::err_line(&format!("ratatoskr debug stacks: {e}"));
+        annall::err_line(&format!("drgnx debug stacks: {e}"));
         return 1;
     }
     let waited = eykt::clock::real_now();
@@ -179,7 +179,7 @@ pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
         }
     }
     annall::err_line(&format!(
-        "ratatoskr debug stacks: signalled pid {pid}, but no dump appeared in {} within {} s: the hub's dump thread did not answer (a hub older than this command has no handler: it may have ended on the signal)",
+        "drgnx debug stacks: signalled pid {pid}, but no dump appeared in {} within {} s: the hub's dump thread did not answer (a hub older than this command has no handler: it may have ended on the signal)",
         log_dir.display(),
         WAIT.as_secs()
     ));

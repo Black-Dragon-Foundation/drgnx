@@ -1,5 +1,5 @@
 name = "leidangr-ended-unit-job-listing-goes"
 start = "76863a3f1"
 brief = "The test `the_file_listing_of_an_ended_unit_job_goes_with_its_end` fails. Fix the code so it passes. Do not change the test."
-check = "ratatoskr jobs check . nextest='test(=the_file_listing_of_an_ended_unit_job_goes_with_its_end)'"
+check = "drgnx jobs check . nextest='test(=the_file_listing_of_an_ended_unit_job_goes_with_its_end)'"
 allowed = ["crates/hub/leidangr/src/", "crates/hub/forseti/src/"]

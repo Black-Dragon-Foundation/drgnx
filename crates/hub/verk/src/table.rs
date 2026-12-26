@@ -1101,7 +1101,7 @@ pub fn op_at(tier: ToolTier, tool: &str, op: &str) -> villa::Result<&'static Too
     match op_row(tool, op) {
         Some(r) if r.tier.is_some_and(|t| at_most(t, tier)) => Ok(r),
         Some(r) => Err(villa::Error::refused(format!(
-            "{op} is in the {} tier; this bridge serves the {} tier (`ratatoskr outside bind`, `mcp-bridge --tier`)",
+            "{op} is in the {} tier; this bridge serves the {} tier (`drgnx outside bind`, `mcp-bridge --tier`)",
             tier_word(r.tier),
             tier_word(Some(tier)),
         ))),

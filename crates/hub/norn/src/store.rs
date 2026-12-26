@@ -594,7 +594,7 @@ pub(crate) mod tests {
             let db = hop(move |b| CoordDb::spawn(b, &o2)).await;
             let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
             assert!(
-                e.to_string().contains("ratatoskr store reset work.db"),
+                e.to_string().contains("drgnx store reset work.db"),
                 "a source store of another schema is refused, with the fix: {e}"
             );
             // left as it is: the writer's own connection may set WAL, but the rows and the number are the file's

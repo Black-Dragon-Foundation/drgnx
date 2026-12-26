@@ -187,7 +187,7 @@ pub fn explain(
     if late_bwrap(f, tier) {
         return (
             "the version of bubblewrap (bwrap) did not come in time: nothing is decided".into(),
-            Some("run ratatoskr sandbox check --json again when the machine is quiet".into()),
+            Some("run drgnx sandbox check --json again when the machine is quiet".into()),
         );
     }
     if full && f.bwrap.is_none() {
@@ -254,7 +254,7 @@ pub fn explain(
         .unwrap_or("no message");
     (
         format!("the sandbox cannot start here: {first}"),
-        Some("run ratatoskr sandbox check --json and see the stderr".into()),
+        Some("run drgnx sandbox check --json and see the stderr".into()),
     )
 }
 
@@ -315,7 +315,7 @@ impl Check {
                     "the sandbox check did not finish within {} ms",
                     waited.as_millis()
                 ),
-                Some("run ratatoskr sandbox check --json again when the machine is quiet".into()),
+                Some("run drgnx sandbox check --json again when the machine is quiet".into()),
             )
         }
     }
@@ -500,7 +500,7 @@ where
                 c.late = exit.is_none();
                 c.reason = Some(reason);
                 c.stderr = Some(ran.stderr).filter(|s| !s.is_empty());
-                c.fix = Some("run ratatoskr sandbox check --json and see the stderr".into());
+                c.fix = Some("run drgnx sandbox check --json and see the stderr".into());
                 c
             }
         },

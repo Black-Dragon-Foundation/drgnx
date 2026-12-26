@@ -120,12 +120,12 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: &MachinesCommand) -> i32 {
         Ok(text) => match cmd.params(text.as_deref()) {
             Ok(p) => p,
             Err(e) => {
-                annall::err_line(&format!("ratatoskr machines: {e}"));
+                annall::err_line(&format!("drgnx machines: {e}"));
                 return 2;
             }
         },
         Err(e) => {
-            annall::err_line(&format!("ratatoskr machines: {e}"));
+            annall::err_line(&format!("drgnx machines: {e}"));
             return 2;
         }
     };
@@ -141,7 +141,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: &MachinesCommand) -> i32 {
             0
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr machines: {e}"));
+            annall::err_line(&format!("drgnx machines: {e}"));
             1
         }
     }

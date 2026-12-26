@@ -972,7 +972,7 @@ fn a_drain_that_cannot_finish_is_abandoned_and_says_so() {
 
 /// What a job that may leave this machine waits on while it drains and no runner is added.
 const DRAINING_NO_RUNNERS: &str =
-    "local: the machine is draining; runners: no machine may take it (`ratatoskr runner add HOST`)";
+    "local: the machine is draining; runners: no machine may take it (`drgnx runner add HOST`)";
 
 // [D] pure (design §5.6, `forseti::drain_may_evict_p5`): once a drain has gone its eviction time, running P5
 // restartable work on its machine is evicted for it, once each: here for the job layer to stop and start again,
@@ -1241,7 +1241,7 @@ fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
             let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
             assert!(
                 w.contains("build-net")
-                    && w.contains("ratatoskr jobs allow p build-net mine")
+                    && w.contains("drgnx jobs allow p build-net mine")
                     && w.contains("r1: its runner can't be reached"),
                 "{w}"
             );
@@ -1294,8 +1294,9 @@ fn one_allow_covers_every_mine_runner() {
             let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
             for m in ["r1", "r2"] {
                 assert!(
-                    w.split("; ").any(|r| r.starts_with(m)
-                        && r.contains("`ratatoskr jobs allow p build-net mine`")),
+                    w.split("; ")
+                        .any(|r| r.starts_with(m)
+                            && r.contains("`drgnx jobs allow p build-net mine`")),
                     "{m}: {w}"
                 );
             }
@@ -1337,7 +1338,7 @@ fn a_shared_runner_never_gets_build_net_from_the_allow() {
             );
             let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
             assert!(
-                w.contains("ratatoskr runner feature r1 build-net on --project p"),
+                w.contains("drgnx runner feature r1 build-net on --project p"),
                 "{w}"
             );
             enable(&q, &[(Feature::BuildNet, "p")]);
@@ -1468,7 +1469,7 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
             q.submit_on_owner(s, 100);
             let end = end_of(&q.tick(100), "use").unwrap_or_default();
             assert!(
-                end.contains("ratatoskr jobs allow p build-net mine") && end.contains("runner add"),
+                end.contains("drgnx jobs allow p build-net mine") && end.contains("runner add"),
                 "{end:?}"
             );
             // its one runner benched
@@ -1485,8 +1486,8 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
             q.submit_on_owner(s, 101);
             let end = end_of(&q.tick(101), "use").unwrap_or_default();
             assert!(
-                end.contains("ratatoskr jobs allow p build-net mine")
-                    && end.contains("r1: its runner is benched (`ratatoskr runner unbench r1`)"),
+                end.contains("drgnx jobs allow p build-net mine")
+                    && end.contains("r1: its runner is benched (`drgnx runner unbench r1`)"),
                 "{end:?}"
             );
         })
@@ -1675,7 +1676,7 @@ fn a_host_off_the_list_waits_with_one_line_per_host() {
             let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
             for h in ["crates.io:443", "*.crates.io:443"] {
                 assert!(
-                    why.contains(&format!("ratatoskr jobs allow drgnx net {h}")),
+                    why.contains(&format!("drgnx jobs allow drgnx net {h}")),
                     "{why}"
                 );
             }
@@ -1714,7 +1715,7 @@ fn an_agents_check_gets_the_card_with_an_exact_entry() {
             assert_eq!(placed(&q, 100), None);
             let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
             assert!(
-                why.contains("ratatoskr jobs allow drgnx net registry.npmjs.org:443"),
+                why.contains("drgnx jobs allow drgnx net registry.npmjs.org:443"),
                 "{why}"
             );
             assert!(!why.contains("*."), "no wider entry is offered: {why}");
@@ -1741,7 +1742,7 @@ fn an_authors_changed_networked_entry_waits_for_name_at_hash() {
             let value = format!("lint@{}", "b".repeat(64));
             let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
             assert!(
-                why.contains(&format!("ratatoskr jobs allow drgnx net {value}")),
+                why.contains(&format!("drgnx jobs allow drgnx net {value}")),
                 "{why}"
             );
             assert!(

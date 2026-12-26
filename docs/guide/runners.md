@@ -1,22 +1,22 @@
 # Runners
 
 A runner is a machine that runs the hub's jobs: your desktop, a cloud machine, a Mac. You add one with
-`ratatoskr runner add HOST --trust mine` and list them with `ratatoskr runner list`. Your own machine runs light jobs too;
+`drgnx runner add HOST --trust mine` and list them with `drgnx runner list`. Your own machine runs light jobs too;
 it is the runner `local`.
-What runs on them is [jobs](jobs.md): `ratatoskr jobs` shows the live ones and starts your project's checks.
+What runs on them is [jobs](jobs.md): `drgnx jobs` shows the live ones and starts your project's checks.
 
 ## Pause a runner
 
 ```
-ratatoskr runner pause NAME      # no new job goes to NAME; `local` is this machine
-ratatoskr runner resume NAME     # NAME takes jobs again
+drgnx runner pause NAME      # no new job goes to NAME; `local` is this machine
+drgnx runner resume NAME     # NAME takes jobs again
 ```
 
 A paused runner gets no new job and no build or copy of an artifact. The jobs that run on it when you pause it run to
 their end. Its health checks wait too, and `resume` makes the next one due at once. A job that only the paused runner can
-take waits, and `ratatoskr jobs why J` says `NAME: paused by user (ratatoskr runner resume NAME)`. A job that may not go
-to the paused runner (you fixed it to another machine, for example) does not wait for the `resume`. `ratatoskr runner
-list` shows `paused by user: no new job (ratatoskr runner resume NAME)` under the runner. For this machine,
+take waits, and `drgnx jobs why J` says `NAME: paused by user (drgnx runner resume NAME)`. A job that may not go
+to the paused runner (you fixed it to another machine, for example) does not wait for the `resume`. `drgnx runner
+list` shows `paused by user: no new job (drgnx runner resume NAME)` under the runner. For this machine,
 `runner pause local` is the same as `runner switch --jobs off` ([jobs](jobs.md), "This machine's switches").
 
 `pause`, `resume`, `set`, `bench` and `unbench` change one runner, and one change of a runner runs at a time. When a long
@@ -29,7 +29,7 @@ command: it clears the strikes of a runner that its failed health checks benched
 ## When a job is slowed, shed or frozen
 
 A runner may have other programs on it: yours, or another agent's. The `runners/list` answer has a `load` for each runner
-(what ratatoskr jobs need and the jobs it froze). Each runner watches the pressure on its machine (the time its programs
+(what drgnx jobs need and the jobs it froze). Each runner watches the pressure on its machine (the time its programs
 wait for memory, CPU and disk) and keeps it under the targets of the setting `jobs.sizing.control`
 ([settings](settings.md)). The targets depend on the machine: a dedicated machine, a shared machine you are away from, and
 a shared machine you use now (present). Over a target, the runner does one thing at a time, to the job of lowest priority
@@ -116,9 +116,9 @@ To add one:
    cargo build --release --locked -p sleipnir --bin sleipnir
    ```
 
-   Run `ratatoskr runner add` once. It refuses and names the file that the hub lacks. Copy
+   Run `drgnx runner add` once. It refuses and names the file that the hub lacks. Copy
    `target/release/sleipnir` from the Mac to that file on the hub machine. Do this again after each hub update.
-5. Run `ratatoskr runner add drgnx-runner@HOST --trust mine`. It checks the Mac and names each thing that is missing,
+5. Run `drgnx runner add drgnx-runner@HOST --trust mine`. It checks the Mac and names each thing that is missing,
    with the command that repairs it.
 
 To run jobs as an administrator or as your own account, add `--allow-admin` or `--allow-own-account`. The refusal
@@ -140,9 +140,9 @@ to each hub with an account of its own.
 
 When you add a runner, drgnx checks the machine's host key first. If your own `known_hosts` already knows the host,
 the key must match, and nothing more is asked. If your `known_hosts` has another key for it, the add is refused and
-both fingerprints are shown. If no key is known, `ratatoskr runner add` shows the fingerprints and asks you to confirm
+both fingerprints are shown. If no key is known, `drgnx runner add` shows the fingerprints and asks you to confirm
 them. Without a terminal, it refuses and prints the command to run again with the fingerprint:
-`ratatoskr runner add HOST --trust mine --pin SHA256:...` (`--pin` can repeat). drgnx keeps the confirmed key with the
+`drgnx runner add HOST --trust mine --pin SHA256:...` (`--pin` can repeat). drgnx keeps the confirmed key with the
 runner and uses only that key for the runner. If the key changes later, the link is refused with the old and the new
 fingerprint, and nothing pins the new key by itself: check the change, then remove the runner and add it again.
 The probe goes through your ssh configuration, so a machine behind a jump host works.
@@ -161,21 +161,21 @@ project file and gets a private copy whose changes come back.
 
 ## Upgrades
 
-`ratatoskr update` ([installing and updating](update.md)) upgrades the runners one at a time at its end, or leaves them
+`drgnx update` ([installing and updating](update.md)) upgrades the runners one at a time at its end, or leaves them
 to their next link with `--runners later`. A runner that cannot be upgraded is named, and takes no jobs until
-`ratatoskr runner upgrade NAME` works. A runner on another runner protocol than the hub stays linked, takes no job, and its
-row says `old protocol N (hub M): ratatoskr runner upgrade NAME`.
+`drgnx runner upgrade NAME` works. A runner on another runner protocol than the hub stays linked, takes no job, and its
+row says `old protocol N (hub M): drgnx runner upgrade NAME`.
 
 A runner runs the hub's own build of its program (the bundle). After you upgrade the hub, the hub copies its bundle to
 each runner the next time it links it, checks every file, and starts the runner's service from it. The runner's
 trust, profile, features, island and IO limit stay as they were, and nothing needs adding again. If the copy fails
-(the runner's disk is full, say), the runner keeps running its old bundle, and `ratatoskr runner list` shows an
-`old bundle:` line saying why. Fix the cause, then run `ratatoskr runner upgrade NAME` to copy it again now. The old
+(the runner's disk is full, say), the runner keeps running its old bundle, and `drgnx runner list` shows an
+`old bundle:` line saying why. Fix the cause, then run `drgnx runner upgrade NAME` to copy it again now. The old
 bundle's folder goes at the runner's next cleanup.
 
-While the hub copies a bundle (on a slow link it can take a while), the runner's state in `ratatoskr runner list` is
+While the hub copies a bundle (on a slow link it can take a while), the runner's state in `drgnx runner list` is
 `copying the bundle (2 of 3, 41 MB of 120 MB)`: the file it is on, and the megabytes of the files already in. `drgnx
-runner check NAME` answers at once with that state instead of waiting for the copy; only `ratatoskr runner upgrade NAME`
+runner check NAME` answers at once with that state instead of waiting for the copy; only `drgnx runner upgrade NAME`
 waits for it.
 
 Before v1, an upgrade may delete the hub's stores and start them empty. The queue and history then start empty: jobs
@@ -183,7 +183,7 @@ queued at the upgrade are lost (start them again), and the hub learns what each 
 hello, so an artifact a runner holds is not built again (`already-present`) and nothing is rebuilt to find out. Run history starts empty too (each project keeps its own): the first runs of a stage get its
 project file's time box, and later ones the box their own history gives.
 
-`ratatoskr runner upgrade NAME` never kills a running job. No new job goes to the runner while it swaps. On a runner whose
+`drgnx runner upgrade NAME` never kills a running job. No new job goes to the runner while it swaps. On a runner whose
 user lingers (the usual case), the running jobs stay in their units: the old `serve` ends, the new one starts from the
 new bundle, takes the running attempts back from their folders (one `serve` at a time holds the runner's lock), and the
 hub sees them again at its `hello`. Nothing waits for them. The new bundle's copy must end before an attempt's grace (10
@@ -197,9 +197,9 @@ is never a strike against the runner, however often it is lost, and it never ben
 
 A runner you just added, or one with a new bundle, takes no job until its health check passes: the check runs at
 once, and the list shows `unproven: its health check runs` meanwhile. When the check fails, the list says why
-(`unproven: its health check failed: …`); fix it and run `ratatoskr runner check NAME`, or wait for the next check five
+(`unproven: its health check failed: …`); fix it and run `drgnx runner check NAME`, or wait for the next check five
 minutes later. A runner that passed is checked again only on an event: a new link, a failed job that counts as a strike
-against it, `ratatoskr runner check NAME`, or `ratatoskr runner resume NAME`. A paused runner is not checked. A check
+against it, `drgnx runner check NAME`, or `drgnx runner resume NAME`. A paused runner is not checked. A check
 whose test container ran out of time while the machine was over its memory, CPU or IO target proves nothing: it is no
 strike, and the runner is checked again when its pressure is under the target, after five minutes at the latest.
 
@@ -226,7 +226,7 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   Over the quota drgnx removes whatever isn't in use or pinned, what is cheapest to make again first, until it is
   under. What a queued job needs and what you pinned stay, even over the quota. When everything that may go would
   still leave it over the quota (or over `total`, or over a kind's `max`), drgnx removes nothing that a job could use
-  again, because that would lose work and gain nothing. It tells you instead: `ratatoskr runner disk NAME` names the
+  again, because that would lose work and gain nothing. It tells you instead: `drgnx runner disk NAME` names the
   biggest item that stays, what holds it, and the biggest part of a build result, which is the one to remove or to raise the
   limit for. An image that a job built as an artifact stays as long as
   that artifact stays, and goes with it. Each runner decides what to remove from its own disk; the hub only tells it
@@ -237,23 +237,23 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   folder of a deep stack, without the units that the last build did not use (the preset's `prune` rule). The disk plan
   removes parts when the disk needs room, and never one that a job uses or that a waiting job needs. The first start after the
   update removes the folders of the old output pool. `runner.conf` `[outputs]` is no longer read.
-  `ratatoskr runner disk` lists them.
+  `drgnx runner disk` lists them.
 - **Compiler caches.** sccache and ccache keep themselves at their cache's share of the disk: the runner sets
   `SCCACHE_CACHE_SIZE` or `CCACHE_MAXSIZE` for the job, and the tool removes its own oldest entries. A cache that is
   still over twice its share goes whole between jobs. A job's private caches (every cache of a job with a network) go
   when the job ends.
 - **Slots and IO.** Several worktrees of one project each get their own checkout on a runner, as many
   as the free disk holds (at most 16; `[slots] max_slots = N` lowers it). No job starts while the machine's IO
-  pressure (`full`, over the controller's 2 s window) is above the runner's limit: `ratatoskr runner add HOST --io-pct N` or
-  `ratatoskr runner profile NAME --io-pct N` sets it (1 to 100; without it, the role's). IO priority needs the
+  pressure (`full`, over the controller's 2 s window) is above the runner's limit: `drgnx runner add HOST --io-pct N` or
+  `drgnx runner profile NAME --io-pct N` sets it (1 to 100; without it, the role's). IO priority needs the
   `io.cost` controller: `sleipnir setup io --root <runner folder>`, as root, turns it on, and the runner says when the
   disk has none.
-- **On battery.** A runner takes jobs on battery too. `ratatoskr runner profile NAME --battery-ok off` pauses that: no
+- **On battery.** A runner takes jobs on battery too. `drgnx runner profile NAME --battery-ok off` pauses that: no
   job starts there until mains power is back, and `jobs why J` names the battery. It applies at once, stays over a
-  restart and an update, and `--battery-ok on` ends it. For this machine use `ratatoskr runner switch --battery-ok off`.
+  restart and an update, and `--battery-ok on` ends it. For this machine use `drgnx runner switch --battery-ok off`.
 - **A role and a reserve for you.** A runner is `dedicated` (only jobs run there) or `shared` (a person works at it too,
   and the jobs give way). A machine added with `runner add` is `shared`; one that drgnx starts in your cloud is
-  `dedicated`; `--role dedicated|shared` sets it, and `ratatoskr runner profile NAME --role shared` changes it at
+  `dedicated`; `--role dedicated|shared` sets it, and `drgnx runner profile NAME --role shared` changes it at
   once, with no restart. Any runner can keep memory and threads free: a shared one keeps 4096 MiB and 4 threads by
   default (`--reserve-mib`, `--reserve-threads`, and `--away-reserve-mib` for when you are away); a dedicated one keeps
   none (`--dedicated-reserve-mib`, `--dedicated-reserve-threads`). You can set the reserves of both roles on any
@@ -264,7 +264,7 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   each change, also when you edit the settings file: a running runner takes the new value with no new link.
 - **Presence.** On a shared machine, drgnx knows whether you are there. You are there when you have a session at the
   machine that is active, not locked and not idle: a graphical or text-console login, or an SSH login with a terminal.
-  The hub's own SSH login has no terminal, so it never counts. `ratatoskr runner list` shows `present` or `away` on the
+  The hub's own SSH login has no terminal, so it never counts. `drgnx runner list` shows `present` or `away` on the
   machine's line, from the runner's last report; a machine that cannot tell (no `gdbus` or `busctl`, no system bus, a
   Mac) is always `away`. While you are away the runner keeps the away reserve (`--away-reserve-mib`) or, if larger,
   what your own session uses (`app.slice` and `session.slice`). A change shows at once: nothing asks on a timer. The
@@ -281,11 +281,11 @@ See and steer it from a terminal:
 
 | Command | What it does |
 |---|---|
-| `ratatoskr runner disk [NAME] [--json]` | each runner's free space, what drgnx keeps, your quota, btrfs's unallocated space, the floors `S`, `F_low` and `F_high` and the most drgnx may keep, the use per kind (with its budget, and how much may go now), and every item with its size and state: `active`, `idle`, `evictable`, `pinned`, its reason, its value per gigabyte (`(prior)` until a cost is measured), cost, uses and style |
-| `ratatoskr runner reclaim NAME [--dry-run]` | removes now what is unused as long as its kind's max-age (a kind with no max-age is never taken) and not pinned or in use; `--dry-run` only lists it. The answer is the whole list and its `total`: a dry run is asked page by page, and a real order whose list was cut says how many it removed |
-| `ratatoskr runner disk-why NAME ID` | says why an item (its id from `runner disk`) is in its state: the state and its reason, the step and the setting that planned it, a refusal, and the `disk.*` settings that name it |
-| `ratatoskr runner pin NAME ID on\|off` | keeps an item (its id from `runner disk`) whatever its age, or lets it go again; a pin of yours holds even over your quota, where a queued job's need does not |
-| `ratatoskr runner net [NAME] [--json]` | each runner's network as its last probe read it: every interface with its kind (`ethernet`, `wireguard`, `tun`, `bridge`), state and MTU, each address with its class (`lan`, `cgnat` for a tailnet, `public`, ...), the overlay tool its name suggests (a guess), and notes: a tunnel that is down, a tunnel MTU that leaves no room for its header. It reads facts and changes nothing |
+| `drgnx runner disk [NAME] [--json]` | each runner's free space, what drgnx keeps, your quota, btrfs's unallocated space, the floors `S`, `F_low` and `F_high` and the most drgnx may keep, the use per kind (with its budget, and how much may go now), and every item with its size and state: `active`, `idle`, `evictable`, `pinned`, its reason, its value per gigabyte (`(prior)` until a cost is measured), cost, uses and style |
+| `drgnx runner reclaim NAME [--dry-run]` | removes now what is unused as long as its kind's max-age (a kind with no max-age is never taken) and not pinned or in use; `--dry-run` only lists it. The answer is the whole list and its `total`: a dry run is asked page by page, and a real order whose list was cut says how many it removed |
+| `drgnx runner disk-why NAME ID` | says why an item (its id from `runner disk`) is in its state: the state and its reason, the step and the setting that planned it, a refusal, and the `disk.*` settings that name it |
+| `drgnx runner pin NAME ID on\|off` | keeps an item (its id from `runner disk`) whatever its age, or lets it go again; a pin of yours holds even over your quota, where a queued job's need does not |
+| `drgnx runner net [NAME] [--json]` | each runner's network as its last probe read it: every interface with its kind (`ethernet`, `wireguard`, `tun`, `bridge`), state and MTU, each address with its class (`lan`, `cgnat` for a tailnet, `public`, ...), the overlay tool its name suggests (a guess), and notes: a tunnel that is down, a tunnel MTU that leaves no room for its header. It reads facts and changes nothing |
 
 A folder in the runner's folder that drgnx didn't make or record is listed and kept. On a btrfs disk `runner disk`
 also shows the unallocated space, since the free space it reports may not all be usable.
@@ -320,8 +320,8 @@ once a second (kept 14 days), and as fast as every 5 ms while you watch.
 
 | Command | What it does |
 |---|---|
-| `ratatoskr runner top [NAME] [--every MS]` | a live view of the machine, its slots and its jobs, redrawn until you end it (the first ready runner without a name) |
-| `ratatoskr runner telemetry NAME [--since 1h] [--level runner\|slot\|reservation\|job] [--ids A,B] [--step MS] [--json]` | the stored history, with each window's lowest and highest value kept so a short spike still shows; `--json` for scripts |
+| `drgnx runner top [NAME] [--every MS]` | a live view of the machine, its slots and its jobs, redrawn until you end it (the first ready runner without a name) |
+| `drgnx runner telemetry NAME [--since 1h] [--level runner\|slot\|reservation\|job] [--ids A,B] [--step MS] [--json]` | the stored history, with each window's lowest and highest value kept so a short spike still shows; `--json` for scripts |
 
 To change the rates, put this in the runner's `runner.conf`; it applies within a second, with no restart:
 
@@ -339,7 +339,7 @@ runner with no GPU, no driver, or a Mac (not yet), shows no GPU series and says 
 
 ## The link to a runner
 
-`ratatoskr runner list` adds a line for a runner the hub has heard and read the clock of:
+`drgnx runner list` adds a line for a runner the hub has heard and read the clock of:
 `ping 24 ms · skew -0.35 s (±12 ms) · heard 5 s ago`. The ping is the round trip of the last check, the skew is the
 runner's clock minus the hub's (and how sure that is), and heard is when any message of the runner last came (in minutes
 after two minutes). A runner the hub has not heard since it started has no such line. When the runner's last report of
@@ -372,7 +372,7 @@ keeps. When it ends, your sessions, your files, your edits and the search go on.
 seconds. A question at that time gets the error `unavailable`: it never means that there is no job.
 
 **Your jobs go on**, on a runner and on this machine, and the service takes them back at its start. A job that waited in
-the queue still waits, and `ratatoskr jobs why J` says "the jobs service restarted". Two kinds of job on this machine cannot
+the queue still waits, and `drgnx jobs why J` says "the jobs service restarted". Two kinds of job on this machine cannot
 go on, and end as `infra`:
 
 - a job with keys: the socket that gave it the keys went with the service;
@@ -381,13 +381,13 @@ go on, and end as `infra`:
 The work of such a job can be half done. drgnx does not start it again by itself, because a command that runs a second time
 can do harm. Look at what the job wrote, then start it again.
 
-`ratatoskr jobs check` that follows a check waits for the service and goes on with the same check. A call that starts or
+`drgnx jobs check` that follows a check waits for the service and goes on with the same check. A call that starts or
 stops something, and that had reached the service when it ended, is not made again by itself: nobody knows whether it was
-made. `ratatoskr jobs` shows it.
+made. `drgnx jobs` shows it.
 
 When the service ends again and again within a minute, the hub leaves it down and tells you why. The jobs that run go on.
-`ratatoskr services restart runners` then starts it again, with no restart of the hub.
-A `jobs check` that follows a check, a `jobs log -f` and the live view of `ratatoskr jobs` then end with the exit 75 (no
+`drgnx services restart runners` then starts it again, with no restart of the hub.
+A `jobs check` that follows a check, a `jobs log -f` and the live view of `drgnx jobs` then end with the exit 75 (no
 result) and name that command.
 
 While the service is down, nobody looks at the time box of a job that runs on this machine. On Linux with systemd, systemd
@@ -405,19 +405,19 @@ drgnx asks you for it.
 a job. When it cannot be used, the commit goes from the hub's machine, and a notice and the last line of the log say why.
 A file in a repository can set neither of the two. A runner with the trust `shared` gets no key.
 
-`ratatoskr runner audit` shows which key was given for which job (`lease`, with the reason when it was refused), sent to
+`drgnx runner audit` shows which key was given for which job (`lease`, with the reason when it was refused), sent to
 which runner (`sent`), and read by the job (`use`). It never shows a value.
 
 ## Memory peaks
 
 Every runner job records its biggest processes by memory peak, sampled from its cgroup every 50 ms and read once more
-as each process ends, so a short-lived compiler shows too. `ratatoskr jobs peaks [JOB] [--top N] [--cursor C] [--over 3G]` lists them
+as each process ends, so a short-lived compiler shows too. `drgnx jobs peaks [JOB] [--top N] [--cursor C] [--over 3G]` lists them
 biggest first, by command and the unit it worked on (the first path on its command line), for one job or for every job. `--over 3G` lists only the units above that size. The hub also learns a stage's expected
 memory from the p95 of its last 10 runs' peaks, so the declared memory is only the first guess.
 
 ## Projects
 
-A runner takes only jobs of a **registered project**. You register a repository once (`ratatoskr jobs project add
+A runner takes only jobs of a **registered project**. You register a repository once (`drgnx jobs project add
 PATH`, which prints the id), through the hub's methods:
 
 | Method | Params | Does |
@@ -440,27 +440,27 @@ caches are not the upstream's). Refused: a shallow clone (`git fetch --unshallow
 like a root), the same repository a second time (`… is project "NAME" (ID) already`: checked before the name, so a
 copy of a registered repository is told which project it is), and a name already taken by another history. A
 project's identity is its root commits: a copy whose first commit differs (other files, another date) is another
-history, even under the same name. `ratatoskr jobs project remove ID` forgets one. Only you register or remove
+history, even under the same name. `drgnx jobs project remove ID` forgets one. Only you register or remove
 projects; an agent's connection is refused.
 
 Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `build-net`, `ptrace`, `nested-containers`; `ptrace`,
-`nested-containers` and the others are only for a `mine` runner) and allow-lists (`ratatoskr jobs allow PROJECT image|tool|host|net|build-net VALUE`: what a project's jobs may pull
+`nested-containers` and the others are only for a `mine` runner) and allow-lists (`drgnx jobs allow PROJECT image|tool|host|net|build-net VALUE`: what a project's jobs may pull
 or run; an image digest not on the list makes its job wait and say the command that allows it) name a project by its
 id. Budgets, caches and fairness do too. This machine is the runner `local`, a program of its own (`sleipnir serve`) that the hub's jobs service keeps: if it stops, the service starts it again, and
-after 4 stops inside 60 seconds it stays down, with a notice, until you run `ratatoskr services restart runners` or the hub restarts (see [When the hub stops answering](hub-stops-answering.md)). 
+after 4 stops inside 60 seconds it stays down, with a notice, until you run `drgnx services restart runners` or the hub restarts (see [When the hub stops answering](hub-stops-answering.md)). 
 
 **A job on this machine when the hub or its jobs service stops.** A job that was started here goes on, and the next start
 takes it over with its time box and its stall limit. If the job ended before that, it keeps its own result; only a job
 that left no whole result, or one from before a restart of the machine, ends as `infra`. (A power cut can lose files
 that the job wrote, so a result from before it is not safe to keep.) If the time box ends while no
-hub runs, systemd ends the job (and podman its container) one minute later, and `ratatoskr jobs why J` says that the time box ended while the jobs service was down.
+hub runs, systemd ends the job (and podman its container) one minute later, and `drgnx jobs why J` says that the time box ended while the jobs service was down.
 A Mac has no systemd: there the job goes on until the jobs service starts again, and is then ended at once. A job that was only
 about to start when the jobs service stopped has not run any of its command, and starts again from the queue.
 
 **Building images with the network: one consent per project.** An image built from the tree (a stage's toolchain
-image) reaches the network while it builds. `ratatoskr jobs allow P build-net mine` lets every `mine` machine (this one
+image) reaches the network while it builds. `drgnx jobs allow P build-net mine` lets every `mine` machine (this one
 and your own runners) build P's images so; `mine` is the class's one value. A `my-cloud` or `shared` runner needs its
-own grant, `ratatoskr runner feature NAME build-net on --project P` (`runner feature local …` is this machine's own).
+own grant, `drgnx runner feature NAME build-net on --project P` (`runner feature local …` is this machine's own).
 A machine's owner may keep its builds off the network whatever you allow: `build-net = "off"` under `[features]` of its
 `runner.conf`. Without a way to build, an image build waits saying which command allows it.
 
@@ -490,7 +490,7 @@ its own cgroup, so its memory and CPU caps cover it. It is off by default:
   runner list shows `nested-containers`, or `nested-containers-no:WORD` with the reason (`off`, `root`, `cgroup-v1`,
   `userns`, `apparmor`, `subuid`, `kernel`). drgnx never changes a setting of the machine to get it;
 - a machine's owner turns it off with `nested-containers = "off"` under `[features]` of its `runner.conf`;
-- you allow it for one project on one `mine` runner: `ratatoskr runner feature NAME nested-containers on --project P`.
+- you allow it for one project on one `mine` runner: `drgnx runner feature NAME nested-containers on --project P`.
   A shared or my-cloud runner refuses it. As with `jobs allow`, P is the project's name or its id (`jobs project
   list`); the hub keeps the id, which is what a job carries. A text that names no registered project is refused.
 
@@ -508,14 +508,14 @@ user namespace.
 
 **A stage's image by digest needs one allow.** A stage whose toolchain is an image by digest runs in that image, and only
 when the digest is on the project's `image` list. Earlier releases ran such a stage in `runners.image`, with no question. So
-after this release a project with an image by digest waits once for `ratatoskr jobs allow P image sha256:DIGEST` (the
+after this release a project with an image by digest waits once for `drgnx jobs allow P image sha256:DIGEST` (the
 row names it), and its first check runs every stage again: records from an image that did not run do not count. The
-image must be on the runner ([job packs](job-packs.md#the-image-of-a-stage)). `ratatoskr jobs allow P image any` allows
+image must be on the runner ([job packs](job-packs.md#the-image-of-a-stage)). `drgnx jobs allow P image any` allows
 every image of P ([jobs](jobs.md)).
 
 **Base images are artifacts too.** A Containerfile line `FROM REPO@sha256:DIGEST` makes that base an input of the
 image's build: it is copied from a machine that has it, or pulled where its digest is on P's `image` list (else the row
-names `ratatoskr jobs allow P image sha256:DIGEST`). No base is pulled by hand. A `FROM` by tag is no input. When the
+names `drgnx jobs allow P image sha256:DIGEST`). No base is pulled by hand. A `FROM` by tag is no input. When the
 base is there, the build starts from it (`podman build --from`), so only the first `FROM` by digest is the base.
 
 **A changed download script needs one allow.** A job that may use the network waits once more when a script that it runs changed,

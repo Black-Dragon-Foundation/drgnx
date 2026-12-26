@@ -226,7 +226,7 @@ impl fmt::Display for Refusal {
             ),
             Why::Tier(t) => write!(
                 f,
-                "{} is in the {} tier; this bridge serves the {} tier (`ratatoskr outside bind`, `mcp-bridge --tier`)",
+                "{} is in the {} tier; this bridge serves the {} tier (`drgnx outside bind`, `mcp-bridge --tier`)",
                 if self.op.is_empty() {
                     &self.tool
                 } else {

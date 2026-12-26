@@ -1101,10 +1101,7 @@ fn a_followed_check_ends_when_the_jobs_service_is_down() {
         let done = state(&[("fmt", "pass", Some("0"))]);
         let mut hub = FakeHub::new([running, done].into(), 2);
         hub.back_after = Some(());
-        hub.down = Some((
-            1,
-            "it stays down until `ratatoskr services restart runners`",
-        ));
+        hub.down = Some((1, "it stays down until `drgnx services restart runners`"));
         let got = follow_check(b, &mut hub, &started(), "t", &d.path().join("out"));
         let e = got.expect_err("nobody answers for the check");
         assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
@@ -1122,10 +1119,7 @@ fn the_live_view_goes_on_when_the_service_comes_back_and_ends_when_it_is_down() 
     let mut hub = FakeHub::new([].into(), 3);
     hub.back_after = Some(());
     hub.then = 4;
-    hub.down = Some((
-        2,
-        "it stays down until `ratatoskr services restart runners`",
-    ));
+    hub.down = Some((2, "it stays down until `drgnx services restart runners`"));
     let mut shown = 0;
     let e = live_status(&mut hub, "jobs/status", &json!({}), &mut |_| shown += 1);
     assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
@@ -1182,7 +1176,7 @@ fn a_followed_check_waits_before_it_asks_a_service_that_refuses_again() {
 fn a_followed_check_ends_when_every_stage_left_waits_only_on_the_user() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let command = "ratatoskr jobs allow p net crates.io:443";
+        let command = "drgnx jobs allow p net crates.io:443";
         let mut waiting = state(&[
             ("fmt", "pass", Some("0")),
             ("nextest", "queued: held", None),
@@ -1213,7 +1207,7 @@ fn a_followed_check_goes_on_while_a_stage_runs_though_another_needs_the_user() {
             ("nextest", "queued: held", None),
         ]);
         both.done = false;
-        let both = needing(both, "nextest", "ratatoskr jobs allow p net crates.io:443");
+        let both = needing(both, "nextest", "drgnx jobs allow p net crates.io:443");
         let mut states: std::collections::VecDeque<CheckState> =
             std::iter::repeat_n(both, 3).collect();
         states.push_back(state(&[

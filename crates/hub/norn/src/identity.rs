@@ -99,7 +99,7 @@ pub fn outside_refusal(tool: &str, who: &Identity) -> String {
                 .home()
                 .map_or_else(|| "DIR".to_owned(), |h| h.display().to_string());
             format!(
-                "{tool} needs the user's binding for {kind} agents in this folder (ratatoskr outside bind --kind \
+                "{tool} needs the user's binding for {kind} agents in this folder (drgnx outside bind --kind \
                  {kind} --root {home} --role worker); until then report with report_edit and note_add"
             )
         }
@@ -265,7 +265,7 @@ mod tests {
         let out = Identity::outside("claude", 9, Some(1.0), Some(PathBuf::from("/w/org"))).unwrap();
         let bind = |t: &str| {
             format!(
-                "{t} needs the user's binding for claude agents in this folder (ratatoskr outside bind --kind claude --root /w/org --role worker); until then report with report_edit and note_add"
+                "{t} needs the user's binding for claude agents in this folder (drgnx outside bind --kind claude --root /w/org --role worker); until then report with report_edit and note_add"
             )
         };
         let table: [(&str, String); 10] = [

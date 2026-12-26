@@ -834,7 +834,7 @@ impl AllowNeed {
     /// The command that adds the entry.
     pub fn command(&self) -> String {
         format!(
-            "ratatoskr jobs allow {} {} {}",
+            "drgnx jobs allow {} {} {}",
             self.project, self.class, self.value
         )
     }

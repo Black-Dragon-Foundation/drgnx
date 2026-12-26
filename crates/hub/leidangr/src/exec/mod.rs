@@ -953,7 +953,7 @@ fn unread(e: villa::Error) -> Error {
     )
 }
 
-const STORE_MISSING: &str = "jobs.db was missing at this start, and the jobs service made an empty one: its jobs, pass records and allow-lists are not there. To get them back: `ratatoskr stop`, `ratatoskr store restore jobs.db FILE` with your last backup, then `ratatoskr ensure`. If you removed the file yourself, do nothing: this line goes with the next start of the jobs service";
+const STORE_MISSING: &str = "jobs.db was missing at this start, and the jobs service made an empty one: its jobs, pass records and allow-lists are not there. To get them back: `drgnx stop`, `drgnx store restore jobs.db FILE` with your last backup, then `drgnx ensure`. If you removed the file yourself, do nothing: this line goes with the next start of the jobs service";
 
 /// The jobs the hub runs.
 pub struct Runner {
@@ -2426,7 +2426,7 @@ pub async fn machine(p: &Ask, q: &Queue) -> Result<Machine, Error> {
     {
         return Err(error(
             ErrorCode::InvalidParams,
-            format!("machine {n}: no runner {n} (`ratatoskr runner list` shows them)"),
+            format!("machine {n}: no runner {n} (`drgnx runner list` shows them)"),
         ));
     }
     Ok(m)

@@ -46,14 +46,14 @@ some of them still describe that version's Emacs side, and they are revised as t
 
 User guides: [agents outside drgnx](guide/outside-agents.md) (Claude Code, Codex… joining the work, and binding them
 to a role); [Codex](guide/codex.md) (a gateway profile or your own sign-in, and which one a job may use; the pinned
-codex-acp: [develop/agent-tools.md](develop/agent-tools.md)); [Kimi Code](guide/kimi.md) (a profile on your own Kimi Code sign-in, for your own chats only); [Antigravity CLI](guide/antigravity.md) (`agy acp` as an agent: profile, sign-in, modes, what drgnx shows); [the agent workbench](guide/workbench.md) (one session for each outside agent process, joined to its hooks); [your agent's tools](guide/agents.md) (`ratatoskr agents setup`, and the hook that points an agent from
+codex-acp: [develop/agent-tools.md](develop/agent-tools.md)); [Kimi Code](guide/kimi.md) (a profile on your own Kimi Code sign-in, for your own chats only); [Antigravity CLI](guide/antigravity.md) (`agy acp` as an agent: profile, sign-in, modes, what drgnx shows); [the agent workbench](guide/workbench.md) (one session for each outside agent process, joined to its hooks); [your agent's tools](guide/agents.md) (`drgnx agents setup`, and the hook that points an agent from
 grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the download and its total, your CPU, memory and GPU limits);
 [writing style](guide/writing-style.md) (`ai.writing-style`: one style of prose for every agent, and your own style files);
-[memory and research](guide/memory.md) (what agents remember as records, candidates you confirm, `ratatoskr memory`);
-[store files](guide/stores.md) (updates, backups, a refused file, `ratatoskr store reset` and `restore`);
-[installing and updating](guide/update.md) (`ratatoskr update`, `update --back`, `store plan`, what is kept);
-[when the hub stops answering](guide/hub-stops-answering.md) (`ratatoskr debug stacks`);
-[runners](guide/runners.md) (the machines that run jobs, and how each keeps its disk); [jobs](guide/jobs.md) (`ratatoskr jobs`: checks, why a job waits, logs); [job packs](guide/job-packs.md)
+[memory and research](guide/memory.md) (what agents remember as records, candidates you confirm, `drgnx memory`);
+[store files](guide/stores.md) (updates, backups, a refused file, `drgnx store reset` and `restore`);
+[installing and updating](guide/update.md) (`drgnx update`, `update --back`, `store plan`, what is kept);
+[when the hub stops answering](guide/hub-stops-answering.md) (`drgnx debug stacks`);
+[runners](guide/runners.md) (the machines that run jobs, and how each keeps its disk); [jobs](guide/jobs.md) (`drgnx jobs`: checks, why a job waits, logs); [job packs](guide/job-packs.md)
 (`.drgnx/jobs.toml`: a project's builds and tests as data); [zoom](guide/zoom.md) (the four levels, the commands, several displays, `ui.zoom`);
 [folding and colour](guide/folding.md) (`fold.toggle`, `fold.all`, `fold.none`, `view.highlight-above`; how it works: [develop/display.md](develop/display.md));
 [projects](guide/projects.md) (`drgnx PATH`, `project.open`, `file.open`, the recent list);

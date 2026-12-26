@@ -1515,7 +1515,8 @@ impl Queue {
                 }
                 let ran = Ran {
                     attempt: n,
-                    verdict: verdict_of(&result).unwrap_or(forseti::Verdict::Pass),
+                    // no attempt is left to judge apart: the rows' verdict is both
+                    verdicts: verdict_of(&result).unwrap_or_else(no_verdict).into(),
                     result,
                     shared,
                     machine: runner,
@@ -1894,6 +1895,7 @@ impl Queue {
         jb::Evidence {
             units,
             no_key,
+            rows: jb::RowCounts::default(),
             ran_on: None,
             failure: None,
             cache: None,
@@ -2268,7 +2270,7 @@ impl Queue {
         out: &mut Vec<Outcome>,
     ) {
         if ran.back.is_some() {
-            let (v, ctx) = (ran.verdict.clone(), st.ctx_for(now, id));
+            let (v, ctx) = (ran.verdicts.clone(), st.ctx_for(now, id));
             if st.store.goes_back(id, v, &ran.evidence, ran.oom, &ctx) {
                 ran.back = None;
             }
@@ -2302,12 +2304,12 @@ impl Queue {
         b: &saman::Blocking,
         st: &mut Core,
         id: &str,
-        ran: Ran,
+        mut ran: Ran,
         now: u64,
         out: &mut Vec<Outcome>,
     ) {
-        st.keep_counts(id, &ran.result);
-        let fx = st.apply_ended(id, ran.verdict, &ran.evidence, ran.oom, now);
+        ran.evidence.rows = st.keep_counts(id, &ran.result);
+        let fx = st.apply_ended(id, ran.verdicts, &ran.evidence, ran.oom, now);
         // a job that ended before (its stop wait ran out) was told then
         let ended = fx
             .iter()
@@ -2440,19 +2442,21 @@ impl Queue {
                 } => {
                     let mut steps = super::kinds::Steps::begin("verdict");
                     let runner = st.attempts.attempt(&job, attempt).map(|a| a.runner.clone());
-                    let verdict = verdict_of(&result)
-                        .unwrap_or_else(|| forseti::Verdict::Infra("no verdict".into()));
+                    // the verdict of this attempt alone: what its runner, its retry and its canary are judged by. The job's
+                    // is made once, below, from every attempt's rows
+                    let of_attempt = verdict_of(&result).unwrap_or_else(no_verdict);
                     // a fetch that the network failed is infra, not red (a red fetch is final for its key): its preset's
                     // network lines judge its failed step's tail
-                    let verdict = match st.job(&job) {
+                    let of_attempt = match st.job(&job) {
                         Some(j) if !j.spec.derived.net_errors.is_empty() => {
-                            super::failure::fetch_verdict(&j.spec, verdict, &result)
+                            super::failure::fetch_verdict(&j.spec, of_attempt, &result)
                         }
-                        _ => verdict,
+                        _ => of_attempt,
                     };
                     if is_canary(&job) {
-                        self.canary_event(b2, st, &job, jb::Event::verdict(verdict.clone()), now);
-                        Self::canary_ended(st, &job, Some(verdict), None, "");
+                        let ev = jb::Event::verdict(of_attempt.clone());
+                        self.canary_event(b2, st, &job, ev, now);
+                        Self::canary_ended(st, &job, Some(of_attempt), None, "");
                         continue;
                     }
                     if let Some(r) = &runner {
@@ -2462,12 +2466,15 @@ impl Queue {
                         let max = st.ctx_for(now, &job).infra_setup_max;
                         if st
                             .job(&job)
-                            .is_some_and(|j| jb::infra_retry(&j, &verdict, max))
+                            .is_some_and(|j| jb::infra_retry(&j, &of_attempt, max))
                         {
                             Self::check_due(st, r, now);
-                        } else if !st.job(&job).is_some_and(|j| jb::freeze_rerun(&j, &verdict)) {
+                        } else if !st
+                            .job(&job)
+                            .is_some_and(|j| jb::freeze_rerun(&j, &of_attempt))
+                        {
                             // (a fail after the runner froze the attempt counts as no fail: allocator design, 5.3.5)
-                            Self::strike_of(st, r, &verdict, now);
+                            Self::strike_of(st, r, &of_attempt, now);
                         }
                     }
                     steps.step("strike or check due");
@@ -2493,6 +2500,9 @@ impl Queue {
                         result = merged(&result, &rows, &spec, suite.as_ref());
                         steps.step("rows merged");
                     }
+                    // from here the result says the job's verdict, and whatever judges this attempt alone reads
+                    // `verdicts.attempt`
+                    let verdicts = verdicts_of(of_attempt, &mut result);
                     let shared = Self::shared_of(st, runner.as_deref(), &result);
                     // the units it ran that passed go with its end, in the store's one transaction
                     let mut evidence = Self::evidence_of(st, &job, &mut result, runner.as_deref());
@@ -2505,7 +2515,8 @@ impl Queue {
                     // the phases its runner measured for the attempt
                     evidence.phases = jb::phase_rows::of_result(&result);
                     // an eviction by its runner's ladder: the store counts it, and ends the job at `evict-max`
-                    evidence.evict = Self::evict_run(st, &job, &verdict, runner.as_deref());
+                    evidence.evict =
+                        Self::evict_run(st, &job, &verdicts.attempt, runner.as_deref());
                     // a shed is one log line and one notice, with what the controller shed it for
                     if let Some(ev) = &evidence.evict {
                         self.tell_controller_act(
@@ -2521,8 +2532,8 @@ impl Queue {
                         let boxed = st.attempts.attempt(&job, attempt).map_or(0, |a| a.box_s);
                         let words = j.place.pack.as_ref().map(|p| &p.compile_errors[..]);
                         evidence.failure = super::failure::or_no_compile(
-                            super::failure::failure_of(&j.spec, &verdict, &result, boxed),
-                            &verdict,
+                            super::failure::failure_of(&j.spec, &verdicts.job, &result, boxed),
+                            &verdicts.job,
                             words.unwrap_or_default(),
                         );
                     }
@@ -2547,11 +2558,11 @@ impl Queue {
                     steps.step("failure, lend and disk");
                     let back = self.back_of(st, &job, attempt, runner.as_deref());
                     steps.step("back of");
-                    let oom = self.oom_run(st, &job, &verdict, &result, runner.as_deref());
+                    let oom = self.oom_run(st, &job, &verdicts.attempt, &result, runner.as_deref());
                     steps.step("oom run");
                     let ran = Ran {
                         attempt,
-                        verdict,
+                        verdicts,
                         result,
                         shared,
                         machine: runner,
@@ -2752,11 +2763,11 @@ struct RowsRequeue<'a> {
     why: jb::Requeue,
 }
 
-/// How an attempt on a runner ended: its number, verdict and result, the runner when it is a `shared` one, the runner
-/// it ran on, and what it returned to put back.
+/// How an attempt on a runner ended: its number, its verdict and the job's ([`verdicts_of`]), the result, the runner when
+/// it is a `shared` one, the runner it ran on, and what it returned to put back.
 struct Ran {
     attempt: u32,
-    verdict: forseti::Verdict,
+    verdicts: jb::Verdicts,
     result: Value,
     shared: Option<String>,
     machine: Option<String>,

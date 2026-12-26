@@ -1077,6 +1077,23 @@ fn merged(result: &Value, rows: &Rows, spec: &JobSpec, suite: Option<&Suite>) ->
     out
 }
 
+/// The two verdicts of an attempt that ended OF_ATTEMPT, whose RESULT holds every attempt's rows ([`merged`]). This is the
+/// one place that makes the job's: a pass is what the rows of every attempt say, any other verdict stands. RESULT says the
+/// job's verdict from here on, so whatever reads it reads that one.
+fn verdicts_of(of_attempt: forseti::Verdict, result: &mut Value) -> jb::Verdicts {
+    let job = match &of_attempt {
+        forseti::Verdict::Pass => verdict_of(result).unwrap_or_else(no_verdict),
+        other => other.clone(),
+    };
+    if let Some(o) = result.as_object_mut() {
+        o.insert("verdict".into(), json!(job));
+    }
+    jb::Verdicts {
+        attempt: of_attempt,
+        job,
+    }
+}
+
 /// A row `rq_rows` kept.
 #[derive(Clone, Debug)]
 pub struct StoredRow {
@@ -1431,6 +1448,11 @@ fn nonce(b2: &saman::Blocking) -> Nonce {
 /// The verdict in a runner's `result.json`.
 pub fn verdict_of(result: &Value) -> Option<forseti::Verdict> {
     serde_json::from_value(result.get("verdict")?.clone()).ok()
+}
+
+/// The verdict of a result that names none: nothing says that the job passed.
+fn no_verdict() -> forseti::Verdict {
+    forseti::Verdict::Infra("no verdict".into())
 }
 
 /// What the compiler cache did for the job, in a runner's `result.json`; none when it names none (a cache with no hits and
@@ -2227,7 +2249,7 @@ impl Queue {
                     LinkError::NeedsLogin(l) => Some(l.command(&cfg.host)),
                     // nothing pins a new key by itself: the user checks the fingerprint, then adds the runner again
                     LinkError::PinChanged { old, new } => Some(format!(
-                        "the host key is not the pinned one ({}; it presents {}): check it, then `ratatoskr runner remove {name} --yes` and `ratatoskr runner add {host} --trust {trust} --pin {pin}`",
+                        "the host key is not the pinned one ({}; it presents {}): check it, then `drgnx runner remove {name} --yes` and `drgnx runner add {host} --trust {trust} --pin {pin}`",
                         old.join(", "),
                         new.as_deref().unwrap_or("another key"),
                         name = cfg.name,

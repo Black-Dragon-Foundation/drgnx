@@ -385,7 +385,7 @@ fn lint(b: &saman::Blocking, dirs: &[PathBuf]) -> i32 {
                 }
             }
             Err(e) => {
-                annall::err_line(&format!("ratatoskr recording lint: {e}"));
+                annall::err_line(&format!("drgnx recording lint: {e}"));
                 status = 1;
             }
         }
@@ -428,7 +428,7 @@ fn list(b: &saman::Blocking, root: &std::path::Path, sizes: bool, json: bool) ->
             0
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr recording list: {e}"));
+            annall::err_line(&format!("drgnx recording list: {e}"));
             1
         }
     }
@@ -438,7 +438,7 @@ fn pin(b: &saman::Blocking, name: &str, on: bool) -> i32 {
     match stjorn::records::disk::set_pin(b, &pins_file(), name, on) {
         Ok(()) => 0,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr recording pin: {e}"));
+            annall::err_line(&format!("drgnx recording pin: {e}"));
             1
         }
     }

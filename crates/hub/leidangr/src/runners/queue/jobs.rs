@@ -437,9 +437,10 @@ impl Queue {
     ) -> Option<End> {
         if let Some(j) = st.job(id).filter(|j| j.phase.here()) {
             let mut result = e.result();
-            st.keep_counts(id, &result);
+            let rows = st.keep_counts(id, &result);
             st.apply(id, jb::Event::Exited(e.exit), now);
             let mut ev = Self::evidence_of(st, id, &mut result, None);
+            ev.rows = rows;
             ev.failure = e.failure.clone();
             ev.cache = e.cache;
             let fx = st.apply_ended(id, e.verdict.clone(), &ev, None, now);
@@ -480,6 +481,7 @@ impl Queue {
         fx.extend(st.apply(
             id,
             jb::Event::Verdict {
+                attempt: verdict.clone(),
                 verdict,
                 ran_on: None,
                 failure,
@@ -779,9 +781,7 @@ impl Queue {
             Machine::Runner(n) => n.as_str(),
         };
         if *to != Machine::Local && !st.runners.contains_key(name) {
-            return Some(format!(
-                "no runner {name} (`ratatoskr runner list` shows them)"
-            ));
+            return Some(format!("no runner {name} (`drgnx runner list` shows them)"));
         }
         if *to != Machine::Local && q.place.local_only {
             return Some("it runs on this machine only".into());
@@ -999,7 +999,7 @@ impl Queue {
             && !st.runners.contains_key(n)
         {
             return Err(villa::Error::invalid(format!(
-                "no runner {n} (`ratatoskr runner list` shows them)"
+                "no runner {n} (`drgnx runner list` shows them)"
             )));
         }
         let word = match &to {

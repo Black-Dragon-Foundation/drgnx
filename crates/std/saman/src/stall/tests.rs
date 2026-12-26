@@ -221,8 +221,8 @@ fn the_page_of_code_that_runs_is_present() {
 #[test]
 fn the_maps_name_the_data_files_the_process_maps_and_the_code_its_pc_may_be_in() {
     let maps = parse_maps(
-        "561500000000-561501000000 r-xp 00000000 00:2a 11 /opt/hub/ratatoskr\n\
-         561501000000-561502000000 rw-p 01000000 00:2a 11 /opt/hub/ratatoskr\n\
+        "561500000000-561501000000 r-xp 00000000 00:2a 11 /opt/hub/drgnx\n\
+         561501000000-561502000000 rw-p 01000000 00:2a 11 /opt/hub/drgnx\n\
          7f8db0000000-7f8db0200000 r-xp 00000000 00:2a 12 /usr/lib64/libc.so.6\n\
          7f8dc0000000-7f8dc0400000 rw-p 00000000 00:00 0 [heap]\n\
          7f8dc0400000-7f8dc0500000 rw-p 00000000 00:00 0\n\

@@ -864,7 +864,7 @@ pub async fn start<H: Host>(
                 .map_err(villa_err)?
                 .ok_or_else(|| {
                     invalid(format!(
-                        "worktree: {} has no {} (`ratatoskr jobs pack show` reads it)",
+                        "worktree: {} has no {} (`drgnx jobs pack show` reads it)",
                         top.display(),
                         vordr::jobs::FILE
                     ))

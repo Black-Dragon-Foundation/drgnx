@@ -422,7 +422,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobCommand) -> i32 {
     let cwd = match std::env::current_dir() {
         Ok(c) => c,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr job: no working directory: {e}"));
+            annall::err_line(&format!("drgnx job: no working directory: {e}"));
             return 1;
         }
     };
@@ -444,12 +444,12 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobCommand) -> i32 {
                 0
             }
             Err(e) => {
-                annall::err_line(&format!("ratatoskr job: {e}"));
+                annall::err_line(&format!("drgnx job: {e}"));
                 1
             }
         },
         Err(e) => {
-            annall::err_line(&format!("ratatoskr job: {e}"));
+            annall::err_line(&format!("drgnx job: {e}"));
             1
         }
     }
