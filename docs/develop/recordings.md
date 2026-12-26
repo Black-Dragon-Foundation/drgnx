@@ -117,7 +117,7 @@ not keyed. The n-th live occurrence of a key answers the n-th replayed one; one 
 
 **The normalizers (version 1)**, applied to both sides, in this order, over every string:
 
-1. the hub binary's directory → `$BIN` (a path ending in `/ratatoskr` or `/ratatoskr-mock`: the `mcpServers` command
+1. the hub binary's directory → `$BIN` (a path ending in `/drgnx` or `/ratatoskr-mock`: the `mcpServers` command
    differs by build) and a session socket's directory → `$SOCK` (the part of a path before `/s/SID/`: it differs by
    runtime dir), then the run's roots → `$STATE`, `$DATA`, `$HOME`, `$TMP` (longest first, at a path boundary); other
    `/tmp/` paths whose first part has a digit → `$TMP/…`;

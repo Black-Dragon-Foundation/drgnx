@@ -1317,8 +1317,8 @@ mod tests {
         let sock_dir = paths::socket_path(b, &env).parent().unwrap().to_path_buf();
         eitri::fs::create_dir_all(b, &sock_dir).unwrap();
         eitri::fs::set_permissions(b, &sock_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let v = report(b, &env, Path::new("/opt/ratatoskr"), None, &working());
-        assert_eq!(v["binary"]["path"], "/opt/ratatoskr");
+        let v = report(b, &env, Path::new("/opt/drgnx"), None, &working());
+        assert_eq!(v["binary"]["path"], "/opt/drgnx");
         assert_eq!(v["binary"]["commit"], crate::version::commit());
         assert_eq!(v["binary"]["test_hooks"], cfg!(feature = "test-hooks"));
         assert_eq!(v["socket_dir"]["mode"], "0700");
@@ -1665,10 +1665,13 @@ mod tests {
                 .collect();
             assert!(said.iter().any(|w| w.contains(&line)), "{said:?}");
             assert!(said.iter().any(|w| w.contains("ln -sfn")), "{said:?}");
-            assert!(!eitri::fs::present(b, bin.join("ratatoskr")), "read only");
+            assert!(
+                !eitri::fs::present(b, bin.join(crate::update::swap::OLD_PROGRAM)),
+                "read only"
+            );
             // a file that is not ours is named foreign, with the fix
             eitri::fs::create_dir_all(b, &bin).unwrap();
-            eitri::fs::write(b, bin.join("ratatoskr"), "mine").unwrap();
+            eitri::fs::write(b, bin.join(crate::update::swap::OLD_PROGRAM), "mine").unwrap();
             let c = commands_section(b, &env);
             assert_eq!(c["links"][0]["state"], "foreign", "{c}");
             assert!(
@@ -1678,7 +1681,7 @@ mod tests {
                     .starts_with("ln -sfn")
             );
             // our link, and the folder in PATH: nothing to say
-            eitri::fs::remove_file(b, bin.join("ratatoskr")).unwrap();
+            eitri::fs::remove_file(b, bin.join(crate::update::swap::OLD_PROGRAM)).unwrap();
             crate::update::links::ensure(b, &env, &layout).unwrap();
             let on = Env::new(
                 &[

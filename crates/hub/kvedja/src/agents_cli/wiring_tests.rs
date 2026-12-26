@@ -420,7 +420,7 @@ fn configure_drgnx(b: &saman::Blocking, s: &Sandbox) {
     eitri::fs::write(
         b,
         p,
-        r#"{"mcpServers": {"drgnx": {"command": "ratatoskr", "args": ["mcp-bridge"]}}}"#,
+        r#"{"mcpServers": {"drgnx": {"command": "drgnx", "args": ["mcp-bridge"]}}}"#,
     )
     .unwrap();
 }

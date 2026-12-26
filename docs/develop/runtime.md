@@ -1111,7 +1111,7 @@ registry's test and the `class_matrix` step read.
 
 A test-hooks hub starts every agent session unsandboxed (`spawn_spec`'s test launch), so no other row runs the launch a
 user gets. `real-start/*` rows (`requires` `real-sandbox`) run against a **release** hub on a host whose sandbox starts:
-`cargo build --release -p ratatoskr -p domr`, then `domr --hub-bin target/release/ratatoskr --scenarios
+`cargo build --release -p ratatoskr -p domr`, then `domr --hub-bin target/release/drgnx --scenarios
 test/conformance --only 'real-start/*' --require-all` (a Linux host with bwrap and user namespaces, a VM, or a podman
 container with `--security-opt unmask=ALL`). Against a test-hooks hub, or where `sandbox check` fails, they are
 excused skips that name the reason.
@@ -1183,7 +1183,7 @@ The writer-level group-commit number, with `secure_delete` on and off, is `urdr`
 
 ```
 cargo build --locked --release --manifest-path Cargo.toml -p ratatoskr -p domr
-target/release/domr --hub-bin target/release/ratatoskr --scenarios test/conformance \
+target/release/domr --hub-bin target/release/drgnx --scenarios test/conformance \
     --only 'perf/*' --perf perf.json
 ```
 

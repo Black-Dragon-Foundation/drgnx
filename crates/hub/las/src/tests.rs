@@ -99,7 +99,7 @@ fn mcp_entries(names: &[&str]) -> Vec<McpEntry> {
         .iter()
         .map(|n| McpEntry {
             name: n.to_string(),
-            command: "/opt/tools/ratatoskr".into(),
+            command: "/opt/tools/drgnx".into(),
             args: ["mcp-bridge", "--socket", &format!("/run/s/{n}.sock")]
                 .map(String::from)
                 .to_vec(),
@@ -261,7 +261,7 @@ fn codex_mcp_servers_are_complete_tables_of_the_managed_file() {
                 assert!(
                     lines
                         .iter()
-                        .any(|l| l.starts_with("command = \"/opt/tools/ratatoskr\"")),
+                        .any(|l| l.starts_with("command = \"/opt/tools/drgnx\"")),
                     "{name} has a transport: {lines:?}"
                 );
                 assert!(

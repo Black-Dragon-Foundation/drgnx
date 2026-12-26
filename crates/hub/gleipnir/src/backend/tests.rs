@@ -423,7 +423,7 @@ fn full_never_falls_back_to_reduced() {
             (BackendKind::Reduced, Some(Target::LinuxReduced))
         );
         let relative = InnerCommand {
-            source: "ratatoskr".into(),
+            source: "drgnx".into(),
             ..fx.helper()
         };
         assert_eq!(

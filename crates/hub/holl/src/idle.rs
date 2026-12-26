@@ -375,7 +375,7 @@ mod tests {
     /// A program that answers `version --json` with TEXT.
     async fn version_program(dir: &Path, text: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let p = dir.join("ratatoskr");
+        let p = dir.join("drgnx");
         eitri::fs::write_async(&p, format!("#!/bin/sh\ncat <<'E'\n{text}\nE\n"))
             .await
             .unwrap();

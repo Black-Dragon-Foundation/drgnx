@@ -2,7 +2,7 @@
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "set -e; mkdir -p $ROOT/project $HOME/.local/bin $HOME/.local/share/claude/versions/9.9.9; cp $MOCK $HOME/.local/share/claude/versions/9.9.9/ratatoskr-mock; ln -s $HOME/.local/share/claude/versions/9.9.9/ratatoskr-mock $HOME/.local/bin/ratatoskr-mock; cd $ROOT/project; git init -q -b main; git config user.name t; git config user.email t@t; echo before > f.txt; git add f.txt; git commit -q -m init; printf '{\"handles\": [\"f.txt:1\"], \"old\": \"before\", \"new\": \"after\"}' > $ROOT/replace.json"], "expect_code": 0}
-{"do": "install_bin", "to": "$ROOT/project/ratatoskr"}
+{"do": "install_bin", "to": "$ROOT/project/drgnx"}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { preset = \"autonomous\" }\nagents.profiles = { mock-claude = { command = [\"ratatoskr-mock\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "env": {"PATH": "$HOME/.local/bin:/usr/bin:/bin"}}
 {"do": "connect", "conn": "c", "hub": "h"}
