@@ -437,7 +437,7 @@ const AGENTS_BLOCK: &str = "agents, for opencode and Zed";
 /// TEXT between the markers, each on its own line; the first names the block.
 fn block(name: &str, text: &str) -> String {
     format!(
-        "{BEGIN} {name} (ratatoskr agents setup writes this block; --remove takes it out) -->\n{}\n{END}\n",
+        "{BEGIN} {name} (drgnx agents setup writes this block; --remove takes it out) -->\n{}\n{END}\n",
         text.trim_end()
     )
 }
@@ -466,7 +466,7 @@ fn opencode_plugin(hooks: &[(&str, String)]) -> String {
     PLUGIN.replace("HOOKS_JSON", &Value::Object(map).to_string())
 }
 
-const PLUGIN: &str = r#"// drgnx's agent hooks for opencode: `ratatoskr agents setup` writes this file; --remove takes it out.
+const PLUGIN: &str = r#"// drgnx's agent hooks for opencode: `drgnx agents setup` writes this file; --remove takes it out.
 import { spawnSync } from "node:child_process";
 
 const HOOKS = HOOKS_JSON;
@@ -782,7 +782,7 @@ pub fn plan_with(
             let ours: Vec<Value> = list.iter().filter(|e| has_our_hook(e)).cloned().collect();
             if ours != wanted {
                 what.push(format!(
-                    "{} the shell hooks of {agent_event} (ratatoskr agents hook)",
+                    "{} the shell hooks of {agent_event} (drgnx agents hook)",
                     if ours.is_empty() { "add" } else { "update" },
                 ));
                 without_our_hook(list);
@@ -967,6 +967,134 @@ pub fn apply(b: &saman::Blocking, changes: &[Change]) -> villa::Result<()> {
     Ok(())
 }
 
+/// The program of drgnx's server entry in S's servers file, when it is an absolute path.
+fn entry_program(b: &saman::Blocking, s: &Setup) -> Option<PathBuf> {
+    let w = s.wanted();
+    let (_, m, _) = read_json(b, &w.servers_file).ok()?;
+    let command = m.get(w.servers_key)?.get(SERVER)?.get("command")?;
+    // the program, or (opencode) the list that starts with it
+    let program = command.get(0).unwrap_or(command).as_str()?;
+    Some(PathBuf::from(program)).filter(|p| p.is_absolute())
+}
+
+/// Each kind's user files that drgnx wrote, with the program FROM in them made TO: only the path of drgnx's own
+/// entries changes. A kind with nothing to change is not in the answer.
+pub fn repoint(
+    b: &saman::Blocking,
+    home: &Path,
+    from: &Path,
+    to: &Path,
+) -> Vec<(Kind, villa::Result<Vec<Change>>)> {
+    [Kind::Claude, Kind::Opencode, Kind::Zed]
+        .into_iter()
+        .map(|kind| {
+            let s = Setup {
+                kind,
+                scope: Scope::User,
+                home: home.to_path_buf(),
+                bin: to.to_path_buf(),
+                code: Vec::new(),
+            };
+            (kind, repoint_kind(b, &s, from))
+        })
+        .filter(|(_, changes)| !matches!(changes, Ok(c) if c.is_empty()))
+        .collect()
+}
+
+/// [`repoint`] of one kind: S is its user setup with the new program.
+fn repoint_kind(b: &saman::Blocking, s: &Setup, from: &Path) -> villa::Result<Vec<Change>> {
+    let w = s.wanted();
+    let (from, to) = (from.display().to_string(), s.bin.display().to_string());
+    let mut out = Vec::new();
+    let mut jsonc = Vec::new();
+
+    let (old, mut m, commented) = read_json(b, &w.servers_file)?;
+    let mut what = Vec::new();
+    if let Some(servers) = m.get_mut(w.servers_key).and_then(Value::as_object_mut) {
+        for (name, entry) in servers.iter_mut() {
+            if name != SERVER && !older_server(name) {
+                continue;
+            }
+            let Some(command) = entry.get_mut("command") else {
+                continue;
+            };
+            // the program, or (opencode) the list that starts with it
+            let program = match command {
+                Value::Array(words) => words.first_mut(),
+                word => Some(word),
+            };
+            if let Some(program) = program.filter(|p| p.as_str() == Some(from.as_str())) {
+                *program = json!(to);
+                what.push(format!("the MCP server {name}: run {to}"));
+            }
+        }
+    }
+    if !what.is_empty() {
+        out.extend(change(
+            &w.servers_file,
+            old.as_deref(),
+            Some(json_text(&m)),
+            what,
+        ));
+        jsonc.extend(commented.then_some(w.servers_file.as_path()));
+    }
+
+    // drgnx's hook is the command that starts with the program and `agents hook`: a hook of the user's that only
+    // holds those words somewhere stays
+    let mark = |program: &str| format!("{} agents hook ", sh(program));
+    let (from_mark, to_mark) = (mark(&from), mark(&to));
+    if let Some((path, _)) = &w.hook {
+        let (old, mut settings, commented) = read_json(b, path)?;
+        let mut what = Vec::new();
+        if let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) {
+            for (event, list) in hooks.iter_mut() {
+                let entries = list.as_array_mut().into_iter().flatten();
+                for hook in entries
+                    .filter_map(|e| e.get_mut("hooks").and_then(Value::as_array_mut))
+                    .flatten()
+                {
+                    let moved = hook
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .and_then(|c| c.strip_prefix(&from_mark))
+                        .map(|rest| format!("{to_mark}{rest}"));
+                    if let Some(command) = moved {
+                        hook["command"] = json!(command);
+                        what.push(format!("the hook of {event}: run {to}"));
+                    }
+                }
+            }
+        }
+        if !what.is_empty() {
+            out.extend(change(
+                path,
+                old.as_deref(),
+                Some(json_text(&settings)),
+                what,
+            ));
+            jsonc.extend(commented.then_some(path.as_path()));
+        }
+    }
+
+    // opencode's plugin holds the same commands, each a JSON string
+    let quoted = |mark: &str| {
+        let text = json!(mark).to_string();
+        text[..text.len() - 1].to_owned()
+    };
+    for (path, _) in &w.files {
+        if !path.ends_with("plugin/drgnx-hook.js") {
+            continue;
+        }
+        let Some(old) = read(b, path)?.filter(|t| t.starts_with("// drgnx's agent hooks")) else {
+            continue;
+        };
+        let new = old.replace(&quoted(&from_mark), &quoted(&to_mark));
+        let what = vec![format!("the hooks: run {to}")];
+        out.extend(change(path, Some(&old), Some(new), what));
+    }
+    Ok(by_hand(out, &jsonc))
+}
+
 /// CHANGES as the plan's text: each file, then what changes in it.
 pub fn render(changes: &[Change]) -> String {
     let mut out = String::new();
@@ -1016,7 +1144,7 @@ pub fn report(
                 Ok(b) => b,
                 Err(_) => {
                     out.push(format!(
-                        "agents: {} in {where_}: {} does not read (ratatoskr agents setup --kind {} {flag} --check)",
+                        "agents: {} in {where_}: {} does not read (drgnx agents setup --kind {} {flag} --check)",
                         kind.name(),
                         s.wanted().servers_file.display(),
                         kind.name()
@@ -1027,6 +1155,14 @@ pub fn report(
             if !set_up {
                 continue;
             }
+            if let Some(program) = entry_program(b2, &s).filter(|p| !eitri::fs::present(b2, p)) {
+                out.push(format!(
+                    "agents: {} in {where_}: the program of its entry is missing: {} (drgnx agents setup --kind {} {flag})",
+                    kind.name(),
+                    program.display(),
+                    kind.name()
+                ));
+            }
             let stale = plan(b2, &s).map(|c| {
                 c.into_iter()
                     .filter(|c| c.what.iter().any(|w| !w.starts_with("remove")))
@@ -1035,7 +1171,7 @@ pub fn report(
             out.push(match stale {
                 Ok(0) => format!("agents: {} in {where_}: current", kind.name()),
                 _ => format!(
-                    "agents: {} in {where_}: out of date (ratatoskr agents setup --kind {} {flag} --check)",
+                    "agents: {} in {where_}: out of date (drgnx agents setup --kind {} {flag} --check)",
                     kind.name(),
                     kind.name()
                 ),
@@ -1044,9 +1180,11 @@ pub fn report(
     }
     if out.is_empty() {
         out.push(
-            "agents: no agent CLI is set up to use drgnx's tools (ratatoskr agents setup)"
-                .to_owned(),
+            "agents: no agent CLI is set up to use drgnx's tools (drgnx agents setup)".to_owned(),
         );
     }
     out
 }
+
+#[cfg(test)]
+mod tests;
