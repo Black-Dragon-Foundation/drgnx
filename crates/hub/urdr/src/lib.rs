@@ -213,7 +213,9 @@ pub fn is_busy(e: &Error) -> bool {
 /// The bytes SQLite has given out and not got back, for all connections of this process: its own number. The bundled
 /// SQLite keeps it (its default); a build that does not says 0.
 pub fn memory_used() -> u64 {
-    0
+    // SAFETY: it reads SQLite's own counter, under SQLite's own lock.
+    let bytes = unsafe { rusqlite::ffi::sqlite3_memory_used() };
+    u64::try_from(bytes).unwrap_or(0)
 }
 
 /// `sqlite3_libversion_number()` of the linked (bundled) SQLite, e.g. 3051003.

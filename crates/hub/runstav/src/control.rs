@@ -1,9 +1,9 @@
 //! The control plane's wire (docs/develop/hub.md, "The control plane"): the hub's second socket, `hub-HASH.ctl.sock`,
-//! served by a thread of its own, so that `ping`, `status`, `stop`, `restart` and `stacks` answer while the main
+//! served by a thread of its own, so that `ping`, `memory`, `status`, `stop`, `restart` and `stacks` answer while the main
 //! socket's runtime is blocked.
 //!
 //! These are not the hub's methods: the main socket never serves them, and the registry ([`crate::registry`]) lists
-//! the main socket's methods only. This table is the control plane's own: the six methods, and the two MCP tools
+//! the main socket's methods only. This table is the control plane's own: the seven methods, and the two MCP tools
 //! (`hub_status`, `hub_stacks`) that an outside agent's bridge answers itself, from this socket.
 //!
 //! One request per line, `{"id": N, "method": M}`, and one answer per line, `{"id": N, "result": …}` or
@@ -53,6 +53,13 @@ pub const ROWS: &[Row] = &[
         doc: "Whether every `process` beat is live: `ok`, and the beats that are late or dead.",
         params: "{}",
         result: "{ok: boolean, late: string[]}",
+    },
+    Row {
+        name: "memory",
+        kind: Kind::Method,
+        doc: "The memory of the process: what is its own, what its allocator has given out, and the large owners by name, with their sizes. One report at a time, counted on a thread of its own.",
+        params: "{}",
+        result: "{pid: integer, private: integer, swap: integer, peak: integer, in_use: integer|null, owners: {name: string, bytes: integer|null}[], not_named: integer|null, outside: integer|null}",
     },
     Row {
         name: "ping",
@@ -186,9 +193,9 @@ pub fn markdown_table() -> String {
 mod tests {
     use super::*;
 
-    // the table is the contract: six methods and two tools, sorted inside each group, no name twice
+    // the table is the contract: seven methods and two tools, sorted inside each group, no name twice
     #[test]
-    fn the_table_holds_six_methods_and_two_tools() {
+    fn the_table_holds_seven_methods_and_two_tools() {
         let methods: Vec<&str> = ROWS
             .iter()
             .filter(|r| r.kind == Kind::Method)
@@ -196,7 +203,9 @@ mod tests {
             .collect();
         assert_eq!(
             methods,
-            ["health", "ping", "restart", "stacks", "status", "stop"]
+            [
+                "health", "memory", "ping", "restart", "stacks", "status", "stop"
+            ]
         );
         assert_eq!(tool_names(), ["hub_stacks", "hub_status"]);
         assert!(is_method("ping") && !is_method("hub_status") && !is_method("shutdown"));

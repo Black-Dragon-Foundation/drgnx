@@ -655,6 +655,13 @@ fn a_notifier_sends_to_the_socket_it_is_given() {
 }
 
 fn running(b: &saman::Blocking) -> (tempfile::TempDir, std::path::PathBuf, Arc<Stop>) {
+    running_with(b, Published::new("test-build"))
+}
+
+fn running_with(
+    b: &saman::Blocking,
+    published: Arc<Published>,
+) -> (tempfile::TempDir, std::path::PathBuf, Arc<Stop>) {
     let dir = tempfile::Builder::new().prefix("c").tempdir().unwrap();
     // the socket's folder must be private
     eitri::fs::set_permissions(
@@ -665,7 +672,6 @@ fn running(b: &saman::Blocking) -> (tempfile::TempDir, std::path::PathBuf, Arc<S
     .unwrap();
     let socket = dir.path().join("hub.sock");
     let stop = Arc::new(Stop::new());
-    let published = Published::new("test-build");
     super::start(b, &socket, dir.path(), stop.clone(), published, false).unwrap();
     (dir, runstav::paths::ctl_path(&socket), stop)
 }
@@ -776,11 +782,12 @@ fn a_silent_client_does_not_hold_the_control_thread() {
 #[test]
 fn a_busy_owner_does_not_hold_the_control_thread() {
     saman::entry(|b| {
-        let (_dir, ctl, _stop) = running(b);
+        let published = Published::new("test-build");
+        let (_dir, ctl, _stop) = running_with(b, published.clone());
         let (entered, inside) = std::sync::mpsc::channel::<()>();
         let (release, released) = std::sync::mpsc::channel::<()>();
         let released = std::sync::Mutex::new(released);
-        let _held = draugr::heap::owner("slow test owner", move || {
+        let _held = published.memory.owner("slow test owner", move || {
             entered.send(()).ok()?;
             // the test sends, or drops the sender when it fails
             saman::lock(&released).recv().ok()?;

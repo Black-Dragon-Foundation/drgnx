@@ -681,6 +681,28 @@ place of that service.
   down names this command.
 - **The end.** The hub closes the link, gives the process 1 s, then kills its process group.
 
+### Debug: the hub's memory (`drgnx debug memory`)
+
+The control socket's method `memory` (`vaka::control`) answers what the process that is asked holds: `pid`,
+`private` (its anonymous memory in RAM and in swap), `swap`, `peak` (the most that was resident), `in_use` (what
+glibc's allocator has given out; null with another allocator), `owners` (the large owners by name, each with its bytes;
+null when the owner's lock was busy), `not_named` (`in_use` less the owners) and `outside` (`private` less `in_use`:
+what the allocator keeps free, the threads' stacks and the maps made without it). The allocator cannot say who asked
+for a byte, so what no owner names stays visible as `not_named`. The report holds names and sizes only, and it stays on
+the machine.
+
+Each process has one list of owners (`draugr::heap::Owners`, in the control plane's `Published`). An owner joins it
+with `owner(name, count)` and leaves it when the value drops. `count` runs only
+when somebody asks: nothing counts on a timer. The control plane names `sqlite` (SQLite's own number for all the
+connections of the process).
+
+The method is counted on a thread of its own (`hub-memory`), one report at a time (a second one is refused as `busy`):
+it takes the lock of each arena, and an owner may wait for its own lock, so it must never hold the control thread.
+
+`drgnx debug memory [--json]` asks the hub, the search process (`hub-HASH.index.ctl.sock`) and the jobs service
+(`hub-HASH.runners.ctl.sock`). A process that does not answer has its reason in its place, and the command exits with 1
+when the hub did not answer. It works on an installed build, with no restart.
+
 ### Debug: the hub's own state (`drgnx debug stacks`)
 
 A hub that has stopped answering cannot say why through its socket, so it can write its state on request.

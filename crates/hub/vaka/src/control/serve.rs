@@ -170,6 +170,10 @@ pub(super) fn start(
         last_extend: None,
         last_count: None,
         test_panic: test_panic.clone(),
+        counting: Arc::new(AtomicBool::new(false)),
+        _sqlite: published
+            .memory
+            .owner("sqlite", || Some(urdr::memory_used())),
     };
     saman::spawn_thread("hub-control", move |b| {
         let _beat = own.guard();
@@ -232,6 +236,10 @@ struct Server {
     last_extend: Option<Instant>,
     last_count: Option<Instant>,
     test_panic: Arc<AtomicBool>,
+    /// A `memory` report is being counted.
+    counting: Arc<AtomicBool>,
+    /// SQLite's bytes on the list of the memory's owners, for every store of this process.
+    _sqlite: draugr::heap::Owner,
 }
 
 impl Server {
@@ -332,12 +340,43 @@ impl Server {
                     }
                 }
                 Read1::Close => {}
-                Read1::Line(line) => {
-                    let answer = self.answer(&line);
-                    // one answer, written at once: a client that cannot take it is closed
-                    write_line(&mut c.stream, &answer);
-                }
+                Read1::Line(line) => match memory_id(&line) {
+                    Some(id) => self.memory(c.stream, id),
+                    None => {
+                        let answer = self.answer(&line);
+                        // one answer, written at once: a client that cannot take it is closed
+                        write_line(&mut c.stream, &answer);
+                    }
+                },
             }
+        }
+    }
+
+    /// `memory`, counted and answered on a thread of its own, one at a time: it takes each arena's lock, and an owner
+    /// may wait for its own.
+    fn memory(&self, mut stream: UnixStream, id: Value) {
+        if self.counting.swap(true, Ordering::SeqCst) {
+            let busy = ("busy", "another memory report runs".to_owned());
+            return write_line(&mut stream, &answer_line(&id, Err(busy)));
+        }
+        let (counting, published) = (self.counting.clone(), self.published.clone());
+        let spawned = saman::spawn_thread("hub-memory", move |b| {
+            let line = answer_line(&id, memory_report(b, &published));
+            // the client may be slow to read: this thread waits for it, and not forever
+            let set = stream
+                .set_nonblocking(false)
+                .and_then(|()| stream.set_write_timeout(Some(LINE_WITHIN)));
+            // the flag goes first: who has the answer may ask again
+            counting.store(false, Ordering::SeqCst);
+            match set {
+                Ok(()) => write_line(&mut stream, &line),
+                Err(e) => tracing::debug!("a memory report was not sent: {e}"),
+            }
+        });
+        if let Err(e) = spawned {
+            self.counting.store(false, Ordering::SeqCst);
+            self.log
+                .warn(format!("the memory report has no thread: {e}"));
         }
     }
 
@@ -592,6 +631,38 @@ impl Server {
             forced::end(b, &self.drains, restart, &self.log);
         }
     }
+}
+
+/// The id of LINE when it asks for `memory`.
+fn memory_id(line: &[u8]) -> Option<Value> {
+    let req: Value = serde_json::from_slice(line).ok()?;
+    (req.get("method")?.as_str()? == "memory")
+        .then(|| req.get("id").cloned().unwrap_or(Value::Null))
+}
+
+/// What `memory` answers: the numbers of the process and of the owners on its list. Names and sizes only.
+fn memory_report(
+    b: &saman::Blocking,
+    published: &Published,
+) -> Result<Value, (&'static str, String)> {
+    // the owners first: what their count allocates is not theirs, and is small
+    let owners = published.memory.counted();
+    let usage = draugr::heap::usage(b).map_err(|e| ("unavailable", e.to_string()))?;
+    let named: u64 = owners.iter().filter_map(|(_, bytes)| *bytes).sum();
+    let rows: Vec<Value> = owners
+        .into_iter()
+        .map(|(name, bytes)| json!({"name": name, "bytes": bytes}))
+        .collect();
+    Ok(json!({
+        "pid": published.pid,
+        "private": usage.private,
+        "swap": usage.swap,
+        "peak": usage.peak,
+        "in_use": usage.in_use,
+        "owners": rows,
+        "not_named": usage.in_use.map(|all| all.saturating_sub(named)),
+        "outside": usage.in_use.map(|all| usage.private.saturating_sub(all)),
+    }))
 }
 
 /// What C has sent: read until a newline, at most [`MAX_LINE`] bytes.

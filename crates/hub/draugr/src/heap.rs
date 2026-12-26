@@ -6,10 +6,11 @@
 //! that freed much (a pass or a merge that ended, a project that closed). Where there is no such allocator both say
 //! [`villa::Kind::Unavailable`].
 //!
-//! The report: [`usage`] is the process's own numbers, and each large owner says its bytes through [`owner`]. The
+//! The report: [`usage`] is the process's own numbers, and each large owner says its bytes through [`Owners`]. The
 //! allocator cannot say who asked for a byte, so what no owner names stays visible as the rest.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// The arenas of a long-lived process of the hub.
 pub const ARENAS: i32 = 2;
@@ -65,33 +66,96 @@ pub struct Usage {
 }
 
 /// The numbers of the status text of a process (`/proc/PID/status`); `in_use` is none.
-fn of_status(_status: &str) -> Usage {
-    Usage::default()
+fn of_status(status: &str) -> Usage {
+    // `VmSwap:\t      50 kB`
+    let bytes = |key: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
+            .and_then(|rest| rest.trim().strip_suffix("kB")?.trim().parse::<u64>().ok())
+            .map_or(0, |kib| kib * 1024)
+    };
+    let swap = bytes("VmSwap");
+    Usage {
+        private: bytes("RssAnon") + swap,
+        swap,
+        peak: bytes("VmHWM"),
+        in_use: None,
+    }
+}
+
+/// What the allocator has given out: the bytes in its arenas and the blocks it mapped alone.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn in_use() -> Option<u64> {
+    // SAFETY: it only reads the allocator's own numbers, under its own locks.
+    let m = unsafe { libc::mallinfo2() };
+    Some((m.uordblks + m.hblkhd) as u64)
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn in_use() -> Option<u64> {
+    None
 }
 
 /// The memory of this process now. It takes the lock of each arena, so call it on a thread that may block.
-pub fn usage(_b: &saman::Blocking) -> villa::Result<Usage> {
-    Ok(of_status(""))
+pub fn usage(b: &saman::Blocking) -> villa::Result<Usage> {
+    let status = eitri::read_string(b, std::path::Path::new("/proc/self/status"), 1 << 20)?;
+    Ok(Usage {
+        in_use: in_use(),
+        ..of_status(&status)
+    })
 }
 
 type Count = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
 
-/// An owner of memory on the list; it leaves the list when this drops.
-#[derive(Debug)]
-pub struct Owner;
+/// Each owner of the list with the number that takes it off.
+type List = Arc<Mutex<Vec<(u64, &'static str, Count)>>>;
 
-/// COUNT says the bytes of NAME, and runs only when somebody asks; none: its lock is busy.
-pub fn owner(
-    _name: &'static str,
-    _count: impl Fn() -> Option<u64> + Send + Sync + 'static,
-) -> Owner {
-    Owner
+/// The list of the large owners of memory of a process. The process makes one and hands it to who owns much.
+#[derive(Clone, Default)]
+pub struct Owners {
+    list: List,
+    next: Arc<AtomicU64>,
 }
 
-/// The owners on the list, each with its bytes now.
-pub fn owners() -> Vec<(&'static str, Option<u64>)> {
-    let none: Vec<(&'static str, Count)> = Vec::new();
-    none.iter().map(|(name, count)| (*name, count())).collect()
+/// An owner of memory on a list; it leaves the list when this drops.
+pub struct Owner {
+    list: List,
+    id: u64,
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        saman::lock(&self.list).retain(|o| o.0 != self.id);
+    }
+}
+
+impl Owners {
+    /// COUNT says the bytes of NAME, and runs only when somebody asks; none: its lock is busy.
+    pub fn owner(
+        &self,
+        name: &'static str,
+        count: impl Fn() -> Option<u64> + Send + Sync + 'static,
+    ) -> Owner {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        saman::lock(&self.list).push((id, name, Arc::new(count)));
+        Owner {
+            list: self.list.clone(),
+            id,
+        }
+    }
+
+    /// The owners on the list, each with its bytes now.
+    pub fn counted(&self) -> Vec<(&'static str, Option<u64>)> {
+        // counted with the list free: a count may wait, and another may join or leave meanwhile
+        let all: Vec<(&'static str, Count)> = saman::lock(&self.list)
+            .iter()
+            .map(|(_, name, count)| (*name, Arc::clone(count)))
+            .collect();
+        all.into_iter()
+            .map(|(name, count)| (name, count()))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -153,20 +217,16 @@ mod tests {
     fn an_owner_counts_only_when_asked_and_goes_when_dropped() {
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&calls);
-        let held = owner("test owner", move || {
+        let list = Owners::default();
+        let held = list.owner("test owner", move || {
             seen.fetch_add(1, Ordering::SeqCst);
             Some(5)
         });
         assert_eq!(calls.load(Ordering::SeqCst), 0);
-        let of_it = |all: Vec<(&'static str, Option<u64>)>| {
-            all.into_iter()
-                .filter(|(name, _)| *name == "test owner")
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(of_it(owners()), [("test owner", Some(5))]);
+        assert_eq!(list.counted(), [("test owner", Some(5))]);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         drop(held);
-        assert_eq!(of_it(owners()), []);
+        assert_eq!(list.counted(), []);
     }
 
     #[test]

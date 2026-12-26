@@ -17,6 +17,7 @@ pub const USAGE: &str = "usage: drgnx [FILE...]   (open the editor)\n\
     \x20      drgnx doctor [--json]\n\
     \x20      drgnx restart\n\
     \x20      drgnx debug stacks   (a hub that stopped answering: it writes its threads, lock and tasks to a file in its log folder)\n\
+    \x20      drgnx debug memory [--json]   (what the hub, the search and the runners' service say of their memory)\n\
     \x20      drgnx version [--json] | --manifest DIR   (the build's numbers; write DIR/manifest.json)\n\
     \x20      drgnx update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--stop-unread] [--runners now|later] [--json]\n\
     \x20      drgnx update --back [--accept-loss] [--wait MIN] [--stop-unread] [--runners now|later] [--json]   (install a build; back: the previous one)\n\
@@ -141,6 +142,10 @@ pub enum Command {
     /// `debug stacks`: ask the running hub, by a signal and never its socket, to write a dump of its own state
     /// (`crate::stacks_cli`).
     DebugStacks,
+    /// `debug memory`: what each process of the hub says of its memory, on its control socket (`crate::heap_cli`).
+    DebugMemory {
+        json: bool,
+    },
     /// The sandbox's inner helper (`gleipnir::inner::inner_main`): every argument after the command is its own,
     /// untouched. `main` runs it before any thread or runtime exists.
     SandboxInner {
@@ -482,9 +487,17 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
                 None => Ok(Command::DebugStacks),
                 Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
             },
+            Some(Value(v)) if v == "memory" => match p.next().map_err(e)? {
+                None => Ok(Command::DebugMemory { json: false }),
+                Some(Long("json")) => match p.next().map_err(e)? {
+                    None => Ok(Command::DebugMemory { json: true }),
+                    Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
+                },
+                Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
+            },
             Some(other) => Err(villa::Error::invalid(other.unexpected().to_string())),
             None => Err(villa::Error::invalid(
-                "debug stacks is the one debug command",
+                "the debug commands are `debug stacks` and `debug memory`",
             )),
         },
         "version" => {
@@ -1163,6 +1176,15 @@ mod tests {
         assert_eq!(p(&["debug", "stacks"]), Ok(Command::DebugStacks));
         assert!(p(&["debug"]).is_err());
         assert!(p(&["debug", "stacks", "now"]).is_err());
+        assert_eq!(
+            p(&["debug", "memory"]),
+            Ok(Command::DebugMemory { json: false })
+        );
+        assert_eq!(
+            p(&["debug", "memory", "--json"]),
+            Ok(Command::DebugMemory { json: true })
+        );
+        assert!(p(&["debug", "memory", "now"]).is_err());
         assert_eq!(p(&["version"]), Ok(Command::Version { json: false }));
         assert_eq!(
             p(&[

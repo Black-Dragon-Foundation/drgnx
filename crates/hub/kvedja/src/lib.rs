@@ -21,6 +21,7 @@ pub mod embed_serve;
 pub mod eval;
 pub mod folder;
 pub mod graph_cli;
+pub mod heap_cli;
 pub mod idle;
 pub mod job_cli;
 pub mod jobs_cli;
