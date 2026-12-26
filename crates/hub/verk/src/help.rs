@@ -46,8 +46,27 @@ pub(crate) fn line(op: &str, writes: Writes, schema: &Value) -> String {
 }
 
 /// The op that `op=help` is asked about: `args` is empty (every op) or `{op}` with one of OPS.
-pub(crate) fn asked<'a>(_args: &Value, _ops: &[&'a str]) -> Result<Option<&'a str>, ArgsError> {
-    Ok(None)
+pub(crate) fn asked<'a>(args: &Value, ops: &[&'a str]) -> Result<Option<&'a str>, ArgsError> {
+    let Some(object) = args.as_object() else {
+        return Ok(None);
+    };
+    if let Some(key) = object.keys().find(|k| k.as_str() != "op") {
+        return Err(ArgsError {
+            path: format!("args.{key}"),
+            message: "unknown key: op=help takes op".into(),
+        });
+    }
+    let Some(op) = object.get("op") else {
+        return Ok(None);
+    };
+    ops.iter()
+        .copied()
+        .find(|o| op.as_str() == Some(o))
+        .map(Some)
+        .ok_or_else(|| ArgsError {
+            path: "args.op".into(),
+            message: format!("an op of this tool: {}", ops.join(", ")),
+        })
 }
 /// The type of the property P of the schema ROOT, in a few words: the words of a closed list, `[T]` for a list, the keys
 /// of an object.

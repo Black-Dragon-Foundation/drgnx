@@ -9,7 +9,7 @@
 //! `ratatoskr::search_mcp`.
 //!
 //! - **Arguments:** `query` (a question or a name), `scope` (`code` by default, `tests`, `docs`, `all`), `limit` (1 to 50,
-//!   10 by default).
+//!   10 by default; a `limit` over an op's maximum gives the maximum, and the answer says so).
 //! - **`worktree`** (every question tool): the absolute path of a worktree `git worktree list` names for the pinned
 //!   root. The question then goes to that worktree, whose view the hub answers from. The `code` tool of an outside agent
 //!   also takes the main checkout or a worktree of a project the hub indexes (`search/list`) whose main checkout lies
@@ -1079,6 +1079,8 @@ struct OutlineArgs {
     docs: Option<bool>,
     #[serde(default)]
     base: Option<bool>,
+    #[serde(default, rename = "fresh")]
+    _fresh: Option<bool>,
     #[serde(default)]
     worktree: Option<String>,
 }
@@ -1115,6 +1117,7 @@ impl Tool<SearchCtx> for OutlineTool {
                 "path": {"type": "string", "minLength": 1, "maxLength": 500, "description": "a file of this project, relative to its root"},
                 "docs": {"type": "boolean", "description": "add each definition's first doc line; true by default"},
                 "base": base_schema(),
+                "fresh": {"type": "boolean", "description": "accepted as for read: an outline is always the full one"},
                 "worktree": worktree_schema()
             },
             "required": ["path"],
@@ -1373,24 +1376,39 @@ struct UsagesArgs {
     cursor: Option<String>,
     #[serde(default)]
     base: Option<bool>,
-    #[serde(default)]
     include: Option<Vec<String>>,
     #[serde(default)]
     exclude: Option<Vec<String>>,
+    #[serde(default)]
+    path: Option<String>,
     #[serde(default)]
     worktree: Option<String>,
 }
 
 fn decode_usages(args: &Value) -> Result<UsagesArgs, ArgsError> {
-    let a: UsagesArgs = decode_as(args)?;
+    let mut a: UsagesArgs = decode_as(args)?;
     names_ok(&a.name, &a.names)?;
     if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
         return Err(arg_err("limit", "1 to 100"));
     }
     globs_ok("include", &a.include)?;
     globs_ok("exclude", &a.exclude)?;
+    if let Some(p) = &a.path {
+        if !rel_ok(p) {
+            return Err(arg_err(
+                "path",
+                "a file, a folder or a glob of this project, relative to its root (no leading /, no ..)",
+            ));
+        }
+        if a.include.is_some() {
+            return Err(arg_err(
+                "path",
+                "path or include, not both: path is one include glob",
+            ));
+        }
+        a.include = Some(path_globs(p));
+    }
     worktree_ok(&a.worktree)?;
-    Ok(a)
 }
 
 struct FindUsages;
@@ -1415,6 +1433,7 @@ impl Tool<SearchCtx> for FindUsages {
                 "scope": {"type": "string", "enum": ["code", "tests", "docs", "all"], "description": "all by default; tests ranked after code"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many places; 20 by default"},
                 "cursor": {"type": "string", "maxLength": 100, "description": "the `next` an answer ended with: the page after it (one name)"},
+                "path": {"type": "string", "minLength": 1, "maxLength": 500, "description": "a file, folder or glob to keep to, as in search; not with `include`"},
                 "include": globs_schema("only usages in files that match one of these globs (`*.rs` at any depth, `src/` everything below)"),
                 "exclude": globs_schema("never usages in files that match one of these globs"),
                 "base": base_schema(),
@@ -2123,6 +2142,8 @@ impl Tool<SearchCtx> for SymbolAt {
 struct FilesArgs {
     query: String,
     #[serde(default)]
+    limit: Option<u32>,
+    #[serde(default)]
     worktree: Option<String>,
 }
 
@@ -2131,6 +2152,9 @@ fn decode_files(args: &Value) -> Result<FilesArgs, ArgsError> {
     let n = a.query.chars().count();
     if n == 0 || n > 200 {
         return Err(arg_err("query", "1 to 200 characters"));
+    }
+    if a.limit.is_some_and(|k| !(1..=100).contains(&k)) {
+        return Err(arg_err("limit", "1 to 100"));
     }
     worktree_ok(&a.worktree)?;
     Ok(a)
@@ -2155,6 +2179,7 @@ impl Tool<SearchCtx> for FilesTool {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "minLength": 1, "maxLength": 200, "description": "words of the path"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "how many files; 100 by default"},
                 "worktree": worktree_schema()
             },
             "required": ["query"],
@@ -2178,8 +2203,12 @@ impl Tool<SearchCtx> for FilesTool {
             };
             let params = json!({"root": root, "query": a.query});
             match ctx.backend.call("search/files", params).await {
-                Ok(v) => match serde_json::from_value::<w::FilesAnswer>(v.clone()) {
-                    Ok(answer) => {
+                Ok(mut v) => match serde_json::from_value::<w::FilesAnswer>(v.clone()) {
+                    Ok(mut answer) => {
+                        if let Some(n) = a.limit {
+                            answer.files.truncate(n as usize);
+                            v["files"] = json!(answer.files);
+                        }
                         let mut text: String =
                             answer.files.iter().map(|p| format!("{p}\n")).collect();
                         if text.is_empty() {
@@ -2408,7 +2437,7 @@ pub fn tools() -> Arc<[Box<dyn Tool<SearchCtx>>]> {
 }
 
 fn search_tools() -> Vec<Box<dyn Tool<SearchCtx>>> {
-    vec![
+    let all: Vec<Box<dyn Tool<SearchCtx>>> = vec![
         Box::new(Search),
         Box::new(FilesTool),
         Box::new(Symbols),
@@ -2423,7 +2452,90 @@ fn search_tools() -> Vec<Box<dyn Tool<SearchCtx>>> {
         Box::new(SymbolAt),
         Box::new(ScopeBasesTool),
         Box::new(Searches),
-    ]
+    ];
+    all.into_iter()
+        .map(|t| Box::new(Capped(t)) as Box<dyn Tool<SearchCtx>>)
+        .collect()
+}
+
+/// A tool whose `limit` over the schema's maximum gives the maximum, and the answer says so.
+struct Capped(Box<dyn Tool<SearchCtx>>);
+
+impl Capped {
+    /// ARGS with the limit no more than the maximum, and the line that says it was cut.
+    fn capped(&self, mut args: Value) -> (Value, Option<String>) {
+        let max = self.0.input_schema()["properties"]["limit"]["maximum"].as_u64();
+        if let (Some(max), Some(n)) = (max, args.get("limit").and_then(Value::as_u64))
+            && n > max
+        {
+            args["limit"] = json!(max);
+            return (
+                args,
+                Some(format!(
+                    "limit {n} is over the maximum {max}: {max} are given\n"
+                )),
+            );
+        }
+        (args, None)
+    }
+}
+
+impl Tool<SearchCtx> for Capped {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn description(&self) -> &str {
+        self.0.description()
+    }
+
+    fn input_schema(&self) -> Value {
+        self.0.input_schema()
+    }
+
+    fn output_schema(&self) -> Option<Value> {
+        self.0.output_schema()
+    }
+
+    fn read_only(&self) -> bool {
+        self.0.read_only()
+    }
+
+    fn always_load(&self) -> bool {
+        self.0.always_load()
+    }
+
+    fn check(&self, args: &Value) -> Result<(), ArgsError> {
+        self.0.check(&self.capped(args.clone()).0)
+    }
+
+    fn call<'a>(&'a self, ctx: &'a SearchCtx, args: Value) -> BoxFuture<'a, ToolResult> {
+        let (args, note) = self.capped(args);
+        Box::pin(async move {
+            let answer = self.0.call(ctx, args).await;
+            match (note, answer) {
+                (Some(note), ToolResult::Ok { text, structured }) => ToolResult::Ok {
+                    text: text + &note,
+                    structured,
+                },
+                (
+                    Some(note),
+                    ToolResult::Rich {
+                        text,
+                        structured,
+                        content,
+                        meta,
+                    },
+                ) => ToolResult::Rich {
+                    text: text + &note,
+                    structured,
+                    content,
+                    meta,
+                },
+                (_, answer) => answer,
+            }
+        })
+    }
 }
 
 /// What `read` asks (`code op=read`): a file's lines, or a symbol, or a handle; never two of them.

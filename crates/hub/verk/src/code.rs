@@ -87,7 +87,11 @@ impl Tool<Ctx> for Code {
     }
 
     fn check(&self, args: &Value) -> Result<(), ArgsError> {
-        parts(args).map(drop)
+        let (op, args) = parts(args)?;
+        if op == HELP {
+            help::asked(&args, &OPS)?;
+        }
+        Ok(())
     }
 
     fn call<'a>(&'a self, ctx: &'a Ctx, args: Value) -> BoxFuture<'a, ToolResult> {
@@ -97,8 +101,13 @@ impl Tool<Ctx> for Code {
                 Err(e) => return ToolResult::Err(e.into()),
             };
             if op == HELP {
+                let only = match help::asked(&args, &OPS) {
+                    Ok(only) => only,
+                    Err(e) => return ToolResult::Err(e.into()),
+                };
                 let mut lines = vec!["code: {op, args}; `*` marks a required argument.".to_owned()];
-                lines.extend(OPS.iter().filter_map(|op| {
+                let asked = OPS.iter().filter(|op| only.is_none_or(|n| n == **op));
+                lines.extend(asked.filter_map(|op| {
                     let schema = ctx.0.hub().code_help(op)?;
                     Some(help::line(op, Writes::None, &schema))
                 }));

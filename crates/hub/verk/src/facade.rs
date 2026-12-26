@@ -148,13 +148,13 @@ impl Facade {
         Ok((body, resolved))
     }
 
-    /// Each op this caller is served, with its arguments.
-    fn help(&self) -> ToolResult {
+    /// Each op this caller is served, with its arguments; ONLY names the one op that was asked about.
+    fn help(&self, only: Option<&str>) -> ToolResult {
         let mut lines = vec![format!(
             "{}: {{op, args}}; `*` marks a required argument.",
             self.tool
         )];
-        for op in &self.ops {
+        for op in self.ops.iter().filter(|o| only.is_none_or(|n| n == **o)) {
             match self.body(op) {
                 Ok((body, resolved)) => {
                     lines.push(help::line(op, resolved.writes, &op_schema(body, &resolved)))
@@ -218,17 +218,6 @@ fn op_schema(body: &dyn Tool<Ctx>, resolved: &Resolved) -> Value {
     schema
 }
 
-/// `op=help` takes no argument.
-fn no_args(args: &Value) -> Result<(), ArgsError> {
-    match args.as_object().and_then(|a| a.keys().next()) {
-        None => Ok(()),
-        Some(key) => Err(ArgsError {
-            path: format!("args.{key}"),
-            message: "unknown key: op=help takes no args".into(),
-        }),
-    }
-}
-
 impl Tool<Ctx> for Facade {
     fn name(&self) -> &str {
         &self.tool
@@ -257,7 +246,7 @@ impl Tool<Ctx> for Facade {
     fn check(&self, args: &Value) -> Result<(), ArgsError> {
         let (op, args) = parts(args)?;
         if op == HELP {
-            return no_args(&args);
+            return help::asked(&args, &self.ops).map(drop);
         }
         let (body, resolved) = self.body(op)?;
         let args = body_args(op, &resolved, args)?;
@@ -274,7 +263,10 @@ impl Tool<Ctx> for Facade {
                 Err(e) => return ToolResult::Err(e.into()),
             };
             if op == HELP {
-                return marked(&self.tool, with_structure(self.help()));
+                return match help::asked(&args, &self.ops) {
+                    Ok(only) => marked(&self.tool, with_structure(self.help(only))),
+                    Err(e) => ToolResult::Err(e.into()),
+                };
             }
             let asked = self.body(op).and_then(|(body, resolved)| {
                 body_args(op, &resolved, args).map(|args| (body, args))
@@ -525,16 +517,16 @@ struct Shared {
 }
 
 impl Tool<Ctx> for Shared {
-    fn always_load(&self) -> bool {
-        self.bodies[self.at].always_load()
-    }
-
     fn name(&self) -> &str {
         self.bodies[self.at].name()
     }
 
     fn read_only(&self) -> bool {
         reads_only(self.name())
+    }
+
+    fn always_load(&self) -> bool {
+        self.bodies[self.at].always_load()
     }
 
     fn description(&self) -> &str {
