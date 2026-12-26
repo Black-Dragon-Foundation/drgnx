@@ -729,7 +729,8 @@ fn forget_ends_a_held_mirror_and_keeps_its_bytes() {
             matches!(
                 s,
                 State::Detached {
-                    why: DetachWhy::Forgot
+                    why: DetachWhy::Forgot,
+                    ..
                 }
             ),
             "{s:?}"
@@ -1045,7 +1046,8 @@ fn a_mirror_whose_file_became_ignored_is_detached_not_rewritten() {
             matches!(
                 s,
                 State::Detached {
-                    why: DetachWhy::Ignored
+                    why: DetachWhy::Ignored,
+                    ..
                 }
             ),
             "{s:?}"
@@ -1127,7 +1129,8 @@ async fn ended_with(f: &Fix, p: &Path, was: &str) {
         matches!(
             s,
             Some(State::Detached {
-                why: DetachWhy::Forgot
+                why: DetachWhy::Forgot,
+                ..
             })
         ),
         "{s:?}"

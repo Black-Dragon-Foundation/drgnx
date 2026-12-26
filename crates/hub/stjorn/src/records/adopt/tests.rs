@@ -594,32 +594,133 @@ fn a_record_newer_than_the_plan_file_is_not_overwritten() {
     })
 }
 
-/// The guard of the rule: a file that was edited after its records were made is taken.
+/// The guard of the rule: a file that was edited after its records were made is taken.  It only adds a line: a file
+/// with no mirror takes no text away from a record.
 #[test]
 fn a_file_newer_than_its_records_is_adopted() {
     saman::block_on_current(async move {
         let f = fixed().await;
         let p = imported(&f).await;
-        let edited = SMALL.replace("Task 2: b", "Task 2: c");
-        eitri::fs::write_async(&p, edited).await.unwrap();
-        let hour = std::time::Duration::from_secs(3600);
+        let edited = SMALL.replace("- [ ] y\n", "- [ ] y\n- [ ] z\n");
+        adopted(&f, "docs/plans/drgnx/w.md", &edited).await;
+        let id = task_id(&f, &p, "2").await;
+        let body = one(&f, "select body from entity where id = ?1", vec![id]).await;
+        assert!(body.contains("- [ ] z"), "{body}");
+    })
+}
+
+/// PATH adopted, or rehearsed when DRY.
+async fn report(f: &Fix, p: &Path, dry: bool) -> AdoptReport {
+    adopt(
+        f.mirrors.lane(),
+        &f.db,
+        &f.root,
+        &[p.to_path_buf()],
+        dry,
+        false,
+    )
+    .await
+    .unwrap()
+}
+
+/// The plan SMALL adopted, task 1 then done in the records and the mirror rendered: its path and the text the file had.
+async fn moved_on(f: &Fix) -> (PathBuf, String) {
+    let p = adopted(f, "docs/plans/drgnx/w.md", SMALL).await;
+    let first = eitri::fs::read_to_string_async(&p).await.unwrap();
+    set_status(f, &p, "1", "done").await;
+    crate::records::mirror::records_changed(f.mirrors.lane(), &f.db, &p)
+        .await
+        .unwrap();
+    assert_ne!(eitri::fs::read_to_string_async(&p).await.unwrap(), first);
+    (p, first)
+}
+
+/// The mirror's own path holds an earlier render; adopt does not go around it.
+#[test]
+fn an_old_text_of_a_live_mirror_is_not_taken_back() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let (p, first) = moved_on(&f).await;
+        eitri::fs::write_async(&p, first.clone()).await.unwrap();
+        left_alone(&f, &p, &first, "", "a mirror already").await;
+        assert_eq!(status(&f, &p, "1").await, "done");
+    })
+}
+
+#[test]
+fn an_ended_mirrors_own_text_does_not_take_the_records_back() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let (p, first) = moved_on(&f).await;
+        let why = crate::records::mirror::DetachWhy::Forgot;
+        crate::records::mirror::forget(f.mirrors.lane(), &f.db, &p, why)
+            .await
+            .unwrap();
+        eitri::fs::write_async(&p, first.clone()).await.unwrap();
+        let r = report(&f, &p, false).await;
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert!(r.adopted[0].updated.is_empty(), "{:?}", r.adopted);
+        assert_eq!(status(&f, &p, "1").await, "done");
+        assert_ne!(eitri::fs::read_to_string_async(&p).await.unwrap(), first);
+    })
+}
+
+/// With no mirror, only the file's time says that it is newer: it takes no state from a record.
+#[test]
+fn a_file_that_was_never_a_mirror_takes_no_state_from_a_record() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = imported(&f).await;
+        set_status(&f, &p, "1", "done").await;
+        let edited = SMALL.replace("- [ ] x\n", "- [ ] x\n- [ ] w\n");
+        eitri::fs::write_async(&p, edited.clone()).await.unwrap();
         let later = eitri::fs::metadata_async(&p)
             .await
             .unwrap()
             .modified()
             .unwrap()
-            + hour;
+            + std::time::Duration::from_secs(3600);
         eitri::open_existing_async(&p)
             .await
             .map_err(std::io::Error::from)
             .unwrap()
             .set_modified(later)
             .unwrap();
-        adopted(
+        let id = task_id(&f, &p, "1").await;
+        left_alone(
             &f,
-            "docs/plans/drgnx/w.md",
-            &SMALL.replace("Task 2: b", "Task 2: c"),
+            &p,
+            &edited,
+            &id,
+            "would change their state or lose text",
         )
         .await;
+        assert_eq!(status(&f, &p, "1").await, "done");
+    })
+}
+
+/// A dry run does all that the real run does and then takes it back: it names the same records and the same effects,
+/// and leaves the file, the records and the mirrors as they were.
+#[test]
+fn a_dry_run_reports_what_the_real_run_does_and_writes_nothing() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let text = "# B\n\n### Task 1: a\n\n**Status:** blocked — needs the key\n\n- [ ] x\n";
+        let p = put(&f, "docs/plans/drgnx/b.md", text).await;
+        let dry = report(&f, &p, true).await;
+        assert_eq!(eitri::fs::read_to_string_async(&p).await.unwrap(), text);
+        let records = "select cast(count(*) as text) from entity where kind = 'task'";
+        assert_eq!(one(&f, records, Vec::new()).await, "0");
+        assert!(
+            crate::records::mirror::state(&f.db, &p)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let real = report(&f, &p, false).await;
+        assert!(real.problems.is_empty(), "{:?}", real.problems);
+        assert_eq!(dry.adopted[0].created, real.adopted[0].created);
+        assert_eq!(dry.adopted[0].effects, real.adopted[0].effects);
+        assert!(!real.adopted[0].effects.is_empty(), "{:?}", real.adopted);
     })
 }

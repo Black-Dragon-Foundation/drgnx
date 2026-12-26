@@ -14,7 +14,7 @@ use saga::import::{self, GraphOp};
 use saga::user_only::same_user_only;
 use saga::view::{self, ViewModel};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use urdr::graph::entity::Home;
@@ -164,6 +164,59 @@ pub(super) struct Foreseen {
     pub deleted: Vec<String>,
     /// Records that the file would change or retire, and that changed after it: its text is the older one.
     pub newer: Vec<String>,
+    /// Records whose state the file would change, or of whose title or text it would lose a line: what a file that has
+    /// no mirror may not do, because only its time says which of the two is newer.
+    pub takes: Vec<String>,
+}
+
+/// Why the records of FORESEEN keep a file that has no mirror, nor had one, from being adopted; none when nothing does.
+pub(super) fn would_take(f: &Foreseen) -> Option<String> {
+    (!f.takes.is_empty()).then(|| {
+        format!(
+            "left out: the records {} would change their state or lose text, and the file was never their mirror, so \
+             only its time says that it is newer",
+            f.takes.join(", ")
+        )
+    })
+}
+
+/// Whether TEXT lacks a line of WAS; blank lines and spaces at the end of a line are no text.
+pub(super) fn loses_lines(was: &str, text: &str) -> bool {
+    let mut have: HashMap<&str, usize> = HashMap::new();
+    for line in text.lines() {
+        *have.entry(line.trim_end()).or_default() += 1;
+    }
+    was.lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty())
+        .any(|line| match have.get_mut(line) {
+            Some(n) if *n > 0 => {
+                *n -= 1;
+                false
+            }
+            _ => true,
+        })
+}
+
+/// Whether making the record E what OP says changes its state, or loses its title or a line of its text.
+fn takes_from(e: &entity::Ent, op: &GraphOp) -> bool {
+    let state = match op.kind {
+        "task" => {
+            let word = word_of(op).0;
+            let kept = e
+                .data
+                .pointer("/records/status_word")
+                .and_then(Value::as_str);
+            let is = norn::lifecycle::task::of_ent(e)
+                .map(|s| s.word() != word && kept != Some(word.as_str()));
+            is.unwrap_or(true)
+        }
+        "plan" => op.status.is_some() && e.status != op.status,
+        _ => e.status != op.status,
+    };
+    state
+        || (e.title.is_some() && e.title != op.title)
+        || loses_lines(e.body.as_deref().unwrap_or(""), &op.body)
 }
 
 /// Why the records of FORESEEN keep its file from being adopted; none when nothing does.
@@ -234,7 +287,18 @@ pub(super) async fn foresee(
                 }
             };
             if changed_after(c, n, since)? {
-                out.newer.push(id);
+                out.newer.push(id.clone());
+            }
+            // a record that is retired loses its text
+            let takes = match entity::by_id(c, &id)? {
+                Some(e) => ops
+                    .iter()
+                    .find(|o| o.id == id)
+                    .is_none_or(|op| takes_from(&e, op)),
+                None => false,
+            };
+            if takes {
+                out.takes.push(id);
             }
         }
         Ok(out)
@@ -308,10 +372,7 @@ pub(super) async fn apply_or_rehearse(
         home_shown(db, file).await?
     };
     let act = move |tx: &mut urdr::graph::Tx<'_>| -> Result<_, CoordError> {
-        let acts = diff(tx.sql(), &ops, &data)?;
-        let (acts, refused) = screen(tx.sql(), acts, &ops, class)?;
-        let done = apply_acts(acts, &ops, &data, Some((&mut *tx, home)))?;
-        link_structure(tx, &ops)?;
+        let (done, refused) = apply_in(tx, &ops, &data, class, home)?;
         Ok((tx.id(), done, refused))
     };
     let (tx, done, refused) = if keep {
@@ -327,6 +388,42 @@ pub(super) async fn apply_or_rehearse(
         retired: done.retired,
         refused,
     })
+}
+
+/// The graph made to hold OPS (with DATA per op), as far as CLASS may, in TX; the pieces made are of HOME.
+pub(super) fn apply_in(
+    tx: &mut WTx<'_>,
+    ops: &[GraphOp],
+    data: &[Value],
+    class: Class,
+    home: Home,
+) -> Result<(Done, Refused), CoordError> {
+    let acts = diff(tx.sql(), ops, data)?;
+    let (acts, refused) = screen(tx.sql(), acts, ops, class)?;
+    let done = apply_acts(acts, ops, data, Some((&mut *tx, home)))?;
+    link_structure(tx, ops)?;
+    Ok((done, refused))
+}
+
+/// What [`apply_in`] needs of TEXT, the file of KIND at FILE, and is read before the write: its pieces, their data and
+/// their home.  Without KEEP nothing is written, a repository that the table does not hold included.
+pub(super) async fn prepare(
+    db: &CoordDb,
+    file: &Path,
+    kind: RecordKind,
+    text: &str,
+    keep: bool,
+) -> villa::Result<(Vec<GraphOp>, Vec<Value>, Home)> {
+    let live = super::pieces(db, file).await.map_err(villa_of)?;
+    let ops = ops_of(kind, file, text, &live)?;
+    let data = pieces_data(&ops, &live, file, kind);
+    // git reads the checkout: before the write, never under the writer
+    let home = if keep {
+        home_of(db, file).await?
+    } else {
+        home_shown(db, file).await?
+    };
+    Ok((ops, data, home))
 }
 
 /// The home that the folder of FILE shows by itself, with nothing written.

@@ -131,6 +131,27 @@ fn adopting_the_research_fixture_rerenders_each_and_the_survey_gives_41_sources(
 }
 
 #[test]
+fn a_dry_run_of_a_research_names_its_sources_and_findings() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = put(&f, "docs/research/drgnx/2026-11-28-a.md", RESEARCH_A).await;
+        let mut runs = Vec::new();
+        for dry in [true, false] {
+            let lane = f.mirrors.lane();
+            let paths = std::slice::from_ref(&p);
+            let r = adopt(lane, &f.db, &f.root, paths, dry, false)
+                .await
+                .unwrap();
+            assert!(r.problems.is_empty(), "{:?}", r.problems);
+            runs.push(r.adopted[0].created.clone());
+        }
+        // the research, its 3 sources and 2 findings
+        assert_eq!(runs[1].len(), 6, "{:?}", runs[1]);
+        assert_eq!(runs[0], runs[1]);
+    })
+}
+
+#[test]
 fn two_research_records_citing_one_url_share_one_source() {
     saman::block_on_current(async move {
         let f = fixed().await;
@@ -325,11 +346,14 @@ fn a_memory_mirror_an_older_hub_made_is_ended_and_its_file_kept() {
         let live = super::super::mirror::live(&f.db).await.unwrap();
         assert!(!live.contains(&p), "{live:?}");
         for path in [&p, &index] {
-            assert_eq!(
-                super::super::mirror::state(&f.db, path).await.unwrap(),
-                Some(super::super::mirror::State::Detached {
-                    why: super::super::mirror::DetachWhy::RecordOnly
-                }),
+            assert!(
+                matches!(
+                    super::super::mirror::state(&f.db, path).await.unwrap(),
+                    Some(super::super::mirror::State::Detached {
+                        why: super::super::mirror::DetachWhy::RecordOnly,
+                        ..
+                    })
+                ),
                 "{path:?}"
             );
         }

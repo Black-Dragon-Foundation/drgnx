@@ -187,8 +187,13 @@ pub enum State {
         edit: i64,
         base: Base,
     },
-    /// No longer a mirror.
-    Detached { why: DetachWhy },
+    /// No longer a mirror.  RENDERS are the texts that the hub wrote into the file while it was one: a file that holds
+    /// one of them says nothing that the records do not know.
+    Detached {
+        why: DetachWhy,
+        #[serde(default)]
+        renders: Vec<Digest>,
+    },
 }
 
 impl State {
@@ -232,6 +237,28 @@ impl State {
             }
             State::Held { base, .. } => of(base),
             State::Detached { .. } => Vec::new(),
+        }
+    }
+
+    /// A mirror ended for WHY; [`put`] gives it the renders of the state before.
+    fn ended(why: DetachWhy) -> State {
+        State::Detached {
+            why,
+            renders: Vec::new(),
+        }
+    }
+
+    /// The texts that the hub wrote into the file, as far as the state says.
+    fn renders(&self) -> Vec<Digest> {
+        match self {
+            State::Rendering { target, base, .. } => {
+                [base.renders.as_slice(), std::slice::from_ref(target)].concat()
+            }
+            State::Clean {
+                rendered, renders, ..
+            } => [renders.as_slice(), std::slice::from_ref(rendered)].concat(),
+            State::Applying { base, .. } | State::Held { base, .. } => base.renders.clone(),
+            State::Detached { renders, .. } => renders.clone(),
         }
     }
 
@@ -613,6 +640,12 @@ fn put(tx: &mut WTx<'_>, path: &Path, event: &'static str, to: &State) -> Result
         && was.displacing().is_none()
     {
         set_edit_kind(tx, *edit, "discarded")?;
+    }
+    // a mirror that ends keeps what the hub wrote into its file
+    if let State::Detached { renders, .. } = &mut to
+        && renders.is_empty()
+    {
+        *renders = before.as_ref().map(State::renders).unwrap_or_default();
     }
     let to = &to;
     let data = to_row(to).map_err(json_err)?;
@@ -1054,6 +1087,7 @@ fn begin_render(
             event,
             &State::Detached {
                 why: DetachWhy::Ignored,
+                renders: Vec::new(),
             },
         )?;
         return Ok(None);
@@ -1067,7 +1101,7 @@ fn begin_render(
         .is_some_and(|d| *d != view::digest(""));
     if event != "adopt" && had_text && stamps.is_empty() && row.record_kind().is_some() {
         let why = DetachWhy::Forgot;
-        put(tx, &row.path, event, &State::Detached { why })?;
+        put(tx, &row.path, event, &State::ended(why))?;
         return Ok(None);
     }
     if base.on_disk.as_ref() == Some(&target) {
@@ -1913,7 +1947,7 @@ pub async fn forget(
         let p = path.clone();
         db.write(hub_meta(), move |tx| {
             if row_of(tx.sql(), &p)?.is_some_and(|r| !matches!(r.state, State::Detached { .. })) {
-                put(tx, &p, "forget", &State::Detached { why })?;
+                put(tx, &p, "forget", &State::ended(why))?;
             }
             Ok(())
         })
@@ -2027,7 +2061,7 @@ async fn end_denied(db: &CoordDb, deny: Arc<DenyList>) -> villa::Result<Ended> {
                 .execute("delete from mirror_edit where path = ?1", [shown(&path)])?;
             if is_live {
                 let why = DetachWhy::Forgot;
-                put(tx, &path, "forget", &State::Detached { why })?;
+                put(tx, &path, "forget", &State::ended(why))?;
             }
             Ok(())
         })
@@ -2162,14 +2196,13 @@ fn attach_row(
         (shown(p), &head, &kind, &root, now()),
     )?;
     // a fresh row is `none` until its first move; a detached one stays detached until it
+    let renders = was.map(|r| r.state.renders()).unwrap_or_default();
     let row = Row {
         path: p.to_path_buf(),
         head,
         kind,
         root,
-        state: State::Detached {
-            why: DetachWhy::Forgot,
-        },
+        state: State::ended(DetachWhy::Forgot),
     };
     begin_render(
         b,
@@ -2180,7 +2213,7 @@ fn attach_row(
         Base {
             on_disk: now_disk,
             stamps: BTreeMap::new(),
-            renders: Vec::new(),
+            renders,
         },
     )
 }
@@ -2235,6 +2268,62 @@ async fn created<T: Send + 'static>(
         None => clear_if_clean(lane, db, path).await?,
     }
     Ok((now_state(db, path).await?, t))
+}
+
+/// [`create`] for an adoption: what IMPORT writes and the mirror of PATH in one transaction (META), or, without KEEP,
+/// that transaction rolled back, so a dry run does all that the real run does.  IMPORT answers the head of the file's
+/// records (none: no mirror).  The text that the file gets (none: it holds it already), what IMPORT answered, and
+/// whether the file was written: the records and the mirror stand also when it was not.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn adopt_in<T: Send + 'static>(
+    lane: &MirrorLane,
+    db: &CoordDb,
+    path: &Path,
+    kind: &str,
+    root: Option<&Path>,
+    meta: TxMeta,
+    keep: bool,
+    import: impl FnOnce(&mut WTx<'_>) -> Result<(Option<String>, T), CoordError> + Send + 'static,
+) -> villa::Result<(Option<String>, T, villa::Result<()>)> {
+    let (l, db, path) = (lane.clone(), db.clone(), path.to_path_buf());
+    let (kind, root) = (kind.to_owned(), root.map(Path::to_path_buf));
+    lane.turn(async move {
+        // asked again here: the list may have changed since the file was read
+        if let Some(why) = l.refusal(&path).await? {
+            return Err(villa::Error::refused(why));
+        }
+        let now_disk = disk_now(&path).await?.map(|t| view::digest(&t));
+        let p = path.clone();
+        let root = root.map(|r| r.to_string_lossy().into_owned());
+        let act = move |tx: &mut WTx<'_>| {
+            if row_of(tx.sql(), &p)?.is_some_and(|r| !matches!(r.state, State::Detached { .. })) {
+                return Err(CoordError::Refused(format!(
+                    "{} became a mirror meanwhile",
+                    p.display()
+                )));
+            }
+            let (head, t) = import(tx)?;
+            let mirrored = head.is_some();
+            let text = match head {
+                Some(head) => with_token(|b| attach_row(b, tx, &p, head, kind, root, now_disk))?,
+                None => None,
+            };
+            Ok((text, mirrored, t))
+        };
+        let (text, mirrored, t) = if keep {
+            db.write(meta, act).await
+        } else {
+            db.rehearse(meta, act).await
+        }
+        .map_err(coord)?;
+        let written = match &text {
+            Some(text) if keep => write_render(&l, &db, &path, text.clone()).await,
+            None if keep && mirrored => clear_if_clean(&l, &db, &path).await,
+            _ => Ok(()),
+        };
+        Ok((text, t, written))
+    })
+    .await
 }
 
 /// The root a mirror at PATH was adopted under (none: not known).
