@@ -7,7 +7,12 @@
 //!   loaded once for all of them, and a disk that hangs holds one thread.
 //! - **The stamps are taken before the load.** A save while the list is loaded has another stamp than the one that is kept,
 //!   so the next look loads again.
-//! - **No answer is a refusal**, never the list before: a look that fails, and one that takes longer than [`LOOK_WITHIN`].
+//!   A file that the disk did not give keeps no stamp: the next look reads it again.
+//! - **No answer is a refusal**, never the list before: a look that fails, and one that takes longer than [`LOOK_WITHIN`]. The
+//!   list stays the same one, so an answer that comes later is no change of it, but whoever was refused hears of it
+//!   ([`SharedDeny::words`]).
+//! - **A list grows old.** What a list let through may leave, or stay on a disk, only while that list is still the one of the
+//!   user's files: [`SharedDeny::stands`] looks for that, and never takes the look of the question that runs.
 //! - **The process of the search has no files.** Its look is a question to its hub, which looks at the files.
 
 use std::path::{Path, PathBuf};
@@ -21,9 +26,14 @@ use tokio::sync::watch;
 use super::{ALLOW_FILE, DENY_FILE, DenyList, Held, InForce, NoList, SharedDeny};
 use crate::privacy::Stamp;
 
-/// The longest wait of a door for its look. A look is two `stat` calls, and a load of two small files when they changed: far
-/// under a second also on a busy disk. The wait is longer than that, so a slow disk refuses no question, and it is short
+/// The longest that one look at the files takes. A look is two `stat` calls, and a load of two small files when they changed:
+/// far under a second also on a busy disk. The limit is longer than that, so a slow disk refuses no question, and it is short
 /// enough that a person or an agent gets the refusal, with its reason, before its own call ends.
+///
+/// A question waits for at most two looks: the one that runs when it comes, and its own. Each of the two has the limit for
+/// itself (the first from the time of the question, its own from its begin), so no question is refused because looks that were
+/// in time came one after the other. A look of the search's process is a question to the hub, so its limit is the time of two
+/// looks ([`Origin::limit`]).
 pub const LOOK_WITHIN: Duration = Duration::from_secs(5);
 
 /// The hub's answer to the look of its search's process.
@@ -41,6 +51,36 @@ pub(super) enum Origin {
     Hub(AskHub),
 }
 
+impl Origin {
+    /// The longest that one look takes.
+    fn limit(&self) -> Duration {
+        match self {
+            #[cfg(any(test, feature = "test-hooks"))]
+            Origin::Given => LOOK_WITHIN,
+            Origin::Files(_) => LOOK_WITHIN,
+            Origin::Hub(_) => 2 * LOOK_WITHIN,
+        }
+    }
+}
+
+/// Why something that a list let through may not leave any more ([`SharedDeny::stands`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Moved {
+    /// Another list is in force.
+    Another,
+    /// There is no list now.
+    NoList(NoList),
+}
+
+impl std::fmt::Display for Moved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Moved::Another => f.write_str("the deny-list changed meanwhile"),
+            Moved::NoList(why) => why.fmt(f),
+        }
+    }
+}
+
 impl std::fmt::Debug for Origin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -56,7 +96,8 @@ impl std::fmt::Debug for Origin {
 pub(super) struct Files {
     home: PathBuf,
     config_dir: PathBuf,
-    /// The stamps that the list in force was loaded from. Written by the one look that runs.
+    /// The stamps that the list in force was loaded from; none when the disk did not give a file. Written by the one look
+    /// that runs.
     from: Mutex<Option<Stamps>>,
     #[cfg(any(test, feature = "test-hooks"))]
     hook: Mutex<Option<Hook>>,
@@ -104,13 +145,15 @@ impl Files {
         !now.contains(&Seen::Unknown) && saman::lock(&self.from).as_ref() == Some(now)
     }
 
-    fn read(&self, b: &saman::Blocking) -> DenyList {
+    /// The files read, and the stamps NOW, which were taken before, kept when both were given.
+    fn read(&self, b: &saman::Blocking, now: Stamps) -> Arc<DenyList> {
         #[cfg(any(test, feature = "test-hooks"))]
         self.hook(b, Step::Load);
-        let list = DenyList::read(b, &self.home, &self.config_dir);
+        let loaded = DenyList::read(b, &self.home, &self.config_dir);
         #[cfg(any(test, feature = "test-hooks"))]
         self.hook(b, Step::Loaded);
-        list
+        *saman::lock(&self.from) = (!loaded.unread).then_some(now);
+        Arc::new(loaded.list)
     }
 }
 
@@ -126,9 +169,11 @@ pub(super) struct Turns {
     refused: bool,
 }
 
-/// What the last look that ended says.
+/// How far the looks are, and what the last one that ended says.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Done {
+    /// The look of this question, and of each one before it, has begun.
+    begun: u64,
     /// It is the look of this question and of each one before it.
     upto: u64,
     /// Why it gives no list.
@@ -149,6 +194,7 @@ impl Drop for Run {
         let mut turns = saman::lock(&self.deny.0.turns);
         turns.running = false;
         self.deny.0.done.send_replace(Done {
+            begun: turns.asked,
             upto: turns.asked,
             failed: Some("the look ended before it had an answer".to_owned()),
         });
@@ -162,6 +208,7 @@ impl Run {
                 let mut turns = saman::lock(&self.deny.0.turns);
                 (turns.asked, std::mem::take(&mut turns.again))
             };
+            self.deny.0.done.send_modify(|done| done.begun = upto);
             let failed = self.deny.look_once(again).await.err();
             self.deny.ended(upto, failed);
             let mut turns = saman::lock(&self.deny.0.turns);
@@ -180,8 +227,7 @@ impl SharedDeny {
         let files = Files::new(home, config_dir);
         // before the read: a save while it runs is another stamp for the first look
         let from = files.stamps(b);
-        let held = Held::Told(InForce::of(Arc::new(files.read(b))));
-        *saman::lock(&files.from) = Some(from);
+        let held = Held::Told(InForce::of(files.read(b, from)));
         SharedDeny::holding(held, Origin::Files(files))
     }
 
@@ -190,9 +236,21 @@ impl SharedDeny {
         SharedDeny::holding(Held::NotTold, Origin::Hub(ask))
     }
 
-    /// The list that the user's files say now, for one question of a door. The answer comes in [`LOOK_WITHIN`].
+    /// The list that the user's files say now, for one question of a door. How long that takes: [`LOOK_WITHIN`].
     pub async fn look(&self) -> Looked {
         self.ask(false).await
+    }
+
+    /// Whether JUDGED, the list of an earlier look, is still what the user's files say: what it let through may leave then, or
+    /// stay where it was written. It is asked right before a text is sent, and right after a file or a record was written.
+    /// Always a look of its own: the caller's list is as old as the work that it did under it.
+    pub async fn stands(&self, judged: &Arc<DenyList>) -> Result<(), Moved> {
+        let now = self.look().await.search().map_err(Moved::NoList)?;
+        if Arc::ptr_eq(&now, judged) {
+            Ok(())
+        } else {
+            Err(Moved::Another)
+        }
     }
 
     /// [`SharedDeny::look`] that reads the files again, also when they did not change: what they name can have moved (a link,
@@ -217,18 +275,18 @@ impl SharedDeny {
         if matches!(self.0.origin, Origin::Given) {
             return self.in_memory(None);
         }
-        let mut done = self.0.done.subscribe();
         let mine = self.turn(again);
-        let answer = async {
-            match done.wait_for(|done| done.upto >= mine).await {
-                Ok(done) => done.failed.clone(),
-                Err(_) => Some("the look ended before it had an answer".to_owned()),
+        // the look that runs now, then the one of this question
+        let mut failed = None;
+        for step in [
+            (|done, mine| done.begun >= mine) as fn(&Done, u64) -> bool,
+            |done, mine| done.upto >= mine,
+        ] {
+            failed = self.wait(mine, step).await;
+            if failed.is_some() {
+                break;
             }
-        };
-        // timer: deadline — a disk or a link that hangs says nothing, and a door must not wait for it without end
-        let mut failed = stund::within(LOOK_WITHIN, answer)
-            .await
-            .unwrap_or_else(|over| Some(format!("there was no answer: {over}")));
+        }
         if failed.is_some() {
             let mut turns = saman::lock(&self.0.turns);
             let last = self.0.done.borrow();
@@ -241,18 +299,42 @@ impl SharedDeny {
         self.in_memory(failed)
     }
 
-    /// The look for each question UPTO that one has ended, and it FAILED for a reason or gave an answer. With the first answer
-    /// after a refusal, whoever was refused hears of the list as of a new one, and tries again: the move of a mirror waits
-    /// for that. (The generation of a process is its hub's, so only the hub counts it up.)
-    fn ended(&self, upto: u64, failed: Option<String>) {
-        let refused = {
-            let mut turns = saman::lock(&self.0.turns);
-            let refused = failed.is_none() && std::mem::take(&mut turns.refused);
-            self.0.done.send_replace(Done { upto, failed });
-            refused
+    /// Waits for at most one look until question MINE is at STEP, and says why it failed (none: it did not, so far).
+    async fn wait(&self, mine: u64, step: fn(&Done, u64) -> bool) -> Option<String> {
+        let mut done = self.0.done.subscribe();
+        let there = async {
+            match done.wait_for(|done| step(done, mine)).await {
+                // of another question while the look of this one runs
+                Ok(done) if done.upto < mine => None,
+                Ok(done) => done.failed.clone(),
+                Err(_) => Some("the look ended before it had an answer".to_owned()),
+            }
         };
-        if refused && matches!(self.0.origin, Origin::Files(_)) {
-            self.change(|_| true);
+        // timer: deadline — a disk or a link that hangs says nothing, and a door must not wait for it without end
+        stund::within(self.0.origin.limit(), there)
+            .await
+            .unwrap_or_else(|over| Some(format!("there was no answer: {over}")))
+    }
+
+    /// The look for each question UPTO that one has ended, and it FAILED for a reason or gave an answer.
+    fn ended(&self, upto: u64, failed: Option<String>) {
+        let answer = failed.is_none();
+        self.0.done.send_replace(Done {
+            begun: upto,
+            upto,
+            failed,
+        });
+        if answer {
+            self.answers_again();
+        }
+    }
+
+    /// There is an answer. When a door was refused before it, whoever was refused hears of it and tries again
+    /// ([`SharedDeny::words`]): the move of a mirror waits for that. The list is no other one by it.
+    pub(super) fn answers_again(&self) {
+        let refused = std::mem::take(&mut saman::lock(&self.0.turns).refused);
+        if refused {
+            self.0.words.send_modify(|n| *n += 1);
         }
     }
 
@@ -304,8 +386,7 @@ impl SharedDeny {
         // before the read: a save while it runs is another stamp for the next look
         let from = files.stamps(b);
         if again || !files.same(&from) {
-            self.put(Arc::new(files.read(b)));
-            *saman::lock(&files.from) = Some(from);
+            self.put(files.read(b, from));
         }
     }
 
@@ -339,6 +420,15 @@ impl SharedDeny {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn held(&self) -> Looked {
         self.in_memory(None)
+    }
+
+    /// The list that is known, when it is another one than WAS: with no look, so only to take out what it denies, never to
+    /// let something in.
+    pub fn other_than(&self, was: &Arc<DenyList>) -> Option<Arc<DenyList>> {
+        match &*saman::lock(&self.0.held) {
+            Held::Told(held) => (!Arc::ptr_eq(&held.now, was)).then(|| held.now.clone()),
+            Held::NotTold | Held::Over(_) => None,
+        }
     }
 
     /// Whether LIST, which a look gave, is still the one that says all that the user keeps out. For the end of an answer:
@@ -478,6 +568,16 @@ impl SharedDeny {
     /// A list that a test gives, with no files behind it.
     pub fn new(list: impl Into<Arc<DenyList>>) -> SharedDeny {
         SharedDeny::holding(Held::Told(InForce::of(list.into())), Origin::Given)
+    }
+
+    /// The one of a user with neither file and no notes, for a test in which the list keeps nothing out.
+    pub fn empty() -> SharedDeny {
+        SharedDeny::new(DenyList {
+            broken: None,
+            missing: true,
+            closed: false,
+            ..DenyList::unknown(&NoList::NotTold)
+        })
     }
 
     /// The one of a search's process whose hub is the test.

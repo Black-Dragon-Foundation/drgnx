@@ -218,18 +218,22 @@ fn questions_at_the_same_time_make_one_load() {
 }
 
 /// Pattern D. A disk that hangs gives no list, and not the list before. The look that hung ends later, and whoever was refused
-/// hears that there is an answer again.
+/// hears that there is an answer again. The files say what they said, so the list is the same one: nothing that was made under
+/// it is made again.
 #[test]
 fn a_look_that_hangs_is_a_refusal_and_its_end_is_an_event() {
     run(async |b| {
         let f = Fx::new(b);
         let deny = SharedDeny::load(b, &f.home, &f.config);
+        let was = deny.look().await;
         let clock = stund::Manual::default();
         let _on = clock.on_this_thread();
         let (comes, go, _) = held_at(&deny, Step::Stamps);
         let mut asked = Box::pin(deny.look());
         begun(&mut asked).await;
         word(comes).await;
+        // its look runs, and the limit of it counts from here
+        begun(&mut asked).await;
         clock.advance(LOOK_WITHIN - Duration::from_millis(1));
         begun(&mut asked).await;
         clock.advance(Duration::from_millis(1));
@@ -242,10 +246,138 @@ fn a_look_that_hangs_is_a_refusal_and_its_end_is_an_event() {
         assert!(looked.after().door().closed().is_some());
         assert!(looked.after().last_whole().refusal(b, &f.at("a")).is_some());
 
-        let mut changes = deny.changes();
+        let (mut words, changes) = (deny.words(), deny.changes());
         go.send(()).unwrap();
-        changes.changed().await.unwrap();
-        assert_eq!(f.out(b, &deny.look().await), [""; 0]);
+        words.changed().await.unwrap();
+        let now = deny.look().await;
+        assert_eq!(f.out(b, &now), [""; 0]);
+        assert!(!changes.has_changed().unwrap(), "the list says the same");
+        assert_eq!(now.generation(), was.generation());
+        assert!(Arc::ptr_eq(&now.now(), &was.now()));
+        assert!(!words.has_changed().unwrap(), "one word for one refusal");
+    });
+}
+
+/// Pattern D. A look takes almost its whole limit, and a question comes as it begins: the question waits for that look and
+/// for its own one, which takes as long. Both were in time, so no question is refused.
+#[test]
+fn a_question_is_not_refused_because_two_looks_were_slow() {
+    run(async |b| {
+        let f = Fx::new(b);
+        let deny = SharedDeny::load(b, &f.home, &f.config);
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let (came, comes) = mpsc::channel();
+        let (go, goes) = mpsc::channel();
+        let (goes, comes) = (Mutex::new(goes), Arc::new(Mutex::new(comes)));
+        deny.at_each_step(move |b, step| {
+            if step == Step::Stamps {
+                came.send(()).unwrap();
+                saman::recv_timeout(b, &saman::lock(&goes), LIMIT).unwrap();
+            }
+        });
+        let look_begins = async || {
+            let comes = comes.clone();
+            let come = saman::spawn_blocking("test-word", move |b| {
+                saman::recv_timeout(b, &saman::lock(&comes), LIMIT).expect("a look begins");
+            });
+            come.await.unwrap();
+        };
+        let almost = LOOK_WITHIN - Duration::from_millis(1);
+
+        let mut first = Box::pin(deny.look());
+        begun(&mut first).await;
+        look_begins().await;
+        begun(&mut first).await;
+        let mut second = Box::pin(deny.look());
+        begun(&mut second).await;
+        clock.advance(almost);
+        begun(&mut second).await;
+        go.send(()).unwrap();
+        assert_eq!(first.await.failed(), None);
+        look_begins().await;
+        begun(&mut second).await;
+        clock.advance(almost);
+        begun(&mut second).await;
+        go.send(()).unwrap();
+        assert_eq!(second.await.failed(), None);
+    });
+}
+
+/// Pattern D. The disk does not give the deny file at one read (its folder is away for that moment), and the file itself does
+/// not change. The next question has it: the stamps of a file that was not read are not those of the list.
+#[test]
+fn a_file_that_was_not_read_is_read_at_the_next_question() {
+    run(async |b| {
+        let f = Fx::new(b);
+        let deny = SharedDeny::load(b, &f.home, &f.config);
+        f.denies(b, &["a"]);
+        away_for_one_read(&deny, &f.config);
+        assert!(deny.look().await.search().is_err(), "it was not read");
+        assert_eq!(f.out(b, &deny.look().await), ["a"]);
+        assert!(deny.look().await.search().is_ok());
+    });
+}
+
+/// Pattern D. The same for the file of the opt-ins, while the deny file was read.
+#[test]
+fn an_opt_in_file_that_was_not_read_is_read_at_the_next_question() {
+    run(async |b| {
+        let f = Fx::new(b);
+        let deny = SharedDeny::load(b, &f.home, &f.config);
+        let (org, sub) = (f.at("org"), f.config.join("sub"));
+        for folder in [&org, &sub] {
+            eitri::fs::create_dir_all(b, folder).unwrap();
+        }
+        let note = org.join("reading.org");
+        eitri::replace_file(b, &note, b"fixture\n").unwrap();
+        let text = json!({"version": 1, "paths": [note]}).to_string();
+        eitri::replace_file(b, &sub.join("allow"), text.as_bytes()).unwrap();
+        eitri::fs::symlink(b, sub.join("allow"), f.config.join(ALLOW_FILE)).unwrap();
+        away_for_one_read(&deny, &sub);
+        let opened = async || {
+            let list = deny.look().await.search().unwrap();
+            list.refusal(b, &note).is_none()
+        };
+        assert!(!opened().await, "it was not read, so it opens nothing");
+        assert!(opened().await);
+    });
+}
+
+/// At the next load of DENY the folder AT is away (a file has its name) until the load has ended.
+fn away_for_one_read(deny: &SharedDeny, at: &Path) {
+    let (at, aside) = (at.to_path_buf(), at.with_extension("aside"));
+    let times = AtomicUsize::new(0);
+    deny.at_each_step(move |b, step| match step {
+        Step::Load if times.fetch_add(1, Ordering::SeqCst) == 0 => {
+            eitri::fs::rename(b, &at, &aside).unwrap();
+            eitri::fs::write(b, &at, "").unwrap();
+        }
+        Step::Loaded if eitri::fs::present(b, &aside) => {
+            eitri::fs::remove_file(b, &at).unwrap();
+            eitri::fs::rename(b, &aside, &at).unwrap();
+        }
+        _ => {}
+    });
+}
+
+/// Pattern D. What was judged under a list leaves only while that list is what the user's files say.
+#[test]
+fn a_list_stands_until_the_user_saves_another_one() {
+    run(async |b| {
+        let f = Fx::new(b);
+        let deny = SharedDeny::load(b, &f.home, &f.config);
+        let judged = deny.look().await.now();
+        assert_eq!(deny.stands(&judged).await, Ok(()));
+        f.denies(b, &["a"]);
+        assert_eq!(deny.stands(&judged).await, Err(Moved::Another));
+        let judged = deny.look().await.now();
+        assert_eq!(deny.stands(&judged).await, Ok(()));
+        save(b, &f.config, "{");
+        assert!(matches!(
+            deny.stands(&judged).await,
+            Err(Moved::NoList(NoList::Broken(_)))
+        ));
     });
 }
 
@@ -340,12 +472,59 @@ fn a_process_whose_hub_does_not_answer_has_no_list() {
 
         let clock = stund::Manual::default();
         let _on = clock.on_this_thread();
-        let silent = SharedDeny::of_hub(Box::new(|_| Box::pin(std::future::pending())));
+        let heard = Arc::new(tokio::sync::Notify::new());
+        let hears = heard.clone();
+        let silent = SharedDeny::of_hub(Box::new(move |_| {
+            hears.notify_one();
+            Box::pin(std::future::pending())
+        }));
         silent.told(hub.crossing()).unwrap();
         let mut asked = Box::pin(silent.look());
         begun(&mut asked).await;
-        clock.advance(LOOK_WITHIN);
+        heard.notified().await;
+        begun(&mut asked).await;
+        // the question can wait for two looks in the hub, and both can be in time
+        clock.advance(2 * LOOK_WITHIN - Duration::from_millis(1));
+        begun(&mut asked).await;
+        clock.advance(Duration::from_millis(1));
         assert!(asked.await.failed().is_some());
+    });
+}
+
+/// Pattern D. The hub gave no answer once and then says that nothing changed, or tells the same list: those that were
+/// refused in the process hear of it, and nobody is told of another list.
+#[test]
+fn a_process_that_has_an_answer_again_says_so_and_keeps_its_list() {
+    run(async |b| {
+        let f = Fx::new(b);
+        f.denies(b, &["a"]);
+        let hub = SharedDeny::load(b, &f.home, &f.config);
+        let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (asks, is_down) = (hub.clone(), down.clone());
+        let process = SharedDeny::of_hub(Box::new(move |has| {
+            if is_down.load(Ordering::SeqCst) {
+                let why = villa::Error::unavailable("the link is down");
+                return Box::pin(std::future::ready(Err(why)));
+            }
+            let hub = asks.clone();
+            Box::pin(async move { hub.for_process(has).await })
+        }));
+        let was = process.look().await.now();
+        let changes = process.changes();
+        for told in [false, true] {
+            down.store(true, Ordering::SeqCst);
+            assert!(process.look().await.failed().is_some());
+            down.store(false, Ordering::SeqCst);
+            let words = process.words();
+            if told {
+                process.told(hub.crossing()).unwrap();
+            } else {
+                assert!(process.look().await.failed().is_none());
+            }
+            assert!(words.has_changed().unwrap(), "told: {told}");
+        }
+        assert!(!changes.has_changed().unwrap());
+        assert!(Arc::ptr_eq(&process.look().await.now(), &was));
     });
 }
 

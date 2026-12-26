@@ -442,15 +442,21 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
   a door that goes around the look does not compile. (`SharedDeny::refusals` answers for many paths with one look.)
   - The look compares the stamps of the two files (time, size, inode and its change time) with the ones of the list in force,
     and loads first when they differ. It takes the stamps before the load, so a save during the load is another stamp for the
-    next look.
+    next look. A file that the disk did not give keeps no stamp, so the next look reads it again.
   - A question counts for a look that begins after it, so a file that was saved before the question is in force for it. One
     look runs at a time: the questions that come meanwhile wait together for the next one.
-  - A look that fails or gives no answer in 5 s (`LOOK_WITHIN`) is a refusal, never the list before. The next look that
-    answers is a change for the followers, so who was refused tries again.
+  - A look that fails or gives no answer in 5 s (`LOOK_WITHIN`) is a refusal, never the list before. A question waits for at
+    most the look that runs and its own, and each of the two has the limit for itself. The list stays the same one, with its
+    generation, so an answer that comes later is no change of it. `SharedDeny::words` tells of both, a change and an answer
+    after a refusal: who was refused follows it and tries again. `SharedDeny::changes` tells of a change only.
   - The search's process has no files. Its look asks the hub (`index/deny-look`), which makes the look and sends the list only
-    when the process has another one. A link that is down or gives no answer in that time is a refusal.
+    when the process has another one. A link that is down, or that gives no answer in the time of two looks, is a refusal.
   - Work that goes on after a question's look (a write that waits for the store's thread, a pass of the index) reads the
     list of the last look (`After`) and waits for nothing.
+  - What a list let through may leave the machine, or stay on a disk, only while that list is still the one of the files.
+    `SharedDeny::stands(&judged)` looks for that. It is asked before each request to a provider (`Sends`, for the lookup of
+    keys too), after a vector pack is written and after an export of the graph: else nothing is sent, or the pack or folder
+    is removed. `records::if_moved` is the same for writes to the store: what the newer list denies goes again.
   - The hub's task `server:watch-deny-list` makes a look at each word of the config folder, so the followers hear of a change
     also when nobody asks. It waits for no store.
 - **Two tiers.** The hard tier is `HOME/org/notes.org`; under `HOME/org/` at any depth, a file whose name starts with
@@ -506,7 +512,8 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
   listed file it denies is dropped before anything reads it.
 - **Import and export** (doors 2 and 5): `may_import` and `may_export` are the hub's filters for `graph/import` and
   `graph/export` (`check_record` over the record's source, id and `data`; an unreadable source string is denied).
-  Export asks again at each run, so a path the user denied after it came in does not leave.
+  Export asks again at each run, so a path the user denied after it came in does not leave. When the list changes while the
+  export writes, its folder is removed and the call is an error; what an import wrote under the older list goes again.
 - **The canary** (Task 19): `norn/tests/canary.rs` drives the Rust-only doors (crafted `graph/put-parsed` payloads,
   the 6 → 7 migration of `test/fixtures/work-db-6-canary.sql`, a tampered import, export after a new deny entry) and
   `test/conformance/privacy/personal-notes-canary.jsonl` the whole path through the scan and Hrafn; random

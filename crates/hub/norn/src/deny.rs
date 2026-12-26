@@ -25,7 +25,7 @@ mod look;
 use look::Origin;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use look::Step;
-pub use look::{After, AskHub, HubAnswer, LOOK_WITHIN, Looked};
+pub use look::{After, AskHub, HubAnswer, LOOK_WITHIN, Looked, Moved};
 
 /// The owner of the list in force and of the stamps of the files that it was loaded from: the one of the hub, which every
 /// door of the hub asks. It gives no list by itself. A door makes a look for each question ([`SharedDeny::look`], where the
@@ -45,6 +45,8 @@ struct Shared {
     /// The generation of what is held. It moves under the lock of `held`, so who reads a number and then what is held has
     /// that generation or a later one.
     generation: watch::Sender<u64>,
+    /// Counts what [`SharedDeny::words`] tells. For another list it moves after the generation.
+    words: watch::Sender<u64>,
     origin: Origin,
     turns: Mutex<look::Turns>,
     done: watch::Sender<look::Done>,
@@ -173,6 +175,25 @@ impl InForce {
         }
     }
 
+    /// This word after WAS: a list that says the same as one of WAS is that one, so nobody takes it for another list.
+    fn after(mut self, was: &InForce) -> InForce {
+        let keep = |list: &mut Arc<DenyList>, old: &Arc<DenyList>| {
+            if list.same(old) && list.bypassed == old.bypassed {
+                list.clone_from(old);
+            }
+        };
+        keep(&mut self.now, &was.now);
+        for (list, old) in [
+            (&mut self.whole, &was.whole),
+            (&mut self.bypass, &was.bypass),
+        ] {
+            if let (Some(list), Some(old)) = (list, old) {
+                keep(list, old);
+            }
+        }
+        self
+    }
+
     fn search(&self) -> Result<Arc<DenyList>, Broken> {
         match (&self.now.broken, &self.bypass) {
             (None, _) => Ok(self.now.clone()),
@@ -253,6 +274,7 @@ impl SharedDeny {
         SharedDeny(Arc::new(Shared {
             held: Mutex::new(held),
             generation: watch::Sender::new(0),
+            words: watch::Sender::new(0),
             origin,
             turns,
             done,
@@ -274,6 +296,7 @@ impl SharedDeny {
             && f(in_force)
         {
             self.0.generation.send_modify(|n| *n += 1);
+            self.0.words.send_modify(|n| *n += 1);
         }
     }
 
@@ -326,6 +349,12 @@ impl SharedDeny {
         self.0.generation.subscribe()
     }
 
+    /// Changes each time another list comes in force, and when a look has an answer again after a door was refused for the
+    /// want of one. For whoever does its work again then: the list can be the same one, which [`SharedDeny::changes`] says.
+    pub fn words(&self) -> watch::Receiver<u64> {
+        self.0.words.subscribe()
+    }
+
     /// What the hub holds now, as the value that [`SharedDeny::told`] takes in the process of the search. It has the user's
     /// paths in it: only for the link.
     pub fn crossing(&self) -> Value {
@@ -341,20 +370,28 @@ impl SharedDeny {
     /// whole: a part of a list would open what the rest keeps out. After [`SharedDeny::over`] no word counts.
     ///
     /// The hub tells a list on its own and as the answer of a look, so one word can overtake another: an older list never
-    /// takes the place of a newer one, and the same one told again changes nothing.
+    /// takes the place of a newer one, and the same one told again changes nothing. It can say that the hub has an answer
+    /// again, and then whoever was refused here hears of it ([`SharedDeny::words`]).
     pub fn told(&self, value: Value) -> villa::Result<()> {
         let (generation, in_force) = crossing::read(value)?;
-        let mut held = saman::lock(&self.0.held);
-        let has = *self.0.generation.borrow();
-        let old = match &*held {
-            Held::NotTold => false,
-            Held::Told(now) => generation < has || generation == has && now.now.same(&in_force.now),
-            Held::Over(_) => true,
-        };
-        if !old {
-            *held = Held::Told(in_force);
-            self.0.generation.send_replace(generation);
+        {
+            let mut held = saman::lock(&self.0.held);
+            let has = *self.0.generation.borrow();
+            let next = match &*held {
+                Held::NotTold => Some(in_force),
+                Held::Told(now) => {
+                    let old = generation < has || generation == has && now.now.same(&in_force.now);
+                    (!old).then(|| in_force.after(now))
+                }
+                Held::Over(_) => None,
+            };
+            if let Some(next) = next {
+                *held = Held::Told(next);
+                self.0.generation.send_replace(generation);
+                self.0.words.send_modify(|n| *n += 1);
+            }
         }
+        self.answers_again();
         Ok(())
     }
 
@@ -367,6 +404,7 @@ impl SharedDeny {
             over @ Held::Over(_) => over,
         };
         self.0.generation.send_modify(|n| *n += 1);
+        self.0.words.send_modify(|n| *n += 1);
     }
 }
 
@@ -529,6 +567,13 @@ pub struct DenyList {
     closed: bool,
 }
 
+/// What a read of the two files gave.
+struct Loaded {
+    list: DenyList,
+    /// The disk did not give one of the files, so the same files can say something else at the next read.
+    unread: bool,
+}
+
 /// [`DenyList::report`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
@@ -577,7 +622,8 @@ impl DenyList {
     ///   entries; a bad entry is ignored. Each of these warns and also drops every opt-in (fail closed: what the user
     ///   meant to keep out is not known). A file or an entry that cannot be read makes the list [`Broken`] too, which
     ///   stops the search ([`Looked::search`]).
-    fn read(b: &saman::Blocking, home: &Path, config_dir: &Path) -> DenyList {
+    fn read(b: &saman::Blocking, home: &Path, config_dir: &Path) -> Loaded {
+        let mut unread = false;
         let literal = home.join("org");
         let org = resolve(b, &literal).unwrap_or(literal);
         let mut list = DenyList {
@@ -595,28 +641,28 @@ impl DenyList {
             bypassed: None,
             closed: false,
         };
-        if list.load_user_entries(b, home, config_dir) {
+        if list.load_user_entries(b, home, config_dir, &mut unread) {
             if eitri::fs::present(b, config_dir.join(ALLOW_FILE)) {
                 list.warnings.push(format!(
                     "{ALLOW_FILE}: not applied while {DENY_FILE} has problems; no file is opened"
                 ));
             }
         } else {
-            list.load_opt_ins(b, home, config_dir);
+            list.load_opt_ins(b, home, config_dir, &mut unread);
         }
-        list
+        Loaded { list, unread }
     }
 
     /// A list of its own, for a test. The product has one list, and a door gets it from [`SharedDeny::look`].
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn load(b: &saman::Blocking, home: &Path, config_dir: &Path) -> DenyList {
-        DenyList::read(b, home, config_dir)
+        DenyList::read(b, home, config_dir).list
     }
 
     /// What `drgnx doctor` says of the two files as they are now, in its own process: it reads no file of the user under the
     /// list, so it gets none.
     pub fn report(b: &saman::Blocking, home: &Path, config_dir: &Path) -> Report {
-        let list = DenyList::read(b, home, config_dir);
+        let list = DenyList::read(b, home, config_dir).list;
         Report {
             opted_in: list.opt_ins.len(),
             waits: list.waits(),
@@ -928,14 +974,25 @@ impl DenyList {
         })
     }
 
-    /// Reads DENY_FILE; true when it has a problem (opt-ins are then dropped).
-    fn load_user_entries(&mut self, b: &saman::Blocking, home: &Path, config_dir: &Path) -> bool {
+    /// Reads DENY_FILE; true when it has a problem (opt-ins are then dropped). UNREAD is set when the disk did not give it.
+    fn load_user_entries(
+        &mut self,
+        b: &saman::Blocking,
+        home: &Path,
+        config_dir: &Path,
+        unread: &mut bool,
+    ) -> bool {
         let (json, as_read, loose) = match read_json(b, &config_dir.join(DENY_FILE)) {
             Config::Missing => {
                 self.missing = true;
                 return false;
             }
-            Config::Bad { why, as_read } => {
+            Config::Bad {
+                why,
+                as_read,
+                unread: not_read,
+            } => {
+                *unread |= not_read;
                 self.warnings.push(format!(
                     "{DENY_FILE}: {why}; only the built-in list applies"
                 ));
@@ -1002,11 +1059,25 @@ impl DenyList {
         trouble
     }
 
-    /// Reads ALLOW_FILE (after the user entries, so a hard-tier opt-in is seen as one).
-    fn load_opt_ins(&mut self, b: &saman::Blocking, home: &Path, config_dir: &Path) {
+    /// Reads ALLOW_FILE (after the user entries, so a hard-tier opt-in is seen as one). UNREAD is set when the disk did not
+    /// give it.
+    fn load_opt_ins(
+        &mut self,
+        b: &saman::Blocking,
+        home: &Path,
+        config_dir: &Path,
+        unread: &mut bool,
+    ) {
         let read = match read_json(b, &config_dir.join(ALLOW_FILE)) {
             Config::Missing => return,
-            Config::Bad { why, .. } => Err(format!("{ALLOW_FILE}: {why}")),
+            Config::Bad {
+                why,
+                unread: not_read,
+                ..
+            } => {
+                *unread |= not_read;
+                Err(format!("{ALLOW_FILE}: {why}"))
+            }
             Config::Read { loose: true, .. } => {
                 Err(format!("{ALLOW_FILE} is writable by group or others"))
             }
@@ -1367,10 +1438,12 @@ fn wildcard(pattern: &str, name: &str) -> bool {
 /// A config file as read.
 enum Config {
     Missing,
-    /// AS_READ: what the file is with this problem ([`Broken::mark`]).
+    /// AS_READ: what the file is with this problem ([`Broken::mark`]). UNREAD: the disk did not give the file, so the same
+    /// file can be right at the next read.
     Bad {
         why: String,
         as_read: Vec<u8>,
+        unread: bool,
     },
     /// LOOSE: group- or other-writable.
     Read {
@@ -1382,16 +1455,18 @@ enum Config {
 
 fn read_json(b: &saman::Blocking, path: &Path) -> Config {
     // a file whose bytes are not read is known by its stamp
-    let unread = |why: String| Config::Bad {
+    let no_bytes = |why: String, unread: bool| Config::Bad {
         why,
         as_read: format!("{:?}", crate::privacy::stamp(b, path).ok()).into_bytes(),
+        unread,
     };
-    let failed = |e: std::io::Error| unread(format!("cannot be read ({e})"));
+    let refused = |why: &str| no_bytes(why.to_owned(), false);
+    let failed = |e: std::io::Error| no_bytes(format!("cannot be read ({e})"), true);
     // Checked before opening, so a FIFO in its place never blocks the hub.
     match eitri::fs::metadata(b, path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Config::Missing,
         Err(e) => return failed(e),
-        Ok(meta) if !meta.is_file() => return unread("not a regular file".into()),
+        Ok(meta) if !meta.is_file() => return refused("not a regular file"),
         Ok(_) => {}
     }
     let file = match eitri::fs::open(b, path) {
@@ -1400,7 +1475,7 @@ fn read_json(b: &saman::Blocking, path: &Path) -> Config {
     };
     let meta = match file.metadata() {
         Ok(meta) if meta.is_file() => meta,
-        Ok(_) => return unread("not a regular file".into()),
+        Ok(_) => return refused("not a regular file"),
         Err(e) => return failed(e),
     };
     let mut as_read = Vec::new();
@@ -1408,7 +1483,7 @@ fn read_json(b: &saman::Blocking, path: &Path) -> Config {
         return failed(e);
     }
     if as_read.len() as u64 > MAX_FILE {
-        return unread("larger than 1 MiB".into());
+        return refused("larger than 1 MiB");
     }
     match serde_json::from_slice(&as_read) {
         Ok(json) => Config::Read {
@@ -1419,6 +1494,7 @@ fn read_json(b: &saman::Blocking, path: &Path) -> Config {
         Err(e) => Config::Bad {
             why: format!("not JSON ({e})"),
             as_read,
+            unread: false,
         },
     }
 }
