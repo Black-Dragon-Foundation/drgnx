@@ -119,14 +119,21 @@ fn vector(seed: u64) -> Vec<f32> {
 }
 
 /// A store of about CHUNKS chunks (files of synthetic functions) with a vector for each key in its cache (under DIR);
-/// with REFS, the functions call each other ([`callees`]).
+/// with REFS, the functions call each other ([`callees`]) and the store parses them, so it has symbols and references.
+/// Without REFS the store is text only, and it has neither.
 async fn synthetic(
     b: &saman::Blocking,
     dir: &Path,
     chunks: usize,
     refs: bool,
 ) -> (CodeStore, VectorCache) {
-    let store = CodeStore::open(b, &dir.join("code.db")).unwrap();
+    let db = dir.join("code.db");
+    let store = if refs {
+        CodeStore::open_with(b, &db, holl::parse_worker::test_parsers(b))
+    } else {
+        CodeStore::open(b, &db)
+    }
+    .unwrap();
     let cache = VectorCache::open_writer(b, &dir.join("vectors"), FP, "{}").unwrap();
     let files = chunks / 2;
     // `refresh` drops the files it is not given: each batch is given all the earlier ones too, as unchanged
