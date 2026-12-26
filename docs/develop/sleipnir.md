@@ -500,8 +500,8 @@ the line it showed before does not move `stall`'s clock; CPU and IO still do. It
 only whether the job writes. The guard reads on a clock because a peer that stands still sends no event.
 
 An artifact's build (`Kind::Build`, restartable) whose attempt ends `infra: stuck (stall)` goes back to the queue once
-(`Requeue::Stalled`, `Job.stalls` counted in the store's transaction, `transition::stall_retry`): its log is kept as
-`log.N` and the next attempt starts afresh. The second stall ends it. A stage or a command is not rerun.
+(`Requeue::Stalled`, `Job.stalls` counted in the store's transaction, `transition::stall_retry`). The second stall ends it. A
+stage or a command is not rerun.
 
 A fourth rule, **thrash**, catches a job that is alive but going nowhere: its cgroup at or above 95 % of `memory.max`
 (`Reading.mem_current`, `mem_max`), `memory.events` `max` climbing, and CPU under 2 % of the wall time, for 300 s. At

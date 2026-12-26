@@ -5720,8 +5720,9 @@ attempt is the same number (`runners::queue::tests::refused_hold::`). `started` 
 reads `offered` for a job that ran); `finished`, a lost link, a `hello` and a preemption go
 through the attempt state machine, whose verdicts, losses and late results become `Outcome`s: the job layer writes the
 verdict as the job's `exit` (or `why`) and ends it as a job here ends. The session's `Route` writes a runner's log
-frames to `<id>/log` for the current attempt and `<id>/log.<n>` for a late one; a requeue moves the log aside as
-`log.<n>`.
+frames to `<id>/log` for the current attempt and `<id>/log.<n>` for a late one. Every requeue, whatever its reason, moves
+the log and its times aside as `log.<n>` and `log.<n>.at` (`Queue::keep_log`, from the job's own `Forget` effect), so an
+attempt's log starts empty and no attempt's bytes are read as another's.
 
 **Dialing** (`Queue::dial`, which the registry's `connect` calls): the transport opens the runner, its session starts
 and the queue takes it (adding a runner it doesn't know yet). A dial refused for a login the user must do, or for a
