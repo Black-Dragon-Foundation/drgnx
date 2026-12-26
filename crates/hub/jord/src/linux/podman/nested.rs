@@ -49,10 +49,13 @@ pub struct NestedFacts {
     pub kernel: Option<(u32, u32)>,
     /// The owner's `nested-containers = "off"` under `[features]` of `runner.conf`.
     pub owner_off: bool,
+    /// The file system of the runner folder mounts an overlay: what such a job gets read-only is a view that is one
+    /// ([`super::roviews`]), and there is no other way that the job cannot make writable.
+    pub overlay: bool,
 }
 
 /// Why a runner with FACTS does not offer the feature: one word, or none when it offers it. The first failing check
-/// wins, in this order: off, root, cgroup-v1, userns, apparmor, subuid, kernel.
+/// wins, in this order: off, root, cgroup-v1, userns, apparmor, subuid, kernel, overlay.
 pub fn refusal(facts: &NestedFacts) -> Option<&'static str> {
     let checks = [
         (facts.owner_off, "off"),
@@ -62,6 +65,7 @@ pub fn refusal(facts: &NestedFacts) -> Option<&'static str> {
         (facts.apparmor_restricts, "apparmor"),
         (facts.sub_ids < MIN_IDS, "subuid"),
         (facts.kernel.is_none_or(|k| k < MIN_KERNEL), "kernel"),
+        (!facts.overlay, "overlay"),
     ];
     checks
         .iter()

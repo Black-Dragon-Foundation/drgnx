@@ -276,7 +276,7 @@ exactly this set (`RunnerMounts`), nothing else:
 
 | Mount | Inside | Mode |
 |---|---|---|
-| the source: the slot, through the attempt's own layer (`linux::overlay`), or a writer's private copy | `rw` from the runner's own mount point `tree.work.mnt` ("The job's own mounts"; `rw,Z` for a `writes_tree` copy; `ro,z` with no layer) |
+| the source: the slot, through the attempt's own layer (`linux::overlay`), or a private copy (a writer's, or any job's where no overlay mounts) | `rw` from the runner's own mount point `tree.work.mnt` ("The job's own mounts"; `rw,Z` for a private copy; `ro,z` with no layer) |
 | each output the stage's preset declares | `/work/DIR/PATH` where the tool writes it whatever its point, for a layer and for a private copy alike (`forseti::outputs::contract`; an `Env` point's variable is set to that path); none for a stage with no outputs | `rw,Z` |
 
 **The job's own mounts** (`linux::ownmount`; fix/c53-volatile, the user's option B of 2026-12-22). Every writable layer
@@ -356,6 +356,27 @@ log saying which. The layer counts in the attempt folder's growth, so the disk w
 (`disk-cap`, `disk::over_cap`) whatever the free space. Removal opens folders left at mode 0 and removes the kernel's
 `work/work` (a sub-uid's, mode 0, in a rootless overlay) with `podman unshare rm -r`. Checked on podman 6.2.0,
 rootless, SELinux enforcing.
+
+**No overlay on this file system** (`Platform::tree_layers`, `LaunchReq::layers`). The way of a job's tree has one order:
+the layer, else a copy that shares its blocks, else a plain copy. `serve` measures once whether an overlay mounts in the
+runner folder (`share::probe`, the probe of the output folders); a probe that failed is no answer, and the job then takes
+the layer. With no overlay `checkout` gives each job a copy of the slot (`slot::private_copy` clones each file where the file
+system does, whatever the size: a tree is never left out), mounted `rw,Z` at `/work` as a `writes_tree` copy is, and the
+slot is free again at once. Nothing of it comes back: only `writes_tree` returns changes. The units listing runs in the same
+copy, so the job finds what the listing wrote. The report is read from the copy; one that came with the checkout is removed
+before the start. The copy is scratch of the attempt (`attempts::scratch`) and counts in the size of its folder, but not in its
+growth against `disk_gib`. A `cow` use has the same way (`UseMount::Copy`): `slot::own_copy` makes `cow/NAME/copy` in the
+attempt's folder from the committed artifact, cloned file by file or copied whatever its size, and it is mounted `rw,Z`
+where the overlay would be. It is complete or not there (made beside its place, then renamed), and the plan of the units
+listing and of the job find the same one. The artifact's folder is only read. The read-only views of a
+`nested-containers` job have no other way (a plain bind is one that the job can make writable): such a runner's probe says
+`nested-containers-no:overlay`, so the hub places no such job there (`forseti::place` gives the word as the waiting
+reason) and `Registry::offered` refuses `runner feature NAME nested-containers on`. Tests: `platform_tests::own_tree`,
+`a_report_that_came_with_the_attempts_copy_is_removed`,
+`a_cow_use_with_no_overlay_is_a_copy_that_leaves_the_artifact_unchanged`, `cow_leaves_the_artifact_unchanged`,
+`nested_containers_is_refused_where_the_runner_folder_mounts_no_overlay`; on mounted file systems, `fs_matrix`'s
+`an_own_copy_leaves_the_artifact_unchanged_on_*`.
+
 | each cache the suite declares | its own absolute path, never under `/work`, `/outputs`, `/tmp` or `/run/drgnx` | `rw,z` (jobs that run at once share a cache folder: `Z` would take its SELinux label from the others) |
 | `drgnx-key` | `/run/drgnx/key` | `ro,Z` |
 

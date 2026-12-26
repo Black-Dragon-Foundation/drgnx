@@ -56,6 +56,7 @@ pub(super) fn plan(
         id: &format!("{}.{}", r.job, r.attempt),
         pooled: &req.pooled,
         jobs: req.meta.jobs,
+        layers: req.layers,
     };
     artifacts::prepare(b, root, &req.dir, &req.src, spec, &at, ra)
 }

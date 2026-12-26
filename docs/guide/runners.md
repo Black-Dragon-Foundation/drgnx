@@ -495,9 +495,10 @@ artifacts, `/work/.git` and the git objects) is a read-only file system of its o
 cannot make it writable. It does not get the gate's part of a compiler cache (`/cache-gate`). Everything it starts is in
 its own cgroup, so its memory and CPU caps cover it. It is off by default:
 - the machine offers it only when its podman is rootless, it has cgroup v2, unprivileged user namespaces (and no AppArmor
-  rule against them), 65536 ids for your user in `/etc/subuid` and `/etc/subgid`, and a kernel of 5.13 or later. The
-  runner list shows `nested-containers`, or `nested-containers-no:WORD` with the reason (`off`, `root`, `cgroup-v1`,
-  `userns`, `apparmor`, `subuid`, `kernel`). drgnx never changes a setting of the machine to get it;
+  rule against them), 65536 ids for your user in `/etc/subuid` and `/etc/subgid`, a kernel of 5.13 or later, and a
+  runner folder on a file system that overlay mounts. The runner list shows `nested-containers`, or
+  `nested-containers-no:WORD` with the reason (`off`, `root`, `cgroup-v1`, `userns`, `apparmor`, `subuid`, `kernel`,
+  `overlay`), and a job that waits for it says the same. drgnx never changes a setting of the machine to get it;
 - a machine's owner turns it off with `nested-containers = "off"` under `[features]` of its `runner.conf`;
 - you allow it for one project on one `mine` runner: `drgnx runner feature NAME nested-containers on --project P`.
   A shared or my-cloud runner refuses it. As with `jobs allow`, P is the project's name or its id (`jobs project
@@ -511,9 +512,13 @@ Each runner also offers the bundle it runs from (`<folder>/bin/<version>/`, the 
 `DRGNX_TEST_INSTALLED_BUNDLE` naming it. You need not allow it per project, as it is the runner's own. The install gate
 (the `install-gate` stage) uses it to start the last release's `serve` on the state the new one wrote.
 
-A runner whose folder is on a file system that can neither clone files nor mount an overlay says so in `runner disk`
-("jobs on this machine build cold"): put the folder on btrfs, xfs (`reflink=1`) or a file system that overlay mounts in a
-user namespace.
+A job works in a layer over the checkout of your tree. On a file system that mounts no overlay it gets a copy of the
+checkout in place of the layer: one that shares its blocks where the file system clones files (btrfs, xfs with
+`reflink=1`), else a full copy. A full copy costs time and disk for each job, so `runner list` and `runner disk` say so
+("each job copies the whole tree"), and that jobs build cold there: put the folder on btrfs, xfs (`reflink=1`) or a file
+system that overlay mounts in a user namespace. An artifact that a job uses `cow` is copied for the job in the same way,
+and the artifact itself is not changed. Only `nested-containers` needs an overlay: `runner feature` refuses it on such a
+runner, and a job that asks for it waits with the reason.
 
 **A stage's image by digest needs one allow.** A stage whose toolchain is an image by digest runs in that image, and only
 when the digest is on the project's `image` list. Earlier releases ran such a stage in `runners.image`, with no question. So

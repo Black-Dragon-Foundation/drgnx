@@ -144,6 +144,8 @@ impl LinuxPlatform {
             sub_ids: ids("/etc/subuid").min(ids("/etc/subgid")),
             kernel: podman::nested::kernel(read("/proc/sys/kernel/osrelease").trim()),
             owner_off: self.nested_off,
+            // no answer of a probe yet counts as an overlay, as for a job's tree ([`Platform::tree_layers`])
+            overlay: self.layers.get().copied().unwrap_or(true),
         }
     }
 

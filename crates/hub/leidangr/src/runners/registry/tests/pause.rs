@@ -305,6 +305,42 @@ fn runner_feature_local_switches_this_machines_build_net_per_project() {
     .unwrap();
 }
 
+// [D] the rig: `nested-containers` is refused where the probe said that the runner folder mounts no overlay, with the reason,
+// and nothing is kept; another reason of the machine does not refuse it, and turning it off is always allowed
+#[test]
+fn nested_containers_is_refused_where_the_runner_folder_mounts_no_overlay() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            r.reg.connect(&r.rec).await.unwrap();
+            until_ready(&r.q).await;
+            let p = |on: bool| -> wire::FeatureParams {
+                serde_json::from_value(serde_json::json!(
+                    {"name": "r1", "project": "drgnx", "feature": "nested-containers", "on": on}
+                ))
+                .unwrap()
+            };
+            let says = |word: &str| {
+                let f = format!("nested-containers-no:{word}");
+                r.q.set_features_on_owner("r1", vec!["podman".into(), f]);
+            };
+            says("overlay");
+            let no = r.reg.feature(p(true)).await;
+            assert!(
+                matches!(&no, Err(RegError::Refused(m)) if m.contains("mounts no overlay")),
+                "{no:?}"
+            );
+            assert!(record_of(&r, "r1").await.unwrap().enabled.is_empty());
+            assert!(r.reg.feature(p(false)).await.is_ok());
+            until_ready(&r.q).await;
+            says("subuid");
+            assert!(r.reg.feature(p(true)).await.is_ok());
+            assert_eq!(record_of(&r, "r1").await.unwrap().enabled.len(), 1);
+        })
+    })
+    .unwrap();
+}
+
 // [D] the rig (audit M2: one turn for every runner, so the dial of a host that does not answer held each change of every
 // other runner): while r1's link at the hub's start stands still in its bundle copy, a pause of this machine answers at
 // once. The copy cannot end here (its gate has no place until the test adds one); the bound is real time, for a failure

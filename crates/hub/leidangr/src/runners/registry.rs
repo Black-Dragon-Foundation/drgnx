@@ -1823,6 +1823,7 @@ impl Registry {
                 p.feature.as_str(),
                 p.on,
             )?;
+            me.offered(&rec.name, p.feature.as_str(), p.on).await?;
             me.cfg.store.put(&rec).await.map_err(failed)?;
             me.connect(&rec).await?;
             me.view(&rec).await

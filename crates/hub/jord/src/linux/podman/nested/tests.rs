@@ -11,6 +11,7 @@ fn good() -> NestedFacts {
         sub_ids: 65536,
         kernel: Some((7, 3)),
         owner_off: false,
+        overlay: true,
     }
 }
 
@@ -25,7 +26,7 @@ fn a_runner_with_every_fact_offers_nested_containers() {
 #[test]
 fn each_missing_fact_names_its_word() {
     type Set = fn(&mut NestedFacts);
-    let cases: [(&str, Set); 8] = [
+    let cases: [(&str, Set); 9] = [
         ("off", |f| f.owner_off = true),
         ("root", |f| f.euid = 0),
         ("cgroup-v1", |f| f.cgroup2 = false),
@@ -34,6 +35,7 @@ fn each_missing_fact_names_its_word() {
         ("subuid", |f| f.sub_ids = 65535),
         ("kernel", |f| f.kernel = Some((5, 12))),
         ("kernel", |f| f.kernel = None),
+        ("overlay", |f| f.overlay = false),
     ];
     for (word, set) in cases {
         let mut f = good();

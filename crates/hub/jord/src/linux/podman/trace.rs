@@ -113,7 +113,7 @@ pub fn mount_table(req: &ContainerReq) -> njosn::MountTable {
                     format!("{ART_INSIDE}/{name}")
                 }
                 UseMount::At { at, .. } => format!("{WORK}/{at}"),
-                UseMount::Cow { name, at, .. } => match at {
+                UseMount::Cow { name, at, .. } | UseMount::Copy { name, at, .. } => match at {
                     Some(at) => format!("{WORK}/{at}"),
                     None => format!("{ART_INSIDE}/{name}"),
                 },
