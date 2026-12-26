@@ -570,7 +570,55 @@ fn a_file_that_changed_during_its_commit_stays_in_the_overlay() {
     }
 }
 
-/// What two agents of one key do to one overlay, while a commit runs too.
+/// A disk that does not take the next write of one file.
+struct FailsOn(Arc<std::sync::Mutex<Option<String>>>);
+
+impl commit::Files for FailsOn {
+    fn read(&self, b: &saman::Blocking, root: &Path, path: &str) -> villa::Result<Option<Vec<u8>>> {
+        commit::Disk.read(b, root, path)
+    }
+
+    fn write(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        path: &str,
+        bytes: Option<&[u8]>,
+    ) -> villa::Result<()> {
+        if saman::lock(&self.0).take_if(|f| f == path).is_some() {
+            return Err(villa::Error::invalid("the disk does not take it"));
+        }
+        commit::Disk.write(b, root, path, bytes)
+    }
+}
+
+/// The files that a failed commit wrote are on the disk, so they leave the overlay: what the user does with one of them
+/// after that is not written over by the next commit.
+#[test]
+fn a_file_that_a_failed_commit_wrote_leaves_the_overlay() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let mut svc = service(d.path()).await;
+        svc.disk = Arc::new(FailsOn(Arc::new(std::sync::Mutex::new(Some(
+            "b.rs".to_owned(),
+        )))));
+        let root = d.path().join("w");
+        let s = two_changed(&svc, &root).await;
+        let token = check_all(&svc, &s).await.token;
+        let refused = commit_of(&svc, &s, &token).await.unwrap_err();
+        assert!(
+            matches!(&refused, Refusal::NotWritten { written, .. } if written == &["a.rs"]),
+            "{refused:?}"
+        );
+        assert_eq!(held(&svc, &s).await, ["b.rs"]);
+        disk(&root, "a.rs", A).await;
+        let token = check_all(&svc, &s).await.token;
+        commit_of(&svc, &s, &token).await.unwrap();
+        assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(A));
+    });
+}
+
+/// What two agents of one key do to one overlay, while a commit runs too; and what happens around them.
 #[derive(Clone, Debug)]
 enum Act {
     Edit(usize),
@@ -579,25 +627,46 @@ enum Act {
     Discard(Option<usize>),
     /// A running commit ended under its feet, as a settle that does not see it would.
     Cut,
+    /// The user saves a file with one more line, at its start or at its end.
+    Save(usize, bool),
+    /// The next write of the file fails.
+    FailWrite(usize),
+    Rebase,
 }
 
 fn one_act() -> impl Strategy<Value = Act> {
     prop_oneof![
         4 => (0..2usize).prop_map(Act::Edit),
-        2 => (0..3usize).prop_map(Act::Check),
+        3 => (0..3usize).prop_map(Act::Check),
         2 => Just(Act::Settle),
         1 => prop::option::of(0..2usize).prop_map(Act::Discard),
         1 => Just(Act::Cut),
+        2 => (0..2usize, any::<bool>()).prop_map(|(f, top)| Act::Save(f, top)),
+        1 => (0..2usize).prop_map(Act::FailWrite),
+        2 => Just(Act::Rebase),
     ]
 }
 
 const FILES: [&str; 2] = ["a.rs", "b.rs"];
 
+/// How a commit of a run ends for the one who asked for it.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    Answered,
+    /// The call is dropped while the door has not answered.
+    Dropped,
+    /// The hub starts again after the commit.
+    Restart,
+}
+
 struct Told {
     /// The lines that were told `in` and not discarded, with their files.
     lines: Vec<(&'static str, String)>,
+    /// The lines that the user saved, with their files.
+    saved: Vec<(&'static str, String)>,
     token: Option<String>,
     next: usize,
+    fail: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 async fn take(svc: &Service, s: &Seat, step: &Act, told: &std::sync::Mutex<Told>) {
@@ -665,13 +734,46 @@ async fn take(svc: &Service, s: &Seat, step: &Act, told: &std::sync::Mutex<Told>
                     .retain(|(p, _)| which.is_some_and(|f| FILES[f] != *p));
             }
         }
+        Act::Save(f, top) => {
+            let path = FILES[*f];
+            let new = {
+                let mut t = saman::lock(told);
+                t.next += 1;
+                format!("u{}u\n", t.next)
+            };
+            let was = on_disk(&s.root, path).await.unwrap_or_default();
+            let now = if *top {
+                format!("{new}{was}")
+            } else {
+                format!("{was}{new}")
+            };
+            disk(&s.root, path, &now).await;
+            saman::lock(told).saved.push((path, new));
+        }
+        Act::FailWrite(f) => {
+            let fail = saman::lock(told).fail.clone();
+            *saman::lock(&fail) = Some(FILES[*f].to_owned());
+        }
+        Act::Rebase => {
+            // refused while a commit runs
+            svc.overlay_rebase(s).await.map(drop).unwrap_or_default();
+        }
     }
 }
 
-/// Invariant A over orders of commit, settle, edit and discard: a commit with the steps in its way, then the next one.
-async fn told_lines_stay(runs: Vec<(Vec<Act>, Vec<Act>)>) {
+/// The service of DIR with a disk that FAIL makes fail.
+async fn failing(dir: &Path, fail: &Arc<std::sync::Mutex<Option<String>>>) -> Service {
+    let mut svc = service(dir).await;
+    svc.disk = Arc::new(FailsOn(fail.clone()));
+    svc
+}
+
+/// Invariant A over orders of commit, settle, edit and discard, with saves of the user, failed writes, rebases, dropped
+/// calls and restarts: no told line leaves both the disk and the overlay, and no saved line leaves the disk.
+async fn told_lines_stay(runs: Vec<(Vec<Act>, Vec<Act>, End)>) {
     let d = tempfile::tempdir().unwrap();
-    let svc = service(d.path()).await;
+    let fail = Arc::new(std::sync::Mutex::new(None));
+    let mut svc = failing(d.path(), &fail).await;
     let root = d.path().join("w");
     for path in FILES {
         disk(&root, path, A).await;
@@ -679,10 +781,12 @@ async fn told_lines_stay(runs: Vec<(Vec<Act>, Vec<Act>)>) {
     let s = seat(&svc, &root, ONE).await;
     let told = std::sync::Mutex::new(Told {
         lines: Vec::new(),
+        saved: Vec::new(),
         token: None,
         next: 0,
+        fail: fail.clone(),
     });
-    for (before, during) in runs {
+    for (before, during, end) in runs {
         for step in &before {
             take(&svc, &s, step, &told).await;
         }
@@ -697,13 +801,37 @@ async fn told_lines_stay(runs: Vec<(Vec<Act>, Vec<Act>)>) {
                 for step in &during {
                     take(&svc, &s, step, &told).await;
                 }
-                // a commit that was refused at its start has no door to wait at
-                ran.send(()).unwrap_or_default();
             };
-            let (done, ()) = tokio::join!(commit, steps);
-            drop(done.unwrap());
+            if matches!(end, End::Dropped) {
+                tokio::select! {
+                    // a commit that was refused at its start ends by itself
+                    done = commit => drop(done.unwrap()),
+                    () = steps => {}
+                }
+            } else {
+                let steps = async {
+                    steps.await;
+                    // a commit that was refused at its start has no door to wait at
+                    ran.send(()).unwrap_or_default();
+                };
+                let (done, ()) = tokio::join!(commit, steps);
+                drop(done.unwrap());
+            }
         }
-        let lines = saman::lock(&told).lines.clone();
+        if matches!(end, End::Restart) {
+            crate::clock::blocking(move |b| {
+                svc.stop(b);
+                drop(svc);
+            })
+            .await
+            .unwrap();
+            svc = failing(d.path(), &fail).await;
+            svc.open_project(&root, "main").await.unwrap();
+        }
+        let (lines, saved) = {
+            let t = saman::lock(&told);
+            (t.lines.clone(), t.saved.clone())
+        };
         for (path, new) in lines {
             let disk = on_disk(&root, path).await.unwrap_or_default();
             assert!(
@@ -711,7 +839,22 @@ async fn told_lines_stay(runs: Vec<(Vec<Act>, Vec<Act>)>) {
                 "{path}: {new:?} is lost"
             );
         }
+        for (path, new) in saved {
+            let disk = on_disk(&root, path).await.unwrap_or_default();
+            assert!(
+                disk.contains(&new),
+                "{path}: the user's {new:?} is written over"
+            );
+        }
     }
+}
+
+fn one_end() -> impl Strategy<Value = End> {
+    prop_oneof![
+        3 => Just(End::Answered),
+        1 => Just(End::Dropped),
+        1 => Just(End::Restart),
+    ]
 }
 
 proptest! {
@@ -720,7 +863,11 @@ proptest! {
     #[test]
     fn no_order_of_commit_settle_edit_and_discard_loses_a_told_line(
         runs in prop::collection::vec(
-            (prop::collection::vec(one_act(), 0..4), prop::collection::vec(one_act(), 0..4)),
+            (
+                prop::collection::vec(one_act(), 0..5),
+                prop::collection::vec(one_act(), 0..4),
+                one_end(),
+            ),
             1..4,
         )
     ) {

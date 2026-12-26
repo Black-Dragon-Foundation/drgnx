@@ -1108,13 +1108,25 @@ impl Service {
         let written = match done {
             Ok(Ok(w)) => w,
             Ok(Err(refusal)) => {
-                let ev = match &refusal {
-                    Refusal::DiskDiffers { files } => OverlayEvent::DiskDiffers {
-                        files: files.clone(),
-                    },
-                    _ => OverlayEvent::CommitFailed,
-                };
-                self.end_commit(stream, ev).await;
+                match &refusal {
+                    Refusal::DiskDiffers { files } => {
+                        let files = files.clone();
+                        self.end_commit(stream, OverlayEvent::DiskDiffers { files })
+                            .await;
+                    }
+                    // the written files are on the disk: they leave the overlay, so that no later commit writes over
+                    // what the user does with them
+                    Refusal::NotWritten { written, .. } if !written.is_empty() => {
+                        let mut wrote = wrote;
+                        wrote.retain(|path, _| written.contains(path));
+                        let done = self.commit_written(stream, &seat.key, None, wrote).await;
+                        if let Err(e) = done {
+                            tracing::warn!(error = %e, "the written files stay in the overlay");
+                            self.end_commit(stream, OverlayEvent::CommitFailed).await;
+                        }
+                    }
+                    _ => self.end_commit(stream, OverlayEvent::CommitFailed).await,
+                }
                 return Ok(Err(refusal));
             }
             Err(e) => {
