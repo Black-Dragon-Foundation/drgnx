@@ -9,82 +9,83 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID] [--supervisor none|self|launchd]\n\
-    \x20      ratatoskr ensure [--timeout SECS]\n\
-    \x20      ratatoskr stop [--timeout SECS]\n\
-    \x20      ratatoskr status [--json]\n\
-    \x20      ratatoskr doctor [--json]\n\
-    \x20      ratatoskr restart\n\
-    \x20      ratatoskr debug stacks   (a hub that stopped answering: it writes its threads, lock and tasks to a file in its log folder)\n\
-    \x20      ratatoskr version [--json] | --manifest DIR   (the build's numbers; write DIR/manifest.json)\n\
-    \x20      ratatoskr update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--stop-unread] [--runners now|later] [--json]\n\
-    \x20      ratatoskr update --back [--accept-loss] [--wait MIN] [--stop-unread] [--runners now|later] [--json]   (install a build; back: the previous one)\n\
-    \x20      ratatoskr methods --json|--markdown\n\
-    \x20      ratatoskr eval tokens tasks [DIR] | report FILE... | claude --tasks N --model M --profile-fallback P --profile-drgnx P [--repo DIR] [--keys-fd N] [--live]\n\
+pub const USAGE: &str = "usage: drgnx [FILE...]   (open the editor)\n\
+    \x20      drgnx serve [--foreground] [--parent-pid PID] [--supervisor none|self|launchd]\n\
+    \x20      drgnx ensure [--timeout SECS]\n\
+    \x20      drgnx stop [--timeout SECS]\n\
+    \x20      drgnx status [--json]\n\
+    \x20      drgnx doctor [--json]\n\
+    \x20      drgnx restart\n\
+    \x20      drgnx debug stacks   (a hub that stopped answering: it writes its threads, lock and tasks to a file in its log folder)\n\
+    \x20      drgnx version [--json] | --manifest DIR   (the build's numbers; write DIR/manifest.json)\n\
+    \x20      drgnx update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--stop-unread] [--runners now|later] [--json]\n\
+    \x20      drgnx update --back [--accept-loss] [--wait MIN] [--stop-unread] [--runners now|later] [--json]   (install a build; back: the previous one)\n\
+    \x20      drgnx methods --json|--markdown\n\
+    \x20      drgnx eval tokens tasks [DIR] | report FILE... | claude --tasks N --model M --profile-fallback P --profile-drgnx P [--repo DIR] [--keys-fd N] [--live]\n\
     \x20          (agents with and without drgnx's tools, each task a session of the hub; --live: your subscription, by hand only)\n\
-    \x20      ratatoskr sandbox-inner --spec-fd 3 -- CMD...   (the sandbox's inner helper; run by the sandbox only)\n\
-    \x20      ratatoskr relay --parent-pid PID [--ready-fd N] PORT=SOCKET...   (the sandbox's relay; run by the sandbox only)\n\
-    \x20      ratatoskr browser-host --hub-fd 3 --ready-fd 4 --program P --dir D --web-port N [--max-message B]\n\
+    \x20      drgnx sandbox-inner --spec-fd 3 -- CMD...   (the sandbox's inner helper; run by the sandbox only)\n\
+    \x20      drgnx relay --parent-pid PID [--ready-fd N] PORT=SOCKET...   (the sandbox's relay; run by the sandbox only)\n\
+    \x20      drgnx browser-host --hub-fd 3 --ready-fd 4 --program P --dir D --web-port N [--max-message B]\n\
     \x20          [--headless-shell|--full]   (Chromium over a pipe for the hub; run by the sandbox only)\n\
-    \x20      ratatoskr sandbox check [--json] [--tier full|reduced]   (does the job sandbox start here?)\n\
-    \x20      ratatoskr graph export|import|backup|revert|excise|scrub|grants|sql|compact|proposed ...   (the store, from a terminal)\n\
-    \x20      ratatoskr job propose PLAN [--repo DIR] [--budget USD] [--auto] [--json]   (plan runs, from a terminal)\n\
-    \x20      ratatoskr job approve ID [--budget USD] | status [ID] | stop ID | resume ID [--budget USD]   [--json]\n\
-    \x20      ratatoskr browser install [--version V] | list   [--json]   (the agent browser: a pinned download; what sessions get)\n\
-    \x20      ratatoskr machines report --machine M --ttl SECS [--json FILE|-]   (a machine's slots, from jobq)\n\
-    \x20      ratatoskr runner list [--json] | add HOST --trust T [--name N] [--role dedicated|shared] [--accept A] [--root DIR] [--prefix P]\n\
+    \x20      drgnx sandbox check [--json] [--tier full|reduced]   (does the job sandbox start here?)\n\
+    \x20      drgnx graph export|import|backup|revert|excise|scrub|grants|sql|compact|proposed ...   (the store, from a terminal)\n\
+    \x20      drgnx job propose PLAN [--repo DIR] [--budget USD] [--auto] [--json]   (plan runs, from a terminal)\n\
+    \x20      drgnx job approve ID [--budget USD] | status [ID] | stop ID | resume ID [--budget USD]   [--json]\n\
+    \x20      drgnx browser install [--version V] | list   [--json]   (the agent browser: a pinned download; what sessions get)\n\
+    \x20      drgnx machines report --machine M --ttl SECS [--json FILE|-]   (a machine's slots, from jobq)\n\
+    \x20      drgnx runner list [--json] | add HOST --trust T [--name N] [--role dedicated|shared] [--accept A] [--root DIR] [--prefix P]\n\
     \x20          | check NAME | bench NAME | upgrade NAME | trust NAME T | unbench NAME | remove NAME [--yes] | audit   (the runners)\n\
-    \x20      ratatoskr runner pause NAME | resume NAME   (no new job there and its health checks wait, until resume; NAME local: this machine)\n\
-    \x20      ratatoskr runner feature NAME F on|off --project P   (a runner's opt-in for a project; NAME local: this machine)\n\
-    \x20      ratatoskr jobs [--once] [--wide]   (the runners' live jobs and each machine; --wide: the terms of free for jobs)\n\
-    \x20      ratatoskr jobs why J | log J [-f] | stop J | history JOB | peaks [JOB] [--top N] [--cursor C] [--over SIZE]\n\
-    \x20      ratatoskr jobs check WORKTREE [tag=NAME] [STAGE[@PRIORITY]...] [--wait|--detach] [--out DIR] [--fresh] [--role gate] [--image NAME] [--priority urgent|gate|author|background]\n\
-    \x20      ratatoskr jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T] [--role author|gate]   (exit 0: every gate unit has a pass record; 1: MISSING lines)\n\
-    \x20      ratatoskr jobs run [--light] [--machine M] [--mem SIZE] [--wall MIN] [--feature F]... --image NAME -- CMD...\n\
-    \x20      ratatoskr jobs pin add|rm ID | pin list | artifacts [--kind K] | records prune | records forget STAGE [--project P] | retire NAME...\n\
-    \x20      ratatoskr jobs pack show [--json] [--overlay DIR] [WORKTREE] | pack lint FILE | pack schema   (the project file)\n\
-    \x20      ratatoskr jobs project add PATH [--name N] | project list | project remove ID | project send ID heavy|all|none   (the registered repositories)\n\
-    \x20      ratatoskr jobs move J --machine M | start J --force   (place a waiting job; start it past the soft holds)\n\
-    \x20      ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]   (a project's image, tool, host, net or build-net allow-list)\n\
-    \x20      ratatoskr packs check DIR [--builtin] [--other DIR]...   (check a language pack)\n\
-    \x20      ratatoskr packs sync --builtin OUT [--sources DIR] [PACK...] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\
-    \x20      ratatoskr packs install [PACK...]   (build the hub's grammars: symbols and outlines need them)\n\
-    \x20      ratatoskr plugins install PATH [--replace] | list [--json] | remove NAME   (plugins; approve them in drgnx)\n\
-    \x20      ratatoskr services restart NAME   (start a process of the hub again)\n\
-    \x20      ratatoskr search index ROOT [--rebuild] [--now]   (build or rebuild a project's code index)\n\
-    \x20      ratatoskr search query ROOT QUESTION... [-k N] [--scope code|tests|docs|all] [--json]\n\
-    \x20      ratatoskr search download MODEL [--consent-bytes N]   (without N: lists every file, the total and the command; with N: consent, and start it)\n\
-    \x20      ratatoskr search model import MODEL FROM   (install a model from a folder on this machine: the air-gapped install)\n\
-    \x20      ratatoskr search list [--json] | status [ROOT] [--json] | pause|resume|stop ROOT|--all | delete ROOT [--yes]\n\
+    \x20      drgnx runner pause NAME | resume NAME   (no new job there and its health checks wait, until resume; NAME local: this machine)\n\
+    \x20      drgnx runner feature NAME F on|off --project P   (a runner's opt-in for a project; NAME local: this machine)\n\
+    \x20      drgnx jobs [--once] [--wide]   (the runners' live jobs and each machine; --wide: the terms of free for jobs)\n\
+    \x20      drgnx jobs why J | log J [-f] | stop J | history JOB | peaks [JOB] [--top N] [--cursor C] [--over SIZE]\n\
+    \x20      drgnx jobs check WORKTREE [tag=NAME] [STAGE[@PRIORITY]...] [--wait|--detach] [--out DIR] [--fresh] [--role gate] [--image NAME] [--priority urgent|gate|author|background]\n\
+    \x20      drgnx jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T] [--role author|gate]   (exit 0: every gate unit has a pass record; 1: MISSING lines)\n\
+    \x20      drgnx jobs run [--light] [--machine M] [--mem SIZE] [--wall MIN] [--feature F]... --image NAME -- CMD...\n\
+    \x20      drgnx jobs pin add|rm ID | pin list | artifacts [--kind K] | records prune | records forget STAGE [--project P] | retire NAME...\n\
+    \x20      drgnx jobs pack show [--json] [--overlay DIR] [WORKTREE] | pack lint FILE | pack schema   (the project file)\n\
+    \x20      drgnx jobs project add PATH [--name N] | project list | project remove ID | project send ID heavy|all|none   (the registered repositories)\n\
+    \x20      drgnx jobs move J --machine M | start J --force   (place a waiting job; start it past the soft holds)\n\
+    \x20      drgnx jobs allow PROJECT CLASS [VALUE] [--rm]   (a project's image, tool, host, net or build-net allow-list)\n\
+    \x20      drgnx packs check DIR [--builtin] [--other DIR]...   (check a language pack)\n\
+    \x20      drgnx packs sync --builtin OUT [--sources DIR] [PACK...] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\
+    \x20      drgnx packs install [PACK...]   (build the hub's grammars: symbols and outlines need them)\n\
+    \x20      drgnx plugins install PATH [--replace] | list [--json] | remove NAME   (plugins; approve them in drgnx)\n\
+    \x20      drgnx services restart NAME   (start a process of the hub again)\n\
+    \x20      drgnx search index ROOT [--rebuild] [--now]   (build or rebuild a project's code index)\n\
+    \x20      drgnx search query ROOT QUESTION... [-k N] [--scope code|tests|docs|all] [--json]\n\
+    \x20      drgnx search download MODEL [--consent-bytes N]   (without N: lists every file, the total and the command; with N: consent, and start it)\n\
+    \x20      drgnx search model import MODEL FROM   (install a model from a folder on this machine: the air-gapped install)\n\
+    \x20      drgnx search list [--json] | status [ROOT] [--json] | pause|resume|stop ROOT|--all | delete ROOT [--yes]\n\
     \x20          (every root's index; pause, resume, stop or delete one)\n\
-    \x20      ratatoskr embed serve --listen ADDR:PORT [--plain] [--no-embed] | --stop | --new-token\n\
+    \x20      drgnx embed serve --listen ADDR:PORT [--plain] [--no-embed] | --stop | --new-token\n\
     \x20          (serve this machine's vectors to others: the vector protocol v1)\n\
-    \x20      ratatoskr mcp-bridge --socket PATH   (an agent's coordination tools: stdio to its session's mcp.sock)\n\
-    \x20      ratatoskr mcp-bridge --outside --kind KIND [--cwd DIR]   (an agent outside drgnx: stdio to the hub)\n\
-    \x20      ratatoskr outside bind --kind K --root DIR --role manager|worker|chat | unbind ID | list   [--json]\n\
+    \x20      drgnx mcp-bridge --socket PATH   (an agent's coordination tools: stdio to its session's mcp.sock)\n\
+    \x20      drgnx mcp-bridge --outside --kind KIND [--cwd DIR]   (an agent outside drgnx: stdio to the hub)\n\
+    \x20      drgnx outside bind --kind K --root DIR --role manager|worker|chat | unbind ID | list   [--json]\n\
     \x20          (the outside agents you bind to a role in a project)\n\
-    \x20      ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]\n\
+    \x20      drgnx agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]\n\
     \x20          (the MCP servers, the hook, the skills and the rules an agent CLI needs to use drgnx's tools)\n\
-    \x20      ratatoskr agents hook EVENT [--kind K] [--project DIR] | stats [--since D] [--json]   (the agent hooks: pre-bash, post-bash, pre-edit, post-edit, pre-monitor, pre-grep, stop, session-end)\n\
-    \x20      ratatoskr settings get KEY [--project DIR] [--json]   (a setting's value, where it comes from, every level that sets it)\n\
-    \x20      ratatoskr settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]\n\
-    \x20      ratatoskr trust add PATH | remove PATH | list   [--json]   (the folders you trust: a chat's git reads count as reads only there)\n\
-    \x20      ratatoskr card list [--open] | settle CARD CHOICE   (answer what agents ask: work op=ask, escalate, access, changes)\n\
-    \x20      ratatoskr message send TO TEXT | reply ID TEXT   (write to an agent as the user)\n\
-    \x20      ratatoskr task list|ready|show ...   (read the tracker's tasks)\n\
-    \x20      ratatoskr task status ID STATUS | plan status PLAN TASK STATUS   (set a task's status: the user closes tasks)\n\
-    \x20      ratatoskr task approve ID spec|plan   (approve a task's spec or plan: the task moves on)\n\
-    \x20      ratatoskr embed-worker --model ID --dir D --device auto|cpu --device-cache FILE [--threads N] [--idle-ms N]\n\
+    \x20      drgnx agents hook EVENT [--kind K] [--project DIR] | stats [--since D] [--json]   (the agent hooks: pre-bash, post-bash, pre-edit, post-edit, pre-monitor, pre-grep, stop, session-end)\n\
+    \x20      drgnx settings get KEY [--project DIR] [--json]   (a setting's value, where it comes from, every level that sets it)\n\
+    \x20      drgnx settings set KEY VALUE --level user|machine|project|project-local [--project DIR] [--json]\n\
+    \x20      drgnx trust add PATH | remove PATH | list   [--json]   (the folders you trust: a chat's git reads count as reads only there)\n\
+    \x20      drgnx card list [--open] | settle CARD CHOICE   (answer what agents ask: work op=ask, escalate, access, changes)\n\
+    \x20      drgnx message send TO TEXT | reply ID TEXT   (write to an agent as the user)\n\
+    \x20      drgnx task list|ready|show ...   (read the tracker's tasks)\n\
+    \x20      drgnx task status ID STATUS | plan status PLAN TASK STATUS   (set a task's status: the user closes tasks)\n\
+    \x20      drgnx task approve ID spec|plan   (approve a task's spec or plan: the task moves on)\n\
+    \x20      drgnx embed-worker --model ID --dir D --device auto|cpu --device-cache FILE [--threads N] [--idle-ms N]\n\
     \x20          (Hrafn's embed worker; run by the hub only)\n\
-    \x20      ratatoskr recording lint DIR...   (the secret lint over recorded runs: bin/drgnx record lint)\n\
-    \x20      ratatoskr recording list --root DIR [--sizes] [--json] | pin NAME | unpin NAME   (the recordings the disk register counts)\n\
-    \x20      ratatoskr recording start NAME [--cap-usd N] [--cap-weekly P] [--max-minutes M] [--root DIR] [--mock]\n\
+    \x20      drgnx recording lint DIR...   (the secret lint over recorded runs: bin/drgnx record lint)\n\
+    \x20      drgnx recording list --root DIR [--sizes] [--json] | pin NAME | unpin NAME   (the recordings the disk register counts)\n\
+    \x20      drgnx recording start NAME [--cap-usd N] [--cap-weekly P] [--max-minutes M] [--root DIR] [--mock]\n\
     \x20          (a hub on a fresh root in record mode; the run is in the recordings folder)\n\
-    \x20      ratatoskr recording stop NAME   (end that hub: the manifest, the lint and report.md)\n\
-    \x20      ratatoskr recording export NAME --to DIR [--hooks SRC]   (a run, or a folder of hook payloads, as a repository fixture)\n\
-    \x20      ratatoskr store reset NAME [--yes] | restore NAME FILE [--yes]   (a store file: back it up, then make it again or put a copy in place; no hub may run)\n\
-    \x20      ratatoskr store plan [--json] | apply [--accept-loss] [--json]   (what each store file does at this build: read-only; apply is the update's step)\n\
-    \x20      ratatoskr sandbox run --spec FILE --result FILE [--tier full|reduced] [--bwrap PATH]\n\
+    \x20      drgnx recording stop NAME   (end that hub: the manifest, the lint and report.md)\n\
+    \x20      drgnx recording export NAME --to DIR [--hooks SRC]   (a run, or a folder of hook payloads, as a repository fixture)\n\
+    \x20      drgnx store reset NAME [--yes] | restore NAME FILE [--yes]   (a store file: back it up, then make it again or put a copy in place; no hub may run)\n\
+    \x20      drgnx store plan [--json] | apply [--accept-loss] [--json]   (what each store file does at this build: read-only; apply is the update's step)\n\
+    \x20      drgnx sandbox run --spec FILE --result FILE [--tier full|reduced] [--bwrap PATH]\n\
     \x20          [--pause-before-spawn FIFO] [--landlock-omit PATH]... [--landlock-abi-cap N] [--settings-guards]\n\
     \x20          [--browser-probe ARG]... -- CMD...   (test builds only)";
 
@@ -1432,12 +1433,12 @@ mod tests {
     #[test]
     fn the_usage_lists_the_jobs_lines() {
         for line in [
-            "ratatoskr jobs [--once]",
-            "ratatoskr jobs check WORKTREE",
-            "ratatoskr jobs green WORKTREE|COMMIT",
-            "ratatoskr jobs why J",
-            "ratatoskr jobs project add PATH",
-            "ratatoskr jobs allow PROJECT CLASS",
+            "drgnx jobs [--once]",
+            "drgnx jobs check WORKTREE",
+            "drgnx jobs green WORKTREE|COMMIT",
+            "drgnx jobs why J",
+            "drgnx jobs project add PATH",
+            "drgnx jobs allow PROJECT CLASS",
             "feature NAME F on|off --project P",
         ] {
             assert!(USAGE.contains(line), "the usage lacks {line:?}");

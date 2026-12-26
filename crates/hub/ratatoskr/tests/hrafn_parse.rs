@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const BIN: &str = env!("CARGO_BIN_EXE_ratatoskr");
+const BIN: &str = env!("CARGO_BIN_EXE_drgnx");
 
 /// Starts the worker plainly, in a process group of its own; the pids it started are kept.
 struct Plain {

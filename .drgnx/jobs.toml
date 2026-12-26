@@ -953,7 +953,7 @@ toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = true
-run = ["sh", "-c", 'set -eu; [ "$#" -gt 0 ] || set -- window-dark window-light window-hc; cargo build --locked -j {jobs} -p drgnx --bin drgnx; t=${CARGO_TARGET_DIR:-target}; mkdir -p scene-out; for n in "$@"; do for s in 1 2; do mkdir -p "scene-tmp/$s"; "$t"/debug/drgnx scene "$n" --out "scene-tmp/$s" --scale "$s"; mv "scene-tmp/$s/$n.png" "scene-out/$n-s$s.png"; mv "scene-tmp/$s/$n-facts.json" "scene-out/$n-s$s-facts.json"; done; done', "sh", "{rows}"]
+run = ["sh", "-c", 'set -eu; [ "$#" -gt 0 ] || set -- window-dark window-light window-hc; cargo build --locked -j {jobs} -p drgnx --bin drgnx-editor; t=${CARGO_TARGET_DIR:-target}; mkdir -p scene-out; for n in "$@"; do for s in 1 2; do mkdir -p "scene-tmp/$s"; "$t"/debug/drgnx-editor scene "$n" --out "scene-tmp/$s" --scale "$s"; mv "scene-tmp/$s/$n.png" "scene-out/$n-s$s.png"; mv "scene-tmp/$s/$n-facts.json" "scene-out/$n-s$s-facts.json"; done; done', "sh", "{rows}"]
 parser = "exit"
 select = "args:{name}"
 outputs = ["scene-out/"]

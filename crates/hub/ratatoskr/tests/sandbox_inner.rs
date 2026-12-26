@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const HELPER: &str = env!("CARGO_BIN_EXE_ratatoskr");
+const HELPER: &str = env!("CARGO_BIN_EXE_drgnx");
 const CANARY: &str = "glp-parent-canary-5b7e";
 
 fn landlock_here(test: &str) -> bool {

@@ -15,6 +15,7 @@ mod control;
 mod debug_lsp_command;
 mod drill_fsync;
 mod editor_link;
+mod editor_start;
 mod editor_timing;
 mod embed_serve;
 mod fresh_timing;

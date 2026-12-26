@@ -170,12 +170,12 @@ fn shell_acts(shell: &mut Native, app: &mut App) -> Changed {
     out
 }
 
-/// The hub link's options: `ratatoskr ensure` is the `ratatoskr` beside this binary, when there is one and NO_ENSURE is not
+/// The hub link's options: `drgnx ensure` is the `drgnx` beside this binary, when there is one and NO_ENSURE is not
 /// set (`--no-ensure`).
 fn hub_opts(b: &saman::Blocking, no_ensure: bool) -> erindi::Opts {
     let ensure = std::env::current_exe()
         .ok()
-        .map(|exe| exe.with_file_name("ratatoskr"))
+        .map(|exe| exe.with_file_name("drgnx"))
         .filter(|p| !no_ensure && eitri::fs::is_file(b, p));
     erindi::Opts {
         ensure,

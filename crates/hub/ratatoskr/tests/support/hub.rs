@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
 
-pub const BIN: &str = env!("CARGO_BIN_EXE_ratatoskr");
+pub const BIN: &str = env!("CARGO_BIN_EXE_drgnx");
 
 /// How long a wait for the hub may take before it is called failed. Never what makes anything pass.
 pub const FAILED_AFTER: Duration = Duration::from_secs(30);
