@@ -812,6 +812,8 @@ gate.
 **What counts as a script of the entry.** A file of the tree:
 
 - that a command names after an interpreter (`bash get.sh`, `python3 get.py`), also inside the text of `sh -c`;
+- that stands after the shell's `.` or `source` in that text (`. get.sh`); with an option after it, the `.` is a folder
+  (`find . -name Cargo.lock`), and the file is data;
 - that a command names, and that is executable or starts with `#!`;
 - for a fetch, that `pins` matches and that is executable, or that `pins` names with no glob and that starts with `#!`.
 
