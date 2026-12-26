@@ -1,7 +1,7 @@
 //! What the web proxies must treat as the host itself, kept live by the hub (docs/develop/hub.md, "The web proxy"):
-//! - the host's own addresses ([`HostAddrsWatch`]): every interface's, read with `getifaddrs` at the start and at each
-//!   change the kernel announces (every 5 s where it does not); the web policy treats each as loopback, reachable only as
-//!   `host.drgnx.internal`;
+//! - the host's own addresses ([`HostAddrsWatch`]): every interface's, read with `getifaddrs` (on a thread of its own:
+//!   it may block) at the start and at each change the kernel announces (every 5 s where it does not); the web policy
+//!   treats each as loopback, reachable only as `host.drgnx.internal`;
 //! - the hub's own TCP endpoints on the host's loopback ([`NeverSetWatch`]): the gateway's port and every other listener
 //!   the hub registers (and on a Mac podman machine's control ports, read every 30 s).  No grant opens these.
 //!
@@ -143,24 +143,19 @@ impl HostAddrsWatch {
 /// How [`HostAddrsWatch::watch`] reads the addresses ([`interface_addrs`]). It may block its thread.
 pub type Source = Arc<dyn Fn(&saman::Blocking) -> io::Result<HostAddrs> + Send + Sync>;
 
-/// One read of SOURCE; none when it could not run.
+/// One read of SOURCE, on a thread of its own; none when it could not run. The thread is in no pool of the runtime, so a
+/// read that hangs holds no worker, not the stop (which drops this wait) and not the runtime's end.
 async fn read_apart(source: Source) -> Option<io::Result<HostAddrs>> {
-    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let (tx, rx) = tokio::sync::oneshot::channel();
     let started = saman::spawn_thread("host-addrs-read", move |b| {
         saman::delivered(tx.send(source(b)), "the host's addresses");
     });
-    match started {
-        Ok(thread) => {
-            while !thread.is_finished() {
-                std::thread::yield_now();
-            }
-            rx.try_recv().ok()
-        }
-        Err(e) => {
-            tracing::warn!("cannot read the host's interface addresses: {e}");
-            None
-        }
+    if let Err(e) = started {
+        tracing::warn!("cannot read the host's interface addresses: {e}");
+        return None;
     }
+    // no result: the read panicked, which its thread has said
+    rx.await.ok()
 }
 
 /// What the kernel announces: a message for each change of an interface's addresses. None where there is no source.

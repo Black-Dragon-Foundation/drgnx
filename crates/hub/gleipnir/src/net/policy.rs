@@ -83,7 +83,7 @@ impl HostAddrs {
     /// Whether `ip` is the host's own, or may be.
     pub fn has(&self, ip: &IpAddr) -> bool {
         match self {
-            HostAddrs::Unread => false,
+            HostAddrs::Unread => true,
             HostAddrs::Read(addrs) => addrs.contains(ip),
         }
     }
