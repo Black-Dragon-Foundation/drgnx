@@ -174,6 +174,12 @@ pub struct App {
     pub(crate) welcome: crate::start::Welcome,
     /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
     pub(crate) palette: crate::palette::Models,
+    /// Quick open's request and answer: [`crate::quick`] writes it.
+    pub(crate) quick: crate::quick::Quick,
+    /// Where the pointer is, per window: a wheel step says no place of its own.
+    pub(crate) pointer: BTreeMap<u64, (f32, f32)>,
+    /// The block the primary button went down on, and its window: a release elsewhere is no click.
+    pub(crate) pressed: Option<(u64, Option<mynd::BlockId>)>,
     /// The embedder the hub last said, while the link is ready ([`crate::embedder`]); [`App::poll_hub_told`] is its one
     /// writer, and the start page's line is made from it.
     pub(crate) embedder: Option<runstav::methods::hub::EmbedderStatus>,
@@ -357,6 +363,9 @@ impl App {
             chooser: crate::chooser::Chooser::default(),
             welcome,
             palette,
+            quick: Default::default(),
+            pointer: BTreeMap::new(),
+            pressed: None,
             embedder: None,
             keymap: crate::keys::default_keymap(),
             keys_in: Vec::new(),
@@ -660,6 +669,7 @@ impl App {
                         shown |= self.hub_state.set(&mut self.engine, state);
                     }
                     shown |= self.explorer_away();
+                    self.quick_hub();
                 }
                 Msg::Embedder(read) => {
                     // the answer of a link that is down again is dropped: the line is only for a hub that answers
@@ -672,9 +682,12 @@ impl App {
                         shown = true;
                     }
                 }
-                Msg::Files(_) => {}
+                Msg::Files(told) => shown |= self.quick_told(b, told) != Changed::Nothing,
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
                     shown |= self.explorer_told(m);
+                    // the files that quick open shows from the Explorer are these
+                    self.quick.listed();
+                    self.quick_sync();
                 }
                 Msg::Chosen(answer) => shown |= self.chosen(b, answer) != Changed::Nothing,
                 Msg::Created { window, path } => {
@@ -867,19 +880,28 @@ impl App {
                 true
             }
             ShellEvent::PointerMotion(p) => {
+                self.pointer.insert(ev.window, (p.x as f32, p.y as f32));
                 let got = self.pointer_move(ev.window, (p.x as f32, p.y as f32));
                 return Ok(if got == Changed::Nothing { scaled } else { got });
             }
             ShellEvent::Button(p) => {
                 let at = (p.x as f32, p.y as f32);
+                self.pointer.insert(ev.window, at);
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
+                    self.pressed = Some((ev.window, self.block_at(ev.window, at)));
                     self.pointer_press(ev.window, at);
                 }
                 // a drag that started ends in its command; any other release is a click
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_RELEASED {
                     let got = match self.pointer_release(ev.window, at) {
                         Some(dropped) => dropped,
-                        None => self.click(ev.window, at),
+                        // a press on one block and a release on another is no click
+                        None => match self.pressed.take() {
+                            Some((os, on)) if os == ev.window && on != self.block_at(os, at) => {
+                                Changed::Nothing
+                            }
+                            _ => self.click(ev.window, at),
+                        },
                     };
                     // a drop asks for a file command too
                     let got = match self.do_intents(ev.window) {
@@ -898,6 +920,10 @@ impl App {
                     self.queue_key(ev.window, key);
                 }
                 return Ok(scaled);
+            }
+            ShellEvent::Scroll(s) => {
+                let got = self.scroll(ev.window, &s);
+                return Ok(if got == Changed::Nothing { scaled } else { got });
             }
             ShellEvent::PointerLeave(_) => {
                 let gone = self.docs.documents().hover(ev.window, None);
@@ -929,6 +955,30 @@ impl App {
         } else {
             Changed::Nothing
         })
+    }
+
+    /// The block under AT (window px) in window OS.
+    fn block_at(&self, os: u64, at: (f32, f32)) -> Option<mynd::BlockId> {
+        let hit = self.docs.docs().hit(os, self.lp_at(os, at))?;
+        hit.blocks.first().copied()
+    }
+
+    /// The wheel turned over window OS: the list under the pointer moves. A wheel's notch is three rows.
+    fn scroll(&mut self, os: u64, s: &skel::event::ScrollEv) -> Changed {
+        let Some(at) = self.pointer.get(&os).map(|p| self.lp_at(os, *p)) else {
+            return Changed::Nothing;
+        };
+        let by = if s.v120y != 0 {
+            mynd::Wheel::Rows(s.v120y as f32 / 120.0 * 3.0)
+        } else {
+            mynd::Wheel::Px(s.dy as f32)
+        };
+        if !self.docs.documents().wheel(&mut self.engine, os, at, by) {
+            return Changed::Nothing;
+        }
+        // what is under the pointer moved
+        self.docs.documents().hover(os, None);
+        self.dirty(os)
     }
 
     /// The next window's frame, when a window changed, is configured and shown, and is not waiting for its last frame;

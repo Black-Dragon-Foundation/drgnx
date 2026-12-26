@@ -17,7 +17,7 @@ open either one.
 |---|---|
 | `file.open-folder` | Asks for a folder and opens it ("Open folder…", also on the start page). |
 | `file.new` | Asks for the name and place of a new file and makes it, empty. |
-| `file.open` | Opens the project of a file (in the palette, you then click the file). |
+| `file.open` | Opens a file in a tab; the project stays (in the palette, you then click the file). |
 | `project.open` | Opens the folder in `path` (not in the palette). |
 | `project.open-recent` | Opens the recent project at `index`, 0 is the newest (not in the palette). |
 

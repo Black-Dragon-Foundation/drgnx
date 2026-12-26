@@ -670,15 +670,15 @@ fn an_input_in_a_group_drives_the_groups_list_and_enter_runs_the_selected_rows_d
         // the focus stays in the field; Down and Up move the list's selection
         assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
         assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
-        assert_eq!(docs.selection(&mut e, list), Some(objs[1].key()));
+        assert_eq!(docs.selection(&mut e, list), Some(objs[2].key()));
         assert_eq!(docs.key(b2, &mut e, 1, key(Named::Up)), Handled::Yes);
-        assert_eq!(docs.selection(&mut e, list), Some(objs[0].key()));
+        assert_eq!(docs.selection(&mut e, list), Some(objs[1].key()));
         assert_eq!(docs.focused(1), Some(input), "the focus left the field");
         // Enter runs the selected row's default command on its object
         assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
         assert_eq!(docs.key(b2, &mut e, 1, key(Named::Enter)), Handled::Yes);
         let seen: Vec<(String, Vec<AnyObj>)> = calls.borrow().clone();
-        assert_eq!(seen, vec![("file.open".to_string(), vec![objs[1].erase()])]);
+        assert_eq!(seen, vec![("file.open".to_string(), vec![objs[2].erase()])]);
     })
     .unwrap();
 }

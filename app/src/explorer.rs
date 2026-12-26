@@ -43,7 +43,7 @@ pub const KEPT: usize = 64;
 pub const WINDOW: u32 = 5_000;
 
 /// How long the hub has to answer a listing.
-const DEADLINE: Duration = Duration::from_secs(30);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(30);
 
 tafl::model! {
     /// One row of the Explorer: a file, a folder (a joined chain of single folders is one row, named `src/app`) or a
@@ -228,7 +228,7 @@ fn refused(ui: &mut mynd::Ui, f: Obj<File>) {
 }
 
 /// The row of one entry, one line; DIM for one that git ignores.
-fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, dim: bool) {
+fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, dim: bool, entry: bool) {
     use mot::Token as T;
     let mut row = ui.tree_row(move |ui| {
         ui.tree_indent(move |r| f.get(r).depth);
@@ -335,7 +335,9 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, dim: bool) {
         ui.text(move |r| f.get(r).git_age).style(mynd::Style::Small);
     });
     // a click on the row runs the type's default command (the app takes it: `App::press`)
-    row.press("file.preview", Some(f.erase()));
+    if entry {
+        row.press("file.preview", Some(f.erase()));
+    }
     // a file git ignores is there, but not the project's
     if dim {
         row.dim();
@@ -359,7 +361,9 @@ impl mynd::Present for File {
                     ("empty", _) => 1u8,
                     ("note", "error") => 2,
                     ("file" | "folder", _) if f.git == "ignored" => 3,
-                    _ => 0,
+                    ("file" | "folder", _) => 0,
+                    // a note, a "more" row, a loading bar: a click on it does nothing
+                    _ => 4,
                 }
             },
             move |ui, shape| match *shape {
@@ -375,7 +379,7 @@ impl mynd::Present for File {
                     );
                 }
                 2 => refused(ui, f),
-                shape => tree_row(ui, f, shape == 3),
+                shape => tree_row(ui, f, shape == 3, shape != 4),
             },
         );
     }
@@ -485,6 +489,8 @@ pub struct Explorer {
     changed_only: bool,
     /// The folders the user asked to see whole, past the first window.
     all: BTreeSet<PathBuf>,
+    /// The folders the user closed while the rows are narrowed (the narrowing opens the others).
+    shut: BTreeSet<PathBuf>,
     /// Why the hub is away ([`crate::views::away_text`]); empty when it is not.
     away: String,
 }
@@ -528,6 +534,7 @@ impl Explorer {
             filtering: false,
             changed_only: false,
             all: BTreeSet::new(),
+            shut: BTreeSet::new(),
             away: String::new(),
             root: root.clone(),
             open: BTreeSet::from([root.clone()]),
@@ -555,6 +562,14 @@ impl Explorer {
         &self.root
     }
 
+    /// The end of every watch, to ask the hub (the project is another one now).
+    fn unwatch_all(&mut self) -> Vec<(Want, u64)> {
+        self.listed
+            .keys()
+            .map(|d| (Want::Unwatch(d.clone()), 0))
+            .collect()
+    }
+
     /// The list a document shows.
     pub fn rows(&self) -> List<File> {
         self.list
@@ -577,6 +592,7 @@ impl Explorer {
 
     /// The filter is QUERY from now on; the empty text ends it, and its field goes.
     pub fn set_filter(&mut self, e: &mut Engine, query: &str) {
+        self.shut.clear();
         let text = query.to_owned();
         let cell = self.query;
         e.write(Origin::User, |w| cell.set(w, text));
@@ -629,6 +645,23 @@ impl Explorer {
             }
         }
         (found, of)
+    }
+
+    /// Every file of the folders listed, by path: the filter and the chip leave none out.
+    pub fn held_files(&self) -> Vec<PathBuf> {
+        self.listed
+            .iter()
+            .filter_map(|(dir, l)| match l {
+                Listed::Ready { entries, .. } => Some((dir, entries)),
+                _ => None,
+            })
+            .flat_map(|(dir, entries)| {
+                entries
+                    .iter()
+                    .filter(|it| !it.folder)
+                    .map(|it| dir.join(&it.name))
+            })
+            .collect()
     }
 
     /// The folder's state, for a test or a status line.
@@ -719,6 +752,20 @@ impl Explorer {
     /// The hub's answer for DIR. An answer for a folder that is no longer listed (it was dropped meanwhile) is
     /// dropped, and a listing that fails leaves the rows of the last one that did not.
     pub fn listed(&mut self, dir: PathBuf, result: Result<(Vec<Item>, u32), String>) {
+        // a folder that this listing shows and the last one did not came back: its own listing is of the folder that was
+        if let (Some(Listed::Ready { entries: old, .. }), Ok((new, _))) =
+            (self.listed.get(&dir), &result)
+        {
+            let back: Vec<PathBuf> = new
+                .iter()
+                .filter(|n| n.folder && !old.iter().any(|o| o.folder && o.name == n.name))
+                .map(|n| dir.join(&n.name))
+                .filter(|d| self.listed.contains_key(d))
+                .collect();
+            for d in back {
+                self.want_list(d);
+            }
+        }
         if let Some(slot) = self.listed.get_mut(&dir) {
             *slot = match result {
                 Ok((entries, total)) => Listed::Ready { entries, total },
@@ -755,6 +802,10 @@ impl Explorer {
     pub(crate) fn open_folder(&mut self, dir: PathBuf) {
         if !self.open.insert(dir.clone()) {
             return;
+        }
+        // a folder that was listed is listed again: it may have been refused, timed out, or made again
+        if self.listed.contains_key(&dir) {
+            self.want_list(dir.clone());
         }
         // a kept folder is listed and watched already: it shows at once
         if let Some(i) = self.kept.iter().position(|d| *d == dir) {
@@ -804,10 +855,26 @@ impl Explorer {
         }
     }
 
-    fn toggle(&mut self, dir: PathBuf) {
-        if self.open.contains(&dir) {
-            self.close_folder(&dir);
+    /// Folder DIR (LISTED: its entries are here) shows open with the filter text Q.
+    fn shows_open(&self, q: &str, dir: &Path, listed: bool) -> bool {
+        if self.narrowed(q) {
+            !self.shut.contains(dir) && (self.open.contains(dir) || listed)
         } else {
+            self.open.contains(dir)
+        }
+    }
+
+    /// A click on folder DIR does what its row shows: an open one closes, a closed one opens.
+    fn toggle(&mut self, q: &str, dir: PathBuf) {
+        let listed = matches!(self.listed.get(&dir), Some(Listed::Ready { .. }));
+        if self.shows_open(q, &dir, listed) {
+            if self.narrowed(q) {
+                self.shut.insert(dir);
+            } else {
+                self.close_folder(&dir);
+            }
+        } else {
+            self.shut.remove(&dir);
             self.open_folder(dir);
         }
     }
@@ -820,12 +887,13 @@ impl Explorer {
             return Vec::new();
         }
         let rows = e.pull(self.shown);
+        let q = self.query(e);
         let find = |a: AnyObj| rows.iter().find(|(o, _)| o.erase() == a).map(|(_, f)| f);
         let mut out = Vec::new();
         for r in raised {
             match r {
                 Raised::Preview(a) => match find(a) {
-                    Some(f) if f.kind == "folder" => self.toggle(PathBuf::from(&f.path)),
+                    Some(f) if f.kind == "folder" => self.toggle(&q, PathBuf::from(&f.path)),
                     Some(f) if f.kind == "file" => {
                         out.push(Intent::Preview(PathBuf::from(&f.path)))
                     }
@@ -989,7 +1057,7 @@ impl Explorer {
         }
         // while the rows are narrowed, a folder whose listing is here opens to show what it holds that passes
         let listed = matches!(self.listed.get(&node), Some(Listed::Ready { .. }));
-        let open = self.open.contains(&node) || (self.narrowed(q) && listed);
+        let open = self.shows_open(q, &node, listed);
         let mut kids = Vec::new();
         if open {
             self.walk(q, &node, depth + 1, &mut kids);
@@ -1154,7 +1222,11 @@ impl App {
     /// root, and followed on the bus.
     pub(crate) fn open_explorer(&mut self) {
         self._explorer_watch = None;
-        if let Some(old) = self.explorer.take() {
+        if let Some(mut old) = self.explorer.take() {
+            if let Some(link) = self.link.as_ref() {
+                let wants = old.unwatch_all();
+                fetch(link, old.root(), old.all(), wants);
+            }
             old.close(&mut self.engine);
         }
         let Some(root) = self.project.as_ref().map(|p| p.root().to_path_buf()) else {
@@ -1293,6 +1365,10 @@ impl App {
         if self.explorer_query() == before {
             return Changed::Nothing;
         }
+        // another filter text shows its own folders
+        if let Some(x) = self.explorer.as_mut() {
+            x.shut.clear();
+        }
         let changed = self.explorer_redraw();
         let Some(x) = self.explorer.as_ref() else {
             return changed;
@@ -1315,6 +1391,7 @@ impl App {
         x.set_filter(&mut self.engine, "");
         self.docs.documents().clear_focus(os);
         self.explorer_redraw();
+        self.docs.documents().focus_list(os, "explorer");
         true
     }
 

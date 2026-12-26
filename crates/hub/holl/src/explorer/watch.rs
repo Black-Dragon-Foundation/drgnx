@@ -156,9 +156,8 @@ fn add(
     dir: PathBuf,
     true_name: Option<PathBuf>,
 ) -> Result<(), Error> {
-    if g.contains_key(&dir) {
-        return Ok(());
-    }
+    // a watch that is there is made again: the folder it was on may be gone, and another one may stand in its place
+    let old = g.remove(&dir);
     // the folder is watched by its true name, and an event is told by the name the connection asked with
     let real = true_name.unwrap_or_else(|| dir.clone());
     let spec = Spec {
@@ -185,6 +184,8 @@ fn add(
         )
     })?;
     g.insert(dir, watch);
+    // only now: a folder that stayed keeps its events between the two
+    drop(old);
     Ok(())
 }
 

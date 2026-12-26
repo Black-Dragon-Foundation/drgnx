@@ -1,6 +1,6 @@
 //! The palette and quick open (docs/guide/palette.md): one overlay document over the window, in the commands' mode
-//! (`palette.open`: every command the registry lists for the palette) or the files' mode (`palette.quick-open`: the files
-//! the Explorer has listed). The field takes the typed text and keeps the focus; Up and Down move the list's selection (the
+//! (`palette.open`: every command the registry lists for the palette) or the files' mode (`palette.quick-open`: the project's
+//! files, [`crate::quick`]). The field takes the typed text and keeps the focus; Up and Down move the list's selection (the
 //! group of the field and the list is mynd's own rule), Enter runs the selected row, Esc closes. [`Models`] is the one
 //! owner of the rows: [`Models::set_commands`] and [`Models::set_files`] are its writers, and what the user chose waits in an
 //! outbox that [`crate::frame::App::run_palette`] takes after the step, as the start page's is.
@@ -10,9 +10,10 @@
 //! file: the palette closes and every visible file lights ([`mynd::Documents::pick`]); the file clicked is the path.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
@@ -51,6 +52,11 @@ tafl::model! {
     pub struct Palette {
         /// `commands` or `files`.
         pub mode: String,
+        /// Quick open's rows are the files the Explorer holds, which the typed text filters here (the hub's rows are
+        /// ranked already).
+        pub held: bool,
+        /// A line under quick open's rows (why they are what they are).
+        pub note: String,
         pub commands: List<Command>,
         pub files: List<Entry>,
     }
@@ -85,7 +91,7 @@ bod::command! {
 bod::command! {
     id: "palette.quick-open",
     title: "Go to file",
-    doc: "Open the palette over the window with the project's files (the ones the Explorer has listed). Type part of a name, Enter opens the file.",
+    doc: "Open the palette over the window with the project's files. Type part of a name, Enter opens the file in a tab.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
     handler: |_cx, _args| Ok(json!({ "palette": "files" })),
@@ -179,6 +185,8 @@ pub struct Models {
     ran: Vec<String>,
     /// The window the palette is open in.
     pub(crate) at: Option<u64>,
+    /// The text in the field, as last seen.
+    pub(crate) typed: String,
     /// The rows looked at or copied to keep the lists (a test counts the work, not the time).
     work: u64,
     /// The command waiting for the file the user picks, and the window it was chosen in.
@@ -212,6 +220,8 @@ impl Models {
         let obj = e.write(Origin::Model, |w| {
             w.insert(Palette {
                 mode: Mode::Commands.word().to_owned(),
+                held: false,
+                note: String::new(),
                 commands,
                 files,
             })
@@ -227,6 +237,7 @@ impl Models {
             chosen: Rc::default(),
             ran: Vec::new(),
             at: None,
+            typed: String::new(),
             work: 0,
             picking: None,
         }
@@ -282,15 +293,15 @@ impl Models {
     pub fn set_commands(&mut self, e: &mut Engine, mode: Mode, rows: Vec<Row>) {
         self.set_mode(e, mode);
         let want = order(rows, &self.ran);
-        let have: Vec<(u64, Obj<Command>, Command)> = e
+        let have: Vec<(u64, Obj<Command>)> = e
             .pull(self.shown_commands)
             .into_iter()
-            .map(|(o, c)| (number(&c.id), o, c))
+            .map(|(o, c)| (number(&c.id), o))
             .collect();
         let list = self.commands;
         let mut looked = 0;
         e.write(Origin::Model, |w| {
-            let held: Vec<(u64, Obj<Command>)> = have.iter().map(|(n, o, _)| (*n, *o)).collect();
+            let held: HashMap<u64, Obj<Command>> = have.iter().copied().collect();
             let mut wanted = Vec::with_capacity(want.len());
             for (at, r) in want.iter().enumerate() {
                 let n = number(&r.id);
@@ -301,23 +312,38 @@ impl Models {
                     chord: r.chord.clone(),
                     place: place(at),
                 };
-                looked += held.len() as u64;
-                match held.iter().find(|(h, _)| *h == n) {
-                    Some((_, o)) => {
+                looked += 1;
+                match held.get(&n) {
+                    Some(o) => {
                         o.update(w, |m| *m = row);
                         wanted.push((n, *o));
                     }
                     None => wanted.push((n, w.insert(row))),
                 }
             }
-            crate::models::order(w, list, &held, &wanted);
+            crate::models::order(w, list, &have, &wanted);
         });
         self.work += looked;
     }
 
-    /// The files quick open lists are FILES (paths), in the order given.
-    pub fn set_files(&mut self, e: &mut Engine, files: &[PathBuf]) {
+    /// The files quick open lists are FILES (paths), in the order given, each shown from ROOT on; HELD and NOTE are what
+    /// the card says about them.
+    pub fn set_files(
+        &mut self,
+        e: &mut Engine,
+        root: Option<&Path>,
+        files: &[PathBuf],
+        held: bool,
+        note: String,
+    ) {
         self.set_mode(e, Mode::Files);
+        let obj = self.obj;
+        e.write(Origin::Model, |w| {
+            obj.update(w, |m| {
+                m.held = held;
+                m.note = note;
+            })
+        });
         let have: Vec<(u64, Obj<Entry>)> = e
             .pull(self.shown_files)
             .into_iter()
@@ -326,23 +352,25 @@ impl Models {
         let list = self.files;
         let mut looked = 0;
         e.write(Origin::Model, |w| {
+            let by_path: HashMap<u64, Obj<Entry>> = have.iter().copied().collect();
             let mut wanted = Vec::with_capacity(files.len());
             for (at, p) in files.iter().enumerate() {
                 let path = p.to_string_lossy().into_owned();
                 let n = number(&path);
+                let from = root.and_then(|r| p.strip_prefix(r).ok()).unwrap_or(p);
                 let row = Entry {
                     name: p
                         .file_name()
                         .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-                    dir: p
+                    dir: from
                         .parent()
                         .map_or_else(String::new, |d| d.to_string_lossy().into_owned()),
                     path,
                     place: place(at),
                 };
-                looked += have.len() as u64;
-                match have.iter().find(|(h, _)| *h == n) {
-                    Some((_, o)) => {
+                looked += 1;
+                match by_path.get(&n) {
+                    Some(o) => {
                         o.update(w, |m| *m = row);
                         wanted.push((n, *o));
                     }
@@ -371,6 +399,9 @@ impl Models {
     /// The rows the user chose since the last call: a command's id, or a file's path, each with which it is.
     pub fn take_chosen(&mut self, e: &mut Engine) -> Vec<Chosen> {
         let asked = std::mem::take(&mut *self.chosen.borrow_mut());
+        if asked.is_empty() {
+            return Vec::new();
+        }
         let commands = e.pull(self.shown_commands);
         let files = e.pull(self.shown_files);
         self.work += (commands.len() + files.len()) as u64;
@@ -427,10 +458,15 @@ impl App {
                 self.palette.set_commands(&mut self.engine, mode, rows);
             }
             Mode::Files => {
-                let files = self.palette_file_paths();
-                self.palette.set_files(&mut self.engine, &files);
+                let listing = "Listing the files\u{2026}".to_owned();
+                self.palette
+                    .set_files(&mut self.engine, None, &[], false, listing);
             }
         }
+        // a new card, or another list in it, starts with no text and no selection
+        self.palette.typed.clear();
+        self.quick.new_card();
+        self.docs.documents().forget_selection("palette");
         if self.palette.at != Some(os) {
             let size = self.palette_area(os);
             let obj = self.palette.palette();
@@ -440,6 +476,7 @@ impl App {
             }
         }
         self.palette.at = Some(os);
+        self.quick_sync();
         self.all_dirty()
     }
 
@@ -449,7 +486,9 @@ impl App {
             return Changed::Nothing;
         }
         self.docs.close_palette(&mut self.engine, os);
+        self.docs.documents().forget_selection("palette");
         self.palette.at = None;
+        self.quick.new_card();
         self.all_dirty()
     }
 
@@ -476,18 +515,35 @@ impl App {
             .collect()
     }
 
-    /// The files the Explorer has listed, by path.
-    fn palette_file_paths(&mut self) -> Vec<PathBuf> {
-        self.explorer
-            .as_ref()
-            .map(|x| {
-                x.plan(&self.engine)
-                    .into_iter()
-                    .filter(|f| f.kind == "file")
-                    .map(|f| PathBuf::from(f.path))
-                    .collect()
+    /// The field's text changed, in window OS's palette: the first row is the one Enter runs again, and quick open looks
+    /// for the new text.
+    pub(crate) fn palette_typed(&mut self, os: u64) {
+        if self.palette.at != Some(os) {
+            return;
+        }
+        let text = self
+            .docs
+            .palette_root(os)
+            .and_then(|i| {
+                let docs = self.docs.documents();
+                let root = docs.root(i)?;
+                docs.input_text(&self.engine, root)
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if text != self.palette.typed {
+            self.palette.typed = text;
+            self.quick.enter = false;
+            self.docs.documents().forget_selection("palette");
+            self.quick_sync();
+        }
+    }
+
+    /// Enter in window OS's quick open for a text the rows do not answer yet: it waits for the answer. Whether it did.
+    pub(crate) fn quick_waits(&mut self, os: u64) -> bool {
+        let waits =
+            self.palette_mode(os) == Some(Mode::Files) && !self.quick.fresh(&self.palette.typed);
+        self.quick.enter = waits;
+        waits
     }
 
     /// The commands the palette lists now, in order: id and title (a test reads them).
@@ -526,7 +582,8 @@ impl App {
 
     /// Quick open lists FILES in place of the Explorer's (the Explorer's listing needs the hub).
     pub fn palette_set_files(&mut self, files: Vec<PathBuf>) {
-        self.palette.set_files(&mut self.engine, &files);
+        self.palette
+            .set_files(&mut self.engine, None, &files, true, String::new());
         self.all_dirty();
     }
 
@@ -567,7 +624,7 @@ impl App {
                 .explorer
                 .as_ref()
                 .and_then(|x| x.row_of(&mut self.engine, file))
-                .filter(|f| f.kind == "file" || f.kind == "folder")
+                .filter(|f| f.kind == "file")
                 .map(|f| f.path);
             if let Some(path) = path {
                 out = self.run_id(b, os, &id, json!({ "path": path }));

@@ -83,6 +83,8 @@ fn a_start_or_explorer_scene_shows_its_state() {
             ("explorer-ready", "index idle"),
             ("explorer-at-work", "index running"),
             ("explorer-paused", "index paused"),
+            ("explorer-more", "420 more"),
+            ("explorer-changed", "main.rs"),
             ("explorer-ready", "main.rs"),
             ("explorer-ready", "docs"),
             // a project is open and no agent runs
@@ -174,6 +176,8 @@ const MADE: [&str; 17] = [
     "explorer-away",
     "explorer-at-work",
     "explorer-paused",
+    "explorer-more",
+    "explorer-changed",
 ];
 
 /// A placed block of a scene's facts.

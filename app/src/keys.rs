@@ -67,11 +67,17 @@ impl App {
                 return self.all_dirty();
             }
         }
+        // quick open: Enter on a text with no answer yet waits for it, and any other key ends that wait
+        self.quick.enter = false;
+        if plain && ev.key == KeyCode::Named(Named::Enter) && self.quick_waits(os) {
+            return Changed::Nothing;
+        }
         // 2. the documents: Tab, a list's keys, a field's keys, Enter on a field of a list's group
         let typed_before = self.explorer_query();
         let handled = self.docs.documents().key(b, &mut self.engine, os, ev);
         if handled == Handled::Yes {
             self.explorer_filtered(os, &typed_before);
+            self.palette_typed(os);
             // what a row's command wrote (the palette's choice, a file's intent) is done now, as the run loop does after
             // a step
             let out = self.all_dirty();
@@ -113,6 +119,7 @@ impl App {
                 .documents()
                 .text_input(b, &mut self.engine, os, TextEv::Commit(t));
             self.explorer_filtered(os, &typed_before);
+            self.palette_typed(os);
             return self.all_dirty();
         }
         Changed::Nothing
@@ -164,8 +171,15 @@ impl App {
             "palette.quick-open" => Ok(self.palette_open(os, Mode::Files)),
             "file.open-folder" | "file.new" | "window.close" | "window.minimise"
             | "window.maximise" => Ok(self.press(os, id, None)),
-            "project.open" | "project.open-recent" | "project.forget-recent" | "file.open" => {
+            "project.open" | "project.open-recent" | "project.forget-recent" => {
                 self.open_command(b, id, args)
+            }
+            // a file opens in a tab: the project, the open folders and the filter stay as they are
+            "file.open" => {
+                let path = args["path"]
+                    .as_str()
+                    .ok_or_else(|| villa::Error::invalid("Choose a file to open."))?;
+                self.open_tab(os, std::path::Path::new(path), smidja::How::Pin)
             }
             "chrome.reset" => self.chrome_command(b, id, args),
             "ui.show-markup" | "ui.why" => self.ui_command(b, os, id, args),

@@ -9,7 +9,8 @@ is listed when you open it. When files change on disk, the rows change too.
 |---|---|
 | Click a folder, or `Enter` on it | the folder opens or closes |
 | Click a file, or `Enter` on it | the file shows in the preview tab, which the next file replaces |
-| `Up`, `Down` | moves the selected row |
+| `Up`, `Down` | moves the selected row, also from a row that `Tab` stands on |
+| the wheel | scrolls the rows under the pointer |
 
 The text view is not built yet: the tab of a file shows its name and says so.
 
@@ -22,7 +23,8 @@ The title row of the Explorer has buttons for a new file and for the filter. The
 ([the palette](palette.md)):
 
 - **Filter the Explorer.** A field opens; only the files whose names match what you type are shown, with the folders
-  that hold them. It filters the folders that are listed. `Enter` shows the first match, and `Esc` ends the filter.
+  that hold them. It filters the folders that are listed. A click closes or opens a folder as its row shows it. `Enter` shows the first
+  match, and `Esc` ends the filter and gives the list the keys.
 - **Show only changed files.** Only the files that git marks as changed, and their folders.
 - **Collapse all folders.** Closes every folder but the project's own.
 

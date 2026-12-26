@@ -52,6 +52,8 @@ pub const SCENES: [(&str, &str); 30] = [
     ("explorer-refused", "dark"),
     ("explorer-at-work", "dark"),
     ("explorer-paused", "dark"),
+    ("explorer-more", "dark"),
+    ("explorer-changed", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),

@@ -759,7 +759,27 @@ impl<'a> Pass<'a> {
                 },
             );
         }
-        let mut y = 0.0f32;
+        // a column with `centre` sets its blocks in the middle: each as wide as its content, and the whole of them in the
+        // middle of the height it was given
+        let centre = tree.get(b).is_some_and(|x| x.mods.centre);
+        if centre && let Some(room) = c.w {
+            for (i, k) in kids.iter().enumerate() {
+                if fill[i].is_none() && !empty[i] && sizings[i].width.is_none() {
+                    let h = Some(size[i].1);
+                    let fit = self.lay(b2, *k, Cons { w: None, h });
+                    size[i] = if fit.0 > room {
+                        self.lay(b2, *k, Cons { w: c.w, h })
+                    } else {
+                        fit
+                    };
+                }
+            }
+        }
+        let taken: f32 = size.iter().map(|s| s.1).sum::<f32>() + gaps;
+        let mut y = match c.h {
+            Some(h) if centre => ((h - taken) / 2.0).max(0.0),
+            _ => 0.0,
+        };
         let mut wide = 0.0f32;
         let mut out = Vec::with_capacity(n);
         let mut shown = 0;
@@ -770,7 +790,11 @@ impl<'a> Pass<'a> {
                 }
                 shown += 1;
             }
-            out.push((*k, Some((p.left, p.top + y))));
+            let x = match c.w {
+                Some(room) if centre => ((room - size[i].0) / 2.0).max(0.0),
+                _ => 0.0,
+            };
+            out.push((*k, Some((p.left + x, p.top + y))));
             y += size[i].1;
             wide = wide.max(size[i].0);
         }

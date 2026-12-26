@@ -1,0 +1,167 @@
+//! What the pointer's wheel and an app do to a list from outside a key: scroll the list under the pointer, forget a
+//! group's selection, give a group's list the focus.
+
+use kvardi::Lp;
+use tafl::{Engine, Key};
+
+use crate::block::{BlockId, Kind};
+use crate::host::Documents;
+use crate::layout::Anchor;
+
+/// How far the wheel moves a list.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Wheel {
+    /// Logical px (a touchpad); positive moves down the list.
+    Px(f32),
+    /// Rows (a wheel's steps).
+    Rows(f32),
+}
+
+impl Documents {
+    /// The windowed lists of group GROUP, in every document.
+    fn lists_of(&self, group: &str) -> Vec<BlockId> {
+        self.instances()
+            .into_iter()
+            .filter_map(|i| self.root(i))
+            .flat_map(|root| self.tree.subtree(root))
+            .filter(|b| {
+                self.tree.get(*b).is_some_and(|n| {
+                    matches!(n.kind, Kind::Each { windowed: true, .. })
+                        && n.mods.group.as_deref() == Some(group)
+                })
+            })
+            .collect()
+    }
+
+    /// Group GROUP has no selection any more, and its lists start at their first row.
+    pub fn forget_selection(&mut self, group: &str) {
+        for b in self.lists_of(group) {
+            self.lay.anchors.remove(&b);
+        }
+        self.inp.selection.remove(&format!("group {group}"));
+    }
+
+    /// The list of group GROUP in window WINDOW takes the focus; whether there is one.
+    pub fn focus_list(&mut self, window: u64, group: &str) -> bool {
+        let list = self.lists_of(group).into_iter().find(|b| {
+            self.tree
+                .get(*b)
+                .and_then(|n| self.instance(n.key.instance))
+                .is_some_and(|x| x.at.window == window)
+        });
+        list.is_some_and(|b| self.set_focus(window, b))
+    }
+
+    /// The list block that holds B as a row or in a row, and that row's key.
+    pub(crate) fn row_of_block(&self, b: BlockId) -> Option<(BlockId, Key)> {
+        let mut at = b;
+        loop {
+            let up = self.tree.get(at)?.parent?;
+            if let Some(Kind::Each {
+                windowed: true,
+                items,
+                ..
+            }) = self.tree.get(up).map(|n| &n.kind)
+            {
+                return items
+                    .iter()
+                    .find(|(_, row)| *row == at)
+                    .map(|(key, _)| (up, *key));
+            }
+            at = up;
+        }
+    }
+
+    /// The text of the first field of document instance ROOT's blocks: what the user typed into it.
+    pub fn input_text(&self, e: &Engine, root: BlockId) -> Option<String> {
+        self.tree
+            .subtree(root)
+            .into_iter()
+            .find_map(|b| match self.tree.get(b).map(|n| &n.kind) {
+                Some(Kind::Input { state }) => Some(e.peek(*state)),
+                _ => None,
+            })
+    }
+
+    /// Move the list under AT in window WINDOW by BY; whether it moved (the next frame places its rows).
+    pub fn wheel(&mut self, e: &mut Engine, window: u64, at: (Lp, Lp), by: Wheel) -> bool {
+        let Some(hit) = self.hit(window, at) else {
+            return false;
+        };
+        let found = hit
+            .blocks
+            .iter()
+            .find_map(|b| match self.tree.get(*b).map(|n| &n.kind) {
+                Some(Kind::Each {
+                    windowed: true,
+                    list,
+                    ..
+                }) => Some((*b, *list)),
+                _ => None,
+            });
+        let Some((b, list)) = found else {
+            return false;
+        };
+        let len = list.len_now(e);
+        let (Some(placed), Some(heights)) = (self.placed(b), self.lay.heights.get(&b)) else {
+            return false;
+        };
+        let (view, est) = (placed.rect.h.0, heights.estimate().0.max(1.0));
+        let h = |i: usize| {
+            list.key_now(e, i)
+                .map_or(est, |k| heights.get(k).0)
+                .max(1.0)
+        };
+        let was = self
+            .lay
+            .anchors
+            .get(&b)
+            .and_then(|a| list.index_now(e, a.key).map(|i| (i, a.offset.0)))
+            .unwrap_or((0, 0.0));
+        let dy = match by {
+            Wheel::Px(px) => px,
+            Wheel::Rows(n) => n * est,
+        };
+        let (mut a, mut off) = (was.0, was.1 - dy);
+        // the anchor is the row that stands at the top
+        let settle = |a: &mut usize, off: &mut f32| {
+            while *off > 0.0 && *a > 0 {
+                *a -= 1;
+                *off -= h(*a);
+            }
+            while *a + 1 < len && *off <= -h(*a) {
+                *off += h(*a);
+                *a += 1;
+            }
+        };
+        settle(&mut a, &mut off);
+        // the end: the rows from the anchor down fill the list
+        let mut rest = off;
+        let mut i = a;
+        while i < len && rest < view {
+            rest += h(i);
+            i += 1;
+        }
+        if rest < view {
+            off += view - rest;
+            settle(&mut a, &mut off);
+        }
+        if a == 0 {
+            off = off.min(0.0);
+        }
+        let Some(key) = list.key_now(e, a) else {
+            return false;
+        };
+        if (a, off) == was {
+            return false;
+        }
+        self.scroll_to(
+            b,
+            Anchor {
+                key,
+                offset: Lp(off),
+            },
+        );
+        true
+    }
+}

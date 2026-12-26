@@ -43,6 +43,16 @@ impl Documents {
             if self.list_key(e, b, k) || self.field_key(b2, e, b, k) {
                 return Handled::Yes;
             }
+            // an arrow from a row that Tab stands on moves the list's one selection, and the list takes the focus
+            if matches!(k, Named::Up | Named::Down | Named::PageUp | Named::PageDown)
+                && let Some((list, key)) = self.row_of_block(b)
+            {
+                self.select(list, key);
+                if self.list_key(e, list, k) {
+                    self.set_focus(window, list);
+                    return Handled::Yes;
+                }
+            }
             // a field in the group of a list drives that list: the focus stays in the field (the palette's)
             if let Some(list) = self.group_list(b) {
                 if matches!(k, Named::Up | Named::Down | Named::PageUp | Named::PageDown)
@@ -135,12 +145,15 @@ impl Documents {
         let Some(key) = self.selection(e, l).or_else(|| list.key_now(e, 0)) else {
             return false;
         };
-        let Some(obj) = items.iter().find(|(k, _)| *k == key).and_then(|(_, row)| {
+        let built = items.iter().find(|(k, _)| *k == key).and_then(|(_, row)| {
             match self.tree.get(*row).map(|n| &n.kind) {
                 Some(Kind::Item { obj, .. }) => Some(*obj),
                 _ => None,
             }
-        }) else {
+        });
+        // a selected row that is scrolled out of view is not built: the list still holds its item
+        let Some(obj) = built.or_else(|| list.index_now(e, key).and_then(|i| list.obj_now(e, i)))
+        else {
             return false;
         };
         let Some(id) = self.default_of(obj) else {
@@ -171,14 +184,18 @@ impl Documents {
         }
         let (first, count) = e.peek(view);
         let page = count.max(1);
-        let cur = self.selection(e, b).and_then(|k| list.index_now(e, k));
+        // with no selection the first row is drawn as the selected one: the keys move from it
+        let cur = self
+            .selection(e, b)
+            .and_then(|k| list.index_now(e, k))
+            .unwrap_or(0);
         let to = match k {
-            Named::Down => cur.map_or(0, |i| (i + 1).min(len - 1)),
-            Named::Up => cur.map_or(0, |i| i.saturating_sub(1)),
+            Named::Down => (cur + 1).min(len - 1),
+            Named::Up => cur.saturating_sub(1),
             Named::Home => 0,
             Named::End => len - 1,
-            Named::PageDown => cur.map_or(0, |i| (i + page).min(len - 1)),
-            Named::PageUp => cur.map_or(0, |i| i.saturating_sub(page)),
+            Named::PageDown => (cur + page).min(len - 1),
+            Named::PageUp => cur.saturating_sub(page),
             _ => return false,
         };
         let Some(key) = list.key_now(e, to) else {
@@ -225,8 +242,22 @@ impl Documents {
         let Some(Kind::Each { list, .. }) = self.tree.get(l).map(|n| &n.kind) else {
             return;
         };
+        let view = match self.tree.get(l).map(|n| &n.kind) {
+            Some(Kind::Each { view, .. }) => Some(e.peek(*view)),
+            _ => None,
+        };
         if let Some(k) = list.key_now(e, i) {
             self.select(l, k);
+            // a selected row is one the user sees
+            if view.is_some_and(|(first, count)| i < first || i >= first + count) {
+                self.scroll_to(
+                    l,
+                    Anchor {
+                        key: k,
+                        offset: kvardi::Lp(0.0),
+                    },
+                );
+            }
         }
     }
 

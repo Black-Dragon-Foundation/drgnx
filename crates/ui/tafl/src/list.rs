@@ -108,6 +108,16 @@ impl AnyList {
         l.position(k).map(|p| p + l.from)
     }
 
+    /// The item at ROW now, read outside a formula, when it is held (a key on a selected row that is not built).
+    pub fn obj_now(self, e: &crate::engine::Engine, row: usize) -> Option<AnyObj> {
+        let lists = e.core.lists.borrow();
+        let l = &lists[self.r.aux as usize];
+        let i = row.checked_sub(l.from)?;
+        l.items
+            .get(i)
+            .map(|c| AnyObj::new(ModelRef { cell: *c, aux: 0 }, self.ty))
+    }
+
     /// The collection's version now, read outside a formula.
     pub fn version_now(self, e: &crate::engine::Engine) -> Version {
         Version(e.core.lists.borrow()[self.r.aux as usize].version)

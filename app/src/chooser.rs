@@ -115,9 +115,7 @@ impl App {
             Answer::Unavailable(why) => Err(villa::Error::unavailable(why.clone())),
             Answer::Chosen(path) => match purpose {
                 Purpose::OpenFolder => self.open_path(b, path),
-                Purpose::OpenFile => self
-                    .open_path(b, path)
-                    .and_then(|_| self.open_tab(os, path, How::Preview)),
+                Purpose::OpenFile => self.open_tab(os, path, How::Preview),
                 Purpose::NewFile => {
                     self.make_file(os, path.clone());
                     Ok(Changed::Nothing)

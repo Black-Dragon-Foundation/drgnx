@@ -93,7 +93,8 @@ fn item(name: &str, folder: bool, git: &str) -> Item {
 /// A project with its Explorer, and its index in the state of NAME.
 /// A project with its Explorer, and its index in the state of NAME. `explorer-empty` and `explorer-focus` have an empty
 /// folder, `explorer-listing` waits for its first listing, `explorer-filter` filters by `rs`, `explorer-away` has a hub
-/// that gave up.
+/// that gave up, `explorer-more` has a root with more entries than its window, `explorer-changed` shows the changed
+/// files only.
 fn explorer(app: &mut App, name: &str) {
     let root = PathBuf::from(ROOT);
     app.project = Some(Project::unread(root.clone()));
@@ -142,13 +143,19 @@ fn explorer(app: &mut App, name: &str) {
                     x.listed(dir, Err("permission denied".to_owned()));
                     continue;
                 }
-                let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+                let mut total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+                if name == "explorer-more" && dir == root {
+                    total += 420;
+                }
                 x.listed(dir, Ok((entries, total)));
             }
         }
         if name == "explorer-filter" {
             // the field shows; the text is typed after the first frame, as the user types it
             x.start_filter();
+        }
+        if name == "explorer-changed" {
+            x.toggle_changed();
         }
         // the Explorer takes this from the cell when there is a link, and a scene's app has none: put in here
         if away.is_some() {

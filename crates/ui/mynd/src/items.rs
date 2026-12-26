@@ -477,13 +477,19 @@ impl Emit<'_> {
                         fill: t.colour(surface).to_argb(),
                     });
                 }
-                if !primary && !bare {
+                // the hover's surface is near the button's own in a dark theme: a strong ring says where the pointer is
+                if hovered || (!primary && !bare) {
+                    let ring = if hovered {
+                        Token::BorderStrong
+                    } else {
+                        Token::Border
+                    };
                     self.push(Prim::Ring {
                         id: name.item(2),
                         rect: r,
                         radius,
                         width: hairline(s),
-                        argb: t.colour(Token::Border).to_argb(),
+                        argb: t.colour(ring).to_argb(),
                     });
                 }
                 if focused {
@@ -516,7 +522,10 @@ impl Emit<'_> {
                 }
             }
             Kind::Input { .. } => {
-                if !n.mods.plain {
+                let focused = self.focus == Some(b);
+                // a box around a plain field may show its focus already
+                let boxed = self.above(b, |m, _| m.mods.focus_within && m.mods.ring.is_some());
+                if !n.mods.plain || (focused && !boxed) {
                     self.push(Prim::Ring {
                         id: name.item(0),
                         rect: r,
@@ -524,11 +533,7 @@ impl Emit<'_> {
                         width: hairline(s),
                         // the field that has the focus has the focus ring
                         argb: t
-                            .colour(if self.focus == Some(b) {
-                                Token::Focus
-                            } else {
-                                Token::Border
-                            })
+                            .colour(if focused { Token::Focus } else { Token::Border })
                             .to_argb(),
                     });
                 }
@@ -546,6 +551,33 @@ impl Emit<'_> {
                         Placed { r, clip },
                         pad,
                     )?,
+                }
+                // the caret, after the text: a field's cursor is at its end
+                if focused {
+                    let wide = if text.is_empty() {
+                        0
+                    } else {
+                        self.cache
+                            .get(b2, self.fonts, TextRole::Ui, text, None, self.scale)
+                            .width()
+                    };
+                    let line = self
+                        .fonts
+                        .metrics(b2, TextRole::Ui, self.scale)
+                        .line_height
+                        .0;
+                    let x = (r.x + pad + wide).min(r.x + r.w - hairline(s) as i32);
+                    self.push(Prim::Quad {
+                        id: name.item(13),
+                        rect: Rect::new(
+                            Px(x),
+                            Px(r.y + (r.h - line) / 2),
+                            Px(hairline(s) as i32),
+                            Px(line),
+                        ),
+                        radius: 0.0,
+                        fill: t.colour(Token::Fg).to_argb(),
+                    });
                 }
             }
             Kind::Canvas { .. } => self.canvas(b2, b, r, clip)?,

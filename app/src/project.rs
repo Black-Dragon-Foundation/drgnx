@@ -192,7 +192,7 @@ bod::command! {
 bod::command! {
     id: "file.open",
     title: "Open a file",
-    doc: "Open the file PATH, read only. Its project is the nearest folder above it with a `.git`, else its folder.",
+    doc: "Open the file PATH in a tab, read only. The project stays as it is.",
     args: bod::ArgSpec::of(&[("path", "The file.")]),
     exposure: bod::Exposure::Palette,
     handler: |_cx, args| action("file", "path", Value::String(path_arg(&args, "file.open")?)),
