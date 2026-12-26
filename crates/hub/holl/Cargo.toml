@@ -131,6 +131,7 @@ starf = { path = "../starf", version = "0.1.0", features = ["test-support"] }  #
 fylgja = { path = "../fylgja", version = "0.1.0", features = ["test-support"] }  # past::fixture
 einherjar = { path = "../einherjar", version = "0.1.0", features = ["test-support"] }  # the unsandboxed test launch
 kall = { path = "../kall", version = "0.1.0", features = ["test-hooks"] }  # `Outbox::take_lines` and `events`: the unit tests read what an outbox was given
+stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }  # `Manual`: the burst deadline of the Explorer's watch
 # `test-hooks`: `urdr::graph::Tx::for_test` for the manager's unit tests (a `-p ratatoskr` test build alone has no
 # other crate turning it on); `test-support`: the tests' `open_fixture`
 urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks", "test-support"] }

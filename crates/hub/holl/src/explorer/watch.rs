@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use stund::real::Instant;
 
 /// A burst of changes is told once no change came for this long ...
 const SETTLE: Duration = Duration::from_millis(30);
@@ -220,6 +221,39 @@ fn as_asked(real: &Path, asked: &Path, p: PathBuf) -> PathBuf {
     }
 }
 
+/// The burst that FIRST begins, taken until it settles: NOW is the clock, WAIT the next word of the watches. `None` when
+/// the thread is to end.
+///
+/// The deadline is one-shot and there is no event in its place: the OS says each change and never "the burst is over",
+/// and `eitri::watch` passes each event on as it comes. So the wait ends when no change came for [`SETTLE`], and no
+/// later than [`SETTLE_MAX`] after the first one.
+fn settle(
+    first: Heard,
+    now: impl Fn() -> Instant,
+    mut wait: impl FnMut(Duration) -> Result<Heard, RecvTimeoutError>,
+) -> Option<Burst> {
+    let mut burst = Burst::default();
+    if !burst.hear(first) {
+        return None;
+    }
+    let end = now() + SETTLE_MAX;
+    loop {
+        let left = end.saturating_duration_since(now());
+        if left.is_zero() {
+            return Some(burst);
+        }
+        match wait(SETTLE.min(left)) {
+            Ok(h) => {
+                if !burst.hear(h) {
+                    return None;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => return Some(burst),
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
 /// The thread: wait for a change, let the burst settle, tell each watched folder it changed. Ends on `Stop` or when its
 /// owner is gone.
 fn run(b: &saman::Blocking, rx: &Receiver<Heard>, watched: &Watched, tell: &Tell) {
@@ -227,32 +261,78 @@ fn run(b: &saman::Blocking, rx: &Receiver<Heard>, watched: &Watched, tell: &Tell
         let Ok(first) = saman::recv(b, rx) else {
             return;
         };
-        let mut burst = Burst::default();
-        if !burst.hear(first) {
-            return;
-        }
         // the watcher's thread waits for the file system, outside the hub: real time, whatever clock the hub runs on
-        let end = crate::clock::real_now() + SETTLE_MAX;
-        loop {
-            let left = end.saturating_duration_since(crate::clock::real_now());
-            if left.is_zero() {
-                break;
-            }
-            match saman::recv_timeout(b, rx, SETTLE.min(left)) {
-                Ok(h) => {
-                    if !burst.hear(h) {
-                        return;
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => return,
-            }
-        }
+        let Some(burst) = settle(first, crate::clock::real_now, |within| {
+            saman::recv_timeout(b, rx, within)
+        }) else {
+            return;
+        };
         let dirs: Vec<PathBuf> = saman::lock(watched).keys().cloned().collect();
         for d in dirs {
             if burst.all || burst.dirty.contains(&d) {
                 tell(&d);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (a clock moved by hand, scripted words of the watches; no file, no thread).
+    use super::*;
+    use std::collections::VecDeque;
+
+    /// What [`settle`] hands back, and the virtual time it took, when the watches say each word GAP after the one before
+    /// it (the first GAP after the burst began) and then nothing.
+    fn settled(gaps: &[Duration]) -> (usize, Duration) {
+        let clock = stund::Manual::default();
+        let start = crate::clock::real_now();
+        let mut words: VecDeque<Duration> = gaps.iter().copied().collect();
+        let mut n = 0;
+        let first = Heard::Changed(PathBuf::from("/r/d/first"));
+        let burst = settle(
+            first,
+            || start + clock.elapsed(),
+            |within| match words.front().copied() {
+                Some(gap) if gap <= within => {
+                    words.pop_front();
+                    clock.advance(gap);
+                    n += 1;
+                    Ok(Heard::Changed(PathBuf::from(format!("/r/d/{n}"))))
+                }
+                _ => {
+                    clock.advance(within);
+                    if let Some(gap) = words.front_mut() {
+                        *gap -= within;
+                    }
+                    Err(RecvTimeoutError::Timeout)
+                }
+            },
+        )
+        .unwrap();
+        // each word is a path and its folder; the folder is one for all of them
+        (burst.dirty.len() - 1, clock.elapsed())
+    }
+
+    /// A burst ends when nothing came for SETTLE, and SETTLE_MAX after its first change when changes go on.
+    #[test]
+    fn a_burst_ends_after_a_quiet_time_and_at_the_latest_at_its_deadline() {
+        let ms = Duration::from_millis;
+        assert_eq!(settled(&[]), (1, SETTLE), "one change, then quiet");
+        assert_eq!(
+            settled(&[ms(10), ms(10)]),
+            (3, ms(20) + SETTLE),
+            "a short burst"
+        );
+        assert_eq!(
+            settled(&[ms(10), ms(40)]),
+            (2, ms(10) + SETTLE),
+            "a later change is the next burst's"
+        );
+        assert_eq!(
+            settled(&[ms(20); 20]),
+            (6, SETTLE_MAX),
+            "changes that go on"
+        );
     }
 }
