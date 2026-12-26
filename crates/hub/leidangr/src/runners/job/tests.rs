@@ -1610,6 +1610,7 @@ fn thawed(b: &saman::Blocking, dir: &std::path::Path) -> Store {
         need_mib: 4000,
         signal: Some(forseti::control::Signal::MemSomeUser),
         pct: 5,
+        disk_mbs: None,
     };
     let deadline = 5000;
     s.apply("xz", Event::Froze { why, deadline }, &ctx(110))

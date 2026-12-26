@@ -185,12 +185,8 @@ pub fn lift_line(dev: &Device) -> String {
 /// `sleipnir setup io` on this machine (root's step): finds the disk under ROOT, turns `io.cost` on for it unless a
 /// controller already acts, and returns what [`report`] says after. A disk it can't find is an error, never a no-op.
 pub fn setup_system(b: &saman::Blocking, root: &Path) -> villa::Result<String> {
-    let mountinfo = eitri::read_string(
-        b,
-        std::path::Path::new("/proc/self/mountinfo"),
-        eitri::SMALL_FILE,
-    )
-    .map_err(|e| villa::Error::io(format!("/proc/self/mountinfo: {e}")))?;
+    let mountinfo = eitri::fs::read_to_string(b, "/proc/self/mountinfo")
+        .map_err(|e| villa::Error::io(format!("/proc/self/mountinfo: {e}")))?;
     let sys = Sys {
         mountinfo: &mountinfo,
         sysfs: Path::new("/sys"),
@@ -255,6 +251,17 @@ mod tests {
             name: "nvme0n1".into(),
             majmin: "259:0".into(),
         }
+    }
+
+    /// [D] `setup io` reads this machine's own mount table: a folder on no disk is refused for that, and not because the
+    /// table was not read (`/proc/self` is a link). It writes nothing.
+    #[test]
+    fn setup_reads_the_machines_own_mount_table() {
+        saman::entry(|b| {
+            let e = setup_system(b, Path::new("/proc")).unwrap_err().to_string();
+            assert!(e.contains("/proc is on no block device"), "{e}");
+        })
+        .unwrap();
     }
 
     /// [D] pure (fixture files) (Task 10b): the disk under a path is found through the mount table (the longest mount

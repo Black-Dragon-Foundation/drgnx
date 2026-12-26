@@ -71,6 +71,14 @@ impl FreezeWhy {
     }
 }
 
+/// What a freeze was for beside the pressure: PRIO, the waiting head of a priority freeze; DISK_MBS, the job's own work on
+/// the full disk (MB/s), where it was measured.
+#[derive(Clone, Copy, Debug)]
+struct WhatFor {
+    prio: Option<forseti::Priority>,
+    disk_mbs: Option<u64>,
+}
+
 /// The figures that an act was decided on, for its log line.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Figures {
@@ -239,8 +247,13 @@ impl<W: Write + 'static> Serve<W> {
                 job,
                 reclaim_mib,
                 for_prio,
+                disk_mbs,
             } => {
-                self.freeze(job, *reclaim_mib, why, *for_prio, figures(job));
+                let what_for = WhatFor {
+                    prio: *for_prio,
+                    disk_mbs: *disk_mbs,
+                };
+                self.freeze(job, *reclaim_mib, why, what_for, figures(job));
             }
             Action::Thaw { job } => self.thaw(job),
             Action::Cool { job, until_ms } => self.cool(job, *until_ms),
@@ -419,15 +432,15 @@ impl<W: Write + 'static> Serve<W> {
         );
     }
 
-    /// Freezes JOB for WHY (FOR_PRIO: a priority freeze, for a waiting head of that priority): the freezer, then (once
-    /// it took) the record (its freeze from now, its need, what it is for), the pool's reclaim of RECLAIM_MIB and the hub's
-    /// `froze`. A freeze the platform refused writes nothing, and the controller hears it.
+    /// Freezes JOB for WHY (WHAT_FOR: the waiting head of a priority freeze, or the job's own work on a full disk): the
+    /// freezer, then (once it took) the record (its freeze from now, its need, what it is for), the pool's reclaim of
+    /// RECLAIM_MIB and the hub's `froze`. A freeze the platform refused writes nothing, and the controller hears it.
     fn freeze(
         &mut self,
         job: &JobId,
         reclaim_mib: u64,
         why: FreezeWhy,
-        for_prio: Option<forseti::Priority>,
+        what_for: WhatFor,
         figures: Figures,
     ) {
         let need_mib = figures.need_mib;
@@ -442,14 +455,20 @@ impl<W: Write + 'static> Serve<W> {
         if !self.link.turning.insert(id.clone()) {
             return;
         }
-        match for_prio {
-            Some(p) => annall::eline!(
+        match (what_for.prio, what_for.disk_mbs) {
+            (Some(p), _) => annall::eline!(
                 "sleipnir serve: the controller freezes job {} for a waiting job of priority {} ({})",
                 job.0,
                 p.number(),
                 figures.words()
             ),
-            None => annall::eline!(
+            (None, Some(mbs)) => annall::eline!(
+                "sleipnir serve: the controller freezes job {}: {}, and its disk work was {mbs} MB/s ({})",
+                job.0,
+                why.words(),
+                figures.words()
+            ),
+            (None, None) => annall::eline!(
                 "sleipnir serve: the controller freezes job {}: {} ({})",
                 job.0,
                 why.words(),
@@ -478,7 +497,8 @@ impl<W: Write + 'static> Serve<W> {
                 c.signal = why.signal;
                 c.pct = why.pct;
                 c.need_mib = need_mib;
-                c.for_prio = for_prio;
+                c.for_prio = what_for.prio;
+                c.disk_mbs = what_for.disk_mbs;
             },
             move |s, done| {
                 s.link.turning.remove(&r.run_id());
@@ -494,7 +514,8 @@ impl<W: Write + 'static> Serve<W> {
                             since_ms,
                             box_left_s,
                             by: None,
-                            for_prio,
+                            for_prio: what_for.prio,
+                            disk_mbs: what_for.disk_mbs,
                         })
                     }
                     Err(e) => {
@@ -541,6 +562,7 @@ impl<W: Write + 'static> Serve<W> {
                     c.frozen_ms += frozen_ms;
                 }
                 c.for_prio = None;
+                c.disk_mbs = None;
             },
             move |s, done| {
                 s.link.turning.remove(&r.run_id());
@@ -608,6 +630,7 @@ impl<W: Write + 'static> Serve<W> {
                         box_left_s,
                         by: Some(by),
                         for_prio: None,
+                        disk_mbs: None,
                     })
                 }
                 Err(e) => {

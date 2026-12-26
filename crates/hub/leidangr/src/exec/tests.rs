@@ -1794,6 +1794,35 @@ fn waiting_for_a_process_ends_with_the_process() {
     .unwrap();
 }
 
+/// Where no pidfd can be had, the wait looks at the process: one that ended and that nobody has waited for yet (a zombie) is
+/// gone there too, as its pidfd says it is.
+#[test]
+fn a_wait_that_looks_ends_at_a_zombie() {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let null = || crate::proc::Io::Null;
+            let mut child = crate::proc::Command::new("sleep")
+                .arg("1000")
+                .spawn(b2, null(), null(), null())
+                .unwrap();
+            let pid = child.id() as i32;
+            let start = on_thread(b2, move |b| draugr::start_time(b, pid)).unwrap();
+            child.kill().unwrap();
+            waitid(
+                WaitId::Pid(Pid::from_raw(pid).unwrap()),
+                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+            )
+            .unwrap();
+            // real time, only for a failure
+            let gone = stund::real::timeout(Duration::from_secs(10), looked_gone(pid, start)).await;
+            child.wait().unwrap();
+            assert!(gone.is_ok(), "the wait took a zombie for a running process");
+        })
+    })
+    .unwrap();
+}
+
 // ---- networked container jobs: the relay sidecar (container-net, Task 8) ----
 
 /// A `podman info` that enforces the caps, is 5.x and rootless (`VERSION` and `ROOTLESS` stand in).

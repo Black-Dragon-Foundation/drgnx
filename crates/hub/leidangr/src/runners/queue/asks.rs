@@ -1018,11 +1018,26 @@ impl Queue {
         self.ask_owner(move |_, q, st| q.pending_in(st, &id)).await
     }
 
-    /// What reduces this machine's job admission: the user's switch that keeps every job off it (`jobs-off`); none
-    /// while it admits as it should. Read from the local runner's own state, not through the owner: it answers while the
-    /// owner is busy.
+    /// What reduces this machine's job admission: the user's switch that keeps every job off it (`jobs-off`), or another
+    /// runner that has its account (`account-taken`); none while it admits as it should. Read from the local runner's own
+    /// state, not through the owner: it answers while the owner is busy.
     pub fn local_degraded(&self) -> Vec<runstav::methods::hub::Degraded> {
-        self.local.jobs_off().into_iter().collect()
+        self.local
+            .jobs_off()
+            .into_iter()
+            .chain(self.local.account_taken())
+            .collect()
+    }
+
+    /// Why this machine's own runner is off though the user did not pause it: another runner has its account.
+    pub fn local_off(&self) -> Option<String> {
+        self.local.account_taken().map(|d| d.why)
+    }
+
+    /// What a `runner resume local` tells while another runner has the account ([`Queue::set_paused`]): the task that runs
+    /// this machine's `serve` waits for it.
+    pub(in crate::runners) fn local_asked(&self) -> Arc<tokio::sync::Notify> {
+        self.local.asked()
     }
 
     /// What a restart of the hub would cut short, one `job:ID` for each job whose attempt cannot outlive the hub: a job of

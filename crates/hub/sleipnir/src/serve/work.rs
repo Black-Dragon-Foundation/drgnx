@@ -239,8 +239,8 @@ impl Ctx {
 
     /// Leases an instance of the attempt's slot family at its synced inputs S (`slot::lease`: the same tree's, the
     /// worktree's own, a new one under the limit, else a free one; never one a job of any `serve` reads at others):
-    /// the source it runs on (the slot itself, read-only, or a private copy of it in DIR for a job that writes the
-    /// tree), the instance's id, for a job that reads the slot its read lock, which this `serve` keeps until the
+    /// the source it runs on (the slot itself, read-only, or a private copy of it in DIR for a job that writes its source,
+    /// OWN_TREE), the instance's id, for a job that reads the slot its read lock, which this `serve` keeps until the
     /// attempt ends (its job-exec takes its own: `slot::hold_for_job`, named in DIR), and the read-only git dir of a
     /// `git = "ro"` job.
     pub(super) fn checkout(
@@ -249,6 +249,7 @@ impl Ctx {
         dir: &Path,
         meta: &Meta,
         s: &SyncIn,
+        own_tree: bool,
     ) -> Result<CheckedOut, String> {
         let root = &self.cfg.root;
         let key = SlotFamily::of(&meta.spec);
@@ -302,29 +303,17 @@ impl Ctx {
         } else {
             None
         };
-        if meta.spec.writes_tree {
+        // a pooled output whose tool trusts mtimes sets the source's mtimes against its own folder: the slot is shared by
+        // the jobs of one tree, whose folders disagree, so such a job reads its own clone (a reflink where there are any)
+        if own_tree || outputs::needs_own_source(&meta.spec.derived, meta.spec.trust) {
             let copy = dir.join("tree");
             slot::private_copy(b, &p, &copy).map_err(sync_err)?;
             // what the job's changes are read against at its end: the slot as it is now, which another attempt may
             // move meanwhile (a reflink where the file system has them)
-            if !meta.spec.writes.is_empty() {
+            if meta.spec.writes_tree && !meta.spec.writes.is_empty() {
                 slot::private_copy(b, &p, &dir.join(BASE)).map_err(sync_err)?;
             }
             // it reads its own copies from here on: the slot may move
-            return Ok(CheckedOut {
-                src: copy,
-                slot: id,
-                held: None,
-                git_ro,
-                tree,
-                no_trace,
-            });
-        }
-        // a pooled output whose tool trusts mtimes sets the source's mtimes against its own folder: the slot is shared by
-        // the jobs of one tree, whose folders disagree, so such a job reads its own clone (a reflink where there are any)
-        if outputs::needs_own_source(&meta.spec.derived, meta.spec.trust) {
-            let copy = dir.join("tree");
-            slot::private_copy(b, &p, &copy).map_err(sync_err)?;
             return Ok(CheckedOut {
                 src: copy,
                 slot: id,

@@ -158,7 +158,9 @@ async task has none:
   rebuilds its state from its store; `saman` gives the loop no rule for that.
 - **The end of a thread's owner** (`saman::owner::ThreadEnd`): one pattern for every type that owns an OS thread.
   `ThreadEnd::start(name, ask, body)` runs the body on a thread; the guard made at its start sets the end signal when the
-  body returns or unwinds (a state of the guard, never an `is_finished` poll). `ask()` only asks. `end(&mut self, bound)`
+  body returns or unwinds (a state of the guard, never an `is_finished` poll). `ask()` only asks, and the ask must reach
+  the thread whatever its queue holds (a flag with a wake, a sender that is dropped, a place of the channel that is
+  reserved at the start): the end asks once and then waits for the signal. `end(&mut self, bound)`
   asks, waits for the signal at most `bound`, and joins only after it; a thread that is late ends as `End::Stuck` and is
   left (named by `live_threads()`), never joined. A second `end` gives the same answer. In a stop tree, `Tree::thread(spec,
   thread)` asks at the stop and awaits the signal on a task: no pool thread and no extra thread waits. `Drop` only

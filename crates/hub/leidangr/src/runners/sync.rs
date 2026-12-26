@@ -616,18 +616,6 @@ pub fn pack_overlay_for(job: &Frozen, runner: RunnerTrust) -> villa::Result<Vec<
     ))
 }
 
-/// The files of TREE as `(path, blob id)`, from `git ls-tree -r`: what an artifact's `inputs` globs are matched on.
-pub fn tree_listing(
-    b2: &saman::Blocking,
-    top: &Path,
-    tree: &str,
-) -> villa::Result<Vec<(String, String)>> {
-    Ok(tree_files(b2, top, tree)?
-        .into_iter()
-        .map(|t| (t.path, t.blob))
-        .collect())
-}
-
 /// The files of TREE with their git modes, from `git ls-tree -r` (a submodule is no file).
 pub fn tree_files(
     b2: &saman::Blocking,

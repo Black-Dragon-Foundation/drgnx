@@ -56,6 +56,7 @@ pub(super) fn plan(
         id: &format!("{}.{}", r.job, r.attempt),
         pooled: &req.pooled,
         jobs: req.meta.jobs,
+        layers: req.layers,
     };
     artifacts::prepare(b, root, &req.dir, &req.src, spec, &at, ra)
 }
@@ -95,19 +96,21 @@ pub(super) enum What {
         keys: Option<KeyMounts>,
         overlay: Option<Overlay>,
     },
-    /// A command beside the job: no features, no network, no keys, and a layer of its own for what it writes in the tree.
-    Beside { overlay: Overlay },
+    /// A command beside the job: no features, no network, no keys, and a layer of its own for what it writes in the tree
+    /// (none: it writes the attempt's own tree, which the job then finds).
+    Beside { overlay: Option<Overlay> },
 }
 
-/// The container that runs RUN for REQ's attempt as WHAT.
+/// The container that runs RUN for REQ's attempt as WHAT. With no layer it writes the source itself, which is then the
+/// attempt's own.
 pub(super) fn request(req: &LaunchReq, run: &Run, what: What) -> ContainerReq {
     let spec = &req.meta.spec;
-    let (features, net, keys, overlay, writes_tree) = match what {
+    let (features, net, keys, overlay) = match what {
         What::Job { net, keys, overlay } => {
             let features = spec.features.iter().filter_map(|f| Feature::parse(f));
-            (features.collect(), net, keys, overlay, spec.writes_tree)
+            (features.collect(), net, keys, overlay)
         }
-        What::Beside { overlay } => (vec![], false, None, Some(overlay), false),
+        What::Beside { overlay } => (vec![], false, None, overlay),
     };
     ContainerReq {
         features,
@@ -119,7 +122,7 @@ pub(super) fn request(req: &LaunchReq, run: &Run, what: What) -> ContainerReq {
         net,
         keys,
         runner: Some(RunnerMounts {
-            writes_tree,
+            writes_tree: overlay.is_none(),
             overlay,
             outputs: run.outputs.clone(),
             caches: run.caches.clone(),
@@ -178,10 +181,13 @@ pub(super) fn dry(
         return Ok(None);
     };
     let id = req.meta.r.run_id();
-    let mut caps = super::linux::job_caps(req.guard_mib, image(req)?, req.pins.clone());
+    let its = image(req.image.as_deref(), &run.image)?;
+    let mut caps = super::linux::job_caps(req.guard_mib, its, req.pins.clone());
     let what = match beside {
         Some(_) => What::Beside {
-            overlay: jord::linux::overlay::at(&req.dir, "units"),
+            overlay: req
+                .layers
+                .then(|| jord::linux::overlay::at(&req.dir, "units")),
         },
         None => {
             let keys = (!spec.keys.is_empty()).then(|| KeyMounts {
@@ -196,7 +202,7 @@ pub(super) fn dry(
                     sidecar: names.sidecar,
                 });
             }
-            let overlay = (!spec.writes_tree).then(|| jord::linux::overlay::at(&req.dir, "tree"));
+            let overlay = (!req.own_tree()).then(|| jord::linux::overlay::at(&req.dir, "tree"));
             What::Job { net, keys, overlay }
         }
     };
@@ -206,9 +212,35 @@ pub(super) fn dry(
     Ok(Some(words.collect()))
 }
 
-/// The image of a container job, or the refusal of a job that has none.
-pub(super) fn image(req: &LaunchReq) -> villa::Result<String> {
-    req.image
-        .clone()
+/// The image of a container job: the image artifact that is its toolchain (OWN names one by its id), else the image that
+/// its `start` names, or the refusal of a job that has none.
+pub(super) fn image(image: Option<&str>, own: &podman::ImageRef) -> villa::Result<String> {
+    if let podman::ImageRef::Id { id, .. } = own {
+        return Ok(id.clone());
+    }
+    image
+        .map(str::to_string)
         .ok_or_else(|| villa::Error::invalid("a runner job is a container job: it needs an image"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use podman::ImageRef;
+
+    // [D] pure: a job whose toolchain is an image artifact runs in that image, so it needs no image of the machine's
+    // settings, and one that is set is not its image; any other job needs the one that its start names
+    #[test]
+    fn an_image_artifact_is_the_jobs_image_whatever_the_settings_name() {
+        let artifact = ImageRef::Id {
+            id: "sha256:0a1b".into(),
+            key: forseti::ArtifactKey("k".into()),
+            label: Some("k".into()),
+        };
+        let set = Some("registry.example/own@sha256:9f");
+        assert_eq!(image(None, &artifact).ok().as_deref(), Some("sha256:0a1b"));
+        assert_eq!(image(set, &artifact).ok().as_deref(), Some("sha256:0a1b"));
+        assert_eq!(image(set, &"job".into()).ok().as_deref(), set);
+        assert!(image(None, &"job".into()).is_err());
+    }
 }

@@ -61,6 +61,7 @@ impl Prepared {
             dir: self.dir.clone(),
             meta: self.meta.clone(),
             src: src.clone(),
+            layers: self.layers,
             image: self.image.clone(),
             env: self.env.clone(),
             net_hosts: self.net_hosts.clone(),
@@ -178,10 +179,13 @@ impl Ctx {
         let mut slot_held = None;
         let mut git_ro = None;
         let mut tree = vec![];
+        // with no layer to write in, the job writes its source, so that one is the attempt's own (`dir/src` is already)
+        let layers = self.platform.tree_layers(b);
+        let own_tree = meta.spec.writes_tree || !layers;
         let lap = stund::Lap::start();
         let src = match &sync {
             Some(s) => self
-                .checkout(b, &dir, &meta, s)
+                .checkout(b, &dir, &meta, s, own_tree)
                 .map(|c| {
                     meta.slot = Some(c.slot);
                     slot_held = c.held;
@@ -213,7 +217,7 @@ impl Ctx {
         }
         let borrow = stund::Lap::start();
         let lent = match src.as_ref() {
-            Ok(s) => match self.start_results(b, &dir, &meta, s, tree) {
+            Ok(s) => match self.start_results(b, &dir, &meta, (s, own_tree), tree) {
                 Ok(lent) => lent,
                 Err(reason) => {
                     // the slot first: the attempt's folder holds the note of it
@@ -259,6 +263,7 @@ impl Ctx {
             dir,
             meta,
             src,
+            layers,
             image: ask.image,
             env: own,
             net_hosts: ask.net_hosts,
@@ -318,6 +323,7 @@ impl Ctx {
             dir,
             mut meta,
             src,
+            layers,
             image,
             env,
             net_hosts,
@@ -348,6 +354,7 @@ impl Ctx {
                 dir: dir.clone(),
                 meta: meta.clone(),
                 src,
+                layers,
                 image,
                 env,
                 net_hosts,

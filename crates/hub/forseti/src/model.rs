@@ -329,10 +329,6 @@ pub struct Derived {
     /// How many runs of the history `cpu_s` came from ([`crate::history::CpuLimit::runs`]), for a stop's words.
     #[serde(default)]
     pub cpu_runs: u32,
-    /// The job writes the disk hard (a build, a cold test build): only such jobs wait on a network filesystem or a btrfs
-    /// disk with little unallocated ([`crate::admit::machine_checks`]). The pack declares it.
-    #[serde(default)]
-    pub io_heavy: bool,
     /// The selector dialect that renders `select` (`dialect::Dialect::name`): part of a suite's history key, so two
     /// dialects' selections never share a history.
     #[serde(default)]
@@ -434,11 +430,12 @@ pub struct Derived {
     #[serde(default)]
     pub net_errors: Vec<String>,
     /// A networked entry's identity: the full SHA-256 (64 hex digits) over its command or steps, `env`, toolchain and
-    /// hosts. Empty for an entry with no hosts.
+    /// hosts, then `+PATH=BLOB` for each script that it runs, BLOB the git blob id of the content that this job gets. Empty
+    /// for an entry with no hosts.
     #[serde(default)]
     pub net_hash: String,
-    /// An author's networked entry: the base pack's `net_hash` of the entry of that name; none when the base has none.
-    /// A gate's entry is the base's, so it needs none.
+    /// The same of the base commit: the base pack's entry of that name over the base's files; none when the base has none.
+    /// A gate's entry is the base's, so only its scripts can differ.
     #[serde(default)]
     pub net_base: Option<String>,
     /// A fetch artifact's tree: the files it keeps (see [`FetchKeep`]); none for every other job.
@@ -788,10 +785,6 @@ pub enum WaitReason {
     OutputsUnreadable {
         output: String,
     },
-    /// btrfs has under 4 GiB unallocated: an `io_heavy` job waits (Task 28).
-    DiskAlloc,
-    /// The work disk is a network filesystem: an `io_heavy` job never places there.
-    DiskNetwork,
     /// The work disk went read-only (an `errors=remount-ro` flip): every job that writes there waits.
     DiskReadOnly,
     /// It is held on MACHINE while the artifacts it uses are made present there, each NAME by its way (artifact

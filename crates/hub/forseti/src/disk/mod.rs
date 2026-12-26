@@ -485,30 +485,22 @@ pub struct Btrfs {
     pub dynamic_reclaim: Option<bool>,
 }
 
-/// Whether a runner acts on btrfs's unallocated space (a guard pass as if below the stop floor, `DiskAlloc`) and on a
-/// network disk (`DiskNetwork`). Off: unallocated is not free. A btrfs with much free space inside its chunks can have 0
-/// unallocated, and a removal does not always give a chunk back, so each pass would remove every cache again and each
-/// heavy job would wait with no end; on a network disk it would never start. The readings and the notices only tell.
-pub const SPACE_RULES_ACT: bool = false;
-
-/// How little unallocated space btrfs has left, worst last.
+/// How little unallocated space btrfs has left, worst last. It is shown and it is in the notice; no removal and no start
+/// reads it: a btrfs with much free space inside its chunks can have 0 unallocated, and the disk guard reads the free space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BtrfsLevel {
     Ok,
     /// Under 32 GiB unallocated.
     Warn,
-    /// Under 16 GiB: a guard pass runs as if the disk were below the floor ([`SPACE_RULES_ACT`]).
-    Floor,
-    /// Under 4 GiB: `io_heavy` jobs wait (`WaitReason::DiskAlloc`, [`SPACE_RULES_ACT`]).
-    Hold,
+    /// Under 16 GiB.
+    Low,
 }
 
-/// B's level by its unallocated bytes (the shell's: 32 / 16 / 4 GiB).
+/// B's level by its unallocated bytes.
 pub fn btrfs_level(b: &Btrfs) -> BtrfsLevel {
     match b.unallocated {
-        u if u < 4 * GIB => BtrfsLevel::Hold,
-        u if u < 16 * GIB => BtrfsLevel::Floor,
+        u if u < 16 * GIB => BtrfsLevel::Low,
         u if u < 32 * GIB => BtrfsLevel::Warn,
         _ => BtrfsLevel::Ok,
     }
@@ -655,7 +647,7 @@ impl FsReading {
             level = level.max(match btrfs_level(b) {
                 BtrfsLevel::Ok => FsLevel::Ok,
                 BtrfsLevel::Warn => FsLevel::Warn,
-                BtrfsLevel::Floor | BtrfsLevel::Hold => FsLevel::Alarm,
+                BtrfsLevel::Low => FsLevel::Alarm,
             });
             if btrfs_meta_alarm(b) {
                 level = FsLevel::Alarm;
@@ -664,15 +656,9 @@ impl FsReading {
         self.notes.iter().fold(level, |l, n| l.max(n.level))
     }
 
-    /// What admission reads of it: the read-only flip; the two others only where [`SPACE_RULES_ACT`].
+    /// What admission reads of it: the read-only flip.
     pub fn health(&self) -> DiskHealth {
         DiskHealth {
-            unallocated: self
-                .btrfs
-                .as_ref()
-                .filter(|_| SPACE_RULES_ACT)
-                .map(|b| b.unallocated),
-            network: SPACE_RULES_ACT && self.network,
             read_only: self.read_only,
         }
     }
@@ -681,11 +667,6 @@ impl FsReading {
 /// What admission reads of the runner's work disk ([`FsReading::health`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskHealth {
-    /// btrfs's unallocated bytes.
-    #[serde(default)]
-    pub unallocated: Option<u64>,
-    #[serde(default)]
-    pub network: bool,
     #[serde(default)]
     pub read_only: bool,
 }
@@ -1025,8 +1006,7 @@ mod tests {
         }
     }
 
-    /// [D] pure (Task 28): the shell's levels: under 32 GiB unallocated warns, under 16 a pass runs as if below the
-    /// floor, under 4 `io_heavy` jobs wait.
+    /// [D] pure: the levels that are shown: under 32 GiB unallocated warns, under 16 is low.
     #[test]
     fn btrfs_levels_follow_the_unallocated_bytes() {
         let at = |g| btrfs_level(&btrfs(g));
@@ -1034,10 +1014,8 @@ mod tests {
         assert_eq!(at(32), BtrfsLevel::Ok);
         assert_eq!(at(31), BtrfsLevel::Warn);
         assert_eq!(at(16), BtrfsLevel::Warn);
-        assert_eq!(at(15), BtrfsLevel::Floor);
-        assert_eq!(at(4), BtrfsLevel::Floor);
-        assert_eq!(at(3), BtrfsLevel::Hold);
-        assert!(BtrfsLevel::Hold > BtrfsLevel::Floor && BtrfsLevel::Floor > BtrfsLevel::Warn);
+        assert_eq!(at(15), BtrfsLevel::Low);
+        assert_eq!(at(0), BtrfsLevel::Low);
         // the slack in data chunks: allocated less used (the "126 GB stuck")
         assert_eq!(btrfs_slack(&btrfs(40)), 200 * GIB);
     }
@@ -1180,24 +1158,6 @@ mod tests {
         f.read_only = true;
         assert_eq!(f.level(&pol()), FsLevel::Alarm);
         assert!(f.health().read_only);
-    }
-
-    /// [D] pure: what admission reads of the work disk: the ro flip, and nothing of the two rules that do not act yet
-    /// ([`SPACE_RULES_ACT`]).
-    #[test]
-    fn health_carries_the_read_only_flip_and_no_rule_that_is_off() {
-        let mut f = fs(500);
-        f.btrfs = Some(btrfs(3));
-        f.network = true;
-        f.read_only = true;
-        assert_eq!(
-            f.health(),
-            DiskHealth {
-                unallocated: None,
-                network: false,
-                read_only: true
-            }
-        );
     }
 
     /// [D] pure: a merged or retired worktree's items are named; one on an integration ref never is.

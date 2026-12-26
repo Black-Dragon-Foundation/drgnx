@@ -191,7 +191,7 @@ pub struct DiskBtrfs {
     pub meta_used: u64,
     /// Allocated less used, in data chunks.
     pub slack: u64,
-    /// `ok`, `warn` (under 32 GiB unallocated), `floor` (under 16) or `hold` (under 4).
+    /// `ok`, `warn` (under 32 GiB unallocated) or `low` (under 16); shown only, no job waits for it.
     pub level: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reclaim_count: Option<u64>,

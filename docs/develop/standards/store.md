@@ -218,7 +218,9 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
   group's writes that did not fail (`Done`) and the time of the `COMMIT` (none: the group changed nothing and was rolled
   back). A failed write is in no `Done`.
 - **Bounded post.** The queue holds `256` requests. `post` and `enqueue` never wait for room: a full queue refuses them
-  (`Error::Full`) and counts them (`dropped_posts`).
+  (`Error::Full`) and counts them (`dropped_posts`). The stop has a place of its own, taken when the store opens, so a
+  full queue never refuses it: every end (`close`, `shutdown`, the last drop, the hub's forced end) asks once, the thread
+  writes what was queued before the stop, and then it ends.
 - **One writer of a file.** A writable open takes the file's lease, `<file>.writer` (an `flock`; the file holds the
   writer's PID, written by the holder and emptied before its release), and holds it until the connection closes. It is
   the file's only writer lock (Hrafn's vector caches use it through their stores). A writer in any process, this one

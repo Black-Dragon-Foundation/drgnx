@@ -145,15 +145,14 @@ pub fn argv(image: &str, src: &Path, target: &Path) -> villa::Result<Vec<String>
         .collect()
 }
 
+/// The kernel's table of routes.
+fn routes(b: &saman::Blocking) -> Option<String> {
+    eitri::fs::read_to_string(b, "/proc/net/route").ok()
+}
+
 /// The default route's interface speed (`/sys/class/net/<if>/speed`), in Mbit/s.
 fn link_hint(b: &saman::Blocking) -> Option<u64> {
-    let routes = eitri::read_string(
-        b,
-        std::path::Path::new("/proc/net/route"),
-        eitri::SMALL_FILE,
-    )
-    .ok()?;
-    let iface = routes.lines().skip(1).find_map(|l| {
+    let iface = routes(b)?.lines().skip(1).find_map(|l| {
         let w: Vec<&str> = l.split_whitespace().collect();
         (w.get(1) == Some(&"00000000")).then(|| w[0].to_string())
     })?;
@@ -217,6 +216,16 @@ mod tests {
     use super::*;
 
     const IMG: &str = "registry.example/fedora@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// [D] This machine's own table of routes is read: `/proc/net` is a link, which the kernel makes.
+    #[test]
+    fn the_kernels_table_of_routes_is_read() {
+        saman::entry(|b| {
+            let text = routes(b).expect("/proc/net/route");
+            assert!(text.starts_with("Iface"), "{text}");
+        })
+        .unwrap();
+    }
 
     /// [D] The readings come from the workload's last line; the speed is the reference over their sum; the result
     /// reads and writes as the registry keeps it; the container is capped at one core and 512 MiB, with no network,

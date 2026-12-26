@@ -12,7 +12,7 @@ use forseti::{JobTrust, OutputDecl, Role, TrimDecl};
 use sleipnir::sync::outputs::PoolSlot;
 use sleipnir::sync::register::Register;
 use sleipnir::sync::results::{self, Ask, Ending, Store, Want};
-use sleipnir::sync::share;
+use sleipnir::sync::{share, slot};
 use std::path::{Path, PathBuf};
 
 /// The folder of file system KIND, or a failure that names what is missing.
@@ -374,6 +374,46 @@ fn a_job_over_a_result_works_in_a_clone_on_xfs() {
 #[test]
 fn a_job_over_a_result_works_in_a_clone_on_btrfs() {
     cloned_result("btrfs");
+}
+
+/// On file system KIND: an attempt's own copy of an artifact holds the artifact's files, and what the job writes in it is
+/// not in the artifact. A copy that is there already keeps what was written; one that was not finished is made again.
+fn own_copy_of_an_artifact(kind: &str) {
+    saman::entry(|b| {
+        let root = tempfile::Builder::new()
+            .prefix("cow-")
+            .tempdir_in(mount(b, kind))
+            .unwrap();
+        let (artifact, copy) = (root.path().join("artifact"), root.path().join("copy"));
+        let text = |dir: &Path| eitri::fs::read_to_string(b, dir.join("d/lib")).ok();
+        put(b, &artifact, "d/lib", "1");
+        put(b, &root.path().join("copy.part"), "half", "x");
+        slot::own_copy(b, &artifact, &copy).unwrap();
+        assert_eq!(text(&copy).as_deref(), Some("1"), "{kind}");
+        assert!(!eitri::fs::present(b, copy.join("half")), "{kind}");
+        eitri::fs::write_in_place(b, copy.join("d/lib"), b"2").unwrap();
+        put(b, &copy, "d/new", "n");
+        slot::own_copy(b, &artifact, &copy).unwrap();
+        assert_eq!(text(&copy).as_deref(), Some("2"), "{kind}: the same copy");
+        assert_eq!(text(&artifact).as_deref(), Some("1"), "{kind}");
+        assert!(!eitri::fs::present(b, artifact.join("d/new")), "{kind}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_own_copy_leaves_the_artifact_unchanged_on_ext4() {
+    own_copy_of_an_artifact("ext4");
+}
+
+#[test]
+fn an_own_copy_leaves_the_artifact_unchanged_on_xfs() {
+    own_copy_of_an_artifact("xfs");
+}
+
+#[test]
+fn an_own_copy_leaves_the_artifact_unchanged_on_btrfs() {
+    own_copy_of_an_artifact("btrfs");
 }
 
 #[test]

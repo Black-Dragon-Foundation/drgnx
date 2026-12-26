@@ -531,6 +531,7 @@ fn no_freeze_without_swap_kills_one_present() {
             job: id("c"),
             reclaim_mib: 800,
             for_prio: None,
+            disk_mbs: None,
         }),
         "{a:?}"
     );
@@ -1472,6 +1473,7 @@ fn the_freeze_follows_a_window_that_still_finds_no_room() {
             job: id("a"),
             reclaim_mib: 4000,
             for_prio: Some(Priority::P1),
+            disk_mbs: None,
         }],
         "{a:?}"
     );

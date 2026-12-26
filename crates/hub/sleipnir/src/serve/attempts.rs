@@ -233,6 +233,7 @@ pub fn frozen_of(b: &saman::Blocking, dir: &Path, meta: &Meta) -> Option<hofr::F
             .saturating_sub(now.saturating_sub(started))
             .max(1),
         for_prio: ctl.for_prio,
+        disk_mbs: ctl.disk_mbs,
     })
 }
 

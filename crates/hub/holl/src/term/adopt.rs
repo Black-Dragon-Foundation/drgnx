@@ -28,7 +28,7 @@ impl Hello {
 }
 
 /// Whether the worker REC names still runs: its scope is active (with a user systemd), else its pid is the process
-/// that started at its start time (a reused pid is not).
+/// that started at its start time (a reused pid is not, and neither is a worker that ended and is only not waited for).
 pub fn alive(b: &saman::Blocking, rec: &Record) -> bool {
     if let Some(unit) = scope_of(rec)
         && crate::exec::unit::systemd_user(b)
@@ -42,7 +42,7 @@ pub fn alive(b: &saman::Blocking, rec: &Record) -> bool {
     {
         return false;
     }
-    crate::exec::unit::same_process(b, rec.pid, rec.start_time)
+    draugr::running_start_time(b, rec.pid) == Some(rec.start_time)
 }
 
 /// The scope that says whether the worker REC names runs, if one does. Before a hub finished its start, the scope can be

@@ -1368,6 +1368,40 @@ fn cow_leaves_the_artifact_unchanged() {
     }
 }
 
+/// [D] Where no overlay mounts, a `cow` use is a folder of the attempt's own, mounted writable at the same place: it needs
+/// no mount of the runner's own.
+#[test]
+fn a_cow_use_with_no_overlay_mounts_the_attempts_own_copy() {
+    let copy = |host: &str, at: Option<&str>| {
+        with_runner(|m| {
+            m.uses = vec![UseMount::Copy {
+                host: host.into(),
+                name: "deps".into(),
+                at: at.map(String::from),
+            }]
+        })
+    };
+    let own = "/r/jobs/j.1/cow/deps/copy";
+    for (at, inside) in [(None, "/art/deps"), (Some("vendor"), "/work/vendor")] {
+        let r = copy(own, at);
+        let a = on_runner(&r, &rcaps()).unwrap();
+        let want = format!("{own}:{inside}:rw,Z");
+        assert!(a.windows(2).any(|w| w == ["-v", want.as_str()]), "{a:?}");
+        assert!(
+            !own_mounts(&r)
+                .iter()
+                .any(|m| m.lowers == [PathBuf::from(own)])
+        );
+    }
+    assert!(on_runner(&copy("rel/copy", None), &rcaps()).is_err());
+    for bad in ["..", "/abs", "a:b", ""] {
+        assert!(
+            on_runner(&copy(own, Some(bad)), &rcaps()).is_err(),
+            "{bad:?}"
+        );
+    }
+}
+
 /// [D] An `at` use is mounted at its path under the job's tree (`/work/AT`), read-only or `cow`; an `at` that leaves
 /// the tree, or holds a character the mount option cannot, is refused.
 #[test]

@@ -42,7 +42,7 @@ pub mod sources;
 mod sources_tests;
 
 #[cfg(test)]
-mod testutil;
+pub(crate) mod testutil;
 
 /// Why a sync step refused or failed. Nothing here is retried another way.
 #[derive(Debug)]

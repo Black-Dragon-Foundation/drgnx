@@ -284,7 +284,8 @@ impl Files {
     ) -> Option<&str> {
         use std::os::unix::fs::FileExt as _;
         if matches!(slot, Slot::Unopened) {
-            *slot = match eitri::open_read(b, std::path::Path::new(&dir.join(name))) {
+            // the kernel's own files only, and `/proc/net` is a link (to this process's network)
+            *slot = match eitri::open_following(b, &dir.join(name)) {
                 Ok(f) => Slot::Open(f),
                 Err(_) => Slot::Missing,
             };
@@ -1315,6 +1316,31 @@ mod tests {
     /// Sample ids of LEVEL heard by WATCH over the ticks 0..=TO_MS step 1.
     fn run(b: &saman::Blocking, e: &mut Engine, to_ms: u64) -> Vec<Out> {
         (0..=to_ms).flat_map(|t| e.tick(b, t)).collect()
+    }
+
+    /// [D] pure (a fixture tree with the kernel's own shape): `/proc/net` is a link into the reader's own process folder, and
+    /// the machine's network is read through it.
+    #[test]
+    fn the_network_is_read_where_proc_net_is_a_link() {
+        saman::entry(|b| {
+            let t = Tree::new(b);
+            eitri::fs::rename(b, t.path("proc/net"), t.path("proc/self-net")).unwrap();
+            eitri::fs::symlink(b, "self-net", t.path("proc/net")).unwrap();
+            let mut e = t.engine(Rates::default());
+            e.watch(1, Level::Runner, vec![], 1000, 0);
+            // a rate needs two readings, and the first of the network is at the second sample
+            let all: Vec<Out> = [0, 2000, 4000]
+                .map(|t| e.tick(b, t))
+                .into_iter()
+                .flatten()
+                .collect();
+            let seen: Vec<String> = values(&all, Level::Runner, "runner")
+                .into_iter()
+                .flat_map(|(_, v)| v.into_keys())
+                .collect();
+            assert!(seen.iter().any(|k| k == "net_rx_mibs"), "{seen:?}");
+        })
+        .unwrap();
     }
 
     /// [D] pure (a fixture tree): the sampler reads the machine's series, a slot's and a job's from files, a rate

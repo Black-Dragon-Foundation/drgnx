@@ -12,6 +12,7 @@ fn why() -> FrozenWhy {
         need_mib: 4000,
         signal: Some(forseti::control::Signal::MemSomeSystem),
         pct: 12,
+        disk_mbs: None,
     }
 }
 
@@ -25,6 +26,7 @@ fn a_paused_job_says_what_for_and_what_it_waits_for() {
             need_mib: 4000,
             signal,
             pct,
+            disk_mbs: None,
         }
         .text()
     };
@@ -39,6 +41,16 @@ fn a_paused_job_says_what_for_and_what_it_waits_for() {
     assert_eq!(
         control(Some(Signal::IoFullSystem), 82),
         "paused by its runner: the disk was full of work (82%); it goes on when the disk is calm"
+    );
+    let of_this_job = FrozenWhy::Control {
+        need_mib: 4000,
+        signal: Some(Signal::IoFullSystem),
+        pct: 82,
+        disk_mbs: Some(180),
+    };
+    assert_eq!(
+        of_this_job.text(),
+        "paused by its runner: the disk was full of its work (180 MB/s); it goes on when the disk is calm"
     );
     assert_eq!(
         FrozenWhy::Priority {
@@ -294,6 +306,7 @@ fn a_frozen_job_whose_link_is_lost_is_detached_and_frozen_again_by_the_runners_l
         need_mib: 50,
         signal: None,
         pct: 0,
+        disk_mbs: None,
     };
     let still = Event::Reattached {
         frozen: Some(super::transition::Reported {
