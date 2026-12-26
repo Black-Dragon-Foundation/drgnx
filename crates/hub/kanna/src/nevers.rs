@@ -1,7 +1,7 @@
 //! What the web proxies must treat as the host itself, kept live by the hub (docs/develop/hub.md, "The web proxy"):
-//! - the host's own addresses ([`HostAddrsWatch`]): every interface's, read with `getifaddrs` at the start and at each
-//!   change the kernel announces (every 5 s where it does not); the web policy treats each as loopback, reachable only as
-//!   `host.drgnx.internal`;
+//! - the host's own addresses ([`HostAddrsWatch`]): every interface's, read with `getifaddrs` (on a thread of its own:
+//!   it may block) at the start and at each change the kernel announces (every 5 s where it does not); the web policy
+//!   treats each as loopback, reachable only as `host.drgnx.internal`;
 //! - the hub's own TCP endpoints on the host's loopback ([`NeverSetWatch`]): the gateway's port and every other listener
 //!   the hub registers (and on a Mac podman machine's control ports, read every 30 s).  No grant opens these.
 //!
@@ -35,7 +35,9 @@ impl Nevers {
         eykt::clock::spawn_in(
             tree,
             "browser:host-addrs",
-            self.host_addrs.clone().run(changes),
+            self.host_addrs
+                .clone()
+                .watch(Arc::new(interface_addrs), changes),
         );
         eykt::clock::spawn_in(tree, "browser:nevers", self.never.clone().run());
     }
@@ -82,9 +84,9 @@ impl HostAddrsWatch {
         self.changes.subscribe()
     }
 
-    /// Reads the interfaces once into the shared set; a failure keeps the last set (and is logged).
-    pub fn refresh(&self) {
-        match interface_addrs() {
+    /// What a read gave, into the shared set; a failure keeps the last set (and is logged).
+    fn publish(&self, got: io::Result<HostAddrs>) {
+        match got {
             Ok(a) => {
                 if *read(&self.addrs) != a {
                     *write(&self.addrs) = a;
@@ -95,30 +97,65 @@ impl HostAddrsWatch {
         }
     }
 
-    /// [`Self::refresh`] at the start and at each address change the kernel announces (Linux: a netlink route socket on
-    /// the address groups). Without that source (not Linux, or the socket cannot be made) it is [`Self::refresh`] every
-    /// [`HOST_ADDRS_EVERY`], for good.
-    pub async fn run(self, changes: Changes) {
-        self.refresh();
-        if let Some(mut changed) = changes {
-            while changed.recv().await.is_some() {
-                // an interface coming up is several messages: one read
-                while changed.try_recv().is_ok() {}
-                self.refresh();
-            }
-            tracing::warn!(
-                "the kernel's address announcements ended: the addresses are read on a schedule"
-            );
-        }
-        let mut due = stund::Schedule::every(
-            "no kernel announcement of address changes here",
-            HOST_ADDRS_EVERY,
-        );
-        loop {
-            due.next().await;
-            self.refresh();
+    async fn read_once(&self, source: &Source) {
+        if let Some(got) = read_apart(source.clone()).await {
+            self.publish(got);
         }
     }
+
+    /// The task that keeps the set: it reads SOURCE at the start and at each change the kernel announces (Linux: a
+    /// netlink route socket on the address groups). Without that source of changes (not Linux, or the socket cannot be
+    /// made) it reads every [`HOST_ADDRS_EVERY`], for good. It is the one writer, and one read runs at a time: what is
+    /// announced during a read gives one more read after it.
+    ///
+    /// The set is [`HostAddrs::Unread`] from this call until the first read ends.
+    pub fn watch(
+        self,
+        source: Source,
+        changes: Changes,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        // here, not in the task: no reader sees an empty set that looks read before the task's first poll
+        *write(&self.addrs) = HostAddrs::Unread;
+        async move {
+            self.read_once(&source).await;
+            if let Some(mut changed) = changes {
+                while changed.recv().await.is_some() {
+                    // an interface coming up is several messages: one read
+                    while changed.try_recv().is_ok() {}
+                    self.read_once(&source).await;
+                }
+                tracing::warn!(
+                    "the kernel's address announcements ended: the addresses are read on a schedule"
+                );
+            }
+            let mut due = stund::Schedule::every(
+                "no kernel announcement of address changes here",
+                HOST_ADDRS_EVERY,
+            );
+            loop {
+                due.next().await;
+                self.read_once(&source).await;
+            }
+        }
+    }
+}
+
+/// How [`HostAddrsWatch::watch`] reads the addresses ([`interface_addrs`]). It may block its thread.
+pub type Source = Arc<dyn Fn(&saman::Blocking) -> io::Result<HostAddrs> + Send + Sync>;
+
+/// One read of SOURCE, on a thread of its own; none when it could not run. The thread is in no pool of the runtime, so a
+/// read that hangs holds no worker, not the stop (which drops this wait) and not the runtime's end.
+async fn read_apart(source: Source) -> Option<io::Result<HostAddrs>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let started = saman::spawn_thread("host-addrs-read", move |b| {
+        saman::delivered(tx.send(source(b)), "the host's addresses");
+    });
+    if let Err(e) = started {
+        tracing::warn!("cannot read the host's interface addresses: {e}");
+        return None;
+    }
+    // no result: the read panicked, which its thread has said
+    rx.await.ok()
 }
 
 /// What the kernel announces: a message for each change of an interface's addresses. None where there is no source.
@@ -148,8 +185,9 @@ fn address_changes(_b2: &saman::Blocking, tree: &saman::tree::Tree) -> Changes {
     Some(rx)
 }
 
-/// Every address of every interface (`getifaddrs`), up or not, loopback included.
-pub fn interface_addrs() -> io::Result<HostAddrs> {
+/// Every address of every interface (`getifaddrs`), up or not, loopback included. It blocks its thread: the kernel's
+/// netlink dump waits for the lock that each change of an interface holds.
+pub fn interface_addrs(_b: &saman::Blocking) -> io::Result<HostAddrs> {
     let mut head = std::mem::MaybeUninit::<*mut libc::ifaddrs>::uninit();
     // SAFETY: HEAD is valid for a write; getifaddrs writes it when it returns 0, with a list that freeifaddrs frees
     // below; nothing of it outlives that.
@@ -182,7 +220,7 @@ pub fn interface_addrs() -> io::Result<HostAddrs> {
     }
     // SAFETY: HEAD came from getifaddrs and is freed once.
     unsafe { libc::freeifaddrs(head) };
-    Ok(HostAddrs(out))
+    Ok(out.into_iter().collect())
 }
 
 /// The hub's own TCP endpoints on the host's loopback.
@@ -364,19 +402,134 @@ mod tests {
     }
     use gleipnir::net::host::parse_target;
     use gleipnir::net::policy::{Judgement, PrivateGrant, PrivateTarget, RefuseWhy, WebCtx, judge};
+    use saman::tree::{Mode, Tree};
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::SeqCst};
 
     // [D] this host: the first read of the interfaces changes the empty set, and a subscriber hears it once (the runners'
     // redial wakes on it); a subscriber made after it hears nothing until the next change
     #[test]
     fn a_change_of_the_host_addresses_is_told_to_a_subscriber() {
-        let w = HostAddrsWatch::default();
-        let mut before = w.subscribe();
-        assert!(!before.has_changed().unwrap());
-        w.refresh();
-        assert!(before.has_changed().unwrap(), "the loopback is new");
-        assert_eq!(*before.borrow_and_update(), 1);
-        let after = w.subscribe();
-        assert!(!after.has_changed().unwrap());
+        saman::entry(|b| {
+            let w = HostAddrsWatch::default();
+            let mut before = w.subscribe();
+            assert!(!before.has_changed().unwrap());
+            w.publish(interface_addrs(b));
+            assert!(before.has_changed().unwrap(), "the loopback is new");
+            assert_eq!(*before.borrow_and_update(), 1);
+            let after = w.subscribe();
+            assert!(!after.has_changed().unwrap());
+        })
+        .unwrap();
+    }
+
+    /// A source whose read ends only when the test lets it, with what the test saw of the reads.
+    struct Held {
+        go: std::sync::mpsc::Sender<()>,
+        entered: tokio::sync::mpsc::UnboundedReceiver<u8>,
+        /// The reads that run now.
+        running: Arc<AtomicUsize>,
+        /// The most reads that ran at once.
+        most: Arc<AtomicUsize>,
+    }
+
+    /// One read in the count of those that run, until it ends (a panic too).
+    struct Running(Arc<AtomicUsize>);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, SeqCst);
+        }
+    }
+
+    /// The source and its handle: read N gives the address `10.0.0.N`. A read the test never lets end panics in 5 s.
+    fn held() -> (Source, Held) {
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let (said, entered) = tokio::sync::mpsc::unbounded_channel();
+        let gate = Mutex::new(gate);
+        let running = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let turn = AtomicU8::new(0);
+        let (now, peak) = (running.clone(), most.clone());
+        let source: Source = Arc::new(move |b| {
+            let n = turn.fetch_add(1, SeqCst) + 1;
+            peak.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+            let _running = Running(now.clone());
+            saman::delivered(said.send(n), "a read's start");
+            saman::recv_timeout(b, &lock(&gate), Duration::from_secs(5))
+                .unwrap_or_else(|e| panic!("the test never let the read end: {e}"));
+            Ok([IpAddr::V4(Ipv4Addr::new(10, 0, 0, n))]
+                .into_iter()
+                .collect())
+        });
+        let held = Held {
+            go,
+            entered,
+            running,
+            most,
+        };
+        (source, held)
+    }
+
+    /// FUT, or a failed test in seconds.
+    async fn soon<F: Future>(fut: F) -> F::Output {
+        eykt::clock::real_timeout(Duration::from_secs(10), fut)
+            .await
+            .expect("within 10 s")
+    }
+
+    // one thread runs the test and the watch: the test goes on while a read is held, so the read holds no worker
+    #[test]
+    fn a_read_that_blocks_holds_no_worker_and_a_change_during_it_is_read() {
+        saman::block_on_current(async {
+            let w = HostAddrsWatch::default();
+            let (announce, changes) = tokio::sync::mpsc::unbounded_channel();
+            let (source, mut held) = held();
+            let mut counted = w.subscribe();
+            let watch = w.clone().watch(source, Some(changes));
+            assert_eq!(
+                *read(&w.shared()),
+                HostAddrs::Unread,
+                "before the first poll"
+            );
+            let tree = Tree::new("test-nevers", Mode::InOrder);
+            tree.task("browser:host-addrs", watch);
+            assert_eq!(soon(held.entered.recv()).await, Some(1));
+            let running = held.running.load(SeqCst);
+            assert_eq!(running, 1, "the read held the runtime's thread");
+            assert_eq!(*read(&w.shared()), HostAddrs::Unread);
+            for _ in 0..3 {
+                announce.send(()).unwrap();
+            }
+            held.go.send(()).unwrap();
+            assert_eq!(soon(held.entered.recv()).await, Some(2));
+            held.go.send(()).unwrap();
+            soon(counted.wait_for(|changes| *changes == 2))
+                .await
+                .unwrap();
+            let want: HostAddrs = [IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2))]
+                .into_iter()
+                .collect();
+            assert_eq!(*read(&w.shared()), want);
+            assert_eq!(held.most.load(SeqCst), 1, "one read at a time");
+            tree.stop(&saman::Cancel::new()).await;
+        });
+    }
+
+    #[test]
+    fn the_stop_does_not_wait_for_a_read_that_hangs() {
+        saman::block_on_current(async {
+            let w = HostAddrsWatch::default();
+            let (source, mut held) = held();
+            let tree = Tree::new("test-nevers", Mode::InOrder);
+            tree.task("browser:host-addrs", w.clone().watch(source, None));
+            assert_eq!(soon(held.entered.recv()).await, Some(1));
+            let ends = soon(tree.stop(&saman::Cancel::new())).await;
+            let running = held.running.load(SeqCst);
+            assert_eq!(running, 1, "the stop waited for the read");
+            assert!(ends.iter().all(|(_, e)| e.is_clean()), "{ends:?}");
+            held.go.send(()).unwrap();
+            assert_eq!(*read(&w.shared()), HostAddrs::Unread);
+        });
     }
 
     #[test]
@@ -420,19 +573,19 @@ mod tests {
     #[test]
     fn host_addrs_include_every_interface() {
         saman::entry(|b| {
-            let a = interface_addrs().unwrap();
-            assert!(a.0.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)), "{:?}", a.0);
+            let a = interface_addrs(b).unwrap();
+            assert!(a.has(&IpAddr::V4(Ipv4Addr::LOCALHOST)), "{a:?}");
             // every IPv6 address the kernel lists (/proc/net/if_inet6: 32 hex digits first on each line)
             if let Ok(text) = eitri::fs::read_to_string(b, "/proc/net/if_inet6") {
                 for line in text.lines() {
                     let hex = &line[..32];
                     let v6 = Ipv6Addr::from(u128::from_str_radix(hex, 16).unwrap());
-                    assert!(a.0.contains(&IpAddr::V6(v6)), "{v6} not in {:?}", a.0);
+                    assert!(a.has(&IpAddr::V6(v6)), "{v6} not in {a:?}");
                 }
             }
             // and the watch publishes them
             let w = HostAddrsWatch::default();
-            w.refresh();
+            w.publish(interface_addrs(b));
             assert_eq!(*read(&w.shared()), a);
         })
         .unwrap();
