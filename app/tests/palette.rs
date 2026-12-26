@@ -225,7 +225,8 @@ fn a_click_on_a_palette_row_that_fails_is_one_notice_and_the_editor_goes_on(b) {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(b, &rt, dir.path());
     key(&mut app, b, W, ctrl_shift('p'));
-    type_keys(&mut app, b, W, "pause indexing");
+    type_keys(&mut app, b, W, "pause the index");
+    assert!(app.palette_text(W).contains("Pause the index"), "no row to click");
     let before = app.notices().len();
     // no project is open: the command fails. Click down the palette's column until the row takes it (a click outside
     // the palette closes it and runs nothing, so it is opened again)
@@ -233,7 +234,7 @@ fn a_click_on_a_palette_row_that_fails_is_one_notice_and_the_editor_goes_on(b) {
     while app.notices().len() == before && y < 600.0 {
         if app.palette_mode(W).is_none() {
             key(&mut app, b, W, ctrl_shift('p'));
-            type_keys(&mut app, b, W, "pause indexing");
+            type_keys(&mut app, b, W, "pause the index");
         }
         click(&mut app, b, W, (720.0, y));
         y += 6.0;
