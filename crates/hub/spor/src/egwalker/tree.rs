@@ -16,11 +16,12 @@ const FAN: usize = 16;
 /// The parent of the root.
 const NONE: u32 = u32::MAX;
 
-/// The prepare chars and the effect chars of a part of the document.
+/// The chars of a part of the document: in the prepare version, in the effect version, and made (not `NotYet`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Sum {
     prep: u64,
     eff: u64,
+    made: u64,
 }
 
 impl Sum {
@@ -28,23 +29,21 @@ impl Sum {
         Sum {
             prep: if run.prep == Prep::Ins { run.len } else { 0 },
             eff: if run.eff { run.len } else { 0 },
+            made: if run.prep != Prep::NotYet { run.len } else { 0 },
         }
     }
 
     fn add(&mut self, o: Sum) {
         self.prep += o.prep;
         self.eff += o.eff;
+        self.made += o.made;
     }
 
     fn take(&mut self, o: Sum) {
         self.prep -= o.prep;
         self.eff -= o.eff;
+        self.made -= o.made;
     }
-}
-
-/// The chars of a run that the prepare version has, deleted ones too (none for a `NotYet` run).
-fn made_of(run: &Run) -> u64 {
-    if run.prep == Prep::NotYet { 0 } else { run.len }
 }
 
 /// A node: the handles of its runs (a leaf) or of its nodes, and the sums of all below it.
@@ -52,8 +51,6 @@ struct Node {
     parent: u32,
     leaf: bool,
     sum: Sum,
-    /// `made_of` all below; only the search for the first made run reads it
-    made: u64,
     kids: Vec<u32>,
 }
 
@@ -74,7 +71,6 @@ impl Default for RunTree {
                 parent: NONE,
                 leaf: true,
                 sum: Sum::default(),
-                made: 0,
                 kids: Vec::new(),
             }],
             runs: Vec::new(),
@@ -99,14 +95,6 @@ impl RunTree {
             Sum::of(self.run(kid))
         } else {
             self.node(kid).sum
-        }
-    }
-
-    fn kid_made(&self, leaf: bool, kid: u32) -> u64 {
-        if leaf {
-            made_of(self.run(kid))
-        } else {
-            self.node(kid).made
         }
     }
 
@@ -139,15 +127,13 @@ impl RunTree {
             }
             None => (self.leftmost_leaf(self.root), 0),
         };
-        let (sum, made) = (Sum::of(&run), made_of(&run));
+        let sum = Sum::of(&run);
         self.runs.push((run, leaf));
         self.node_mut(leaf).kids.insert(at, id);
         let mut n = leaf;
         while n != NONE {
-            let node = self.node_mut(n);
-            node.sum.add(sum);
-            node.made += made;
-            n = node.parent;
+            self.node_mut(n).sum.add(sum);
+            n = self.node(n).parent;
         }
         self.split(leaf)?;
         Ok(id)
@@ -161,10 +147,8 @@ impl RunTree {
             let (leaf, parent) = (self.node(n).leaf, self.node(n).parent);
             let right = self.nodes.len() as u32;
             let mut sum = Sum::default();
-            let mut made = 0;
             for &k in &kids {
                 sum.add(self.kid_sum(leaf, k));
-                made += self.kid_made(leaf, k);
                 if leaf {
                     self.runs[k as usize].1 = right;
                 } else {
@@ -172,12 +156,10 @@ impl RunTree {
                 }
             }
             self.node_mut(n).sum.take(sum);
-            self.node_mut(n).made -= made;
             self.nodes.push(Node {
                 parent,
                 leaf,
                 sum,
-                made,
                 kids,
             });
             if parent == NONE {
@@ -188,7 +170,6 @@ impl RunTree {
                     parent: NONE,
                     leaf: false,
                     sum: total,
-                    made: self.node(n).made + made,
                     kids: vec![n, right],
                 });
                 self.node_mut(n).parent = root;
@@ -210,15 +191,14 @@ impl RunTree {
     /// Changes a run; the sums above it follow.
     pub(crate) fn change(&mut self, id: RunId, f: impl FnOnce(&mut Run)) {
         let (run, leaf) = &mut self.runs[id as usize];
-        let (old, old_made) = (Sum::of(run), made_of(run));
+        let old = Sum::of(run);
         f(run);
-        let (new, new_made) = (Sum::of(run), made_of(run));
+        let new = Sum::of(run);
         let mut n = *leaf;
         while n != NONE {
             let node = self.node_mut(n);
             node.sum.add(new);
             node.sum.take(old);
-            node.made = node.made + new_made - old_made;
             n = node.parent;
         }
     }
@@ -295,7 +275,7 @@ impl RunTree {
             let found = after
                 .iter()
                 .copied()
-                .find(|&k| self.kid_made(node.leaf, k) > 0);
+                .find(|&k| self.kid_sum(node.leaf, k).made > 0);
             if let Some(k) = found {
                 return Ok(Some(if node.leaf { k } else { self.first_made(k)? }));
             }
@@ -312,7 +292,7 @@ impl RunTree {
                 .kids
                 .iter()
                 .copied()
-                .find(|&k| self.kid_made(node.leaf, k) > 0)
+                .find(|&k| self.kid_sum(node.leaf, k).made > 0)
                 .ok_or_else(|| broken("a node lacks a run that its sum counts"))?;
             if node.leaf {
                 return Ok(k);
@@ -373,15 +353,6 @@ impl RunTree {
         }
         if sum != node.sum {
             return Err(format!("node {n} has wrong sums"));
-        }
-        if node
-            .kids
-            .iter()
-            .map(|&k| self.kid_made(node.leaf, k))
-            .sum::<u64>()
-            != node.made
-        {
-            return Err(format!("node {n} has a wrong count of made chars"));
         }
         Ok(depth.unwrap_or(0) + 1)
     }
