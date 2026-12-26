@@ -1277,7 +1277,7 @@ fn the_desktop_entry_points_at_current_and_is_rewritten_only_when_changed() {
         ));
         let entry = data_home(&fake).join("applications/drgnx.desktop");
         let text = eitri::fs::read_to_string(b, &entry).unwrap();
-        let current_bin = fake.layout.current().join("bin/drgnx");
+        let current_bin = fake.layout.current().join("bin/drgnx-editor");
         assert!(
             text.contains(&format!("Exec={} ", current_bin.display())),
             "{text}"

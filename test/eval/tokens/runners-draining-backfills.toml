@@ -1,5 +1,5 @@
 name = "runners-draining-backfills"
 start = "f75b2eb6d"
 brief = "The test `a_draining_runner_backfills_jobs_that_never_delay_the_head` fails (stubs `backfill_window` and `may_backfill` are in the code). Make it pass. Do not change the test."
-check = "ratatoskr jobs check . nextest='test(=a_draining_runner_backfills_jobs_that_never_delay_the_head)'"
+check = "drgnx jobs check . nextest='test(=a_draining_runner_backfills_jobs_that_never_delay_the_head)'"
 allowed = ["crates/hub/forseti/src/", "crates/hub/leidangr/src/"]

@@ -1756,13 +1756,12 @@ mod tests {
         ]));
         assert!(lines.contains("pack go removed by you; `drgnx packs install go` to get it back"));
         assert!(lines.contains("pack java not built (no lock)"));
-        // the command that builds it, once, after the packs: the retired `drgnx packs` is named nowhere
+        // the command that builds it, once, after the packs
         assert_eq!(
             lines.matches("`drgnx packs install` builds").count(),
             1,
             "{lines}"
         );
-        assert!(!lines.contains("drgnx packs"), "{lines}");
         assert!(!lines.contains("pack c"));
     }
 

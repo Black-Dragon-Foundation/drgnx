@@ -2140,7 +2140,7 @@ mod tests {
     }
 
     // [D] pure (the same race): the hub that `ensure` starts runs the install's stable path, never the version folder of
-    // the client that asked (a bridge or a `jobs check` started from `versions/ID/bin/ratatoskr`): after a swap that folder
+    // the client that asked (a bridge or a `jobs check` started from `versions/ID/bin/drgnx`): after a swap that folder
     // is another build than `current`
     #[test]
     fn a_hub_is_started_at_the_stable_path_whatever_binary_asked() {
@@ -2148,7 +2148,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let data = dir.path().join("data");
             let e = env(&[("DRGNX_DATA_DIR", data.to_str().unwrap())]);
-            let stable = paths::data_dir(&e).join("bin").join("ratatoskr");
+            let stable = paths::data_dir(&e).join("bin").join("drgnx");
             let client = paths::data_dir(&e).join("versions/old/bin/drgnx");
             // no install: the binary that runs is the one that starts
             assert_eq!(unit_exe(b, &e, &client), client);
@@ -2157,7 +2157,7 @@ mod tests {
             assert_eq!(unit_exe(b, &e, &client), stable);
             // a development build beside an install starts the install's hub too: one hub per data folder, one binary
             assert_eq!(
-                unit_exe(b, &e, Path::new("/work/target/debug/ratatoskr")),
+                unit_exe(b, &e, Path::new("/work/target/debug/drgnx")),
                 stable
             );
         })

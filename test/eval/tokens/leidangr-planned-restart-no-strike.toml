@@ -1,5 +1,5 @@
 name = "leidangr-planned-restart-no-strike"
 start = "edbc76c87"
 brief = "The test `a_link_lost_in_a_planned_restart_is_no_strike` fails (stubs are in the code). Make it pass. Do not change the test."
-check = "ratatoskr jobs check . nextest='test(=a_link_lost_in_a_planned_restart_is_no_strike)'"
+check = "drgnx jobs check . nextest='test(=a_link_lost_in_a_planned_restart_is_no_strike)'"
 allowed = ["crates/hub/leidangr/src/"]

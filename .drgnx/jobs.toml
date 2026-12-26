@@ -1,4 +1,4 @@
-# drgnx's own job pack (docs/guide/job-packs.md): what `ratatoskr jobs check` runs on this tree. It names no machine:
+# drgnx's own job pack (docs/guide/job-packs.md): what `drgnx jobs check` runs on this tree. It names no machine:
 # anything about one machine (the timing island, a runner's name) is in the user's own overlay (`jobs-overlay`).
 jobs = 2
 default-pipeline = "quick"
@@ -468,7 +468,7 @@ uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # The runner bundle (sleipnir, drgnx-key, drgnx-njosn, drgnx-px) is built for the musl target of each architecture a
-# release ships, as `ratatoskr update --from` and a runner's link need it: a change that breaks that build is red here.
+# release ships, as `drgnx update --from` and a runner's link need it: a change that breaks that build is red here.
 # The script builds ring's C with zig (in the image) and checks that every binary is static; the crates are `deps-cargo`,
 # so the stage has no network. It needs nothing that only an install gives: it makes what an install takes.
 [[stage]]
@@ -509,7 +509,7 @@ outputs-share = "release"
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
-# What `ratatoskr update --commit C` installs (docs/guide/update.md): the hub (as the host's musl target builds it) and the
+# What `drgnx update --commit C` installs (docs/guide/update.md): the hub (as the host's musl target builds it) and the
 # runner bundles of the targets in use, with the manifest that names every file's sha256, in `install-build/`. The script
 # is the one the maintainer's `--install DIR` runs; the commit the hub reports is the tree's own (`git = "ro"`: the job's
 # own variable may not start with DRGNX_, so the command exports it). In no gate and no pipeline: only `update` runs it.
@@ -521,14 +521,14 @@ preset = "cargo"
 deps = true
 run = ["sh", "-c", 'export DRGNX_BUILD_COMMIT="$(git rev-parse HEAD)"; CARGO_BUILD_JOBS={jobs} exec bash xtask/runner-bundle.sh "$@" --install install-build', "sh", "{rows}"]
 parser = "exit"
-# the architectures to build are this stage's rows (`install-bundle=x86_64,aarch64`): `ratatoskr update` names the ones in use
+# the architectures to build are this stage's rows (`install-bundle=x86_64,aarch64`): `drgnx update` names the ones in use
 # (the hub's own and each runner's); with none the script builds this machine's own
 select = "args:--arch={name}"
 outputs = ["install-build/"]
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
 # the release folder is reused: a new commit compiles what changed and nothing else, because the commit and the build id are
-# written into the binary after the build (`ratatoskr version --stamp`, in the script), not compiled in
+# written into the binary after the build (`drgnx version --stamp`, in the script), not compiled in
 outputs-share = "release"
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
@@ -821,7 +821,7 @@ tar -x -f "$0/src.tar" -C "$0/src"
 rm -r "$0/git" "$0/src.tar"
 ''', "{out}"]]
 
-# The two builds of `fleet-update`, as `ratatoskr update --from DIR` takes them (test/runners/fleet-bundle.sh): the last
+# The two builds of `fleet-update`, as `drgnx update --from DIR` takes them (test/runners/fleet-bundle.sh): the last
 # release, once per pin, and this tree. An artifact cannot read the tree's commit, so this tree's build has a fixed id. The
 # last release's crates are this tree's `deps-cargo` while the two locks are equal; `--locked` offline fails when they are
 # not. This tree's build has the bundle of each architecture a release ships, the last release's only the fleet's own.
@@ -964,7 +964,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS
 # The release `xtask` binary (the standards scan parses every file it reads, slow in a debug build), as `xtask-out/xtask`
 # (executable). Its pass is keyed by what the binary is built from, and nothing else: xtask and every path crate it
 # depends on (the closure of its manifests: a test of this file checks the list against them), the workspace manifest and
-# lock, and the cargo config (the Rust version is the toolchain image's key). So an edit to any other crate keeps the pass, and `ratatoskr jobs output WORKTREE xtask-bin`
+# lock, and the cargo config (the Rust version is the toolchain image's key). So an edit to any other crate keeps the pass, and `drgnx jobs output WORKTREE xtask-bin`
 # gives the folder of the pass that answers this tree (the commit hook runs the binary from there).
 [[stage]]
 name = "xtask-bin"

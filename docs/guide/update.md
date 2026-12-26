@@ -40,8 +40,8 @@ was the editor.
 - No argument, a path or another option opens the editor (`drgnx-editor`, beside `drgnx`). A build that ships no
   editor says `drgnx: this build has no editor`. To open a file with the name of a command, give it as a path:
   `drgnx ./search`.
-- **The first install of this build** is different. An installed `ratatoskr update` asks the new build for a
-  `bin/ratatoskr`, finds none, stops and changes nothing. Run the new program one time:
+- **The first install of this build** is different. The installed old program asks the new build for a program with
+  the old name, `ratatoskr`. It finds none, stops and changes nothing. Run the new program one time:
   `BUILD/bin/drgnx update --from BUILD --runners later`, then `drgnx runner upgrade NAME` for each runner. Later
   builds install with `drgnx update`.
 - The update removes its own `ratatoskr` links and makes the `drgnx` ones. A `ratatoskr` file of yours in the
@@ -143,8 +143,8 @@ The steps, in order:
 7. Copy the source stores that change to `backup/pre-COMMIT/`. Then migrate them with the new build. A migrated file
    is then compacted (`VACUUM`), with the hub stopped and no other connection to it. If the compaction fails (no room,
    or another connection), the update logs it and the file stays as it is.
-8. Swap `current`: `previous` becomes the old build. An install made before `versions/` has a plain file
-   `bin/ratatoskr` (the command's name then) and a `bundle/` folder beside it. The first update copies them to `versions/` as the old build
+8. Swap `current`: `previous` becomes the old build. An install made before `versions/` has a plain file in `bin/` with
+   the command's old name, `ratatoskr`, and a `bundle/` folder beside it. The first update copies them to `versions/` as the old build
    (named by what the old binary says it is, or `flat`), so `previous` exists and `--back` works. Your own `*.bak-*`
    copies are not part of that version, and no update removes them.
 9. Start the hub from the new build and check that it runs this commit and opened every store. A new hub binds its

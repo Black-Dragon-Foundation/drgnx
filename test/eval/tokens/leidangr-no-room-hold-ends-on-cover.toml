@@ -1,5 +1,5 @@
 name = "leidangr-no-room-hold-ends-on-cover"
 start = "0f5976f44"
 brief = "The test `a_no_room_hold_ends_only_when_the_free_memory_covers_the_need` fails. Fix the code so it passes. Do not change the test."
-check = "ratatoskr jobs check . nextest='test(=a_no_room_hold_ends_only_when_the_free_memory_covers_the_need)'"
+check = "drgnx jobs check . nextest='test(=a_no_room_hold_ends_only_when_the_free_memory_covers_the_need)'"
 allowed = ["crates/hub/leidangr/src/runners/queue/"]
