@@ -91,6 +91,8 @@ struct Double {
     late: Mutex<BTreeSet<String>>,
     /// The next join of a tree waits here before it watches anything.
     hold: Mutex<Option<Hold>>,
+    /// Who hears of the next proof asked of the main checkout.
+    asked: Mutex<Option<Sender<()>>>,
 }
 
 impl Double {
@@ -104,6 +106,7 @@ impl Double {
             kernel: Mutex::default(),
             late: Mutex::default(),
             hold: Mutex::default(),
+            asked: Mutex::default(),
         })
     }
 
@@ -153,6 +156,13 @@ impl Double {
         }
     }
 
+    /// Told when a query next asks for a proof of the main checkout.
+    fn main_asked(&self) -> Receiver<()> {
+        let (tx, rx) = channel();
+        *saman::lock(&self.asked) = Some(tx);
+        rx
+    }
+
     /// The next join waits: until it is there (the first), and the word to go on (the second).
     fn hold_join(&self) -> (Receiver<()>, Sender<()>) {
         let (there, came) = channel();
@@ -182,6 +192,11 @@ impl hrafn::Watch for Double {
     }
 
     fn cookie(&self, _b: &saman::Blocking, key: &str) -> Option<u64> {
+        if key == MAIN
+            && let Some(asked) = saman::lock(&self.asked).take()
+        {
+            asked.send(()).unwrap();
+        }
         if !saman::lock(&self.served).contains(key) || saman::lock(&self.late).contains(key) {
             return None;
         }
@@ -404,17 +419,36 @@ fn an_edit_between_the_open_and_the_watch_is_in_the_first_answer() {
 
 /// A save while a worktree joins the watch, after the seed of another query has read the file, is not lost: no event tells of
 /// it, so the seed is too old for the watch.
+///
+/// The first query is one that waits for the join: the store's writer is held until that query has found no row of the tree
+/// (it asks the main checkout for its proof only after that look). A query that finds the row does not wait, can answer
+/// before the save, and is right to.
 #[test]
 fn a_save_while_a_worktree_joins_the_watch_is_not_lost() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let fx = Arc::new(Fx::new(b, true).await);
             let (came, let_go) = fx.w.hold_join();
+            let asked = fx.w.main_asked();
+            let (write_on, held) = channel::<()>();
+            fx.p()
+                .store()
+                .handle()
+                .post(move |_| {
+                    // a sender that is gone lets the writer go too
+                    drop(held.recv());
+                    Ok(())
+                })
+                .unwrap();
             // the first query waits for the watch of the worktree
             let joins = {
                 let fx = fx.clone();
                 clock::spawn("test:joins", async move { fx.ask(&fx.tree).await })
             };
+            clock::blocking(move |b| saman::recv(b, &asked).unwrap())
+                .await
+                .unwrap();
+            write_on.send(()).unwrap();
             clock::blocking(move |b| saman::recv(b, &came).unwrap())
                 .await
                 .unwrap();
@@ -423,6 +457,11 @@ fn a_save_while_a_worktree_joins_the_watch_is_not_lost() {
             write(b, &fx.tree, "core/f1.el", "meanwhile");
             let_go.send(()).unwrap();
             let v = real_bound("the first query answers", joins).await.unwrap();
+            assert!(
+                v.fresh.exact(),
+                "the query that waited for the watch: {:?}",
+                v.fresh
+            );
             fx.holds(b, &fx.tree, &v, "the query that waited for the watch")
                 .await;
             fx.is_right(b, &fx.tree, "the next one").await;
