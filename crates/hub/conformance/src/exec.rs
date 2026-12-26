@@ -124,27 +124,34 @@ pub(crate) fn run_scenario(
     s: &Scenario,
     perf: &mut Vec<(String, Vec<f64>)>,
 ) -> R {
-    let mut r = Runner {
-        cfg,
-        hubs: vec![],
-        conns: BTreeMap::new(),
-        spawned: BTreeMap::new(),
-        runner_links: BTreeMap::new(),
-        http: BTreeMap::new(),
-        caps: Captures::default(),
-        perf,
-        started: 0,
-        active_root: None,
-        editor: Editor::default(),
-        deadline: Instant::now() + Duration::from_secs(s.bound_s),
-        bound_s: s.bound_s,
-        ended: false,
-    };
-    let waits = Duration::from_secs(crate::scenario::waits_s(s.bound_s));
-    hub::row_waits_until(stund::real::instant() + waits);
+    let mut r = Runner::new(cfg, s, perf);
     let ran = r.scenario(b, s);
     r.end(b);
     ran
+}
+
+impl<'a> Runner<'a> {
+    /// The runner of the row S; its time starts now.
+    fn new(cfg: &'a Config, s: &Scenario, perf: &'a mut Vec<(String, Vec<f64>)>) -> Runner<'a> {
+        let waits = Duration::from_secs(crate::scenario::waits_s(s.bound_s));
+        hub::row_waits_until(stund::real::instant() + waits);
+        Runner {
+            cfg,
+            hubs: vec![],
+            conns: BTreeMap::new(),
+            spawned: BTreeMap::new(),
+            runner_links: BTreeMap::new(),
+            http: BTreeMap::new(),
+            caps: Captures::default(),
+            perf,
+            started: 0,
+            active_root: None,
+            editor: Editor::default(),
+            deadline: Instant::now() + Duration::from_secs(s.bound_s),
+            bound_s: s.bound_s,
+            ended: false,
+        }
+    }
 }
 
 impl Runner<'_> {
