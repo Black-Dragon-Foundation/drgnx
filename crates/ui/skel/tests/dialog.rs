@@ -24,7 +24,7 @@ struct Mock {
     reply: Reply,
     uri: &'static str,
     /// (method, parent window, the option names with `directory` and `current_name`'s values)
-    calls: Arc<Mutex<Vec<(String, String, Vec<String>)>>>,
+    calls: Calls,
 }
 
 impl Mock {
