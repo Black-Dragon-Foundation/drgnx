@@ -198,7 +198,7 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>) {
         ui.when(
             move |r| {
                 let k = f.get(r).kind;
-                is_entry(&k) || k == "skeleton"
+                is_entry(&k) || k == "skeleton" || k == "note"
             },
             move |ui| {
                 ui.tree_chevron(move |r| {

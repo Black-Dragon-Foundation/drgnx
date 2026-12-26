@@ -619,8 +619,10 @@ impl ChromeDocs {
                 rect: whole(size),
             },
         )?;
+        // the page takes the window's own slot, so `place` gives it the whole window
         if let Some(o) = self.open.get_mut(&w) {
-            o.palette = Some(i);
+            let old = std::mem::replace(&mut o.window, i);
+            self.docs.close(e, old);
         }
         Ok(())
     }

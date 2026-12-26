@@ -71,7 +71,7 @@ impl mynd::Present for Recent {
             .style(mynd::Style::Subtle)
             .colour(T::Muted);
             ui.when(
-                move |r| !it.chord(r).is_empty(),
+                move |r| !it.missing(r) && !it.chord(r).is_empty(),
                 move |ui| {
                     ui.keycap_of(move |r| it.chord(r));
                 },
