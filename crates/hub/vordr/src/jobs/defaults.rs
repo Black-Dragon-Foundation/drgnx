@@ -54,6 +54,7 @@ pub(super) fn read(cx: &mut Cx, item: &Item) -> Canon {
     }
     item_canon(cx, item).unwrap_or(Canon::Plist(vec![]))
 }
+
 #[cfg(test)]
 mod tests {
     use super::super::lint;

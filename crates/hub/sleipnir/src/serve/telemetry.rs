@@ -1328,9 +1328,12 @@ mod tests {
             eitri::fs::symlink(b, "self-net", t.path("proc/net")).unwrap();
             let mut e = t.engine(Rates::default());
             e.watch(1, Level::Runner, vec![], 1000, 0);
-            let first = e.tick(b, 0);
-            let second = e.tick(b, 2000);
-            let all: Vec<Out> = first.into_iter().chain(second).collect();
+            // a rate needs two readings, and the first of the network is at the second sample
+            let all: Vec<Out> = [0, 2000, 4000]
+                .map(|t| e.tick(b, t))
+                .into_iter()
+                .flatten()
+                .collect();
             let seen: Vec<String> = values(&all, Level::Runner, "runner")
                 .into_iter()
                 .flat_map(|(_, v)| v.into_keys())

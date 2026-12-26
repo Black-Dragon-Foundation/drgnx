@@ -75,8 +75,8 @@ fn each_end_that_sends_a_job_back_keeps_its_attempts_log() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-// [D] attempt 1 is shed, attempt 2 fails t1 and its runner is lost: the rows are read from attempt 2's bytes alone. With
-// attempt 1's bytes in front of them, t1 read as a pass, and the job ended green with a test that failed
+// [D] attempt 1 is shed, attempt 2 fails t1 and its runner comes back without it: the rows are read from attempt 2's bytes
+// alone. The copy keeps only the bytes that it lacks, so attempt 2's behind attempt 1's would read as a pass of t1
 #[test]
 fn a_row_that_failed_in_a_lost_attempt_is_never_a_pass_of_the_attempt_before() {
     saman::entry(|b| {
@@ -94,25 +94,26 @@ fn a_row_that_failed_in_a_lost_attempt_is_never_a_pass_of_the_attempt_before() {
             let second = runs_on(&q, "r1", 110);
             assert_eq!(second.attempt, first.attempt + 1);
             logs(b, &q, "r1", &second, "not ok 1 - t1\nok 2 - t2\n");
-            lost(&q, "r1", 120);
-            q.tick(721);
+            lost(&q, "r1", 115);
+            let (_h2, _a2) = up_heard(&q, "r1", &[], 120);
             q.settle(b);
             let rows: Vec<_> = q
                 .core(|st| st.rows.get("x1").map(|r| r.union()).unwrap_or_default())
                 .into_iter()
                 .map(|(row, r)| (row, r.verdict, r.attempt))
                 .collect();
+            let phase = q.core(|st| st.job("x1").map(|j| (j.attempt, j.phase)));
             assert_eq!(
                 rows,
                 [
                     ("t1".to_string(), "fail".to_string(), second.attempt),
                     ("t2".to_string(), "pass".to_string(), second.attempt),
-                ]
+                ],
+                "{phase:?}"
             );
-            let (_h2, _a2) = up_heard(&q, "r2", &[], 722);
-            let third = runs_on(&q, "r2", 723);
-            logs(b, &q, "r2", &third, "ok 1 - t3\n");
-            let out = ends(b, &q, "r2", &third, &json!("Pass"), 730);
+            let third = runs_on(&q, "r1", 121);
+            logs(b, &q, "r1", &third, "ok 1 - t3\n");
+            let out = ends(b, &q, "r1", &third, &json!("Pass"), 130);
             let [Outcome::Done { result, .. }] = &out[..] else {
                 panic!("the job did not end: {out:?}");
             };
