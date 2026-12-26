@@ -331,6 +331,9 @@ mod tests {
                 eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
                 eitri::fs::write(b, &p, format!("{round}{full}\n")).unwrap();
                 append_line(b, &p, &round).unwrap();
+                // the full log was moved, and the new line starts the next one
+                let next = eitri::fs::read_to_string(b, &p).unwrap();
+                assert_eq!(next, format!("\"{round}\"\n"));
             }
             let held = super::read(b, &p).unwrap();
             assert!(
