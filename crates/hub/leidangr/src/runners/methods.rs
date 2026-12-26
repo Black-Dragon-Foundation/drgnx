@@ -182,17 +182,20 @@ pub async fn list<H: Host>(f: &H, _: &Caller, _: Empty) -> Result<Runners, Error
     // the store's place first: a change after the rows are read comes to a client that follows from it
     let at = f.runners_cursor().await.map_err(unanswered)?;
     let mut runners = registry(f)?.list().await.map_err(map::map)?;
+    let mut local_off = None;
     // the link is the queue's fact, not the registry's
-    if let Ok(q) = crate::exec::queue(f)
-        && let Ok(links) = q.link_health().await
-    {
-        for r in &mut runners {
-            r.link = links.get(&r.name).cloned();
+    if let Ok(q) = crate::exec::queue(f) {
+        local_off = q.local_off();
+        if let Ok(links) = q.link_health().await {
+            for r in &mut runners {
+                r.link = links.get(&r.name).cloned();
+            }
         }
     }
     Ok(Runners {
         runners,
         at: Some(at),
+        local_off,
     })
 }
 
@@ -400,8 +403,7 @@ fn disk_fs(
             level: match btrfs_level(b) {
                 BtrfsLevel::Ok => "ok",
                 BtrfsLevel::Warn => "warn",
-                BtrfsLevel::Floor => "floor",
-                BtrfsLevel::Hold => "hold",
+                BtrfsLevel::Low => "low",
             }
             .into(),
             reclaim_count: b.reclaim_count,

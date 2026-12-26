@@ -372,6 +372,7 @@ impl World {
                     job,
                     for_prio,
                     reclaim_mib,
+                    ..
                 } => {
                     let (now, moves) = (self.now, self.moves);
                     let (why, mib) = (*for_prio, *reclaim_mib);
@@ -542,6 +543,12 @@ impl World {
                                 LEVELS[(usize::from(*seed) >> (i % 4)) % LEVELS.len()],
                             )
                         })
+                        .collect(),
+                    per_job_disk: self
+                        .running
+                        .iter()
+                        .enumerate()
+                        .map(|(i, j)| (j.id.clone(), 10.0 * (i + 1) as f64))
                         .collect(),
                 };
                 self.now += WINDOW_MS;
@@ -937,6 +944,7 @@ fn check(
                 job,
                 reclaim_mib,
                 for_prio,
+                ..
             } => {
                 let r = f.running.iter().find(|r| r.job == *job).unwrap();
                 if *reclaim_mib > 0 {

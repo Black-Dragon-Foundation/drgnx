@@ -37,9 +37,6 @@ mod linux;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "linux/net_tests.rs"]
 mod net_tests;
-#[cfg(all(test, target_os = "linux"))]
-#[path = "linux/sysfs_tests.rs"]
-mod sysfs_tests;
 
 #[cfg(target_os = "macos")]
 pub use darwin::DarwinPlatform;
@@ -50,7 +47,7 @@ pub use linux::LinuxPlatform;
 #[cfg(target_os = "linux")]
 use linux::native_platform;
 #[cfg(all(test, target_os = "linux"))]
-pub(in crate::serve) use linux::{job_caps, mount_of, net_helper, unallocated};
+pub(in crate::serve) use linux::{job_caps, net_helper};
 
 /// This machine's own platform for CFG (its binary, [`super::Config::exe_path`]).
 pub fn native(b: &saman::Blocking, cfg: &super::Config) -> villa::Result<Box<dyn Platform>> {
@@ -182,6 +179,9 @@ pub struct LaunchReq {
     pub dir: PathBuf,
     pub meta: Meta,
     pub src: PathBuf,
+    /// The file system mounts the layer that a job writes its tree in ([`Platform::tree_layers`]). False: `src` is the
+    /// attempt's own, and its containers write it.
+    pub layers: bool,
     pub image: Option<String>,
     /// What the runner itself sets for the job ([`jord::ownvar`]): never a name that a frame brought.
     pub env: Vec<OwnVar>,
@@ -202,6 +202,13 @@ pub struct LaunchReq {
     pub role: forseti::MachineRole,
     /// The view of the job's test processes: the folder of its table, mounted read-only with the wrapper.
     pub view: Option<ViewMount>,
+}
+
+impl LaunchReq {
+    /// Whether the job writes `src` itself, mounted as it is: it gives its changes back, or no layer mounts.
+    pub fn own_tree(&self) -> bool {
+        self.meta.spec.writes_tree || !self.layers
+    }
 }
 
 /// The view table of an attempt, written before its run ([`jord::viewtable::write_table`]).
@@ -295,10 +302,20 @@ pub trait Platform: Send + Sync {
     fn limits(&self, b: &saman::Blocking, role: MachineRole) -> Limits;
     /// This boot (empty when it can't be read).
     fn boot_id(&self, b: &saman::Blocking) -> String;
+    /// The account's own runtime folder, where the lock of the account's one runner is ([`super::account`]); none: this OS
+    /// has no such folder, and nothing keeps a second runner off the account.
+    fn account_dir(&self, _b: &saman::Blocking) -> Option<std::path::PathBuf> {
+        None
+    }
     /// The runner contract: the facts, or every item missing with its fix.
     fn contract(&self, b: &saman::Blocking) -> Result<Facts, Vec<Missing>>;
     /// Whether attempts outlive the link (Linux: linger).
     fn survives_link(&self, b: &saman::Blocking) -> bool;
+    /// Whether the file system of the runner folder mounts the layer that a container job writes its tree in. False: the
+    /// job writes a copy of the tree, its own.
+    fn tree_layers(&self, _b: &saman::Blocking) -> bool {
+        true
+    }
     /// What the job runner can't do here (none: it can), what it could not find out in time (podman's `info` that took
     /// longer than its bound: not known, so no refusal), and the features it gives jobs.
     fn job_runner(&self, b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>);
@@ -433,8 +450,6 @@ pub trait Platform: Send + Sync {
         root: &Path,
         items: &[(String, std::path::PathBuf)],
     ) -> Vec<forseti::disk::real::Volume>;
-    /// The unallocated bytes of ROOT's filesystem when it is btrfs (sysfs, no root); none otherwise.
-    fn btrfs_unallocated(&self, b: &saman::Blocking, root: &Path) -> Option<u64>;
     /// Every filesystem the runner's roots (ROOTS: the runner folder first) live on, as the adapters read them; the
     /// common readings only where a platform has no adapters.
     fn fs_readings(

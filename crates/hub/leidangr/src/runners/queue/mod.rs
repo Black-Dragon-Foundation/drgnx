@@ -582,6 +582,8 @@ pub struct RunnerRow {
     pub checked: Option<u64>,
     /// Its disk is under the stop floor: the line that says so ([`super::disk::low_line`]).
     pub low_disk: Option<String>,
+    /// Another runner has its account: who, and what to do ([`Queue::needs_redial`] is false then).
+    pub account_taken: Option<String>,
 }
 
 /// What the queue tells the job layer.
@@ -1417,14 +1419,14 @@ struct Piece<'a> {
 
 /// The file of the job folder DIR that holds what its attempt returned of WHAT (`patch`, `outputs`), with EXT
 /// (`""`: the whole, checked; `.part`: while it comes; `.left`: what the runner left out, a `path: why` a line;
-/// `.kept`: its size, when it stayed on the runner for a fetch).
+/// `.kept`: its size, when it stayed on the runner for a fetch; `.review`: the line of a patch that was not applied).
 pub fn returned_file(dir: &std::path::Path, what: &str, ext: &str) -> PathBuf {
     dir.join(format!("returned.{what}{ext}"))
 }
 
 /// Every [`returned_file`] of WHAT in DIR goes.
 fn forget_returned(b: &saman::Blocking, dir: &std::path::Path, what: &str) {
-    for ext in ["", ".part", ".left", ".kept"] {
+    for ext in ["", ".part", ".left", ".kept", ".review"] {
         let file = returned_file(dir, what, ext);
         annall::done(eitri::fs::remove_file(b, file), "std::fs::remove_file");
     }
@@ -1844,6 +1846,10 @@ impl Queue {
                 _ => None,
             },
             low_disk: Self::low_disk(st, name, crate::clock::wall_secs() as u64),
+            account_taken: r
+                .link
+                .account()
+                .map(|who| sleipnir::serve::account::taken_text(name, who)),
         })
     }
 
@@ -1917,7 +1923,8 @@ impl Queue {
     }
 
     /// Whether runner NAME has no link and wants one: it is out of reach, or benched with its link gone (a benched
-    /// runner returns by a health check, which needs a link). One that waits on a login or on its user does not.
+    /// runner returns by a health check, which needs a link). One that waits on a login or on its user does not, nor one
+    /// whose account another runner has: a dial could take the account while that runner starts again.
     pub(super) fn needs_redial_in(&self, st: &mut Core, name: &str) -> bool {
         st.runners.get(name).is_some_and(|r| {
             matches!(
@@ -1930,6 +1937,7 @@ impl Queue {
                         | RunnerState::Ready
                 )
             ) && r.session.ended()
+                && r.link.account().is_none()
         })
     }
 
@@ -2204,6 +2212,9 @@ impl Queue {
         if !on {
             Self::never_may_end(st, name);
             self.check_now_in(st, name);
+            if name == LOCAL {
+                self.local.ask_again();
+            }
         }
     }
 
@@ -2363,6 +2374,9 @@ impl Queue {
         });
         r.session = session;
         r.link = LinkFacts::new_link();
+        if name == LOCAL {
+            self.local.set_account_taken(None);
+        }
         let canary = r.check.take().and_then(|c| {
             r.next_check = 1;
             tracing::info!(

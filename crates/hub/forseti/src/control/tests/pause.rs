@@ -129,6 +129,7 @@ fn a_shortage_freezes_one_job_and_pushes_only_what_is_missing() {
             job: id("young"),
             reclaim_mib: 1280 - 500,
             for_prio: None,
+            disk_mbs: None,
         }],
         "{a:?}"
     );
@@ -173,6 +174,7 @@ fn a_job_past_its_longest_usual_time_can_be_paused_and_one_near_its_end_not() {
             job: id("mid"),
             reclaim_mib: 1280 - 500,
             for_prio: None,
+            disk_mbs: None,
         }],
         "{a:?}"
     );
@@ -416,8 +418,8 @@ fn full_disk(pct: f64) -> Facts {
     f
 }
 
-/// [D] The disk at 70 % for 15 windows in a row freezes the first job of the rank and pushes nothing out; one window
-/// under the target starts the count again, and so does a machine with one job.
+/// [D] The disk at 70 % for 15 windows in a row freezes one job and pushes nothing out: the first of the rank, where no
+/// job's disk work can be measured; one window under the target starts the count again, and so does a machine with one job.
 #[test]
 fn a_disk_that_stays_full_freezes_one_job() {
     let mut f = full_disk(70.0);
@@ -442,6 +444,7 @@ fn a_disk_that_stays_full_freezes_one_job() {
             job: id("young"),
             reclaim_mib: 0,
             for_prio: None,
+            disk_mbs: None,
         }]
     );
     f.running.truncate(1);
@@ -451,6 +454,63 @@ fn a_disk_that_stays_full_freezes_one_job() {
         assert!(acts_of(&a).is_empty(), "the only job: {a:?}");
         c = n;
     }
+}
+
+/// The jobs `old`, `young` and `mid` of F did this disk work in the last window, MB/s.
+fn disk_work(f: &mut Facts, mbs: [f64; 3]) {
+    f.pressure.per_job_disk = ["old", "young", "mid"]
+        .map(id)
+        .into_iter()
+        .zip(mbs)
+        .collect();
+}
+
+/// The acts of the 15 windows of WORK, each on F with that window's disk work.
+fn after_windows(f: &mut Facts, work: impl Fn(u32) -> [f64; 3]) -> Vec<Action> {
+    let mut c = ctl_in(f, State::Fill);
+    let mut out = vec![];
+    for i in 0..15 {
+        disk_work(f, work(i));
+        let (n, a) = run(&c, f, Event::Window);
+        c = n;
+        out.extend(acts_of(&a));
+    }
+    out
+}
+
+fn disk_freeze(name: &str, mbs: u64) -> Vec<Action> {
+    vec![Action::Freeze {
+        job: id(name),
+        reclaim_mib: 0,
+        for_prio: None,
+        disk_mbs: Some(mbs),
+    }]
+}
+
+/// [D] (the desktop, 2026-12-26: a full disk froze a check of 52 MiB two times, beside a build that wrote seven times as
+/// much) A full disk freezes the job that works the disk most over all the windows of the count, not the youngest and not
+/// the one of the last window; a job of a higher priority is left alone, whatever it writes.
+#[test]
+fn a_full_disk_freezes_the_job_that_works_it_most() {
+    let mut f = full_disk(90.0);
+    let a = after_windows(&mut f, |_| [20.0, 1.0, 180.0]);
+    assert_eq!(a, disk_freeze("mid", 180));
+    // a burst in the last window is not the most work
+    let mut f = full_disk(90.0);
+    let a = after_windows(&mut f, |i| [if i == 14 { 300.0 } else { 0.0 }, 1.0, 180.0]);
+    assert_eq!(a, disk_freeze("mid", 180));
+    let mut f = full_disk(90.0);
+    f.running[2].priority = Priority::P2;
+    let a = after_windows(&mut f, |_| [20.0, 5.0, 180.0]);
+    assert_eq!(a, disk_freeze("old", 20));
+}
+
+/// [D] A disk that another program fills: no job of ours does work on it, so a freeze would help nothing.
+#[test]
+fn a_disk_that_no_job_of_ours_works_freezes_none() {
+    let mut f = full_disk(90.0);
+    let a = after_windows(&mut f, |_| [0.0, 0.2, 0.0]);
+    assert!(a.is_empty(), "{a:?}");
 }
 
 /// F with `young` frozen for the disk, for WINDOWS windows, when the disk was at 80 %; its controller.

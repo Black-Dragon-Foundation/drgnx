@@ -313,12 +313,12 @@ run it by name: `ratatoskr jobs check WORKTREE fleet-update` (`fleet-update=ROW`
 | Artifact | What it is |
 |---|---|
 | `prev-src` | the source of the last release, the commit of `prev-release.pin`, from the public repository. A fetch: allow it once (`ratatoskr jobs allow drgnx net prev-src@HASH`; the check that waits for it prints the line). The hash covers the command and the address, not the pin's commit |
+| `deps-prev` | the crates of its lock, from crates.io. A fetch: allow it once (`ratatoskr jobs allow drgnx net deps-prev@HASH`) |
 | `bundle-prev` | its build (`fleet-bundle.sh`), once per pin |
 | `bundle-next` | the build of this tree, with the runner bundles of x86_64 and arm64. An artifact cannot read the tree's commit, so it says a fixed one |
 
 **The pin.** Before the first tag, the last release is the installed hub: write its full commit id into
-`prev-release.pin` after each install. The two builds share this tree's `deps-cargo`, so the last release's `Cargo.lock`
-must name no crate that this tree's locks do not: `bundle-prev` fails offline otherwise.
+`prev-release.pin` after each install. `deps-prev` then fetches the crates of its `Cargo.lock`.
 
 The two builds are release builds, which read no test variable. So the script gives the fleet what a test build gets from
 `DRGNX_TEST_*`:

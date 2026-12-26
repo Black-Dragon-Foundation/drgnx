@@ -3,7 +3,7 @@
 //! - **Classes:** `image` (a registry digest a job may pull: an index digest, or a platform digest; an index entry
 //!   allows every platform it lists; or `any`, every image of the project, still by digest), `tool` (a pinned tool),
 //!   `host` (a `host` stage: the job runs on the machine, not in a container) and `net` (a host a networked job may reach, as `host:port` or `*.suffix:port`; or `NAME@HASH`,
-//!   the full SHA-256 of a changed networked entry the user lets run) and `build-net` (its one value `mine`: every
+//!   a new or changed networked entry the user lets run: [`super::netid`]) and `build-net` (its one value `mine`: every
 //!   `mine` runner may build the project's images from the tree with the network; placement spec, decision 2).
 //! - **Per project.** A project's list never applies to another's: the lookup is keyed by the project first.
 //! - **Only the user** edits a list (`jobs/allow` is a user-class method): a connection that is an agent's is refused
@@ -145,6 +145,14 @@ impl Allow {
             .is_some_and(|s| s.contains(value))
     }
 
+    /// What the user last let the networked entry NAME of PROJECT run as: its `NAME@HASH` ([`Allow::set`] keeps one).
+    pub fn entry_allowed(&self, project: &ProjectId, name: &str) -> Option<&str> {
+        let set = self.rows.get(&(project.clone(), "net".to_string()))?;
+        set.iter()
+            .find(|v| name_of(v).as_deref() == Some(name))
+            .map(String::as_str)
+    }
+
     /// Whether PROJECT may pull the image of platform digest PLATFORM, listed by the index INDEX (when the registry
     /// has one): the platform digest itself on the list, or its index.
     pub fn image_allowed(&self, project: &ProjectId, platform: &str, index: Option<&str>) -> bool {
@@ -204,20 +212,25 @@ fn name_of(entry: &str) -> Option<String> {
 
 /// The formats of a `net` entry, in every refusal.
 const NET_FORMATS: &str = "a `net` entry is `host:port`, `*.suffix:port` or `NAME@HASH` (NAME a networked entry of \
-                           the job pack, HASH its full SHA-256: 64 lower-case hex digits)";
+                           the job pack, HASH the full SHA-256 that the wait gives: 64 lower-case hex digits, and the \
+                           `+` parts that follow them)";
 
 /// VALUE as it is stored in the `net` class: a host entry in normal form (by the one parser, `parse_allow`), or
-/// `NAME@HASH` with the full digest. A refusal names the entry and the formats.
+/// `NAME@HASH` with the full digest and its marks ([`super::netid::value`]). A refusal names the entry and the formats.
 fn net_value(value: &str) -> villa::Result<String> {
     if let Some((name, hash)) = value.split_once('@') {
         let name_ok = !name.is_empty()
             && name
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'));
-        let hash_ok = hash.len() == 64
-            && hash
-                .bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+        let hex = |s: &str, n: usize| {
+            s.len() == n
+                && s.bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        };
+        let mut parts = hash.split('+');
+        let hash_ok =
+            parts.next().is_some_and(|h| hex(h, 64)) && parts.all(|m| hex(m, super::netid::MARK));
         if name_ok && hash_ok {
             return Ok(entry_value(name, hash));
         }

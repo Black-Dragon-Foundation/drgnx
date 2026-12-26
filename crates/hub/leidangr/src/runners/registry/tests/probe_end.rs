@@ -79,6 +79,28 @@ fn a_probe_returns_only_once_its_serve_has_ended() {
     .unwrap();
 }
 
+// a `serve` that does not start says why, on its standard error or with a `bye`: the add ends with those words, for they
+// are what the user must know (another `serve` of the user holds the folder)
+#[test]
+fn a_probe_ends_with_the_words_of_a_serve_that_did_not_start() {
+    use crate::runners::registry::budgeted::Refused;
+    const HELD: &str = "another serve of hub h holds the runner folder /r (pid 7)";
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            for refused in [Refused::Stderr(HELD), Refused::Bye(HELD)] {
+                *saman::lock(&r.refused_serve) = Some(refused);
+                let e = match r.reg.probe_serve(&r.rec).await {
+                    Ok(_) => panic!("a serve that did not start passed its probe"),
+                    Err(e) => e.to_string(),
+                };
+                assert!(e.starts_with("r1: ") && e.contains(HELD), "{e}");
+            }
+        })
+    })
+    .unwrap();
+}
+
 // a `serve` ends when it heard nothing for `lost-s`, and a host's checks may take longer: the probe keeps its link with
 // the link's own ping (the fleet, 2026-12-23: `runner add` failed after 46 s with "serve ended before it answered")
 #[cfg(feature = "test-hooks")]

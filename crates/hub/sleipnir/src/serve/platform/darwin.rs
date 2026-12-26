@@ -634,11 +634,6 @@ impl Platform for DarwinPlatform {
         crate::sync::guard::df(b, root)
     }
 
-    /// A Mac has no btrfs.
-    fn btrfs_unallocated(&self, _b: &saman::Blocking, _root: &Path) -> Option<u64> {
-        None
-    }
-
     /// A Mac runner runs no containers, so podman holds nothing here.
     fn podman_df(&self, _b: &saman::Blocking) -> Option<String> {
         None

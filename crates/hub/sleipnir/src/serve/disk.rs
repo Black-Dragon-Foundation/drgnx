@@ -556,7 +556,6 @@ pub(super) struct DiskRead {
     counted: Option<u64>,
     df: Df,
     quota: Option<u64>,
-    btrfs_unallocated: Option<u64>,
     fs: Vec<forseti::disk::FsReading>,
     storage: super::platform::Storage,
     /// The policy of this reading: the report's per-kind figures read its ages.
@@ -697,7 +696,6 @@ impl Ctx {
             counted,
             df,
             quota: policy.quota,
-            btrfs_unallocated: self.platform.btrfs_unallocated(b, root),
             fs: self.fs_now(b),
             storage: self.platform.storage(),
             policy,
@@ -1152,17 +1150,10 @@ impl Ctx {
         let (running, uncollected) = job_folder_holds(root, &folders, policy.keep_uncollected_s);
         let keep_newest = policy.kind(ItemKind::Version).keep_newest.unwrap_or(1);
         let old = old_bundles(&self.bundle, &bundles, &folders, keep_newest);
-        // btrfs under 16 GiB unallocated plans as if below the stop floor, whatever `df` says: off, as the constant says
-        let forced = forseti::disk::SPACE_RULES_ACT
-            && self.fs_now(b2).iter().any(|r| {
-                r.btrfs.as_ref().is_some_and(|b| {
-                    forseti::disk::btrfs_level(b) >= forseti::disk::BtrfsLevel::Floor
-                })
-            });
         let pass = Pass {
             df: Df {
                 total: df.total,
-                avail: if forced { 0 } else { df.avail },
+                avail: df.avail,
             },
             trash_pending: 0,
             idle,
@@ -1216,14 +1207,6 @@ impl Ctx {
             score: None,
             rule: "disk.kinds.version.keep-newest".into(),
         }));
-        if forced {
-            // a removal for the stop floor stops once `df` says the floor is met: these are planned by btrfs's
-            // allocation, which `df` does not show
-            for e in plan.iter_mut().filter(|e| e.step == 1) {
-                e.step = 0;
-                e.why = fplan::Why::Ordered("btrfs under 16 GiB unallocated".into());
-            }
-        }
         let legacy: Vec<fplan::Evict> = reg
             .items()
             .iter()
@@ -1789,7 +1772,6 @@ impl<W: Write + 'static> Serve<W> {
             counted,
             df,
             quota,
-            btrfs_unallocated,
             fs,
             storage,
             policy,
@@ -1807,7 +1789,11 @@ impl<W: Write + 'static> Serve<W> {
             ours,
             counted,
             quota,
-            btrfs_unallocated,
+            // the runner folder's file system is the first reading
+            btrfs_unallocated: fs
+                .first()
+                .and_then(|f| f.btrfs.as_ref())
+                .map(|b| b.unallocated),
             classes: classes(&items, epoch_s(), &self.disk.pins, &policy),
             // the whole set, every time: the hub replaces what it had
             items,

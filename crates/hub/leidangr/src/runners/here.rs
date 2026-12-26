@@ -12,7 +12,8 @@
 //!   the light runner's rules; the hub's live switches reach it as `rules` frames.
 //! - The process runs under [`saman::supervise`] as a permanent child: after an end it is started again on a new
 //!   session after the supervisor's backoff (1 s, 2 s, 4 s), and past 3 restarts in 60 s it stays down, with a WARN and
-//!   a notice. Attempts keep running in their units and come back through its `hello-ok`.
+//!   a notice. Attempts keep running in their units and come back through its `hello-ok`. One that is refused since
+//!   another runner has the account is started again only when the user asks.
 //! - Test builds only (`test`, the `test-support` feature): a test that gives a double of the OS (`Spec::platform`) runs
 //!   `serve` on a thread of the test's process instead (the `double` module). The hub has the one path above.
 
@@ -251,45 +252,61 @@ fn local_cfg(root: PathBuf, hub_id: &str, exe: Option<PathBuf>) -> Config {
 
 /// One run of the runner process under the supervisor: the process FIRST started at the hub's start, or a new one on
 /// a new session of the queue's runner [`LOCAL`]. Ends with the process; the queue's end is the loop's (`stop`).
+///
+/// A `serve` that was refused since another runner has this account is no crash: the run goes on, and the next process
+/// starts when the user asks (`runner resume local`). It does not wait for the other one's end: that one may only start
+/// again, and this hub would take its account.
 async fn run_child(
     queue: Weak<Queue>,
     cfg: Config,
-    first: Option<draugr::Child>,
+    mut first: Option<draugr::Child>,
 ) -> villa::Result<saman::supervise::Ended> {
     let gone = saman::supervise::Ended {
         normal: true,
         stop: true,
     };
-    let mut child = match first {
-        Some(c) => c,
-        None => {
-            let Some(q) = queue.upgrade().filter(|q| !q.is_stopped()) else {
-                return Ok(gone);
-            };
-            let next = spawn_child_again(&cfg).await?;
-            let session = Session::start(
-                LOCAL,
-                q.link_of(LOCAL),
-                next.channels,
-                q.route(),
-                q.link_events(),
-            );
-            annall::done(q.set_session(LOCAL, session).await, "the local runner");
-            next.child
+    loop {
+        let mut child = match first.take() {
+            Some(c) => c,
+            None => {
+                let Some(q) = queue.upgrade().filter(|q| !q.is_stopped()) else {
+                    return Ok(gone);
+                };
+                let next = spawn_child_again(&cfg).await?;
+                let session = Session::start(
+                    LOCAL,
+                    q.link_of(LOCAL),
+                    next.channels,
+                    q.route(),
+                    q.link_events(),
+                );
+                annall::done(q.set_session(LOCAL, session).await, "the local runner");
+                next.child
+            }
+        };
+        let status = child.wait().await;
+        tracing::warn!(
+            "runners: the local runner's serve ended ({status:?}): {}",
+            child.stderr_tail()
+        );
+        let Some(q) = queue.upgrade().filter(|q| !q.is_stopped()) else {
+            return Ok(gone);
+        };
+        let refused = matches!(
+            status,
+            Ok(Some(s)) if s.code() == Some(sleipnir::serve::account::TAKEN_RC)
+        );
+        if !refused {
+            return Ok(saman::supervise::Ended {
+                normal: matches!(status, Ok(Some(s)) if s.success()),
+                stop: false,
+            });
         }
-    };
-    let status = child.wait().await;
-    tracing::warn!(
-        "runners: the local runner's serve ended ({status:?}): {}",
-        child.stderr_tail()
-    );
-    if queue.upgrade().is_none_or(|q| q.is_stopped()) {
-        return Ok(gone);
+        let asked = q.local_asked();
+        // the wait may last for the hub's life: it does not keep the queue
+        drop(q);
+        asked.notified().await;
     }
-    Ok(saman::supervise::Ended {
-        normal: matches!(status, Ok(Some(s)) if s.success()),
-        stop: false,
-    })
 }
 
 #[cfg(test)]

@@ -175,6 +175,44 @@ mod tests {
         .unwrap();
     }
 
+    /// [D] An attempt whose job-exec ended runs no more, also while nobody has waited for it yet (a zombie): a stop of it is
+    /// no error and signals nothing.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_attempt_that_is_a_zombie_is_not_active() {
+        use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let spec = draugr::Spec {
+                program: "/bin/sleep".into(),
+                args: vec!["1000".into()],
+                env: vec![],
+                cwd: None,
+                stdin_null: true,
+                pass_fds: vec![],
+                new_session: true,
+            };
+            let mut child = draugr::spawn_direct(b, &spec, &draugr::Opts::default()).unwrap();
+            let pid = child.id();
+            let start = procstart::start_time(b, pid).unwrap();
+            let text = format!("{pid} {start}\n");
+            eitri::replace_file(b, &d.path().join(PID), text.as_bytes()).unwrap();
+            assert!(active(b, d.path()));
+            child.kill().unwrap();
+            // ended, and left as it is: a zombie
+            waitid(
+                WaitId::Pid(Pid::from_raw(pid as i32).unwrap()),
+                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+            )
+            .unwrap();
+            assert!(!active(b, d.path()), "ended, not reaped");
+            kill(b, d.path()).unwrap();
+            child.wait().unwrap();
+            assert!(!active(b, d.path()));
+        })
+        .unwrap();
+    }
+
     /// [D] Stop kills the attempt's whole group: job-exec and a child it left running in the background; after, it is
     /// not active, and a second stop is no error.
     #[cfg(any(target_os = "linux", target_os = "macos"))]

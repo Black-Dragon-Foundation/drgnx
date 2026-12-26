@@ -104,7 +104,7 @@ pub enum LockError {
 
 /// What the lock needs to know about other processes; the tests give their own.
 pub trait Procs {
-    /// `kill(pid, 0)` succeeds or fails with EPERM.
+    /// `kill(pid, 0)` succeeds or fails with EPERM, and the process has not ended (a zombie has).
     fn alive(&self, pid: u32) -> bool;
 }
 
@@ -315,9 +315,10 @@ pub fn signal_target(
     Ok(pid)
 }
 
-/// Is PID a process ([`draugr::alive`]; a number above `i32::MAX` is none)?
+/// Does PID run ([`draugr::alive`]; a number above `i32::MAX` is none)? A process that ended and that nobody has waited for
+/// yet (a zombie) does not.
 pub fn alive(pid: u32) -> bool {
-    i32::try_from(pid).is_ok_and(draugr::alive)
+    i32::try_from(pid).is_ok_and(|p| draugr::alive(p) && !stofn::peer::zombie(p))
 }
 
 #[cfg(test)]
@@ -332,6 +333,34 @@ mod tests {
         // pid 1 exists and is not ours: EPERM counts as alive
         assert!(alive(1));
         assert!(!alive(0) && !alive(u32::MAX), "not pids");
+    }
+
+    // a hub that ended and that nobody has waited for yet runs no more: the wait for its end is over
+    #[test]
+    fn a_zombie_is_no_process() {
+        use stofn::proc::{Command, Io};
+        saman::entry(|b| {
+            let mut child = Command::new("true")
+                .spawn(b, Io::Null, Io::Null, Io::Null)
+                .unwrap();
+            let pid = child.id();
+            ended(pid);
+            assert!(!alive(pid), "ended, not reaped");
+            child.wait().unwrap();
+            assert!(!alive(pid));
+        })
+        .unwrap();
+    }
+
+    /// Waits until the child PID ended, and leaves it as it is: from then on it is a zombie.
+    fn ended(pid: u32) {
+        use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+        let pid = Pid::from_raw(pid as i32).unwrap();
+        waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        )
+        .unwrap();
     }
 
     /// A lock directory an older hub left (a plain directory at the lock's path) is never taken over or judged: the

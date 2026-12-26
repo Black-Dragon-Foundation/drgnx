@@ -2508,10 +2508,13 @@ fn pack_show_cmd(
         fn presets(&self, _role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
             Ok(self.presets.clone())
         }
+        fn base_files(&self) -> &dyn leidangr::runners::netid::Files {
+            &leidangr::runners::netid::NoFiles
+        }
     }
     /// The project's own presets of the folder TOP, by name; none when it has no such folder.
     fn presets_of(b: &saman::Blocking, top: &Path) -> villa::Result<Vec<(String, String)>> {
-        let dir = top.join(".drgnx/presets");
+        let dir = top.join(vordr::jobs::PRESETS_DIR);
         let entries = match eitri::fs::read_dir(b, &dir) {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),

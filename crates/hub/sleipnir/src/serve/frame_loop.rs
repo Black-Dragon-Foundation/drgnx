@@ -130,7 +130,11 @@ fn run_with<R: Read + Send + 'static>(
         }
         Err(e) => {
             annall::eline!("sleipnir serve: {e}");
-            return 2;
+            return if start.account_taken(e.message()) {
+                super::account::TAKEN_RC
+            } else {
+                2
+            };
         }
     };
     let (took, mut early) = start.done();

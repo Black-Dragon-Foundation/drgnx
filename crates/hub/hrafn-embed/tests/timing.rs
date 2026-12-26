@@ -96,7 +96,7 @@ fn vram_mb(b: &saman::Blocking) -> u64 {
 }
 
 fn peak_rss(b: &saman::Blocking) -> String {
-    let status = eitri::read_string(b, std::path::Path::new("/proc/self/status"), 1 << 28).unwrap();
+    let status = eitri::fs::read_to_string(b, "/proc/self/status").unwrap();
     status
         .lines()
         .find(|l| l.starts_with("VmHWM"))

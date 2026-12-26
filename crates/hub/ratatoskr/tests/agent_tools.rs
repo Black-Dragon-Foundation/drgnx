@@ -194,6 +194,14 @@ fn an_agent_finds_changes_and_commits_five_places_in_five_calls() {
         let mut c = Client::open(b, &socket);
         c.hello(b, &socket);
         c.import_builtin(800);
+        // an import that is slow on a machine says which part was: one log line for each phase, with its ms
+        skuld::wait_until("the import's phases are in the log", 10, || {
+            let log = root.logs(b);
+            ["sum-source", "place", "installed"]
+                .iter()
+                .all(|p| log.contains(&format!("\"phase\":\"{p}\"")))
+                .then_some(())
+        });
         let bound = call(
             &mut c,
             1,

@@ -309,7 +309,7 @@ impl Queue {
             | LinkEvent::LogGap { runner, .. }
             | LinkEvent::Clock { runner, .. }
             | LinkEvent::Lost { runner, .. }
-            | LinkEvent::Bye { runner } => runner,
+            | LinkEvent::Bye { runner, .. } => runner,
         };
         if let Some(r) = st.runners.get_mut(heard) {
             r.heard_at = Some(now);
@@ -369,7 +369,21 @@ impl Queue {
                 tracing::info!("runners: {runner}: the link is lost ({why})");
                 self.link_lost(b, st, &runner, now, &mut out);
             }
-            LinkEvent::Bye { runner } => self.link_lost(b, st, &runner, now, &mut out),
+            LinkEvent::Bye { runner, account } => {
+                if let Some(who) = account {
+                    tracing::warn!(
+                        "runners: {runner}: it does not start: {}",
+                        sleipnir::serve::account::taken_text(&runner, &who)
+                    );
+                    if runner == LOCAL {
+                        self.local.set_account_taken(Some(who.clone()));
+                    }
+                    if let Some(r) = st.runners.get_mut(&runner) {
+                        r.link.account_taken(who);
+                    }
+                }
+                self.link_lost(b, st, &runner, now, &mut out);
+            }
             LinkEvent::Frame {
                 runner,
                 link,
@@ -557,19 +571,14 @@ impl Queue {
         }
     }
 
-    /// Runner NAME's disk report REP: the refusals for its disk's state end when the report says it is over: a read-only
-    /// filesystem that is writable now, a btrfs with 4 GiB or more unallocated (or no btrfs).
+    /// Runner NAME's disk report REP: the refusals for a read-only filesystem end when the report says it is writable.
     fn disk_may_end(st: &mut Core, name: &str, rep: &forseti::disk::DiskReport) {
-        let writable = !rep.fs.iter().any(|f| f.read_only);
-        let allocated = rep
-            .btrfs_unallocated
-            .is_none_or(|u| u >= 4 * forseti::disk::GIB);
+        if rep.fs.iter().any(|f| f.read_only) {
+            return;
+        }
         if let Some(r) = st.runners.get_mut(name) {
-            r.busy_held.retain(|_, why| match why {
-                WaitReason::DiskReadOnly => !writable,
-                WaitReason::DiskAlloc => !allocated,
-                _ => true,
-            });
+            r.busy_held
+                .retain(|_, why| *why != WaitReason::DiskReadOnly);
         }
     }
 
@@ -1071,6 +1080,7 @@ impl Queue {
                 box_left_s,
                 by,
                 for_prio,
+                disk_mbs,
                 ..
             } => {
                 if st.attempts.frame_ok(runner, &r) == Some(false) {
@@ -1092,7 +1102,7 @@ impl Queue {
                             };
                             self.tell_controller_act(&r.job, runner, "was frozen", &why);
                             (
-                                frozen_why(need_mib, signal, pct, for_prio),
+                                frozen_why(need_mib, signal, pct, for_prio, disk_mbs),
                                 now.saturating_add(box_left_s)
                                     .saturating_add(st.settings_of(runner, None).freeze_max_s),
                             )
@@ -1473,8 +1483,8 @@ impl Queue {
         eitri::fs::rename(b, &part, file(""))
     }
 
-    /// The second transition of a requeue of JOB's attempt N whose job's suite reads rows (the first kept and read the
-    /// attempt's LOG on the queue's file thread): the rows it shows are recorded, so the next attempt runs only the rest;
+    /// The second transition of a requeue of JOB's attempt N whose job's suite reads rows (the first read the attempt's
+    /// LOG on the queue's file thread): the rows it shows are recorded, so the next attempt runs only the rest;
     /// with every listed row done the job ends from them, judged as a finish is; else it goes back to the queue for WHY.
     /// A job that moved on meanwhile (stopped, ended, another attempt) changes nothing. The outcomes are this
     /// transition's own: they go out with its batch, after the ack of the rows' write and the transition, never at a
@@ -2316,31 +2326,6 @@ impl Queue {
             .any(|(j, e)| j == id && matches!(e, jb::Effect::Ended(_)));
         self.carry(b, st, fx, Some(id), now, out);
         if !ended {
-            // an `oom` that goes back larger, or a build that stalled and runs once more: the next attempt's log starts
-            // afresh, this one's is kept as its own
-            if let Some(j) = st.job(id)
-                && matches!(
-                    j.phase,
-                    Phase::Ready {
-                        why: jb::Why::New(Some(jb::Requeue::Oom | jb::Requeue::Stalled)),
-                        ..
-                    }
-                )
-            {
-                let dir = self.exec_root.join(id);
-                let kept = dir.join(format!("log.{}", ran.attempt));
-                Self::file_effect(
-                    st,
-                    "the oom attempt's log kept",
-                    move |b| {
-                        annall::done(
-                            eitri::fs::rename(b, dir.join("log"), &kept),
-                            "eitri::fs::rename",
-                        )
-                    },
-                    None,
-                );
-            }
             return;
         }
         let mut result = ran.result;
@@ -2613,30 +2598,21 @@ impl Queue {
                     let Some(j) = st.job(&job) else {
                         continue;
                     };
-                    // the next attempt's log starts afresh; this one's is kept as its own (file work, after the ack)
-                    let (dir, n) = (self.exec_root.join(&job), j.attempt);
-                    let kept = dir.join(format!("log.{n}"));
+                    let n = j.attempt;
                     let why = requeue_of(&reason);
-                    let rename = move |b: &saman::Blocking| {
-                        annall::done(
-                            eitri::fs::rename(b, dir.join("log"), &kept),
-                            "eitri::fs::rename",
-                        );
-                        kept
-                    };
                     let Some(suite) = j.place.suite.clone() else {
-                        Self::file_effect(st, "a requeued attempt's log kept", rename, None);
                         let fx = st.apply(&job, jb::Event::Requeued(why), now);
                         self.carry(b2, st, fx, None, now, out);
                         continue;
                     };
                     // the rows its log shows have their results, so the next attempt runs only the rest: two
-                    // transitions, the log kept and read on the file thread, the rows and the requeue decided on the owner
+                    // transitions, the log read on the file thread, the rows and the requeue decided on the owner
+                    let log = self.exec_root.join(&job).join("log");
                     Self::file_effect(
                         st,
                         "a requeued attempt's rows",
                         move |b| {
-                            let mut log = eitri::fs::read(b, rename(b)).unwrap_or_default();
+                            let mut log = eitri::fs::read(b, &log).unwrap_or_default();
                             log.truncate(
                                 log.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1),
                             );
@@ -2817,19 +2793,20 @@ fn reported_of(z: &hofr::FrozenInfo) -> jb::Reported {
     jb::Reported {
         why: match &z.by {
             Some(by) => jb::phase::FrozenWhy::User { by: by.clone() },
-            None => frozen_why(z.need_mib, z.signal, z.pct, z.for_prio),
+            None => frozen_why(z.need_mib, z.signal, z.pct, z.for_prio, z.disk_mbs),
         },
         box_left_s: z.box_left_s,
     }
 }
 
 /// Why the runner's controller froze an attempt: for a waiting job of priority FOR_PRIO (a priority freeze), else for
-/// SIGNAL at PCT percent; NEED_MIB is the job's need.
+/// SIGNAL at PCT percent, with the job's own work on a full disk (DISK_MBS); NEED_MIB is the job's need.
 fn frozen_why(
     need_mib: u64,
     signal: Option<forseti::control::Signal>,
     pct: u32,
     for_prio: Option<forseti::Priority>,
+    disk_mbs: Option<u64>,
 ) -> jb::phase::FrozenWhy {
     match for_prio {
         Some(for_prio) => jb::phase::FrozenWhy::Priority { need_mib, for_prio },
@@ -2837,6 +2814,7 @@ fn frozen_why(
             need_mib,
             signal,
             pct,
+            disk_mbs,
         },
     }
 }

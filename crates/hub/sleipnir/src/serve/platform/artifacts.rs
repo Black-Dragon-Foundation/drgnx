@@ -128,6 +128,8 @@ pub(super) struct Attempt<'a> {
     pub pooled: &'a [crate::sync::outputs::Pooled],
     /// The `{jobs}` the grant ran the job at ([`forseti::size`]; 0 reads as one).
     pub jobs: u32,
+    /// An overlay mounts in its folder ([`super::LaunchReq::layers`]); without one a `cow` use is a copy.
+    pub layers: bool,
 }
 
 /// The output mounts of MOUNTS (`mounts_for`'s, outputs first, one per declared output of OUTPUTS): an output the pool
@@ -385,6 +387,7 @@ pub(super) fn prepare(
         store: &store,
         spec,
         job_dir: dir,
+        layers: at.layers,
     };
     for u in spec.artifacts.iter() {
         use_of(b2, &using, u, &mut image, &mut uses, &mut ctx.arts)?;
@@ -649,6 +652,8 @@ struct Using<'a> {
     store: &'a Store,
     spec: &'a JobSpec,
     job_dir: &'a Path,
+    /// [`Attempt::layers`].
+    layers: bool,
 }
 
 /// One use U of an artifact by the job of J: a read-only mount (into USES, its path inside in ARTS), or the IMAGE the
@@ -666,6 +671,7 @@ fn use_of(
         store,
         spec,
         job_dir,
+        layers,
     } = *j;
     let project = spec.project.as_str();
     if !name_ok(&u.name) {
@@ -692,8 +698,8 @@ fn use_of(
         )));
     }
     match (u.kind.as_str(), u.use_.as_str()) {
-        // a `command` or a `fetch` artifact: a read-only bind, or a `cow` overlay over it, at `/art/NAME` or under the
-        // job's tree (`at`)
+        // a `command` or a `fetch` artifact: a read-only bind, or a `cow` overlay over it (a copy of it where none mounts), at
+        // `/art/NAME` or under the job's tree (`at`)
         ("command" | "fetch", "ro") => {
             match &u.at {
                 Some(at) => uses.push(UseMount::At {
@@ -706,6 +712,23 @@ fn use_of(
                     name: u.name.clone(),
                 }),
             }
+            arts.insert(u.name.clone(), inside_of(u));
+        }
+        // no overlay mounts here: a copy of the attempt's own, at the same place (an artifact is never left out, whatever
+        // its size)
+        ("command" | "fetch", "cow") if !layers => {
+            let cow = job_dir.join("cow").join(&u.name);
+            let host = cow.join("copy");
+            eitri::fs::create_dir_all(b2, &cow)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", cow.display())))?;
+            crate::sync::slot::own_copy(b2, &dir, &host).map_err(|e| {
+                villa::Error::io(format!("the job's copy of the artifact {}: {e}", u.name))
+            })?;
+            uses.push(UseMount::Copy {
+                host,
+                name: u.name.clone(),
+                at: u.at.clone(),
+            });
             arts.insert(u.name.clone(), inside_of(u));
         }
         ("command" | "fetch", "cow") => {
@@ -1347,6 +1370,7 @@ mod tests {
                 id: "t.1",
                 pooled: &[],
                 jobs: 1,
+                layers: true,
             };
             let ra = RunnerArgs::local("0000aaaa");
             let Plan::Run(r) = prepare(b, &root, &dir, &src, &spec, &at, &ra).unwrap() else {
@@ -1389,6 +1413,7 @@ mod tests {
                 id: "t.2",
                 pooled: &[],
                 jobs: 1,
+                layers: true,
             };
             let dir2 = t.path().join("job2");
             eitri::fs::create_dir_all(b, &dir2).unwrap();
@@ -1428,6 +1453,7 @@ mod tests {
                     id: job,
                     pooled: &[],
                     jobs: 1,
+                    layers: true,
                 };
                 let Plan::Run(r) = prepare(b, &root, &dir, &src, spec, &at, &ra).unwrap() else {
                     panic!("a container job")
@@ -1501,6 +1527,7 @@ mod tests {
                 id: "t.1",
                 pooled: &pooled,
                 jobs: 1,
+                layers: true,
             };
             let Plan::Run(r) = prepare(
                 b,
@@ -1598,6 +1625,7 @@ mod tests {
                 id: "t.1",
                 pooled: &[],
                 jobs: 1,
+                layers: true,
             };
             let Plan::Run(r) = prepare(
                 b,
@@ -1633,6 +1661,7 @@ mod tests {
                 id: "t.1",
                 pooled: &[],
                 jobs: 1,
+                layers: true,
             };
             let Plan::Host { env, .. } = host_stage(b, &root, &dir, &src, &spec, &at, &[]).unwrap()
             else {
@@ -1669,6 +1698,7 @@ mod tests {
                 id: "t.1",
                 pooled: &[],
                 jobs: 1,
+                layers: true,
             };
             host_stage(b, &root, &dir, &src, &sized_cache_spec(), &at, &[]).unwrap();
             assert!(
@@ -1708,6 +1738,7 @@ mod tests {
                 id: "t.1",
                 pooled: &[],
                 jobs: 1,
+                layers: true,
             };
             let r = prepare(
                 b,
@@ -1837,6 +1868,7 @@ mod tests {
                     id,
                     pooled: &[],
                     jobs: 1,
+                    layers: true,
                 };
                 prepare(
                     b2,
@@ -1914,6 +1946,7 @@ mod tests {
                     store: &store,
                     spec: &spec,
                     job_dir: &dir,
+                    layers: true,
                 };
                 use_of(b, &using, &u, &mut image, &mut uses, &mut arts).map(|()| uses)
             };
@@ -1937,6 +1970,71 @@ mod tests {
             assert!(matches!(&m[..], [UseMount::Dir { .. }]), "{m:?}");
             // a toolchain use takes no `at`
             assert!(mounts(use_("toolchain", Some("x"))).is_err());
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root. Where no overlay mounts, a `cow` use is a copy in the attempt's folder, at the same place inside: what
+    /// the job writes there is not in the artifact, and a plan made again (the units listing, then the job) finds the same
+    /// copy with what was written.
+    #[test]
+    fn a_cow_use_with_no_overlay_is_a_copy_that_leaves_the_artifact_unchanged() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir, _src) = folders(b, t.path());
+            let store = Store::at(&root);
+            let key = ArtifactKey("a".repeat(64));
+            let mut spec = crate::serve::tests_spec();
+            spec.derived.build = None;
+            let v = variant(&spec, "command");
+            let part = store.begin(b, spec.project.as_str(), v, "command", &key);
+            let part = part.unwrap().part().unwrap();
+            eitri::fs::create_dir(b, part.path().join("d")).unwrap();
+            eitri::replace_file(b, &part.path().join("d/lib"), b"1").unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
+            let artifact = part.commit(b, &mut reg, 1).unwrap();
+            let text = |at: &Path| eitri::fs::read_to_string(b, at.join("d/lib")).ok();
+            for (name, at) in [("deps", None), ("more", Some("vendor"))] {
+                let u = ArtifactUse {
+                    name: name.into(),
+                    kind: "command".into(),
+                    use_: "cow".into(),
+                    at: at.map(String::from),
+                    key: key.clone(),
+                    route: None,
+                    build: None,
+                };
+                let planned = || {
+                    let using = Using {
+                        b,
+                        store: &store,
+                        spec: &spec,
+                        job_dir: &dir,
+                        layers: false,
+                    };
+                    let (mut image, mut uses, mut arts) =
+                        (ImageRef::Name("job".into()), vec![], BTreeMap::new());
+                    use_of(b, &using, &u, &mut image, &mut uses, &mut arts).unwrap();
+                    assert_eq!(arts.get(name), Some(&inside_of(&u)));
+                    match &uses[..] {
+                        [UseMount::Copy { host, at: to, .. }] if to.as_deref() == at => {
+                            host.clone()
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                };
+                let copy = planned();
+                assert!(copy.starts_with(dir.join("cow")), "{copy:?}");
+                assert_eq!(text(&copy).as_deref(), Some("1"));
+                // the store's files are read-only, and a job may change the mode of what is its own
+                let lib = copy.join("d/lib");
+                let own = std::os::unix::fs::PermissionsExt::from_mode(0o644);
+                eitri::fs::set_permissions(b, &lib, own).unwrap();
+                eitri::fs::write_in_place(b, &lib, b"2").unwrap();
+                assert_eq!(planned(), copy);
+                assert_eq!(text(&copy).as_deref(), Some("2"), "the same copy");
+                assert_eq!(text(&artifact).as_deref(), Some("1"), "never written");
+            }
         })
         .unwrap();
     }
@@ -1981,6 +2079,7 @@ mod tests {
                     id: "t.1",
                     pooled: &[],
                     jobs: 1,
+                    layers: true,
                 },
                 &RunnerArgs::local("0000aaaa"),
             )
@@ -2104,6 +2203,7 @@ mod tests {
                 id: "j.1",
                 pooled: &[],
                 jobs: 1,
+                layers: true,
             };
             let src = d.path().join("src");
             let Plan::Host { argv, env, cwd } =
@@ -2144,6 +2244,7 @@ mod tests {
                 id: "j.1",
                 pooled: &[],
                 jobs: 1,
+                layers: true,
             };
             let on = RunnerArgs {
                 own: vec![OwnVar::Island("0-5".into())],
@@ -2181,6 +2282,7 @@ mod tests {
                 id: "j.1",
                 pooled: &[],
                 jobs: 3,
+                layers: true,
             };
             let mut spec = crate::serve::tests_spec();
             spec.derived.host = true;
@@ -2222,6 +2324,7 @@ mod tests {
                 id: "t.1",
                 pooled: &pooled,
                 jobs: 1,
+                layers: true,
             };
             for writes_tree in [false, true] {
                 let mut spec = crate::serve::tests_spec();

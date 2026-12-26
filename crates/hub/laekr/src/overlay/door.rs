@@ -108,6 +108,15 @@ fn command(files: &[String], message: Option<&str>) -> String {
     }
     out
 }
+/// Whether a commit of FILES of ROOT needs the `code.ci-config` answer: one is a CI or build file by its own name, or
+/// by the name that the links of its path lead to.
+pub(super) fn ci_config(b: &saman::Blocking, root: &Path, files: &[String]) -> bool {
+    use stjorn::runner::git::is_ci_or_build;
+    files.iter().any(|p| {
+        is_ci_or_build(p)
+            || real_path(b, root, p).is_ok_and(|real| is_ci_or_build(&real.to_string_lossy()))
+    })
+}
 
 /// The matrix's answer for the agent KEY committing FILES of ROOT: the same decision that its own edit tool gets
 /// (`code.edit`, `code.ci-config` for a CI or build file, `commit` when a git commit is made). All of them are asked at
@@ -132,7 +141,11 @@ pub(super) async fn commit(
         .await
         .map_err(|e| e.message)?;
     let mut actions = vec![Action::CodeEdit];
-    if files.iter().any(|p| stjorn::runner::git::is_ci_or_build(p)) {
+    let (at, names) = (root.to_path_buf(), files.to_vec());
+    if crate::clock::blocking(move |b| ci_config(b, &at, &names))
+        .await
+        .map_err(|e| e.to_string())?
+    {
         actions.push(Action::CodeCiConfig);
     }
     if message.is_some() {
