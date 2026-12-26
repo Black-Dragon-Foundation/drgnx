@@ -93,9 +93,10 @@ fn item(name: &str, folder: bool, git: &str) -> Item {
 fn explorer(app: &mut App, name: &str) {
     let root = PathBuf::from(ROOT);
     app.project = Some(Project::unread(root.clone()));
-    let away = (name == "explorer-away").then(|| erindi::State::GaveUp {
+    let gave_up = erindi::State::GaveUp {
         why: erindi::DialFailure::NoSocket,
-    });
+    };
+    let away = (name == "explorer-away").then_some(gave_up);
     if let Some(state) = &away {
         app.hub_state.set(&mut app.engine, state.clone());
     }
