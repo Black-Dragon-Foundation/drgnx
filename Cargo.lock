@@ -7386,6 +7386,8 @@ dependencies = [
  "stig",
  "stund",
  "tempfile",
+ "tokio",
+ "tracing",
  "villa",
  "wayland-backend",
  "wayland-client",
@@ -7393,6 +7395,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-scanner",
  "xkbcommon 0.9.0",
+ "zbus",
 ]
 
 [[package]]
