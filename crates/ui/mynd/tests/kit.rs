@@ -262,6 +262,18 @@ fn a_chip_and_a_button_use_the_control_token_and_a_quiet_selection_its_own() {
 }
 
 #[test]
+fn a_field_box_shows_the_one_ring_of_its_plain_field() {
+    let (prims, _, t) = drawn(|ui| {
+        let q = ui.state("q", String::new());
+        ui.field_box(move |ui| {
+            ui.input(q).plain().label("Query");
+        });
+    });
+    let rings = surfaces(&prims).1;
+    assert_eq!(rings.len(), 1, "{rings:?}");
+    assert_eq!(rings[0].0, t.colour(Token::BorderStrong).to_argb());
+}
+#[test]
 fn a_dimmed_block_is_drawn_at_55_per_cent_in_premultiplied_colour() {
     let (prims, _, t) = drawn(|ui| {
         ui.label("mm").dim();

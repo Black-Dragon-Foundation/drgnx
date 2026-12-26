@@ -28,6 +28,7 @@ pub fn head(ui: &mut mynd::Ui, h: Obj<Head>, query: State<String>) {
                         .label("Filter")
                         .group("explorer")
                         .autofocus()
+                        .plain()
                         .width(mynd::Size::Fill(1.0));
                     ui.text(move |r| {
                         let h = h.get(r);

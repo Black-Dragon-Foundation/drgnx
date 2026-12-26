@@ -271,7 +271,8 @@ impl Ui<'_> {
         .centre()
         .fill(Token::Editor)
         .ring(Token::BorderStrong)
-        .round(Token::RBtn);
+        .round(Token::RBtn)
+        .focus_within();
         b
     }
 

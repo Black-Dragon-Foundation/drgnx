@@ -296,12 +296,15 @@ impl Emit<'_> {
         }
         // a block's ring lies over its state surface: a surface drawn later would cover it (a button draws its own ring)
         if let Some(ring) = n.mods.ring.filter(|_| own) {
+            // a field's box shows the focus of the field in it
+            let within =
+                n.mods.focus_within && self.focus.is_some_and(|f| self.above(f, |_, id| id == b));
             self.push(Prim::Ring {
                 id: name.item(4),
                 rect: r,
                 radius,
                 width: hairline(s),
-                argb: t.colour(ring).to_argb(),
+                argb: t.colour(if within { Token::Focus } else { ring }).to_argb(),
             });
             if n.mods.lifted {
                 // the lower hairline, a px above the ring's own
@@ -513,20 +516,22 @@ impl Emit<'_> {
                 }
             }
             Kind::Input { .. } => {
-                self.push(Prim::Ring {
-                    id: name.item(0),
-                    rect: r,
-                    radius: t.metric(Token::RBtn).to_px_f32(s),
-                    width: hairline(s),
-                    // the field that has the focus has the focus ring
-                    argb: t
-                        .colour(if self.focus == Some(b) {
-                            Token::Focus
-                        } else {
-                            Token::Border
-                        })
-                        .to_argb(),
-                });
+                if !n.mods.plain {
+                    self.push(Prim::Ring {
+                        id: name.item(0),
+                        rect: r,
+                        radius: t.metric(Token::RBtn).to_px_f32(s),
+                        width: hairline(s),
+                        // the field that has the focus has the focus ring
+                        argb: t
+                            .colour(if self.focus == Some(b) {
+                                Token::Focus
+                            } else {
+                                Token::Border
+                            })
+                            .to_argb(),
+                    });
+                }
                 let pad = Lp(PAD / 2.0).to_px(s).0;
                 match n.mods.hint.as_deref() {
                     Some(hint) if text.is_empty() => {

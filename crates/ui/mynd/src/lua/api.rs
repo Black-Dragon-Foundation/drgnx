@@ -301,6 +301,11 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     b.autofocus();
                 }
             }
+            "plain" => {
+                if truthy(&v) {
+                    b.plain();
+                }
+            }
             "colour" => {
                 b.colour(token(&v)?);
             }

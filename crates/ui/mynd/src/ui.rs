@@ -175,6 +175,14 @@ impl BlockRef<'_> {
     pub fn ring(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.ring = Some(colour))
     }
+    /// The field draws no ring of its own.
+    pub fn plain(&mut self) -> &mut Self {
+        self.mods(|m| m.plain = true)
+    }
+    /// The block's ring takes the focus colour while the focus is in it.
+    pub(crate) fn focus_within(&mut self) -> &mut Self {
+        self.mods(|m| m.focus_within = true)
+    }
     /// The block takes the window's focus at the first frame where the window has none: the first action of a page.
     pub fn autofocus(&mut self) -> &mut Self {
         self.mods(|m| m.autofocus = true)

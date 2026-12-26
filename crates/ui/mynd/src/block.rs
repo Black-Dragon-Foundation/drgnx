@@ -286,6 +286,10 @@ pub(crate) struct Mods {
     pub press: Option<(bod::CommandId, Option<AnyObj>)>,
     /// What the block is to its host ([`crate::Documents::tag`]): not what it shows.
     pub tag: Option<String>,
+    /// A field with no ring of its own: the box or the line around it is its sign.
+    pub plain: bool,
+    /// The block's ring takes the focus colour while the focus is in the block.
+    pub focus_within: bool,
 }
 
 /// One block.
