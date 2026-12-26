@@ -24,6 +24,8 @@ use std::time::Duration;
 pub(crate) enum At {
     /// Before a checkpoint.
     Checkpoint,
+    /// In a cut, before its last step, which holds the store's writes until [`At::Ran`].
+    Holds,
     /// A checkpoint that can cut the log ran, and nothing of its result is noted.
     Ran,
     /// Its result is noted, and the store is not told.
@@ -135,7 +137,7 @@ pub(crate) fn flush(conn: &Connection) -> rusqlite::Result<()> {
 /// no commit comes: it copies and flushes the small rest, and waits at most [`CUT_HOLD`] for the reads that began before all
 /// was copied. A read that begins after that uses the database file alone and holds nothing, so questions that overlap
 /// without an end do not stop a cut.
-fn cut(conn: &Connection) -> rusqlite::Result<Report> {
+fn cut(conn: &Connection, hold: &dyn Fn(At)) -> rusqlite::Result<Report> {
     let mut copied = checkpoint(conn, Kind::Passive)?;
     for _ in 1..CUT_COPIES {
         if copied.done == copied.log {
@@ -146,6 +148,7 @@ fn cut(conn: &Connection) -> rusqlite::Result<Report> {
     // last, so that what the copies wrote is on the disk before the writes are held; an error ends the cut
     flush(conn)?;
     conn.busy_timeout(CUT_HOLD)?;
+    hold(At::Holds);
     let ran = checkpoint(conn, Kind::Truncate);
     conn.busy_timeout(crate::open::BUSY)?;
     ran
@@ -239,7 +242,7 @@ impl Syncer {
                     }
                     Msg::Cut => {
                         let before = size();
-                        let ran = cut(&conn);
+                        let ran = cut(&conn, &hold);
                         hold(At::Ran);
                         // before the report: the store that it wakes finds the cut ended
                         let after = state.after(before, ran.as_ref().ok());
@@ -413,7 +416,10 @@ mod tests {
     fn a_database_without_a_file_is_an_error() {
         let conn = Connection::open_in_memory().unwrap();
         assert!(flush(&conn).is_err());
-        assert!(cut(&conn).is_err(), "a cut flushes, and its error ends it");
+        assert!(
+            cut(&conn, &|_| {}).is_err(),
+            "a cut flushes, and its error ends it"
+        );
     }
 
     /// Catches: a cut whose copies had left something held the writes only when nothing was left. With commits that follow
@@ -439,9 +445,9 @@ mod tests {
             let conn = crate::open::open_maintenance(&path).unwrap();
             let left = checkpoint(&conn, Kind::Passive).unwrap();
             assert!(left.done < left.log && !left.busy, "{left:?}");
-            assert!(cut(&conn).unwrap().busy);
+            assert!(cut(&conn, &|_| {}).unwrap().busy);
             drop(old);
-            assert_eq!(cut(&conn).unwrap().log, 0);
+            assert_eq!(cut(&conn, &|_| {}).unwrap().log, 0);
         })
         .unwrap();
     }

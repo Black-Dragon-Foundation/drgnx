@@ -276,6 +276,126 @@ fn an_interactive_write_waits_less_than_a_control_call_may_while_the_log_is_held
     .unwrap();
 }
 
+/// Questions of this process, one after the other, each LENGTH long, until STOP; QUESTION is the first, which runs. With
+/// OVERLAP the next one begins before the last one ends, so some question always runs.
+fn chain(
+    h: &Handle,
+    question: (saman::Task<()>, std::sync::mpsc::Sender<()>),
+    length: Duration,
+    overlap: bool,
+    stop: &Arc<AtomicBool>,
+) -> saman::Task<()> {
+    const ASK: &str = "select count(*) from t";
+    let (h, stop) = (h.clone(), stop.clone());
+    saman::spawn("urdr-test-chain", async move {
+        let (mut runs, mut release) = question;
+        while !stop.load(Ordering::SeqCst) {
+            stund::real::sleep(length).await;
+            let next = if overlap {
+                let next = asks(&h, ASK, None).await;
+                drop(release);
+                runs.await.unwrap();
+                next
+            } else {
+                drop(release);
+                runs.await.unwrap();
+                asks(&h, ASK, None).await
+            };
+            (runs, release) = next;
+        }
+        drop(release);
+        runs.await.unwrap();
+    })
+}
+
+/// How much of the time the tries of a cut hold the writes, while questions of this process hold the log of 64 MiB one
+/// after the other, with one interactive write each 5 ms. A write must end within 250 ms, and the tries together must hold
+/// the writes for no more than about a tenth of the time. The row writes about 1 GB.
+#[test]
+#[ignore = "timing: interactive writes while questions hold the log one after the other, on the real disk"]
+fn the_tries_of_a_cut_leave_the_time_to_the_writes_while_questions_hold_the_log() {
+    for (length, overlap) in [
+        (60, true),
+        (100, true),
+        (300, true),
+        (60, false),
+        (100, false),
+        (300, false),
+    ] {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            // the beginning and the end of each step that holds the writes
+            let tries = Arc::new(Mutex::new(Vec::new()));
+            let began = Mutex::new(None);
+            let noted = tries.clone();
+            let before: Before = Arc::new(move |at| match at {
+                At::Holds => *saman::lock(&began) = Some(stund::real::instant()),
+                At::Ran => {
+                    if let Some(from) = saman::lock(&began).take() {
+                        saman::lock(&noted).push((from, from.elapsed()));
+                    }
+                }
+                At::Checkpoint | At::Noted => {}
+            });
+            let (store, h) = open(b, dir.path(), 64 * MIB, Some(before));
+            saman::block_on_current(async {
+                write(&h, 1).await;
+                let first = asks(&h, "select count(*) from t", None).await;
+                for _ in 0..64 {
+                    write(&h, 1).await;
+                }
+                let stop = Arc::new(AtomicBool::new(false));
+                let start = stund::real::instant();
+                let questions = chain(&h, first, Duration::from_millis(length), overlap, &stop);
+                let (mut waits, mut cut_after) = (Vec::new(), None);
+                while start.elapsed() < Duration::from_secs(5) {
+                    let asked = stund::real::instant();
+                    write(&h, 0).await;
+                    waits.push(asked.elapsed());
+                    if cut_after.is_none() && log_size(dir.path()).await < 32 * MIB {
+                        cut_after = Some(start.elapsed());
+                    }
+                    stund::real::sleep(Duration::from_millis(5)).await;
+                }
+                let took = start.elapsed().as_secs_f64();
+                stop.store(true, Ordering::SeqCst);
+                questions.await.unwrap();
+                let tries: Vec<_> = saman::lock(&tries)
+                    .iter()
+                    .copied()
+                    .filter(|(at, _)| *at >= start && at.duration_since(start).as_secs_f64() < took)
+                    .collect();
+                let ms = |d: Duration| d.as_secs_f64() * 1e3;
+                let held: f64 = tries.iter().map(|(_, d)| ms(*d)).sum();
+                let worst = tries
+                    .iter()
+                    .map(|(from, _)| {
+                        tries
+                            .iter()
+                            .filter(|(at, _)| {
+                                at >= from && at.duration_since(*from) < Duration::from_secs(1)
+                            })
+                            .map(|(_, d)| ms(*d))
+                            .sum()
+                    })
+                    .fold(0.0, f64::max);
+                annall::cli_out(&format!(
+                    "questions of {length} ms, overlap {overlap}: {:.1} tries a second; the writes held for {:.0} ms a \
+                     second, {worst:.0} in the worst second, {:.1} by the longest try\n  the log was cut: {}\n  {}",
+                    tries.len() as f64 / took,
+                    held / took,
+                    tries.iter().map(|(_, d)| ms(*d)).fold(0.0, f64::max),
+                    cut_after.map_or("never".into(), |d| format!("after {:.0} ms", ms(d))),
+                    told(&mut waits)
+                ))
+                .unwrap();
+                shutdown(store).await;
+            });
+        })
+        .unwrap();
+    }
+}
+
 /// Catches: the first pass over 175,000 files left a log of 34.6 GB beside a database of 0.6 GB. Each checkpoint copied
 /// what there was, and a commit came before it ended, so the log never began again.
 #[test]
