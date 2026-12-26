@@ -108,10 +108,8 @@ async fn pair(mock: Mock) -> (zbus::Connection, zbus::Connection) {
     let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
     let server = zbus::connection::Builder::unix_stream(a)
         .server(zbus::Guid::generate())
-        .unwrap()
         .p2p()
         .serve_at(OBJECT, mock)
-        .unwrap()
         .build();
     let client = zbus::connection::Builder::unix_stream(b).p2p().build();
     let (server, client) = tokio::join!(server, client);
