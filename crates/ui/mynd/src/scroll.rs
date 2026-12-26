@@ -2,7 +2,7 @@
 //! group's selection, give a group's list the focus.
 
 use kvardi::Lp;
-use tafl::{Engine, Key};
+use tafl::{AnyObj, Engine, Key};
 
 use crate::block::{BlockId, Kind};
 use crate::host::Documents;
@@ -43,13 +43,29 @@ impl Documents {
 
     /// The list of group GROUP in window WINDOW takes the focus; whether there is one.
     pub fn focus_list(&mut self, window: u64, group: &str) -> bool {
-        let list = self.lists_of(group).into_iter().find(|b| {
+        self.list_in_window(window, group)
+            .is_some_and(|b| self.set_focus(window, b))
+    }
+
+    /// The item the user selected in the list of group GROUP in window WINDOW, while the list holds it.
+    pub fn selected_item(&self, e: &mut Engine, window: u64, group: &str) -> Option<AnyObj> {
+        let b = self.list_in_window(window, group)?;
+        let Some(Kind::Each { list, .. }) = self.tree.get(b).map(|n| &n.kind) else {
+            return None;
+        };
+        let list = *list;
+        list.pull(e);
+        let k = self.selection(e, b)?;
+        list.index_now(e, k).and_then(|i| list.obj_now(e, i))
+    }
+
+    fn list_in_window(&self, window: u64, group: &str) -> Option<BlockId> {
+        self.lists_of(group).into_iter().find(|b| {
             self.tree
                 .get(*b)
                 .and_then(|n| self.instance(n.key.instance))
                 .is_some_and(|x| x.at.window == window)
-        });
-        list.is_some_and(|b| self.set_focus(window, b))
+        })
     }
 
     /// The list block that holds B as a row or in a row, and that row's key.

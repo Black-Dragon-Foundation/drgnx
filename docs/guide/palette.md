@@ -31,7 +31,8 @@ to give it as the path. A command that fails says why in a notice.
 
 Quick open lists the files of the whole project: the hub ranks their names and folders for the words you type, at most
 200 at a time (the card says when there are more). The hub asks one request at a time, so a fast typist waits only for
-the last one. Enter before the answer of the typed text waits for it; `Esc` or another key ends the wait.
+the last one. Enter before the answer of the typed text waits for it, and then runs the row
+that you moved to, when the answer has it, else the first one; `Esc` or another key ends the wait.
 
 Enter opens the file in a tab. The project, the open folders and the Explorer's filter stay as they are.
 

@@ -327,4 +327,19 @@ fn enter_right_after_the_answer_runs_a_row_of_the_answer(b) {
     assert!(opened(&mut app, "new.rs"), "{}", app.window_text(1));
     (stub, app, rt)
 }
+
+fn a_waiting_enter_opens_the_row_the_user_moved_to(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, _root) = open(b, &rt, dir.path());
+    let first = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &first, &names(&["a.rs", "b.rs"]));
+    type_keys(&mut app, b, 1, "x");
+    let second = asked(&rt, &mut stub);
+    key(&mut app, b, 1, named(Named::Down));
+    key(&mut app, b, 1, named(Named::Enter));
+    answer(b, &rt, &stub, &mut app, &second, &names(&["c.rs", "b.rs"]));
+    assert!(opened(&mut app, "b.rs"), "{}", app.window_text(1));
+    (stub, app, rt)
+}
 }

@@ -324,6 +324,14 @@ impl Models {
         self.work += looked;
     }
 
+    /// The file of the item OBJ of quick open's list.
+    pub(crate) fn file_of(&mut self, e: &mut Engine, obj: AnyObj) -> Option<PathBuf> {
+        e.pull(self.shown_files)
+            .iter()
+            .find(|(o, _)| o.erase() == obj)
+            .map(|(_, f)| PathBuf::from(&f.path))
+    }
+
     /// The files quick open lists are FILES (paths), in the order given, each shown from ROOT on; HELD and NOTE are what
     /// the card says about them.
     pub fn set_files(

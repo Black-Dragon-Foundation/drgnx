@@ -208,7 +208,13 @@ impl App {
             .and_then(|files| files.first())
             .map(|f| root.join(f));
         self.quick.enter = false;
-        let Some(path) = first else {
+        // the row the user moved to while the answer was on its way, when the answer still has it
+        let moved = self
+            .docs
+            .documents()
+            .selected_item(&mut self.engine, os, "palette")
+            .and_then(|o| self.palette.file_of(&mut self.engine, o));
+        let Some(path) = first.map(|first| moved.unwrap_or(first)) else {
             return Changed::Nothing;
         };
         self.palette_close(os);
