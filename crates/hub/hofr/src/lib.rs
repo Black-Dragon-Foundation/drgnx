@@ -390,6 +390,7 @@ mod tests {
                 box_left_s: 3000,
                 by: None,
                 for_prio: Some(Priority::P1),
+                disk_mbs: Some(180),
             },
             Frame::Froze {
                 r: r(),
@@ -400,6 +401,7 @@ mod tests {
                 box_left_s: 3000,
                 by: Some("user".into()),
                 for_prio: None,
+                disk_mbs: None,
             },
             Frame::Thawed {
                 r: r(),

@@ -37,6 +37,7 @@ fn froze(q: &Queue, r: &JobRef, now: u64) {
         box_left_s: 3000,
         by: None,
         for_prio: None,
+        disk_mbs: None,
     };
     frame(q, "r1", f, now);
 }
@@ -103,6 +104,7 @@ fn a_froze_frame_makes_the_job_frozen_in_the_store() {
                         need_mib: 3000,
                         signal: Some(forseti::control::Signal::MemSomeSystem),
                         pct: 12,
+                        disk_mbs: None,
                     }
                 }
             );
@@ -110,6 +112,55 @@ fn a_froze_frame_makes_the_job_frozen_in_the_store() {
                 q.load("r1").await.unwrap(),
                 Some(loaded(3000, vec!["x1".to_string()]))
             );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: the disk work that a runner says with a freeze for the disk is in the job's reason, from its `froze` and from
+// its list after a lost link
+#[test]
+fn a_freeze_for_the_disk_keeps_the_jobs_disk_work() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = x1_on_r1(&q);
+            let signal = Some(forseti::control::Signal::IoFullSystem);
+            let f = Frame::Froze {
+                r: r.clone(),
+                need_mib: 3000,
+                signal,
+                pct: 91,
+                since_ms: 105_000,
+                box_left_s: 3000,
+                by: None,
+                for_prio: None,
+                disk_mbs: Some(180),
+            };
+            frame(&q, "r1", f, 105);
+            let why = |mbs| FrozenWhy::Control {
+                need_mib: 3000,
+                signal,
+                pct: 91,
+                disk_mbs: Some(mbs),
+            };
+            let frozen_for = |q: &Queue| match phase(q, "x1") {
+                Phase::Frozen { why, .. } => why,
+                p => panic!("it is frozen: {p:?}"),
+            };
+            assert_eq!(frozen_for(&q), why(180));
+            lost(&q, "r1", 106);
+            let listed = hofr::FrozenInfo {
+                need_mib: 3000,
+                signal,
+                pct: 91,
+                box_left_s: 2900,
+                disk_mbs: Some(90),
+                ..Default::default()
+            };
+            super::live_update::hello_listing(&q, "r1", &r, Some(listed), 107);
+            assert_eq!(frozen_for(&q), why(90));
         })
     })
     .unwrap();

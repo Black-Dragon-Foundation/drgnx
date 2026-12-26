@@ -159,6 +159,7 @@ impl Probe {
                         peak_mib: s.peak / (1024 * 1024),
                         swap_mib: s.swap / (1024 * 1024),
                         mem_some_us: s.memory_pressure.some.total,
+                        io_bytes: None,
                     },
                 );
             }
@@ -570,6 +571,9 @@ pub struct JobRead {
     pub swap_mib: u64,
     /// `total` of its slice's `memory.pressure` `some`, µs.
     pub mem_some_us: u64,
+    /// What it read from the disks and wrote to them so far ([`io_stat`]), bytes; none: its slice has no `io.stat` (the
+    /// user's slice has no `io` controller).
+    pub io_bytes: Option<u64>,
 }
 
 /// One look at the machine for the controller: the memory figures and the `total` counters of every pressure file it

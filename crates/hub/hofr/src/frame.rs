@@ -160,6 +160,9 @@ pub struct FrozenInfo {
     /// A priority freeze: for a waiting head of this priority (the priority-room design, 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_prio: Option<forseti::Priority>,
+    /// A freeze for the disk: the disk work of the attempt then, MB/s; none: another freeze, or it was not measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_mbs: Option<u64>,
 }
 
 /// One artifact a runner holds, in its `inventory`: the project it was built for, its key, its variant (artifact
@@ -815,6 +818,9 @@ pub enum Frame {
         /// pressure, or the user's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         for_prio: Option<forseti::Priority>,
+        /// A freeze for the disk: the disk work of the attempt then, MB/s; none: another freeze, or it was not measured.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disk_mbs: Option<u64>,
     },
     /// runner → hub: the runner's controller thawed the attempt it froze; it was frozen FROZEN_MS in all. Frozen time is
     /// not run time: the hub adds it to the attempt's time box.

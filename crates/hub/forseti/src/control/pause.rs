@@ -199,6 +199,7 @@ impl Cx<'_> {
             job: r.job.clone(),
             reclaim_mib: lack.min(STEP_MIB).min(r.need_mib),
             for_prio: None,
+            disk_mbs: None,
         });
         n.state = State::Freeze {
             reason,
@@ -252,6 +253,7 @@ impl Cx<'_> {
             job: r.job.clone(),
             reclaim_mib: 0,
             for_prio: None,
+            disk_mbs: None,
         });
         n.state = State::Freeze {
             reason: Reason::Over {

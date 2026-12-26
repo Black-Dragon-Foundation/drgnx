@@ -412,6 +412,9 @@ pub enum FrozenWhy {
         need_mib: u64,
         signal: Option<forseti::control::Signal>,
         pct: u32,
+        /// A freeze for the disk: the job's disk work then, MB/s; none: another freeze, or it was not measured.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disk_mbs: Option<u64>,
     },
     /// BY paused the running attempt (`jobs pause`): only `jobs resume` lets it go on, never the calm of the memory.
     User { by: String },

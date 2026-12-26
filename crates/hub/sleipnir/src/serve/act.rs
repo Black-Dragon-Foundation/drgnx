@@ -239,6 +239,7 @@ impl<W: Write + 'static> Serve<W> {
                 job,
                 reclaim_mib,
                 for_prio,
+                ..
             } => {
                 self.freeze(job, *reclaim_mib, why, *for_prio, figures(job));
             }
@@ -495,6 +496,7 @@ impl<W: Write + 'static> Serve<W> {
                             box_left_s,
                             by: None,
                             for_prio,
+                            disk_mbs: None,
                         })
                     }
                     Err(e) => {
@@ -608,6 +610,7 @@ impl<W: Write + 'static> Serve<W> {
                         box_left_s,
                         by: Some(by),
                         for_prio: None,
+                        disk_mbs: None,
                     })
                 }
                 Err(e) => {
