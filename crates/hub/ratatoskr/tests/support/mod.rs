@@ -24,6 +24,17 @@ impl Root {
     pub fn stalled(&self, b: &saman::Blocking) -> Option<String> {
         hub::stalled_in(b, &self.stall_file())
     }
+
+    /// The text of every `.jsonl` log under this root's state folder: the hub's and its services'.
+    pub fn logs(&self, b: &saman::Blocking) -> String {
+        let mut files = Vec::new();
+        hub::files_under(b, &self.dir.path().join("s"), 6, &mut files);
+        files
+            .iter()
+            .filter(|f| f.extension().is_some_and(|e| e == "jsonl"))
+            .filter_map(|f| eitri::fs::read_to_string(b, f).ok())
+            .collect()
+    }
 }
 
 /// The evidence quotes a hub's log, its stack dumps and its last stall, and of every other file only the name and the

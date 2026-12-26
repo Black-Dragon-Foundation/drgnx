@@ -303,6 +303,7 @@ impl Hub {
         host: &dyn Host,
         p: w::ModelImportParams,
     ) -> Result<w::ModelImportAnswer, Error> {
+        let started = clock::now();
         let dirs = self.dirs()?;
         let search = self.search.get().ok_or_else(|| internal("search"))?;
         let installs = search.installs().clone();
@@ -397,6 +398,7 @@ impl Hub {
                 })
             }
         };
+        let begun = super::super::install::phase("files", &model, started);
         let (sha, ids) = match placed {
             Ok(done) => done,
             Err(e) => {
@@ -438,7 +440,10 @@ impl Hub {
             )
             .await
             .map_err(|r| internal(format!("{model}: {r}")))?;
+        let begun = super::super::install::phase("recorded", &model, begun);
         reopen(&self.projects, self.this.clone()).await;
+        super::super::install::phase("reopen", &model, begun);
+        super::super::install::phase("installed", &model, started);
         Ok(w::ModelImportAnswer {
             model,
             sha,

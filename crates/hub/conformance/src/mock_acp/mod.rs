@@ -361,6 +361,11 @@ impl Agent {
     fn stash(&mut self, m: Value) {
         if m["method"] == "session/cancel" {
             if let Some(s) = m["params"]["sessionId"].as_str() {
+                // where the cancel stands among the prompts: a scenario reads their order in the log
+                self.log(
+                    "cancel",
+                    json!({"sessionId": s, "after_prompts": self.prompts}),
+                );
                 self.cancelled.insert(s.into());
             }
         } else {

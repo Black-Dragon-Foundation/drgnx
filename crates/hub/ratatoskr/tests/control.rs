@@ -68,7 +68,7 @@ fn status_answers_while_every_worker_is_blocked() {
         let (hub, socket, ctl) = started(b, &root);
         block_workers(b, &socket, 4000);
         let (status, took) = stale_status(b, &ctl);
-        assert!(took < ANSWER_WITHIN, "status took {took:?}");
+        assert!(took < ANSWER_WITHIN, "status took {took:?}: {status}");
         assert_eq!(status["stalled"], json!(true), "{status}");
         assert_eq!(status["ready"], json!(true));
         let ping_began = stund::real::instant();

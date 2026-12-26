@@ -116,7 +116,8 @@ pub struct Hub {
     pub(super) ended: std::sync::mpsc::Receiver<ExitStatus>,
     pub(super) stderr: PathBuf,
     pub(super) status: Option<ExitStatus>,
-    /// The root's stall file: the hub's end fails the test when it holds a stall.
+    /// The folder of the hub's root: its state folder is in it.
+    root: PathBuf,
     pub(super) stalls: PathBuf,
     pub(super) stalls_expected: bool,
     /// [`Hub::end`] ran: the drop has nothing left to do.
@@ -149,7 +150,7 @@ fn quote(b: &saman::Blocking, path: &Path, tail_lines: Option<usize>) -> String 
 }
 
 /// Every file under DIR, at most DEPTH folders down.
-fn files_under(b: &saman::Blocking, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+pub(super) fn files_under(b: &saman::Blocking, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = eitri::fs::read_dir(b, dir) else {
         return;
     };
@@ -281,6 +282,7 @@ impl Hub {
             ended,
             stderr,
             status: None,
+            root: root.dir.path().to_path_buf(),
             stalls: root.stall_file(),
             stalls_expected: false,
             done: false,
@@ -365,12 +367,17 @@ impl Hub {
 
 impl Drop for Hub {
     /// A hub not ended ([`Hub::end`]): no process is left behind, and a test that did not fail already fails for it.
-    /// No wait and no read here: the end does those.
+    /// A test that fails while it holds the hub (an answer that is missing or later than its limit, any assertion) first
+    /// gets the hub's evidence in its output ([`hung_evidence`]): the root and the process go with the test. No wait
+    /// here: the end does those.
     fn drop(&mut self) {
         if self.done {
             return;
         }
-        if self.exited().is_none() {
+        if std::thread::panicking() {
+            saman::unwinding(|b| {
+                hung_evidence(b, &self.root, &self.stderr, &self.stalls, self.pid)
+            });
             unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
         }
         if !std::thread::panicking() {
