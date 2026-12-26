@@ -12,7 +12,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::path::Path;
 use std::sync::Arc;
-use stjorn::host::{JobMeta, JobMoved, JobPlace, Jobs, MovedTree, RunningJob, Sealed, SlotCounts};
+use stjorn::host::{
+    EndedPage, JobMeta, JobMoved, JobPlace, Jobs, MovedTree, RunningJob, Sealed, SlotCounts,
+};
 use tokio::sync::broadcast::{self, error::RecvError};
 use vordr::evidence::Evidence;
 
@@ -63,20 +65,6 @@ impl RunnerJobs {
         params: impl Serialize,
     ) -> villa::Result<T> {
         self.send(method, params, None).await.map_err(failed)
-    }
-
-    /// Sends what needs no answer. A lost one is told again by the gap of the next link.
-    fn tell(&self, method: &'static str, params: impl Serialize) {
-        let Ok(params) = serde_json::to_value(params) else {
-            return;
-        };
-        let answer = self.services.call(Service::Runners, method, params, None);
-        saman::spawn("jobs:tell", async move {
-            if let Err(e) = answer.await {
-                tracing::debug!("{method} was not heard: {}", e.message);
-            }
-        })
-        .detach("ends with its call");
     }
 
     /// `exec/start` of the sealed job S. A start whose answer is lost is asked once more with the same request id, so
@@ -157,18 +145,14 @@ impl Jobs for RunnerJobs {
     fn done<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecDone>>> {
         Box::pin(self.ask(calls::DONE, of_id(id)))
     }
-    fn list<'a>(
-        &'a self,
-        session: Option<&'a str>,
-        running: bool,
-    ) -> Boxed<'a, Result<Vec<ExecRow>, Error>> {
-        Box::pin(async move {
-            let ask = calls::ListOf {
-                session: session.map(str::to_owned),
-                running,
-            };
-            self.send(calls::LIST, ask, None).await
-        })
+    fn live(&self) -> Boxed<'_, Result<Vec<ExecRow>, Error>> {
+        Box::pin(self.send(calls::LIVE, (), None))
+    }
+    fn ended<'a>(&'a self, after: Option<&'a str>) -> Boxed<'a, Result<EndedPage, Error>> {
+        let ask = calls::After {
+            after: after.map(str::to_owned),
+        };
+        Box::pin(self.send(calls::ENDED, ask, None))
     }
     fn stop<'a>(&'a self, id: &'a str) -> Boxed<'a, Result<ExecRow, Error>> {
         Box::pin(self.send(calls::STOP, of_id(id), None))
@@ -192,11 +176,11 @@ impl Jobs for RunnerJobs {
             self.ask(calls::BUSY_IN_TREE, ask).await
         })
     }
-    fn settled(&self, id: &str) {
-        self.tell(calls::SETTLED, of_id(id));
+    fn settled<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<()>> {
+        Box::pin(self.ask(calls::SETTLED, of_id(id)))
     }
-    fn settled_all(&self) {
-        self.tell(calls::SETTLED_ALL, ());
+    fn owed_ends(&self) -> Boxed<'_, villa::Result<Vec<ExecDone>>> {
+        Box::pin(self.ask(calls::OWED_ENDS, ()))
     }
     fn slot_counts(&self) -> Boxed<'_, villa::Result<Option<SlotCounts>>> {
         Box::pin(async move {

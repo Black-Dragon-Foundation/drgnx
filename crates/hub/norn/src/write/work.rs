@@ -6,7 +6,7 @@ use crate::schema::ORIGINS;
 use crate::store::{CoordError, WTx};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use urdr::graph::entity::{self, EntityNew, Origin};
+use urdr::graph::entity::{self, EntityNew, Home, Origin};
 use urdr::graph::guard::{self, Guard};
 use urdr::graph::link;
 use urdr::graph::tx::Class;
@@ -117,7 +117,6 @@ pub struct AskNew {
     pub channel: String,
     pub session: Option<String>,
     pub message_id: Option<String>,
-    pub project: Option<i64>,
 }
 
 /// Record the detail of a timeline step (replacing an earlier one of the same step: the detail is taken again at
@@ -193,6 +192,15 @@ pub fn stamp_step(tx: &mut WTx<'_>, conclusion: &str, step: Option<i64>) -> Resu
     Ok(())
 }
 
+/// The home of what is said to SESSION: its record's; the hub's for words said to no session, or to one with no record.
+fn session_home(tx: &WTx<'_>, session: Option<&str>) -> Result<Home, CoordError> {
+    let record = match session {
+        Some(s) => entity::by_id(tx.sql(), &format!("session:{s}"))?,
+        None => None,
+    };
+    Ok(record.as_ref().map_or(Home::HUB, Home::like))
+}
+
 /// Create an `ask` entity; answers its id.
 pub fn new_ask(tx: &mut WTx<'_>, a: AskNew) -> Result<String, CoordError> {
     hub_only(tx)?;
@@ -215,7 +223,8 @@ pub fn new_ask(tx: &mut WTx<'_>, a: AskNew) -> Result<String, CoordError> {
         EntityNew {
             id: id.clone(),
             kind: "ask".into(),
-            project: a.project,
+            // the words are about the work of the session they were said to
+            home: session_home(tx, a.session.as_deref())?,
             title: Some(a.text.chars().take(40).collect()),
             status: None,
             body: Some(a.text),
@@ -256,7 +265,6 @@ pub struct CommentNew {
     pub text: String,
     pub author: String,
     pub at: f64,
-    pub project: Option<i64>,
 }
 
 fn comments_hub_only(tx: &WTx<'_>) -> Result<(), CoordError> {
@@ -270,8 +278,12 @@ fn ent(tx: &WTx<'_>, id: &str) -> Result<entity::Ent, CoordError> {
         .ok_or_else(|| CoordError::Refused(format!("no {id}")))
 }
 
-/// Create the comment C (`comment:N`, numbered in order); its id.
-fn create_comment(tx: &mut WTx<'_>, c: CommentNew) -> Result<(String, i64), CoordError> {
+/// Create the comment C (`comment:N`, numbered in order) about the record ON, whose home it has; its id.
+fn create_comment(
+    tx: &mut WTx<'_>,
+    c: CommentNew,
+    on: &entity::Ent,
+) -> Result<(String, i64), CoordError> {
     let next: i64 = tx.sql().query_row(
         "select coalesce(max(cast(substr(id, 9) as integer)), 0) + 1 from entity where kind = 'comment'",
         [],
@@ -283,7 +295,7 @@ fn create_comment(tx: &mut WTx<'_>, c: CommentNew) -> Result<(String, i64), Coor
         EntityNew {
             id: id.clone(),
             kind: "comment".into(),
-            project: c.project,
+            home: Home::like(on),
             title: Some(c.text.chars().take(40).collect()),
             status: None,
             body: Some(c.text.clone()),
@@ -312,7 +324,7 @@ pub fn new_comment(
             r.kind
         )));
     }
-    let (id, n) = create_comment(tx, c)?;
+    let (id, n) = create_comment(tx, c, &r)?;
     link::add(
         tx,
         n,
@@ -332,7 +344,7 @@ pub fn new_reply(tx: &mut WTx<'_>, c: CommentNew, root: &str) -> Result<String, 
     if r.kind != "comment" {
         return Err(CoordError::Refused(format!("{root} is no comment")));
     }
-    let (id, n) = create_comment(tx, c)?;
+    let (id, n) = create_comment(tx, c, &r)?;
     link::add(tx, n, "replies_to", r.n, None, Origin::Recorded, None)?;
     Ok(id)
 }
@@ -417,7 +429,6 @@ mod tests {
             channel: "say".into(),
             session: None,
             message_id: None,
-            project: None,
         }
     }
 
@@ -472,7 +483,7 @@ mod tests {
                 EntityNew {
                     id: "ask:direct".into(),
                     kind: "ask".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: None,
                     status: None,
                     body: None,
@@ -503,7 +514,7 @@ mod tests {
             EntityNew {
                 id: "task:t".into(),
                 kind: "task".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some("t".into()),
                 status: None,
                 body: None,
@@ -649,7 +660,6 @@ mod tests {
             text: text.into(),
             author: author.into(),
             at: 1.0,
-            project: None,
         }
     }
 
@@ -664,7 +674,7 @@ mod tests {
             EntityNew {
                 id: "spec:s".into(),
                 kind: "spec".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some("S".into()),
                 status: None,
                 body: None,

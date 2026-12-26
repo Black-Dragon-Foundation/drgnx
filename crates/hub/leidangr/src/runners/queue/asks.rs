@@ -318,8 +318,9 @@ impl Queue {
     /// The wait history lines of job ID, for `jobs why`, and a note when it started on battery.
     pub async fn wait_lines(&self, id: &str, now: u64) -> villa::Result<Vec<String>> {
         let hist = self.histories(Some(id.to_string())).await?;
+        let record = self.job(id).await?;
         let id = id.to_string();
-        self.ask_owner(move |_, q, st| q.wait_lines_in(st, &id, now, &hist))
+        self.ask_owner(move |_, q, st| q.wait_lines_in(st, &id, record.as_ref(), now, &hist))
             .await
     }
 
@@ -544,6 +545,12 @@ impl Queue {
             .ask_owner(move |_, q, st| q.reusable_in(st, &id, &tree_key, &files, fresh, timing))
             .await?;
         jb::answered(later).await
+    }
+
+    /// The build that a check uses in place of its own (see `built_in`).
+    pub async fn built(&self, key: &str) -> villa::Result<Option<Built>> {
+        let key = key.to_string();
+        self.ask_owner(move |_, q, st| q.built_in(st, &key)).await
     }
 
     /// The architecture of the fleet's first runner: what [`Queue::target_arch_with`] gives a stage that names none.
@@ -923,6 +930,28 @@ impl Queue {
             .await?
     }
 
+    /// The hub takes the jobs' ends from now on ([`jb::Store::owe_ends`]). Before the restore this runs at once.
+    pub fn owe_ends(&self) {
+        self.setup_tell(|_, _, st| st.store.owe_ends());
+    }
+
+    /// The live jobs and the ends that the hub has not taken, in one look.
+    pub async fn open_work(&self) -> villa::Result<jb::owed::OpenWork> {
+        self.ask_owner(|_, _, st| st.store.open_work()).await
+    }
+
+    /// The jobs whose end the hub has not taken.
+    pub async fn owed_ends(&self) -> villa::Result<Vec<String>> {
+        self.ask_owner(|_, _, st| st.store.owed_ends()).await
+    }
+
+    /// The hub took the end of job ID.
+    pub async fn end_taken(&self, id: &str) -> villa::Result<()> {
+        let id = id.to_string();
+        self.ask_owner(move |_, _, st| st.store.end_taken(&id))
+            .await?
+    }
+
     /// Job ID's process started here (P: what the hub finds it by after a restart, and stops it by).
     pub async fn launched(&self, id: &str, p: jb::Proc) -> villa::Result<()> {
         let id = id.to_string();
@@ -984,7 +1013,7 @@ impl Queue {
     }
 
     /// What job ID starts from (its `Pending`).
-    pub async fn pending(&self, id: &str) -> villa::Result<Option<Value>> {
+    pub(crate) async fn pending(&self, id: &str) -> villa::Result<Option<crate::exec::Pending>> {
         let id = id.to_string();
         self.ask_owner(move |_, q, st| q.pending_in(st, &id)).await
     }
@@ -1031,10 +1060,52 @@ impl Queue {
         self.ask_owner(move |_, q, st| q.jobs_in(st, live)).await
     }
 
-    /// Job ID as the job store holds it, ended or not.
+    /// [`jb::Store::ended_sessions`] of the job store.
+    pub async fn ended_sessions(
+        &self,
+        after: Option<String>,
+        limit: usize,
+    ) -> villa::Result<jb::store::EndedPage> {
+        self.ask_owner(move |_, _, st| st.store.ended_sessions(after.as_deref(), limit))
+            .await
+    }
+
+    /// [`jb::Store::job_ids`] of the job store.
+    pub async fn job_ids(&self, session: Option<Option<String>>) -> villa::Result<Vec<String>> {
+        self.ask_owner(move |_, _, st| st.store.job_ids(session.as_ref()))
+            .await
+    }
+
+    /// Job ID as the job store holds it, ended or not: one whose end is committed is read from the file.
     pub async fn job(&self, id: &str) -> villa::Result<Option<QJob>> {
-        let id = id.to_string();
-        self.ask_owner(move |_, q, st| q.job_in(st, &id)).await
+        let asked = id.to_string();
+        let at = self
+            .ask_owner(move |_, _, st| st.store.record_at(&asked))
+            .await?;
+        match at {
+            jb::store::RecordAt::Here(job) => Ok(job.map(|j| *j)),
+            jb::store::RecordAt::InFile(reader) => {
+                let mut read = jb::store::records_in(reader, vec![id.to_string()]).await?;
+                read.pop().unwrap_or(Ok(None))
+            }
+        }
+    }
+
+    /// The records of the ended jobs IDS, whose ends are committed, from the file: the pages of a list of all.
+    pub async fn ended_records(&self, ids: Vec<String>) -> villa::Result<Vec<QJob>> {
+        #[cfg(test)]
+        jb::store::RECORDS_ASKED.fetch_add(ids.len(), std::sync::atomic::Ordering::Relaxed);
+        let reader = self
+            .ask_owner(move |_, _, st| st.store.reader())
+            .await?
+            .ok_or_else(|| villa::Error::unavailable("the job store has no reader"))?;
+        let read = jb::store::records_in(reader, ids).await?;
+        // one row that cannot be read hides no other job of the list
+        let said = |e: &villa::Error| tracing::warn!("a job is left out of the list: {e}");
+        Ok(read
+            .into_iter()
+            .filter_map(|job| job.inspect_err(said).ok().flatten())
+            .collect())
     }
 
     /// Job ID's row as the job store has it, while it is live.

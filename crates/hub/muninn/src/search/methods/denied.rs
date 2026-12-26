@@ -402,7 +402,7 @@ impl Hub {
 }
 
 /// Whether LIST refuses ROOT as a project's root. A look that failed says no: nothing is deleted on a guess.
-async fn refuses(list: &Arc<DenyList>, root: &Path) -> bool {
+pub(super) async fn refuses(list: &Arc<DenyList>, root: &Path) -> bool {
     let (list, root) = (list.clone(), root.to_path_buf());
     let verdict = crate::clock::blocking(move |b| list.check_root(b, &root)).await;
     matches!(verdict, Ok(RootVerdict::Denied { .. }))

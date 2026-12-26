@@ -13,10 +13,11 @@
 //! jobs; it ends when they have. A restart reads the open checks back from the store and ends each whose stages all
 //! ended meanwhile.
 
-use super::super::checks::{CheckRec, JobEnd, all_ended, finish};
+use super::super::checks::{CheckRec, JobEnd, StageRec, all_ended, finish};
 use super::phase::Job;
 use super::rows::{BadRow, Rows, read};
 use super::store::{Store, attempt_of, db, decode, encode};
+use super::testrows::{self, At};
 use super::transition::Ctx;
 use runstav::methods::runners::{CheckEnded, CheckRole, TestRow};
 use serde::{Deserialize, Serialize};
@@ -85,7 +86,7 @@ fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
         .as_ref()
         .map(|(a, b, _)| (((*a).max(0)) as u32, ((*b).max(0)) as u32));
     let rows: Vec<TestRow> = kept
-        .and_then(|(_, _, rows)| decode(&rows).ok())
+        .and_then(|(_, _, rows)| super::testrows::rows(c, decode(&rows).ok()?).ok())
         .unwrap_or_default();
     Some(JobEnd {
         verdict: end.verdict.clone(),
@@ -174,9 +175,10 @@ fn held_rows(
         then: "the check is not shown, and its end is not told",
     };
     read(c, &q, args, bad, |r| {
-        let held = decode(&r.col::<String>(1)?)?;
+        let held = testrows::read_in(c, At::Rec, &r.col::<String>(1)?)?;
         let ended = r.col::<Option<String>>(2)?;
-        Ok((held, ended.map(|e| decode(&e)).transpose()?))
+        let ended = ended.map(|e| testrows::read_in(c, At::Ended, &e));
+        Ok((held, ended.transpose()?))
     })
 }
 
@@ -198,12 +200,28 @@ pub(super) fn ids_in(
     Ok(read(c, &q, &[], bad, |r| r.col(0))?.into_iter().collect())
 }
 
-/// Job ID as the store's row on C has it; none for a row that is gone or cannot be read.
-fn job_in(c: &urdr::Connection, id: &str) -> Option<Job> {
-    let body: String = c
+/// Job ID as the store's row on C has it; none for a row that is gone or cannot be read, which the log says.
+pub(super) fn job_in(c: &urdr::Connection, id: &str) -> Option<Job> {
+    job_of(c, id, &mut Default::default())
+        .inspect_err(|e| tracing::warn!("job {id}: its row was not read: {e}"))
+        .ok()
+        .flatten()
+}
+
+/// [`job_in`] for a reader of many jobs: each list that their rows name is parsed once (one list is about 180 KiB, and
+/// most jobs of a check name the same one). None for a job with no row; a row that cannot be read is an error.
+pub(super) fn job_of(
+    c: &urdr::Connection,
+    id: &str,
+    lists: &mut super::blobs::Lists,
+) -> villa::Result<Option<Job>> {
+    use urdr::sql::OptionalExtension;
+    let body: Option<String> = c
         .query_row("select body from job where id = ?1", [id], |r| r.get(0))
-        .ok()?;
-    super::blobs::decode_job(c, &body, &mut Default::default()).ok()
+        .optional()
+        .map_err(db)?;
+    body.map(|body| super::blobs::decode_job(c, &body, lists))
+        .transpose()
 }
 
 /// The jobs to stop because one of ENDED (which ended in transaction TX) says that its tree does not compile: the stages of
@@ -215,9 +233,6 @@ fn early_stops(
     ended: &[String],
     open: &[(Held, Option<CheckEnded>)],
 ) -> Vec<(String, super::phase::By)> {
-    fn compiles(j: &Job) -> &str {
-        j.place.pack.as_ref().map_or("", |p| &p.compiles)
-    }
     let mut out: Vec<(String, super::phase::By)> = vec![];
     for id in ended {
         let of: Vec<&Held> = open
@@ -231,7 +246,7 @@ fn early_stops(
         let Some(red) = job_in(tx, id).filter(|j| {
             let failure = j.phase.ended().and_then(|e| e.failure.as_ref());
             matches!(failure, Some(super::phase::Failure::DoesNotCompile { .. }))
-                && !compiles(j).is_empty()
+                && !j.compiles().is_empty()
         }) else {
             continue;
         };
@@ -250,7 +265,7 @@ fn early_stops(
                     continue;
                 }
                 if job_in(tx, &s.job)
-                    .is_some_and(|j| j.phase.ended().is_none() && compiles(&j) == compiles(&red))
+                    .is_some_and(|j| j.phase.ended().is_none() && j.compiles() == red.compiles())
                 {
                     out.push((
                         s.job.clone(),
@@ -291,7 +306,7 @@ pub(super) fn end_checks(
         if let CheckState::Ended(done) = state_in(tx, &h) {
             tx.execute(
                 "update job_check set ended = ?2 where id = ?1",
-                (&h.rec.check, encode(&done)?),
+                (&h.rec.check, testrows::keep_in(tx, At::Ended, &done)?),
             )
             .map_err(db)?;
             urdr::outbox::put(
@@ -394,8 +409,8 @@ fn open_op(
     shared: Arc<super::writer::Shared>,
 ) -> villa::Result<super::writer::RowOp> {
     let held = Held { rec, reused };
-    let body = encode(&held)?;
     Ok(super::store::row_op(move |tx| {
+        let body = testrows::keep_in(tx, At::Rec, &held)?;
         tx.execute(
             "insert into job_check(id, seq, rec, ended) \
              values (?1, (select coalesce(max(seq), 0) + 1 from job_check), ?2, null)",
@@ -406,7 +421,7 @@ fn open_op(
         if let CheckState::Ended(done) = state_in(tx, &held) {
             tx.execute(
                 "update job_check set ended = ?2 where id = ?1",
-                (&held.rec.check, encode(&done)?),
+                (&held.rec.check, testrows::keep_in(tx, At::Ended, &done)?),
             )
             .map_err(db)?;
             urdr::outbox::put(
@@ -516,8 +531,9 @@ impl Store {
         failed: u32,
         rows: &[TestRow],
     ) -> villa::Result<()> {
-        let (job, body) = (job.to_string(), encode(&rows)?);
+        let (job, rows) = (job.to_string(), rows.to_vec());
         self.stage_op(super::store::row_op(move |tx| {
+            let body = encode(&testrows::keep(tx, &rows)?)?;
             tx.execute(
                 "insert or replace into job_tests(job, ran, failed, rows) values (?1, ?2, ?3, ?4)",
                 (&job, ran, failed, &body),
@@ -559,6 +575,40 @@ impl Store {
         self.note_check(&rec.check);
         self.stage_op(op);
         Ok(())
+    }
+
+    /// Job AGAIN builds again what the check of job FOR's stage lost: it is a stage of each open check that has FOR, so the
+    /// check shows it and waits for it. A check that has it already keeps it.
+    pub fn build_again(&mut self, for_: &str, lost: &str, again: &str) {
+        let (for_, lost, again) = (for_.to_string(), lost.to_string(), again.to_string());
+        let shared = self.writer_shared().clone();
+        self.stage_op(super::store::row_op(move |tx| {
+            for (mut h, _) in held_rows(tx, OPEN, &[], &mut vec![])? {
+                let has = |id: &str| h.rec.stages.iter().any(|s| s.job == id);
+                if !has(&for_) || has(&again) {
+                    continue;
+                }
+                let first = h.rec.stages.iter().find(|s| s.job == lost);
+                let row = StageRec {
+                    stage: first.map_or_else(
+                        || "build-again".to_string(),
+                        |s| format!("{}-again", s.stage),
+                    ),
+                    job: again.clone(),
+                    command: first.and_then(|s| s.command.clone()),
+                    filter: first.and_then(|s| s.filter.clone()),
+                    needs: vec![],
+                };
+                h.rec.stages.push(row);
+                tx.execute(
+                    "update job_check set rec = ?2 where id = ?1",
+                    (&h.rec.check, testrows::keep_in(tx, At::Rec, &h)?),
+                )
+                .map_err(db)?;
+                shared.touch(&h.rec.check);
+            }
+            Ok(())
+        }));
     }
 
     /// Check ID, with its state and how each of its stages' jobs ended, read by the writer after the commit of the batch
@@ -645,7 +695,6 @@ mod tests {
     use super::super::testkit::*;
     use super::super::transition::Event;
     use super::*;
-    use crate::runners::checks::StageRec;
     use forseti::Verdict;
     use proptest::prelude::*;
     use runstav::methods::runners::{CheckRole, Verdict as Wire};

@@ -10,7 +10,7 @@ use hrafn::{
 };
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The fingerprint every vector here is of.
@@ -342,6 +342,87 @@ fn a_store_of_another_schema_is_rebuilt() {
         let r = run_in(&s, &cache, &tree, &[el("a.el", "a1"), el("b.el", "b1")]).await;
         assert_eq!(r.keys_missing, r.chunks_written, "every chunk embeds again");
         assert_eq!(embed_all_in(&s, &cache).await as u32, r.chunks_written);
+    })
+}
+
+/// Pattern D. Catches: a first pass over many files left a log of 34.6 GB beside a store of 0.6 GB. The log has a limit, and
+/// the pass waits for its cut, also while questions read all the time.
+#[test]
+fn a_first_pass_keeps_the_log_of_the_store_small_while_questions_read() {
+    const MIB: u64 = 1 << 20;
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("code.db");
+        let s = Arc::new(crate::open_store_on(&file).await.unwrap());
+        s.observe_pressure(urdr::pressure::Event::JudgeBy(urdr::pressure::Limits {
+            wal_warn: 2 * MIB,
+            wal_clear: MIB,
+            wal_hard: 4 * MIB,
+            ..urdr::pressure::Limits::DEFAULT
+        }))
+        .await
+        .unwrap();
+        let text = |f: usize| -> String {
+            (0..120)
+                .map(|n| {
+                    format!(
+                        "word{} of file{f} line{}\n",
+                        (f * 31 + n * 7) % 977,
+                        f * 1000 + n
+                    )
+                })
+                .collect()
+        };
+        let files: Vec<Listed> = (0..1200)
+            .map(|f| Listed {
+                lang: Lang::Text,
+                size: text(f).len() as u64,
+                ..el(&format!("d{}/f{f}.txt", f % 40), &format!("b{f}"))
+            })
+            .collect();
+        // the log's size is looked at with each file that the pass reads
+        let (largest, wal) = (Arc::new(AtomicU64::new(0)), dir.path().join("code.db-wal"));
+        let seen = largest.clone();
+        let read = hrafn::read_with(move |b, p| {
+            let size = eitri::fs::metadata(b, &wal).map_or(0, |m| m.len());
+            seen.fetch_max(size, Ordering::SeqCst);
+            let f = p.rsplit('f').next().and_then(|n| n.strip_suffix(".txt"));
+            Ok(text(f.unwrap().parse().unwrap()).into_bytes())
+        });
+        // always a question on some state of the store: the log cannot begin again by itself
+        let stop = Arc::new(AtomicBool::new(false));
+        let questions: Vec<_> = (0..3)
+            .map(|_| {
+                let (s, stop) = (s.clone(), stop.clone());
+                saman::spawn("hrafn-test-ask", async move {
+                    while !stop.load(Ordering::SeqCst) {
+                        s.handle()
+                            .read(|c| {
+                                Ok(c.query_row(
+                                    "with recursive n(i) as (select 1 union all select i + 1 from n where i < 100000)
+                                     select count(*) + (select count(*) from file) from n",
+                                    [],
+                                    |r| r.get::<_, i64>(0),
+                                )?)
+                            })
+                            .await
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        let done = refresh(&s, &files, &read, &[]).await.unwrap();
+        stop.store(true, Ordering::SeqCst);
+        for q in questions {
+            q.await.unwrap();
+        }
+        assert_eq!(done.files_changed, 1200);
+        let largest = largest.load(Ordering::SeqCst);
+        assert!(largest > 0, "the log was looked at");
+        assert!(
+            largest <= 16 * MIB,
+            "the log's limit is 4 MiB, and it had {largest} bytes"
+        );
     })
 }
 

@@ -305,7 +305,7 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 prune = true
 # One cargo step builds every target (the libraries and binaries too): a second step of other targets built about 200 crates
 # a second time, as resolver 2 gives the dependencies of a build with dev-dependencies other features than those of a build
-# without. The stages below start from this folder (`outputs-share`) and find all of it built.
+# without. The test stages below start from this result (`outputs-from`) and find all of it built.
 run = ["cargo", "build", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--features", "ratatoskr/test-hooks,ferja/test-hooks"]
 parser = "exit"
 caches = ["sccache"]
@@ -399,7 +399,7 @@ key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 # and no key holds this file (an edit of another stage must not move every key), so the units whose tests read it by path
 # (`xtask`: an `include_str!` of it in its pack tests; a test of xtask finds every such unit) are keyed by the whole tree
 key-whole-tree = ["xtask"]
-needs = ["build"]
+outputs-from = "build"
 uses = [
   { artifact = "hub-grammars", use = "ro" },
   { artifact = "test-models", use = "ro" },
@@ -408,7 +408,7 @@ uses = [
 # a red run records the units that passed: `nextest.sh` runs every test after a failure (`--no-fail-fast`)
 keep-going = true
 # the program is a script (test/jobs/nextest.sh): the build step makes an archive with the cargo flags before `--` (they
-# stay in the stage's words: a scratch follower has the flags of its producer), the run step runs it; `{rows}` reaches
+# stay in the stage's words: a stage with `outputs-from` has the flags of its build), the run step runs it; `{rows}` reaches
 # the run step only
 run = ["bash", "test/jobs/nextest.sh", "{art:hub-grammars}", "{art:test-models}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 parser = "junit"
@@ -418,7 +418,6 @@ progress = "nextest"
 select = "args:--filterset={?expr:{expr}:?}{?class:binary_id(={class}) & :?}{?test:test(={test}):?}"
 class = "io-heavy"
 caches = ["sccache"]
-outputs-share = "compiled"
 # no `cores`: a job has no CPU cap, and nextest runs as many tests at once as the machine has CPUs (the 2026-12-21
 # utilization audit, M4); a stage outside the jobserver gets the machine's cores as its `{jobs}`
 expect = { min-ran = 1 }
@@ -431,7 +430,7 @@ compiles = "linux"
 git = "ro"
 preset = "cargo"
 deps = true
-needs = ["build"]
+outputs-from = "build"
 run = ["cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--doc", "--features", "ratatoskr/test-hooks,ferja/test-hooks"]
 parser = "exit"
 caches = ["sccache"]
@@ -584,13 +583,11 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
 # same entry three times, and only its name and its `CONFORMANCE_SHARD` differ (a test of the pack checks it). Each row is in
 # exactly one shard: `domr --shard K/3 --timings test/conformance/timings.json` takes the rows (of those a selection
 # `conformance=GLOB` leaves) by their times, so the three shards run the rows once between them, balanced. A stage with no
-# `units` has one pass record for its tree. Each shard runs the binaries that `build` built, in a scratch view of its folder
-# (`outputs-share = "compiled"`, `outputs-mode = "scratch"`, after `build`): no folder of its own, and the view is dropped at
-# its end. The pool views the folder of the share whose source is closest to the shard's tree: `build`'s folder of this tree.
+# `units` has one pass record for its tree. Each shard runs the binaries that `build` built, over its result
+# (`outputs-from = "build"`), and leaves no result of its own.
 # The shard's program (test/jobs/conformance.sh) runs `build`'s own cargo command first (the flags before `--` here, and the
-# same environment and compiler cache), which compiles nothing in that view and compiles what differs in any other, so a
-# shard never runs a binary of another tree; it prints how many units were not fresh. Then it builds the plugin fixtures
-# (brokkr's `host` test) and runs `domr` from the same target folder. (The artifact `conformance-bin` that did this before
+# same environment and compiler cache), which finds every unit fresh; it prints how many units were not. Then it builds the
+# plugin fixtures (brokkr's `host` test) and runs `domr` from the same target folder. (The artifact `conformance-bin` that did this before
 # compiled the workspace a second time for each tree, about 330 s and 11 GB, and the shards waited for it: the held-inputs
 # findings of 2026-12-20.)
 [[stage]]
@@ -602,7 +599,7 @@ preset = "cargo"
 deps = true
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
-needs = ["build"]
+outputs-from = "build"
 run = ["bash", "test/jobs/conformance.sh", "{art:hub-grammars}", "{art:test-models}", "-j", "{jobs}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 # the `{rows}` item is where a selection (`conformance=GLOB`) goes; a whole run has none, which `select` says
 select = "args:--only={name}"
@@ -610,8 +607,6 @@ class = "io-heavy"
 wall-min = 60
 tools = ["bash"]
 caches = ["sccache"]
-outputs-share = "compiled"
-outputs-mode = "scratch"
 # the rows start a hub that parses with the pack-built grammars and reads the pinned models, as the nextest stage's tests do
 # (`drgnx-check.sh` gives its conformance stage the same two: DRGNX_PACK_LOCK, DRGNX_PACK_GRAMMARS, DRGNX_TEST_MODELS); the
 # tarballs are those `build` read (ghostty-vt-sys's build script is fresh only with the same ones)
@@ -633,15 +628,13 @@ preset = "cargo"
 deps = true
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
-needs = ["build"]
+outputs-from = "build"
 run = ["bash", "test/jobs/conformance.sh", "{art:hub-grammars}", "{art:test-models}", "-j", "{jobs}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 select = "args:--only={name}"
 class = "io-heavy"
 wall-min = 60
 tools = ["bash"]
 caches = ["sccache"]
-outputs-share = "compiled"
-outputs-mode = "scratch"
 uses = [
   { artifact = "hub-grammars", use = "ro" },
   { artifact = "test-models", use = "ro" },
@@ -658,15 +651,13 @@ preset = "cargo"
 deps = true
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
-needs = ["build"]
+outputs-from = "build"
 run = ["bash", "test/jobs/conformance.sh", "{art:hub-grammars}", "{art:test-models}", "-j", "{jobs}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 select = "args:--only={name}"
 class = "io-heavy"
 wall-min = 60
 tools = ["bash"]
 caches = ["sccache"]
-outputs-share = "compiled"
-outputs-mode = "scratch"
 uses = [
   { artifact = "hub-grammars", use = "ro" },
   { artifact = "test-models", use = "ro" },

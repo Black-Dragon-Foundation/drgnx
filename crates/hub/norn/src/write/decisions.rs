@@ -142,13 +142,12 @@ pub fn decide(tx: &mut WTx<'_>, d: Decide, now: f64) -> Result<DecideResult, Coo
     if let (Some(r), None) = (d.replaces, &target) {
         data.insert("replaces".into(), json!(r));
     }
-    let project = tx.meta().project;
     let made = entity::create(
         tx,
         EntityNew {
             id: format!("decision:{n}"),
             kind: "decision".into(),
-            project,
+            home: crate::project::home_of_writer(tx),
             title: Some(d.subject.clone()),
             status: Some(status.into()),
             body: d.reason.clone(),

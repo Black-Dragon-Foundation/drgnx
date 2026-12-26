@@ -3,14 +3,14 @@
 //! (`vordr::evidence::Evidence`).  Only the hub writes it; nothing changes it after.
 
 use crate::store::{CoordError, WTx};
-use urdr::graph::entity::{self, EntityNew, Origin};
+use urdr::graph::entity::{self, EntityNew, Home, Origin};
 use urdr::graph::guard::{self, Guard, Target};
 use urdr::graph::{Class, TxMeta, WriteError};
 use vordr::evidence::{Evidence, KINDS};
 use vordr::pack::Pack;
 
-/// Record E (in PROJECT); answers its id.  An unknown kind, or no task, is refused.
-pub fn record(tx: &mut WTx<'_>, e: &Evidence, project: Option<i64>) -> Result<String, CoordError> {
+/// Record E, in the project of its task; answers its id.  An unknown kind, or no task, is refused.
+pub fn record(tx: &mut WTx<'_>, e: &Evidence) -> Result<String, CoordError> {
     if !KINDS.contains(&e.kind.as_str()) {
         return Err(CoordError::Refused(format!(
             "{} is not an evidence kind ({})",
@@ -25,15 +25,24 @@ pub fn record(tx: &mut WTx<'_>, e: &Evidence, project: Option<i64>) -> Result<St
     if waiver && e.note.as_deref().is_none_or(|n| n.trim().is_empty()) {
         return Err(CoordError::Refused("a waiver needs its reason".into()));
     }
+    let task = crate::write::tasks::entity_id(crate::write::tasks::task_key(&e.task));
+    let home = match entity::by_id(tx.sql(), &task)? {
+        Some(t) => Home::like(&t),
+        None => crate::project::home_of_writer(tx),
+    };
     // a waiver's id says it is one, so the guard's rule sees it ([`register`])
-    let id = crate::tracker::new_id(tx, if waiver { "waiver" } else { "evidence" }, project)?;
+    let id = crate::tracker::new_id(
+        tx,
+        if waiver { "waiver" } else { "evidence" },
+        home.project_n(),
+    )?;
     let data = serde_json::to_value(e).map_err(|err| CoordError::Refused(err.to_string()))?;
     entity::create(
         tx,
         EntityNew {
             id: id.clone(),
             kind: "evidence".into(),
-            project,
+            home,
             title: Some(format!("{} {}", e.kind, e.task)),
             status: Some(e.kind.clone()),
             body: None,
@@ -109,8 +118,8 @@ pub fn followup(
     tx: &mut WTx<'_>,
     title: &str,
     data: serde_json::Value,
-    project: Option<i64>,
 ) -> Result<String, CoordError> {
+    let home = crate::project::home_of_writer(tx);
     let open: Option<String> = tx
         .sql()
         .query_row(
@@ -123,13 +132,13 @@ pub fn followup(
     if let Some(id) = open {
         return Ok(id);
     }
-    let id = crate::tracker::new_id(tx, "followup", project)?;
+    let id = crate::tracker::new_id(tx, "followup", home.project_n())?;
     entity::create(
         tx,
         EntityNew {
             id: id.clone(),
             kind: "followup".into(),
-            project,
+            home,
             title: Some(title.to_owned()),
             status: Some("open".into()),
             body: None,
@@ -145,19 +154,15 @@ pub fn followup(
 
 /// Record PACK as job JOB's rule pack (`rule_pack`, frozen at the job's approval: the gates read this record, never
 /// the plan's file again); answers its id.
-pub fn rule_pack(
-    tx: &mut WTx<'_>,
-    job: &str,
-    pack: &Pack,
-    project: Option<i64>,
-) -> Result<String, CoordError> {
-    let id = crate::tracker::new_id(tx, "rule_pack", project)?;
+pub fn rule_pack(tx: &mut WTx<'_>, job: &str, pack: &Pack) -> Result<String, CoordError> {
+    let home = crate::project::home_of_writer(tx);
+    let id = crate::tracker::new_id(tx, "rule_pack", home.project_n())?;
     entity::create(
         tx,
         EntityNew {
             id: id.clone(),
             kind: "rule_pack".into(),
-            project,
+            home,
             title: Some(format!("{} v{}", pack.name, pack.version)),
             status: None,
             body: None,
@@ -199,14 +204,14 @@ mod tests {
     fn evidence_is_recorded_and_read_back_by_task() {
         let mut c = db7();
         let mut tx = tx_of(&mut c);
-        let id = record(&mut tx, &ev("red", "task:J#1"), None).unwrap();
+        let id = record(&mut tx, &ev("red", "task:J#1")).unwrap();
         assert!(id.starts_with("evidence:"));
-        record(&mut tx, &ev("green", "task:J#1"), None).unwrap();
-        record(&mut tx, &ev("green", "task:J#2"), None).unwrap();
+        record(&mut tx, &ev("green", "task:J#1")).unwrap();
+        record(&mut tx, &ev("green", "task:J#2")).unwrap();
         let back = crate::read::evidence::of_task(tx.sql(), "task:J#1").unwrap();
         assert_eq!(back, vec![ev("red", "task:J#1"), ev("green", "task:J#1")]);
-        assert!(record(&mut tx, &ev("maybe", "task:J#1"), None).is_err());
-        assert!(record(&mut tx, &ev("red", ""), None).is_err());
+        assert!(record(&mut tx, &ev("maybe", "task:J#1")).is_err());
+        assert!(record(&mut tx, &ev("red", "")).is_err());
     }
 
     /// A transaction on C written as META, under the store's guard.
@@ -229,25 +234,25 @@ mod tests {
             ("ext:s1", Class::Agent),
         ] {
             let mut tx = tx_as(&mut c, TxMeta::new(actor, class, "proto:job/card"));
-            assert!(record(&mut tx, &w, None).is_err(), "{actor} waived");
+            assert!(record(&mut tx, &w).is_err(), "{actor} waived");
         }
         // an agent cannot write the hub's evidence either
         let mut tx = tx_as(&mut c, TxMeta::new("agent:w1", Class::Agent, "mcp:x"));
-        assert!(record(&mut tx, &ev("green", "task:J#1"), None).is_err());
+        assert!(record(&mut tx, &ev("green", "task:J#1")).is_err());
         drop(tx);
         // the user waives with a reason, never without one
         let mut tx = tx_as(&mut c, TxMeta::new("user", Class::User, "proto:job/card"));
         let mut bare = w.clone();
         bare.note = None;
-        assert!(record(&mut tx, &bare, None).is_err());
-        let id = record(&mut tx, &w, None).unwrap();
+        assert!(record(&mut tx, &bare).is_err());
+        let id = record(&mut tx, &w).unwrap();
         assert!(id.starts_with("waiver:"), "{id}");
         assert_eq!(
             crate::read::evidence::of_task(tx.sql(), "task:J#1").unwrap(),
             vec![w.clone()]
         );
         // and the user's connection records no other kind
-        assert!(record(&mut tx, &ev("green", "task:J#1"), None).is_err());
+        assert!(record(&mut tx, &ev("green", "task:J#1")).is_err());
     }
 
     /// The records the gates read besides evidence: a job's rule pack is written with the user's approval (or by the
@@ -258,12 +263,9 @@ mod tests {
         let pack = Pack::default();
         for (actor, class) in [("agent:m1", Class::Agent), ("ext:s1", Class::Agent)] {
             let mut tx = tx_as(&mut c, TxMeta::new(actor, class, "mcp:x"));
+            assert!(rule_pack(&mut tx, "J", &pack).is_err(), "{actor}'s pack");
             assert!(
-                rule_pack(&mut tx, "J", &pack, None).is_err(),
-                "{actor}'s pack"
-            );
-            assert!(
-                followup(&mut tx, "t", serde_json::json!({}), None).is_err(),
+                followup(&mut tx, "t", serde_json::json!({})).is_err(),
                 "{actor}'s followup"
             );
         }
@@ -271,12 +273,12 @@ mod tests {
             &mut c,
             TxMeta::new("user", Class::User, "proto:job/approve"),
         );
-        assert!(rule_pack(&mut tx, "J", &pack, None).is_ok());
-        assert!(followup(&mut tx, "t", serde_json::json!({}), None).is_ok());
+        assert!(rule_pack(&mut tx, "J", &pack).is_ok());
+        assert!(followup(&mut tx, "t", serde_json::json!({})).is_ok());
         drop(tx);
         let mut tx = tx_as(&mut c, TxMeta::new("hub", Class::System, "orch/followup"));
-        assert!(rule_pack(&mut tx, "K", &pack, None).is_ok());
-        assert!(followup(&mut tx, "t", serde_json::json!({}), None).is_ok());
+        assert!(rule_pack(&mut tx, "K", &pack).is_ok());
+        assert!(followup(&mut tx, "t", serde_json::json!({})).is_ok());
     }
 
     #[test]
@@ -287,16 +289,15 @@ mod tests {
             &mut tx,
             "flaky: a::t",
             serde_json::json!({"rows": ["a::t"]}),
-            None,
         )
         .unwrap();
         assert!(a.starts_with("followup:"), "{a}");
         assert_eq!(
-            followup(&mut tx, "flaky: a::t", serde_json::json!({}), None).unwrap(),
+            followup(&mut tx, "flaky: a::t", serde_json::json!({})).unwrap(),
             a
         );
         assert_ne!(
-            followup(&mut tx, "flaky: b::u", serde_json::json!({}), None).unwrap(),
+            followup(&mut tx, "flaky: b::u", serde_json::json!({})).unwrap(),
             a
         );
     }
@@ -312,7 +313,7 @@ mod tests {
             ..Pack::default()
         };
         assert!(
-            rule_pack(&mut tx, "J", &p, None)
+            rule_pack(&mut tx, "J", &p)
                 .unwrap()
                 .starts_with("rule_pack:")
         );

@@ -485,3 +485,52 @@ fn a_dump_during_a_real_stall_does_not_start_the_task_dump() {
     })
     .unwrap();
 }
+
+/// A bound outside agent claims a task that it made with no card, and its `complete` puts the task into review, which
+/// the user ends. `claim` of `work` is for a job's task: for a task of the tracker it is an error that says what to call.
+#[test]
+fn an_outside_agent_claims_the_task_it_made_without_a_card() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let proj = root.dir.path().join("h/proj");
+        eitri::fs::create_dir_all(b, &proj).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "one"],
+        ] {
+            let st = holl::proc::Command::new("git").arg("-C").arg(&proj).args(args).status(b).unwrap();
+            assert!(st.success());
+        }
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &root.socket(b));
+        let socket = root.socket(b);
+        let mut c = Client::open(b, &socket);
+        c.hello(b, &socket);
+        c.send(json!({"id": 1, "method": "outside/bind", "params": {"kind": "test", "root": proj, "role": "worker"}}));
+        assert!(c.answer(1).0["error"].is_null());
+        let mut bridge = Bridge::start_in(b, &root, &proj);
+        bridge.handshake(b);
+        let mut id = 10u64;
+        let mut work = |b: &saman::Blocking, op: &str, args: Value| {
+            id += 1;
+            bridge.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                               "params": {"name": "work", "arguments": {"op": op, "args": args}}}));
+            let answer = bridge.answer(b, id, FAILED_AFTER).unwrap();
+            let said = answer["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned();
+            (answer["result"]["isError"] == true, said)
+        };
+        let (failed, said) = work(b, "task_create", json!({"title": "mine", "body": "b", "acceptance": "a"}));
+        assert!(!failed, "{said}");
+        let task = said.split_whitespace().find(|w| w.starts_with("task:")).unwrap().to_owned();
+        let (failed, said) = work(b, "job_claim", json!({"task": task, "seen_version": 0}));
+        assert!(failed && said.contains("task_claim"), "{said}");
+        let (failed, said) = work(b, "task_claim", json!({"id": task}));
+        assert!(!failed && !said.contains("card"), "{said}");
+        let (failed, said) = work(b, "task_complete", json!({"id": task, "lease": 1}));
+        assert!(!failed, "{said}");
+        let (failed, said) = work(b, "task_get", json!({"id": task}));
+        assert!(!failed && said.contains("in-review"), "{said}");
+        hub.end(b);
+    })
+    .unwrap();
+}

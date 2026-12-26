@@ -1,7 +1,0 @@
-{"scenario": "runners/machine-frame-carries-the-merge-settings", "requires": ["v1", "test-hooks"], "doc": "[B] The `machine` frame that the hub sends before each `hello` carries the settle scheduler's table of `jobs.sizing` (`merge`): the most merges at once (`max`), the budget's `step` and the stack bound (`stack-max`). The runner's pool reads its stack bound and drain mark from it, and its scheduler its budget; with nothing set, the frame carries the defaults."}
-{"do": "root"}
-{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 32768, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
-{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
-{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
-{"do": "expect", "conn": "r1", "json": {"t": "machine", "role": "dedicated", "sizing": {"merge": {"max": 4, "step": 1, "stack-max": 8}}}, "within_ms": 10000}
-{"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}

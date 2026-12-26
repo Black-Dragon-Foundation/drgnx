@@ -6,6 +6,7 @@
 //! (`Hub::notify`) after its commit.  Answers are JSON in the Lisp's key order (structs, not maps), so an agent reads
 //! the same text from either server.
 
+use mimir::Fail;
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -47,8 +48,8 @@ pub fn tools_for(tracker: bool) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
 }
 
 /// A store error as the tool's error text.
-fn err(e: CoordError) -> String {
-    e.to_string()
+fn err(e: CoordError) -> Fail {
+    crate::fail::of_coord(e)
 }
 
 /// An answer as JSON text (`drgnx-mcp--json`).
@@ -69,7 +70,7 @@ const BUSY: Busy = Busy {
 };
 
 /// The decision log's version (`drgnx-coord-version`).
-async fn version(coord: &Coord) -> Result<u64, String> {
+async fn version(coord: &Coord) -> Result<u64, Fail> {
     coord.db().read(meta::version).await.map_err(err)
 }
 
@@ -80,7 +81,7 @@ async fn agent_row(coord: &Coord, me: &str) -> Result<Option<Agent>, CoordError>
 }
 
 /// ME is alive: its row is stamped (`drgnx-coord-agent-seen`; a busy store is no error).
-async fn seen(coord: &Coord, who: &Identity, me: &str) -> Result<(), String> {
+async fn seen(coord: &Coord, who: &Identity, me: &str) -> Result<(), Fail> {
     agent_seen_best_effort(
         coord.db(),
         who.tx_meta("mcp:agent-seen"),
@@ -135,13 +136,13 @@ impl CoordTool for ListAgents {
         coord: &'a Coord,
         who: &'a Identity,
         _: NoArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(list_agents(coord, who))
     }
 }
 
 /// `list_agents` (`drgnx-coord-mcp--agents`).
-async fn list_agents(coord: &Coord, who: &Identity) -> Result<String, String> {
+async fn list_agents(coord: &Coord, who: &Identity) -> Result<String, Fail> {
     let job = who.job();
     let rows: Vec<AgentListed> = match coord.hub().sessions().await {
         Some(sessions) => sessions
@@ -234,9 +235,9 @@ fn is_control(c: char) -> bool {
 
 /// PATH, relative to BASE, as a local truename (`drgnx-coord-mcp--local`).  Refused: a blank name, a control
 /// character, a remote (TRAMP) name — refused before anything looks at it, so nothing connects — and a `..`.
-fn local(b: &saman::Blocking, path: &str, base: &Path) -> Result<PathBuf, String> {
+fn local(b: &saman::Blocking, path: &str, base: &Path) -> Result<PathBuf, Fail> {
     if path.chars().all(char::is_whitespace) || path.chars().any(is_control) {
-        return Err(format!("Not a path: {}", lisp_quote(path)));
+        return Err(Fail::args(format!("Not a path: {}", lisp_quote(path))));
     }
     if let Some(rest) = path.strip_prefix('/')
         && rest
@@ -244,12 +245,12 @@ fn local(b: &saman::Blocking, path: &str, base: &Path) -> Result<PathBuf, String
             .next()
             .is_some_and(|first| first.contains(':'))
     {
-        return Err(format!("{path} is not a local path"));
+        return Err(Fail::args(format!("{path} is not a local path")));
     }
     if path.split(['/', '\\']).any(|part| part == "..") {
-        return Err(format!(
+        return Err(Fail::args(format!(
             "{path} has a `..': name it from the folder you work in"
-        ));
+        )));
     }
     Ok(truename(b, &expand(b, path, base)))
 }
@@ -373,15 +374,15 @@ async fn worktree_of(facts: &Facts) -> Option<PathBuf> {
 /// F on a blocking class: these answers read the disk, and they run on a runtime worker.
 async fn on_fs<T: Send + 'static>(
     f: impl FnOnce(&saman::Blocking) -> T + Send + 'static,
-) -> Result<T, String> {
+) -> Result<T, Fail> {
     saman::blocking::FS
         .run("norn-report", f)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(Fail::from)
 }
 
 /// [`local`] on a blocking class.
-async fn local_on(path: &str, base: &Path) -> Result<PathBuf, String> {
+async fn local_on(path: &str, base: &Path) -> Result<PathBuf, Fail> {
     let (path, base) = (path.to_owned(), base.to_path_buf());
     on_fs(move |b| local(b, &path, &base)).await?
 }
@@ -403,22 +404,25 @@ pub fn real_git() -> GitRun {
 }
 
 /// The folder the agent started in, as a truename (the Lisp server's `default-directory`).
-async fn start_dir(who: &Identity) -> Result<PathBuf, String> {
+async fn start_dir(who: &Identity) -> Result<PathBuf, Fail> {
     let home = who.home().map(|h| h.to_path_buf()).ok_or_else(|| {
-        "No folder is known for you: the bridge that reached this server named none".to_string()
+        Fail::refused(
+            "No folder is known for you: the bridge that reached this server named none"
+                .to_string(),
+        )
     })?;
     on_fs(move |b| truename(b, &home)).await
 }
 
 /// The folder the agent may report about (`drgnx-coord-mcp--home`): the git worktree of the folder it started in,
 /// else that folder.  Returns (start, home).  From git's facts as they are now ([`GitFacts`]).
-async fn home(coord: &Coord, who: &Identity) -> Result<(PathBuf, PathBuf), String> {
+async fn home(coord: &Coord, who: &Identity) -> Result<(PathBuf, PathBuf), Fail> {
     let (start, home, _) = home_facts(coord, who).await?;
     Ok((start, home))
 }
 
 /// [`home`] with the git facts of the start folder it read.
-async fn home_facts(coord: &Coord, who: &Identity) -> Result<(PathBuf, PathBuf, Facts), String> {
+async fn home_facts(coord: &Coord, who: &Identity) -> Result<(PathBuf, PathBuf, Facts), Fail> {
     let start = start_dir(who).await?;
     let facts = coord.git().get(&start).await;
     let home = worktree_of(&facts).await.unwrap_or_else(|| start.clone());
@@ -438,7 +442,7 @@ async fn job_row(coord: &Coord, who: &Identity, me: &str) -> Option<Agent> {
 
 /// (CWD, ROOT) for ME's reports (`drgnx-coord-mcp--where`): a job agent's from the hub's row, else the cwd and
 /// worktree its hello registered when they lie in its home, else the folder it started in and its home.
-async fn where_(coord: &Coord, who: &Identity, me: &str) -> Result<(PathBuf, PathBuf), String> {
+async fn where_(coord: &Coord, who: &Identity, me: &str) -> Result<(PathBuf, PathBuf), Fail> {
     if let Some(row) = job_row(coord, who, me).await {
         let cwd = PathBuf::from(row.cwd.unwrap_or_default());
         let root = row.worktree.map_or_else(|| cwd.clone(), PathBuf::from);
@@ -473,7 +477,7 @@ async fn own_task(
     coord: &Coord,
     who: &Identity,
     task: Option<&str>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, Fail> {
     let Some(task) = line(task, 200) else {
         return Ok(None);
     };
@@ -533,14 +537,14 @@ impl CoordTool for Hello {
         coord: &'a Coord,
         who: &'a Identity,
         args: HelloArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(hello(coord, who, args))
     }
 }
 
 /// `hello`: a report.  A job agent's row is the hub's: hello changes nothing of it, runs no git, and answers the
 /// hub's values (`drgnx-coord-mcp--hello`).
-async fn hello(coord: &Coord, who: &Identity, args: HelloArgs) -> Result<String, String> {
+async fn hello(coord: &Coord, who: &Identity, args: HelloArgs) -> Result<String, Fail> {
     let me = who.me()?;
     if let Some(held) = coord.held_report(me, who.job()).await {
         return Ok(held);
@@ -566,7 +570,7 @@ async fn hello_register(
     who: &Identity,
     me: &str,
     args: HelloArgs,
-) -> Result<String, String> {
+) -> Result<String, Fail> {
     let (start, home, start_facts) = home_facts(coord, who).await?;
     // not given: the one an earlier hello registered (when still valid), else where the agent started
     let cwd = match args.cwd.as_deref() {
@@ -578,14 +582,14 @@ async fn hello_register(
         }
     };
     if !under(&cwd, &home) {
-        return Err(format!(
+        return Err(Fail::args(format!(
             "{} is outside {}, the folder this server was started in",
             cwd.display(),
             home.display()
-        ));
+        )));
     }
     if !eitri::fs::is_dir_async(&cwd).await {
-        return Err(format!("{} is not a folder", cwd.display()));
+        return Err(Fail::args(format!("{} is not a folder", cwd.display())));
     }
     let kind = who.outside_kind().map(str::to_owned);
     let task = own_task(coord, who, args.task.as_deref()).await?;
@@ -773,17 +777,13 @@ impl CoordTool for ReportEdit {
         coord: &'a Coord,
         who: &'a Identity,
         args: ReportEditArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(report_edit(coord, who, args))
     }
 }
 
 /// `report_edit`, a report (`drgnx-coord-mcp--report-edit`).
-async fn report_edit(
-    coord: &Coord,
-    who: &Identity,
-    args: ReportEditArgs,
-) -> Result<String, String> {
+async fn report_edit(coord: &Coord, who: &Identity, args: ReportEditArgs) -> Result<String, Fail> {
     let me = who.me()?;
     if let Some(held) = coord.held_report(me, who.job()).await {
         return Ok(held);
@@ -794,30 +794,32 @@ async fn report_edit(
         Strings::Text(s) => split_trimmed(&s, if s.contains('\n') { '\n' } else { ',' }),
     };
     if too_wide_on(&root).await {
-        return Err(format!(
+        return Err(Fail::refused(format!(
             "The folder you work in is {} — your home folder or above it, too wide to report about: start drgnx's MCP server in the project folder (the agent's working directory there)",
             root.display()
-        ));
+        )));
     }
     if given.len() > PATHS_MAX {
-        return Err(format!(
+        return Err(Fail::args(format!(
             "{} paths: at most {PATHS_MAX} in one report",
             given.len()
-        ));
+        )));
     }
     let mut paths = Vec::with_capacity(given.len());
     for p in &given {
         let file = local_on(p, &cwd).await?;
         if !under(&file, &root) {
-            return Err(format!(
+            return Err(Fail::args(format!(
                 "{p} is outside {}, the folder you work in",
                 root.display()
-            ));
+            )));
         }
         paths.push(relative(&file, &root));
     }
     if paths.is_empty() {
-        return Err("paths is required: the files you changed (an array, or one per line)".into());
+        return Err(Fail::args(
+            "paths is required: the files you changed (an array, or one per line)",
+        ));
     }
     let root = path_text(&root);
     let kept = fitting(&root, &paths);
@@ -862,7 +864,7 @@ async fn report_edit(
 
 /// The `touched` links of ME's edit of PATHS (relative to ROOT): from ME's lane (the one whose worktree holds ROOT),
 /// written by the hub (the guard keeps links of hub records the hub's).  No lane: no links.
-async fn touched(coord: &Coord, me: &str, root: &str, paths: &[String]) -> Result<(), String> {
+async fn touched(coord: &Coord, me: &str, root: &str, paths: &[String]) -> Result<(), Fail> {
     let (me, root, paths) = (me.to_owned(), PathBuf::from(root), paths.to_vec());
     coord
         .db()
@@ -916,17 +918,13 @@ impl CoordTool for ReportTest {
         coord: &'a Coord,
         who: &'a Identity,
         args: ReportTestArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(report_test(coord, who, args))
     }
 }
 
 /// `report_test`, a report (`drgnx-coord-mcp--report-test`).
-async fn report_test(
-    coord: &Coord,
-    who: &Identity,
-    args: ReportTestArgs,
-) -> Result<String, String> {
+async fn report_test(coord: &Coord, who: &Identity, args: ReportTestArgs) -> Result<String, Fail> {
     let me = who.me()?;
     if let Some(held) = coord.held_report(me, who.job()).await {
         return Ok(held);
@@ -944,14 +942,14 @@ async fn report_test(
                 .await
                 .map_err(err)?;
             if !known {
-                return Err(format!("no such run: {run}"));
+                return Err(Fail::not_found(format!("no such run: {run}")));
             }
             Some(run)
         }
         None => None,
     };
     let Some(command) = line(Some(args.command.as_str()), 200) else {
-        return Err("command is required: the test command you ran".into());
+        return Err(Fail::args("command is required: the test command you ran"));
     };
     let count = |n: Option<u64>| n.map_or_else(|| "?".to_string(), |n| n.to_string());
     let summary = args.summary.unwrap_or_else(|| {
@@ -1041,14 +1039,14 @@ impl CoordTool for AskUser {
         coord: &'a Coord,
         who: &'a Identity,
         args: AskUserArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(ask_user(coord, who, args))
     }
 }
 
 /// `ask_user`, a report (`drgnx-coord-mcp--ask-user`): a question to the user (`[escalation]`, a `question` event);
 /// a task the agent holds (claimed or running) waits on the user (`needs-input`).
-async fn ask_user(coord: &Coord, who: &Identity, args: AskUserArgs) -> Result<String, String> {
+async fn ask_user(coord: &Coord, who: &Identity, args: AskUserArgs) -> Result<String, Fail> {
     let me = who.me()?;
     if let Some(held) = coord.held_report(me, who.job()).await {
         return Ok(held);
@@ -1068,12 +1066,12 @@ async fn ask_user(coord: &Coord, who: &Identity, args: AskUserArgs) -> Result<St
             .collect(),
     };
     if question.is_empty() {
-        return Err("question is required".into());
+        return Err(Fail::args("question is required"));
     }
     if let Some(bad) = options.iter().find(|o| o.contains('|')) {
-        return Err(format!(
+        return Err(Fail::args(format!(
             "An option cannot hold a `|' (it separates them): {bad}"
-        ));
+        )));
     }
     let task = match own_task(coord, who, args.task.as_deref()).await? {
         Some(t) => Some(t),
@@ -1151,23 +1149,33 @@ mod tests {
                 PathBuf::from("/nonexistent-norn/repo/src/a.rs")
             );
             assert_eq!(
-                local(b, "/ssh:x:/y", base).unwrap_err(),
+                local(b, "/ssh:x:/y", base).unwrap_err().message,
                 "/ssh:x:/y is not a local path"
             );
             assert_eq!(
-                local(b, "/sudo::/etc", base).unwrap_err(),
+                local(b, "/sudo::/etc", base).unwrap_err().message,
                 "/sudo::/etc is not a local path"
             );
-            assert!(local(b, "a/../b", base).unwrap_err().contains("has a `..'"));
+            assert!(
+                local(b, "a/../b", base)
+                    .unwrap_err()
+                    .message
+                    .contains("has a `..'")
+            );
             assert!(
                 local(b, "a\\..\\b", base)
                     .unwrap_err()
+                    .message
                     .contains("has a `..'")
             );
-            assert_eq!(local(b, "  ", base).unwrap_err(), "Not a path: \"  \"");
+            assert_eq!(
+                local(b, "  ", base).unwrap_err().message,
+                "Not a path: \"  \""
+            );
             assert!(
                 local(b, "a\u{202e}b", base)
                     .unwrap_err()
+                    .message
                     .starts_with("Not a path")
             );
             let root = Path::new("/nonexistent-norn/repo");

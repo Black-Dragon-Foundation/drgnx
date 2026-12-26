@@ -122,7 +122,8 @@ fn stall_head(now: String, judged: &str) -> String {
     format!("{now}; {judged}")
 }
 
-/// The kernel's view of thread TID: its state, wait channel and syscall line (what a sync call waits in); Linux only.
+/// The kernel's view of thread TID: its state, wait channel and syscall line (what a sync call waits in), and the place of
+/// the `saman::lock` call it waits in (`saman::stall::lock_wait`); Linux only.
 /// `ratatoskr debug stacks` reads every thread of the hub's through it.
 pub fn kernel(b: &saman::Blocking, tid: i64) -> String {
     if !cfg!(target_os = "linux") {
@@ -137,8 +138,19 @@ pub fn kernel(b: &saman::Blocking, tid: i64) -> String {
         .lines()
         .find_map(|l| l.strip_prefix("State:").map(|s| s.trim().to_owned()))
         .unwrap_or_default();
+    // the place that asked for the lock, and the time in its wait: a poll can be much older than the wait in it
+    let lock = saman::stall::lock_wait(tid)
+        .map(|w| {
+            format!(
+                ", waits {} ms for the lock asked for at {}:{}",
+                w.since.elapsed().as_millis(),
+                w.at.file(),
+                w.at.line()
+            )
+        })
+        .unwrap_or_default();
     format!(
-        "state {state}, wchan {}, syscall {}",
+        "state {state}, wchan {}, syscall {}{lock}",
         read("wchan"),
         read("syscall")
     )

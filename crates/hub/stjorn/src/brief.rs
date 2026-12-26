@@ -17,6 +17,7 @@ use runstav::methods::plans::{Brief, BriefPart, BriefPartText, BriefSet, BriefSe
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
 use std::path::Path;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, Origin};
 
 /// What a brief may hold in all.
@@ -546,7 +547,9 @@ pub async fn build(front: &dyn Host, task: &str, sid: Option<&str>) -> Result<Br
         .read(move |c| gather(c, &gate, &t, sight, now(), files))
         .await
         .map_err(|e| match e {
-            CoordError::Refused(m) => err(ErrorCode::InvalidParams, m),
+            CoordError::Refused(m) | CoordError::Missing(m) | CoordError::Conflict(m) => {
+                err(ErrorCode::InvalidParams, m)
+            }
             e => store_err(e),
         })?;
     let (text, parts, cut) = assemble(&task, parts, &pointer);
@@ -586,7 +589,7 @@ pub fn set_in(tx: &mut norn::store::WTx<'_>, t: &str, text: String) -> Result<St
                 Record {
                     id: id.clone(),
                     kind: "note".into(),
-                    project: task.project,
+                    home: Home::like(&task),
                     title: Some(format!("brief for {t}")),
                     status: None,
                     body: Some(text),
@@ -608,7 +611,9 @@ pub async fn set(f: &dyn Host, c: &Caller, p: BriefSetParams) -> Result<BriefSet
         .write(c, "brief/set", move |tx| set_in(tx, &task, text))
         .await
         .map_err(|e| match e {
-            CoordError::Refused(m) => err(ErrorCode::InvalidParams, m),
+            CoordError::Refused(m) | CoordError::Missing(m) | CoordError::Conflict(m) => {
+                err(ErrorCode::InvalidParams, m)
+            }
             e => store_err(e),
         })?;
     Ok(BriefSet { note })

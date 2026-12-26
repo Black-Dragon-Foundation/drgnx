@@ -24,7 +24,7 @@ again.
 
 In a fix round, the brief lists the open findings: each one's severity, place, verdict, evidence and text. Fix the
 critical and important ones and nothing else. A minor finding stays a note for the final review and the user: this
-round does not fix it. For more, call `work op=task` with the task's id, with its links and notes.
+round does not fix it. For more, call `work op=task_get` with the task's id, with its links and notes.
 
 ## Before you start
 

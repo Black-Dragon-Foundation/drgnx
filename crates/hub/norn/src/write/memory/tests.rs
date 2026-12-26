@@ -36,7 +36,6 @@ fn fields(name: &str, body: &str) -> MemoryFields {
         anchors: Vec::new(),
         do_not_recall: false,
         derived_from: Vec::new(),
-        mirror: None,
     }
 }
 
@@ -442,4 +441,34 @@ fn a_recaps_dead_ends_become_dead_end_records_of_the_task() {
     let ends = dead_ends(&fx.c, &t).unwrap();
     assert_eq!(ends.len(), 1);
     assert!(ends[0].1.contains("second vector store"));
+}
+
+/// Over the store: every memory's title is the one [`title_of`] makes, also after a rename and after a change of the
+/// description alone.
+#[test]
+fn every_memorys_title_is_made_from_its_name_and_description() {
+    let mut fx = Fx::new();
+    let user = fx.user(fx.a);
+    let off = |fx: &Fx| -> Vec<(String, String)> {
+        list(&fx.c, None, None)
+            .unwrap()
+            .into_iter()
+            .filter_map(|m| {
+                let title = entity::by_id(&fx.c, &m.id).unwrap().unwrap().title.unwrap();
+                let made = title_of(&m.fields.name, &m.fields.description);
+                (title != made).then_some((title, made))
+            })
+            .collect()
+    };
+    let w = as_(&mut fx, &user, |tx| {
+        write(tx, fields("first", BODY), None, &user)
+    })
+    .unwrap();
+    assert_eq!(off(&fx), []);
+    let mut told = fields("first", BODY);
+    told.description = "another line about it".into();
+    as_(&mut fx, &user, |tx| write(tx, told, None, &user)).unwrap();
+    assert_eq!(off(&fx), []);
+    as_(&mut fx, &user, |tx| rename(tx, &w.id, "second", &user)).unwrap();
+    assert_eq!(off(&fx), []);
 }

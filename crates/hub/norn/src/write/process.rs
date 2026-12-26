@@ -9,7 +9,7 @@
 
 use serde_json::{Value, json};
 use urdr::graph::Tx;
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, Ent, EntityNew, Home, Origin};
 
 use super::package::short;
 use crate::lifecycle::finding;
@@ -236,7 +236,7 @@ pub fn dispatch(
         EntityNew {
             id: id.clone(),
             kind: "dispatch".into(),
-            project: e.project,
+            home: Home::like(&e),
             title: Some(format!("{} to {} (round {})", d.task, d.session, d.round)),
             status: Some("done".into()),
             body: None,
@@ -302,7 +302,7 @@ pub fn impl_report(
         EntityNew {
             id: id.clone(),
             kind: "impl_report".into(),
-            project: e.project,
+            home: Home::like(&e),
             title: Some(format!("{}: {}", r.task, r.status.word())),
             status: Some("done".into()),
             body: None,
@@ -385,6 +385,17 @@ pub fn review_done(
     stage::settle(tx, task, &hub)
 }
 
+/// The project of a ruling: its task's, else its plan's, else the one its writer works in.
+fn ruling_home(tx: &Tx<'_>, task: Option<&Ent>, plan: Option<&str>) -> Result<Home, Refused> {
+    let plan = match (task, plan) {
+        (None, Some(p)) => entity::by_id(tx.sql(), p)?,
+        _ => None,
+    };
+    Ok(task
+        .or(plan.as_ref())
+        .map_or_else(|| crate::project::home_of_writer(tx), Home::like))
+}
+
 /// A ruling recorded; its id and, when it let a waiting round go on, the stage after it.
 pub fn ruling(
     tx: &mut Tx<'_>,
@@ -418,7 +429,7 @@ pub fn ruling(
             EntityNew {
                 id: id.clone(),
                 kind: "ruling".into(),
-                project: task.as_ref().and_then(|t| t.project),
+                home: ruling_home(tx, task.as_ref(), r.plan.as_deref())?,
                 title: Some(runstav::text::one_line(&r.what, 200, false)),
                 status: Some("done".into()),
                 body: Some(format!(

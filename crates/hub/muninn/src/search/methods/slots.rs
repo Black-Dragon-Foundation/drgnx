@@ -20,12 +20,15 @@ pub(super) struct Slot<T> {
     pub(super) said: Mutex<Vec<&'static str>>,
 }
 
+/// What a turn does that did not say it ([`Slot::doing`]).
+const OTHER_WORK: &str = "another call on it runs";
+
 /// The turns of one slot that are queued or run.
 #[derive(Default)]
 struct Line {
     turns: usize,
-    /// What the turn that runs said that it does ([`Slot::doing`]).
-    work: Option<&'static str>,
+    /// What the turn that runs said that it does ([`Slot::doing`]), and since when.
+    work: Option<(&'static str, stund::Pace)>,
 }
 
 /// One turn's place in its slot's line, from the time it is asked for to its end (or to its drop, unrun).
@@ -35,7 +38,7 @@ impl<T> Place<T> {
     /// A place in SLOT's line, and what the turns before it do (none: there is none before it).
     fn of(slot: &Arc<Slot<T>>) -> (Option<&'static str>, Place<T>) {
         let mut line = saman::lock(&slot.line);
-        let ahead = (line.turns > 0).then(|| line.work.unwrap_or("another call on it runs"));
+        let ahead = (line.turns > 0).then(|| line.work.map_or(OTHER_WORK, |(work, _)| work));
         line.turns += 1;
         drop(line);
         (ahead, Place(slot.clone()))
@@ -98,7 +101,18 @@ impl<T: Send + 'static> Slot<T> {
     pub(super) fn doing(&self, work: &'static str) {
         #[cfg(test)]
         saman::lock(&self.said).push(work);
-        saman::lock(&self.line).work = Some(work);
+        let begun = stund::Pace::sent_at(crate::clock::now());
+        saman::lock(&self.line).work = Some((work, begun));
+    }
+
+    /// What the turn that runs now said that it does ([`Slot::doing`]), and for how long.
+    pub(super) fn work(&self) -> String {
+        saman::lock(&self.line)
+            .work
+            .map_or(OTHER_WORK.into(), |(work, begun)| {
+                let ran = begun.since(crate::clock::now());
+                format!("{work} ({} s now)", ran.as_secs())
+            })
     }
 
     /// F on the state, when no turn works on it now (none while one runs: its state is out of the slot).

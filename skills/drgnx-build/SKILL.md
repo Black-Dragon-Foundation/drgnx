@@ -108,8 +108,8 @@ architecture question and the task waits.
 ## The sanctioned exit
 
 When a test or the spec looks wrong, or two of them do not agree, stop. Call `work op=escalate` (a decision for the user) or
-`work op=ask` (a question). Then call `work op=update` with the status needs-input. Do other work that does not depend on the
-answer.
+`work op=ask` (a question). Then call `work op=task_update` with the status needs-input. Do other work that does not
+depend on the answer.
 
 Never make it pass. Do not change, skip or weaken a test to make it green. Do not change the expected value to the value
 that the code gives. Do not catch the error and return a default. The hub shows every test edit after red to the

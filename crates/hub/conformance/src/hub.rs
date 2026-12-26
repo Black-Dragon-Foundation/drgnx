@@ -650,6 +650,28 @@ pub struct Deadline {
     not_run: Duration,
     /// The most disk time the window does not charge: [`DISK_WINDOWS`] windows.
     disk_cap: Duration,
+    /// When the row's waits end in real time, whatever a window did not charge ([`row_waits_until`]).
+    row_end: Option<stund::real::Instant>,
+    /// The row's end, and not the window, ended this wait.
+    cut: bool,
+}
+
+thread_local! {
+    static ROW_END: std::cell::Cell<Option<stund::real::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// The waits of the row that this thread runs end at END, shortly before the row's bound: the run's watchdog ends a row at
+/// its bound with no word of what it waited for, so a wait that fails before it can still ask the hub.
+pub fn row_waits_until(end: stund::real::Instant) {
+    ROW_END.with(|e| e.set(Some(end)));
+}
+
+/// Whether the time of the row that this thread runs is over. The one clock of a row: its waits end by it, and it says
+/// whether another step or repeat starts.
+pub fn row_is_over() -> bool {
+    ROW_END
+        .with(std::cell::Cell::get)
+        .is_some_and(|end| stund::real::instant() >= end)
 }
 
 /// How many windows of a hub's disk time a wait does not charge. Past them the disk time is charged: a thread of the hub
@@ -667,6 +689,8 @@ impl Deadline {
             on_disk: Duration::ZERO,
             not_run: Duration::ZERO,
             disk_cap: within * DISK_WINDOWS,
+            row_end: ROW_END.with(std::cell::Cell::get),
+            cut: false,
         }
     }
 
@@ -687,7 +711,13 @@ impl Deadline {
             self.on_disk += now.saturating_duration_since(last).min(SLICE);
         }
         self.not_run += credit;
-        self.budget.look_credited(now, !excused, credit)
+        let left = self.budget.look_credited(now, !excused, credit);
+        let Some(end) = self.row_end else {
+            return left;
+        };
+        let of_row = end.saturating_duration_since(now);
+        self.cut = of_row.is_zero() && !left.is_zero();
+        left.min(of_row)
     }
 
     /// A window that is the own time of every process of PIDS (see [`watched`]).
@@ -747,6 +777,7 @@ impl Deadline {
                 "because the host did not run the wait for {} s",
                 wall.as_secs()
             ),
+            _ if self.cut => "before the row's bound".to_string(),
             _ => format!("within {} ms", within.as_millis()),
         };
         // the machine's part of the wait: the window counts the hub's own time, and the failure says how much was not
@@ -1580,6 +1611,30 @@ mod tests {
         );
         let said = held.ended(Duration::from_secs(1));
         assert!(said.contains("the hub waited on its disk"), "{said}");
+    }
+
+    /// A wait whose window is not charged (the hub on its disk) still ends before the row's bound, and says so: the watchdog
+    /// would end the row with no answer to its `on_failure`.
+    #[test]
+    fn a_wait_ends_before_the_rows_bound_whatever_is_not_charged() {
+        let s = Duration::from_secs;
+        let start = stund::real::instant();
+        row_waits_until(start + s(110));
+        let mut d = Deadline::new(s(100), Some(1));
+        let mut at = start;
+        for _ in 0..1099 {
+            at += Duration::from_millis(100);
+            assert!(!d.left_credited(at, true, Duration::ZERO).is_zero());
+        }
+        assert!(
+            d.left_credited(start + s(110), true, Duration::ZERO)
+                .is_zero()
+        );
+        assert!(
+            d.ended(s(100)).starts_with("before the row's bound"),
+            "{}",
+            d.ended(s(100))
+        );
     }
 
     /// A hub that is slow by itself (free to run, not on its disk) ends the window at its limit, and the failure names no

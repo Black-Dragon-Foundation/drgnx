@@ -1,14 +1,24 @@
 //! What every query reads that only a change of the store moves: the lag counts, the vectors' sign bits and the
-//! reference graphs (`graph.rs`). Kept for
-//! one store generation (the store thread's own changes and other connections' commits), so a query between two index
-//! writes reads neither again. At 100,000 chunks the lag probes were 38 ms and the scan of the vectors 28 ms of each
-//! query. The vectors' sign bits outlive a generation: a change is followed (new keys looked up, new vectors appended),
-//! never read whole again.
+//! reference graphs (`graph.rs`), kept so a query between two index writes reads neither again. At 100,000 chunks the
+//! scan of the vectors was 28 ms of each query. The vectors' sign bits outlive a write: a change is followed (new keys
+//! looked up, new vectors appended), never read whole again.
+//!
+//! **The key of a kept value is a version, and its writer owns the version.** A store's own thread counts its commits
+//! ([`urdr::Handle::version`]); a question takes the versions of the code store and of the vector cache first ([`Now`])
+//! and begins its read after that. So a kept value ([`Kept`]) is never older than its key, and a value whose key a
+//! question's versions have passed is a miss. The queries read on several connections, so nothing here comes from a
+//! connection's own state.
+//!
+//! **The lock is held to take a value or to put one, never while SQL runs**: a long question by meaning keeps no other
+//! question waiting. Two questions that miss at the same time make the value twice, and the newer one stays.
 
 use crate::tree::View;
-use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
+use urdr::Version;
+
+/// The content keys of a store or a cache.
+pub(crate) type Keys = HashSet<[u8; 32]>;
 
 /// The counts of a view's lag that need a pass over the store.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -19,10 +29,55 @@ pub(crate) struct Counts {
     pub differing_files: Option<u32>,
 }
 
+/// The versions that a read begins after: the code store's, and the vector cache's when the read attaches one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Now {
+    pub store: Version,
+    pub cache: Option<Version>,
+}
+
+/// A value and the versions its read began after.
+#[derive(Clone, Debug)]
+pub(crate) struct Kept<T> {
+    pub at: Now,
+    pub value: T,
+}
+
+impl Now {
+    /// Whether what was made at SELF holds all that a read at NOW has to have.
+    pub fn reaches(self, now: Now) -> bool {
+        self.store.reaches(now.store) && self.reaches_cache(now)
+    }
+
+    /// [`reaches`](Self::reaches) for the vector cache alone.
+    pub fn reaches_cache(self, now: Now) -> bool {
+        match (self.cache, now.cache) {
+            (_, None) => true,
+            (Some(had), Some(now)) => had.reaches(now),
+            (None, Some(_)) => false,
+        }
+    }
+}
+
+impl<T: Clone> Kept<T> {
+    /// The value, when it holds all that NOW asks for.
+    pub fn for_read(&self, now: Now) -> Option<T> {
+        self.at.reaches(now).then(|| self.value.clone())
+    }
+}
+
+/// VALUE put in SLOT, unless a newer one is there (a read that began earlier ended later).
+fn put<T>(slot: &mut Option<Kept<T>>, new: Kept<T>) {
+    if slot.as_ref().is_none_or(|had| !had.at.reaches(new.at)) {
+        *slot = Some(new);
+    }
+}
+
 /// A model's vectors of one size: each key, and its sign bits (`BYTES` a vector, in the keys' order). About 32 bytes
 /// plus a bit a dimension per vector: 8 MB for 100,000 vectors of 384 dimensions. They are read whole once; after that
 /// a change is followed, not read again (Hrafn Task 37): the store's keys that came are looked up and those that went
-/// are dropped (`ours`), and the cache's vectors written since (`last_used` past `mark`) are appended.
+/// are dropped (`ours`), and the cache's vectors written since (`last_used` from `mark` on) are appended.
+#[derive(Clone)]
 pub(crate) struct Signs {
     pub model: String,
     pub dims: usize,
@@ -32,9 +87,9 @@ pub(crate) struct Signs {
     pub keys: Vec<[u8; 32]>,
     pub bits: Vec<u8>,
     /// The store's embeddable keys as of the last read.
-    pub ours: HashSet<[u8; 32]>,
+    pub ours: Arc<Keys>,
     /// The keys held here (those of `keys`).
-    pub have: HashSet<[u8; 32]>,
+    pub have: Keys,
     /// The cache's highest `last_used` read.
     pub mark: i64,
 }
@@ -73,80 +128,70 @@ impl Signs {
     }
 }
 
-/// What moved since the sign bits were last brought up to date.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Behind {
-    /// The store was written: its keys may have come or gone.
-    pub store: bool,
-    /// The cache's writer committed: vectors may have come.
-    pub cache: bool,
-}
-
+/// The kept values. Each is put with the versions of the read that made it, and one that is behind a question's versions
+/// is a miss.
 #[derive(Default)]
 pub(crate) struct Memo {
-    generation: Option<(u64, i64)>,
-    /// The attached vector cache's file and its `data_version` (`store::ensure_vc`).
-    vectors: Option<Option<(String, i64)>>,
-    pub lag: HashMap<(Option<String>, View), Counts>,
-    pub signs: Option<Signs>,
-    /// What the sign bits have not followed yet.
-    pub behind: Behind,
+    /// The lag of a view for a model (none: no vectors are asked for).
+    counts: HashMap<(Option<String>, View), Kept<Counts>>,
+    /// The sign bits, published as one value: who follows a change puts the next one in its place.
+    signs: Option<Kept<Arc<Signs>>>,
     /// How often the sign bits were read whole (every vector of the cache): [`crate::query::sign_loads`].
     pub sign_loads: u64,
     pub graphs: crate::graph::Graphs,
 }
 
 impl Memo {
-    /// The memo as of the store's state now: emptied when anything was written since it was filled. The lag goes too
-    /// when another cache is attached or the cache's writer committed; the graphs, which read no vector, stay then. The
-    /// sign bits are kept and marked [`Behind`] (the query follows the change), unless another cache file is attached.
-    pub fn at(&mut self, c: &Connection) -> rusqlite::Result<&mut Memo> {
-        let now = Some(generation(c)?);
-        let vectors = Some(attached(c)?);
-        if self.generation != now {
-            self.lag.clear();
-            self.graphs.clear();
-            self.behind.store = true;
-            self.generation = now;
+    /// The lag kept under KEY, when it holds all that NOW asks for.
+    pub fn counts(&self, key: &(Option<String>, View), now: Now) -> Option<Counts> {
+        self.counts.get(key)?.for_read(now)
+    }
+
+    /// COUNTS of KEY, read at NOW. The counts that a write of the store made old go: no question asks for them again.
+    pub fn put_counts(&mut self, key: (Option<String>, View), now: Now, counts: Counts) {
+        self.counts.retain(|_, k| k.at.store.reaches(now.store));
+        let mut slot = self.counts.remove(&key);
+        put(
+            &mut slot,
+            Kept {
+                at: now,
+                value: counts,
+            },
+        );
+        if let Some(kept) = slot {
+            self.counts.insert(key, kept);
         }
-        if self.vectors != vectors {
-            self.lag.clear();
-            let file = |v: &Option<Option<(String, i64)>>| v.clone().flatten().map(|(f, _)| f);
-            if file(&self.vectors) == file(&vectors) {
-                self.behind.cache = true;
-            } else {
-                self.signs = None;
-            }
+    }
+
+    /// The sign bits as they are, whatever their versions: the caller follows what changed since.
+    pub fn signs(&self) -> Option<Kept<Arc<Signs>>> {
+        self.signs.clone()
+    }
+
+    pub fn put_signs(&mut self, now: Now, signs: Arc<Signs>) {
+        // another model, size or centre takes the place of the one before it, whichever is newer
+        if self
+            .signs
+            .as_ref()
+            .is_some_and(|had| !had.value.is_of(&signs))
+        {
+            self.signs = None;
         }
-        self.vectors = vectors;
-        Ok(self)
+        put(
+            &mut self.signs,
+            Kept {
+                at: now,
+                value: signs,
+            },
+        );
     }
 }
 
-/// The store's generation: the changes this connection made (every write runs on the store thread's one connection) and
-/// SQLite's `data_version`, which moves when another connection commits.
-pub(crate) fn generation(c: &Connection) -> rusqlite::Result<(u64, i64)> {
-    Ok((
-        c.total_changes(),
-        c.query_row("pragma data_version", [], |r| r.get(0))?,
-    ))
-}
-
-/// The vector cache attached as `vc` (its file) and its `data_version`, which moves with every commit of its writer
-/// (another process's connection); none when nothing is attached.
-fn attached(c: &Connection) -> rusqlite::Result<Option<(String, i64)>> {
-    let mut st = c.prepare("pragma database_list")?;
-    let file: Option<String> = st
-        .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
-        .filter_map(Result::ok)
-        .find(|(name, _)| name == "vc")
-        .map(|(_, f)| f);
-    match file {
-        None => Ok(None),
-        Some(f) => Ok(Some((
-            f,
-            c.query_row("pragma vc.data_version", [], |r| r.get(0))?,
-        ))),
+impl Signs {
+    /// Whether these are bits of the same model, size and centre as OTHER's.
+    fn is_of(&self, other: &Signs) -> bool {
+        (&self.model, self.dims, self.bytes, self.centre)
+            == (&other.model, other.dims, other.bytes, other.centre)
     }
 }
 
@@ -154,4 +199,63 @@ pub(crate) type Shared = Arc<Mutex<Memo>>;
 
 pub(crate) fn lock(m: &Shared) -> MutexGuard<'_, Memo> {
     saman::lock(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(store: u64, cache: Option<u64>) -> Now {
+        Now {
+            store: Version::of(1, store),
+            cache: cache.map(|n| Version::of(2, n)),
+        }
+    }
+
+    fn counts(n: u32) -> Counts {
+        Counts {
+            chunks_total: n,
+            ..Counts::default()
+        }
+    }
+
+    // [D] pure: a kept count is a miss after a write of either store, and a late read never puts an older one back
+    #[test]
+    fn a_kept_count_is_a_miss_after_each_write() {
+        let key = (Some("m".to_owned()), View::Base);
+        let mut m = Memo::default();
+        m.put_counts(key.clone(), at(5, Some(3)), counts(10));
+        assert_eq!(m.counts(&key, at(5, Some(3))), Some(counts(10)));
+        assert_eq!(
+            m.counts(&key, at(4, Some(3))),
+            Some(counts(10)),
+            "a question that began before has a newer value"
+        );
+        assert_eq!(
+            m.counts(&key, at(6, Some(3))),
+            None,
+            "the store was written"
+        );
+        assert_eq!(m.counts(&key, at(5, Some(4))), None, "a vector came");
+        m.put_counts(key.clone(), at(6, Some(4)), counts(11));
+        m.put_counts(key.clone(), at(5, Some(4)), counts(10));
+        assert_eq!(
+            m.counts(&key, at(6, Some(4))),
+            Some(counts(11)),
+            "a read that began earlier and ended later puts nothing back"
+        );
+    }
+
+    // [D] pure: the versions of two opens of one file say nothing about each other
+    #[test]
+    fn the_versions_of_another_open_are_a_miss() {
+        let key = (None, View::Base);
+        let mut m = Memo::default();
+        m.put_counts(key.clone(), at(5, None), counts(10));
+        let again = Now {
+            store: Version::of(9, 1),
+            cache: None,
+        };
+        assert_eq!(m.counts(&key, again), None);
+    }
 }

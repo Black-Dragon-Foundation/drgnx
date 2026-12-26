@@ -38,6 +38,9 @@ fn every_served_tool_has_one_row() {
             "code" => Some(crate::code::OPS.len()),
             "change" => Some(crate::change::OPS.len()),
             "tx" => Some(crate::tx::OPS.len()),
+            "task_read" => Some(4),
+            "task_write" => Some(12),
+            "graph_read" => Some(5),
             _ => None,
         };
         if let Some(ops) = ops {
@@ -128,7 +131,7 @@ fn each_op_has_one_row_and_a_core_caller_has_the_core_ops_only() {
     }
     let core = ops_at(ToolTier::Core, "work");
     assert!(
-        core.contains(&"task_write") && core.contains(&"hello"),
+        core.contains(&"task_claim") && core.contains(&"hello"),
         "{core:?}"
     );
     assert!(

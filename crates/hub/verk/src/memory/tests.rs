@@ -44,7 +44,7 @@ async fn call(ctx: &super::super::Ctx, name: &str, args: Value) -> Result<Value,
         ToolResult::Ok { text, .. } | ToolResult::Rich { text, .. } => {
             Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
         }
-        ToolResult::Err(text) => Err(text),
+        ToolResult::Err(fail) => Err(fail.to_string()),
     }
 }
 
@@ -250,6 +250,21 @@ fn a_forgotten_memory_keeps_its_history_and_a_reason() {
             shown["memory"]["body"],
             "The slot queue holds every build run of the desktop."
         );
+    })
+}
+
+#[test]
+fn a_read_of_a_memory_that_is_not_there_says_so() {
+    saman::block_on_current(async {
+        let (_d, ctx) = world().await;
+        let e = call(&ctx, "memory_read", json!({"name": "nowhere"}))
+            .await
+            .unwrap_err();
+        assert!(e.contains("no memory named `nowhere` in scope org"), "{e}");
+        let e = call(&ctx, "memory_read", json!({"id": "m404"}))
+            .await
+            .unwrap_err();
+        assert!(e.contains("no memory with id `m404`"), "{e}");
     })
 }
 

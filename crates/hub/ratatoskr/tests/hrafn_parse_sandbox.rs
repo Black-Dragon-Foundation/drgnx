@@ -62,7 +62,7 @@ fn launcher(b: &saman::Blocking, fx: &Fx) -> Sandboxed {
     let bin = PathBuf::from(BIN);
     let sb = Sandbox::detect(b, Tier::Full, holl::sandbox::helper_at(&bin), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
-    Sandboxed::new(sb, holl::sandbox::context(b, &fx.env()), bin)
+    Sandboxed::new(b, sb, &fx.env(), bin)
 }
 
 /// (library path, sha256) of the grammar NAME the pack job built, or of `fixture:NAME` beside the lock.
@@ -316,7 +316,7 @@ fn the_load_check_of_a_fetched_library_runs_in_the_sandbox() {
         let launch = holl::parse_worker::check_launch_on(l);
         let start = launch(b2, &job).unwrap_or_else(|e| panic!("{e}"));
         let out = draugr::run(b2, start.spec, Duration::from_secs(20)).unwrap();
-        drop(start.hold);
+        (start.end)(b2);
         let said = out.stderr_text();
         // the probe exits 77 when any attempt worked
         assert_ne!(out.status.code(), Some(77), "the probe escaped: {said}");
@@ -324,6 +324,62 @@ fn the_load_check_of_a_fetched_library_runs_in_the_sandbox() {
         let left = leftovers(b2, &lib);
         clean(b2, &lib);
         assert!(left.is_empty(), "the load check wrote outside: {left:?}");
+    })
+    .unwrap();
+}
+
+/// The libraries where an install has them: the pack job's work folder and `grammars/` of the default data folder of a home
+/// (`~/.local/share/drgnx`), which is closed to every sandbox. The load check answers and the worker chunks from there, and
+/// their copies are gone after them.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_library_in_the_default_data_folder_is_checked_and_parsed() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let (built, sha256) = lib_of(b, "c-sharp");
+        let grammars = fx.p("home/.local/share/drgnx/grammars");
+        let staged = grammars.join(".staging-1/.work-1/lib-c-sharp");
+        let installed = grammars.join("c-sharp/c1");
+        for d in [&staged, &installed] {
+            eitri::fs::create_dir_all(b, d).unwrap();
+            eitri::fs::copy(b, &built, d.join("lib.so")).unwrap();
+        }
+        let query = staged.join("query.scm");
+        eitri::fs::write(b, &query, "(class_declaration) @c").unwrap();
+
+        let check = holl::parse_worker::check_launch_on(launcher(b, &fx));
+        let job = skald::job::CheckJob {
+            lib: staged.join("lib.so"),
+            name: "c-sharp".into(),
+            min_abi: 14,
+            queries: vec![("queries/tags.scm".into(), query)],
+        };
+        let start = check(b, &job).unwrap_or_else(|e| panic!("{e}"));
+        let out = draugr::run(b, start.spec, Duration::from_secs(20)).unwrap();
+        (start.end)(b);
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(said.starts_with("ok "), "{said}{}", out.stderr_text());
+
+        let mut w = Worker::new(
+            WorkerSpec {
+                pack: "csharp".into(),
+                lib: installed.join("lib.so"),
+                grammar: "c-sharp".into(),
+                sha256,
+            },
+            csharp_init(b),
+            Arc::new(launcher(b, &fx)),
+        );
+        let (_, symbols, _) = w
+            .chunk(b, "a.cs", false, "class Kept {}", BUDGET)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(symbols.iter().any(|s| s.name == "Kept"), "{symbols:?}");
+        w.stop();
+        let root = fx.p(&format!(
+            "t/drgnx-grammar-{}",
+            rustix::process::geteuid().as_raw()
+        ));
+        assert_eq!(eitri::fs::read_dir(b, root).unwrap().len(), 0);
     })
     .unwrap();
 }
@@ -340,7 +396,7 @@ fn the_load_check_on_the_reduced_tier_starts_nothing_and_says_why() {
             annall::err_line("SKIP: no reduced tier here");
             return;
         };
-        let l = Sandboxed::new(sb, holl::sandbox::context(b, &fx.env()), bin);
+        let l = Sandboxed::new(b, sb, &fx.env(), bin);
         let (lib, _) = lib_of(b, "c-sharp");
         let job = skald::job::CheckJob {
             lib,
@@ -368,7 +424,7 @@ fn the_reduced_tier_starts_nothing_and_says_why() {
             annall::err_line("SKIP: no reduced tier here");
             return;
         };
-        let l = Sandboxed::new(sb, holl::sandbox::context(b, &fx.env()), bin);
+        let l = Sandboxed::new(b, sb, &fx.env(), bin);
         let w = spec(b, "csharp", "c-sharp", "c-sharp");
         match l.start(b, &w) {
             Ok(_) => panic!("a worker started on the reduced tier"),

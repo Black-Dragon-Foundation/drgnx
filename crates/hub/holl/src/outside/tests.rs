@@ -16,6 +16,7 @@ use runstav::wire::ErrorCode;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use urdr::graph::entity::Home;
 use verk::Hub as _;
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
@@ -193,7 +194,11 @@ impl World {
     }
 
     async fn exec(&self, id: &str, method: &'static str, p: Value) -> Result<Value, String> {
-        self.f.tool_hub.exec(id, method, p).await
+        self.f
+            .tool_hub
+            .exec(id, method, p)
+            .await
+            .map_err(|f| f.message)
     }
 
     /// The project of ROOT, registered as the hub does: its id.
@@ -250,7 +255,7 @@ impl World {
         t.check(&args).map_err(|e| e.to_string())?;
         match t.call(&(self.f.mcp.coord(), who.clone()), args).await {
             mimir::ToolResult::Ok { text, .. } | mimir::ToolResult::Rich { text, .. } => Ok(text),
-            mimir::ToolResult::Err(text) => Err(text),
+            mimir::ToolResult::Err(fail) => Err(fail.to_string()),
         }
     }
 
@@ -396,6 +401,63 @@ fn an_agent_connection_cannot_bind() {
     );
     w.f.end_now().await;
 })
+}
+
+/// A repository under a project folder reads that folder's records after the user binds it: not a sister's, and the
+/// folder does not read the repository's.
+#[test]
+fn a_bound_repository_reads_the_project_folder_around_it_and_no_sister() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let other = w.other.clone();
+            let child = repo(b, &w.root, "inner");
+            let inner = w.project(&child).await;
+            let around = w.user_plan(&w.mine, "docs/plans/org/around.md").await;
+            let inside = w.user_plan(&inner, "docs/plans/org/inside.md").await;
+            let sister = w.project(&other).await;
+            let beside = w.user_plan(&sister, "docs/plans/org/beside.md").await;
+
+            let row = w.bind("claude", &child, "chat").await;
+            assert_eq!(row.reads.as_deref(), w.root.to_str(), "the answer says it");
+            assert_eq!(w.bind("claude", &child, "chat").await.reads, None, "once");
+            assert_eq!(
+                w.bind("claude", &other, "chat").await.reads,
+                None,
+                "a repository that no project folder holds"
+            );
+            assert_eq!(w.bind("claude", &w.root, "chat").await.reads, None);
+
+            let seen = |text: String| {
+                let v: Value = serde_json::from_str(&text).unwrap();
+                let mut ids: Vec<String> = v["plans"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| p["id"].as_str().unwrap().to_owned())
+                    .collect();
+                ids.sort();
+                ids
+            };
+            let of = |mut ids: Vec<String>| {
+                ids.sort();
+                ids
+            };
+            let in_child = w.attach(b, &child).await;
+            let got = seen(
+                w.tool(&in_child.who, "work_status", json!({}))
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(
+                got,
+                of(vec![around.clone(), inside.clone()]),
+                "not {beside}"
+            );
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
 }
 
 // ---- Task 10: the role at attach, the bound table, scope and actor ----
@@ -1344,7 +1406,7 @@ async fn entity_by(
                 EntityNew {
                     id,
                     kind,
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some("t".into()),
                     status: Some("active".into()),
                     body: None,
@@ -1480,7 +1542,7 @@ fn bind_refuses_a_binding_another_writer_made() {
                         urdr::graph::entity::EntityNew {
                             id: bid,
                             kind: "binding".into(),
-                            project: None,
+                            home: Home::found(None, "a fixture"),
                             title: None,
                             status: Some("active".into()),
                             body: None,
@@ -2250,7 +2312,7 @@ fn a_bound_outside_agent_reaches_the_debugger_and_an_unattached_id_does_not() {
                 )
                 .await
                 .unwrap_err();
-            assert!(probe.contains("needs the user's yes"), "{probe}");
+            assert!(probe.message.contains("needs the user's yes"), "{probe}");
             let gone =
                 w.f.tool_hub
                     .debug(
@@ -2260,7 +2322,7 @@ fn a_bound_outside_agent_reaches_the_debugger_and_an_unattached_id_does_not() {
                     )
                     .await
                     .unwrap_err();
-            assert!(gone.contains(NOT_BOUND), "{gone}");
+            assert!(gone.message.contains(NOT_BOUND), "{gone}");
             w.f.end_now().await;
         })
     })
@@ -2338,7 +2400,7 @@ fn a_conflict_tool_refuses_an_outside_id_no_bridge_holds() {
                     .proposal("record:none".into(), None, Some(id))
                     .await
                     .unwrap_err();
-            assert!(!own.contains(NOT_BOUND), "a bound agent: {own}");
+            assert!(!own.message.contains(NOT_BOUND), "a bound agent: {own}");
             let gone =
                 w.f.tool_hub
                     .proposal(
@@ -2348,7 +2410,7 @@ fn a_conflict_tool_refuses_an_outside_id_no_bridge_holds() {
                     )
                     .await
                     .unwrap_err();
-            assert!(gone.contains(NOT_BOUND), "{gone}");
+            assert!(gone.message.contains(NOT_BOUND), "{gone}");
             w.f.end_now().await;
         })
     })
@@ -2453,7 +2515,11 @@ impl World {
         op: &'static str,
         args: Value,
     ) -> Result<String, String> {
-        self.f.tool_hub.manager(id, op, args).await
+        self.f
+            .tool_hub
+            .manager(id, op, args)
+            .await
+            .map_err(|f| f.message)
     }
 }
 

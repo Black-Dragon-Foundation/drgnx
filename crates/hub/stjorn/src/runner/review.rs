@@ -2053,7 +2053,7 @@ async fn act(
             front
                 .writer()
                 .write(caller, "job/card", move |tx| {
-                    norn::write::evidence::record(tx, &e, None).map(|_| ())
+                    norn::write::evidence::record(tx, &e).map(|_| ())
                 })
                 .await
                 .map_err(fail)?;

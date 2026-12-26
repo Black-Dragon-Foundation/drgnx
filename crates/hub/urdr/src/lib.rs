@@ -8,10 +8,13 @@
 //! [`graph`] is the graph store of `work.db` schema 7 (docs/develop/store.md). The graph layer is generic: kinds, link
 //! names and policy are the caller's.
 
+mod cuts;
 pub mod disk;
 pub mod graph;
 mod keeper;
 mod lease;
+#[cfg(test)]
+mod log_tests;
 mod migrate;
 mod open;
 pub mod outbox;
@@ -20,6 +23,7 @@ pub mod pressure;
 pub mod readers;
 mod reopen;
 pub mod req;
+mod running;
 pub mod schema;
 mod serve;
 pub mod sql;
@@ -52,7 +56,7 @@ pub use rusqlite::{Connection, Row, Transaction, params_from_iter};
 pub use saman::owner::Stopper;
 pub use schema::Schema;
 pub use state::StoreState;
-pub use thread::{Handle, Lane, QUEUE, READERS, Store};
+pub use thread::{Handle, Lane, QUEUE, READERS, Store, Version};
 pub use writes::{OnAcks, OnFail, OpenOutcome, OpenRule, Seq, Writes};
 
 pub type Result<T> = std::result::Result<T, Error>;

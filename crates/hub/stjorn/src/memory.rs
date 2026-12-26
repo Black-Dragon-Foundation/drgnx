@@ -8,6 +8,7 @@
 //! - Recall, the brief and the check with a recall set need Hrafn: they go through [`verk::Hub::memory_op`].
 
 use std::path::{Path, PathBuf};
+use urdr::graph::entity::Home;
 
 use norn::store::CoordError;
 use norn::write::memory::{self as mem, Authority};
@@ -32,7 +33,7 @@ fn refused(message: impl ToString) -> Error {
 /// A store error as the wire's: a refusal says its words.
 fn wire(e: CoordError) -> Error {
     match e {
-        CoordError::Refused(m) => refused(m),
+        CoordError::Refused(m) | CoordError::Missing(m) | CoordError::Conflict(m) => refused(m),
         e => fail(e),
     }
 }
@@ -99,6 +100,18 @@ fn made_text(
     })
 }
 
+fn digest(of: &impl std::hash::Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    of.hash(&mut h);
+    h.finish()
+}
+
+/// The digest of the file at PATH; of nothing when there is none.
+async fn file_digest(path: &Path) -> u64 {
+    digest(&eitri::fs::read_to_string_async(path).await.ok())
+}
+
 /// `memory/write`.
 pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWritten, Error> {
     let db = &f.writer().db;
@@ -161,6 +174,19 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
             let root = org_root(f, Some(&path)).await?.map_err(refused)?;
             let kind = memories::mirror_kind_of(&root, &path)
                 .ok_or_else(|| refused("the file is no memory or research"))?;
+            // the same write sent again, its first answer late: told its outcome, as long as the file is as it was left
+            let request = digest(&(&content, &old, &new, replace_all));
+            let prior = f.records().hooked(&path);
+            if let Some((sent, after, saved)) = prior
+                && sent == request
+                && file_digest(&path).await == after
+            {
+                return Ok(MemoryWritten {
+                    id: None,
+                    state: None,
+                    saved: Some(format!("{saved}; it is written")),
+                });
+            }
             let at = path.clone();
             let text =
                 crate::clock::blocking(move |b| made_text(b, &at, content, old, new, replace_all))
@@ -183,14 +209,22 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
                 fields.source.words = None;
                 fields.source.actor = who.clone();
                 let name = fields.name.clone();
+                let (at, not_kept) = memories::header(&parsed.front);
                 db.write(meta, move |tx| {
                     let caller = norn::lifecycle::caller_of(tx);
-                    mem::write(tx, fields, None, &caller)?;
+                    let written = mem::write(tx, fields, None, &caller)?;
+                    if let Some(at) = at {
+                        mem::dated(tx, &written.id, &caller, at)?;
+                    }
                     Ok(())
                 })
                 .await
                 .map_err(wire)?;
-                format!("saved as memory {name}")
+                if not_kept.is_empty() {
+                    format!("saved as memory {name}")
+                } else {
+                    format!("saved as memory {name}; not kept: {}", not_kept.join(", "))
+                }
             } else {
                 let parsed = saga::research::parse_research(&text, &shown)
                     .map_err(|p| refused(p.first().map(ToString::to_string).unwrap_or_default()))?;
@@ -208,6 +242,9 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
                 .await
                 .map_err(villa_wire)?;
             f.tools().hub().notify();
+            let after = file_digest(&path).await;
+            f.records()
+                .set_hooked(path, (request, after, saved.clone()));
             Ok(MemoryWritten {
                 id: None,
                 state: None,
@@ -227,7 +264,7 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
                         norn::recorded::Record {
                             id: format!("note:boundary:{session}"),
                             kind: "note".into(),
-                            project: None,
+                            home: Home::HUB,
                             title: Some("a recap boundary".into()),
                             status: None,
                             body: None,

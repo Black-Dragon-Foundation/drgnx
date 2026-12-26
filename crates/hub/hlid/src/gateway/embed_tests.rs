@@ -11,6 +11,7 @@ use runstav::methods::gateway::ProviderConfig;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use urdr::graph::entity::Home;
 use urdr::graph::search::{Embedder, vec_stale};
 
 struct Mock {
@@ -136,7 +137,7 @@ async fn put(db: &CoordDb, id: &str, source: Option<&str>, title: &str, data: Va
             urdr::graph::entity::EntityNew {
                 id,
                 kind: "task".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some(title),
                 status: None,
                 body: None,

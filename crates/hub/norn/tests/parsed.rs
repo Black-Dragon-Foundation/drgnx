@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use urdr::graph::entity::Home;
 
 use norn::deny::DenyList;
 use norn::parsed::{self, DENIED, PutAnswer, PutParsed, Record};
@@ -670,7 +671,7 @@ fn updates_refuse_other_fields() {
                 EntityNew {
                     id,
                     kind: "step".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: Some("mine".into()),
                     status: Some("open".into()),
                     body: None,

@@ -5,6 +5,7 @@
 use proptest::prelude::*;
 use serde_json::json;
 use urdr::graph::Tx;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{EntityNew, Origin};
 
 use super::*;
@@ -32,7 +33,7 @@ fn new_record(id: &str, kind: &str, authority: Option<&str>) -> EntityNew {
     EntityNew {
         id: id.into(),
         kind: kind.into(),
-        project: None,
+        home: Home::found(None, "a fixture"),
         title: Some(id.into()),
         status: None,
         body: Some("a body".into()),

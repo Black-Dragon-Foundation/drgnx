@@ -6,10 +6,13 @@
 
 use norn::recorded::{self, Record};
 use norn::store::{CoordDb, CoordError, WTx};
-use runstav::methods::runners::{CheckEnded, CheckRole, StageEnded};
+use runstav::methods::runners::{CheckEnded, CheckRole, StageEnded, TestRow, TestVerdict, Verdict};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::path::Path;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, Changes, Origin};
+use urdr::graph::passed::{self, Passed};
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Class, TxMeta, compact::BATCH};
 
@@ -53,7 +56,7 @@ pub struct RunRecord {
     /// The command that replays it.
     pub replay: Option<String>,
     /// What else its source says of it (a recording's provenance, adapters, providers).
-    pub meta: Value,
+    pub meta: Option<Recording>,
 }
 
 fn coord(e: CoordError) -> villa::Error {
@@ -72,77 +75,136 @@ fn run_id(source: RunSource, key: &str) -> String {
     format!("run:rec-{hex}")
 }
 
-/// A stage as a run keeps it: name, verdict, test counts and duration.
-fn stage_json(s: &StageEnded) -> Value {
-    let mut o = Map::new();
-    o.insert("stage".into(), json!(s.stage));
-    o.insert(
-        "verdict".into(),
-        serde_json::to_value(s.verdict).unwrap_or(Value::Null),
-    );
-    if let Some((ran, failed)) = s.tests {
-        o.insert("tests".into(), json!([ran, failed]));
+/// A stage as a run keeps it: name, verdict, test counts, duration and its failed tests.
+#[derive(Serialize)]
+pub struct StageData {
+    pub stage: String,
+    pub verdict: Verdict,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tests: Option<(u32, u32)>,
+    pub duration_s: u64,
+    pub machine: String,
+    /// The tests that failed; the passed and skipped ones are kept apart, only while a task holds them
+    /// ([`passed_of`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<TestRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test_set: Option<String>,
+}
+
+/// The `data` of a `run` entity.
+#[derive(Serialize)]
+pub struct RunData {
+    pub source: String,
+    pub key: String,
+    pub started: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tree: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<StageData>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recording: Option<Recording>,
+}
+
+/// What a recording's manifest says of it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Recording {
+    pub provenance: Option<String>,
+    pub adapters: Option<Vec<Adapter>>,
+    pub providers: Option<Vec<String>>,
+}
+
+/// One agent adapter a recording saw.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Adapter {
+    pub name: Option<String>,
+    pub version: Option<String>,
+}
+
+fn stage_data(s: &StageEnded) -> StageData {
+    StageData {
+        stage: s.stage.clone(),
+        verdict: s.verdict,
+        tests: s.tests,
+        duration_s: s.ended.saturating_sub(s.started),
+        machine: s.machine.clone(),
+        rows: s
+            .rows
+            .iter()
+            .filter(|r| !matches!(r.verdict, TestVerdict::Pass | TestVerdict::Skip))
+            .cloned()
+            .collect(),
+        command: s.command.clone(),
+        filter: s.filter.clone(),
+        test_set: s.test_set.clone(),
     }
-    o.insert(
-        "duration_s".into(),
-        json!(s.ended.saturating_sub(s.started)),
-    );
-    o.insert("machine".into(), json!(s.machine));
-    if !s.rows.is_empty() {
-        o.insert(
-            "rows".into(),
-            serde_json::to_value(&s.rows).unwrap_or(Value::Null),
-        );
-    }
-    for (k, v) in [
-        ("command", &s.command),
-        ("filter", &s.filter),
-        ("test_set", &s.test_set),
-    ] {
-        if let Some(v) = v {
-            o.insert(k.into(), json!(v));
-        }
-    }
-    Value::Object(o)
+}
+
+/// The passed and skipped tests of STAGES, each with its stage's place.
+fn passed_of(stages: &[StageEnded]) -> Vec<Passed> {
+    stages
+        .iter()
+        .enumerate()
+        .flat_map(|(at, s)| {
+            let stage = i64::try_from(at).unwrap_or(i64::MAX);
+            s.rows.iter().filter_map(move |r| {
+                let skipped = match r.verdict {
+                    TestVerdict::Pass => false,
+                    TestVerdict::Skip => true,
+                    _ => return None,
+                };
+                Some(Passed {
+                    stage,
+                    name: r.name.clone(),
+                    skipped,
+                })
+            })
+        })
+        .collect()
 }
 
 /// The run's `data`.
 fn data_of(r: &RunRecord) -> Map<String, Value> {
-    let mut d = Map::new();
-    d.insert("source".into(), json!(r.source.word()));
-    d.insert("key".into(), json!(r.key));
-    d.insert("started".into(), json!(r.started));
-    for (k, v) in [
-        ("verdict", r.verdict.as_ref()),
-        ("tree", r.tree.as_ref()),
-        ("commit", r.commit.as_ref()),
-        ("worktree", r.worktree.as_ref()),
-        ("tag", r.tag.as_ref()),
-        ("replay", r.replay.as_ref()),
-    ] {
-        if let Some(v) = v {
-            d.insert(k.into(), json!(v));
-        }
+    let data = RunData {
+        source: r.source.word().to_owned(),
+        key: r.key.clone(),
+        started: r.started,
+        verdict: r.verdict.clone(),
+        tree: r.tree.clone(),
+        commit: r.commit.clone(),
+        worktree: r.worktree.clone(),
+        tag: r.tag.clone(),
+        replay: r.replay.clone(),
+        ended: r.ended,
+        cost_usd: r.cost_usd,
+        stages: r.stages.iter().map(stage_data).collect(),
+        artifacts: r.artifacts.clone(),
+        recording: r.meta.clone(),
+    };
+    match serde_json::to_value(data) {
+        Ok(Value::Object(m)) => m,
+        _ => unreachable!("a struct of plain values is an object"),
     }
-    if let Some(e) = r.ended {
-        d.insert("ended".into(), json!(e));
-    }
-    if let Some(c) = r.cost_usd {
-        d.insert("cost_usd".into(), json!(c));
-    }
-    if !r.stages.is_empty() {
-        d.insert(
-            "stages".into(),
-            Value::Array(r.stages.iter().map(stage_json).collect()),
-        );
-    }
-    if !r.artifacts.is_empty() {
-        d.insert("artifacts".into(), json!(r.artifacts));
-    }
-    if !r.meta.is_null() {
-        d.insert("recording".into(), r.meta.clone());
-    }
-    d
 }
 
 /// What a run already in the graph keeps over a new write of it: a recording that is gone stays gone, and stages that
@@ -235,7 +297,24 @@ pub async fn look(db: &CoordDb, r: &RunRecord) -> villa::Result<Seen> {
         }
         None => None,
     };
+    // a run that names no project is of its worktree's
+    let project = match (project, &r.worktree) {
+        (None, Some(wt)) => worktree_project(db, Path::new(wt)).await?,
+        (known, _) => known,
+    };
     Ok(Seen { old, ends, project })
+}
+
+/// The project of the worktree WT; none for one that is gone (nothing is made for a folder that is not there).
+async fn worktree_project(db: &CoordDb, wt: &Path) -> villa::Result<Option<i64>> {
+    let at = wt.to_path_buf();
+    let there = crate::clock::blocking(move |b| eitri::fs::metadata(b, &at).is_ok())
+        .await
+        .map_err(|e| villa::Error::internal(e.to_string()))?;
+    if !there {
+        return Ok(None);
+    }
+    Ok(norn::project::folder::repo_of(db, wt).await?.map(|f| f.n))
 }
 
 /// Write R as it was SEEN (nothing when the graph already holds it): its id.
@@ -260,6 +339,7 @@ pub async fn write(db: &CoordDb, r: &RunRecord, seen: Seen) -> villa::Result<Str
         r.title.clone(),
         ends.into_iter().map(|(n, _)| n).collect::<Vec<_>>(),
     );
+    let kept = passed_of(&r.stages);
     db.write(hub(), move |tx| {
         // the run may have been made since it was looked at (a second delivery of the same end): the writer is
         // serial, so what is there now decides between creating and updating
@@ -268,6 +348,7 @@ pub async fn write(db: &CoordDb, r: &RunRecord, seen: Seen) -> villa::Result<Str
         for end in ends {
             recorded::link(tx, n, "ran_for", end, Origin::Recorded, None)?;
         }
+        passed::set(tx, n, &kept)?;
         Ok(())
     })
     .await
@@ -285,12 +366,18 @@ fn put(
     old: Option<&entity::Ent>,
 ) -> Result<i64, CoordError> {
     let Some(e) = old else {
+        // a run that names no project is of its worktree's folder
+        let home = match (project, data.get("worktree").and_then(Value::as_str)) {
+            (Some(n), _) => Home::project(n),
+            (None, Some(wt)) => norn::project::home_at(tx.sql(), Path::new(wt))?,
+            (None, None) => norn::project::home_of_writer(tx),
+        };
         return Ok(recorded::create(
             tx,
             Record {
                 id: id.into(),
                 kind: "run".into(),
-                project,
+                home,
                 title: Some(title.into()),
                 status: Some("done".into()),
                 body: None,
@@ -350,14 +437,14 @@ pub fn run_of(e: &CheckEnded) -> Option<RunRecord> {
         artifacts: e.artifacts.clone(),
         cost_usd: None,
         replay: None,
-        meta: Value::Null,
+        meta: None,
     })
 }
 
 /// The run ID with data DATA as a process gate reads it ([`vordr::process::RunView`]): its tree, whether every stage
 /// passed, each stage's tests by name, and the mutation it is the run of (a tag `mut:m34`). None for a run with no
 /// tree (a recording) or with no stages.
-pub fn run_view_of(id: &str, data: &Value) -> Option<vordr::process::RunView> {
+pub fn run_view_of(id: &str, data: &Value, passed: &[Passed]) -> Option<vordr::process::RunView> {
     use forseti::{Row, RowClass};
     use vordr::process::{RunView, StageVerdict, StageView};
     let tree = data.get("tree")?.as_str()?.to_owned();
@@ -365,14 +452,15 @@ pub fn run_view_of(id: &str, data: &Value) -> Option<vordr::process::RunView> {
         .get("stages")?
         .as_array()?
         .iter()
-        .filter_map(|s| {
+        .enumerate()
+        .filter_map(|(at, s)| {
             let verdict = match s.get("verdict")?.as_str()? {
                 "pass" => StageVerdict::Pass,
                 "fail" => StageVerdict::Fail,
                 "infra" => StageVerdict::Infra,
                 _ => StageVerdict::Stopped,
             };
-            let rows = s
+            let failed: Vec<Row> = s
                 .get("rows")
                 .and_then(Value::as_array)
                 .map(|a| {
@@ -389,6 +477,20 @@ pub fn run_view_of(id: &str, data: &Value) -> Option<vordr::process::RunView> {
                         .collect()
                 })
                 .unwrap_or_default();
+            // the passed and skipped ones are not in the data ([`urdr::graph::passed`])
+            let at = i64::try_from(at).ok()?;
+            let rows: Vec<Row> = passed
+                .iter()
+                .filter(|p| p.stage == at)
+                .map(|p| {
+                    if p.skipped {
+                        Row::skip(&p.name)
+                    } else {
+                        Row::pass(&p.name)
+                    }
+                })
+                .chain(failed)
+                .collect();
             let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_owned);
             let tests = s.get("tests").and_then(Value::as_array).and_then(|t| {
                 Some((
@@ -504,12 +606,14 @@ pub fn from_manifest(dir: &Path, m: &Value) -> villa::Result<Option<RunRecord>> 
         artifacts: Vec::new(),
         cost_usd,
         replay: Some(format!("DRGNX_REPLAY={} ratatoskr serve", dir.display())),
-        meta: json!({
-            "provenance": m.get("provenance").cloned().unwrap_or(Value::Null),
-            "adapters": m.get("adapters").cloned().unwrap_or(Value::Null),
-            "providers": m.get("providers").cloned().unwrap_or(Value::Null),
-        }),
+        meta: Some(recording_of(m)?),
     }))
+}
+
+/// The manifest M's provenance, adapters and providers.
+fn recording_of(m: &Value) -> villa::Result<Recording> {
+    serde_json::from_value(m.clone())
+        .map_err(|e| villa::Error::invalid(format!("a recording's manifest: {e}")))
 }
 
 /// The recording KEY's folder is gone: its run stays, with its replay marked gone.  True when it changed.
@@ -542,6 +646,16 @@ pub async fn mark_gone(db: &CoordDb, key: &str) -> villa::Result<bool> {
 /// Drop the stages of the runs that ended more than OLDER_THAN_DAYS days ago (the run, its verdict and its links
 /// stay), in batches of [`BATCH`] runs, one writer request each; how many runs lost their stages.
 pub async fn compact_runs(db: &CoordDb, older_than_days: u32) -> villa::Result<u64> {
+    // the names of the passed tests of a run that no open task holds go at once, whatever its age
+    if db
+        .read(|c| Ok(passed::any_unheld(c)?))
+        .await
+        .map_err(coord)?
+    {
+        db.write(hub(), |tx| Ok(passed::drop_unheld(tx)?))
+            .await
+            .map_err(coord)?;
+    }
     let cutoff =
         (crate::clock::wall_secs() as u64).saturating_sub(u64::from(older_than_days) * 86_400);
     let mut done = 0;

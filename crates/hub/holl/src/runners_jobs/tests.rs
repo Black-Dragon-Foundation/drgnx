@@ -176,7 +176,8 @@ fn with_no_service_no_answer_is_taken_for_no_job() {
         assert!(jobs.moved("1").await.is_err(), "moved");
         assert!(jobs.evidence_of("1", "t").await.is_err(), "evidence_of");
         assert!(jobs.meta("1").await.is_err(), "meta");
-        assert!(jobs.list(None, true).await.is_err(), "list");
+        assert!(jobs.live().await.is_err(), "live");
+        assert!(jobs.ended(None).await.is_err(), "ended");
         assert!(
             jobs.log_head("1").await.contains("jobs service"),
             "log_head"
@@ -290,6 +291,19 @@ fn a_start_whose_link_ends_is_asked_again_when_the_service_is_back() {
         let seen = saman::lock(&double.seen).clone();
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[0].1["req"], seen[1].1["req"]);
+        tree.stop(&saman::Cancel::new()).await;
+    });
+}
+
+// a link that has ended takes no call, also before the service's own task has read its end: a start that lost its answer
+// would else go out again on the same link
+#[test]
+fn a_link_that_has_ended_takes_no_call() {
+    crate::clock::on_virtual(async {
+        let double = Double::new(link_ends_then_started);
+        let (services, tree) = with(&double).await;
+        assert!(services.takes_calls(Service::Runners));
+        assert!(!services.takes_calls_after_end(Service::Runners));
         tree.stop(&saman::Cancel::new()).await;
     });
 }

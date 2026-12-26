@@ -14,6 +14,7 @@
 
 use crate::fleet_real_path::{OnR1, cli, git, hub_log, on_a_runner_in, on_r1};
 use crate::support::Root;
+use sleipnir::sync::outputs::LEND_FILE;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -37,7 +38,7 @@ fn fixture(b: &saman::Blocking, name: &str) -> PathBuf {
 }
 
 /// FILE of the clone WT with FROM replaced by TO (FROM must be there), committed.
-fn edit(b: &saman::Blocking, wt: &Path, file: &str, from: &str, to: &str) {
+pub(crate) fn edit(b: &saman::Blocking, wt: &Path, file: &str, from: &str, to: &str) {
     let p = wt.join(file);
     let s = eitri::fs::read_to_string(b, &p).unwrap();
     assert!(s.contains(from), "{file} has {from:?}");
@@ -60,18 +61,26 @@ fn walk(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
 }
 
 /// A fixture as a project of the hub that has `r1`.
-struct Project {
-    on: OnR1,
+pub(crate) struct Project {
+    pub(crate) on: OnR1,
     name: String,
-    wt: PathBuf,
+    pub(crate) wt: PathBuf,
 }
 
 /// The hub with `r1`, and a clone of fixture NAME registered with it as `fixture-NAME`, whose toolchain is the image that
 /// the stage loaded into `r1`.
-fn project(b: &saman::Blocking, name: &str) -> Project {
+pub(crate) fn project(b: &saman::Blocking, name: &str) -> Project {
     let mut root = Root::new(b);
     root.hung_after = HUNG_AFTER;
     let on = on_a_runner_in(b, root);
+    // the pressure files of `r1` are the host's: a quiet machine with room, whatever else runs there
+    on_r1(
+        b,
+        &format!(
+            r#"printf %s '{{"disk_free_gb": 500, "disk_total_gb": 1000}}' > {}/test-machine.json"#,
+            on.runner_root
+        ),
+    );
     let stable = raun::fixture::stable(b, name, &fixture(b, name))
         .unwrap_or_else(|e| panic!("{name}: its stable repository: {e}"));
     let wt = on.root.dir.path().join(format!("fixture-{name}"));
@@ -99,13 +108,33 @@ fn project(b: &saman::Blocking, name: &str) -> Project {
 }
 
 impl Project {
-    fn cli(&self, b: &saman::Blocking, args: &[&str]) -> (i32, String) {
+    pub(crate) fn cli(&self, b: &saman::Blocking, args: &[&str]) -> (i32, String) {
         cli(b, &self.on.root, &self.on.bin, &self.wt, args)
+    }
+
+    /// What the output folder of JOB's last attempt started from, by the attempt's own record on `r1`: the build, how many
+    /// files differ, and the count of its parts.
+    pub(crate) fn start_of(
+        &self,
+        b: &saman::Blocking,
+        job: &str,
+    ) -> (Option<String>, Option<u64>, u64) {
+        let at = format!("{}/jobs/{job}.*/{LEND_FILE}", self.on.runner_root);
+        let text = on_r1(b, &format!("cat $(ls -d {at} | sort -V | tail -1)"));
+        let lend: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let start = &lend["outputs"][0];
+        (
+            start["from"]["job"].as_str().map(String::from),
+            start["distance"].as_u64(),
+            start["parts"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{job} has no start: {text}")),
+        )
     }
 
     /// `jobs check WT` with no words (the default pipeline) to its end: its exit status, the lines of the results in
     /// `summary.txt`, and all that the check left, for a failure's words.
-    fn check(&self, b: &saman::Blocking, tag: &str) -> (i32, Vec<String>, String) {
+    pub(crate) fn check(&self, b: &saman::Blocking, tag: &str) -> (i32, Vec<String>, String) {
         let (out, rc, mut all) = self.on.try_check(b, &self.wt, tag, &["--role", "gate"]);
         for file in walk(b, &out) {
             let text = eitri::fs::read_to_string(b, &file).unwrap_or_default();
@@ -131,8 +160,18 @@ impl Project {
 
     /// `jobs check WT --json` (no words): each stage of the check it started, with the job that answers it. A stage whose
     /// tree has a pass is answered by that pass's job, so a check whose every job is an earlier check's runs nothing.
-    fn started(&self, b: &saman::Blocking, tag: &str) -> Vec<(String, String)> {
-        let wt = self.wt.to_str().unwrap();
+    pub(crate) fn started(&self, b: &saman::Blocking, tag: &str) -> Vec<(String, String)> {
+        self.started_at(b, &self.wt, tag)
+    }
+
+    /// [`Project::started`] on WT, a worktree of the same repository.
+    pub(crate) fn started_at(
+        &self,
+        b: &saman::Blocking,
+        wt: &Path,
+        tag: &str,
+    ) -> Vec<(String, String)> {
+        let wt = wt.to_str().unwrap();
         let tag = format!("tag={tag}");
         let (rc, text) = self.cli(b, &["jobs", "check", wt, &tag, "--role", "gate", "--json"]);
         assert_eq!(rc, 0, "{}: {text}", self.name);
@@ -234,6 +273,44 @@ fn fleet_fixture_project_end_to_end_cmake() {
 #[ignore = "fleet"]
 fn fleet_fixture_project_end_to_end_zig() {
     end_to_end("zig", "src/main.zig", "//");
+}
+
+/// [D] (the desktop, 2026-12-24: test stages compiled the workspace again, beside their build) A test stage starts from the
+/// result of its own build and compiles nothing: with the real hub, a real `serve`, podman's mounts and cargo. The second
+/// check has one changed crate, so its build is a second part over the first, and the tests run over both.
+#[test]
+#[ignore = "fleet"]
+fn fleet_fixture_a_test_stage_starts_from_its_build_and_compiles_nothing() {
+    saman::entry(|b| {
+        let p = project(b, "rust");
+        let (mut builds, mut all_jobs) = (vec![], vec![]);
+        for (tag, parts) in [("from1", 1), ("from2", 2)] {
+            let jobs = p.started(b, tag);
+            let (rc, results, all) = p.check(b, &format!("{tag}-end"));
+            assert_eq!(rc, 0, "{results:?}\n{all}");
+            let job = |stage: &str| &jobs.iter().find(|(s, _)| s == stage).unwrap().1;
+            let build = job("build").clone();
+            let start = p.start_of(b, job("test"));
+            assert_eq!(start, (Some(build.clone()), Some(0), parts), "{tag}: {all}");
+            let (_, log) = p.cli(b, &["jobs", "log", job("test")]);
+            assert!(log.contains("tests run"), "{tag}: the tests ran: {log}");
+            for word in ["Compiling", "Dirty", "drgnx: not fresh"] {
+                assert!(!log.contains(word), "{tag}: the test stage compiled: {log}");
+            }
+            builds.push(build);
+            all_jobs.extend(jobs);
+            edit(b, &p.wt, "crates/a/src/lib.rs", "\n", "\n// changed\n");
+        }
+        // the second build is warm from the first one, not from the lint that ended after it
+        let first = Some(builds[0].clone());
+        assert_eq!(
+            p.start_of(b, &builds[1]),
+            (first, Some(1), 1),
+            "{all_jobs:?}"
+        );
+        p.on.end(b);
+    })
+    .unwrap();
 }
 
 /// Task 37: `FIXTURE_RED=1` in the test stage's `env` makes the fixture's own red test fail: the check exits 1 with

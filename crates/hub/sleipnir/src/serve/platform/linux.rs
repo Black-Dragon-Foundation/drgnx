@@ -1037,6 +1037,15 @@ impl Platform for LinuxPlatform {
         unallocated(b, Path::new("/sys/fs/btrfs"), name)
     }
 
+    fn volumes(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        items: &[(String, PathBuf)],
+    ) -> Vec<forseti::disk::real::Volume> {
+        crate::sync::fs::volumes(b, root, items)
+    }
+
     fn fs_readings(&self, b: &saman::Blocking, roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
         let mut out = crate::sync::fs::machine_readings(b, roots);
         // the runner folder's file system, by what it can do (a real clone and a real mount), never by its name

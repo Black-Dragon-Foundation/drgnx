@@ -86,7 +86,7 @@ impl Changes {
 }
 
 /// The payload of effect E as a T; one that does not decode is said and not carried out.
-fn effect_of<T: for<'de> Deserialize<'de>>(e: &urdr::outbox::Effect) -> Option<T> {
+pub(super) fn effect_of<T: for<'de> Deserialize<'de>>(e: &urdr::outbox::Effect) -> Option<T> {
     decode(&e.payload)
         .inspect_err(|why| {
             super::rows::BadRow {
@@ -285,8 +285,11 @@ impl Store {
         let effects = start
             .again
             .iter()
-            // a check's end and a job's end for the work graph are the job layer's to tell, not effects of a job
-            .filter(|e| e.kind != super::check::TOLD && e.kind != WORK_END)
+            // a check's end, a job's end for the work graph and an owed end are the job layer's to tell, not effects of a
+            // job
+            .filter(|e| {
+                ![super::check::TOLD, WORK_END, super::owed::END_OWED].contains(&e.kind.as_str())
+            })
             .filter_map(effect_of::<(String, Effect)>)
             .collect();
         let lost = start

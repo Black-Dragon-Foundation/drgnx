@@ -2,6 +2,49 @@
 //! sweep; and the view that answers a query about a tree. How old a tree's rows are is its record's to say (`track`).
 
 use super::*;
+use crate::search::parts;
+
+/// The tree of ROWS that goes for another: the least recently used one that no query uses now. None: each is in use, and the
+/// cap is passed until the next opening.
+fn least_used(rows: &[hrafn::TreeRow], in_use: impl Fn(&str) -> bool) -> Option<&hrafn::TreeRow> {
+    rows.iter()
+        .filter(|r| !in_use(&r.key))
+        .min_by_key(|r| (r.last_used, r.id))
+}
+
+/// Who makes the first rows of a worktree that is being opened ([`Inner::open_soon`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum First {
+    /// The opening makes them when there are none. Rows of an earlier run of the hub are the question's to check.
+    Seed,
+    /// The opening makes them, and checks the rows of an earlier run: no question follows that would do it.
+    Rows,
+}
+
+/// The worktree KEY is being opened, until this goes ([`Inner::open_soon`]).
+struct Opening {
+    inner: Arc<Inner>,
+    key: String,
+}
+
+impl Opening {
+    /// None: KEY is being opened already.
+    fn begin(inner: &Arc<Inner>, key: &str) -> Option<Opening> {
+        saman::lock(&inner.opening)
+            .insert(key.to_string())
+            .then(|| Opening {
+                inner: inner.clone(),
+                key: key.to_string(),
+            })
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        saman::lock(&self.inner.opening).remove(&self.key);
+        self.inner.idle.send_modify(|n| *n += 1);
+    }
+}
 
 impl Inner {
     pub(super) fn live<R>(&self, t: hrafn::TreeId, f: impl FnOnce(&mut Live) -> R) -> R {
@@ -16,9 +59,74 @@ impl Inner {
         }
     }
 
+    /// The registered tree of SPEC and DOOR; none when it is not registered so. It writes nothing.
+    pub(super) async fn registered(
+        &self,
+        spec: &hrafn::TreeSpec,
+        door: hrafn::DoorKind,
+    ) -> Result<Option<hrafn::TreeId>, ProjectError> {
+        let rows = self.store.trees().await?;
+        Ok(rows
+            .into_iter()
+            .find(|r| {
+                r.key == spec.key
+                    && Path::new(&r.root) == spec.root
+                    && Path::new(&r.git_dir) == spec.gitdir
+                    && r.door == door
+            })
+            .map(|r| r.id))
+    }
+
+    /// Whether the worktree KEY is being opened, or its use is being noted.
+    pub(super) fn is_opening(&self, key: &str) -> bool {
+        saman::lock(&self.opening).contains(key)
+    }
+
+    /// The tree of SPEC opened ([`open_tree`](Self::open_tree)) as a job of its own, one at a time for each tree: the store's
+    /// writer can be behind a pass, and the watch walks the tree. Then its first rows are started, as FIRST says. For a tree
+    /// that is open already it notes the use.
+    pub(super) fn open_soon(
+        self: &Arc<Self>,
+        spec: hrafn::TreeSpec,
+        door: hrafn::DoorKind,
+        first: First,
+    ) {
+        let Some(opening) = Opening::begin(self, &spec.key) else {
+            return;
+        };
+        let me = self.clone();
+        self.job(clock::spawn("search:open", async move {
+            let _opening = opening;
+            let known = me.tracks.known(&spec.key);
+            let opened = async {
+                let t = me
+                    .open_tree(&spec.key, &spec.root, &spec.gitdir, door)
+                    .await?;
+                // after the join: what changes from here on is an event
+                let rows = me.store.trees().await?;
+                match rows.iter().find(|r| r.id == t).map(|r| r.stage) {
+                    Some(hrafn::TreeStage::Seeding(_)) => {
+                        me.start(t, &spec.key, Job::Seed);
+                    }
+                    Some(hrafn::TreeStage::Seeded) if !known && first == First::Rows => {
+                        me.start(t, &spec.key, Job::Check);
+                    }
+                    _ => {}
+                }
+                Ok::<_, ProjectError>(())
+            };
+            if let Err(e) = opened.await {
+                tracing::warn!(
+                    "search: worktree {} was not opened: {e}",
+                    spec.root.display()
+                );
+            }
+        }));
+    }
+
     /// The tree KEY registered (evicting the least recently used tree past the resident cap), its use noted, its record open,
-    /// and its watch asked for once (again after a loss, or when the query that asked went away).
-    pub(super) async fn open_tree(
+    /// and its watch asked for once (again after a loss, or when the job that asked went away).
+    async fn open_tree(
         self: &Arc<Self>,
         key: &str,
         root: &Path,
@@ -32,7 +140,7 @@ impl Inner {
             {
                 break;
             }
-            let Some(lru) = rows.iter().min_by_key(|r| (r.last_used, r.id)) else {
+            let Some(lru) = least_used(&rows, |key| self.is_opening(key)) else {
                 break;
             };
             // one that was used meanwhile stays: another is the least recently used now
@@ -76,6 +184,7 @@ impl Inner {
             gitdir: git_dir.to_path_buf(),
         };
         let add = |w: Arc<hrafn::ProjectWatch>, spec: hrafn::TreeSpec| async move {
+            // it walks the tree, so a query never waits for it (`open_soon`)
             clock::blocking(move |b| w.add_tree(b, spec))
                 .await
                 .unwrap_or_else(|e| Err(hrafn::AddError::Other(e.to_string())))
@@ -157,12 +266,16 @@ impl Inner {
         // not under a seed or check of it, nor under a base batch
         let (me, r) = (self.clone(), r.clone());
         self.tier1
-            .run(async move { me.dropped_tree(&r).await })
+            .run(self.in_turn(async move { me.dropped_tree(&r).await }))
             .await
             .map_err(io::Error::other)?
     }
 
     async fn dropped_tree(&self, r: &hrafn::TreeRow) -> Result<bool, ProjectError> {
+        // a query uses it now, and its note of that is on the way to the store
+        if self.is_opening(&r.key) {
+            return Ok(false);
+        }
         if !self.store.tree_drop(r).await? {
             return Ok(false);
         }
@@ -214,7 +327,9 @@ impl Inner {
             // after any base batch: a base change moves the trees in its own transaction
             let r = inner
                 .tier1
-                .run(async move { clock::blocking(move |_b| rt.block_on(i2.run(t, &j2))).await })
+                .run(inner.in_turn(async move {
+                    clock::blocking(move |_b| rt.block_on(i2.run(t, &j2))).await
+                }))
                 .await;
             let failed = match r {
                 Ok(Ok(Ok(()))) => None,
@@ -361,40 +476,70 @@ impl Project {
     /// from the base or its stored rows, with the lag named. TOUCHED: an agent's sandbox worked in the tree, so its git
     /// door is gix, never the CLI.
     ///
-    /// The order counts: the tree opens and joins the watch first, then the main checkout and the tree are proved together,
-    /// and one step takes the events of both after that.
+    /// The tree is opened, and its use noted, as a job of its own ([`Inner::open_soon`]): a query waits for it only when the
+    /// tree is not open yet, and then in the same short time. A tree that is not registered in that time answers from the
+    /// base, and the answer says that it is opened now.
+    ///
+    /// The order counts: the main checkout and the tree are proved together, and one step takes the events of both after
+    /// that. A tree that joins its watch later than that is listed again after the join.
     pub async fn view_for(&self, root: &Path, touched: bool) -> Result<ViewOf, ProjectError> {
+        // from here on: the query's waits all end at this one time
+        let patience = self.inner.patience();
         let (given, main) = (root.to_path_buf(), self.inner.base.clone());
-        let found = clock::blocking(move |b| tree_of(b, &given, &main))
+        let found = clock::blocking(move |b| tree_of(b, &given, &main));
+        let found = parts::part("checkout", found)
             .await
             .map_err(io::Error::other)??;
         let Some((given_root, given_git)) = found else {
             return self.base_view().await;
         };
-        // the key is of the paths as given: the watcher tags the tree's events with it. The overlay reads and watches the
-        // true names: `eitri` refuses a link in a path, and a watcher reports true names (macOS's temporary folders are under /var, a link to /private/var)
-        let key = crate::search::key::worktree_key(&given_root, &given_git);
-        let (troot, git_dir) = clock::blocking(move |b| {
-            Ok::<_, io::Error>((
-                eitri::fs::canonicalize(b, &given_root)?,
-                eitri::fs::canonicalize(b, &given_git)?,
-            ))
-        })
-        .await
-        .map_err(io::Error::other)??;
+        // the overlay reads and watches the true names: `eitri` refuses a link in a path, and a watcher reports true names
+        // (macOS's temporary folders are under /var, a link to /private/var)
+        let spec =
+            clock::blocking(move |b| crate::search::key::checkout(b, &given_root, &given_git))
+                .await
+                .map_err(io::Error::other)??;
+        let (key, troot) = (spec.key.clone(), spec.root.clone());
         let inner = &self.inner;
-        let t = inner
-            .open_tree(&key, &troot, &git_dir, hrafn::DoorKind::for_tree(touched))
-            .await?;
-        inner.join_main().await;
-        let (main_proved, tree_proved) =
-            tokio::join!(inner.proof(hrafn::MAIN_TREE), inner.proof(&key));
+        let door = hrafn::DoorKind::for_tree(touched);
+        // before the look at the store: from here on no drop takes the tree away
+        inner.open_soon(spec.clone(), door, First::Seed);
+        let mut registered = inner.registered(&spec, door).await?;
+        let mut main_proved = false;
+        if registered.is_none() || !inner.tracks.known(&key) {
+            // its first use, since it was made or since the hub began: a small checkout opens in the query's time. The main
+            // checkout proves its events in the same time: after an opening that takes all of it, none is left for a proof
+            inner.join_main_soon();
+            ((), main_proved) = tokio::join!(
+                parts::part("opening", inner.wait_opened(&key, patience)),
+                inner.proof(hrafn::MAIN_TREE, patience)
+            );
+            registered = inner.registered(&spec, door).await?;
+        }
+        let Some(t) = registered else {
+            let need = inner.tracks.need(hrafn::MAIN_TREE, main_proved);
+            let mut base = self.base_gated(need, patience).await?.1;
+            base.lags.push(hrafn::Lagging::of(hrafn::LagWhy::Seeding));
+            return Ok(ViewOf {
+                view: hrafn::View::Base,
+                worktree: Some(key),
+                root: self.inner.base.clone(),
+                checkout: troot,
+                state: Some(TreeState::Seeding(hrafn::SeedWhy::New)),
+                fresh: base,
+            });
+        };
+        inner.join_main_soon();
+        let (main_proved, tree_proved) = tokio::join!(
+            async { main_proved || inner.proof(hrafn::MAIN_TREE, patience).await },
+            inner.proof(&key, patience)
+        );
         let main_need = inner.tracks.need(hrafn::MAIN_TREE, main_proved);
         let tree_need = inner.tracks.need(&key, tree_proved);
         // the base is brought up to the checkout first: a tree's rows are a diff against it
-        let (_, base_fresh) = self.base_gated(main_need).await?;
+        let (_, base_fresh) = self.base_gated(main_need, patience).await?;
         let (state, fresh) = inner
-            .tree_gate(t, &key, &troot, base_fresh, tree_need)
+            .tree_gate(t, &key, &troot, base_fresh, tree_need, patience)
             .await?;
         let seeding = state.seeding();
         Ok(ViewOf {
@@ -407,8 +552,9 @@ impl Project {
             root: if seeding {
                 self.inner.base.clone()
             } else {
-                troot
+                troot.clone()
             },
+            checkout: troot,
             state: Some(state),
             fresh,
         })
@@ -516,5 +662,35 @@ impl Project {
     /// for [`TREE_IDLE`]. How many.
     pub async fn sweep_trees(&self) -> Result<u32, ProjectError> {
         self.inner.sweep().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (memory only).
+    use super::*;
+
+    /// A tree that a query uses stays, also when the store has not its use yet: the next one goes, and with none the cap is
+    /// passed.
+    #[test]
+    fn a_tree_in_use_is_not_the_one_that_goes() {
+        let row = |id: i64, last_used: i64| hrafn::TreeRow {
+            id: hrafn::TreeId(id),
+            key: format!("w{id}"),
+            root: String::new(),
+            git_dir: String::new(),
+            branch: None,
+            head: None,
+            seeded_from: None,
+            door: hrafn::DoorKind::for_tree(false),
+            stage: hrafn::TreeStage::Seeded,
+            last_used,
+            index_stat: None,
+        };
+        let rows = [row(1, 7), row(2, 3), row(3, 5)];
+        let goes = |used: &[&str]| least_used(&rows, |key| used.contains(&key)).map(|r| r.id.0);
+        assert_eq!(goes(&[]), Some(2));
+        assert_eq!(goes(&["w2"]), Some(3));
+        assert_eq!(goes(&["w1", "w2", "w3"]), None);
     }
 }

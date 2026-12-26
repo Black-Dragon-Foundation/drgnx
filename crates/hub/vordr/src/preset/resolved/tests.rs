@@ -170,6 +170,11 @@ fn rows() -> Vec<(&'static str, &'static str, Use)> {
             "used-report",
             Elsewhere("`prune = true`: crate::used"),
         ),
+        (
+            "top",
+            "fresh-only",
+            Elsewhere("a stage that may not compile: its runner"),
+        ),
         ("top", "fetch", Elsewhere("`deps`: crate::deps")),
         (
             "top",

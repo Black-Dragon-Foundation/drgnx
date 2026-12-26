@@ -20,9 +20,9 @@ pub enum Point {
     Mount,
 }
 
-/// What a stage keeps of its pooled output folder (`outputs-mode`): the folder it built in (`keep`, the default), or nothing
-/// (`scratch`): the stage reads the newest folder of its `outputs-share` as a disposable view, and the view is dropped at
-/// the job's end, whatever the verdict. A scratch stage owns no folder.
+/// What a stage leaves of its declared outputs (`outputs-mode`, an old key that is read for one more install): the result of
+/// its build (`keep`, the default), or nothing (`scratch`): it starts from the newest result of its `outputs-share`, and
+/// what it wrote goes at the job's end, whatever the verdict.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OutputsMode {

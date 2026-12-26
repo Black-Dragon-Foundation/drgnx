@@ -2,7 +2,7 @@
 //! adds the op's event. Times are the tx's (`tx.at()`).
 
 use serde_json::{Value, json};
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin, Update};
+use urdr::graph::entity::{self, Changes, Ent, EntityNew, Home, Origin, Update};
 use urdr::graph::link;
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Class, Tx, WriteError};
@@ -83,7 +83,8 @@ fn check_ver(tx: &mut Tx<'_>, e: &Ent, ver: i64) -> Result<Option<TaskAnswer>, W
 
 /// E as it is now.
 fn reload(tx: &Tx<'_>, e: &Ent) -> Result<Ent, WriteError> {
-    entity::by_n(tx.sql(), e.n)?.ok_or_else(|| refused(format!("no such task: {}", e.id)))
+    entity::by_n(tx.sql(), e.n)?
+        .ok_or_else(|| WriteError::Missing(format!("no such task: {}", e.id)))
 }
 
 /// The fence (storage §6.3): CALLER holds E's lease, LEASE is its epoch and it has not run out. `None` when it holds;
@@ -156,7 +157,7 @@ pub fn add_note(
         EntityNew {
             id: id.clone(),
             kind: "note".into(),
-            project: e.project,
+            home: Home::like(e),
             title: Some(runstav::text::one_line(&body, 80, false)),
             status: None,
             body: Some(body),
@@ -215,7 +216,7 @@ fn status_event(tx: &Tx<'_>, e: &Ent, s: &str) -> Result<Option<task::Event>, Wr
         other => {
             return Err(refused(format!(
                 "{other} is not set by an update: it says what the task waits on. Link its blocker \
-                 (task_write op=link kind=blocks), ask the user (ask_user), or write `**Status:** blocked — <a task, \
+                 (`work op=task_link` with kind=blocks), ask the user (ask_user), or write `**Status:** blocked — <a task, \
                  a merge or the user>` in its plan"
             )));
         }
@@ -362,7 +363,7 @@ fn session_entity(tx: &mut Tx<'_>, caller: &Caller) -> Result<Option<i64>, Write
         EntityNew {
             id,
             kind: "session".into(),
-            project: caller.project,
+            home: caller.home(),
             title: Some(sid.to_owned()),
             status: None,
             body: None,
@@ -459,7 +460,7 @@ pub fn create(tx: &mut Tx<'_>, caller: &Caller, t: NewTask) -> Result<TaskAnswer
         tx,
         task::Birth {
             id,
-            project: Some(project),
+            home: Home::project(project),
             title: Some(title),
             body,
             priority: t.priority,
@@ -902,7 +903,7 @@ pub fn split(
             tx,
             task::Birth {
                 id: part_id,
-                project: e.project,
+                home: Home::like(&e),
                 title: Some(title),
                 body: None,
                 priority: e.priority,
@@ -1085,7 +1086,7 @@ fn ends(
         if birth {
             let e = entity::by_id(tx.sql(), id)?
                 .filter(|e| e.retired_tx.is_none())
-                .ok_or_else(|| refused(format!("no such entity: {id}")))?;
+                .ok_or_else(|| WriteError::Missing(format!("no such entity: {id}")))?;
             Ok((e, true))
         } else {
             visible(tx, caller, id, "entity")

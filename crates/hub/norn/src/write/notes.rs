@@ -100,12 +100,12 @@ pub fn add(
     }
     let target = match tracker::visible(tx, caller, about, "entity") {
         Ok((e, _)) => e,
-        Err(WriteError::Refused(_)) if code => {
+        Err(WriteError::Missing(_)) if code => {
             // each kind named as a literal (skuld's `task_births` reads a row's kind)
             let symbol = EntityNew {
                 id: about.to_owned(),
                 kind: "symbol".into(),
-                project: caller.project,
+                home: caller.home(),
                 title: Some(about.to_owned()),
                 status: None,
                 body: None,
@@ -127,7 +127,7 @@ pub fn add(
                 },
             )?
         }
-        Err(WriteError::Refused(_)) => return Err(tracker::refused(about_refusal(about))),
+        Err(WriteError::Missing(_)) => return Err(WriteError::Missing(about_refusal(about))),
         Err(e) => return Err(e),
     };
     let id = tracker::new_id(tx, "note", caller.project)?;
@@ -136,7 +136,7 @@ pub fn add(
         EntityNew {
             id: id.clone(),
             kind: "note".into(),
-            project: caller.project,
+            home: caller.home(),
             title: Some(runstav::text::one_line(&body, 80, false)),
             status: None,
             body: Some(body),
@@ -160,7 +160,7 @@ mod tests {
     use super::*;
     use crate::store::tests::{db7, tx_of};
     use crate::write::decisions::held_check;
-    use urdr::graph::entity::{EntityNew, Origin};
+    use urdr::graph::entity::{EntityNew, Home, Origin};
 
     fn finding(tx: &mut crate::store::WTx<'_>, id: &str) {
         let project = tx.meta().project;
@@ -169,7 +169,7 @@ mod tests {
             EntityNew {
                 id: id.into(),
                 kind: "note".into(),
-                project,
+                home: Home::found(project, "a fixture"),
                 title: Some("t".into()),
                 status: None,
                 body: Some("b".into()),

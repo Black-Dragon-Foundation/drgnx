@@ -703,11 +703,7 @@ fn a_pass_asks_no_chain_whose_disk_is_saturated() {
             let mut slots = vec![slot(&p, &id, &[&main]).await];
             let cache = p.cache(&id).await.unwrap();
             // the cache judges again, and its WAL is far behind its checkpoint
-            let limits = Limits {
-                hold: Duration::ZERO,
-                ..Limits::DEFAULT
-            };
-            measured(&cache, Event::JudgeBy(limits)).await;
+            measured(&cache, Event::JudgeBy(Limits::DEFAULT)).await;
             measured(&cache, Event::Wal(80 << 20)).await;
             disk_is(&cache, true).await;
             let mut reads = 0;
@@ -717,7 +713,8 @@ fn a_pass_asks_no_chain_whose_disk_is_saturated() {
             assert!(out.slow && !out.filled, "{out:?}");
             assert!(main.embeds().is_empty(), "the source was asked");
             for _ in 0..80 {
-                measured(&cache, Event::Commit(Duration::from_millis(1))).await;
+                let took = Duration::from_millis(1);
+                measured(&cache, Event::Commit { took, bytes: 0 }).await;
             }
             measured(&cache, Event::Checkpointed(0)).await;
             disk_is(&cache, false).await;

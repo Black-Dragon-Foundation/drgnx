@@ -15,6 +15,7 @@ use runstav::wire::Error;
 use serde_json::json;
 use std::path::Path;
 use std::path::PathBuf;
+use urdr::graph::entity::Home;
 
 const FIVE: &str = "l1\nl2\nl3\nl4\nl5\n";
 const AGENT: &str = "A1\nl2\nl3\nl4\nl5\n";
@@ -164,7 +165,7 @@ impl Fx {
                     let e = |id: &str, kind: &str, data| urdr::graph::entity::EntityNew {
                         id: id.into(),
                         kind: kind.into(),
-                        project,
+                        home: Home::found(project, "a fixture"),
                         title: None,
                         status: None,
                         body: None,

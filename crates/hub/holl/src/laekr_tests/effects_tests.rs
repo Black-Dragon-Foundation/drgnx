@@ -10,6 +10,7 @@ use runstav::methods::history::Pushed;
 use serde_json::json;
 use starf::timeline::effects::*;
 use std::path::Path;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta, link};
 
@@ -133,7 +134,7 @@ async fn commit_entity(f: &Front, sha: &str, session: &str, store: &Path) -> i64
                 EntityNew {
                     id,
                     kind: "commit".into(),
-                    project,
+                    home: Home::found(project, "a fixture"),
                     title: None,
                     status: None,
                     body: None,
@@ -197,7 +198,7 @@ async fn made(f: &Front, sid: &str, tool: &str, id: &str, kind: &str) {
                 EntityNew {
                     id,
                     kind,
-                    project,
+                    home: Home::found(project, "a fixture"),
                     title: Some("t".into()),
                     status: None,
                     body: None,

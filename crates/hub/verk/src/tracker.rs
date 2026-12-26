@@ -6,6 +6,7 @@
 //! [`Authored`](norn::trust::Authored), so the author and the trust travel with it, and the text rendering fences
 //! untrusted text), `resource_link` items for the entities it names, and `_meta["dev.drgnx/notices"]`.
 
+use mimir::Fail;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -114,7 +115,7 @@ pub(super) trait RichTool: Send + Sync + 'static {
         coord: &'a Coord,
         who: &'a Identity,
         args: Self::Args,
-    ) -> BoxFuture<'a, Result<Answer, String>>;
+    ) -> BoxFuture<'a, Result<Answer, Fail>>;
 }
 
 struct Rich<T>(T);
@@ -158,9 +159,9 @@ impl<T: RichTool> Tool<Ctx> for Rich<T> {
             });
         }
         let mut rest = args.clone();
-        take_links(&mut rest).map_err(|message| ArgsError {
+        take_links(&mut rest).map_err(|fail| ArgsError {
             path: "links".into(),
-            message,
+            message: fail.message,
         })?;
         typed::<T::Args>().check(&rest)
     }
@@ -185,13 +186,11 @@ async fn run_checked<T: RichTool>(
     coord: &Coord,
     who: &Identity,
     args: Value,
-) -> Result<Answer, String> {
+) -> Result<Answer, Fail> {
     who.check()?;
     refuse_identity_args(&args, who)?;
     let who = super::guard::role_checked(coord, who, T::NAME).await?;
-    let args = typed::<T::Args>()
-        .decode(&args)
-        .map_err(|e| e.to_string())?;
+    let args = typed::<T::Args>().decode(&args).map_err(Fail::from)?;
     tool.run(coord, &who, args).await
 }
 
@@ -216,11 +215,11 @@ async fn unread(coord: &Coord, who: &Identity) -> u32 {
 
 /// Whether the caller asked for `resource_link` items (`links: true`), with the key taken out of ARGS so the typed
 /// decode never sees it.  They are opt-in: the rows are already in the answer's text and `structuredContent`.
-fn take_links(args: &mut Value) -> Result<bool, String> {
+fn take_links(args: &mut Value) -> Result<bool, Fail> {
     match args.as_object_mut().and_then(|o| o.remove("links")) {
         None | Some(Value::Null) => Ok(false),
         Some(Value::Bool(b)) => Ok(b),
-        Some(_) => Err("links is true or false".into()),
+        Some(_) => Err(Fail::args("links is true or false")),
     }
 }
 
@@ -247,8 +246,8 @@ async fn finish(coord: &Coord, who: &Identity, a: Answer, links: bool) -> ToolRe
 }
 
 /// A store error as the tool's error text.
-pub(super) fn err(e: CoordError) -> String {
-    e.to_string()
+pub(super) fn err(e: CoordError) -> Fail {
+    crate::fail::of_coord(e)
 }
 
 /// WHO as a store caller: the class and the actor from the identity, the project of the folder it works in
@@ -258,7 +257,7 @@ pub(super) async fn caller_of(
     coord: &Coord,
     who: &Identity,
     register: bool,
-) -> Result<Caller, String> {
+) -> Result<Caller, Fail> {
     who.check()?;
     if let Some(home) = who.home() {
         let home = home.to_path_buf();
@@ -275,8 +274,8 @@ pub(super) async fn caller_of(
                         project::resolve(b, &dir)
                     })
                     .await
-                    .map_err(|e| format!("the project of {}: {e}", home.display()))?
-                    .map_err(|e| format!("the project of {}: {e}", home.display()))?;
+                    .map_err(|e| Fail::failed(format!("the project of {}: {e}", home.display())))?
+                    .map_err(|e| Fail::failed(format!("the project of {}: {e}", home.display())))?;
                     saman::lock(coord.projects()).insert(home.clone(), p.clone());
                     p
                 }
@@ -508,13 +507,13 @@ impl<'a> Look<'a> {
 }
 
 /// The offset a `cursor` names (`o:N`); none is 0.
-pub(super) fn offset_of(cursor: &Option<String>) -> Result<usize, String> {
+pub(super) fn offset_of(cursor: &Option<String>) -> Result<usize, Fail> {
     match cursor.as_deref() {
         None => Ok(0),
         Some(c) => c
             .strip_prefix("o:")
             .and_then(|n| n.parse().ok())
-            .ok_or_else(|| format!("{c:?} is not a cursor from an earlier answer")),
+            .ok_or_else(|| Fail::args(format!("{c:?} is not a cursor from an earlier answer"))),
     }
 }
 
@@ -553,8 +552,8 @@ pub(super) fn header(key: &str, n: usize, next: Option<&str>) -> String {
 }
 
 /// The 4th field of a requiring op: its value, or what is missing.
-fn need<T>(v: Option<T>, field: &str, op: &str) -> Result<T, String> {
-    v.ok_or_else(|| format!("{op} needs {field}"))
+fn need<T>(v: Option<T>, field: &str, op: &str) -> Result<T, Fail> {
+    v.ok_or_else(|| Fail::args(format!("{op} needs {field}")))
 }
 
 // ------------------------------------------------------------------------------------------------------- task_read
@@ -597,12 +596,12 @@ impl RichTool for TaskRead {
         coord: &'a Coord,
         who: &'a Identity,
         args: TaskReadArgs,
-    ) -> BoxFuture<'a, Result<Answer, String>> {
+    ) -> BoxFuture<'a, Result<Answer, Fail>> {
         Box::pin(task_read(coord, who, args))
     }
 }
 
-async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Answer, String> {
+async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Answer, Fail> {
     let caller = caller_of(coord, who, false).await?;
     let now = coord.now();
     let offset = offset_of(&a.cursor)?;
@@ -612,7 +611,7 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
             let id = need(a.id, "id", "get")?;
             let include = a.include.unwrap_or_default();
             if let Some(bad) = include.iter().find(|i| !["links", "notes", "history"].contains(&i.as_str())) {
-                return Err(format!("include is links, notes or history, not {bad:?}"));
+                return Err(Fail::args(format!("include is links, notes or history, not {bad:?}")));
             }
             coord
                 .db()
@@ -677,7 +676,7 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
             })
             .await
             .map_err(err),
-        other => Err(format!("op is get, find, ready or mine, not {other:?}")),
+        other => Err(Fail::args(format!("op is get, find, ready or mine, not {other:?}"))),
     }
 }
 
@@ -708,9 +707,9 @@ fn get(
     id: &str,
     include: &[String],
     detail: bool,
-) -> Result<Result<Answer, String>, CoordError> {
+) -> Result<Result<Answer, Fail>, CoordError> {
     let look = Look::new(c, caller, now)?;
-    let no = || Err(format!("no such task: {id}"));
+    let no = || Err(Fail::not_found(format!("no such task: {id}")));
     let Some(e) = entity::by_id(c, id)?.filter(|e| e.retired_tx.is_none()) else {
         return Ok(no());
     };
@@ -780,9 +779,9 @@ fn get(
 
 /// The note E, in full, as `get` of its id answers it: `{note: {id, kind, about, body}}`; a note the caller may not
 /// read in full is no such task.
-fn note(look: &Look, e: &Ent) -> Result<Result<Answer, String>, CoordError> {
+fn note(look: &Look, e: &Ent) -> Result<Result<Answer, Fail>, CoordError> {
     if look.seen(e) != Seen::Full {
-        return Ok(Err(format!("no such task: {}", e.id)));
+        return Ok(Err(Fail::not_found(format!("no such task: {}", e.id))));
     }
     let about: Vec<String> = {
         let mut st = look.conn.prepare(&format!(
@@ -828,16 +827,16 @@ enum FindKind {
 }
 
 impl FindKind {
-    fn of(word: Option<&str>) -> Result<FindKind, String> {
+    fn of(word: Option<&str>) -> Result<FindKind, Fail> {
         match word {
             None | Some("task") => Ok(FindKind::Task),
             Some("plan") => Ok(FindKind::Plan),
             Some("spec") => Ok(FindKind::Spec),
             Some("decision") => Ok(FindKind::Decision),
             Some("run") => Ok(FindKind::Run),
-            Some(other) => Err(format!(
+            Some(other) => Err(Fail::args(format!(
                 "kind is task, plan, spec, decision or run, not {other:?}"
-            )),
+            ))),
         }
     }
 
@@ -1012,7 +1011,7 @@ fn valid_req(req: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-fn task_op(a: TaskWriteArgs) -> Result<TaskOp, String> {
+fn task_op(a: TaskWriteArgs) -> Result<TaskOp, Fail> {
     let op = a.op.clone();
     let op = op.as_str();
     let id = || need(a.id.clone(), "id", op);
@@ -1077,7 +1076,9 @@ fn task_op(a: TaskWriteArgs) -> Result<TaskOp, String> {
                 && let Some(w) = a.wait.as_deref()
             {
                 if kind != "blocks" {
-                    return Err(format!("wait goes with kind=blocks, not {kind}"));
+                    return Err(Fail::args(format!(
+                        "wait goes with kind=blocks, not {kind}"
+                    )));
                 }
                 let wait = match w {
                     "landed" => norn::tracker::Wait::Landed,
@@ -1100,9 +1101,9 @@ fn task_op(a: TaskWriteArgs) -> Result<TaskOp, String> {
             tracker: a.tracker,
         },
         other => {
-            return Err(format!(
+            return Err(Fail::args(format!(
                 "op is create, update, claim, heartbeat, release, handoff, reassign, split, complete, link, unlink, label or tools, not {other:?}"
-            ));
+            )));
         }
     })
 }
@@ -1119,7 +1120,7 @@ impl RichTool for TaskWrite {
         coord: &'a Coord,
         who: &'a Identity,
         args: TaskWriteArgs,
-    ) -> BoxFuture<'a, Result<Answer, String>> {
+    ) -> BoxFuture<'a, Result<Answer, Fail>> {
         Box::pin(task_write(coord, who, args))
     }
 }
@@ -1229,20 +1230,23 @@ fn task_answer(a: &TaskAnswer, caller: &Caller, tx: i64, project: Option<String>
     }
 }
 
-async fn task_write(coord: &Coord, who: &Identity, a: TaskWriteArgs) -> Result<Answer, String> {
+async fn task_write(coord: &Coord, who: &Identity, a: TaskWriteArgs) -> Result<Answer, Fail> {
     who.me()?;
     let req = a.req.clone();
     if let Some(r) = &req
         && !valid_req(r)
     {
-        return Err("req is 1-64 characters of A-Za-z0-9._-".into());
+        return Err(Fail::args("req is 1-64 characters of A-Za-z0-9._-"));
     }
     let op = task_op(a)?;
     let name = op.name();
     let caller = caller_of(coord, who, true).await?;
     let mut meta = caller.tx_meta(format!("mcp:task_write/{name}"));
     meta.req = req;
-    let writer = coord.db().graph_writer().ok_or("work.db is not open yet")?;
+    let writer = coord
+        .db()
+        .graph_writer()
+        .ok_or(Fail::retry("work.db is not open yet"))?;
     let c2 = caller.clone();
     // the close setting is asked here, before the writer's transaction: a file and the project table are no wait for the
     // one writer of work.db. Only a `done` (an update to it, or a complete) takes the rule.
@@ -1308,7 +1312,7 @@ impl RichTool for NoteAdd {
         coord: &'a Coord,
         who: &'a Identity,
         args: NoteAddArgs,
-    ) -> BoxFuture<'a, Result<Answer, String>> {
+    ) -> BoxFuture<'a, Result<Answer, Fail>> {
         Box::pin(note_add(coord, who, args))
     }
 }
@@ -1333,24 +1337,26 @@ async fn head_of(home: Option<&Path>) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
-async fn note_add(coord: &Coord, who: &Identity, a: NoteAddArgs) -> Result<Answer, String> {
+async fn note_add(coord: &Coord, who: &Identity, a: NoteAddArgs) -> Result<Answer, Fail> {
     who.me()?;
     if let Some(r) = &a.req
         && !valid_req(r)
     {
-        return Err("req is 1-64 characters of A-Za-z0-9._-".into());
+        return Err(Fail::args("req is 1-64 characters of A-Za-z0-9._-"));
     }
     let kind = a.kind.clone().unwrap_or_else(|| "progress".into());
     if !["progress", "finding", "question", "handoff"].contains(&kind.as_str()) {
-        return Err(format!(
+        return Err(Fail::args(format!(
             "kind is progress, finding, question or handoff, not {kind:?}"
-        ));
+        )));
     }
     if let Some(s) = &a.sources {
         if kind != "finding" {
-            return Err("sources go on a finding (note_add kind finding)".into());
+            return Err(Fail::args(
+                "sources go on a finding (note_add kind finding)",
+            ));
         }
-        norn::write::work::check_sources(s).map_err(|e| e.to_string())?;
+        norn::write::work::check_sources(s).map_err(|e| Fail::args(e.to_string()))?;
     }
     let sources = a.sources.clone().filter(|s| !s.is_empty());
     let code = a.about.starts_with("file:") || a.about.starts_with("sym:");
@@ -1362,14 +1368,16 @@ async fn note_add(coord: &Coord, who: &Identity, a: NoteAddArgs) -> Result<Answe
     let caller = caller_of(coord, who, true).await?;
     // a caller without a project writes nothing (Task 10): its note would be a stub every agent sees
     if caller.project.is_none() {
-        return Err(
-            "you have no project: notes are made in the project (git repository) you work in"
-                .into(),
-        );
+        return Err(Fail::refused(
+            "you have no project: notes are made in the project (git repository) you work in",
+        ));
     }
     let mut meta = caller.tx_meta("mcp:note_add");
     meta.req = a.req.clone();
-    let writer = coord.db().graph_writer().ok_or("work.db is not open yet")?;
+    let writer = coord
+        .db()
+        .graph_writer()
+        .ok_or(Fail::retry("work.db is not open yet"))?;
     let (about, text) = (a.about, a.text);
     let c2 = caller.clone();
     let written = writer
@@ -1455,7 +1463,7 @@ impl Tool<Ctx> for Brief {
 
 /// The brief of WHO: the project and the effective scope, the caller's tasks, the top five ready tasks, the unread
 /// notices and the decision-log version. With TRACKER off, no task and no tracker tool.
-async fn brief(coord: &Coord, who: &Identity, tasks: bool) -> Result<(String, Value), String> {
+async fn brief(coord: &Coord, who: &Identity, tasks: bool) -> Result<(String, Value), Fail> {
     let caller = caller_of(coord, who, false).await?;
     let now = coord.now();
     coord
@@ -1520,7 +1528,7 @@ async fn brief(coord: &Coord, who: &Identity, tasks: bool) -> Result<(String, Va
                 }
                 out["tasks"] = json!(mine);
                 out["ready"] = json!(ready);
-                lines.push("task_read mine / ready, task_write claim; note_add to tell the next agent".into());
+                lines.push("work op=task_mine / task_ready, then op=task_claim; op=note to tell the next agent".into());
             }
             let notices = notices_unread(c, &caller.actor)?;
             let version = meta::version(c)?;

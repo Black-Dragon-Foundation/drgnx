@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta, link};
 
@@ -115,6 +116,9 @@ fn only_the_users_ask_for_its_index_opens_a_project_that_ended_the_search() {
             assert!(begun.is_ok(), "{begun:?}");
             assert_eq!(front.opens.index_ended(), handled);
         }
+        let looks = ProjectMove::OpensUnasked { root: root.clone() };
+        let refused = Host::project_moved(&*front, &id, looks).await;
+        assert!(refused.is_err_and(|why| why.contains("`ratatoskr search index ROOT`")));
         // the refusal names the way back
         let why = opens(false).await.unwrap_err();
         assert!(why.contains("`ratatoskr search index ROOT`"), "{why}");
@@ -211,7 +215,7 @@ fn the_index_port_links_a_commit_to_its_task() {
                     EntityNew {
                         id: id.into(),
                         kind: kind.into(),
-                        project: None,
+                        home: Home::found(None, "a fixture"),
                         title: None,
                         status: None,
                         body: None,

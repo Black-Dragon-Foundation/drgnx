@@ -10,8 +10,7 @@
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"tools": {"$contains": [{"name": "code"}]}}}}
-{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "files", "args": {"query": "main"}}}}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["src/main.rs\n"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "poll", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "files", "args": {"query": "main"}}}}, "expect": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["src/main.rs\n"]}}], "isError": "$absent"}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "delete"}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"isError": true}}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "code", "arguments": {}}}}

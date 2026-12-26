@@ -10,7 +10,7 @@
 //!   job was submitted with. The glob both sides match `writes` and `outputs` with is [`forseti::artifact::glob_ok`].
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -24,11 +24,41 @@ pub struct Changes {
     pub left: Vec<(String, String)>,
 }
 
-/// A job's outputs as a ustar archive, and what was left out (path, why).
+/// A job's outputs as a ustar archive in a file: its length, and what was left out (path, why).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Outputs {
-    pub tar: Vec<u8>,
+    pub len: u64,
     pub left: Vec<(String, String)>,
+}
+
+/// The sha256 of every byte of FROM, read a part at a time.
+pub fn sha256_of(from: &mut dyn io::Read) -> io::Result<[u8; 32]> {
+    let mut h = sha2::Sha256::new();
+    eitri::in_parts(from, |part| {
+        h.update(part);
+        Ok::<(), io::Error>(())
+    })?;
+    Ok(h.finalize().into())
+}
+
+/// The archive being written: its file and how long it is.
+struct Archive {
+    file: std::fs::File,
+    len: u64,
+}
+
+impl Archive {
+    fn put(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.file.write_all(bytes)?;
+        self.len += bytes.len() as u64;
+        Ok(())
+    }
+
+    /// Zeros up to the next block.
+    fn pad(&mut self) -> io::Result<()> {
+        let n = self.len.next_multiple_of(512) - self.len;
+        self.put(&[0; 512][..n as usize])
+    }
 }
 
 /// Git's blob id of BYTES (sha1 of `blob LEN\0` and the bytes), in hex.
@@ -214,7 +244,21 @@ pub fn changes(
 
 /// The files of COPY the OUTPUTS globs name, and everything under `reports/`, as a ustar archive (folders first,
 /// paths in order); a link, a non-regular file or a name too long for ustar is left out and listed.
-pub fn outputs(b: &saman::Blocking, copy: &Path, outputs: &[String]) -> io::Result<Outputs> {
+pub fn outputs(
+    b: &saman::Blocking,
+    copy: &Path,
+    outputs: &[String],
+    to: &Path,
+) -> io::Result<Outputs> {
+    match eitri::fs::remove_file(b, to) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut tar = Archive {
+        file: eitri::create_exclusive(b, to, 0o600).map_err(io::Error::other)?,
+        len: 0,
+    };
     let mut out = Outputs::default();
     let mut dirs: Vec<String> = Vec::new();
     for (path, found) in walk(b, copy)? {
@@ -226,7 +270,8 @@ pub fn outputs(b: &saman::Blocking, copy: &Path, outputs: &[String]) -> io::Resu
             out.left.push((path, why.to_owned()));
             continue;
         };
-        let bytes = eitri::fs::read(b, copy.join(&path))?;
+        let mut from = eitri::fs::open(b, copy.join(&path))?;
+        let size = from.metadata()?.len();
         let mut parents: Vec<String> = Vec::new();
         let mut at = path.as_str();
         while let Some((dir, _)) = at.rsplit_once('/') {
@@ -236,27 +281,33 @@ pub fn outputs(b: &saman::Blocking, copy: &Path, outputs: &[String]) -> io::Resu
         let mut ok = true;
         for d in parents.iter().rev() {
             if !dirs.contains(d) {
-                if !header(&mut out.tar, d, 0o755, 0, b'5') {
+                if !header(&mut tar, d, 0o755, 0, b'5')? {
                     ok = false;
                     break;
                 }
                 dirs.push(d.clone());
             }
         }
-        if !ok || !header(&mut out.tar, &path, mode & 0o777, bytes.len() as u64, b'0') {
+        if !ok || !header(&mut tar, &path, mode & 0o777, size, b'0')? {
             out.left
                 .push((path, "a name too long for the archive".into()));
             continue;
         }
-        out.tar.extend_from_slice(&bytes);
-        out.tar.resize(out.tar.len().div_ceil(512) * 512, 0);
+        let copied = eitri::in_parts(&mut (&mut from).take(size), |part| tar.put(part))?;
+        if copied != size {
+            return Err(io::Error::other(format!(
+                "{path}: it changed while it was read"
+            )));
+        }
+        tar.pad()?;
     }
-    out.tar.resize(out.tar.len() + 1024, 0);
+    tar.put(&[0; 1024])?;
+    out.len = tar.len;
     Ok(out)
 }
 
 /// A ustar header for NAME (split into prefix and name when longer than 100 bytes); false when it can't hold it.
-fn header(tar: &mut Vec<u8>, name: &str, mode: u32, size: u64, typ: u8) -> bool {
+fn header(tar: &mut Archive, name: &str, mode: u32, size: u64, typ: u8) -> io::Result<bool> {
     let n = name.as_bytes();
     let (prefix, name) = if n.len() <= 100 {
         (&b""[..], n)
@@ -266,7 +317,7 @@ fn header(tar: &mut Vec<u8>, name: &str, mode: u32, size: u64, typ: u8) -> bool 
             .find(|&i| n[i] == b'/' && i <= 155 && n.len() - i - 1 <= 100 && i > 0)
         {
             Some(i) => (&n[..i], &n[i + 1..]),
-            None => return false,
+            None => return Ok(false),
         }
     };
     let mut h = [0u8; 512];
@@ -288,8 +339,8 @@ fn header(tar: &mut Vec<u8>, name: &str, mode: u32, size: u64, typ: u8) -> bool 
     let sum: u64 = h.iter().map(|b| u64::from(*b)).sum();
     let s = format!("{sum:06o}\0 ");
     h[148..156].copy_from_slice(s.as_bytes());
-    tar.extend_from_slice(&h);
-    true
+    tar.put(&h)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -406,13 +457,15 @@ mod tests {
                 ],
             );
             eitri::fs::symlink(b2, "/etc/passwd", copy.path().join("dist/leak")).unwrap();
-            let o = outputs(b2, copy.path(), &["dist/".into()]).unwrap();
+            let at = tempfile::tempdir().unwrap();
+            let at = at.path().join("returned.tar");
+            let o = outputs(b2, copy.path(), &["dist/".into()], &at).unwrap();
+            let tar = eitri::fs::read(b2, &at).unwrap();
             assert_eq!(
                 o.left,
                 vec![("dist/leak".to_string(), "a link".to_string())]
             );
-            let names: Vec<(String, u8)> = o
-                .tar
+            let names: Vec<(String, u8)> = tar
                 .chunks(512)
                 .filter(|h| h[257..262] == *b"ustar")
                 .map(|h| {
@@ -429,7 +482,8 @@ mod tests {
                     ("reports/junit.xml".to_string(), b'0'),
                 ]
             );
-            assert_eq!(o.tar.len() % 512, 0);
+            assert_eq!(tar.len() % 512, 0);
+            assert_eq!(o.len, tar.len() as u64);
         })
         .unwrap();
     }

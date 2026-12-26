@@ -258,7 +258,7 @@ async fn a_rows_job_on_r1(
                 }),
                 ..Placement::default()
             },
-            pending: Value::Null,
+            pending: None,
             inputs: None,
         },
         100,
@@ -452,6 +452,10 @@ fn a_filled_jobs_db_at_15_keeps_its_queue_and_its_history() {
                 let c = urdr::open_scratch(&path).unwrap();
                 c.execute_batch(
                     "alter table rq_history drop column disturbed; \
+                     alter table job drop column kind; alter table job drop column session; \
+                     alter table job drop column submitted; alter table job drop column name; \
+                     alter table job drop column project; alter table job drop column verdict; \
+                     alter table job drop column stage; alter table job drop column stage_digest; \
                      update meta set value = '15' where key = 'schema'; \
                      insert into job_unit_pass(stage, unit, key, job, at, tests) values ('s', 'u', 'k', 'xp', 1, 5);",
                 )
@@ -482,7 +486,7 @@ fn a_filled_jobs_db_at_15_keeps_its_queue_and_its_history() {
             let [jobs, passes, runs] = before;
             assert_eq!(
                 number_and_rows(&path),
-                ("16".to_string(), [jobs + 1, passes, runs])
+                ("17".to_string(), [jobs + 1, passes, runs])
             );
 
             let install = urdr::schema::install(&path);

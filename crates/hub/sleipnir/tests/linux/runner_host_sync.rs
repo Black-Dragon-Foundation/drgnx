@@ -686,6 +686,7 @@ mod guard {
             plan,
             &|_| false,
             &mut guard::Means {
+                rates: &Default::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut |_| None,

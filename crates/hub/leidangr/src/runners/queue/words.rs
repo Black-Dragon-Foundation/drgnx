@@ -87,10 +87,10 @@ pub fn wait_text(r: &WaitReason) -> String {
             reserved_mib,
             stop_mib,
         } => format!(
-            "needs {:.1} GB of disk; {:.1} GB is free, {:.1} GB of it reserved by jobs admitted before it, and the floor is {:.1} GB",
-            *need_mib as f64 / 1024.0,
+            "waits for space: {:.1} GB free, {:.1} GB of it reserved by jobs admitted before it; needs {:.1} GB over the floor of {:.1} GB",
             *free_mib as f64 / 1024.0,
             *reserved_mib as f64 / 1024.0,
+            *need_mib as f64 / 1024.0,
             *stop_mib as f64 / 1024.0
         ),
         WaitReason::OnBattery => "this machine is on battery".into(),
@@ -179,12 +179,19 @@ pub fn wait_text(r: &WaitReason) -> String {
             .map(|n| n.text.as_str())
             .collect::<Vec<_>>()
             .join("\n"),
-        WaitReason::MergeWaiting { output, .. } => {
+        WaitReason::MergeWaiting { output } => {
             format!("the folder of its `{output}` output waits for a merge")
         }
         WaitReason::OutputBusy { output } => {
             format!("every build folder of its `{output}` output is held by a running job")
         }
+        WaitReason::ResultGone { name, why } => {
+            format!("the result {name} that it starts from is gone ({}): its build runs again", why.text())
+        }
+        WaitReason::ResultOfOtherTree { name } => {
+            format!("the result {name} that it starts from was built from other files")
+        }
+        WaitReason::ResultOn(machine) => format!("its build's result is on {machine}"),
         WaitReason::OutputsUnreadable { output } => {
             format!("its runner could not read the record of its `{output}` output's folders (a disk fault)")
         }

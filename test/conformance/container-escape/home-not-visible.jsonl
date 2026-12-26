@@ -7,5 +7,5 @@
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do":"send","conn":"c","json":{"id":1,"method":"exec/start","params":{"argv":["sh","-c","test -z \"$(ls -A /home)\" && test ! -e /root/.ssh && test ! -e /org && echo no-home"],"cwd":"$ROOT/work","kind":"container","image":"busybox"}}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 120000}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 100000}
 {"do":"expect","conn":"e","json":{"event":"exec-done","data":{"id":"$job","status":"done","summary":{"exit":0,"lines":{"$contains":["no-home"]}}}},"within_ms":60000}

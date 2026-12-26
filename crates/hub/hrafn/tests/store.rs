@@ -105,7 +105,7 @@ fn a_store_whose_schema_cannot_be_read_is_kept() {
         s.meta_set("chunker_version", "1").await.unwrap();
         // every row in the file itself: the WAL is empty
         let busy: i64 = s
-            .handle()
+            .store_thread()
             .read(|c| Ok(c.query_row("pragma wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?))
             .await
             .unwrap();

@@ -96,7 +96,7 @@ fn call(c: &mut Client, id: u64, method: &str, params: Value) -> Value {
 }
 
 /// Until the base pass of the project at PROJ has landed in the index. The first answer after a hub starts waits for the
-/// pass at most the gate's wait (2 s) and then answers from the stored rows, naming `base-pass` as its lag: that is the
+/// pass at most the gate's wait (150 ms) and then answers from the stored rows, naming `base-pass` as its lag: that is the
 /// design, and how long the pass takes is the machine's. The index publishes each snapshot it makes as a change of the
 /// bus store `hrafn/<id>`; this follows that store, and each change is one look at the gate's own word (`fresh.view.lags`).
 /// It returns at the first answer that names no `base-pass`; the test then asks once and asserts the whole answer.
@@ -143,6 +143,25 @@ async fn base_pass_done(b: &saman::Blocking, root: &Root, proj: &Path) {
         )
         .await;
     }
+}
+
+/// The answer to METHOD that names no `base-pass`: the proof of the watcher came in the question's short time. On a busy
+/// machine it can come later, the answer then says so, and the question is asked again.
+fn complete(c: &mut Client, method: &str, params: &Value) -> Value {
+    let mut id = 700;
+    skuld::wait_until(
+        "an answer without a base-pass lag",
+        FAILED_AFTER.as_secs(),
+        || {
+            id += 1;
+            let a = call(c, id, method, params.clone());
+            let lags = &a["result"]["fresh"]["view"]["lags"];
+            let waits = lags
+                .as_array()
+                .is_some_and(|l| l.iter().any(|l| l["why"] == "base-pass"));
+            (!waits).then_some(a)
+        },
+    )
 }
 
 macro_rules! mcp_on {
@@ -538,6 +557,9 @@ fn map_and_usages_answer_from_the_index() {
         let root = Root::new(b);
         let (proj, _wt) = project(b, &root, "proj");
         let (hub, mut c) = ready(b, &root);
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(base_pass_done(b, &root, &proj));
         let a = call(
             &mut c,
             1,
@@ -974,6 +996,7 @@ fn the_session_socket_serves_symbols_and_outline() {
     settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
     let (proj, _wt) = project(b, &root, "proj");
     let (hub, mut c) = ready(b, &root);
+    base_pass_done(b, &root, &proj).await;
     let a = call(
         &mut c,
         1,
@@ -1107,6 +1130,7 @@ fn the_wave_b_tools_answer_through_the_hub() {
         settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
         let (proj, _wt) = project(b, &root, "proj");
         let (hub, mut c) = ready(b, &root);
+        base_pass_done(b, &root, &proj).await;
         let a = call(
             &mut c,
             1,
@@ -1220,6 +1244,9 @@ fn a_git_scope_narrows_a_worktree_query() {
         json!({"root": wt, "text": "make_widget", "mode": "text"}),
     );
     assert!(paths(&all).len() > 1, "{all}");
+    // a text question has no use for the number of chunks, so it does not go over the store for it
+    assert_eq!(all["result"]["lag"]["chunks_total"], 0, "{all}");
+    assert!(all["result"]["view"]["differing_files"].as_u64() > Some(0), "{all}");
     // the ranked hits: a keyword hit of a file outside the scope is left out
     let ranked = call(
         &mut c,
@@ -1361,6 +1388,65 @@ fn the_hub_says_that_an_overlay_holds_a_file_only_for_its_agents_process() {
         assert_eq!(held(5, "src/fresh.rs", "codex", 4242), json!(false));
         // a process id is matched whole: 424 is not 4242
         assert_eq!(held(6, "src/fresh.rs", "claude", 424), json!(false));
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// [D] A hub with no grammars said "no definitions" for a file full of them. Its answers say that it cannot know: the
+/// outline names the language of its file alone, a name that is not found names every language that was not parsed, and a
+/// read of a symbol says why there is none.
+#[test]
+fn a_hub_without_grammars_says_that_it_cannot_know() {
+    saman::entry(|b| {
+        let mut root = Root::new(b);
+        let p = |s: &str| root.dir.path().join(s);
+        let (lock, grammars) = (p("none.lock.toml"), p("none"));
+        eitri::fs::write(b, &lock, "schema = 1\n").unwrap();
+        eitri::fs::create_dir(b, &grammars).unwrap();
+        root.extra = vec![
+            ("DRGNX_PACK_LOCK".into(), lock.display().to_string()),
+            ("DRGNX_PACK_GRAMMARS".into(), grammars.display().to_string()),
+        ];
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(base_pass_done(b, &root, &proj));
+        let a = complete(
+            &mut c,
+            "search/outline",
+            &json!({"root": proj, "path": "src/widget.rs"}),
+        );
+        assert_eq!(
+            a["result"]["fresh"]["view"]["lags"][0]["files"],
+            json!(["rust"]),
+            "{a}"
+        );
+        let text =
+            kvedja::mcp::render_outline(&serde_json::from_value(a["result"].clone()).unwrap());
+        assert!(
+            text.starts_with("src/widget.rs (rust)\nnot known: this hub has no grammar for rust,"),
+            "{text}"
+        );
+        let a = call(
+            &mut c,
+            2,
+            "search/symbols",
+            json!({"root": proj, "name": "make_widget"}),
+        );
+        let text =
+            kvedja::mcp::render_symbols(&serde_json::from_value(a["result"].clone()).unwrap());
+        assert!(!text.contains("no definitions"), "{text}");
+        assert!(text.contains("no grammar for elisp, rust,"), "{text}");
+        let a = call(
+            &mut c,
+            3,
+            "search/read",
+            json!({"root": proj, "symbol": "make_widget"}),
+        );
+        let said = a["error"].to_string();
+        assert!(said.contains("this hub has no grammar for"), "{a}");
         hub.end(b);
     })
     .unwrap();

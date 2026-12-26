@@ -3,7 +3,7 @@
 //! A **strike** is an infrastructure failure that is the runner's ([`is_strike`]); reds, crashes, a job's own OOM,
 //! timeouts, preemptions, evictions and the pack's own refusals (`infra: pack`) never are. Two consecutive strikes, or two within an hour, take the runner out
 //! of rotation (benched: [`super::fitness`], the one record of a runner's strikes and bench). The hub checks a runner on an event ([`judge`] over [`Facts`]: the probe
-//! and the contract, a canary `true` in its image under the caps, disk above the guard, its clock within 2 s); a pass
+//! and the contract, a canary `true` in its image under the caps, its clock within 2 s); a pass
 //! returns it with zero strikes. A check runs on an event, never on a clock: see [`RETRY_S`].
 
 use forseti::Verdict;
@@ -96,9 +96,6 @@ pub fn clock_note(f: &Facts) -> Option<String> {
         _ => None,
     }
 }
-/// The disk that stays free on a runner: at least this many GB, and [`DISK_FLOOR_PCT`] of its filesystem.
-pub const DISK_FLOOR_GB: u64 = 20;
-pub const DISK_FLOOR_PCT: u64 = 10;
 
 /// The infra reasons the hub adds to forseti's: the job's image missing or its pull failed, sync failed, and the
 /// health check (or `check_limits`) failed.
@@ -118,12 +115,15 @@ pub struct StrikeCtx {
 /// Whether V is the runner's fault (design §6.9): setup or sync failed, the image is missing or its pull failed, the
 /// disk guard couldn't free room, the runner's ladder killed jobs, the link was lost while jobs ran (twice the same
 /// day), the health check failed, a key not delivered on a link that stayed up.
+///
+/// `infra: disk` is no strike: the disk is full of what jobs need, admission holds each job that has no space, and a bench
+/// would stop the jobs whose ends free it.
 pub fn is_strike(v: &Verdict, ctx: &StrikeCtx) -> bool {
     let Verdict::Infra(why) = v else {
         return false;
     };
     match why.as_str() {
-        infra::SETUP | SYNC | IMAGE | infra::DISK | infra::KILLED | infra::RECORDER | CHECK => true,
+        infra::SETUP | SYNC | IMAGE | infra::KILLED | infra::RECORDER | CHECK => true,
         infra::RUNNER_LOST => ctx.link_lost_today >= 2,
         infra::KEY_NOT_DELIVERED => ctx.link_stayed_up,
         _ => false,
@@ -181,9 +181,8 @@ pub struct Facts {
     pub late: Vec<String>,
     /// Why container jobs can't be capped there (`check_limits`), if they can't.
     pub limits: Option<String>,
-    /// The free disk, when the probe read it: none when its answer had no facts.
-    pub disk_free_gb: Option<u64>,
-    pub disk_total_gb: u64,
+    /// The probe's answer had the machine's facts.
+    pub facts: bool,
     /// The canary's verdict.
     pub canary: Option<Verdict>,
     /// The runner's own report said a pressure over its target when the canary passed its time limit: the canary waited
@@ -230,17 +229,10 @@ pub fn judge(f: &Facts) -> Judged {
         if let Some(why) = &f.limits {
             failed.push(format!("container jobs can't be capped: {why}"));
         }
-        let floor = DISK_FLOOR_GB.max((f.disk_total_gb * DISK_FLOOR_PCT).div_ceil(100));
-        match f.disk_free_gb {
-            Some(free) if free < floor => failed.push(format!(
-                "{free} GB of disk free, under the floor of {floor} GB"
-            )),
-            Some(_) => {}
-            // a late tool or a lack already says why there are no facts; else the probe left the reading out
-            None if f.late.is_empty() && f.missing.is_empty() => {
-                unknown.push("the probe gave no disk reading".into())
-            }
-            None => {}
+        // a late tool or a lack already says why there are no facts. A low disk is no part of the check: admission holds
+        // the jobs that have no space
+        if !f.facts && f.late.is_empty() && f.missing.is_empty() {
+            unknown.push("the probe gave no facts of the machine".into());
         }
     }
     match &f.canary {
@@ -290,13 +282,13 @@ mod tests {
         Verdict::Infra(why.into())
     }
 
-    // [D] pure (desktop, 2026-12-21: "serve's `settle` runs for 6x s" was a settle that waited behind the disk guard in
+    // [D] pure (desktop, 2026-12-21: a removal "runs for 6x s" that waited behind the disk guard in
     // its class's queue): the WARN says the run time and the queue time apart, a call not started yet says that it waits,
     // and the bound counts both
     #[test]
     fn a_slow_call_names_its_queue_time_apart_from_its_run_time() {
         let call = |age_ms, queued_ms, call| hofr::SlowCall {
-            label: "settle".into(),
+            label: "gone".into(),
             attempt: None,
             age_ms,
             queued_ms,
@@ -337,8 +329,7 @@ mod tests {
             (infra(infra::SETUP), ctx),
             (infra(SYNC), ctx),
             (infra(IMAGE), ctx),
-            // the disk guard couldn't free room; the runner's ladder killed jobs at danger level
-            (infra(infra::DISK), ctx),
+            // the runner's ladder killed jobs at danger level
             (infra(infra::KILLED), ctx),
             // the link lost while jobs ran, twice the same day
             (infra(infra::RUNNER_LOST), twice),
@@ -358,6 +349,8 @@ mod tests {
             (Verdict::Crash, ctx),
             // the job's own OOM, timeouts, preemptions and evictions
             (Verdict::Oom, ctx),
+            // a disk full of what jobs need: admission holds the jobs that have no space
+            (infra(infra::DISK), ctx),
             (infra(infra::OOMD_KILLED), ctx),
             // a kill another process sent, named or not: the runner did not fail
             (infra("killed from outside: podman kill of x"), ctx),
@@ -390,8 +383,7 @@ mod tests {
             missing: vec![],
             late: vec![],
             limits: None,
-            disk_free_gb: Some(100),
-            disk_total_gb: 200,
+            facts: true,
             canary: Some(Verdict::Pass),
             pressed: false,
             turned_down: None,
@@ -431,15 +423,6 @@ mod tests {
                 ..ok.clone()
             },
             "capped",
-        );
-        // the floor is 20 GB and 10 %: 25 GB of 400 is under 40
-        fails(
-            Facts {
-                disk_free_gb: Some(25),
-                disk_total_gb: 400,
-                ..ok.clone()
-            },
-            "floor of 40 GB",
         );
         fails(
             Facts {
@@ -532,14 +515,13 @@ mod tests {
     }
 
     // [D] pure (the false bench of the desktop, 2026-12-09: "podman took longer than 30s; 0 GB of disk free"): a
-    // `podman info` that came late, or a probe with no disk reading, is unknown: it is neither a pass nor a failure, and
+    // `podman info` that came late, or a probe with no facts, is unknown: it is neither a pass nor a failure, and
     // it names what did not answer. A part that answered and failed still fails, whatever else did not answer.
     #[test]
-    fn a_late_podman_info_and_a_missing_disk_reading_are_unknown_never_a_failure() {
+    fn a_late_podman_info_and_a_probe_with_no_facts_are_unknown_never_a_failure() {
         let ok = Facts {
             probed: true,
-            disk_free_gb: Some(100),
-            disk_total_gb: 200,
+            facts: true,
             canary: Some(Verdict::Pass),
             skew: Some(Skew {
                 ms: 0,
@@ -547,53 +529,35 @@ mod tests {
             }),
             ..Facts::default()
         };
-        // a late tool: no disk reading came with it (the contract failed as a whole)
+        // a late tool: no facts came with it (the contract failed as a whole)
         let late = Facts {
             late: vec!["rootless podman 5 or newer (podman took longer than 30s)".into()],
-            disk_free_gb: None,
+            facts: false,
             ..ok.clone()
         };
         match judge(&late) {
-            Judged::Unknown(why) => {
-                assert!(why.contains("took longer than 30s"), "{why}");
-                assert!(!why.contains("0 GB"), "{why}");
-            }
+            Judged::Unknown(why) => assert!(why.contains("took longer than 30s"), "{why}"),
             other => panic!("a late podman info: {other:?}"),
         }
-        // no reading and nothing late: unknown, naming the disk
-        match judge(&Facts {
-            disk_free_gb: None,
-            ..ok.clone()
-        }) {
-            Judged::Unknown(why) => assert!(why.contains("disk"), "{why}"),
-            other => panic!("no disk reading: {other:?}"),
+        // no facts and nothing late: unknown, and it says so
+        match judge(&Facts { facts: false, ..ok }) {
+            Judged::Unknown(why) => assert!(why.contains("no facts"), "{why}"),
+            other => panic!("no facts: {other:?}"),
         }
         // a real lack beside a late tool fails, naming the lack and no late part as a failure
         match judge(&Facts {
             missing: vec!["git".into()],
             ..late.clone()
         }) {
-            Judged::Fail(why) => {
-                assert!(why.contains("git"), "{why}");
-                assert!(!why.contains("0 GB"), "{why}");
-            }
+            Judged::Fail(why) => assert!(why.contains("git"), "{why}"),
             other => panic!("a lack: {other:?}"),
-        }
-        // a read disk under its floor still fails
-        match judge(&Facts {
-            disk_free_gb: Some(5),
-            ..ok
-        }) {
-            Judged::Fail(why) => assert!(why.contains("5 GB of disk free"), "{why}"),
-            other => panic!("a low disk: {other:?}"),
         }
     }
 
     fn with_clock(skew: Skew) -> Facts {
         Facts {
             probed: true,
-            disk_free_gb: Some(100),
-            disk_total_gb: 200,
+            facts: true,
             canary: Some(Verdict::Pass),
             skew: Some(skew),
             ..Facts::default()

@@ -1,6 +1,6 @@
 //! The machine-wide vector cache (Hrafn redesign §7.1, MP-6/7/21): one SQLite file per fingerprint,
 //! `<state>/vectors/<fingerprint-hex16>.db`, written by one process (the hub) and read by every repo store's connection,
-//! which attaches it read-only as `vc` (`store::ensure_vc`).
+//! which attaches it read-only as `vc` (`store::attach_vc`).
 //!
 //! - **Tables.** `chunk_vec` and `path_vec` `(key, bits, vec, scale, last_used)`, one per [`KeyKind`]; `meta` holds the
 //!   full fingerprint and its record (a file whose `fingerprint` is another is refused, so two fingerprints with the
@@ -352,6 +352,11 @@ impl VectorCache {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The version of the vectors now ([`urdr::Handle::version`]): what is made from them is kept under it.
+    pub fn version(&self) -> urdr::Version {
+        self.handle.version()
     }
 
     /// What the cache's store thread says of its disk now (`urdr::pressure`): the vectors tier 2 writes land here.

@@ -111,6 +111,19 @@ impl WorkDb {
         .await
     }
 
+    /// The records that no fact places in a project, counted by kind now (JSON): none while there are none.
+    pub async fn unplaced(&self) -> villa::Result<Option<String>> {
+        self.run(|c| match c {
+            None => Ok(None),
+            Some(c) => {
+                let found = norn::backfill::unplaced(c)
+                    .map_err(|e| villa::Error::invalid(e.to_string()))?;
+                Ok((!found.is_empty()).then(|| serde_json::json!(found).to_string()))
+            }
+        })
+        .await
+    }
+
     /// The newest event's id: where the front's `events` broadcast starts (0 without a file, a table or a row).
     pub async fn last_event_id(&self) -> villa::Result<u64> {
         self.run(|c| match c {

@@ -1,5 +1,7 @@
 //! What a job gets from its stage's preset (docs/guide/job-packs.md, "Presets"): the planned jobs of the built-in presets.
 
+mod fresh_only;
+
 use super::*;
 
 /// The planned job of a pack's one stage `s` on PRESET: its command RUN and its lines EXTRA.
@@ -43,6 +45,24 @@ fn a_stages_compiles_and_its_presets_compile_errors_are_the_jobs() {
     assert_eq!(without.compiles, "");
     assert_eq!(without.derived, job.derived);
     assert_eq!(without.stage_id, job.stage_id);
+}
+
+// [D] pure: a stage that starts from a build has the script that stops its tool at a compile; one that may build, and the
+// build itself, have none
+#[test]
+fn a_stage_that_may_not_compile_has_its_presets_script() {
+    let run = r#"["cargo", "test"]"#;
+    let over = |more: &str| {
+        let build =
+            "[[stage]]\nname = \"b\"\npreset = \"cargo\"\ntoolchain = \"tc\"\nrun = [\"cargo\"]";
+        let from = "needs = [\"b\"]\noutputs-from = \"b\"";
+        planned("cargo", run, &format!("{from}\n{more}\n{build}")).fresh_only
+    };
+    let script = vordr::preset::builtin("cargo").unwrap().fresh_only;
+    assert!(script.is_some());
+    assert_eq!(over(""), script);
+    assert_eq!(over("may-build = true"), None);
+    assert_eq!(planned("cargo", run, "").fresh_only, None);
 }
 
 // [D] pure: a go project that writes only `go build`: its build cache is mounted and named to the tool, the count of the
@@ -129,6 +149,9 @@ fn a_runner_expands_every_command_and_variable_of_every_preset() {
         }
         if let Some(script) = &p.used_report {
             commands.push(("used-report", vec![script.clone()]));
+        }
+        if let Some(script) = &p.fresh_only {
+            commands.push(("fresh-only", vec![script.clone()]));
         }
         if let Some(k) = &p.unit_keys {
             commands.push(("unit-keys executables", k.executables.clone()));

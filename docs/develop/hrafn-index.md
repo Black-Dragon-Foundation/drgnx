@@ -30,20 +30,24 @@ age and the depth of the background requests it takes, and its WAL's size. It pu
 `elevated` or `saturated`, with the reason and the time it last measured. The thread is the one writer; everyone else
 reads its own state (`Handle::own_pressure`). Only events move the state: a commit, a background request taken, a
 write's WAL size. No timer and no probe writes it, so an idle store keeps its last reading and `search/status` says how
-old it is (`stores`: `store`, `state`, `why`, `seen_ago_s`). Eight commits in a row under the state's level step it down.
+old it is (`stores`: `store`, `state`, `why`, `seen_ago_s`). A commit counts with its time less what its bytes take on a
+disk that is well (`Limits::disk_rate`, 32 MiB/s): a large step of the index is no slow disk by its size alone.
+
+A state ends at another limit than it begins (`Limits`), so it does not come and go at one limit, and no time holds it.
+Eight commits in a row under the state's level step it down. The WAL raises a state at 16 MiB of frames that no
+checkpoint has copied back, and the checkpoint's report ends that state under 8 MiB.
 
 **Disk pressure.** What producers wait on is the disk's state, not the store's (`urdr::disk`): a slow commit of one store
 is a slow disk for every store on it. Each store tells its disk its level at each event (`Member::report`); the disk keeps
 the highest level of its members, and a store that ends leaves. A `Disks` value maps a device id (`st_dev` of the store
 file's folder) to its disk. The hub's caches make one for the state (`Caches::disks`) and open the code stores, the vector
-caches and the histories on it; a store opened with no `Disks` is alone on a private one. A disk's state rises at once and
-falls only when it has held 10 s: a fall that comes sooner waits, and the reading's `settle_at` says when. One deadline for
-all disks, the thread `urdr-disks`, applies the fall at the hold's end; it belongs to no store and no runtime, and it ends
-when the last disk has dropped, so a waiting fall is never lost. `Handle::pressure` and `Handle::pressure_watch` give the
-disk's reading and watch (the watch sends when the pressure or the pending fall moves); when the last store of a disk ends,
-the watch closes, and `urdr::pressure::calm` returns. The state is never stored: a restart starts every disk `normal`. The
-limit: two btrfs subvolumes of one physical disk have two device ids, so they are two disks. `status.disk_pressure` lists a
-disk that left `normal`, with the store whose level holds it; the fact is `disk-pressure/<device>` on the bus.
+caches and the histories on it; a store opened with no `Disks` is alone on a private one. A disk's state moves with the
+event that moves the highest level, up and down: no timer is in it, and who waits goes on at the event that clears it.
+`Handle::pressure` and `Handle::pressure_watch` give the disk's reading and watch (the watch sends when the pressure
+moves); when the last store of a disk ends, the watch closes, and `urdr::pressure::calm` returns. The state is never
+stored: a restart starts every disk `normal`. The limit: two btrfs subvolumes of one physical disk have two device ids,
+so they are two disks. `status.disk_pressure` lists a disk that left `normal`, with the store whose level holds it; the
+fact is `disk-pressure/<device>` on the bus.
 
 Tier 2 holds while a disk of a store it writes to (the code store, a vector cache, the history) is `elevated`
 (`store-slow`, with the reason and the store that gave it); it asks each disk once, however many of its stores are on
@@ -168,11 +172,32 @@ store file also goes out on the change bus as `store-pressure/<folder>/<file>`; 
 
 **Grammars and the answer.** A hub whose built-in packs are not built (`ratatoskr packs sync --builtin`) reads their
 files as text, so `symbols`, `outline`, `map` and `usages` find no definitions in them. Such an answer is never `exact`:
-its lag carries `no-grammar` (`LagWhy::NoGrammar`) and names the packs whose grammar is missing.
+its lag carries `no-grammar` (`LagWhy::NoGrammar`) and names each pack whose grammar is missing and that the view has files
+of; an outline names only the language of its file. A grammar that no file needs is no lag.
+
+**An answer that found nothing** says "no results", "no definitions" or "no usages" only when the index can know it. With a
+grammar missing or rows that are not complete, its first line is "not known: " and why (`runstav::methods::search::not_known`,
+the one owner of these words). A `read` of a symbol that is not found says the same.
+
+**Can the index answer?** `muninn::index::Index::can_answer` says whether a question would have a complete answer now, with
+the same words when not. It is for a caller that sends an agent here in place of the files, before each tool call, so it
+reads the state alone (`project/standing.rs`): the rows that are held (`hrafn::held`), the passes' state and the record of
+the checkout. It lists nothing and waits for no pass. A user's pause is no reason for a "no": it holds the
+vectors, and the rows go on. One thing it starts, after a "no": a project that has an index and is not open, and a worktree
+that is not open, are opened in the background (a worktree with its first rows, or the check of the rows of an earlier run).
+Who gets a "no" goes to the files, so no question would ever come and open them; the same question then has a "yes" later. A
+repository without an index and an index that the user stopped stay closed ([hub.md](hub.md), "Open projects").
+
+**The main checkout in place of a worktree.** While a worktree has no rows of its own, the main checkout answers. Every
+tool's text then begins with a line `CAUTION: this is the main checkout's text, not your worktree's`, the view line says `in
+place of worktree KEY`, and no line carries a handle: a change through one would go by lines that the answer does not show.
+`read` is not concerned: it reads the worktree's own file.
 
 **The editor's unsaved text and the answer.** A query asks the host for the texts that the editor holds and has not saved
 (`muninn::host::Host::unsaved_texts`; see [hub.md](hub.md), "Texts that are not on disk"). A read that fails, or that does
-not end in a second (`EDITOR_WAIT`), never fails the query: the saved text answers, and the lag `editor-unread`
+not end in a second (`EDITOR_WAIT`), never fails the query. The texts are always the ones of the checkout that is asked about
+(`ViewOf::checkout`), and so is a session's overlay: while the index of a worktree is made, the main checkout's files answer
+for it, but never the unsaved text of the main checkout. After a failed read, the saved text answers, and the lag `editor-unread`
 (`LagWhy::EditorUnread`) says so. The answer does not repeat the error, because the error names a file, which the deny-list
 can keep out; the hub's log has it. A document that has unsaved text and no file that the hub knows cannot be shown:
 `view.unplaced` is the number of them. It is no lag, because the journal of a file that is gone stays, and each answer of
@@ -181,8 +206,10 @@ that checkout would else never be exact again.
 ## The read lane and one version per query
 
 A planned read (`CodeStore::snapshot_planned`) runs on the store's read lane (`reads.rs`, `urdr::Handle::read_tx`: a
-reader thread's read-only connection, 2 to 8 threads for each store). It needs the store thread for nothing, so a long write does not
-hold a query. Inside one transaction of that connection it reads the epoch `e`, takes the published snapshot of epoch
+reader thread's read-only connection). It needs the store thread for nothing, so a long write does not
+hold a query. Every other read of a question is on the readers too. A store has three (`READERS`), because each has a page
+cache of its own: the reads of the index's own work (a pass, a worktree's job, what has no vector yet) take one place among
+them and no more (`CodeStore::work`), so two are always left for questions. Inside one transaction of that connection it reads the epoch `e`, takes the published snapshot of epoch
 `e` (the current one or the previous one; a commit not published yet is waited for while a write is in flight, an
 event, no poll), and plans against the index of that transaction. A merge drops only blobs no file names, and a
 transaction of epoch `e` sees no later commit, so every blob `e`'s snapshot names is in the index it reads (P4). When both
@@ -249,7 +276,9 @@ stays for the next pass, also when it is due for everything. No clock takes part
 Size-tiered, in steps (`ngram::merge::step`), each one transaction: `begin` picks eight segments of one tier and makes a
 `building` segment; each chunk copies the next grams of the inputs, leaving out the ids of blobs no file names (and
 deleting those blobs' rows in the same transaction, so a blob that comes back is indexed afresh under a new id); the swap
-makes it `live` and the inputs `dropped`; later chunks delete the dropped rows. No epoch moves. A `building` segment a
+makes it `live` and the inputs `dropped`; later chunks delete the dropped rows. A step that copies or deletes ends after
+2 MiB, counted in pages, because each posting row is a page of the log: so no step holds the store's writer for long, and
+the log stays below its limit. No epoch moves. A `building` segment a
 kill left is deleted at open.
 
 **Who runs the merge.** Every write adds one segment: a pass, a save, and each job of a worktree's overlay (seed, re-diff,

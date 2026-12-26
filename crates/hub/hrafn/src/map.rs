@@ -177,12 +177,12 @@ fn render(
 
 /// The map ASK asks of VIEW.
 pub async fn repo_map(store: &CodeStore, view: View, ask: &MapAsk) -> Result<RepoMap, StoreError> {
-    let memo = store.memo();
+    let (memo, now) = (store.memo(), store.version());
     let ask = ask.clone();
     Ok(store
         .handle()
         .read(move |c| {
-            let (g, built) = graph_of(c, &memo, view)?;
+            let (g, built) = graph_of(c, &memo, now, view)?;
             let code_only = !ask.all;
             let focus: Vec<u32> = ask.focus.iter().filter_map(|p| g.node(p)).collect();
             let named = g.named(&ask.names);
@@ -324,7 +324,7 @@ pub async fn usages_in(
             .take(20)
             .collect(),
     };
-    let memo = store.memo();
+    let (memo, now) = (store.memo(), store.version());
     let name = match path {
         Some((q, n)) => format!("{q}::{n}"),
         None => name.to_string(),
@@ -333,7 +333,7 @@ pub async fn usages_in(
     let usages = store
         .handle()
         .read(move |c| {
-            let (g, _) = graph_of(c, &memo, view)?;
+            let (g, _) = graph_of(c, &memo, now, view)?;
             let rank = g.rank(false);
             // the files defining the name: only there can a use sit inside its own definition
             let defining: HashSet<String> = c

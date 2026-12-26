@@ -43,6 +43,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use urdr::graph::entity;
+use urdr::graph::entity::Home;
 use urdr::graph::{Class, TxMeta, WriterHandle};
 
 mod hidden;
@@ -1530,7 +1531,23 @@ fn decide(
         .collect();
     // each task's status moves through its writer (the file's event), with its event row and the notices it raises
     let acts = structure::diff(tx.sql(), &ops, &data)?;
-    structure::apply_acts(acts, &ops, &data, Some(&mut *tx))?;
+    // a new piece is of the project its file's records are in already, else of the folder's
+    let mut home = None;
+    for p in &live {
+        if home.is_none() {
+            home = entity::by_n(tx.sql(), p.n)?
+                .filter(|e| e.project.is_some())
+                .map(|e| Home::like(&e));
+        }
+    }
+    let home = match home {
+        Some(home) => home,
+        None => norn::project::home_at(
+            tx.sql(),
+            Path::new(path).parent().unwrap_or(Path::new(path)),
+        )?,
+    };
+    structure::apply_acts(acts, &ops, &data, Some((&mut *tx, home)))?;
     structure::link_structure(tx, &ops)?;
     let stamps = structure::ops_of(kind, path, text, &pieces_in(tx.sql(), path)?)
         .map_err(villa_coord)?

@@ -231,6 +231,7 @@ fn evicting_goes_out_before_the_removal() {
             &p,
             &mut told,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(below),
                 look: &mut calm,
@@ -275,6 +276,7 @@ fn every_announced_artifact_is_answered_at_every_cut_point() {
                 &p,
                 &mut told,
                 &mut Means {
+                    rates: &Rates::default(),
                     b,
                     df: &mut || {
                         reads += 1;
@@ -318,6 +320,7 @@ fn a_newly_queued_item_is_refused_at_removal() {
             &p,
             &mut told,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(below),
                 look: &mut calm,
@@ -359,6 +362,7 @@ fn an_exported_item_is_active_until_the_copy_ends() {
             &p,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(below),
                 look: &mut calm,
@@ -400,6 +404,7 @@ fn it_stops_once_the_floor_is_met() {
             &p,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(reads.pop().unwrap()),
                 look: &mut calm,
@@ -422,6 +427,7 @@ fn it_stops_once_the_floor_is_met() {
             &p[1..],
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Err(villa::Error::io("statvfs")),
                 look: &mut calm,
@@ -512,6 +518,7 @@ fn a_cache_over_its_budget_is_trimmed_above_the_floor() {
             &plan,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(high()),
                 look: &mut calm,
@@ -781,7 +788,7 @@ fn a_quota_the_removable_cannot_meet_removes_no_live_work() {
         );
         let mut policy = pol();
         policy.quota = Some(100 * GB);
-        // the pool folder is a queued pin (the newest of its stage); the rest is a running job's and its inputs
+        // the output item is a queued pin; the rest is a running job's and its inputs
         let pins = plan_pins(
             &["jobs/run.1"],
             &[
@@ -792,9 +799,15 @@ fn a_quota_the_removable_cannot_meet_removes_no_live_work() {
             ],
             &[],
         );
-        // a queued pin holds a pool folder over the quota (the newest of its stage never goes while free items can):
+        // a queued pin holds an output item over the quota:
         // nothing goes, and the shortfall is told
-        let (p, short) = plan_pass_noted(&reg, &policy, &pass_at(400 * GB, true), &pins);
+        let (p, short) = plan_pass_noted(
+            &reg,
+            &policy,
+            &pass_at(400 * GB, true),
+            &pins,
+            &Rates::default(),
+        );
         assert!(p.is_empty(), "{p:?}");
         assert!(short.is_some());
         // a user's pin on it holds: nothing goes, and the holder is named
@@ -803,7 +816,13 @@ fn a_quota_the_removable_cannot_meet_removes_no_live_work() {
             &["jobs/x.29", "cache:cargo-home", "artifact:gate:p:k"],
             &["output:pool/p/private/author/sha256%3Aold/target/o1"],
         );
-        let (p, short) = plan_pass_noted(&reg, &policy, &pass_at(400 * GB, true), &pins);
+        let (p, short) = plan_pass_noted(
+            &reg,
+            &policy,
+            &pass_at(400 * GB, true),
+            &pins,
+            &Rates::default(),
+        );
         assert!(p.is_empty(), "{p:?}");
         let short = short.expect("the shortfall is told");
         assert_eq!(
@@ -821,7 +840,13 @@ fn a_quota_the_removable_cannot_meet_removes_no_live_work() {
             &["jobs/x.29", "cache:cargo-home", "artifact:gate:p:k"],
             &[],
         );
-        let (p, short) = plan_pass_noted(&reg, &policy, &pass_at(400 * GB, true), &pins);
+        let (p, short) = plan_pass_noted(
+            &reg,
+            &policy,
+            &pass_at(400 * GB, true),
+            &pins,
+            &Rates::default(),
+        );
         assert_eq!(
             plan_ids(&p),
             ["output:pool/p/private/author/sha256%3Aold/target/o1"]
@@ -856,6 +881,7 @@ fn an_item_whose_folder_is_gone_leaves_the_register_and_the_quota_is_met_without
             &plan,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(high()),
                 look: &mut calm,
@@ -895,6 +921,7 @@ fn a_failed_image_removal_does_not_stop_the_plan() {
             &plan,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut calm,
@@ -1051,58 +1078,6 @@ fn the_guard_keeps_a_staging_file_a_copy_still_reads() {
     })
     .unwrap();
 }
-// [D] tmpfs root, real flock (output-folder review 6.6, test 7) A restart of a runner finds a lent folder: with no live
-// `hold` its job is gone, so the record owes its walk and is `Unknown(Crashed)`, and the item is `Kept`; with a live `hold`
-// of a `job-exec` it stays lent and `Held`.
-#[test]
-fn restart_ends_a_lent_folder_no_job_holds_and_keeps_one_a_job_holds() {
-    use forseti::disk::folder::{Content, Event as FEvent, Owner, Phase, Why};
-    saman::entry(|b| {
-        let t = tempfile::tempdir().unwrap();
-        let mut reg = Register::open(b, t.path()).unwrap();
-        let rel = Path::new("pool/p/private/author/tc/target/o1");
-        eitri::fs::create_dir_all(b, t.path().join(rel).join("data")).unwrap();
-        let id = "output:p/private/author/tc/target/o1";
-        reg.transition(
-            b,
-            id,
-            Change::Add {
-                item: item(id, ItemKind::Output, 0),
-                rel: rel.to_path_buf(),
-                making: false,
-            },
-            NOW,
-        )
-        .unwrap();
-        reg.folder_event(b, id, None, |_| FEvent::Lend {
-            owner: Owner {
-                stage: "compile".into(),
-                ..Owner::default()
-            },
-            trim: Default::default(),
-        })
-        .unwrap();
-        let claim = eitri::claim::take(b, &t.path().join(rel).join("hold")).unwrap();
-        restart(b, &mut reg);
-        assert_eq!(reg.folder(id).unwrap().phase, Phase::Lent, "a job holds it");
-        assert!(matches!(reg.state(id), Some(ItemState::Held { .. })));
-        drop(claim);
-        restart(b, &mut reg);
-        let f = reg.folder(id).unwrap();
-        assert_eq!(
-            f.phase,
-            Phase::Settling,
-            "no release made its files writable"
-        );
-        assert_eq!(f.content, Content::Unknown { why: Why::Crashed });
-        assert!(matches!(reg.state(id), Some(ItemState::Kept { .. })));
-        // idempotent: a second restart changes nothing
-        restart(b, &mut reg);
-        assert_eq!(reg.folder(id).unwrap(), f);
-    })
-    .unwrap();
-}
-
 // [D] tmpfs root, real flock (test 22; 2.3) A restart of this serve leaves a pool clone that another serve makes
 // (its folder's `hold` is held): the `Making` item stays.
 #[test]
@@ -1134,49 +1109,6 @@ fn restart_keeps_a_pool_clone_another_serve_makes() {
         drop(claim);
         restart(b, &mut reg);
         assert_eq!(reg.state(id), None, "no live maker: the folder goes");
-    })
-    .unwrap();
-}
-
-// [D] tmpfs root, real flock (gap 1) An entry that is `Making` has no moment with no live claim: while the maker holds
-// its lock (taken before the entry) and the folder is not made yet, and again while the folder exists with no `hold`
-// yet, a restart pass of another serve never trashes it.
-#[test]
-fn a_restart_between_the_steps_of_a_pool_folders_making_never_trashes_it() {
-    saman::entry(|b| {
-        let t = tempfile::tempdir().unwrap();
-        let mut reg = Register::open(b, t.path()).unwrap();
-        let rel = Path::new("pool/p/private/author/tc/target/o1");
-        let id = "output:p/private/author/tc/target/o1";
-        // step 1: the maker's lock, nothing else
-        let lock = take_lock(b, t.path(), id, false).unwrap();
-        restart(b, &mut reg);
-        // step 2: the entry, no folder yet
-        reg.transition(
-            b,
-            id,
-            Change::Add {
-                item: item(id, ItemKind::Output, 0),
-                rel: rel.to_path_buf(),
-                making: true,
-            },
-            NOW,
-        )
-        .unwrap();
-        restart(b, &mut reg);
-        assert_eq!(reg.state(id), Some(ItemState::Making), "no folder yet");
-        // step 3: the folder, no `hold` yet
-        eitri::fs::create_dir_all(b, t.path().join(rel).join("data")).unwrap();
-        restart(b, &mut reg);
-        assert_eq!(reg.state(id), Some(ItemState::Making), "no hold yet");
-        // step 4: the hold is taken, the lock let go
-        let hold = eitri::claim::take(b, &t.path().join(rel).join("hold")).unwrap();
-        drop(lock);
-        restart(b, &mut reg);
-        assert_eq!(reg.state(id), Some(ItemState::Making), "the hold stands");
-        drop(hold);
-        restart(b, &mut reg);
-        assert_eq!(reg.state(id), None, "no live maker: it goes");
     })
     .unwrap();
 }
@@ -1255,101 +1187,38 @@ fn a_slot_and_its_git_and_build_dirs_go_together() {
     .unwrap();
 }
 
-// [D] tmpfs root, real flocks (spec §6.1): a pool folder may go now, under its partition's lock: a borrow that holds
-// the lock, or a job that holds the folder, keeps it
+// [D] a folder of the old output pool stays while a job of an earlier `serve` holds it: by its own lock, or by the lock of a
+// layer over it (such a job holds nothing else)
 #[test]
-fn a_pool_folder_goes_under_its_partition_lock() {
-    saman::entry(|b| {
-        use crate::sync::outputs::{Pool, PoolSlot};
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let mut pool = Pool::open(b, root, 2).unwrap();
-        let k = PoolSlot {
-            project: "p".into(),
-            trust: JobTrust::Private,
-            role: forseti::Role::Author,
-            toolchain: "tc".into(),
-            output: "target".into(),
-            lock: None,
-        };
-        let decl = forseti::OutputDecl {
-            name: "target".into(),
-            path: "target".into(),
-            point: forseti::Point::Env("OUT".into()),
-            mtime: false,
-            reuse: forseti::Reuse::Always,
-            trim: Default::default(),
-        };
-        let src = tempfile::tempdir().unwrap();
-        let lease = pool.borrow(b, &k, &decl, src.path(), "w", &[]).unwrap();
-        let id = lease.id.clone();
-        let dir = lease.path.parent().unwrap().to_path_buf();
-        // held by a job: kept
-        let mut reg = Register::open(b, root).unwrap();
-        assert!(trash(b, &mut reg, &id, &evict(&id, 3)).is_err());
-        assert!(eitri::fs::present(b, &dir));
-        pool.release(b, lease, "w", &[]).unwrap();
-        // a borrow holds the partition: kept
-        let gate = eitri::open_lock(b, &dir.parent().unwrap().join("lock"), 0o600).unwrap();
-        rustix::fs::flock(&gate, rustix::fs::FlockOperation::LockExclusive).unwrap();
-        let mut reg = Register::open(b, root).unwrap();
-        assert!(trash(b, &mut reg, &id, &evict(&id, 3)).is_err());
-        assert!(eitri::fs::present(b, &dir));
-        drop(gate);
-        let tr = trash(b, &mut reg, &id, &evict(&id, 3)).unwrap();
-        assert!(!eitri::fs::present(b, &dir));
-        empty(b, &mut reg, &id).unwrap();
-        assert!(!eitri::fs::present(b, root.join(&tr)));
-        assert!(reg.get(&id).is_none());
-    })
-    .unwrap();
-}
-
-// [D] tmpfs root, real flocks (C10 of the concurrency audit): a folder the guard moved to the trash keeps its number
-// until its removal ends. A borrow between the move and the end takes a new number, so the entry of the folder in the
-// trash and the entry of the folder a job holds are two, and the end of the removal drops only its own.
-#[test]
-fn a_number_in_the_trash_is_not_borrowed_before_its_removal_ends() {
-    saman::entry(|b| {
-        use crate::sync::outputs::{Pool, PoolSlot};
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let mut pool = Pool::open(b, root, 2).unwrap();
-        let k = PoolSlot {
-            project: "p".into(),
-            trust: JobTrust::Private,
-            role: forseti::Role::Author,
-            toolchain: "tc".into(),
-            output: "target".into(),
-            lock: None,
-        };
-        let decl = forseti::OutputDecl {
-            name: "target".into(),
-            path: "target".into(),
-            point: forseti::Point::Env("OUT".into()),
-            mtime: false,
-            reuse: forseti::Reuse::Always,
-            trim: Default::default(),
-        };
-        let src = tempfile::tempdir().unwrap();
-        let first = pool.borrow(b, &k, &decl, src.path(), "w", &[]).unwrap();
-        let id = first.id.clone();
-        pool.release(b, first, "w", &[]).unwrap();
-        let mut reg = Register::open(b, root).unwrap();
-        let tr = trash(b, &mut reg, &id, &evict(&id, 3)).unwrap();
-        // a job borrows while the removal's slices still run
-        let second = pool.borrow(b, &k, &decl, src.path(), "w", &[]).unwrap();
-        assert_ne!(second.id, id, "the number in the trash is taken again");
-        empty(b, &mut reg, &id).unwrap();
-        assert!(!eitri::fs::present(b, root.join(&tr)));
-        let reg = Register::open(b, root).unwrap();
-        assert!(
-            reg.get(&second.id).is_some(),
-            "the folder a job holds is still registered after the other's removal ended"
-        );
-        pool.release(b, second, "w", &[]).unwrap();
-    })
-    .unwrap();
+fn an_old_pool_folder_stays_while_a_job_is_in_it_or_in_its_layer() {
+    for lock in ["hold", "layers/l1/lock"] {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let mut reg = Register::open(b, root).unwrap();
+            let rel = Path::new("pool/p/private/author/tc/target/o1");
+            let dir = root.join(rel);
+            eitri::fs::create_dir_all(b, dir.join("layers/l1")).unwrap();
+            let id = "output:p/private/author/tc/target/o1";
+            reg.add(b, item(id, ItemKind::Output, 0), rel).unwrap();
+            let job = eitri::claim::take(b, &dir.join(lock)).unwrap();
+            reg.transition(b, id, Change::State(Event::Hold("job".into())), NOW)
+                .unwrap();
+            restart(b, &mut reg);
+            assert!(
+                matches!(reg.state(id), Some(ItemState::Held { .. })),
+                "{lock}: a job is in it"
+            );
+            assert!(trash(b, &mut reg, id, &evict(id, 3)).is_err(), "{lock}");
+            assert!(eitri::fs::present(b, &dir));
+            drop(job);
+            restart(b, &mut reg);
+            remove_one(b, &mut reg, id, &evict(id, 3), &|_| Ok(())).unwrap();
+            assert!(!eitri::fs::present(b, &dir));
+            assert!(reg.get(id).is_none());
+        })
+        .unwrap();
+    }
 }
 
 /// A removal the hub ordered (no floor: carried out whatever the free space).
@@ -1406,6 +1275,7 @@ fn a_held_slot_is_never_evicted_even_when_ordered() {
             &order,
             &|id| id.ends_with(":live"),
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut calm,
@@ -1541,6 +1411,7 @@ fn an_item_behind_a_symlink_or_outside_the_root_is_never_removed() {
             &order,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut calm,
@@ -1618,6 +1489,7 @@ fn a_removal_over_the_quota_waits_on_io_pressure() {
                 &[evict(id, step)],
                 &|_| false,
                 &mut Means {
+                    rates: &Rates::default(),
                     b,
                     df: &mut || Ok(low()),
                     look: &mut look,
@@ -1657,6 +1529,7 @@ fn removal_waits_on_io_pressure_at_most_60s() {
             &p,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut hot_look(&clock, 90.0, &asks),
@@ -1687,6 +1560,7 @@ fn removal_waits_on_io_pressure_at_most_60s() {
             &p,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut look,
@@ -1725,6 +1599,7 @@ fn a_look_with_no_pressure_never_holds_a_removal() {
             &[evict("jobs/a.1", 4)],
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut look,
@@ -1767,6 +1642,7 @@ fn a_tree_larger_than_a_slice_is_removed_in_slices_with_the_io_wait_between_them
             &[evict("jobs/a.1", 4)],
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut calm_counted,
@@ -1801,6 +1677,7 @@ fn an_unknown_item_is_never_removed_even_when_ordered() {
             &[ordered("unknown:exports/stray")],
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Ok(low()),
                 look: &mut calm,
@@ -1929,6 +1806,7 @@ fn freed_is_the_statvfs_delta() {
             &p,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut df,
                 look: &mut calm,
@@ -1946,6 +1824,7 @@ fn freed_is_the_statvfs_delta() {
             &p,
             &|_| true,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut seq(vec![low()]),
                 look: &mut calm,
@@ -1962,6 +1841,7 @@ fn freed_is_the_statvfs_delta() {
             &p,
             &|_| false,
             &mut Means {
+                rates: &Rates::default(),
                 b,
                 df: &mut || Err(villa::Error::io("statvfs")),
                 look: &mut calm,
@@ -2033,21 +1913,17 @@ fn a_tree_of_another_uid_is_removed_through_podman_unshare() {
 }
 
 // [D] tmpfs root, real flock (R1: the entry comes before the folder) An entry whose folder is not made yet is not gone: the
-// maker holds its lock from before the entry until the folder's `hold` is taken, so a pass between the entry and the
+// maker holds its lock from before the entry until the folder's own claim is taken, so a pass between the entry and the
 // folder keeps it, and drops it once no maker is alive and the folder is still missing.
 #[test]
-fn a_pass_between_a_pool_entry_and_its_folder_keeps_the_entry() {
+fn a_pass_between_an_entry_and_its_folder_keeps_the_entry() {
     saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
         let mut reg = Register::open(b, t.path()).unwrap();
-        let id = "output:p/private/author/tc/target/o1";
+        let id = "artifact:p:k";
         let maker = take_lock(b, t.path(), id, false).unwrap();
-        reg.add(
-            b,
-            item(id, ItemKind::Output, 0),
-            Path::new("pool/p/private/author/tc/target/o1"),
-        )
-        .unwrap();
+        reg.add(b, item(id, ItemKind::Artifact, 0), Path::new("artifacts/k"))
+            .unwrap();
         assert!(reg.forget_gone(b).is_empty(), "the maker is alive");
         assert!(reg.get(id).is_some(), "an entry being made was dropped");
         drop(maker);

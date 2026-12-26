@@ -9,7 +9,7 @@ use runstav::methods::exec::{
     ById, ExecKind, ExecRow, ExecStatus, Jobs, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT, ListParams,
     LogParams, LogSlice, StartParams, Started,
 };
-use runstav::page::{Page, page_vec};
+use runstav::page::Page;
 use runstav::wire::{Error, ErrorCode};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -142,7 +142,8 @@ pub async fn placement<H: Host>(
     let sizing = setting(f, &projects, HandlerSetting::Sizing)
         .await?
         .filter(|v| Some(v) != global_sizing.as_ref())
-        .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
+        .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
+        .map(|v| crate::runners::sizing_table::ProjectSizing::of(&v));
     Ok(Placement {
         // a machine the user's connection named is theirs: the row says "pinned by you"
         by_user: c.sid.is_none() && m != Machine::Auto,
@@ -179,6 +180,7 @@ pub async fn placement<H: Host>(
         worktree: None,
         tag: None,
         try_first: None,
+        start_on: None,
     })
 }
 
@@ -290,6 +292,10 @@ async fn started(r: &Runner, id: String) -> Started {
         let why = r
             .get(&id)
             .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("job {id}: why it waits is not read: {e}");
+                None
+            })
             .and_then(|row| {
                 row.waiting
                     .or(row.machine.map(|m| format!("it runs on {m}")))
@@ -591,13 +597,14 @@ pub async fn list<H: Host>(f: &H, _: &Caller, p: ListParams) -> Result<Jobs, Err
         LIST_MAX_LIMIT,
         &scope,
     )?;
-    let all = r
-        .list(
+    let (jobs, info) = r
+        .list_page(
             p.session.as_ref().map(|s| s.as_str()),
             p.running == Some(true),
+            &page,
+            &scope,
         )
         .await?;
-    let (jobs, info) = page_vec(all, &page, &scope, |j| j.id.clone())?;
     Ok(Jobs {
         jobs,
         next: info.next,
@@ -614,7 +621,8 @@ pub async fn stop<H: Host>(f: &H, c: &Caller, p: ById) -> Result<ExecRow, Error>
 /// `exec/bump`: a queued job raised to priority 1 (classes `[User]`: the registry refuses every other connection).
 pub async fn bump<H: Host>(f: &H, _: &Caller, p: ById) -> Result<ExecRow, Error> {
     let id = p.id.as_str();
-    runner(f)?.bump(id).await.ok_or_else(|| {
+    let row = runner(f)?.bump(id).await.map_err(wire_of)?;
+    row.ok_or_else(|| {
         error(
             ErrorCode::InvalidParams,
             format!("job {id} is not in the queue"),

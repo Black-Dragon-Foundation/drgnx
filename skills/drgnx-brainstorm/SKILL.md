@@ -22,7 +22,7 @@ its plan until the user approves the spec (the gate `spec_approved`).
 
 Read before your first message. Never ask what the project already answers. Never open again what the user decided.
 
-1. Call `work op=next`, or `work op=task` with the task's id, for the task and its links.
+1. Call `work op=next`, or `work op=task_get` with the task's id, for the task and its links.
 2. Call `memory op=recall` with the subject. Rules and facts from earlier sessions come first.
 3. Call `memory op=research` for research and findings on the subject.
 4. Call `work op=decisions` for decisions that touch the subject.
@@ -68,7 +68,7 @@ If only one way makes sense, say so, and say why the others do not fit.
 When the design rests on outside facts (a library, a protocol, a paper), record them so that the next agent does not
 read them again:
 - `memory op=source` for each source that you read;
-- `memory op=finding` for each claim, with its evidence and its grade;
+- `memory op=research_finding` for each claim, with its evidence and its grade;
 - `memory op=research_write` for the research as a whole.
 
 Cite the findings in the spec.

@@ -67,21 +67,42 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::task::{Context, Poll};
 
 /// M's guard, also when a holder panicked: the data a panicking holder left is what the next caller sees.
+///
+/// A caller that must wait says where it waits ([`stall::lock_wait`]), so a stall's line names the place. A lock that is
+/// free costs the one compare-exchange of `Mutex::lock` and no more: nothing is written or allocated for the record.
+#[track_caller]
 pub fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock()
-        .unwrap_or_else(|poisoned: PoisonError<MutexGuard<'_, T>>| {
-            static LOGGED: AtomicBool = AtomicBool::new(false);
-            if !LOGGED.swap(true, Ordering::Relaxed) {
-                tracing::warn!(
-                    "a lock's holder panicked; the lock was recovered (logged once per process)"
-                );
-            }
-            poisoned.into_inner()
-        })
+    match m.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(poisoned)) => recovered(poisoned),
+        Err(TryLockError::WouldBlock) => lock_held(m, std::panic::Location::caller()),
+    }
+}
+
+/// [`lock`] of M that another thread holds, asked for AT.
+#[cold]
+fn lock_held<'a, T: ?Sized>(
+    m: &'a Mutex<T>,
+    at: &'static std::panic::Location<'static>,
+) -> MutexGuard<'a, T> {
+    let _waits = stall::waits_at(at);
+    m.lock().unwrap_or_else(recovered)
+}
+
+/// The guard of a lock whose holder panicked.
+#[cold]
+fn recovered<T: ?Sized>(poisoned: PoisonError<MutexGuard<'_, T>>) -> MutexGuard<'_, T> {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if !LOGGED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            "a lock's holder panicked; the lock was recovered (logged once per process)"
+        );
+    }
+    poisoned.into_inner()
 }
 
 /// F on a new OS thread named NAME, for what must own a thread (a blocking read of a descriptor, a UI toolkit's own

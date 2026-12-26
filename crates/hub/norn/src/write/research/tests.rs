@@ -229,3 +229,29 @@ fn the_locator_of_a_sources_line_is_its_first_url() {
     );
     assert_eq!(locator_of("the vendor's blog"), "the vendor's blog");
 }
+
+#[test]
+fn a_researchs_title_is_the_entitys_and_the_data_keeps_no_copy() {
+    let mut fx = Fx::new();
+    let a = fx.agent("s");
+    let (id, _) = as_(&mut fx, &a, |tx| {
+        research_write(
+            tx,
+            research("Study", &["https://example.org/p a paper"]),
+            &a,
+        )
+    })
+    .unwrap();
+    let (title, copies): (String, i64) =
+        fx.c.query_row(
+            "select title, (select count(*) from json_each(e.data) where key = 'title') from entity e where id = ?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((title.as_str(), copies), ("Study", 0));
+    assert_eq!(
+        research_read(&fx.c, &id).unwrap().unwrap().fields.title,
+        "Study"
+    );
+}

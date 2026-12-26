@@ -248,6 +248,11 @@ impl Link {
         }
     }
 
+    /// Whether the link has ended: a call that it still had is ended after this is true.
+    pub fn has_ended(&self) -> bool {
+        saman::lock(&self.calls).ended
+    }
+
     /// Ends the link from this side: what is queued is written, then the other side reads the end.
     pub fn close(&self) {
         saman::lock(&self.calls).end();

@@ -84,6 +84,7 @@ fn resolve(pack: &JobPack, stage: &Entry, entry: Canon) -> villa::Result<Resolve
         jobserver,
         // the pack reader uses these two on the stage's entry (`prune`, `deps`)
         used_report: _,
+        fresh_only: _,
         fetch: _,
         trace,
         unit_keys,

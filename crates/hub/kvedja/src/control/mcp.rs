@@ -80,7 +80,7 @@ impl Local for HubTools {
         hub["inputSchema"] = json!({
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": ops()},
+                "op": {"type": "string", "enum": ops().into_iter().chain(["help"]).collect::<Vec<_>>()},
                 "args": {"type": "object"}
             },
             "required": ["op"],
@@ -93,6 +93,17 @@ impl Local for HubTools {
         if name != "hub" {
             return None;
         }
+        let unknown = args
+            .as_object()
+            .and_then(|a| a.keys().find(|k| *k != "op" && *k != "args"))
+            .map(|k| format!("{k}: unknown key: a call is {{op, args}}"))
+            .or_else(|| {
+                let inner = args["args"].as_object().and_then(|a| a.keys().next());
+                inner.map(|k| format!("args.{k}: unknown key: the ops of hub take no args"))
+            });
+        if let Some(said) = unknown {
+            return Some(Box::pin(async move { text(said, true) }));
+        }
         let ctl = self.ctl.clone();
         match args["op"].as_str() {
             Some("status") => {
@@ -100,6 +111,7 @@ impl Local for HubTools {
                 Some(Box::pin(async move { status(&ctl, &jobs).await }))
             }
             Some("stacks") => Some(Box::pin(async move { stacks(&ctl).await })),
+            Some("help") => Some(Box::pin(async { text(help(), false) })),
             other => {
                 let said = format!(
                     "hub has no op {}; its ops are {}",
@@ -110,6 +122,24 @@ impl Local for HubTools {
             }
         }
     }
+}
+
+/// Each op of `hub`: what it gives. All of them read, and none takes an argument.
+fn help() -> String {
+    let mut lines = vec!["hub: {op}".to_owned()];
+    lines.extend(
+        runstav::control::ROWS
+            .iter()
+            .filter(|r| r.kind == runstav::control::Kind::Tool)
+            .map(|r| {
+                format!(
+                    "{} (reads): no args. {}",
+                    r.name.trim_start_matches("hub_"),
+                    r.doc
+                )
+            }),
+    );
+    lines.join("\n")
 }
 
 /// The hub's status; when the runners' queue is not in the hub, with that of its jobs service (JOBS) as `jobs_service`,

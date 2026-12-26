@@ -58,11 +58,6 @@ pub(crate) fn asks_again(copied: u64, pending_bytes: u64) -> bool {
 /// state is what producers wait on ([`crate::disk`]). A change is one log line.
 pub(crate) fn feed(gauge: &mut Gauge, out: &Out, event: Event) {
     let now = Instant::now();
-    // a test's new limits come with their hold: the disk holds by it from now on
-    #[cfg(feature = "test-hooks")]
-    if let Event::JudgeBy(limits) = event {
-        out.member.set_hold(limits.hold);
-    }
     let mut moved = false;
     out.watch.send_if_modified(|r| {
         moved = gauge.observe(now, event);
@@ -131,26 +126,33 @@ pub(crate) struct Readers {
     threads: Vec<std::thread::JoinHandle<()>>,
     /// How many threads the lane has once its file is open.
     n: usize,
+    /// Where each read is recorded while it runs.
+    reads: crate::running::Reads,
 }
 
 impl Readers {
-    /// N threads on read-only connections of PATH (opened here, so a failure is the caller's).
-    pub(crate) fn start(path: &std::path::Path, n: usize) -> Result<Readers> {
-        let (tx, rx) = std::sync::mpsc::channel::<ReadMsg>();
-        let rx = Arc::new(Mutex::new(rx));
-        let threads = Readers::threads(path, n, &rx)?;
-        Ok(Readers { tx, rx, threads, n })
+    /// N threads on read-only connections of PATH (opened here, so a failure is the caller's); each read is recorded in
+    /// READS while it runs.
+    pub(crate) fn start(
+        path: &std::path::Path,
+        n: usize,
+        reads: crate::running::Reads,
+    ) -> Result<Readers> {
+        let mut lane = Readers::deferred(n, reads);
+        lane.threads = lane.threads_on(path)?;
+        Ok(lane)
     }
 
     /// The lane of a store whose file is not there yet (`NotReady(Missing)`): no thread until the open
     /// ([`Readers::restart`]), so a read asked meanwhile waits for the file.
-    pub(crate) fn deferred(n: usize) -> Readers {
+    pub(crate) fn deferred(n: usize, reads: crate::running::Reads) -> Readers {
         let (tx, rx) = std::sync::mpsc::channel::<ReadMsg>();
         Readers {
             tx,
             rx: Arc::new(Mutex::new(rx)),
             threads: Vec::new(),
             n,
+            reads,
         }
     }
 
@@ -158,7 +160,7 @@ impl Readers {
     /// channel stays, so a read asked meanwhile waits for the new threads.
     pub(crate) fn restart(&mut self, b: &saman::Blocking, path: &std::path::Path) -> Result<()> {
         self.stop(b);
-        self.threads = Readers::threads(path, self.n, &self.rx)?;
+        self.threads = self.threads_on(path)?;
         Ok(())
     }
 
@@ -175,18 +177,14 @@ impl Readers {
         }
     }
 
-    /// N reader threads on RX, each on a read-only connection of PATH.
-    fn threads(
-        path: &std::path::Path,
-        n: usize,
-        rx: &Arc<Mutex<std::sync::mpsc::Receiver<ReadMsg>>>,
-    ) -> Result<Vec<std::thread::JoinHandle<()>>> {
+    /// The lane's reader threads, each on a read-only connection of PATH.
+    fn threads_on(&self, path: &std::path::Path) -> Result<Vec<std::thread::JoinHandle<()>>> {
         let mut threads = Vec::new();
-        for _ in 0..n {
+        for _ in 0..self.n {
             // `mode=ro`: the owner thread is the store's one writer, and a `read` that writes fails with the error that
             // names it (it belongs on `write`, or on `on_owner` when it needs the owner connection)
             let mut conn = crate::open::open_readonly(path)?;
-            let rx = rx.clone();
+            let (rx, reads) = (self.rx.clone(), self.reads.clone());
             let path = path.to_path_buf();
             let thread = saman::spawn_thread("urdr-read", move |b| {
                 mark_own_thread();
@@ -195,6 +193,8 @@ impl Readers {
                     let msg = saman::recv(b, &saman::lock(&rx));
                     match msg {
                         Ok(ReadMsg::Run(job)) => {
+                            // to the end of the arm: until the connection has no state of the file any more
+                            let _runs = reads.begin();
                             job(b, &mut conn);
                             // a read that left its connection inside a transaction holds a snapshot that would block
                             // the checkpoints: the connection is closed and a fresh one takes its place
@@ -388,7 +388,7 @@ pub(crate) struct Opts<'a> {
     pub(crate) limits: Limits,
     /// What the sync thread runs ahead of each checkpoint (a test holds the thread).
     pub(crate) before: Option<Before>,
-    /// The disks the store joins (none: a private one, with the limits' hold).
+    /// The disks the store joins (none: a private one).
     pub(crate) disks: Option<&'a Disks>,
     /// The threads of the read lane (none: the mode's).
     pub(crate) readers: Option<usize>,
@@ -437,6 +437,29 @@ pub(crate) fn commit(
 /// How long a store's request may run before the watchdog counts the thread as stalled.
 const BUDGET: Duration = Duration::from_secs(5);
 
+/// The opens of the process so far: what makes the versions of two opens of one file unlike.
+static OPENS: AtomicU64 = AtomicU64::new(0);
+
+/// The version of a store's file in this process ([`Handle::version`]): the open it belongs to and the commits since. The
+/// versions of two opens say nothing about each other, so neither reaches the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Version {
+    open: u64,
+    commits: u64,
+}
+
+impl Version {
+    /// The version of the open numbered OPEN after COMMITS commits, for a test of what keeps values by version.
+    pub const fn of(open: u64, commits: u64) -> Version {
+        Version { open, commits }
+    }
+
+    /// Whether what was read at SELF holds every commit that NOW counts.
+    pub const fn reaches(self, now: Version) -> bool {
+        self.open == now.open && self.commits >= now.commits
+    }
+}
+
 /// A cheap, cloneable way to send closures to the store thread.
 #[derive(Clone)]
 pub struct Handle {
@@ -453,6 +476,10 @@ pub struct Handle {
     pooled: bool,
     /// How many checkpoints the thread has run (a fact for `doctor`).
     checkpoints: Arc<std::sync::atomic::AtomicU64>,
+    /// This open of the store, unlike each other one of the process ([`Version`]).
+    open: u64,
+    /// How many times the file changed since the store opened ([`Handle::version`]).
+    version: Arc<std::sync::atomic::AtomicU64>,
     /// The reads of the read lane that run now ([`Handle::held_readers`]).
     held: Arc<crate::readers::Log>,
     /// What the store's own thread says of its work ([`Handle::own_pressure`]): the thread is its one writer.
@@ -595,7 +622,7 @@ impl Store {
         let disks = match disks {
             Some(d) => d,
             None => {
-                private = Disks::new(stund::current_provider(), limits.hold);
+                private = Disks::default();
                 &private
             }
         };
@@ -657,8 +684,8 @@ impl Store {
         // a writable store's WAL is flushed by a thread of its own
         let n = readers.unwrap_or_else(|| spec.mode.readers());
         let readers = Some(match missing {
-            Some(_) => Readers::deferred(n),
-            None => Readers::start(&spec.path, n)?,
+            Some(_) => Readers::deferred(n, disks.reads().clone()),
+            None => Readers::start(&spec.path, n, disks.reads().clone())?,
         });
         let reads = readers.as_ref().map(|r| r.tx.clone());
         // the fault drill's hold of these disks' sync threads (test-hooks)
@@ -667,17 +694,20 @@ impl Store {
         let counted = Arc::new(AtomicU64::new(0));
         // the sync thread's start, again after a re-open: its reports go to the store's queue
         let make_syncer: Option<crate::serve::MakeSyncer> = writable.then(|| {
-            let (counted, weak) = (counted.clone(), tx.downgrade());
+            let (counted, weak, limit) = (counted.clone(), tx.downgrade(), limits.wal_hard);
+            let running = disks.reads().clone();
             Box::new(move |path: &std::path::Path| {
                 let weak = weak.clone();
                 Syncer::start(
                     path,
+                    limit,
+                    running.clone(),
                     counted.clone(),
                     before.clone(),
-                    Box::new(move |log, done| {
+                    Box::new(move |ran| {
                         // weak: the report does not keep the thread's queue open
                         if let Some(tx) = weak.upgrade()
-                            && tx.try_send(Job::Checkpointed(log, done)).is_err()
+                            && tx.try_send(Job::Checkpointed(ran)).is_err()
                         {
                             // the report is lost: the pending count stays high until the next checkpoint's report
                             tracing::debug!(
@@ -738,6 +768,7 @@ impl Store {
             track: track.clone(),
             wake: writes.on_acks.clone(),
         };
+        let version = Arc::new(AtomicU64::new(0));
         let serve = Serve::new(crate::serve::Parts {
             spec,
             writes,
@@ -751,6 +782,8 @@ impl Store {
             track: track.clone(),
             acks: acks_tx,
             running: running.clone(),
+            reads: disks.reads().clone(),
+            version: version.clone(),
             lease,
         });
         let asker = tx.clone();
@@ -788,6 +821,8 @@ impl Store {
             reads,
             pooled: true,
             checkpoints,
+            open: OPENS.fetch_add(1, Ordering::Relaxed),
+            version,
             held,
             own,
             pressure,
@@ -908,6 +943,24 @@ impl Handle {
         self.held.held(limit)
     }
 
+    /// The version of the file in this process: it goes up with each commit of the store's thread (its one writer), before
+    /// a write of that commit is answered. What is made from a read and kept has this version as its key: take the version
+    /// first and begin the read after that, so the value is never older than its key. The commits to a file that this
+    /// process only reads are another's and are not counted here, so each call then gives a version that nothing reaches:
+    /// what is made from such a file is never kept.
+    pub fn version(&self) -> Version {
+        if !self.writable {
+            return Version {
+                open: OPENS.fetch_add(1, Ordering::SeqCst),
+                commits: 0,
+            };
+        }
+        Version {
+            open: self.open,
+            commits: self.version.load(Ordering::SeqCst),
+        }
+    }
+
     /// How many checkpoints the thread has run between two requests.
     pub fn checkpoints(&self) -> u64 {
         self.checkpoints.load(Ordering::Relaxed)
@@ -927,8 +980,8 @@ impl Handle {
 
     /// A receiver of the disk's readings, for a producer that waits on the pressure: it reads the value
     /// (`borrow_and_update`) before it waits for `changed`, so a change in between is not lost. The receiver is told when
-    /// the pressure or the pending fall moves (a report, a leave, the fall at the hold's end), never for a reading that
-    /// only got newer. It closes when the last store of the disk has ended ([`crate::pressure::calm`] returns then).
+    /// the pressure moves (a report, a leave), never for a reading that only got newer. It closes when the last store of
+    /// the disk has ended ([`crate::pressure::calm`] returns then).
     pub fn pressure_watch(&self) -> crate::pressure::Watch {
         self.pressure.clone()
     }
@@ -1989,7 +2042,7 @@ mod lane_tests {
             let (release, gate) = std::sync::mpsc::channel::<()>();
             // the first checkpoint takes the receiver out and waits on it; a later one finds none and goes on
             let gate = Arc::new(Mutex::new(Some(gate)));
-            let before: Before = Arc::new(move || {
+            let before: Before = Arc::new(move |_at| {
                 let Some(rx) = saman::lock(&gate).take() else {
                     return;
                 };
@@ -2382,6 +2435,10 @@ mod pressure_tests {
             let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
             let h = h.on_owner();
             saman::block_on_current(async {
+                // the sync thread cuts a large log that it finds at its start. Its first answer comes after that look, so
+                // the file below is not what it finds there
+                assert!(h.checkpoint_truncate().await.unwrap());
+                let ran = h.checkpoints();
                 // one small write makes the WAL file; its length is then set past `wal_hard` and `journal_size_limit`
                 h.write(|c| Ok(c.execute("insert into t values (0)", [])?))
                     .await
@@ -2396,13 +2453,16 @@ mod pressure_tests {
                     .await
                     .unwrap();
                 // a slow disk, forced: a commit that took 4.4 s
-                h.observe(Event::Commit(Duration::from_millis(4470)))
-                    .await
-                    .unwrap();
+                h.observe(Event::Commit {
+                    took: Duration::from_millis(4470),
+                    bytes: 0,
+                })
+                .await
+                .unwrap();
                 h.read(|_| Ok(())).await.unwrap();
                 let reading = h.pressure();
                 assert_eq!(reading.pressure, Pressure::Normal, "{reading:?}");
-                assert_eq!(h.checkpoints(), 0, "a small write asks for no checkpoint");
+                assert_eq!(h.checkpoints(), ran, "a small write asks for no checkpoint");
                 saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
                     .await
                     .unwrap();
@@ -2411,20 +2471,30 @@ mod pressure_tests {
         .unwrap();
     }
 
-    /// Frames that wait for a checkpoint past the limit still raise `checkpoint-behind`.
+    /// Frames that wait for a checkpoint past the limit raise `checkpoint-behind`. The commit that brings them asks for a cut
+    /// of the log too, which would copy them back at once, so the sync thread stands still until the reading is seen.
     #[test]
     fn pending_frames_past_the_limit_raise_checkpoint_behind() {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let limits = Limits {
                 wal_warn: 1 << 20,
+                wal_clear: 1 << 19,
                 wal_hard: 2 << 20,
                 ..Limits::DEFAULT
             };
-            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let released = std::sync::Mutex::new(released);
+            let before: Before = Arc::new(move |_at| {
+                // a dropped sender lets it go for good, also when the test fails
+                if saman::entry(|b| saman::recv(b, &saman::lock(&released))).is_err() {
+                    tracing::debug!("the test's hold has no token");
+                }
+            });
+            let (store, h) = Store::spawn_tuned(b, spec(dir.path()), limits, Some(before)).unwrap();
             let h = h.on_owner();
-            saman::block_on_current(async {
-                // 3 MiB: past the hard limit and under `WAL_SOFT`, so no checkpoint runs
+            saman::block_on_current(async move {
+                // 3 MiB: past the hard limit
                 h.write(|c| Ok(c.execute("insert into t values (zeroblob(3145728))", [])?))
                     .await
                     .unwrap();
@@ -2438,7 +2508,7 @@ mod pressure_tests {
                     )
                 })
                 .await;
-                assert_eq!(h.checkpoints(), 0);
+                drop(release);
                 saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
                     .await
                     .unwrap();
@@ -2449,22 +2519,16 @@ mod pressure_tests {
 }
 
 #[cfg(test)]
-mod hold_tests {
-    //! test-pattern: pure (a gauge, a watch, a queue and a clock the test moves; no store thread, no disk): the state's hold
-    //! and the one deadline that ends it.
+mod disk_tests {
+    //! test-pattern: pure (a gauge, a watch and the owner's upkeep state; no store thread, no disk): what a store's events
+    //! make of its own state and of its disk's.
     use super::*;
     use crate::pressure::Pressure;
 
-    /// The store's events reach its disk: the rise wakes the disk's waiters at once; the calm report two seconds on falls
-    /// the store's own state at once and leaves the disk's up, with its fall pending; and the deadline alone, at the hold's
-    /// end, falls the disk and wakes the waiters (the lost wakeup of batch 3: no other event comes).
-    #[test]
-    fn a_stores_events_reach_its_disk_and_the_deadline_ends_the_state() {
-        let clock = stund::Manual::default();
-        let _on = clock.on_this_thread();
-        let disks = Disks::new(stund::current_provider(), Limits::DEFAULT.hold);
-        let member = disks.join_device(3, "code/ab.db").unwrap();
-        let mut disk = member.watch();
+    /// A store alone on its disk: what its gauge feeds, and the watches of its disk and of its own state.
+    fn alone() -> (Out, crate::pressure::Watch, crate::pressure::Watch) {
+        let member = Disks::default().join_device(3, "code/ab.db").unwrap();
+        let disk = member.watch();
         let (tx_own, rx_own) = watch::channel(Reading::UNSEEN);
         let out = Out {
             member,
@@ -2473,6 +2537,36 @@ mod hold_tests {
             bus: Arc::default(),
             held: crate::readers::Log::new("code/ab.db".into()),
         };
+        (out, disk, rx_own)
+    }
+
+    /// A commit's bytes come from the frames that it left in the log: 24 MiB in 700 ms is a disk that is well, and the
+    /// next commit, as long and with one page, is slow.
+    #[test]
+    fn a_commits_bytes_are_the_frames_that_it_wrote() {
+        let (out, disk, _own) = alone();
+        let limits = Limits {
+            wal_warn: u64::MAX,
+            wal_hard: u64::MAX,
+            ..Limits::DEFAULT
+        };
+        let log = Arc::new(AtomicU64::new(0));
+        let mut keeper =
+            crate::keeper::Keeper::new(Gauge::new(limits), out, 4096, Arc::clone(&log), None);
+        let took = Some(Duration::from_millis(700));
+        log.store(6144, Ordering::Relaxed);
+        keeper.committed(took);
+        assert_eq!(disk.borrow().pressure, Pressure::Normal);
+        log.store(6145, Ordering::Relaxed);
+        keeper.committed(took);
+        assert!(matches!(disk.borrow().pressure, Pressure::Elevated { .. }));
+    }
+
+    /// The store's events reach its disk: the rise wakes the disk's waiters at once, and so does the checkpoint's report
+    /// that ends the state (no other event comes).
+    #[test]
+    fn a_stores_events_reach_its_disk_and_the_checkpoints_report_ends_the_state() {
+        let (out, mut disk, rx_own) = alone();
         let mut gauge = Gauge::new(Limits::DEFAULT);
         feed(&mut gauge, &out, Event::Wal(80 << 20));
         assert!(
@@ -2480,24 +2574,10 @@ mod hold_tests {
             "the rise wakes the disk's waiters"
         );
         disk.mark_unchanged();
-        // two seconds on: the calm report; the store's own state is calm at once, the disk's fall waits for the hold
-        clock.advance(Duration::from_secs(2));
         feed(&mut gauge, &out, Event::Checkpointed(0));
         assert_eq!(rx_own.borrow().pressure, Pressure::Normal);
-        assert!(disk.has_changed().unwrap(), "the pending fall wakes");
-        assert!(matches!(
-            disk.borrow_and_update().pressure,
-            Pressure::Saturated { .. }
-        ));
-        // the hold's end: only the deadline acts, and the watch carries the fall
-        skuld::wait_until("the deadline sleeps", 10, || {
-            (clock.sleepers() == 1).then_some(())
-        });
-        clock.advance(Duration::from_secs(8));
-        skuld::wait_until("the disk fell", 10, || {
-            (disk.borrow().pressure == Pressure::Normal).then_some(())
-        });
         assert!(disk.has_changed().unwrap(), "the fall wakes");
+        assert_eq!(disk.borrow().pressure, Pressure::Normal);
     }
 
     /// A report that made progress and leaves more than the soft limit pending asks the next checkpoint at once; one that

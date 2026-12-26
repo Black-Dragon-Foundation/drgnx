@@ -275,3 +275,48 @@ fn a_read_tx_sees_one_snapshot() {
     })
     .unwrap();
 }
+
+static VERSIONED: urdr::schema::Schema =
+    urdr::schema::Schema::once("versioned.db", || "create table t(x);".into());
+
+// [D] pure (a file): the version counts each write before the write is answered, so what is kept under it is never older; the
+// versions of two opens, and of a file that this process only reads, reach nothing
+#[test]
+fn a_version_counts_every_answered_write() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("versioned.db");
+        let spec = || StoreSpec {
+            path: path.clone(),
+            mode: Mode::ReadWrite { file_mode: 0o600 },
+            schema: Some(&VERSIONED),
+        };
+        let (store, handle) = Store::spawn(b, spec()).unwrap();
+        saman::block_on_current(async {
+            for i in 0..20 {
+                let before = handle.version();
+                assert!(before.reaches(handle.version()), "nothing was written");
+                handle
+                    .write(move |c| {
+                        c.execute("insert into t values (?1)", [i])?;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                let after = handle.version();
+                assert!(after.reaches(before));
+                assert!(!before.reaches(after), "write {i} is not counted");
+                assert_eq!(handle.read(count).await.unwrap(), i + 1);
+            }
+        });
+        let last = handle.version();
+        store.shutdown();
+        let (theirs, reader) = read_only(b, &path, 1);
+        assert!(!reader.version().reaches(reader.version()));
+        theirs.shutdown();
+        let (again, handle) = Store::spawn(b, spec()).unwrap();
+        assert!(!last.reaches(handle.version()) && !handle.version().reaches(last));
+        again.shutdown();
+    })
+    .unwrap();
+}

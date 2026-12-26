@@ -117,7 +117,7 @@ fn the_schema_lists_every_op_and_the_description_names_each() {
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    assert_eq!(listed, OPS);
+    assert_eq!(listed, crate::change::with_help(&OPS));
     for op in OPS {
         assert!(t.description().contains(op), "{op}");
     }

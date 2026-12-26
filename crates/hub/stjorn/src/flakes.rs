@@ -74,7 +74,9 @@ pub async fn write(f: &dyn Host, _: &Caller, p: FlakeWrite) -> Result<FlakeWritt
         )
         .await
         .map_err(|e| match e {
-            norn::store::CoordError::Refused(message) => {
+            norn::store::CoordError::Refused(message)
+            | norn::store::CoordError::Missing(message)
+            | norn::store::CoordError::Conflict(message) => {
                 Error::new(runstav::wire::ErrorCode::NotAllowed, message)
             }
             e => fail(e),

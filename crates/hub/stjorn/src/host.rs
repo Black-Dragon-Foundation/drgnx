@@ -447,6 +447,9 @@ pub struct JobPlace {
     pub at: String,
 }
 
+/// A page of the ended jobs that a session started, as (id, session), by id, and whether more follow.
+pub type EndedPage = (Vec<(String, String)>, bool);
+
 /// The hub's jobs, as the plan runner, the sessions and the work views read them (`leidangr` behind it, in the jobs
 /// service). An `Err` says that the service did not answer: it is never "no such job" or "no evidence".
 pub trait Jobs: Send + Sync {
@@ -454,12 +457,11 @@ pub trait Jobs: Send + Sync {
     fn get<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecRow>>>;
     /// Job ID's end, once it ended.
     fn done<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecDone>>>;
-    /// The jobs (of SESSION; RUNNING: only those that run), an error when the store cannot be read.
-    fn list<'a>(
-        &'a self,
-        session: Option<&'a str>,
-        running: bool,
-    ) -> Boxed<'a, Result<Vec<ExecRow>, Error>>;
+    /// The jobs that wait or run, an error when the store cannot be read.
+    fn live(&self) -> Boxed<'_, Result<Vec<ExecRow>, Error>>;
+    /// The ended jobs that a session started after the job AFTER, one page at most. No call gives every job: the store
+    /// holds thousands.
+    fn ended<'a>(&'a self, after: Option<&'a str>) -> Boxed<'a, Result<EndedPage, Error>>;
     /// Job ID ended (its group stopped), its row once it ended.
     fn stop<'a>(&'a self, id: &'a str) -> Boxed<'a, Result<ExecRow, Error>>;
     /// Job ID's process is gone.
@@ -470,9 +472,9 @@ pub trait Jobs: Send + Sync {
     /// busy, and shows it.
     fn busy_in_tree<'a>(&'a self, top: &'a Path) -> Boxed<'a, villa::Result<bool>>;
     /// Job ID's end was taken (its evidence recorded): it is no longer busy in its tree.
-    fn settled(&self, id: &str);
-    /// Every end was taken (after a reader fell behind).
-    fn settled_all(&self);
+    fn settled<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<()>>;
+    /// The ends that were not taken yet, for a reader that may have missed some.
+    fn owed_ends(&self) -> Boxed<'_, villa::Result<Vec<ExecDone>>>;
     /// The local pool's slots: (all, free); none when the runner is not open.
     fn slot_counts(&self) -> Boxed<'_, villa::Result<Option<SlotCounts>>>;
     /// The first 3 lines of job ID's log, joined with ` / `, or why it could not be read: words for a person.

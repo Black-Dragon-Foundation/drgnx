@@ -183,6 +183,29 @@ impl StageId {
         hex(f)
     }
 
+    /// The whole input key of the stage at the tree FILES: its identity (project, role, toolchain, artifacts, stamp,
+    /// architecture, entry) and the path, the mode and the content of each file, the uncommitted ones too. Only the files
+    /// that `key-ignore` names are left out: a build puts every other file under its tool, also one that `inputs` does not
+    /// name. The commit is not in it.
+    pub fn whole_key(&self, files: &[TreeFile]) -> String {
+        let ignored = |p: &str| {
+            let mut globs = self.key.key_ignore.iter();
+            globs.any(|g| crate::artifact::glob_match(g, p))
+        };
+        let mut read: Vec<&TreeFile> = files.iter().filter(|t| !ignored(&t.path)).collect();
+        read.sort();
+        let mut f = Feed(Sha256::new());
+        f.str("stage-whole-v1");
+        f.str(&self.digest());
+        f.0.update((read.len() as u64).to_le_bytes());
+        for t in read {
+            f.str(&t.path);
+            f.0.update(t.mode.unwrap_or(0).to_le_bytes());
+            f.str(&t.blob);
+        }
+        hex(f)
+    }
+
     /// The platform text every unit key of the stage carries: who (project, role), what it runs on (toolchain, stamp,
     /// artifacts) and where (architecture).
     pub fn platform(&self) -> String {
@@ -539,6 +562,38 @@ mod tests {
             }
             .join_key("t1")
         );
+    }
+
+    // [D] pure: a build's key moves with each file of its tree (the content, the mode, a file that `inputs` does not name),
+    // and not with an ignored file or the order of the listing
+    #[test]
+    fn a_whole_key_moves_with_every_file_but_an_ignored_one() {
+        let build = StageId {
+            key: KeyCfg {
+                inputs: vec!["src/**".into()],
+                key_ignore: vec!["docs/**".into()],
+                ..KeyCfg::default()
+            },
+            ..id()
+        };
+        let base = build.whole_key(&tree());
+        let with = |t: TreeFile| {
+            let mut files = tree();
+            files.retain(|f| f.path != t.path);
+            files.push(t);
+            build.whole_key(&files)
+        };
+        assert_eq!(with(TreeFile::new("docs/a.md", 0o100644, "d1")), base);
+        assert_eq!(with(TreeFile::new("src/a.rs", 0o100644, "b1")), base);
+        assert_ne!(with(TreeFile::new("src/a.rs", 0o100644, "b9")), base);
+        assert_ne!(with(TreeFile::new("src/a.rs", 0o100755, "b1")), base);
+        assert_ne!(with(TreeFile::new("crates/x/lib.rs", 0o100644, "b9")), base);
+        assert_ne!(with(TreeFile::new("new.txt", 0o100644, "n1")), base);
+        let gate = StageId {
+            role: Role::Author,
+            ..build.clone()
+        };
+        assert_ne!(gate.whole_key(&tree()), base);
     }
 
     mod rk;

@@ -148,6 +148,7 @@ async fn hits(
     let q = json!({"root": root, "text": word, "mode": "text", "scope": "all", "session": session});
     let q: w::QueryParams = serde_json::from_value(q).unwrap();
     let answer = hub.query(host, &q).await.unwrap();
+    assert!(answer.complete, "{answer:?}");
     answer.exact.into_iter().map(|h| h.path).collect()
 }
 

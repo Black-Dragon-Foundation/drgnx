@@ -1,6 +1,7 @@
 use super::*;
 
 mod artifact_copies;
+mod build_results;
 mod busy_hold;
 mod canary_hold;
 mod cross_path;
@@ -453,7 +454,7 @@ fn job(id: &str, own: Priority, mem_min: u64) -> Submit {
             image: Some(IMG.into()),
             ..Placement::default()
         },
-        pending: Value::Null,
+        pending: None,
         inputs: None,
     }
 }

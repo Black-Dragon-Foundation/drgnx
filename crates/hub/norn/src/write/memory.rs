@@ -13,10 +13,11 @@
 
 use std::collections::BTreeSet;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use urdr::Connection;
-use urdr::graph::Tx;
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, Ent, EntityNew, Home, Origin};
+use urdr::graph::{Tx, WriteError};
 
 use super::selfcontained::self_contained;
 use crate::lifecycle::validity::{self, CandidateWhy, Event, InvalidWhy, State};
@@ -111,7 +112,7 @@ impl Scope {
 }
 
 /// Where a memory came from: the session, the actor, and the user's own words.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Source {
     pub session: Option<String>,
     pub actor: String,
@@ -227,8 +228,6 @@ pub struct MemoryFields {
     pub do_not_recall: bool,
     /// The memories this one is derived from (the weekly check's candidates).
     pub derived_from: Vec<String>,
-    /// What the mirror's front matter keeps for a byte-stable render; only adoption sets it.
-    pub mirror: Option<Value>,
 }
 
 /// A memory as the store holds it.
@@ -343,16 +342,41 @@ pub fn anchors_from_text(text: &str) -> Vec<Anchor> {
     out
 }
 
+/// The `data` of a memory's entity, as a write makes it (its body is the entity's body).  `wanted` and `modified`
+/// change later by themselves.
+#[derive(Serialize)]
+pub struct MemoryData {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub mem_type: String,
+    pub description: String,
+    pub why: Option<String>,
+    pub how: Option<String>,
+    pub source: Source,
+    pub scope: String,
+    pub authority: String,
+    pub anchors: Vec<String>,
+    pub do_not_recall: bool,
+    pub derived_from: Vec<String>,
+    pub wanted: Vec<String>,
+}
+
 fn data_of(f: &MemoryFields, wanted: &[String]) -> Value {
-    json!({
-        "name": f.name, "type": f.mem_type.as_str(), "description": f.description,
-        "why": f.why, "how": f.how,
-        "source": {"session": f.source.session, "actor": f.source.actor, "words": f.source.words},
-        "scope": f.scope.as_text(), "authority": f.authority.as_str(),
-        "anchors": f.anchors.iter().map(Anchor::as_text).collect::<Vec<_>>(),
-        "do_not_recall": f.do_not_recall, "derived_from": f.derived_from,
-        "mirror": f.mirror, "wanted": wanted,
-    })
+    let data = MemoryData {
+        name: f.name.clone(),
+        mem_type: f.mem_type.as_str().to_owned(),
+        description: f.description.clone(),
+        why: f.why.clone(),
+        how: f.how.clone(),
+        source: f.source.clone(),
+        scope: f.scope.as_text(),
+        authority: f.authority.as_str().to_owned(),
+        anchors: f.anchors.iter().map(Anchor::as_text).collect(),
+        do_not_recall: f.do_not_recall,
+        derived_from: f.derived_from.clone(),
+        wanted: wanted.to_vec(),
+    };
+    serde_json::to_value(data).expect("strings, booleans and lists")
 }
 
 /// E as a memory; [`Refused::Corrupt`] when its state cannot be read.
@@ -402,7 +426,6 @@ pub fn of(e: &Ent) -> Result<Memory, Refused> {
             .collect(),
         do_not_recall: d["do_not_recall"].as_bool().unwrap_or(false),
         derived_from: list("derived_from"),
-        mirror: d.get("mirror").filter(|m| !m.is_null()).cloned(),
     };
     Ok(Memory {
         id: e.id.clone(),
@@ -580,6 +603,22 @@ pub fn write(
     put(tx, f, candidate, caller)
 }
 
+/// The memory ID is as old as its file says: confirmed and modified AT, not when the hub wrote it.
+pub fn dated(tx: &mut Tx<'_>, id: &str, caller: &Caller, at: f64) -> Result<(), Refused> {
+    validity::transition(tx, id, Event::Confirm, caller, at)?;
+    let e = live_row(tx, id)?;
+    entity::update(
+        tx,
+        e.n,
+        None,
+        Changes {
+            data_patch: Some(json!({ "modified": at })),
+            ..Changes::default()
+        },
+    )?;
+    Ok(())
+}
+
 /// A memory the adoption of a file made: the same record, without the self-contained rule (a file that was written
 /// before the rule stays as it was). The only caller is the records' adoption.
 pub fn adopt(
@@ -606,18 +645,7 @@ pub fn adopt(
     }
     let w = put(tx, f, None, caller)?;
     if let Some(at) = confirmed_at {
-        validity::transition(tx, &w.id, Event::Confirm, caller, at)?;
-        // the memory's own time is the file's, never the time of the import
-        let e = live_row(tx, &w.id)?;
-        entity::update(
-            tx,
-            e.n,
-            None,
-            Changes {
-                data_patch: Some(json!({ "modified": at })),
-                ..Changes::default()
-            },
-        )?;
+        dated(tx, &w.id, caller, at)?;
     }
     Ok(w)
 }
@@ -667,9 +695,6 @@ fn put(
                 });
             }
             f.source.words = f.source.words.or(cur.fields.source.words.clone());
-            if f.mirror.is_none() {
-                f.mirror = cur.fields.mirror.clone();
-            }
             let e = live_row(tx, &cur.id)?;
             let data = data_of(&f, &cur.wanted);
             entity::update(
@@ -710,7 +735,7 @@ fn put(
                 EntityNew {
                     id: id.clone(),
                     kind: "memory".into(),
-                    project: None,
+                    home: scope_home(tx, &f.scope)?,
                     title: Some(title_of(&f.name, &f.description)),
                     status: None,
                     body: Some(f.body.clone()),
@@ -732,7 +757,8 @@ fn put(
     Ok(Written { id, created })
 }
 
-/// The title of a memory's entity: its name and its description. The entity embedder makes the memory's vector from the
+/// The title of a memory's entity: its name and its description. It is derived text for the search; a person sees
+/// `name`. The entity embedder makes the memory's vector from the
 /// title and the body, so the meaning route (`stjorn::recall`) finds a memory by what its description says too.
 pub fn title_of(name: &str, description: &str) -> String {
     if description.trim().is_empty() {
@@ -740,6 +766,34 @@ pub fn title_of(name: &str, description: &str) -> String {
     } else {
         format!("{name}. {}", description.trim())
     }
+}
+
+/// Give each memory the title its name and description make ([`title_of`]): a row from before the title held the
+/// description is not found by its words. The schema step's pass calls it ([`crate::backfill`]).
+pub(crate) fn retitle(tx: &mut Tx<'_>) -> Result<(), WriteError> {
+    let rows: Vec<(i64, Option<String>, String, String)> = tx
+        .sql()
+        .prepare(
+            "select n, title, coalesce(json_extract(data, '$.name'), ''), \
+             coalesce(json_extract(data, '$.description'), '') from entity where kind = 'memory' order by n",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    for (n, title, name, description) in rows {
+        let made = title_of(&name, &description);
+        if !name.is_empty() && title.as_deref() != Some(made.as_str()) {
+            entity::update(
+                tx,
+                n,
+                None,
+                Changes {
+                    title: Some(Some(made)),
+                    ..Changes::default()
+                },
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn with_modified(mut data: Value, now: f64) -> Value {
@@ -758,13 +812,22 @@ fn live_row(tx: &Tx<'_>, id: &str) -> Result<Ent, Refused> {
         })
 }
 
-fn ensure_end(tx: &mut Tx<'_>, kind: &str, id: &str) -> Result<i64, Refused> {
+/// The project a memory's scope names; `org` is for every project.
+fn scope_home(tx: &Tx<'_>, scope: &Scope) -> Result<Home, Refused> {
+    Ok(match scope {
+        Scope::Org => Home::HUB,
+        Scope::Project(name) => Home::named(tx.sql(), name)?,
+    })
+}
+
+/// The record at the far end of a memory's link, made when there is none: in HOME, the memory's.
+fn ensure_end(tx: &mut Tx<'_>, home: Home, kind: &str, id: &str) -> Result<i64, Refused> {
     Ok(recorded::ensure(
         tx,
         Record {
             id: id.to_owned(),
             kind: kind.to_owned(),
-            project: None,
+            home,
             title: id.split_once(':').map(|(_, t)| t.to_owned()),
             status: None,
             body: None,
@@ -793,7 +856,7 @@ fn relink(tx: &mut Tx<'_>, id: &str, f: &MemoryFields) -> Result<(), Refused> {
     }
     for a in &f.anchors {
         if let Some((kind, aid)) = a.entity() {
-            let dst = ensure_end(tx, kind, &aid)?;
+            let dst = ensure_end(tx, scope_home(tx, &f.scope)?, kind, &aid)?;
             recorded::link(tx, n, "anchors", dst, Origin::Recorded, None)?;
         }
     }
@@ -1056,7 +1119,7 @@ pub fn entity_write(
                 EntityNew {
                     id: id.clone(),
                     kind: "entity".into(),
-                    project: None,
+                    home: Home::HUB,
                     title: Some(name.to_owned()),
                     status: None,
                     body: None,
@@ -1214,7 +1277,7 @@ pub fn recap_write(tx: &mut Tx<'_>, r: Recap, caller: &Caller) -> Result<String,
         Record {
             id: id.clone(),
             kind: "recap".into(),
-            project: task.project,
+            home: Home::like(&task),
             title: Some(format!("recap of {}", r.task)),
             status: Some("recorded".into()),
             body: Some(r.objective.clone()),
@@ -1258,7 +1321,7 @@ pub fn dead_end_add(
         Record {
             id: id.clone(),
             kind: "dead_end".into(),
-            project: task_row.project,
+            home: Home::like(&task_row),
             title: Some(
                 text.lines()
                     .next()

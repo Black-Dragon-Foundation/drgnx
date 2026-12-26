@@ -1,6 +1,7 @@
 //! `comment_reply`: an agent's answer in a paragraph comment's thread (docs/develop/hub.md, "Paragraph comments").
 //! The hub steered the comment to one session, the writer of its record; only that session may answer it.
 
+use mimir::Fail;
 use mimir::{BoxFuture, Tool};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -28,10 +29,10 @@ impl CoordTool for CommentReply {
         coord: &'a Coord,
         who: &'a Identity,
         args: ReplyArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             let Identity::Session { sid, .. } = who else {
-                return Err("comments are answered by agents drgnx runs".into());
+                return Err(Fail::refused("comments are answered by agents drgnx runs"));
             };
             coord
                 .hub()

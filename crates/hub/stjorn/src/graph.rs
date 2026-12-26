@@ -94,7 +94,9 @@ fn refused(text: impl Into<String>) -> CoordError {
 /// A graph writer's error as the method answers it.
 fn fail(e: WriteError) -> Error {
     let (code, message) = match &e {
-        WriteError::Refused(text) => (ErrorCode::InvalidParams, text.clone()),
+        WriteError::Refused(text) | WriteError::Missing(text) => {
+            (ErrorCode::InvalidParams, text.clone())
+        }
         WriteError::Conflict(_) => (ErrorCode::InvalidParams, e.to_string()),
         WriteError::Retryable(_) => (ErrorCode::Internal, "work.db is busy; retry".into()),
         WriteError::NotReady(text) => (ErrorCode::Internal, text.clone()),

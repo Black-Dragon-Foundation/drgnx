@@ -5,6 +5,8 @@
 //!
 //! test-pattern: handshake (C): the waits are on what the hub answers and holds, each with a limit; no sleep.
 
+#[cfg(feature = "test-hooks")]
+use super::super::engine::tests::git;
 use super::super::engine::tests::repo;
 use super::super::kit_tests::{FakeHost, rig};
 use super::super::{Hub, w};
@@ -16,7 +18,7 @@ use hattr::host::Reader;
 use hrafn::aside::Body;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -147,9 +149,14 @@ impl Rig {
     /// The answer in which the overlay's text of `a.txt` is ranked, and its hit. A query does not wait for the step that
     /// makes the vectors, so it is asked until that step is done.
     async fn ranked(&self) -> (w::QueryAnswer, w::Hit) {
+        self.ranked_in(&self.root).await
+    }
+
+    /// [`Rig::ranked`] for a question about the checkout at ROOT.
+    async fn ranked_in(&self, root: &Path) -> (w::QueryAnswer, w::Hit) {
         // `a.txt` is documentation, and a query with no scope answers from code alone
         let q: w::QueryParams = serde_json::from_value(
-            json!({"root": self.root, "text": "zulu", "mode": "meaning", "session": "s1", "scope": "all"}),
+            json!({"root": root, "text": "zulu", "mode": "meaning", "session": "s1", "scope": "all"}),
         )
         .unwrap();
         let mut last = None;
@@ -201,6 +208,33 @@ fn a_ranked_answer_has_the_overlay_text_and_says_where_it_is_from() {
             answer.lag_line
         );
         rig.end().await;
+    });
+}
+
+/// While the index of a second worktree is made, the vectors of its overlay are kept as the ones of that worktree, not of
+/// the main checkout that answers meanwhile: they go when the overlay of their own worktree ends.
+// [C] handshake: search/overlay-vectors-of-a-worktree-whose-index-is-made
+#[cfg(feature = "test-hooks")]
+#[test]
+fn the_vectors_of_a_worktree_are_its_own_also_while_its_index_is_made() {
+    run(async |b| {
+        let rig = Rig::new(b).await;
+        let main = eitri::fs::canonicalize(b, &rig.root).unwrap();
+        git(b, &main, &["worktree", "add", "-q", "-b", "wt", "../wt"]);
+        let tree = eitri::fs::canonicalize(b, main.join("../wt")).unwrap();
+        *saman::lock(&rig.host.held_in) = Some(tree.clone());
+        let project = rig.hub.project(&*rig.host, &main).await.unwrap();
+        project.set_gate_wait(Duration::ZERO);
+        let hold = project.hold_tree_job();
+        let (answer, hit) = rig.ranked_in(&tree).await;
+        let owners = rig.hub.meaning.owners();
+        hold.let_go();
+        rig.end().await;
+        // after the end: a hold that nobody lets go keeps the project from its end
+        assert_eq!(answer.view.state, "seeding");
+        assert_eq!(hit.source, Some(w::TextSource::Overlay), "{hit:?}");
+        let of: Vec<_> = owners.iter().map(|o| o.worktree.as_path()).collect();
+        assert_eq!(of, [tree.as_path()]);
     });
 }
 

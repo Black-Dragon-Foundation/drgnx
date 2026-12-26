@@ -3,6 +3,29 @@
 `crates/hub/saga` reads the record formats of a project's planning folder and writes them back unchanged. It is
 pure: strings in, models out, no files and no store.
 
+## The project of a record
+
+An agent reads the records of its own project and of the projects a grant names (`norn::scope`), so a record without a
+project is one that no agent sees. Where it comes from:
+
+- A file's pieces are of the project of the checkout that holds the file (the importer, a tool's write, a mirror's
+  edit). Rulings and moves are of their plan's project; a run is of its worktree's.
+- `outside/bind` of a repository under a registered project folder makes a read grant for that folder
+  (`norn::project::around`, the folder's main checkout). Nothing is read the other way, or across sister
+  repositories.
+- A writer says the home of a new entity (`urdr::graph::entity::Home`): a project (`Home::project`), the hub
+  (`Home::HUB`: `entity.hub`, a record of no one project), or what a fact gives (`like` another record, `named` by a
+  scope). There is no default and no conversion from `Option`. Only a fact gives an unplaced record.
+- Only a search for a project calls `Home::found`, which takes the `Option` and what was searched, and logs a search
+  that found none. The scanner holds the list (`standards.toml`, `[[one_caller]]`): `Home::named` (a scope's name),
+  `norn::project::home_at` (a folder: its own project, else the one around it), `norn::project::home_of_writer` (the
+  writer's project) and `norn::scope::Caller::home`. A row never has a project and `hub` together.
+- work.db schema 25 marked the hub's old records and placed those that were made without a project
+  (`norn::backfill`): by their scope or their research, the file they were read from, their worktree (a removed one:
+  its checkout), else the one project their session wrote in. It never guesses: what stays without is counted by kind
+  at each `status` call (`status.store.unplaced`). Run once by the writer's opening rule. A record made from an unplaced
+  one is unplaced too, and does not follow it later.
+
 ## Plans and ledgers
 
 - `plan::parse(text) -> PlanDoc` and `plan::render(&PlanDoc) -> String` satisfy `render(parse(t)) == t` for any text.
@@ -249,7 +272,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   - The deny-list judges each by its file ([the store](store.md), "Paths are resolved, never trusted as text"), and they
     are no record files.
   - git sees them as untracked, unless the project ignores them.
-- **Who edits a mirror.** The user, by hand; agents never (they use `work op=task_write`, `plans/write`, `records/write`).
+- **Who edits a mirror.** The user, by hand; agents never (they use `work op=task_update`, `plans/write`, `records/write`).
   The mirrors' one task (`holl::records::watch`) hears the OS (`eitri::watch` on the mirrors' folders, not recursive,
   no poll; an overflow is a rescan of every mirror; when a folder's watch begins, its mirrors are looked at once,
   because the OS tells only of changes after that, and an edit saved in place while the pass after an adoption read it
@@ -331,7 +354,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
 
 ## Overlap, lanes and flakes
 
-- **Overlap** (`starf::work::overlap`; the tool `work op=graph op=overlap start=A end=B [path=REPO]`). A side is a plan
+- **Overlap** (`starf::work::overlap`; the tool `work op=graph_overlap start=A end=B [path=REPO]`). A side is a plan
   (`plan:…`), a lane (`lane:…`) or a branch (`branch:NAME`, of the repository `path`). Each side touches paths
   **now** (its branch's diff against its base, `git diff --name-only BASE...BRANCH`, a branch side's base being the
   repository's `HEAD`, and a lane's uncommitted files) and in the **future** (the `files` of its plan's tasks not yet
@@ -369,7 +392,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
 
 ## Wait points and the merge queue
 
-- **A wait point** is a `blocks` link, in or across plans (adopted tasks link like tracker tasks): `work op=task_write op=link
+- **A wait point** is a `blocks` link, in or across plans (adopted tasks link like tracker tasks): `work op=task_link
   kind=blocks src=B2 dst=A3 wait=in-review` stores `data {wait: "status", status: "in-review"}`, `wait=landed` stores
   `{wait: "landed"}`. The ready query (`norn::tracker::ready_sql`) clears a status wait when the blocker reaches that
   status or closes, and a landed wait only when a `merge` that carries the blocker is `landed`; a plain `blocks` waits
@@ -474,17 +497,24 @@ A merge-gate check that ended and a recording that finished each become one `run
   or task whose ledger names the check's worktree.
 - **Writing twice is writing once.** The id is `run:rec-<hash of source and key>`: a check's id, a recording's
   directory name. A write of the same run with the same fields and links makes no tx; a changed field updates the run.
-- **Finding them.** `work op=task` with `{op: "find", kind: "run"}` lists them (words search their titles);
-  `work op=graph` `neighbors` of a commit shows the runs that ran for it.
+- **Finding them.** `work op=task_find` with `{kind: "run"}` lists them (words search their titles);
+  `work op=graph_neighbors` of a commit shows the runs that ran for it.
 - **Their life.** The nightly timer, after the copy of `work.db`, drops the `stages` of runs that ended more than 90
   days ago (`stages_dropped: true`); the run, its verdict and its links stay. A run that is linked (`ran_for`) to a
   task that is not closed keeps its stages.
 
 ### Evidence and gates
 
-A test stage of a run keeps its rows: each test's `name` and `verdict` (`pass`, `fail`, `skip` or `crash`), the stage's
-`command`, its `filter` (a filtered red run) and a `test_set` (a hash of the sorted names). The run keeps the check's
-`tag` (`mut:m34` tells the run of a mutation). A stage with no rows keeps none.
+A test stage of a run keeps the rows of its failed tests (`name` and `verdict`: `fail` or `crash`) in its data, the
+stage's `command`, its `filter` (a filtered red run) and a `test_set` (a hash of the sorted names). The run keeps the check's
+`tag` (`mut:m34` tells the run of a mutation). A stage with no rows keeps none. `RunData` is the typed form of a run's
+data.
+
+The names of the tests that passed or were skipped are kept apart: each name once in `test_name`, and a row of `run_test`
+for each test of a stage (`urdr::graph::passed`). A run keeps them only while a task that it is linked to is open (not
+`done`, `accepted`, `dropped`, `parked` or `superseded`). They go in the transaction that ends the last such task, and in
+the nightly pass for a run with no open task. After that nobody can say that a given test passed in that run; the counts
+and `test_set` stay.
 
 The process gates of a task are the hub's facts, read by `records/process_gates.rs` from the runs linked to the task, with
 the pure rules in `vordr::process`. A report (`work op=report_test`) never meets a gate: with no `run` it is stored as a claim,
@@ -498,7 +528,7 @@ and a `run` that is not a run record is refused (`no such run`).
 
 `stage_gates` on the task keeps each gate met and the run that met it. Only the hub writes a gate (`Refused::NotOwner`
 for an agent). `lifecycle::stage` is the one writer of `data.stage`; `lifecycle::finding` is the one writer of a
-`review_finding`. The loop tools (`work op=next`, `dispatch`, `work op=impl_report`, `work op=finding`, `work op=review_done`,
+`review_finding`. The loop tools (`work op=next`, `dispatch`, `work op=impl_report`, `work op=review_finding`, `work op=review_done`,
 `work op=ruling`) record the loop and move the stage only through them: a dispatch needs a model tier and the right round
 (rounds four and five go to a fresh session, one tier up); a sixth round needs a ruling; two dispatched tasks of one wave
 may not own a path in common (`data.owned`, `data.wave`, set at import); a `Done` report with no green run is refused.
@@ -575,7 +605,9 @@ imports a decision's mirror.
 
 A memory and a research (`docs/research/<repo>/<file>.md`) are records (`norn::write::memory`,
 `norn::write::research`). A research file is a mirror (`stjorn::records::memories`, rendered through `saga::research`,
-so a render of an unchanged record is byte-equal to its file). **A memory has no file** (the user, 2026-12-16: the
+so a render of an unchanged record is byte-equal to its file). A research's title is its entity's title only. The title
+of a memory's entity is text for the search, `NAME. DESCRIPTION`, so that full text and the vectors find a memory by its
+description; a person sees `name`, and `data` (`MemoryData`) keeps `name` and `description`. **A memory has no file** (the user, 2026-12-16: the
 records replace Claude's auto-memory; they are the one store, and a file in context costs tokens): no mirror, no
 `MEMORY.md`, no hub write into `kb/memory/`. A mirror an older hub made of a memory file ends at the next pass
 (`detached`, `record-only`); the file stays as it is, and the hub deletes none.
@@ -611,10 +643,12 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
   as an active memory is refused with that memory's name, unless the writer sets `new=true`
   (`write::memory::near`).
 - **The import.** `ratatoskr records adopt FILE…` (the memory files under `kb/memory/`) makes one record for each file
-  (name, type, description, body, `[[links]]`) with no mirror. The record's time is the file's own `modified:` line,
-  else the time of the file's last git commit, else the file's time on disk: never the time of the import. A file that
+  (name, type, description, body, `[[links]]`) with no mirror. The record's time is the later of the file's own
+  `modified:` and `updated:` lines, else the time of the file's last git commit, else the file's time on disk: never the time of the import. A file that
   does not parse is refused by name with its reason. A second run changes nothing (same text, no new row). The report
-  lists the adopted files and the refused ones, so files in equal records out plus refusals.
+  lists the adopted files and the refused ones, so files in equal records out plus refusals. A header line that no
+  record keeps is named by its key, on a dry run too (`not kept: x, y`). `metadata`, `node_type` and `originSessionId`
+  are not named: the agent's harness writes them.
 - **The brief.** A session starts with a pointer (`memory op=recall`, `read`, `write`) and a few memories in short form
   (one line each): the user's rules, what is known of the user, and the facts for the work, under a byte budget
   (`stjorn::recall::BRIEF_*_BYTES`; the rest says how many more there are). Everything else is `memory op=recall`.
@@ -625,7 +659,8 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
   (`first-hand`, or `secondhand` when its source was read by snippets).
 - **Hook.** `agents hook pre-edit` asks `records/mirror-kind` and sends a write of a memory or research file to
   `memory/write hook-write`. The hub parses the text the write would have made and writes the record as the agent
-  (`stjorn::memory`); an agent's file write is never a rule.
+  (`stjorn::memory`); an agent's file write is never a rule. The header's date and the answer's `not kept: x, y` are
+  as in the import.
 - **Recall** (`stjorn::recall`): keywords over the records and the entities' aliases are two routes, and Hrafn's
   answer over the research files (a mirror row maps a file back to its record) is a third; the routes are fused by
   rank. A memory has no file, so the meaning route (vectors) covers research only until the records are indexed. Only `active`,

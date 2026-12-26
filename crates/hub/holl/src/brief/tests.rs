@@ -5,6 +5,7 @@ use norn::store::CoordDb;
 use norn::write::jobs::{NewJob, NewTask, job_create};
 use runstav::methods::plans::BriefPart;
 use serde_json::json;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::link;
 use urdr::graph::{Class, TxMeta};
@@ -138,7 +139,7 @@ fn brief_has_every_part() {
                 EntityNew {
                     id: "report:xx-aaaaa".into(),
                     kind: "report".into(),
-                    project: None,
+                    home: Home::found(None, "a fixture"),
                     title: None,
                     status: None,
                     body: None,
@@ -237,7 +238,7 @@ fn a_brief_says_what_the_merge_checks_and_how_to_pass() {
             ..Pack::default()
         };
         db.write(meta(Class::System), move |tx| {
-            norn::write::evidence::rule_pack(tx, "J", &pack, None).map(|_| ())
+            norn::write::evidence::rule_pack(tx, "J", &pack).map(|_| ())
         })
         .await
         .unwrap();

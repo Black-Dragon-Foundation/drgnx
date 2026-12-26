@@ -2,6 +2,7 @@
 //! (`report_of`), ledger notes, follow-up tasks (`discovered_from`), and moves the task to `in-review`.  Its arguments
 //! are `runstav::methods::plans::ReportSubmit`, the same schema as the fallback `drgnx-report` block.
 
+use mimir::Fail;
 use mimir::{BoxFuture, Tool};
 use runstav::methods::plans::ReportSubmit;
 use serde_json::json;
@@ -23,7 +24,7 @@ impl CoordTool for ReportSubmitTool {
         coord: &'a Coord,
         who: &'a Identity,
         args: ReportSubmit,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             crate::not_outside(who, "report_submit")?;
             let me = who.me()?.to_owned();
@@ -54,7 +55,7 @@ impl CoordTool for ReportSubmitTool {
                     file(tx, &task, &me, sid.as_deref(), &args, now)
                 })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(crate::fail::of_coord)?;
             coord.hub().notify();
             Ok(json!({
                 "ok": true, "report": filed.report, "followups": filed.followups,

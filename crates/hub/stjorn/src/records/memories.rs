@@ -14,7 +14,6 @@ use norn::write::research::{
 };
 use saga::memory::Front;
 use saga::record::ParseProblem;
-use serde_json::{Value, json};
 
 use super::mirror::MirrorLane;
 use super::structure::villa_of;
@@ -84,48 +83,55 @@ pub fn parse_iso(s: &str) -> Option<f64> {
     Some(days as f64 * 86_400.0 + h * 3600.0 + mi * 60.0 + sec)
 }
 
-fn front_json(front: &[Front]) -> Value {
-    Value::Array(
-        front
-            .iter()
-            .map(|l| match l {
-                Front::Name => json!({"k": "name"}),
-                Front::Description(raw) => json!({"k": "description", "raw": raw}),
-                Front::Type => json!({"k": "type"}),
-                Front::Raw(t) => json!({"k": "raw", "text": t}),
-            })
-            .collect(),
-    )
+/// The header keys that are not named as lost: `metadata` heads the block, the agent's harness writes the other two.
+const HEADER_UNNAMED: &[&str] = &["metadata", "node_type", "originSessionId"];
+
+/// What a memory file's header says beside the fields of the record: how old the fact is (the later of its `modified:`
+/// and `updated:` lines), and the keys of the lines that no record keeps.
+pub(crate) fn header(front: &[Front]) -> (Option<f64>, Vec<String>) {
+    let mut at: Option<f64> = None;
+    let mut not_kept = Vec::new();
+    for line in front {
+        let Front::Raw(text) = line else { continue };
+        // a line of a list or a comment has no key of its own
+        let Some((key, value)) = text.trim().split_once(':') else {
+            continue;
+        };
+        if key.starts_with(['-', '#']) {
+            continue;
+        }
+        let date = matches!(key, "modified" | "updated")
+            .then(|| date_of(value))
+            .flatten();
+        if let Some(t) = date {
+            at = Some(at.map_or(t, |a| a.max(t)));
+        } else if !HEADER_UNNAMED.contains(&key) {
+            not_kept.push(key.to_owned());
+        }
+    }
+    (at, not_kept)
 }
 
-fn front_of(v: &Value) -> Vec<Front> {
-    v.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|l| {
-            Some(match l["k"].as_str()? {
-                "name" => Front::Name,
-                "description" => Front::Description(l["raw"].as_str()?.to_owned()),
-                "type" => Front::Type,
-                "raw" => Front::Raw(l["text"].as_str()?.to_owned()),
-                _ => return None,
-            })
-        })
-        .collect()
+/// A header's date: a time, or a day (its first second).
+fn date_of(value: &str) -> Option<f64> {
+    let v = value.trim();
+    parse_iso(v).or_else(|| parse_iso(&format!("{v}T00:00:00Z")))
 }
 
-/// The `modified` time a memory file's front matter says.
-fn modified_in(front: &[Front]) -> Option<f64> {
-    front.iter().find_map(|l| match l {
-        Front::Raw(t) => t.trim().strip_prefix("modified: ").and_then(parse_iso),
-        _ => None,
-    })
+/// The keys that the record of the file (TEXT, already checked) of the kind KIND does not keep.
+pub(super) fn not_kept(kind: &str, text: &str) -> Vec<String> {
+    if kind != MEMORY {
+        return Vec::new();
+    }
+    saga::memory::parse_memory(text, "")
+        .map(|m| header(&m.front).1)
+        .unwrap_or_default()
 }
 
-/// The time of the memory in the file at PATH: its own `modified:` line, else the time of the file's last git commit,
+/// The time of the memory in the file at PATH: the date of its header, else the time of the file's last git commit,
 /// else the file's own time on disk. Never the time of the import.
 pub(crate) async fn file_time(path: &Path, front: &[Front]) -> f64 {
-    if let Some(t) = modified_in(front) {
+    if let Some(t) = header(front).0 {
         return t;
     }
     let p = path.to_path_buf();
@@ -170,14 +176,12 @@ pub(crate) fn memory_fields(f: &saga::memory::MemoryFields) -> Result<MemoryFiel
         anchors: Vec::new(),
         do_not_recall: false,
         derived_from: Vec::new(),
-        mirror: Some(front_json(&f.front)),
     })
 }
 
 /// A memory record as a file's text.
 pub(super) fn memory_text(m: &Memory) -> String {
     let f = &m.fields;
-    let front = f.mirror.as_ref().map(front_of).unwrap_or_default();
     let extra = f
         .source
         .session
@@ -189,7 +193,7 @@ pub(super) fn memory_text(m: &Memory) -> String {
         description: f.description.clone(),
         mem_type: f.mem_type.as_str().to_owned(),
         body: f.body.clone(),
-        front,
+        front: Vec::new(),
         extra_metadata: extra,
     })
 }
@@ -242,7 +246,7 @@ pub(super) struct Made {
 }
 
 /// The memory or research file at PATH (TEXT, already checked) adopted: its records written, its file a mirror, in
-/// one transaction. A memory is active at the file's `modified` time.
+/// one transaction. A memory is active at the time of its header.
 pub(super) async fn adopt_file(
     lane: &MirrorLane,
     db: &CoordDb,
@@ -262,9 +266,7 @@ pub(super) async fn adopt_file(
         let parsed = saga::memory::parse_memory(text, &shown).map_err(|p| {
             villa::Error::invalid(p.first().map(ToString::to_string).unwrap_or_default())
         })?;
-        let mut fields = memory_fields(&parsed).map_err(villa::Error::invalid)?;
-        // the record is the memory: no file mirror (the records are the one store; a file is only an export)
-        fields.mirror = None;
+        let fields = memory_fields(&parsed).map_err(villa::Error::invalid)?;
         let confirmed = file_time(path, &parsed.front).await;
         let id = db
             .write(meta, move |tx| {

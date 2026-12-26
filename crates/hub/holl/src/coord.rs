@@ -15,7 +15,7 @@
 
 use crate::dispatch::Caller;
 use crate::front::Front;
-use mimir::BoxFuture;
+use mimir::{BoxFuture, Fail};
 use norn::read::decisions::{self as decision_log, Decision as Logged};
 #[cfg(test)]
 use norn::store::CoordDb;
@@ -247,7 +247,7 @@ async fn of_service(
     method: &str,
     params: Value,
     sid: Option<String>,
-) -> Result<Value, String> {
+) -> Result<Value, Fail> {
     let caller = runstav::service::LinkCaller {
         class: Class::Agent,
         sid,
@@ -255,7 +255,12 @@ async fn of_service(
         conn_id: 0,
     };
     let asked = front.services.call(service, method, params, Some(caller));
-    asked.await.map(|a| a.result).map_err(|e| e.message)
+    asked.await.map(|a| a.result).map_err(Fail::from)
+}
+
+/// The error of a call that reaches the hub before its front is bound.
+fn starting() -> Fail {
+    Fail::retry("the hub is starting: call again when it has started")
 }
 
 impl ToolHub {
@@ -272,13 +277,13 @@ impl ToolHub {
     }
 
     /// The hub's session SID (a tool's caller), or why not.
-    fn session(&self, sid: &str) -> Result<Arc<crate::agents::session::Session>, String> {
-        let front = self.front().ok_or("the hub is starting")?;
+    fn session(&self, sid: &str) -> Result<Arc<crate::agents::session::Session>, Fail> {
+        let front = self.front().ok_or_else(starting)?;
         front
             .core
             .agents
             .find_process(sid)
-            .map_err(|_| "only a chat drgnx runs edits your checkout".to_string())
+            .map_err(|_| Fail::refused("only a chat drgnx runs edits your checkout"))
     }
 }
 
@@ -291,14 +296,16 @@ impl Hub for ToolHub {
         server: &'static str,
         tool: &'a str,
         args: Value,
-    ) -> BoxFuture<'a, Result<Value, String>> {
+    ) -> BoxFuture<'a, Result<Value, Fail>> {
         let front = self.front();
         Box::pin(async move {
             match front {
                 Some(f) => crate::hook_points::at_hub_server(&f, sid, server, tool, args)
                     .await
-                    .map_err(|e| e.message().to_owned()),
-                None => Err("drgnx refused the tool call: the hub is starting".into()),
+                    .map_err(Fail::from),
+                None => Err(Fail::retry(
+                    "drgnx refused the tool call: the hub is starting; call again when it has started",
+                )),
             }
         })
     }
@@ -306,16 +313,16 @@ impl Hub for ToolHub {
     /// The hub's own decoder for a runtime setting's value: an agent's `settings_change` is refused here, with the
     /// decoder's words and the place in the value, when it would not decode. A name that is not a runtime setting is
     /// the editor's to judge.
-    fn check_value(&self, name: &str, value: &Value) -> Result<(), String> {
+    fn check_value(&self, name: &str, value: &Value) -> Result<(), Fail> {
         if !crate::settings::RUNTIME.iter().any(|s| s.name == name) {
             return Ok(());
         }
         let mut values = crate::settings::RuntimeValues::default();
         crate::settings::overrides::from_json(name, value, &mut values).map_err(|r| {
             if r.path.is_empty() {
-                r.message
+                Fail::args(r.message)
             } else {
-                format!("{}: {}", r.path, r.message)
+                Fail::args(format!("{}: {}", r.path, r.message))
             }
         })
     }
@@ -354,10 +361,17 @@ impl Hub for ToolHub {
         id: String,
         accept: Option<bool>,
         session: Option<String>,
-    ) -> BoxFuture<'_, Result<String, String>> {
+    ) -> BoxFuture<'_, Result<String, Fail>> {
         match self.signals.records_tool.get() {
-            Some(f) => f(id, accept, session),
-            None => Box::pin(async { Err("the records are not open".to_string()) }),
+            Some(f) => {
+                let asked = f(id, accept, session);
+                Box::pin(async move { asked.await.map_err(Fail::refused) })
+            }
+            None => Box::pin(async {
+                Err(Fail::retry(
+                    "the records are not open: call again when the hub has opened them",
+                ))
+            }),
         }
     }
 
@@ -374,25 +388,28 @@ impl Hub for ToolHub {
         sid: &str,
         method: &'static str,
         params: Value,
-    ) -> BoxFuture<'_, Result<Value, String>> {
+    ) -> BoxFuture<'_, Result<Value, Fail>> {
         let sid = sid.to_string();
         Box::pin(async move {
             let front = self
                 .front
                 .get()
                 .and_then(std::sync::Weak::upgrade)
-                .ok_or("jobs are not ready: the hub is starting")?;
+                .ok_or_else(|| Fail::retry("jobs are not ready: the hub is starting"))?;
             // `agent_core::serve` checks no registry class: an outside actor reaches its listed methods only
             if crate::outside::is_ext(&sid) && !crate::outside::outside_methods().contains(&method)
             {
-                return Err(format!("{method} is not open to an outside agent"));
+                return Err(Fail::refused(format!(
+                    "{method} is not open to an outside agent"
+                )));
             }
-            let m = registry::find(method).ok_or_else(|| format!("no method {method}"))?;
+            let m = registry::find(method)
+                .ok_or_else(|| Fail::failed(format!("no method {method}")))?;
             // a service's method: the service decodes the params and answers
             if let Some(service) = m.served_by {
                 return of_service(&front, service, method, params, Some(sid)).await;
             }
-            let (params, _) = (m.decode)(&params).map_err(|e| e.message)?;
+            let (params, _) = (m.decode)(&params).map_err(Fail::from)?;
             let caller = Caller {
                 class: Class::Agent,
                 sid: Some(sid),
@@ -400,26 +417,26 @@ impl Hub for ToolHub {
                 conn_id: 0,
             };
             match crate::agent_core::serve(&front, &caller, params).await {
-                Ok(answer) => answer.map_err(|e| e.message),
-                Err(_) => Err(format!("{method} is not a job method")),
+                Ok(answer) => answer.map_err(Fail::from),
+                Err(_) => Err(Fail::failed(format!("{method} is not a job method"))),
             }
         })
     }
 
     /// The runners' resource graph now (`graph_read`'s `runners:` scope), as `runners/graph` answers it.
-    fn runners_graph(&self, around: Option<String>) -> BoxFuture<'_, Result<Value, String>> {
+    fn runners_graph(&self, around: Option<String>) -> BoxFuture<'_, Result<Value, Fail>> {
         Box::pin(async move {
             let front = self
                 .front
                 .get()
                 .and_then(std::sync::Weak::upgrade)
-                .ok_or("the hub is starting")?;
+                .ok_or_else(starting)?;
             let p = runstav::methods::runners::GraphParams {
                 at: None,
                 around: around.and_then(|a| serde_json::from_value(Value::String(a)).ok()),
                 depth: None,
             };
-            let params = serde_json::to_value(p).map_err(|e| e.to_string())?;
+            let params = serde_json::to_value(p).map_err(|e| Fail::failed(e.to_string()))?;
             let service = runstav::service::Service::Runners;
             of_service(&front, service, "runners/graph", params, None).await
         })
@@ -431,32 +448,32 @@ impl Hub for ToolHub {
         a: String,
         b: String,
         repo: Option<String>,
-    ) -> BoxFuture<'_, Result<Value, String>> {
+    ) -> BoxFuture<'_, Result<Value, Fail>> {
         Box::pin(async move {
             use starf::work::overlap;
             use stjorn::host::Host as _;
-            let front = self.front().ok_or("the hub is starting")?;
+            let front = self.front().ok_or_else(starting)?;
             let repo = repo.map(std::path::PathBuf::from);
             let (a, b) = (
-                overlap::side_of(&a, repo.as_deref()).map_err(|e| e.to_string())?,
-                overlap::side_of(&b, repo.as_deref()).map_err(|e| e.to_string())?,
+                overlap::side_of(&a, repo.as_deref()).map_err(Fail::from)?,
+                overlap::side_of(&b, repo.as_deref()).map_err(Fail::from)?,
             );
             let shared = overlap::overlap(front.tools().db(), a, b)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(Fail::from)?;
             let rows: Vec<Value> = shared.iter().map(overlap::Shared::to_json).collect();
             Ok(serde_json::json!({ "shared": rows }))
         })
     }
 
     /// A lane's resume brief (`lane_read`): `starf::work::brief`.
-    fn lane_brief(&self, lane: String) -> BoxFuture<'_, Result<String, String>> {
+    fn lane_brief(&self, lane: String) -> BoxFuture<'_, Result<String, Fail>> {
         Box::pin(async move {
             use stjorn::host::Host as _;
-            let front = self.front().ok_or("the hub is starting")?;
+            let front = self.front().ok_or_else(starting)?;
             starf::work::brief::lane_brief(front.tools().db(), &lane)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(Fail::from)
         })
     }
 
@@ -466,13 +483,13 @@ impl Hub for ToolHub {
         op: &str,
         args: Value,
         home: Option<std::path::PathBuf>,
-    ) -> BoxFuture<'_, Result<String, String>> {
+    ) -> BoxFuture<'_, Result<String, Fail>> {
         let op = op.to_owned();
         Box::pin(async move {
-            let front = self.front().ok_or("the hub is starting")?;
+            let front = self.front().ok_or_else(starting)?;
             crate::memory::op(&front, &op, args, home)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(Fail::from)
         })
     }
 
@@ -485,13 +502,13 @@ impl Hub for ToolHub {
         action: norn::matrix::Action,
         own_record: bool,
         change: norn::grants::Change,
-    ) -> BoxFuture<'_, Result<(), String>> {
+    ) -> BoxFuture<'_, Result<(), Fail>> {
         let actor = actor.to_owned();
         Box::pin(async move {
             use crate::matrix_gate::{ActionCtx, Gate};
-            let front = self.front().ok_or("the hub is starting")?;
+            let front = self.front().ok_or_else(starting)?;
             if !crate::outside::is_ext(&actor) {
-                return Err("the gate here is an outside agent's".into());
+                return Err(Fail::refused("the gate here is an outside agent's"));
             }
             let caller = Caller {
                 class: Class::Agent,
@@ -501,7 +518,7 @@ impl Hub for ToolHub {
             };
             let (mut who, base) = crate::outside::who_for(&front, &caller)
                 .await
-                .map_err(|e| e.message)?;
+                .map_err(Fail::from)?;
             // one role per call: the guard's, so the guard and the matrix never see two
             who.role = Some(role);
             let ctx = ActionCtx {
@@ -516,8 +533,10 @@ impl Hub for ToolHub {
                 .await
             {
                 Gate::Allow => Ok(()),
-                Gate::Ask(card) => Err(format!("the matrix asks the user first (card {card})")),
-                Gate::Never(why) => Err(why),
+                Gate::Ask(card) => Err(Fail::needs_user(format!(
+                    "the matrix asks the user first (card {card})"
+                ))),
+                Gate::Never(why) => Err(Fail::refused(why)),
             }
         })
     }
@@ -527,17 +546,17 @@ impl Hub for ToolHub {
         sid: &str,
         op: &'static str,
         args: Value,
-    ) -> BoxFuture<'_, Result<String, String>> {
+    ) -> BoxFuture<'_, Result<String, Fail>> {
         let sid = sid.to_string();
         Box::pin(async move {
             let front = self
                 .front
                 .get()
                 .and_then(std::sync::Weak::upgrade)
-                .ok_or("the hub is starting")?;
+                .ok_or_else(starting)?;
             crate::manager::tool(&front, &sid, op, args)
                 .await
-                .map_err(|e| e.message().to_owned())
+                .map_err(Fail::from)
         })
     }
 
@@ -559,13 +578,13 @@ impl Hub for ToolHub {
         sid: &str,
         op: &'static str,
         args: Value,
-    ) -> BoxFuture<'_, Result<String, String>> {
+    ) -> BoxFuture<'_, Result<String, Fail>> {
         let (front, sid) = (self.front(), sid.to_owned());
         Box::pin(async move {
-            let f = front.ok_or("the hub is starting")?;
+            let f = front.ok_or_else(starting)?;
             crate::debug::agent::tool(&f, &sid, op, args)
                 .await
-                .map_err(|e| e.message().to_owned())
+                .map_err(Fail::from)
         })
     }
 
@@ -590,9 +609,13 @@ impl Hub for ToolHub {
     }
 
     /// A chat's `read_file`: its session's read through the pair door.
-    fn pair_read(&self, sid: &str, path: String) -> BoxFuture<'_, Result<String, String>> {
+    fn pair_read(&self, sid: &str, path: String) -> BoxFuture<'_, Result<String, Fail>> {
         let found = self.session(sid);
-        Box::pin(async move { stjorn::host::AgentSession::pair_read(&*found?.port(), path).await })
+        Box::pin(async move {
+            stjorn::host::AgentSession::pair_read(&*found?.port(), path)
+                .await
+                .map_err(Fail::refused)
+        })
     }
 
     /// A chat's `edit_file` or `write_file`: its session's write through the pair door.
@@ -602,15 +625,15 @@ impl Hub for ToolHub {
         huddle: String,
         text: String,
         proposal: Option<String>,
-    ) -> BoxFuture<'_, Result<String, String>> {
+    ) -> BoxFuture<'_, Result<String, Fail>> {
         let (front, sid) = (self.front(), sid.to_owned());
         Box::pin(async move {
-            let f = front.ok_or("the hub is starting")?;
+            let f = front.ok_or_else(starting)?;
             f.core
                 .huddles
                 .reply(&f, &sid, &huddle, text, proposal)
                 .await
-                .map_err(|e| e.message().to_owned())
+                .map_err(Fail::from)
         })
     }
 
@@ -620,24 +643,24 @@ impl Hub for ToolHub {
         sid: &str,
         comment: String,
         text: String,
-    ) -> BoxFuture<'_, Result<String, String>> {
+    ) -> BoxFuture<'_, Result<String, Fail>> {
         let (front, sid) = (self.front(), sid.to_owned());
         Box::pin(async move {
-            let f = front.ok_or("the hub is starting")?;
+            let f = front.ok_or_else(starting)?;
             crate::work::comments::reply_from(&f, &sid, &comment, &text)
                 .await
-                .map_err(|e| e.message().to_owned())
+                .map_err(Fail::from)
         })
     }
 
     /// TASK's review package, built from the hub's runs (git reads the test edits, so the hub builds it, not the tool).
-    fn review_package(&self, task: String) -> BoxFuture<'_, Result<Option<String>, String>> {
+    fn review_package(&self, task: String) -> BoxFuture<'_, Result<Option<String>, Fail>> {
         let front = self.front();
         Box::pin(async move {
-            let f = front.ok_or("the hub is starting")?;
+            let f = front.ok_or_else(starting)?;
             stjorn::records::process_gates::review_package(&f.writer.db, &task)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(Fail::from)
         })
     }
 
@@ -660,7 +683,9 @@ impl Hub for ToolHub {
         let front = self.front();
         Box::pin(async move {
             let Some(f) = front else {
-                return mimir::ToolResult::Err("the hub is starting".into());
+                return mimir::ToolResult::Err(mimir::Fail::retry(
+                    "the hub is starting: call again when it has started",
+                ));
             };
             // the index is the project's: a caller in a linked worktree asks the main worktree's root, as that worktree
             let home = root.clone();
@@ -680,9 +705,24 @@ impl Hub for ToolHub {
                 handles: true,
                 session,
             };
+            let asked = args
+                .get("worktree")
+                .and_then(|w| w.as_str())
+                .map(str::to_owned);
             let tools = crate::search_mcp::code_tools();
-            crate::search_mcp::code_op(&ctx, &tools, &op, args).await
+            let answer = crate::search_mcp::code_op(&ctx, &tools, &op, args).await;
+            crate::workbench::tree::tag_answer(answer, asked).await
         })
+    }
+
+    fn code_help(&self, op: &str) -> Option<serde_json::Value> {
+        let tool = crate::search_mcp::CODE_OPS
+            .iter()
+            .find(|(o, _)| *o == op)?
+            .1;
+        let tools = crate::search_mcp::code_tools();
+        let found = tools.iter().find(|t| t.name() == tool)?;
+        Some(found.input_schema())
     }
 
     /// The workbench tools `change` and `tx`: the overlay of the caller's session in the folder it works in.
@@ -697,20 +737,14 @@ impl Hub for ToolHub {
         let front = self.front();
         Box::pin(async move {
             let Some(f) = front else {
-                return mimir::ToolResult::Err("the hub is starting".into());
+                return mimir::ToolResult::Err(mimir::Fail::retry(
+                    "the hub is starting: call again when it has started",
+                ));
             };
-            let done = laekr::overlay::serve::serve(
-                &*f,
-                laekr::overlay::serve::By::Agent,
-                root,
-                session,
-                &tool,
-                &op,
-                args,
-            )
-            .await;
+            let done =
+                crate::workbench::tree::agent_call(&f, root, session, &tool, &op, args).await;
             match done.refused {
-                true => mimir::ToolResult::Err(done.text),
+                true => mimir::ToolResult::Err(mimir::Fail::refused(done.text)),
                 false => mimir::ToolResult::Ok {
                     text: done.text,
                     structured: None,
@@ -733,9 +767,13 @@ impl Hub for ToolHub {
         &self,
         sid: &str,
         w: verk::pair::PairWrite,
-    ) -> BoxFuture<'_, Result<String, String>> {
+    ) -> BoxFuture<'_, Result<String, Fail>> {
         let found = self.session(sid);
-        Box::pin(async move { stjorn::host::AgentSession::pair_write(&*found?.port(), w).await })
+        Box::pin(async move {
+            stjorn::host::AgentSession::pair_write(&*found?.port(), w)
+                .await
+                .map_err(Fail::refused)
+        })
     }
 
     fn propose(
@@ -784,12 +822,12 @@ impl Hub for ToolHub {
     fn integration_branches(
         &self,
         folder: std::path::PathBuf,
-    ) -> BoxFuture<'_, Result<Vec<String>, String>> {
+    ) -> BoxFuture<'_, Result<Vec<String>, Fail>> {
         Box::pin(async move {
             self.settings
                 .integration_branches_in(&folder)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(Fail::from)
         })
     }
 }
@@ -996,7 +1034,7 @@ mod tests {
                 cell: Default::default(),
             };
             let e = hub.integration_branches("/w/p".into()).await.unwrap_err();
-            assert!(e.contains("work.integration-branches"), "{e}");
+            assert!(e.message.contains("work.integration-branches"), "{e}");
         })
     }
 

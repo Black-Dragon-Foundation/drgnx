@@ -429,6 +429,8 @@ pub struct Engine {
     accs: BTreeMap<Level, BTreeMap<String, BTreeMap<u8, Acc>>>,
     /// Records waiting for the next write.
     to_write: Vec<super::telemetry_store::Record>,
+    /// A write opened a new day's file: the thread tells it once.
+    new_day: bool,
     /// Markers not yet handed to the watchers.
     fresh: Vec<Marker>,
     /// What each watcher has waiting, with the time its first sample came.
@@ -464,6 +466,7 @@ impl Engine {
             scratch: Vec::new(),
             accs: BTreeMap::new(),
             to_write: vec![],
+            new_day: false,
             fresh: vec![],
             pending: BTreeMap::new(),
             disk_free_gb: None,
@@ -640,8 +643,9 @@ impl Engine {
 
     fn write_out(&mut self, b: &saman::Blocking) {
         let recs = std::mem::take(&mut self.to_write);
-        if let Err(e) = self.store.append(b, &recs) {
-            annall::eline!("sleipnir serve: telemetry: {e}");
+        match self.store.append(b, &recs) {
+            Ok(made) => self.new_day |= made,
+            Err(e) => annall::eline!("sleipnir serve: telemetry: {e}"),
         }
     }
 
@@ -1138,11 +1142,12 @@ pub fn now_ms() -> u64 {
 const FLUSH_EVERY_MS: u64 = 60_000;
 
 /// Runs ENGINE on a thread of its own: it sleeps to the next sampling (or the next command), answers what it is told
-/// and hands every frame it makes to EMIT. The sender ends it (`Cmd::Stop`, or dropped); it writes its windows out on
-/// the way.
+/// and hands every frame it makes to EMIT; NEW_DAY hears each new day file. The sender ends it (`Cmd::Stop`, or
+/// dropped); it writes its windows out on the way.
 pub fn spawn(
     mut engine: Engine,
     emit: impl Fn(hofr::Frame) + Send + 'static,
+    new_day: impl Fn() + Send + 'static,
 ) -> std::io::Result<std::sync::mpsc::Sender<Cmd>> {
     use hofr::Frame;
     use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -1185,6 +1190,9 @@ pub fn spawn(
             if now.saturating_sub(flushed) >= FLUSH_EVERY_MS {
                 flushed = now;
                 engine.flush(b);
+            }
+            if std::mem::take(&mut engine.new_day) {
+                new_day();
             }
         }
         engine.flush(b);
@@ -1752,9 +1760,16 @@ mod tests {
                 store_ms: 20,
                 ..Rates::default()
             });
-            let cmds = spawn(e, move |f| {
-                drop(tx.send(f));
-            })
+            let (day_tx, days) = std::sync::mpsc::channel::<String>();
+            let cmds = spawn(
+                e,
+                move |f| {
+                    drop(tx.send(f));
+                },
+                move || {
+                    drop(day_tx.send("a day".to_string()));
+                },
+            )
             .unwrap();
             cmds.send(Cmd::Watch {
                 id: 7,
@@ -1773,6 +1788,7 @@ mod tests {
                 }
             };
             assert_eq!(first.0, 7);
+            saman::recv_timeout(b, &days, wait).expect("the first day's file is told");
             assert!(first.1.iter().all(|s| s.level == Level::Job));
             let now = now_ms();
             cmds.send(Cmd::Range {

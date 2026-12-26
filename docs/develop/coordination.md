@@ -245,7 +245,7 @@ itself after a write. Reads stay on the read-only path.
 ## The tracker (`crates/hub/norn/src/tracker`)
 
 Tasks agents share, besides a job's tasks. `tracker::op(tx, caller, TaskOp)` runs one op in the caller's tx (the
-`work op=task_write` tool and `tasks/write` call it through `tracker::op_or_roll_back`) and adds one `event` of kind `task`
+`work` ops `task_create` to `task_label` and `tasks/write` call it through `tracker::op_or_roll_back`) and adds one `event` of kind `task`
 (`summary` "OP ID: TITLE", the title after the op; `data {op, id, ver[, parts]}`). The answer is `Done {id, title, ver,
 lease, parts}`, `Conflict {id, ver, changed_since, next}`, `LeaseLost {by, how, tx, note, next}` or `Proposed
 {card}`; a refusal is `WriteError::Refused` with what to do instead, and rolls the request back. A conflict or a lost
@@ -262,7 +262,7 @@ commits, and the caller answers with the kept answer.
   "no such task" (never "forbidden"); one a read grant shows is refused as another project's. A parsed entity (a
   plan's or a board's task, origin `parsed`) is the file's: "this comes from FILE; add a note or a task that relates
   to it", for the user too, since the next scan would overwrite it. A job's task (`data.job`) answers "use
-  work op=claim, work op=update or work op=complete".
+  work op=job_claim, work op=job_update or work op=job_complete".
 - **Versions:** `update`, `reassign` and `split` take the `ver` the caller read; a stale one answers `Conflict` with
   each field changed since (its value, who, their class, the tx). `label` (add and remove, never a whole list),
   `link`, `unlink` and the lease ops need none, so concurrent label adds lose nothing.
@@ -360,7 +360,9 @@ A tool's errors are `isError` results.
 ### How an agent reaches the tools
 
 Every agent session the hub starts gets the coordination tools in ACP's `mcpServers` as Ratatoskr's bridge:
-`<data>/bin/ratatoskr mcp-bridge --socket PATH`, with an empty environment. PATH is the `mcp.sock` of a session the
+`<data>/bin/ratatoskr mcp-bridge --socket PATH`, with an empty environment. An agent under bwrap does not see the data
+folder, so its command is `/run/gleipnir/helper`: the hub's own program, which bwrap always binds read-only
+(`agents::session::bridge_program`). PATH is the `mcp.sock` of a session the
 hub minted for it (`mcp/session`, called by the hub's own session start just before `session/new` or `session/load`):
 the socket is the identity, and it names the session's **id** (`s-…` — a name like "claude · drgnx" repeats across hubs
 and editors), its job and task. A session's end closes the socket (`mcp/session-close`). When the
@@ -376,7 +378,7 @@ identity of its own (below). Messages are addressed to a session's id (or its na
 | `ack {id}` | acted on (only a message addressed to the caller); the hub is told only when the state moved |
 | `work op=decisions {since}` | the log since a version, and the current version (recorded as the agent's `seen`, written only when it moved) |
 | `work op=decide {kind, subject, task?, paths?, reason, replaces?, seen_version}` | current inside its own task, else proposed |
-| `work op=claim`, `work op=update`, `work op=complete` `{task, …, seen_version}` | the lease and the status; `work op=update` takes `running`, `needs-input`, `in-review` (and `failed` outside a job), nothing else |
+| `work op=job_claim`, `work op=job_update`, `work op=job_complete` `{task, …, seen_version}` | the lease and the status; `work op=job_update` takes `running`, `needs-input`, `in-review` (and `failed` outside a job), nothing else |
 | `work op=task_status {job?}` | the job's tasks |
 | `work op=status` | the work tracker's plans, paged: `{plans: [{id, title, path, status, counts, steps, estimate_days?, actual_days?, forecast_days?, critical_path?}], next_cursor?}` (the last four from the tasks' estimates and actuals: [records.md](records.md), "Estimates and actuals"; `path` the plan's view file, `status` its own;
 `counts` its tasks by status, `{done, in_review, blocked, waiting, running, open, all}`: `done` every closed task
@@ -394,7 +396,7 @@ reports what it does with four more tools. Their events feed the Work space:
 | Tool | Does |
 |---|---|
 | `hello {name?, cwd?, branch?, plan?, task?}` | registers the agent (an `agent` row): kind, name, cwd, worktree (`git rev-parse --show-toplevel` of the cwd), branch (given, else the cwd's), plan, task, pid. `base` is `git rev-parse HEAD` of the cwd at its first hello, kept by later ones (taken again only when the agent shows up in another worktree). A first hello writes a `start` event. Answers `{agent, version, cwd, worktree, base}` (the identity and the decision log's version), and a `note` when the identity is a fallback |
-| `work op=report_edit {paths, summary?, claim?, tool?}` | an `edit` event, data `{root, paths: [RELATIVE…], more?: N, claim?: true, tool?}`; `tool` is what made the edit (`edit`, `write`, `shell`, `script`, `formatter`, `generator`). The hub then links the reporter's lane (the one its agent holds, whose worktree holds the root), and the task the lane works on, to each file: `touched` → `file:<path relative to the lane's worktree>` (made in the lane's project when new; a file touched again gets a new link, so `work op=graph who_touched` lists the newest edit first, a lane's agent from its `data.agent`). The org's edit hook reports the same through `records/edited` ([records.md](records.md), "Edit provenance"). With `claim: true` the paths are views a command changed: the view watcher does not apply that change within 120 s ([records.md](records.md), "Who edits a view"). `paths` is best an array of strings. A string takes one path per line; only a string with no newline is split on commas (so a name with a comma needs the array or lines). At most 1,000 paths; more are refused before any is looked at. Each must lie inside the agent's worktree (else its cwd), or the whole report is refused and nothing is written |
+| `work op=report_edit {paths, summary?, claim?, tool?}` | an `edit` event, data `{root, paths: [RELATIVE…], more?: N, claim?: true, tool?}`; `tool` is what made the edit (`edit`, `write`, `shell`, `script`, `formatter`, `generator`). The hub then links the reporter's lane (the one its agent holds, whose worktree holds the root), and the task the lane works on, to each file: `touched` → `file:<path relative to the lane's worktree>` (made in the lane's project when new; a file touched again gets a new link, so `work op=graph_who_touched` lists the newest edit first, a lane's agent from its `data.agent`). The org's edit hook reports the same through `records/edited` ([records.md](records.md), "Edit provenance"). With `claim: true` the paths are views a command changed: the view watcher does not apply that change within 120 s ([records.md](records.md), "Who edits a view"). `paths` is best an array of strings. A string takes one path per line; only a string with no newline is split on commas (so a name with a comma needs the array or lines). At most 1,000 paths; more are refused before any is looked at. Each must lie inside the agent's worktree (else its cwd), or the whole report is refused and nothing is written |
 | `work op=report_test {command, passed?, failed?, summary?}` | a `test` event, data `{command, passed?, failed?}`. The counts must be whole numbers, 0 or more. With no summary, the summary is `N passed, M failed: COMMAND` |
 | `work op=ask {question, options?, task?}` | a message to `user` starting `[escalation]`, sent as a question, so its event is a `question` and it is open until answered. Options are an array of strings (best; `items` declared) or one per line, at most 20; an option holding a `\|` (the separator drgnx writes them with) is refused. Any line of the question starting `Options:` is dropped: that line is drgnx's to write. For one of drgnx's agents, a task it holds (`task`, else its session's) goes to `needs-input`. The answer comes back as a message (`work op=inbox`) |
 
@@ -433,12 +435,12 @@ never from an argument or an environment variable:
 
 **What an outside agent may write:** unbound, only its own events and messages, within the report limit. Bound by
 the user (below), also plans, specs and decision records in its project, as the matrix allows.
-- A bound agent may call `work op=claim`, `work op=update` and `work op=complete` (`job::outside_task_gate`): each asks the
-  matrix's `graph.change` on a task it did not make (`work op=complete` asks `task.done`), so an Allow reads as an Ask (a
-  card). `work op=claim` first asks `write::process::claim_overlap`, the check a dispatch asks: a task of the same wave
+- A bound agent may call `work op=job_claim`, `work op=job_update` and `work op=job_complete` (`job::outside_task_gate`): each asks the
+  matrix's `graph.change` on a task it did not make (`work op=job_complete` asks `task.done`), so an Allow reads as an Ask (a
+  card). `work op=job_claim` first asks `write::process::claim_overlap`, the check a dispatch asks: a task of the same wave
   that is claimed or dispatched, and owns a path the task owns, refuses the claim. `report_submit` answers
   `report_submit ends a drgnx job's task: …`. Jobs are started by the user and run by drgnx's own agents.
-- Unbound, `work op=claim`, `work op=update`, `work op=complete`, `work op=plan`, `work op=plan_write`, `work op=records`, `work op=records_write` and
+- Unbound, `work op=job_claim`, `work op=job_update`, `work op=job_complete`, `work op=plan`, `work op=plan_write`, `work op=records`, `work op=records_write` and
   `work op=decide` answer `T needs the user's
   binding for KIND agents in this folder (ratatoskr outside bind --kind KIND --root DIR --role worker); until then
   report with work op=report_edit and work op=note` (`norn::identity::outside_refusal`; DIR is the bridge's folder).
@@ -622,7 +624,7 @@ overrides (no fsmonitor, no hook, no pager, no `ext::`, `--no-optional-locks`), 
 (`PATH`, `HOME`, the locale, `TMPDIR`), stdin closed, killed after 3 s (manager's call 10). The worktree is looked up
 on each call.
 
-**Writes by `job.rs`** (`work op=send`, `work op=decide`, `work op=claim`, `work op=update`, `work op=complete`,
+**Writes by `job.rs`** (`work op=send`, `work op=decide`, `work op=job_claim`, `work op=job_update`, `work op=job_complete`,
 `escalate`) are one transaction each: the writer, then the agent's `held:ID` count (a held write adds one, any other
 write clears it), then `coord/notify`. A write made from an old `seen_version` is held, nothing written, and the answer
 is `HELD: …` with the decisions since (`changes`, newest first). A recipient is `user`, an agent of the caller's job,
@@ -643,14 +645,14 @@ same guard: `verk::tools_for(ToolSets { tracker })` lists 22 tools, or the 16 ab
 - **Answers** are text plus `structuredContent` (`Authored` text: `{text, by, class, tx, project, trust}`), a
   `resource_link` (`drgnx://entity/ID`) per entity named only when the call has `links: true`, and `_meta["dev.drgnx/notices"] = n`, with a last text line
   `notices: n (work op=inbox)` only when n > 0. Lists hold 50 rows and a `next_cursor` (`o:N`). The rows of a list or
-  graph answer (`work op=task` find, ready and mine; `work op=graph` neighbors, path, history and who_touched) are only in
+  graph answer (`work op=task_find`, `task_ready` and `task_mine`; `work op=graph_neighbors`, `graph_path`, `graph_history` and `graph_who_touched`) are only in
   `structuredContent`, where every text field carries its `trust`; the text is the header ("3 tasks (rows in the
   structured result)", with `; more: cursor o:50` on a full page), so an outside agent's context holds each row once
   (Claude Code hands `structuredContent` to the model, checked 2026-11-23). These tools declare an `outputSchema`, which
-  `mimir` needs to send `structuredContent` at all. `work op=task get` and the write answers keep their one task in the
+  `mimir` needs to send `structuredContent` at all. `work op=task_get` and the write answers keep their one task in the
   text, and untrusted text there, the caller's own included, is fenced.
-- `work op=task_write` and `work op=note` take an optional `req`; a repeat returns the first answer. A caller without a project
-  (a folder that is no git repository) writes nothing: `work op=task_write create` and `work op=note` are refused ("you have no
+- The `work` task ops that write and `work op=note` take an optional `req`; a repeat returns the first answer. A caller without a project
+  (a folder that is no git repository) writes nothing: `work op=task_create` and `work op=note` are refused ("you have no
   project"). `work op=access` makes (or
   finds) one open `access` card per session and target and answers `{requested: card}` for a known project and an
   unknown one alike. `work op=grants` (no arguments; `tools/graph.rs`) answers the caller's own active grants,
@@ -666,13 +668,13 @@ same guard: `verk::tools_for(ToolSets { tracker })` lists 22 tools, or the 16 ab
   names there are; the text is the pack's as the job's approval froze it (`orchestration.md`, "The rule pack").
 - `hello` keeps its first text item and adds a second one and `structuredContent.brief`; `work op=decide` takes
   `about: [id]`.
-- `work op=task find` takes `kind` (`task`, the default, `plan`, `spec`, `decision` or `run`; a spec or decision of no project
+- `work op=task_find` takes `kind` (`task`, the default, `plan`, `spec`, `decision` or `run`; a spec or decision of no project
   shows as a stub to an agent: `work op=records` reads it in full) and ranks by words (FTS) and says `vectors: "behind N"` while entities in the caller's scope (its
   project and the projects granted to it) lack a vector; the vector half
   waits for the embedder (Task 12b).
-- **Notes read back.** `work op=task get` with `include: ["notes"]` lists the notes about the task that the caller may
+- **Notes read back.** `work op=task_get` with `include: ["notes"]` lists the notes about the task that the caller may
   read in full, each note by its own scope: an agent's note about a hub-imported task (no project, a stub to the
-  agent) is there, another project's note is not. `work op=task get` of a note's id (`note:…`) answers
+  agent) is there, another project's note is not. `work op=task_get` of a note's id (`note:…`) answers
   `{note: {id, kind, about, body}}`, the body whole and fenced like any other text; a note the caller may not read is
   "no such task".
 
@@ -805,7 +807,7 @@ A session's events drive it: a reviewer's verdict is the last non-empty line of 
 reviewer's review starts again on the next profile of the `review` route (a `review` card when none is left; a clash
 reviewer is left alone); a reached budget pauses the job and makes its `budget` card (`runner/fallback.rs`).
 
-`work op=complete` from an agent of a job puts the task `in-review`, not `done`, and `work op=update` there takes only
+`work op=job_complete` from an agent of a job puts the task `in-review`, not `done`, and `work op=job_update` there takes only
 `running`, `needs-input` and `in-review`; the reviewer's verdict decides. The merge is a git process of its own and the
 task shows `checking` while the gates look, then `merging`. The mark is set before the merge's task starts, so a
 `job/stop` from then on waits for it and the merge reads the job's status after it; a `BusyMark` clears it however
@@ -862,7 +864,7 @@ proposal).
 
 #### Review, merge, fallback, budget (Task 16b)
 
-- **Review hand-off.** A task that calls `work op=complete` is `in-review`. Once its worker's turn is over (the worker
+- **Review hand-off.** A task that calls `work op=job_complete` is `in-review`. Once its worker's turn is over (the worker
   ends; a turn that goes on 10 minutes after it is a `stalled` card) a task of its own looks at the task's changes in
   the trusted repository (`RunGit::prepare` writes a snapshot task's `<task folder>.bundle`, then `diffs`): none is a
   `review` card ("finished with no commits"); `clash::before_review` may hold the review (a new against-decision clash

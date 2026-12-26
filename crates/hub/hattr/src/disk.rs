@@ -282,13 +282,6 @@ pub fn keys() -> &'static [Setting] {
                 });
             }
         }
-        // the pool's folder count
-        out.push(Setting {
-            name: format!("disk.kinds.{}.max-folders", kind_word(ItemKind::Output)),
-            role: Role::Parent,
-            shape: Shape::Count,
-            doc: "The most folders one output partition keeps.".into(),
-        });
         // the backups' rotation (urdr applies it): `keep-newest` is the daily copies, these two the rest of it
         let backup = kind_word(ItemKind::StoreBackup);
         out.push(Setting {
@@ -317,14 +310,18 @@ pub fn role_of(name: &str) -> Option<Role> {
     keys().iter().find(|k| k.name == name).map(|k| k.role)
 }
 
+/// The key of the old output pool's folder count. It does nothing; it is read for one more install, so that a file that has it
+/// gets a line that names it.
+pub const OLD_MAX_FOLDERS: &str = "disk.kinds.output.max-folders";
+
 /// Defines every `disk.*` key on STACK, each a value of any shape checked by its own decoder. Unset is `null`: the
 /// built-in values live in `forseti::disk::policy::resolve`, which scales them to the disk.
 pub fn define(stack: &skipan::Settings) {
-    for key in keys() {
-        let shape = key.shape;
+    let own = keys().iter().map(|k| (k.name.as_str(), k.shape));
+    for (name, shape) in own.chain([(OLD_MAX_FOLDERS, Shape::Count)]) {
         stack
             .define_with(
-                &key.name,
+                name,
                 Kind::Value,
                 Value::Null,
                 Options {
@@ -408,10 +405,6 @@ pub fn apply(raw: &mut RawPolicy, name: &str, v: &Value) -> villa::Result<()> {
         }
         ["kinds", word, field] => {
             let kind = kind_of_word(word).ok_or_else(|| bad(&format!("`{word}` is no kind")))?;
-            if *field == "max-folders" {
-                raw.max_folders = v.as_u64().and_then(|n| u32::try_from(n).ok());
-                return Ok(());
-            }
             if *field == "keep-weekly" {
                 raw.keep_weekly = v.as_u64().and_then(|n| u32::try_from(n).ok());
                 return Ok(());

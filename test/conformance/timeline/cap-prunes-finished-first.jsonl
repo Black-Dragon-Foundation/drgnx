@@ -11,15 +11,15 @@
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "job/propose", "params": {"plan": "$ROOT/plan.md"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:job", "status": "proposed"}}, "within_ms": 10000}
-{"do": "write_file", "path": "$ROOT/w1.txt", "text": "tool:edit note.txt\\ncommit work\\ncall:work op=complete args={\"task\": \"$job#1\", \"seen_version\": 0}\n"}
-{"do": "write_file", "path": "$ROOT/w2.txt", "text": "tool:edit note2.txt\\ncommit work\\ncall:work op=complete args={\"task\": \"$job#2\", \"seen_version\": 0}\n"}
+{"do": "write_file", "path": "$ROOT/w1.txt", "text": "tool:edit note.txt\\ncommit work\\ncall:work op=job_complete args={\"task\": \"$job#1\", \"seen_version\": 0}\n"}
+{"do": "write_file", "path": "$ROOT/w2.txt", "text": "tool:edit note2.txt\\ncommit work\\ncall:work op=job_complete args={\"task\": \"$job#2\", \"seen_version\": 0}\n"}
 {"do": "write_file", "path": "$ROOT/r.txt", "text": "say VERDICT: pass\n"}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "job/approve", "params": {"id": "$job"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$job"}}, "within_ms": 10000}
-{"do": "file", "path": "$STATE/hub/runs/$job/_job/note.txt", "contains": "edited by ratatoskr-mock", "within_ms": 120000}
+{"do": "file", "path": "$STATE/hub/runs/$job/_job/note.txt", "contains": "edited by ratatoskr-mock", "within_ms": 100000}
 {"do": "sql_expect", "sql": "select id from agent where branch = 'job/$job-1'", "rows": [["$capture:sid1"]]}
 {"do": "run", "hub": "h", "bin": "/bin/sh", "args": ["-c", "[ $(git --git-dir=$(ls -d $STATE/hub/checkpoints/*.git) for-each-ref --format='%(refname)' refs/drgnx/s/$sid1/ | wc -l) -ge 1 ]"], "expect_code": 0}
 {"do": "send", "confirm": true, "conn": "c", "json": {"id": 3, "method": "config/settings", "params": {"overrides": [{"name": "agents.checkpoint-cap", "source": "row", "value": 1}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"applied": 1}}}
-{"do": "file", "path": "$STATE/hub/runs/$job/_job/note2.txt", "contains": "edited by ratatoskr-mock", "within_ms": 120000}
+{"do": "file", "path": "$STATE/hub/runs/$job/_job/note2.txt", "contains": "edited by ratatoskr-mock", "within_ms": 100000}
 {"do": "run", "hub": "h", "bin": "/bin/sh", "args": ["-c", "git --git-dir=$(ls -d $STATE/hub/checkpoints/*.git) for-each-ref --format='%(refname)' refs/drgnx/s/$sid1/ | wc -l"], "expect_code": 0, "expect_stdout": "0"}

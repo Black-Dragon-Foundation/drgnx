@@ -120,7 +120,14 @@ fn text(sub: &Sub, a: &Value) -> String {
         )
     };
     match sub {
-        Sub::Bind { .. } => line(a),
+        Sub::Bind { .. } => match a["reads"].as_str() {
+            Some(folder) => format!(
+                "{}\nthe agents of this repository may also read the records of {folder} (a grant: `work` \
+                 op=grants shows it, and you can revoke it)",
+                line(a)
+            ),
+            None => line(a),
+        },
         Sub::Unbind(id) if a == &json!(true) => format!("{id}: unbound"),
         Sub::Unbind(id) => format!("{id}: no such binding"),
         Sub::List => {

@@ -6,7 +6,7 @@
 //! 1. below the stop floor `S`: everything not active or user-pinned, lowest value first, no `min-age`; a queued job's
 //!    pin goes after every unpinned item, and `never` items last of all;
 //! 2. over the owner's quota: the free items, the cheap to make again first (a running job's item, a queued job's pin,
-//!    a user's pin, a stage's newest pool folder and an item within its `min-age` stay: placement spec §7.2); in a
+//!    a user's pin and an item within its `min-age` stay: placement spec §7.2); in a
 //!    class the role most over its budget first ([`super::roles`]);
 //! 3. below `F_low`: the classes over their share first, then every kind in its style's order, until `F_high`, never
 //!    under the reserve; `never` items are skipped;
@@ -54,17 +54,23 @@ pub struct PlanPins {
     pub active: BTreeSet<String>,
     pub queued: BTreeSet<String>,
     pub user: BTreeSet<String>,
-    /// Items that nothing can use again (a pool folder of a toolchain that was superseded): every step takes them before
+    /// Items that nothing can use again (a part of a build of a toolchain that was superseded): every step takes them before
     /// any other item, whatever their value. A pin still holds them.
     pub dead: BTreeSet<String>,
-    /// The newest pool folder of each stage: what the next queued job of the stage borrows. It yields as a queued job's pin
-    /// does (only to the stop floor), and a [`Shortfall`] names it as such.
-    pub newest: BTreeSet<String>,
-    /// The role of each pool folder (by id) whose id names one: the runner reads it from the folder's partition. It orders
+    /// The parts of the newest result of each stage: with them its next build is not cold. No protection, an order: in each
+    /// step they go after every other output, job folder, build dir and slot (a cold build costs far more than an old folder).
+    pub latest: BTreeSet<String>,
+    /// The sizes are an estimate ([`super::real::Rates::estimate`]): while drgnx is under `total` and the quota, a kind's `max`
+    /// takes no part of [`PlanPins::latest`].
+    pub estimate: bool,
+    /// The bytes of the items that are not at rest (a running job writes in them): they count for `total` and the quota, and
+    /// the plan does not name them.
+    pub held_bytes: u64,
+    /// The role of each part of a build (by id): the runner reads it from the partition of its result. It orders
     /// step 2 (the role that is most over its budget gives first, [`super::roles`]) and names the role of a [`Holder`].
     pub roles: BTreeMap<String, Role>,
     /// The role of each cache (by id) whose id names one (`cache:cache/<project>/<trust>/<role>/<name>`): step 2 never takes
-    /// a cache with a declared budget while a running or queued job of its role holds a pool folder.
+    /// a cache with a declared budget while a running or queued job of its role holds a part.
     pub cache_roles: BTreeMap<String, Role>,
     /// The measured cost (whole seconds) of each artifact copy by its id, from the hub ([`super::Pins::costs`]): the plan
     /// values such an item by it in place of its kind's prior.
@@ -80,8 +86,6 @@ pub enum HeldBy {
     Running,
     /// A queued job will need it.
     QueuedJob,
-    /// It is the newest pool folder of its stage: the next job of the stage borrows it.
-    NewestOfStage,
     /// The user pinned it.
     UserPin,
     /// It was used within its kind's `min-age`.
@@ -96,9 +100,6 @@ impl HeldBy {
         match self {
             HeldBy::Running => "a running job uses it",
             HeldBy::QueuedJob => "a queued job needs it",
-            HeldBy::NewestOfStage => {
-                "it is the newest folder of its stage, kept for the stage's next job"
-            }
             HeldBy::UserPin => "you pinned it",
             HeldBy::Young => "it was used within its min-age",
             HeldBy::BlobStore => "the blob store goes by its sweep only",
@@ -142,8 +143,6 @@ pub enum Why {
     /// Named outside the six steps: the user's `reclaim`, an older version ([`versions_to_drop`]), a build dir from
     /// before the output pool. The words say which.
     Ordered(String),
-    /// A pool folder that goes for the inner reason, and the rule of the folder order that chose it.
-    Folder(super::FolderRule, Box<Why>),
 }
 
 impl Why {
@@ -157,7 +156,6 @@ impl Why {
             Why::Age => "past max-age".into(),
             Why::Keep => "past keep".into(),
             Why::Ordered(why) => why.clone(),
-            Why::Folder(rule, why) => format!("{}; {}", why.text(), rule.text()),
         }
     }
 }
@@ -257,7 +255,7 @@ pub fn plan_noted(
         })
         .map(|e| Cand::new(e, pins, p, &held, pass.now))
         .collect();
-    let mut run = Run::new(pass, items, p);
+    let mut run = Run::new(pass, items, pins, p);
     let starts_below_f_low = run.free < p.clean_below;
     if run.free < p.stop_floor {
         run.step1(&cands);
@@ -330,6 +328,8 @@ struct Cand<'a> {
     queued: bool,
     /// Nothing can use it again ([`PlanPins::dead`]): taken before any other item.
     dead: bool,
+    /// Of the newest result of its stage ([`PlanPins::latest`]): the last of its class.
+    latest: bool,
     /// Used within its `min-age`.
     young: bool,
     /// Held by `keep-newest`.
@@ -360,9 +360,9 @@ impl<'a> Cand<'a> {
         Cand {
             per_gb: value(e, now, &k).per_gb,
             user: names(&pins.user, &e.item.id),
-            // the newest pool folder of a stage yields as a queued job's pin does
-            queued: names(&pins.queued, &e.item.id) || names(&pins.newest, &e.item.id),
+            queued: names(&pins.queued, &e.item.id),
             dead: names(&pins.dead, &e.item.id),
+            latest: names(&pins.latest, &e.item.id),
             young: age < k.min_age_s,
             newest: newest.contains(e.item.id.as_str()),
             age,
@@ -390,7 +390,7 @@ impl<'a> Cand<'a> {
 }
 
 /// What holds item E out of step 2, from the pins and the candidates: the order is the plan's own (a running job's use
-/// first, then the user's pin, the newest folder of its stage, a queued job's pin, the blob store, its `min-age`). An item
+/// first, then the user's pin, a queued job's pin, the blob store, its `min-age`). An item
 /// that none of these holds is not in the plan's way: it never reaches here.
 fn held_by(e: &Entry, pins: &PlanPins, cands: &[Cand]) -> HeldBy {
     real_hold(e, pins, cands).unwrap_or(HeldBy::Running)
@@ -404,8 +404,6 @@ fn real_hold(e: &Entry, pins: &PlanPins, cands: &[Cand]) -> Option<HeldBy> {
         Some(HeldBy::Running)
     } else if names(&pins.user, id) {
         Some(HeldBy::UserPin)
-    } else if names(&pins.newest, id) {
-        Some(HeldBy::NewestOfStage)
     } else if names(&pins.queued, id) {
         Some(HeldBy::QueuedJob)
     } else if e.item.kind == ItemKind::Blobs {
@@ -481,13 +479,14 @@ fn merge<'c, 'a>(list: Vec<&'c Cand<'a>>) -> Vec<&'c Cand<'a>> {
             out.push(c);
         }
     }
-    // what is cheap to make again goes first, the value inside a class (the sort is stable)
-    out.sort_by_key(|c| (c.never(), rebuild_class(c)));
+    // what is cheap to make again goes first, the newest results last in their class, the value inside that (the sort is
+    // stable)
+    out.sort_by_key(|c| (c.never(), rebuild_class(c), c.latest));
     out
 }
 
 /// How far over its budget the role of a pool folder is, in bytes (0 for an item that is no pool folder, negative when the
-/// role is under its budget): the QUOTA is split by what the roles' newest folders hold ([`super::roles::role_budgets`]),
+/// role is under its budget): the QUOTA is split by what the queued jobs of each role hold ([`super::roles::role_budgets`]),
 /// and the bytes of each role are those of its pool folders.
 fn role_overage<'a>(
     cands: &'a [Cand],
@@ -502,7 +501,7 @@ fn role_overage<'a>(
         };
         *used.entry(*role).or_default() += c.e.item.bytes;
         let held = demand.entry(*role).or_default();
-        if pins.newest.contains(c.id()) {
+        if c.queued {
             *held += c.e.item.bytes;
         }
     }
@@ -532,12 +531,14 @@ struct Run<'p> {
     owner_kind_use: BTreeMap<(ItemKind, String), u64>,
     /// Each project's child budget of each class, by (class, owner): the projects that claim a share of it.
     child: BTreeMap<(ItemKind, String), u64>,
+    /// Whether step 4 leaves the newest results ([`PlanPins::estimate`]).
+    estimate: bool,
     /// The budgets the steps could not meet.
     short: Vec<Shortfall>,
 }
 
 impl<'p> Run<'p> {
-    fn new(pass: &Pass, items: &[Entry], p: &'p DiskPolicy) -> Run<'p> {
+    fn new(pass: &Pass, items: &[Entry], pins: &PlanPins, p: &'p DiskPolicy) -> Run<'p> {
         let mut run = Run {
             p,
             out: Vec::new(),
@@ -555,9 +556,10 @@ impl<'p> Run<'p> {
             owner_use: BTreeMap::new(),
             owner_kind_use: BTreeMap::new(),
             child: BTreeMap::new(),
+            estimate: pins.estimate,
             short: Vec::new(),
         };
-        run.ours = run.freeing.total();
+        run.ours = run.freeing.total().saturating_add(pins.held_bytes);
         for e in items.iter().filter(|e| e.item.kind != ItemKind::Unknown) {
             let (kind, owner) = (e.item.kind, &e.item.owner);
             // a family's shared bytes count once, with its first member (a family is one kind of one owner)
@@ -600,14 +602,22 @@ impl<'p> Run<'p> {
             .is_some_and(|b| self.owner_use.get(&key).copied().unwrap_or(0) > *b)
     }
 
-    /// The items of the projects that are over their child budget, in the order of their kinds' styles.
+    /// The items of the projects that are over their child budget, in the order of their kinds' styles. The newest results
+    /// are not among them: a share is no reason to take one before an old folder of another class.
     fn over_children<'c, 'a>(&self, cands: &'c [Cand<'a>]) -> Vec<&'c Cand<'a>> {
         ordered(
             cands
                 .iter()
-                .filter(|c| c.steady() && self.open(c) && self.over_child(c))
+                .filter(|c| c.steady() && !c.latest && self.open(c) && self.over_child(c))
                 .collect(),
         )
+    }
+
+    /// C may go for its kind's `max`. The newest result of a stage may not while the sizes are an estimate and drgnx is under
+    /// `total` and the quota: a cold build costs too much for a guess.
+    fn for_max(&self, c: &Cand) -> bool {
+        let fits = self.ours <= self.p.total && self.p.quota.is_none_or(|q| self.ours <= q);
+        c.steady() && !c.newest && self.open(c) && !(c.latest && self.estimate && fits)
     }
 
     fn full(&self) -> bool {
@@ -675,6 +685,7 @@ impl<'p> Run<'p> {
                 .cmp(&b.never())
                 .then_with(|| a.queued.cmp(&b.queued))
                 .then_with(|| rebuild_class(a).cmp(&rebuild_class(b)))
+                .then_with(|| a.latest.cmp(&b.latest))
                 .then_with(|| by_value(a, b))
         });
         for c in list {
@@ -685,9 +696,9 @@ impl<'p> Run<'p> {
         }
     }
 
-    /// Step 2: over the owner's quota: the free items go, `never` last: not active, not pinned, not queued, not the newest
-    /// folder of a stage, not used within the `min-age`; the ones that are cheap to make again first, and in a class the
-    /// role that is most over its budget first ([`super::roles`]). What holds an item stays, and a quota that the free
+    /// Step 2: over the owner's quota: the free items go, `never` last: not active, not pinned, not queued, not used within the
+    /// `min-age`; the ones that are cheap to make again first, the newest result of each stage last among them, and then the role
+    /// that is most over its budget first ([`super::roles`]). What holds an item stays, and a quota that the free
     /// items cannot meet is told ([`Shortfall`]): the working set is bigger than the quota. Then only the dead items go
     /// for it: a live item removed for a quota that stays unmet is lost for nothing.
     ///
@@ -734,6 +745,7 @@ impl<'p> Run<'p> {
                 .cmp(&b.never())
                 .then_with(|| b.dead.cmp(&a.dead))
                 .then_with(|| rebuild_class(a).cmp(&rebuild_class(b)))
+                .then_with(|| a.latest.cmp(&b.latest))
                 .then_with(|| over_budget(b).cmp(&over_budget(a)))
                 .then_with(|| by_value(a, b))
         });
@@ -847,7 +859,7 @@ impl<'p> Run<'p> {
         for class in self.over_share() {
             let list: Vec<&Cand> = cands
                 .iter()
-                .filter(|c| c.steady() && self.open(c) && class_of(c.kind()) == class)
+                .filter(|c| c.steady() && !c.latest && self.open(c) && class_of(c.kind()) == class)
                 .collect();
             for c in ordered(list) {
                 if self.free >= target
@@ -906,7 +918,7 @@ impl<'p> Run<'p> {
             };
             let mut list: Vec<&Cand> = cands
                 .iter()
-                .filter(|c| c.steady() && !c.newest && self.open(c) && c.kind() == kind)
+                .filter(|c| self.for_max(c) && c.kind() == kind)
                 .collect();
             let over = self
                 .kind_use
@@ -932,13 +944,7 @@ impl<'p> Run<'p> {
                 };
                 let mut list: Vec<&Cand> = cands
                     .iter()
-                    .filter(|c| {
-                        c.steady()
-                            && !c.newest
-                            && self.open(c)
-                            && c.kind() == *kind
-                            && c.e.item.owner == *owner
-                    })
+                    .filter(|c| self.for_max(c) && c.kind() == *kind && c.e.item.owner == *owner)
                     .collect();
                 let over = self
                     .owner_kind_use
@@ -995,7 +1001,7 @@ impl<'p> Run<'p> {
         for class in self.over_share() {
             let list: Vec<&Cand> = cands
                 .iter()
-                .filter(|c| may(self, c) && class_of(c.kind()) == class)
+                .filter(|c| may(self, c) && !c.latest && class_of(c.kind()) == class)
                 .collect();
             for c in ordered(list) {
                 if self.ours <= total || self.full() {

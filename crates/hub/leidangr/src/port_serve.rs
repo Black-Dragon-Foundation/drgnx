@@ -21,12 +21,13 @@ pub async fn serve(r: &Runner, method: &str, params: Value) -> Option<Result<Val
     let ours = [
         calls::GET,
         calls::DONE,
-        calls::LIST,
+        calls::LIVE,
+        calls::ENDED,
         calls::STOP,
         calls::PROCESS_GONE,
         calls::BUSY_IN_TREE,
         calls::SETTLED,
-        calls::SETTLED_ALL,
+        calls::OWED_ENDS,
         calls::SLOTS,
         calls::LOG_HEAD,
         calls::MOVED,
@@ -89,31 +90,33 @@ async fn answer_of(r: &Runner, method: &str, data: Value) -> Result<Value, Error
             degraded.extend(q.local_degraded());
             degraded.extend(r.disk_degraded());
             degraded.extend(r.settings_degraded());
+            degraded.extend(r.ends_degraded());
             answer(calls::Status {
                 busy: q.unended_jobs().await.map_err(wire_of)?,
                 degraded,
             })
         }
-        calls::GET => answer(r.get(&id(data)?).await),
-        calls::DONE => answer(r.done(&id(data)?).await),
-        calls::LIST => {
-            let p: calls::ListOf = params(data)?;
-            answer(r.list(p.session.as_deref(), p.running).await?)
+        calls::GET => answer(r.get(&id(data)?).await.map_err(wire_of)?),
+        calls::DONE => answer(r.done(&id(data)?).await.map_err(wire_of)?),
+        calls::LIVE => answer(r.list(None, true).await?),
+        calls::ENDED => {
+            let p: calls::After = params(data)?;
+            answer(
+                r.ended_sessions(p.after.as_deref(), calls::ENDED_PAGE)
+                    .await?,
+            )
         }
         calls::STOP => answer(r.stop(&id(data)?).await?),
-        calls::PROCESS_GONE => answer(r.process_gone(&id(data)?).await),
+        calls::PROCESS_GONE => answer(r.process_gone(&id(data)?).await.map_err(wire_of)?),
         calls::BUSY_IN_TREE => {
             let p: calls::Top = params(data)?;
             answer(r.busy_in_tree(&p.top).await)
         }
         calls::SETTLED => {
-            r.settled(&id(data)?);
+            r.settled(&id(data)?).await.map_err(wire_of)?;
             answer(())
         }
-        calls::SETTLED_ALL => {
-            r.settled_all();
-            answer(())
-        }
+        calls::OWED_ENDS => answer(r.owed_ends().await.map_err(wire_of)?),
         calls::SLOTS => {
             let slots = r.slot_counts().await;
             answer(slots.map(|(total, free)| calls::Slots { total, free }))
@@ -128,11 +131,11 @@ async fn answer_of(r: &Runner, method: &str, data: Value) -> Result<Value, Error
         }
         calls::EVIDENCE => {
             let p: calls::EvidenceOf = params(data)?;
-            answer(ends::of_job(r, &p.id, &p.task).await)
+            answer(ends::of_job(r, &p.id, &p.task).await.map_err(wire_of)?)
         }
-        calls::NO_EVIDENCE => answer(ends::no_evidence(r, &id(data)?).await),
+        calls::NO_EVIDENCE => answer(ends::no_evidence(r, &id(data)?).await.map_err(wire_of)?),
         calls::META => {
-            let meta = r.meta(&id(data)?).await;
+            let meta = r.meta(&id(data)?).await.map_err(wire_of)?;
             answer(meta.map(|m| calls::JobMeta {
                 cwd: m.cwd,
                 argv: m.argv,

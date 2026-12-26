@@ -168,8 +168,8 @@ impl Store {
         }
     }
 
-    /// RECS appended to the day file of each record's time (made if need be).
-    pub fn append(&self, b2: &saman::Blocking, recs: &[Record]) -> io::Result<()> {
+    /// RECS appended to the day file of each record's time (made if need be). True when it made a day file.
+    pub fn append(&self, b2: &saman::Blocking, recs: &[Record]) -> io::Result<bool> {
         use std::io::Write as _;
         let mut by_day: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
         for rec in recs {
@@ -185,18 +185,17 @@ impl Store {
             }
         }
         if by_day.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         eitri::fs::create_dir_all(b2, &self.dir)?;
+        let mut made = false;
         for (day, bytes) in by_day {
-            let mut f = eitri::open_append(
-                b2,
-                std::path::Path::new(&self.dir.join(format!("{}.bin", day_name(day)))),
-                Some(0o644),
-            )?;
+            let path = self.dir.join(format!("{}.bin", day_name(day)));
+            made |= !eitri::fs::present(b2, &path);
+            let mut f = eitri::open_append(b2, std::path::Path::new(&path), Some(0o644))?;
             f.write_all(&bytes)?;
         }
-        Ok(())
+        Ok(made)
     }
 
     /// Every record from FROM (inclusive) to TO (exclusive) epoch ms, in file order.

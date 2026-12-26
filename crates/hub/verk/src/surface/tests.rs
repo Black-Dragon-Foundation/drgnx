@@ -206,7 +206,7 @@ fn a_refusal_has_one_cause_and_one_text() {
             e.call()
         };
         assert!(e.to_string().contains(&named), "{e}");
-        assert!(!e.code().is_empty());
+        assert_ne!(e.code(), mimir::Code::Failed);
     }
 }
 

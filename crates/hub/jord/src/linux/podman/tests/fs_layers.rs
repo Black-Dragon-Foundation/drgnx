@@ -76,6 +76,7 @@ fn pool_layer() -> Overlay {
     Overlay {
         upper: "/r/pool/p/o1/layers/l1/upper".into(),
         work: "/r/pool/p/o1/layers/l1/work".into(),
+        below: vec![],
     }
 }
 
@@ -123,6 +124,7 @@ fn a_runner_jobs_layers_are_its_own_mounts_bound_in() {
         m.overlay = Some(Overlay {
             upper: "/r/jobs/j/a1/stage.upper".into(),
             work: "/r/jobs/j/a1/stage.work".into(),
+            below: vec![],
         });
         m.outputs = vec![OutputMount {
             layer: Some(l.clone()),

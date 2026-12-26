@@ -2,6 +2,7 @@
 //! A research is a record with numbered sources; a finding is a claim that stands alone, graded, with evidence from
 //! sources that are records too. The file in `docs/research/` is the research's mirror.
 
+use mimir::Fail;
 use mimir::{BoxFuture, Tool};
 use serde_json::json;
 
@@ -13,10 +14,21 @@ use norn::write::research::{
     self as res, Evidence, FindingFields, Grade, ReadHow, ResearchFields, SourceFields, SourceLine,
 };
 
-fn how_of(text: Option<&str>) -> Result<ReadHow, String> {
+/// The refusal of a grade that is not one of the words.
+fn not_a_grade(word: &str) -> String {
+    format!(
+        "{word:?} is not a grade: first-hand, secondhand, vendor, self-reported or our-inference"
+    )
+}
+
+fn how_of(text: Option<&str>) -> Result<ReadHow, Fail> {
     match text {
         None => Ok(ReadHow::FirstHand),
-        Some(t) => ReadHow::parse(t).ok_or_else(|| format!("read_how is not {t:?}")),
+        Some(t) => ReadHow::parse(t).ok_or_else(|| {
+            Fail::args(format!(
+                "{t:?} is not a read_how: first-hand, extracted or snippet"
+            ))
+        }),
     }
 }
 
@@ -28,7 +40,7 @@ pub struct SourceAddArgs {
     title: Option<String>,
     authors: Option<String>,
     published: Option<String>,
-    /// first-hand, snippets or extracted
+    /// first-hand, snippet or extracted
     read_how: Option<String>,
     /// Hash of the content you fetched
     content_hash: Option<String>,
@@ -46,7 +58,7 @@ impl CoordTool for SourceAdd {
         coord: &'a Coord,
         who: &'a Identity,
         a: SourceAddArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
             let read_how = how_of(a.read_how.as_deref())?;
@@ -70,7 +82,7 @@ impl CoordTool for SourceAdd {
                     )?)
                 })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(crate::fail::of_coord)?;
             coord.hub().notify();
             Ok(json!({"id": added.id, "created": added.created, "hash_changed": added.hash_changed}).to_string())
         })
@@ -109,13 +121,14 @@ impl CoordTool for ResearchWrite {
         coord: &'a Coord,
         who: &'a Identity,
         a: ResearchWriteArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
             let scope = match a.scope.as_deref() {
                 None => Scope::Org,
-                Some(t) => Scope::parse(t)
-                    .ok_or_else(|| format!("scope is `org` or `project:NAME`, not {t:?}"))?,
+                Some(t) => Scope::parse(t).ok_or_else(|| {
+                    Fail::args(format!("scope is `org` or `project:NAME`, not {t:?}"))
+                })?,
             };
             let read_how = how_of(a.read_how.as_deref())?;
             let sources: Vec<SourceLine> = a
@@ -152,7 +165,7 @@ impl CoordTool for ResearchWrite {
                     )?)
                 })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(crate::fail::of_coord)?;
             coord.hub().notify();
             Ok(json!({"id": id, "created": created}).to_string())
         })
@@ -198,11 +211,10 @@ impl CoordTool for FindingAdd {
         coord: &'a Coord,
         who: &'a Identity,
         a: FindingAddArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
-            let grade =
-                Grade::parse(&a.grade).ok_or_else(|| format!("not a grade: {:?}", a.grade))?;
+            let grade = Grade::parse(&a.grade).ok_or_else(|| Fail::args(not_a_grade(&a.grade)))?;
             let read_how = how_of(a.read_how.as_deref())?;
             let id = coord
                 .db()
@@ -234,7 +246,7 @@ impl CoordTool for FindingAdd {
                     )?)
                 })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(crate::fail::of_coord)?;
             coord.hub().notify();
             Ok(json!({"id": id}).to_string())
         })
@@ -247,7 +259,7 @@ pub struct ResearchRecallArgs {
     /// The question
     query: String,
     /// How many findings (5 by default)
-    k: Option<u32>,
+    limit: Option<u32>,
     /// Only this grade
     grade: Option<String>,
     /// Only findings changed at or after this time (seconds since the epoch)
@@ -266,15 +278,15 @@ impl CoordTool for ResearchRecall {
         coord: &'a Coord,
         who: &'a Identity,
         a: ResearchRecallArgs,
-    ) -> BoxFuture<'a, Result<String, String>> {
+    ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
             if let Some(g) = a.grade.as_deref()
                 && Grade::parse(g).is_none()
             {
-                return Err(format!("not a grade: {g:?}"));
+                return Err(Fail::args(not_a_grade(g)));
             }
-            let args = json!({"query": a.query, "k": a.k.unwrap_or(5), "grade": a.grade, "since": a.since});
+            let args = json!({"query": a.query, "k": a.limit.unwrap_or(5), "grade": a.grade, "since": a.since});
             coord
                 .hub()
                 .memory_op("research-recall", args, who.home().map(|h| h.to_path_buf()))

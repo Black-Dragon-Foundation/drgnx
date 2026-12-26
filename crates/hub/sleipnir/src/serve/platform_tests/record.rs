@@ -394,3 +394,86 @@ fn a_cancel_before_the_start_ends_the_attempt_and_keeps_its_result() {
     })
     .unwrap();
 }
+
+/// Puts a large `tmp`, a layer and a file that the job gave back into the attempt's folder.
+fn with_scratch(b: &saman::Blocking, d: &Path) -> std::path::PathBuf {
+    let dir = attempts::dir(&d.join("root"), "j1", 1);
+    for f in ["tmp/nested/storage/layer", "cow/deps/upper/x"] {
+        let f = dir.join(f);
+        eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
+        eitri::fs::write(b, &f, vec![7u8; 1 << 20]).unwrap();
+    }
+    eitri::fs::write(b, dir.join("returned.tar"), b"tar").unwrap();
+    dir
+}
+
+fn assert_only_the_records(b: &saman::Blocking, dir: &Path) {
+    for gone in ["tmp", "cow"] {
+        assert!(!eitri::fs::present(b, dir.join(gone)), "{gone} goes");
+    }
+    for stays in [attempts::META, attempts::LOG, RESULT, "returned.tar"] {
+        assert!(eitri::fs::present(b, dir.join(stays)), "{stays} stays");
+    }
+}
+
+/// [D] (desktop, 2026-12-25: seven ended jobs held 16 GB each in their `tmp` for a day, and the disk was full) The scratch of
+/// an attempt goes when the hub collects it, not a day later; before that it stays. Its log, its result and what it gives
+/// back stay for their keep time.
+#[test]
+fn the_scratch_of_an_attempt_goes_when_the_hub_collects_it() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _, up) = running_j1(b, d.path());
+        let dir = with_scratch(b, d.path());
+        s.handle(b, Frame::Cancel { r: jr() });
+        saman::lock(&up).clear();
+        assert!(s.pump(b, true) == Next::Go);
+        assert!(
+            eitri::fs::present(b, dir.join("tmp")),
+            "kept until the hub has the result"
+        );
+        s.handle(b, Frame::Done { r: jr() });
+        assert_only_the_records(b, &dir);
+    })
+    .unwrap();
+}
+
+/// [D] The restart story of the scratch: the closed record is the memory. A `serve` that ended between the close and the
+/// removal leaves the scratch, and the next one removes it at its first settle.
+#[test]
+fn the_scratch_of_a_closed_attempt_goes_after_a_restart() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _, up) = running_j1(b, d.path());
+        s.handle(b, Frame::Cancel { r: jr() });
+        saman::lock(&up).clear();
+        assert!(s.pump(b, true) == Next::Go);
+        s.handle(b, Frame::Done { r: jr() });
+        drop(s);
+        let dir = with_scratch(b, d.path());
+        let (mut s2, _, _, _) = again(b, d.path(), up);
+        hello(b, &mut s2);
+        assert!(s2.tick(b) == Next::Go);
+        assert_only_the_records(b, &dir);
+    })
+    .unwrap();
+}
+
+/// [D] An attempt that the hub's list does not name closes with no `done`: its scratch goes with the close.
+#[test]
+fn the_scratch_of_an_attempt_that_the_hub_dropped_goes() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _, up) = running_j1(b, d.path());
+        let dir = with_scratch(b, d.path());
+        s.handle(b, Frame::Cancel { r: jr() });
+        saman::lock(&up).clear();
+        assert!(s.pump(b, true) == Next::Go);
+        drop(s);
+        let (mut s2, _, _, _) = again(b, d.path(), up);
+        hello(b, &mut s2);
+        s2.handle(b, Frame::Named { attempts: vec![] });
+        assert_only_the_records(b, &dir);
+    })
+    .unwrap();
+}

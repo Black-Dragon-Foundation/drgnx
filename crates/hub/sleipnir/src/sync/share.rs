@@ -192,7 +192,7 @@ pub(crate) const PROBE_UPPERS: u32 = STACK_DEPTHS[STACK_DEPTHS.len() - 1] - 1;
 
 /// The stack probe's depths, each with the option of a stack of that many lowers: the layers' uppers as a pool folder names
 /// them (`layers/lK/upper`, from the folder), the data the last. Built by the stack mount's own builder
-/// ([`super::outputs::stack::stack_option`]), so the depth the probe finds is the depth a real stack mounts.
+/// ([`super::outputs::stack_option`]), so the depth the probe finds is the depth a real stack mounts.
 pub fn stack_probe_options() -> Vec<(u32, String)> {
     let uppers: Vec<String> = (0..PROBE_UPPERS)
         .map(|i| format!("layers/l{i}/upper"))
@@ -205,7 +205,7 @@ pub fn stack_probe_options() -> Vec<(u32, String)> {
                 .map(String::as_str)
                 .collect();
             lowers.push("data");
-            (n, super::outputs::stack::stack_option(&lowers))
+            (n, super::outputs::stack_option(&lowers))
         })
         .collect()
 }

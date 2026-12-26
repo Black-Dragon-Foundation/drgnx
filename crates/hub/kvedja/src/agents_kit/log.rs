@@ -13,6 +13,9 @@ pub fn path(state: &Path) -> PathBuf {
     state.join("hub").join("agents-hook.jsonl")
 }
 
+/// The rule of a command that was allowed because the hub's answer was late.
+pub const LATE: &str = "allow-late";
+
 /// One judged command.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Entry {
@@ -76,6 +79,8 @@ pub struct Stats {
     pub by_session: BTreeMap<String, u64>,
     /// Allows because the hook failed.
     pub errors: u64,
+    /// Allows because the hub answered late: at the deadline, or not asked while the hub owed an answer.
+    pub late: u64,
 }
 
 /// The counts of the log TEXT from SINCE_MS on (all without it). A line that does not read is skipped.
@@ -89,6 +94,9 @@ pub fn stats(text: &str, since_ms: Option<i64>) -> Stats {
         s.judged += 1;
         if e.error.is_some() {
             s.errors += 1;
+        }
+        if e.rule == LATE {
+            s.late += 1;
         }
         if !e.rule.starts_with("deny") {
             continue;
@@ -110,8 +118,8 @@ pub fn stats(text: &str, since_ms: Option<i64>) -> Stats {
 /// STATS as text, the biggest counts first.
 pub fn render(stats: &Stats) -> String {
     let mut out = format!(
-        "{} of {} refused; {} allowed because the hook failed\n",
-        stats.refused, stats.judged, stats.errors
+        "{} of {} refused; {} allowed because the hook failed; {} allowed because the hub answered late\n",
+        stats.refused, stats.judged, stats.errors, stats.late
     );
     for (title, counts) in [
         ("by rule", &stats.by_rule),

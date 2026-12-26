@@ -14,6 +14,7 @@ pub(crate) mod tests {
     use runstav::types::Bounded;
     use serde_json::{Value, json};
     use std::path::Path;
+    use urdr::graph::entity::Home;
     use urdr::graph::entity::{self, Changes, EntityNew, Origin};
     use urdr::graph::link;
     use urdr::graph::schema::SENTINEL;
@@ -449,7 +450,7 @@ pub(crate) mod tests {
             EntityNew {
                 id: id.into(),
                 kind: "project".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some(id.into()),
                 status: None,
                 body: None,
@@ -555,7 +556,7 @@ pub(crate) mod tests {
                         EntityNew {
                             id: id.into(),
                             kind: "task".into(),
-                            project: None,
+                            home: Home::found(None, "a fixture"),
                             title: Some(id.into()),
                             status: Some("ready".into()),
                             body: None,
@@ -813,7 +814,7 @@ pub(crate) mod tests {
                     EntityNew {
                         id: format!("commit:{sha}"),
                         kind: "commit".into(),
-                        project,
+                        home: Home::found(project, "a fixture"),
                         title: Some(format!("c{}", i + 1)),
                         status: None,
                         body: None,

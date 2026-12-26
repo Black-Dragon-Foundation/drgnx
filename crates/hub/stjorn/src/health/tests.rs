@@ -28,7 +28,6 @@ fn fields(name: &str, body: &str, anchors: Vec<Anchor>) -> MemoryFields {
         anchors,
         do_not_recall: false,
         derived_from: Vec::new(),
-        mirror: None,
     }
 }
 

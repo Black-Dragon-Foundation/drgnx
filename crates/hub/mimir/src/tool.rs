@@ -9,6 +9,8 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::fail::Fail;
+
 /// A boxed, sendable future (no `futures` crate in the workspace).
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -22,6 +24,10 @@ pub trait Tool<Ctx>: Send + Sync {
     fn input_schema(&self) -> Value;
     fn output_schema(&self) -> Option<Value> {
         None
+    }
+    /// True when no call of the tool writes anything: the list says `readOnlyHint` for it.
+    fn read_only(&self) -> bool {
+        false
     }
     /// The arguments' check, which the server runs before [`Tool::call`]. A failure is answered as a tool error
     /// with its path (`isError`, `_meta["dev.drgnx/error"]`), and `call` never runs. A tool with typed arguments
@@ -46,7 +52,7 @@ pub enum ToolResult {
         content: Vec<Value>,
         meta: Option<Value>,
     },
-    Err(String),
+    Err(Fail),
 }
 
 /// Arguments that do not fit a tool's types: where (`text`, `items[2].name`; `arguments` for the whole) and what is
@@ -122,16 +128,35 @@ impl<A: DeserializeOwned + JsonSchema> Typed<A> {
     /// unknown keys"): an unknown key is `PATH: unknown key`, a missing one `PATH: required, missing`, anything else
     /// serde's message at its path.
     pub fn decode(&self, args: &Value) -> Result<A, ArgsError> {
-        match runstav::decode::typed::<A>(args) {
+        let refused = match runstav::decode::typed::<A>(args) {
             Ok((a, ignored)) => match ignored.into_iter().min() {
-                Some(path) => Err(ArgsError {
+                Some(path) => ArgsError {
                     path,
-                    message: "unknown key".into(),
-                }),
-                None => Ok(a),
+                    message: UNKNOWN_KEY.into(),
+                },
+                None => return Ok(a),
             },
-            Err(e) => Err(args_error(e.path, &e.message)),
+            Err(e) => args_error(e.path, &e.message),
+        };
+        Err(self.with_keys(refused))
+    }
+
+    /// The refusal E, which also lists the keys there are when it is about a key of the arguments themselves.
+    fn with_keys(&self, mut e: ArgsError) -> ArgsError {
+        if e.message == UNKNOWN_KEY && !e.path.contains(['.', '[']) {
+            let schema = self.schema();
+            let mut keys: Vec<&str> = schema["properties"]
+                .as_object()
+                .map(|p| p.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            keys.sort_unstable();
+            e.message = if keys.is_empty() {
+                format!("{UNKNOWN_KEY}: it takes no args")
+            } else {
+                format!("{UNKNOWN_KEY}: the keys are {}", keys.join(", "))
+            };
         }
+        e
     }
 
     /// [`Typed::decode`], the value dropped: what [`Tool::check`] returns.
@@ -139,6 +164,9 @@ impl<A: DeserializeOwned + JsonSchema> Typed<A> {
         self.decode(args).map(drop)
     }
 }
+
+/// What a key that the arguments do not have is.
+const UNKNOWN_KEY: &str = "unknown key";
 
 /// serde's error AT (the part being decoded) as an [`ArgsError`]; a missing or unknown field (with
 /// `deny_unknown_fields`) gets the field's own path.
@@ -167,7 +195,7 @@ fn args_error(at: Option<String>, message: &str) -> ArgsError {
         };
         return ArgsError {
             path,
-            message: "unknown key".into(),
+            message: UNKNOWN_KEY.into(),
         };
     }
     ArgsError {
@@ -283,7 +311,7 @@ mod tests {
             e(json!({"text": "a", "extra": 1})),
             ArgsError {
                 path: "extra".into(),
-                message: "unknown key".into()
+                message: "unknown key: the keys are items, text".into()
             }
         );
         assert_eq!(
@@ -300,7 +328,7 @@ mod tests {
                 .unwrap_err(),
             ArgsError {
                 path: "m".into(),
-                message: "unknown key".into()
+                message: "unknown key: the keys are n".into()
             }
         );
         assert_eq!(e(json!("not an object")).path, ROOT);

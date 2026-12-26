@@ -484,7 +484,8 @@ Ratatoskr gives it a connection.
     (`Unknown tool: NAME`) are `-32602`;
   - arguments that fail the tool's `check` are a result, `{content: [{type: "text", text: "PATH: what is wrong"}],
     isError: true, _meta: {"dev.drgnx/error": {code: "invalid-arguments", path: PATH}}}`, and the tool never runs;
-  - `ToolResult::Err(text)` is `{content: [text], isError: true}`; `Ok` is `{content: [text]}`, with
+  - `ToolResult::Err(Fail)` is `{content: [text], isError: true, _meta: {"dev.drgnx/error": {code, path, message}}}`
+    (`path` only when the error is about an argument); `Ok` is `{content: [text]}`, with
     `structuredContent` only when the tool declares an `outputSchema`;
   - a tool runs on its own task, so a panic is `-32603` (logged) and the connection goes on;
   - in a `test-hooks` build, `DRGNX_TEST_DIE_AT=mcp-call` makes the hub exit (code 9) when a call arrives, before
@@ -818,11 +819,15 @@ A scenario is one file, `test/conformance/<group>/<name>.jsonl`. Line 1 is the h
 
 Every other line is a step `{"do": VERB, ...}`. Steps are numbered from 1 in failure messages.
 
-**The row's bound** (`"bound_s": N` in the header, 120 without it): once N seconds have passed since the row started,
-its next step, or the next repeat of a `measure`, fails the row with "the scenario's bound of N s ran out" (for a
-`measure`, how many repeats it did and their mean), and the run goes on with the next row. A step in flight is not cut
-short: it stops at its own `within_ms`. A step that still waits when the bound ends (a peer that never answers, a wait
-with no deadline of its own) is caught by the run's watchdog: it prints `FAIL <row>: the row ran past its bound of N s
+**The row's bound** (`"bound_s": N` in the header, 120 without it): the steps have the bound without its last 10 s (a
+quarter of a bound under 40 s). That one moment ends everything a row does in its steps: a wait ends there in real time,
+also when its window does not charge the hub's disk time, and no step and no repeat of a `measure` starts after it. The row
+then fails with "the scenario's bound of N s ran out" and what the step says. For a `measure` the failure always has how
+many repeats it did and their mean, whether the bound ended a repeat's step or came between two repeats. A `run` with
+`retry_ms` and a `poll` that end in a later try say why the try before it was not good. The last part of the bound is for
+the failure: the row's `on_failure` is asked and the hub's log is read. Then the run goes on with the next row. A row with a
+`within_ms` longer than its steps have is refused when it is loaded. A step that still waits when the whole bound ends (a
+wait with no deadline of its own) is caught by the run's watchdog: it prints `FAIL <row>: the row ran past its bound of N s
 … in step S (VERB)` and ends the run with exit 1, so no stage guard stops a shard with no row named. The default is
 under the shortest window of a stage's progress guard (3 min).
 
@@ -1381,10 +1386,30 @@ small reads and one `stat`).
   it the gate asks the store again what waits: a file that changed under its pass, or a change that came meanwhile, is a
   lag (`base-pass`, with the files).
 - A tree: `seeding` is seeded; one whose stamp (`tree.head`, `tree.index_stat`) differs from the stamp now, or whose rows do
-  not have the need, is re-diffed. The gate waits for the tree's jobs (seed, re-diff, re-checks) at most `GATE_WAIT` (2 s)
-  in all. A seed that has not ended leaves the base answering (lag `seeding`); a check that has not ended leaves the stored
-  rows (lag `checking`). A job of the tree that failed is a doubt, so each query checks the tree again until a seed or a
-  check ends well.
+  not have the need, is re-diffed. A seed that has not ended leaves the base answering (lag `seeding`); a check that has not
+  ended leaves the stored rows (lag `checking`). A job of the tree that failed is a doubt, so each query checks the tree
+  again until a seed or a check ends well.
+- **A question does not wait for long work.** `GATE_WAIT` (150 ms) is the most that one question waits in all, for its
+  proofs and for small edits, and the event that they are written ends the wait. A pass runs as a job of its own: the
+  question that started it does not hold it, and a question that finds one at work waits for nothing. What is complete
+  answers, and the lag says what is not. When only files changed since the rows were current, the record knows which
+  (`Tracks::lacks`, up to 64), and the lag names them.
+- **A worktree opens in the background.** The first question about it starts the opening (its row, its watch, its seed). When
+  that does not end in the question's time, the base answers with the lag `seeding` and the name of the worktree. The main
+  checkout proves its events during that wait, so such an answer does not say that the base lags too.
+- **A project that opens for long** (after an update its index is changed to the new form and checked whole) answers a
+  question after 1 s (`OPEN_WAIT`) with an error that says so and for how long the opening has run. The open goes on; a
+  later question finds the project open.
+- **A proof that does not come** costs one question. Its cookie file is removed, the log says it once with the cause, and the
+  tree is listed for each question until the cookie's event comes after all or the tree joins the watcher again. The making
+  and the removal of the file are jobs: a disk that makes it only after the question's time costs one question too, and once
+  the file is there it is removed and the next question asks for a proof again.
+- **An answer that asked for no vectors counts no chunks** (`hrafn::rows_lag`; `lag.chunks_total` is 0): the count goes over
+  the whole store after each write, which was seconds of a question on a cold disk.
+- **A question that took 1 s or more is in the log** (`search/parts.rs`), with its kind and the time of each part from 10 ms
+  up: the folder, the settings and the sandbox's record, the gate (`view`, with `checkout`, `events`, `proof-file`, `proof`,
+  `opening`, `pass` and `owed` in it), the exact matches, the lag, the engine, the newer vectors and the lists. Some parts are
+  inside others or run at the same time, so they do not add up. The line has no word of the question and no path.
 - The watcher says the truth about itself. A directory gone before its watch was added (`ENOENT`) is skipped, not a
   loss. A real loss (`ENOSPC`, another error) sends `WatchEvent::Lost{tree, why}`: the watcher drops the tree from its
   router, and the record has the loss before the event is in the queue, so a full queue (one `Overflow`) cannot drop it.
@@ -1454,13 +1479,13 @@ so one vector serves every repo, clone, branch and worktree that has the text.
   quantizes; `put_quantized` writes rows already in the stored form (a vector pack's). `has` and `get` read by key.
 - **`last_used` is a logical clock**: one more than the largest in the file, set by a write and by a holder's taking
   or dropping the key (see the collection, below).
-- **Read through the repo store.** `CodeStore::attach_cache(path, f)` runs F on the store's connection with the cache
+- **Read through the repo store.** `CodeStore::attach_cache(path, f)` runs F on a reader's connection of the store with the cache
   attached read-only as `vc` (`file:…?mode=ro`; an attach is outside any transaction, so only reads attach), and
   `missing`, `lag` and the vector route attach the cache they are given themselves. The scan
   (`query::NEAREST_SQL`, `select key, vec from vc.chunk_vec`) reads the whole cache's sign bits and keeps the keys
   that are this store's own (`REPO_KEYS_SQL`), so another repo's vector is never a hit and never takes a place in
-  the best `SCAN`; a vector of other dims has another length and is left out. The query memo's generation includes
-  the attached file and its `data_version`, so a commit of the cache's writer ends what a query keeps (the reference
+  the best `SCAN`; a vector of other dims has another length and is left out. The query memo's key includes
+  the cache's version (`VectorCache::version`), so a commit of the cache's writer ends what a query keeps (the reference
   graphs, which read no vector, stay).
 - **In the hub** (`search::caches`), `Caches::shared(state)` is the state's one set of caches in the process: `get(id)`
   opens a fingerprint's writer on first use, and the projects' tier 2 fills it (`missing(store, &cache, n)`, then
@@ -1740,8 +1765,9 @@ One engine for every mode, over one snapshot:
   is the view's `path → blob` map at one epoch, and `symbols`, `outline` and the exact scan name the epoch and blob
   they read. The meta row `instance` is a UUID made with the store and again by a reset: a reader's cursor is
   `(store, instance, epoch)`.
-- **No migrations before the launch.** The schema (`hrafn::schema`) changes in place and `SCHEMA_VERSION` moves up;
-  `CodeStore::open` removes a store of another version and the next pass rebuilds it from the tree.
+- **A change of the schema** (`hrafn::schema`) moves `SCHEMA_VERSION` up. A small one is a step of `SCHEMA_CHAIN`, so the store
+  stays. A store that no step reaches, or that a newer program made, is made again empty, and the next pass fills it from the
+  tree; the vectors are in a file of their own and stay.
 - **The one admission** (`Rules::admit`, `files::visible_name`). The listing keeps a row for every readable file the
   rules do not leave out, parsed or not: a dot path, a secret-looking name, a file `.gitattributes` marks generated
   or vendored, a binary one (a NUL in its first 8000 bytes) and one over 1 MiB are listed by their blob alone
@@ -2153,7 +2179,9 @@ hub's clock) without one, and started again, once, when it dies inside a request
   `on-demand` ends it after five idle minutes. On battery `always` is the same as `on-demand`, in each mode of
   `search.battery-gpu`: the engine's owner says `Effect::Rest` when a pool is ready on battery or the power goes to
   battery (`LocalEngine::rest`), and `Effect::Warm` when the charger comes. `doctor` prints which.
-- **The query's sign bits (`hrafn/src/memo.rs`).** Read whole once per store; after that a change is followed: a store
+- **The query's sign bits (`hrafn/src/memo.rs`).** Read whole once per store, in the background when tier 2 first knows
+  the project's model (`query::read_signs`), so that the first question by meaning after a start does not read every
+  vector; after that a change is followed: a store
   write reads the key index again (keys that went are dropped, keys that came are looked up one probe each), a cache
   commit appends the vectors past the highest `last_used` read (`NEWER_SQL`, by the `last_used` index). A vector the
   cache collected stays until the next whole read; the re-rank finds no row and skips it.
@@ -2282,9 +2310,9 @@ hub's clock) without one, and started again, once, when it dies inside a request
   `chunk_embed`, name prefixes on `symbol_name_nc` (`like` ignores case, so the index has the same collation), path
   tokens on `file`, and the vector scan reads the cache's `chunk_vec` alone, looking a key's chunks up only for a
   vector that can enter the best 200. Each is a plan test in `hrafn/tests/query.rs`. The lag's counts and the vectors'
-  sign bits are kept between two changes of the store or the cache (`hrafn/src/memo.rs`: the store thread's own
-  changes, SQLite's `data_version` for another connection's commits, and the attached cache's file and
-  `data_version`), so a query between two index writes reads neither again: at 100,000 chunks they were 38 and
+  sign bits are kept between two changes of the store or the cache (`hrafn/src/memo.rs`: the key is the version
+  of each file, `urdr::Handle::version`, which the file's one writer raises with each commit; a query takes the versions
+  before its read begins, so a kept value is never older than its key), so a query between two index writes reads neither again: at 100,000 chunks they were 38 and
   28 ms of each query. `what_a_query_keeps_ends_at_the_next_write` pins that a write ends them. Store schema 2 adds the two indexes; schema 3 widens `chunk_embed` to `(embed, key, path, blob)` and the path list reads the base's `file` rows by primary key.
 - **The methods (`search/methods.rs`).** `Hub` (`Front::search`) opens a project on first use of its root and runs its
   driver (`Project::tick` when the watcher pushes an event, and when the quiet period of a save or git change taken is
@@ -2507,8 +2535,8 @@ runs each binary as `cargo fuzz run` does (`-artifact_prefix=crates/hub/hrista/a
 | `jsonrpc_parse` | a line through `jsonrpc::parse` and mimir's `lenient_id`: an error is `-32700` (only for non-JSON) or `-32600`; a parsed request or result has the id `lenient_id` reads |
 | `text_one_line` | text (and a length limit and the `header` flag from the first two bytes) through `text::one_line`, `coord_line` and `cut`: no `CONTROL` character (`one_line`: no newline, tab or CR either), never over the limit |
 | `put_parsed` | bytes as `graph/put-parsed` params: the registry's decode, then `parsed::dirs` and `put` on an in-memory schema 7 in a tx that is dropped; nothing may panic |
-| `task_write_args` | JSON (`@T` is a seeded task's id) as `work op=task_write`'s arguments over a schema-7 store: check, typed decode and run of every op; a refusal is an answer |
-| `graph_read_args` | the same for `work op=graph` (neighbors, path, history, who_touched) |
+| `task_write_args` | JSON (`@T` is a seeded task's id) as the arguments of the `work` task ops that write, over a schema-7 store: check, typed decode and run of every op; a refusal is an answer |
+| `graph_read_args` | the same for `work` ops `graph_neighbors`, `graph_path`, `graph_history`, `graph_who_touched` |
 | `trust_fence` | text, author and project (split at NUL) through `trust::fence`: exactly one opening tag at the start and one closing tag at the end, ASCII case ignored |
 | `sqlro_sql` | SQL through `graph/sql`'s runner on a WAL store with a pending WAL: the database file and the WAL stay byte for byte as they were (no write, no checkpoint), and the answer comes within the 50 ms deadline plus 100 ms |
 | `sse_usage` | bytes through `bifrost::usage::Scanner`, whole, byte by byte and in pieces of sizes the first two bytes pick: the same `Usage` every way, no panic |

@@ -3,6 +3,7 @@
 //! stage with `keys = "declared"` has no view to set.
 
 use forseti::Canon;
+use toml_edit::TableLike;
 
 use super::{Cx, DECLARED_KEYS, JobPack, LintError, str_of_canon};
 
@@ -121,4 +122,26 @@ impl JobPack {
             }
         }
     }
+}
+
+/// The old key `outputs-mode` of the entry NAME in T: its mode, with one line that says what replaces it.
+pub(super) fn mode(cx: &mut Cx, t: &dyn TableLike, name: &str) -> forseti::OutputsMode {
+    let Some((key, m)) = t.get_key_value("outputs-mode") else {
+        return forseti::OutputsMode::Keep;
+    };
+    let span = key.span();
+    cx.note(
+        span.clone(),
+        format!(
+            "`outputs-mode` of `{name}` is an old key, and the next version refuses it: the runners keep the results of \
+             builds now, not a pool of folders. A stage names the build it starts from in its place \
+             (`outputs-from = \"STAGE\"`); from an artifact, remove it"
+        ),
+    );
+    m.as_str()
+        .and_then(forseti::OutputsMode::from_word)
+        .unwrap_or_else(|| {
+            cx.err(span, "`outputs-mode` is `keep` or `scratch`");
+            forseti::OutputsMode::Keep
+        })
 }

@@ -22,7 +22,7 @@ pub const PROTO_MIN: u32 = 1;
 pub const RECORDS: u32 = 2;
 /// The work.db schema this code knows: the one number (`norn::schema::SCHEMA` is this). A file of schema 20 to 23 is
 /// moved forward by the schema manager (a backup first); a file of any other schema is refused.
-pub const SCHEMA: u32 = 24;
+pub const SCHEMA: u32 = 25;
 
 /// What a connection proved (design 4.2): `user` a valid `hello` proof, `agent` the agent socket it came in on,
 /// `service` nothing.

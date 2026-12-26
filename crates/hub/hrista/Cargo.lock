@@ -4237,6 +4237,7 @@ dependencies = [
  "vitni",
  "vordr",
  "zeroize",
+ "zstd",
 ]
 
 [[package]]
@@ -4397,6 +4398,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "villa",
 ]
 
 [[package]]

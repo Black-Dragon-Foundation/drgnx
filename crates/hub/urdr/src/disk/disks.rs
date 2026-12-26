@@ -1,26 +1,22 @@
-//! The disks of one owner: a device id to its [`Disk`], and the one deadline thread that the first disk starts.
+//! The disks of one owner: a device id to its [`Disk`].
 
 use super::known::Known;
-use super::ticker::Ticker;
 use super::{Disk, Member};
 use crate::{Error, Result};
 use saman::lock;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 /// The disks of one owner (the hub, or a store opened alone): a device id to its [`Disk`].
-#[derive(Clone)]
-pub struct Disks(pub(super) Arc<DisksInner>);
+#[derive(Clone, Default)]
+pub struct Disks(Arc<DisksInner>);
 
-pub(super) struct DisksInner {
-    /// The clock of the deadline thread (none: the system's, or the one of the thread that made the `Disks`).
-    clock: Option<Arc<dyn stund::Provider>>,
-    hold: Duration,
+#[derive(Default)]
+struct DisksInner {
     disks: Mutex<HashMap<u64, Known>>,
-    /// The deadline thread, to start it with the first disk and to find it for the next ones.
-    pub(super) ticker: Mutex<Weak<Ticker>>,
+    /// The reads that run on the stores of these disks.
+    reads: crate::running::Reads,
     /// The fault drill's hold of the sync threads of these disks' stores (test-hooks).
     #[cfg(feature = "test-hooks")]
     sync_hold: Arc<super::hold::SyncHold>,
@@ -32,33 +28,7 @@ pub(super) struct DisksInner {
     open_beats: Mutex<Vec<Arc<saman::beat::Beat>>>,
 }
 
-impl Default for Disks {
-    /// The system's clock (or the clock of this thread) and the default hold.
-    fn default() -> Disks {
-        Disks::new(
-            stund::current_provider(),
-            crate::pressure::Limits::DEFAULT.hold,
-        )
-    }
-}
-
 impl Disks {
-    /// Disks whose deadline runs on CLOCK and whose states hold HOLD before they fall.
-    pub fn new(clock: Option<Arc<dyn stund::Provider>>, hold: Duration) -> Disks {
-        Disks(Arc::new(DisksInner {
-            clock,
-            hold,
-            disks: Mutex::new(HashMap::new()),
-            ticker: Mutex::new(Weak::new()),
-            #[cfg(feature = "test-hooks")]
-            sync_hold: Arc::default(),
-            #[cfg(feature = "test-hooks")]
-            open_hold: super::hold::SyncHold::default(),
-            #[cfg(feature = "test-hooks")]
-            open_beats: Mutex::new(Vec::new()),
-        }))
-    }
-
     /// The drill (test-hooks): while ON, a store that opens on these disks waits before it opens its file, with its beat
     /// busy in `open` (a slow open at the hub's start). The end of the hold lets each waiting open go on.
     #[cfg(feature = "test-hooks")]
@@ -116,11 +86,13 @@ impl Disks {
         before: Option<crate::sync::Before>,
     ) -> Option<crate::sync::Before> {
         let hold = Arc::clone(&self.0.sync_hold);
-        Some(Arc::new(move || {
+        Some(Arc::new(move |at| {
             if let Some(before) = &before {
-                before();
+                before(at);
             }
-            hold.wait_while_held();
+            if at == crate::sync::At::Checkpoint {
+                hold.wait_while_held();
+            }
         }))
     }
 
@@ -128,6 +100,11 @@ impl Disks {
     #[cfg(feature = "test-hooks")]
     pub(crate) fn hold_asks(&self, asker: &super::hold::Asker) {
         self.0.sync_hold.register(asker);
+    }
+
+    /// The record of the reads that run on the stores of these disks.
+    pub(crate) fn reads(&self) -> &crate::running::Reads {
+        &self.0.reads
     }
 
     /// What each disk that has a store says now.
@@ -147,26 +124,14 @@ impl Disks {
         self.join_device(dev, name)
     }
 
-    /// A store NAME joins the disk DEVICE (the start of a disk starts the deadline thread, if none runs).
+    /// A store NAME joins the disk DEVICE.
     pub fn join_device(&self, device: u64, name: &str) -> Result<Member> {
         let disk = {
             let mut disks = lock(&self.0.disks);
             match disks.get(&device).and_then(Known::upgrade) {
                 Some(d) => d,
                 None => {
-                    let ticker = {
-                        let mut t = lock(&self.0.ticker);
-                        match t.upgrade() {
-                            Some(t) => t,
-                            None => {
-                                let started = Ticker::start(self.0.clock.clone())?;
-                                *t = Arc::downgrade(&started);
-                                started
-                            }
-                        }
-                    };
-                    let disk = Disk::new(device, self.0.hold, ticker.clone());
-                    ticker.add(Known::of(&disk));
+                    let disk = Disk::new(device);
                     disks.retain(|_, w| w.alive());
                     disks.insert(device, Known::of(&disk));
                     disk

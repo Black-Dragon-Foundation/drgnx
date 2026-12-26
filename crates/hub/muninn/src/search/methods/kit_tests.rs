@@ -17,7 +17,7 @@ use runstav::paths::{self, Env};
 use runstav::wire::Error;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub(crate) struct FakeHost {
@@ -30,12 +30,16 @@ pub(crate) struct FakeHost {
     pub editor: Mutex<Result<crate::host::EditorTexts, String>>,
     /// What the overlay of each session holds.
     pub overlay: Mutex<hrafn::aside::Overlaid>,
+    /// The one checkout that `editor` and `overlay` are about (none: each one).
+    pub held_in: Mutex<Option<PathBuf>>,
     /// The records' folder and the anchored files; none when no mirror gives that folder.
     pub anchors: Mutex<Option<Anchored>>,
     /// Each verdict that a look handed on, in order.
     pub settled: Mutex<Vec<Verdict>>,
     /// Each step of a project that the search told, in order.
     pub moves: Mutex<Vec<ProjectMove>>,
+    /// Sent after each step.
+    pub moved: tokio::sync::watch::Sender<()>,
     /// The newest opening.
     epoch: Mutex<u64>,
     /// Why the hub opens no project (none: it opens each).
@@ -48,6 +52,8 @@ pub(crate) struct FakeHost {
     pub sent: Mutex<Vec<String>>,
     /// The rounds that the search made to the host.
     pub rounds: Mutex<Rounds>,
+    /// How long the answer about a sandboxed job takes, on the test's clock.
+    pub touched_after: Mutex<std::time::Duration>,
     /// The owner of the settings' turns.
     tree: saman::tree::Tree,
 }
@@ -97,6 +103,22 @@ impl FakeHost {
         self.tree.stop(&saman::Cancel::new()).await;
     }
 
+    /// Whether `editor` and `overlay` are about the checkout at ROOT.
+    fn holds_in(&self, root: &Path) -> bool {
+        saman::lock(&self.held_in)
+            .as_deref()
+            .is_none_or(|at| at == root)
+    }
+
+    /// What the overlay of each session holds in the checkout at ROOT.
+    fn overlay_in(&self, root: &Path) -> hrafn::aside::Overlaid {
+        if self.holds_in(root) {
+            saman::lock(&self.overlay).clone()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// ANSWER, with the path of each text that goes out with it noted.
     fn sends(&self, answer: Vec<HeldText>) -> Vec<HeldText> {
         let out = answer.iter().filter_map(|t| match t.body {
@@ -138,18 +160,20 @@ impl Host for FakeHost {
         _id: &str,
         m: ProjectMove,
     ) -> Boxed<'static, Result<Option<u64>, String>> {
-        if matches!(m, ProjectMove::Opens { .. })
-            && let Some(why) = saman::lock(&self.refuses).clone()
-        {
+        let opens = matches!(
+            m,
+            ProjectMove::Opens { .. } | ProjectMove::OpensUnasked { .. }
+        );
+        if opens && let Some(why) = saman::lock(&self.refuses).clone() {
             return Box::pin(async { Err(why) });
         }
-        let opens = u64::from(matches!(m, ProjectMove::Opens { .. }));
         saman::lock(&self.moves).push(m);
         let now = {
             let mut epoch = saman::lock(&self.epoch);
-            *epoch += opens;
+            *epoch += u64::from(opens);
             *epoch
         };
+        self.moved.send_replace(());
         Box::pin(async move { Ok((now > 0).then_some(now)) })
     }
     fn settings_of<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
@@ -160,7 +184,13 @@ impl Host for FakeHost {
         })
     }
     fn is_touched<'a>(&'a self, _root: &'a Path) -> Boxed<'a, bool> {
-        self.round(async { false })
+        let took = *saman::lock(&self.touched_after);
+        self.round(async move {
+            if !took.is_zero() {
+                crate::clock::advance(took).await;
+            }
+            false
+        })
     }
     fn commit_links(
         &self,
@@ -191,27 +221,30 @@ impl Host for FakeHost {
     fn overlay_texts<'a>(
         &'a self,
         _session: &'a str,
-        _root: &'a Path,
+        root: &'a Path,
         known: Vec<TextHash>,
     ) -> Boxed<'a, villa::Result<Vec<HeldText>>> {
-        let held = saman::lock(&self.overlay).clone();
-        let told = self.sends(told(held, &known));
+        let told = self.sends(told(self.overlay_in(root), &known));
         self.round(async move { Ok(told) })
     }
     fn overlay_paths<'a>(
         &'a self,
         _session: &'a str,
-        _root: &'a Path,
+        root: &'a Path,
     ) -> Boxed<'a, villa::Result<Vec<String>>> {
-        let held = saman::lock(&self.overlay).clone();
+        let held = self.overlay_in(root);
         Box::pin(async move { Ok(held.into_iter().map(|(path, _)| path).collect()) })
     }
     fn unsaved_texts<'a>(
         &'a self,
-        _root: &'a Path,
+        root: &'a Path,
         known: Vec<TextHash>,
     ) -> Boxed<'a, villa::Result<EditorHeld>> {
-        let said = saman::lock(&self.editor).clone();
+        let said = if self.holds_in(root) {
+            saman::lock(&self.editor).clone()
+        } else {
+            Ok(EditorTexts::default())
+        };
         let said = said.map(|EditorTexts { texts, unplaced }| {
             let texts = texts.into_iter().map(|(p, t)| (p, Body::Text(t)));
             EditorHeld {
@@ -243,7 +276,7 @@ impl Host for FakeHost {
 
 /// The real search hub with its folders under DIR, bound to a host with its settings. The stores stay open as long as
 /// the caller holds them.
-pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, urdr::Store) {
+pub(crate) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, urdr::Store) {
     let (home, config) = (dir.join("home"), paths::config_dir(&env_of(dir)));
     let deny = crate::clock::blocking(move |b| {
         eitri::fs::create_dir_all(b, &home).unwrap();
@@ -292,15 +325,18 @@ pub(crate) async fn host_in(dir: &Path) -> (Arc<FakeHost>, urdr::Store, urdr::Ha
         said: Mutex::default(),
         editor: Mutex::new(Ok(Default::default())),
         overlay: Mutex::default(),
+        held_in: Mutex::default(),
         anchors: Mutex::default(),
         settled: Mutex::default(),
         moves: Mutex::default(),
+        moved: tokio::sync::watch::Sender::new(()),
         epoch: Mutex::default(),
         refuses: Mutex::default(),
         unknown: Mutex::default(),
         asked_providers: Mutex::default(),
         sent: Mutex::default(),
         rounds: Mutex::default(),
+        touched_after: Mutex::default(),
         tree,
     });
     (host, runtime_store, db)
@@ -316,6 +352,11 @@ pub(super) async fn rig_under(
         .await
         .unwrap();
     let hub = Hub::new(&host.tree);
+    // a query waits for the first pass, however slow the machine is: its test judges the answer, not the time
+    annall::done(
+        hub.gate_wait.set(std::time::Duration::from_secs(60)),
+        "methods",
+    );
     hub.bind(Arc::<FakeHost>::downgrade(&host));
     hub.configure(
         &env_of(dir),

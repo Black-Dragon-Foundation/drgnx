@@ -1,17 +1,16 @@
 //! Restart in place: every client is dropped and all compositor state is rebuilt from a profile, as when a
 //! compositor crashes and its supervisor starts it again.  The control channel and the session store stay.  The
-//! listening socket follows the mode: `keep-socket` queues connections in the backlog for a while (as
-//! `kwin_wayland_wrapper` does), `rebind` closes and binds the name again, `gone` stays closed until `restart_up`.
+//! listening socket follows the mode: `keep-socket` is served at once, `hold-socket` stays bound and queues connections
+//! in the backlog (as `kwin_wayland_wrapper` does) until `restart_up`, `gone` is closed, its name free, until
+//! `restart_up` binds it again.
 use crate::state::{Profile, State};
 use calloop::ping::Ping;
-use calloop::timer::{TimeoutAction, Timer};
 use calloop::RegistrationToken;
 use serde_json::{json, Value};
 use smithay::reexports::wayland_server::backend::{ClientId, DisconnectReason, GlobalId};
 use smithay::wayland::socket::ListeningSocketSource;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// What a restart needs to remember, and the connection counters.
 #[derive(Default)]
@@ -23,6 +22,8 @@ pub struct Restart {
     pub refresh_mhz: i32,
     /// The listening socket's source; None while it is closed.
     pub token: Option<RegistrationToken>,
+    /// The socket is bound and not served until `restart_up`.
+    pub held: bool,
     /// The globals the current state created (a restart removes them before it creates its own).
     pub globals: Vec<GlobalId>,
     pub accepted: u64,
@@ -69,19 +70,6 @@ pub fn listen(state: &mut State) -> villa::Result<()> {
     Ok(())
 }
 
-fn after(state: &State, ms: u64, f: impl FnOnce(&mut State) + 'static) {
-    let mut f = Some(f);
-    let _registered = state.handle.insert_source(
-        Timer::from_duration(Duration::from_millis(ms)),
-        move |_, _, state| {
-            if let Some(f) = f.take() {
-                f(state);
-            }
-            TimeoutAction::Drop
-        },
-    );
-}
-
 fn err(msg: impl Into<String>) -> Value {
     crate::control::err(msg)
 }
@@ -93,7 +81,13 @@ pub fn command(b: &saman::Blocking, state: &mut State, cmd: &str, req: &Value) -
             json!({"ok": true, "accepted": state.restart.accepted, "live": live})
         }
         "restart_up" => {
-            if state.restart.token.is_some() {
+            if let Some(token) = state.restart.token {
+                if state.restart.held {
+                    if let Err(e) = state.handle.enable(&token) {
+                        return err(format!("the held socket can't be served: {e}"));
+                    }
+                    state.restart.held = false;
+                }
                 return json!({"ok": true});
             }
             match listen(state) {
@@ -110,10 +104,9 @@ fn restart(b: &saman::Blocking, state: &mut State, req: &Value) -> Value {
         .get("mode")
         .and_then(Value::as_str)
         .unwrap_or("keep-socket");
-    if !matches!(mode, "keep-socket" | "rebind" | "gone") {
+    if !matches!(mode, "keep-socket" | "hold-socket" | "gone") {
         return err(format!("unknown restart mode {mode:?}"));
     }
-    let down_ms = req.get("down_ms").and_then(Value::as_u64).unwrap_or(0);
     let profile = match req.get("profile").and_then(Value::as_str) {
         Some(name) => {
             if name.contains('/') {
@@ -143,27 +136,20 @@ fn restart(b: &saman::Blocking, state: &mut State, req: &Value) -> Value {
 
     match (mode, state.restart.token) {
         (_, None) => {}
-        ("keep-socket", Some(token)) if down_ms > 0 => {
-            let _already_disabled = state.handle.disable(&token);
-        }
         ("keep-socket", Some(_)) => {}
+        ("hold-socket", Some(token)) => {
+            if !state.restart.held {
+                if let Err(e) = state.handle.disable(&token) {
+                    return err(format!("the socket can't be held: {e}"));
+                }
+                state.restart.held = true;
+            }
+        }
         (_, Some(token)) => {
             state.handle.remove(token);
             state.restart.token = None;
+            state.restart.held = false;
         }
-    }
-    match mode {
-        "keep-socket" if down_ms > 0 => after(state, down_ms, |state| {
-            if let Some(token) = state.restart.token {
-                let _already_enabled = state.handle.enable(&token);
-            }
-        }),
-        "rebind" => after(state, down_ms, |state| {
-            if state.restart.token.is_none() {
-                let _still_down = listen(state);
-            }
-        }),
-        _ => {}
     }
 
     state.reset(&profile);

@@ -287,6 +287,43 @@ fn the_hub_takes_no_permanent_decision_from_a_state_frame() {
     .unwrap();
 }
 
+// [D] pure (the fleet's disk drill, 2026-12-25: a job that waited for the disk in the hub was not offered, so nothing on the
+// idle runner read the disk again) `job-waiting` names the free disk at which the first job that the runner's disk holds
+// starts: the smallest need over its floor, half of the floor for a job over a result; none when the disk covers them all
+#[test]
+fn job_waiting_names_the_disk_that_a_held_job_needs() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut lines, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            set_disk("r1", 9 * 1024, 20 * 1024);
+            read_room(&q, "r1", 8001, false, 100);
+            ready(&q, "r1", 8001, &[], &[], 100);
+            let mut build = job("x1", Priority::P3, 64);
+            build.spec.disk_gib = 30;
+            q.submit_on_owner(build, 101);
+            q.tick(101);
+            let f = heard(&q, "r1", &mut lines, 1).await;
+            let last = of(&f, "job-waiting").pop().unwrap();
+            assert_eq!(last["disk_mib"], 50 * 1024, "{f:?}");
+            q.submit_on_owner(job("x2", Priority::P3, 64), 102);
+            q.tick(102);
+            let f = heard(&q, "r1", &mut lines, 2).await;
+            let last = of(&f, "job-waiting").pop().unwrap();
+            assert_eq!(last["disk_mib"], 20 * 1024, "the floor alone: {f:?}");
+            set_disk("r1", 100 * 1024, 20 * 1024);
+            ready(&q, "r1", 8001, &[], &[], 103);
+            q.tick(103);
+            let f = heard(&q, "r1", &mut lines, 3).await;
+            let last = of(&f, "job-waiting").pop().unwrap();
+            assert_eq!(last["disk_mib"], Value::Null, "{f:?}");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: `job-waiting` goes to a runner on change only: none waits at its first look, one waits that it could take, and
 // none again when the job is placed; a tick that changes nothing sends nothing
 #[test]

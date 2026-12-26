@@ -3,6 +3,7 @@
 
 use serde_json::json;
 use urdr::graph::Tx;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, EntityNew, Origin};
 
 use super::*;
@@ -28,7 +29,7 @@ fn make(tx: &mut Tx<'_>, id: &str, kind: &str, data: serde_json::Value) -> i64 {
         EntityNew {
             id: id.into(),
             kind: kind.into(),
-            project: None,
+            home: Home::found(None, "a fixture"),
             title: Some(id.into()),
             status: Some("done".into()),
             body: None,

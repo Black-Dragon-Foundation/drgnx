@@ -124,11 +124,11 @@ pub(crate) struct OnR1 {
     image: String,
     digest: String,
     /// The runner's folder on r1.
-    runner_root: String,
+    pub(crate) runner_root: String,
 }
 
 /// What `serve` of the runner folder ROOT on r1 said last, for a failure's words: a remote runner's log is only there.
-fn serve_log(b: &saman::Blocking, root: &str) -> String {
+pub(crate) fn serve_log(b: &saman::Blocking, root: &str) -> String {
     let said = on_r1(
         b,
         &format!("tail -n 60 {root}/log/serve-*.jsonl 2>&1 || true"),

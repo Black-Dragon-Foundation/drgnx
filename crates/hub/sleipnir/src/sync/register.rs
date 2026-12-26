@@ -1,9 +1,9 @@
 //! The runner's disk register (editing-model design §4.8): one entry per item drgnx made under the runner folder, so the
 //! guard reads what it may remove from here, never from path patterns (docs/develop/sleipnir.md, "Disk and caches").
 //!
-//! `<root>/register.json` holds `{"version": 6, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
-//! …]}` with the hub's last policy, each pool partition's borrow costs, the next trash number and the boot id of the last
-//! restart pass (`boot`, the reboot rule).
+//! `<root>/register.json` holds `{"version": 7, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
+//! …]}` with the hub's last policy, the next trash number and the boot id of the last
+//! restart pass (`boot`, the reboot rule), and the results of the builds (`results`, [`forseti::results`]).
 //! Every change is made under `<root>/register.lock` (an `flock`, so `serve` and other processes of the runner take
 //! turns): the file is read again, changed, and written whole as a new file renamed over the old one, so a crash
 //! mid-write leaves the old register. A register that does not parse is an error, never an empty register; a version 1
@@ -20,8 +20,9 @@ use std::time::Duration;
 
 use forseti::disk::policy::{DiskPolicy, defaults_kind};
 use forseti::disk::state::{self, Event, ItemState, KeptWhy};
-use forseti::disk::value::{self, Borrow, PartitionCost};
+use forseti::disk::value;
 use forseti::disk::{DiskItem, ItemKind, Measure, Sizing};
+use forseti::results::{self as record, Results};
 use rustix::fs::FlockOperation;
 use serde::{Deserialize, Serialize};
 
@@ -55,8 +56,6 @@ pub enum Change {
     Image(String),
     /// An artifact's content digest, as its commit computed it.
     Digest(String),
-    /// A pool folder's record changes (`forseti::disk::folder::transition`).
-    Folder(forseti::disk::folder::Event),
 }
 
 /// What a read of an item's folder found.
@@ -89,12 +88,14 @@ const LOCK: &str = "register.lock";
 pub const TRASH: &str = "trash";
 /// The folder under the runner folder that holds the job folders (`jobs/<job>.<attempt>`): every child is one.
 const JOBS: &str = "jobs";
-const VERSION: u32 = 6;
+/// The folder under the runner folder that holds the parts of the results ([`super::results`]).
+pub(super) const PARTS: &str = "parts";
+const VERSION: u32 = 7;
 
 /// The folders under the runner folder whose children are items, with the depth of the items below each: a cache is
-/// `cache/<project>/<trust>/<role>/<name>`, a pool folder `pool/<project>/<trust>/<role>/<toolchain>/<path>/<n>`. A
+/// `cache/<project>/<trust>/<role>/<name>`, a folder of the old output pool `pool/<project>/<trust>/<role>/<toolchain>/<path>/<n>`. A
 /// child that the register does not know is `unknown`, except under `jobs/`, where it is a job folder.
-const ITEM_PARENTS: [(&str, usize); 13] = [
+const ITEM_PARENTS: [(&str, usize); 14] = [
     (JOBS, 1),
     ("artifacts", 1),
     ("exports", 1),
@@ -107,6 +108,7 @@ const ITEM_PARENTS: [(&str, usize); 13] = [
     ("bin", 1),
     ("cache", 4),
     ("pool", 6),
+    (PARTS, 1),
     ("telemetry", 1),
 ];
 /// The folders whose items are files (a telemetry day file), not folders.
@@ -141,10 +143,6 @@ struct Entry {
     /// The register's number of its last use (a higher number is newer; 0: never, or a file that had none).
     #[serde(default)]
     used_seq: u64,
-    /// A pool folder's record: what it holds and what is being done to it ([`forseti::disk::folder`]). None: not a pool
-    /// folder, or one with no record (it reads as unknown, `Unrecorded`). Only [`Change::Folder`] changes it.
-    #[serde(default)]
-    folder: Option<forseti::disk::folder::Folder>,
 }
 
 fn one_use() -> f64 {
@@ -167,10 +165,6 @@ struct OnDisk {
     /// The hub's last `disk-policy`. One of an older shape is dropped ([`policy_of_this_shape`]).
     #[serde(default, deserialize_with = "policy_of_this_shape")]
     policy: Option<DiskPolicy>,
-    /// Each pool partition's borrow costs, by its path under the runner folder. A cost of another shape is dropped (it
-    /// is measured again at the next borrow).
-    #[serde(default, deserialize_with = "costs_of_this_shape")]
-    partitions: BTreeMap<String, PartitionCost>,
     /// The next trash folder's number.
     #[serde(default)]
     trash_next: u64,
@@ -181,23 +175,19 @@ struct OnDisk {
     /// is a reboot, and the reboot rule runs (docs/develop/sleipnir.md, "Known durable"). Empty: none seen yet.
     #[serde(default)]
     boot: String,
+    /// What each build made ([`forseti::results`]).
+    #[serde(default, deserialize_with = "results_of_this_shape")]
+    results: Results,
 }
 
-/// The partition costs that fit this build's shape; the others are dropped with a warning.
-fn costs_of_this_shape<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<BTreeMap<String, PartitionCost>, D::Error> {
-    let raw = BTreeMap::<String, serde_json::Value>::deserialize(d)?;
-    Ok(raw
-        .into_iter()
-        .filter_map(|(k, v)| match serde_json::from_value(v) {
-            Ok(c) => Some((k, c)),
-            Err(e) => {
-                tracing::warn!(partition = %k, error = %e, "the disk register: a partition's costs are of another shape and are dropped");
-                None
-            }
-        })
-        .collect())
+/// The results, or none when they do not fit this build's shape: their folders have no record then, so they go, and what
+/// still needs one builds it again.
+fn results_of_this_shape<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Results, D::Error> {
+    let raw = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(raw).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "the disk register: the results of the builds are of another shape and are dropped");
+        Results::default()
+    }))
 }
 
 /// The stored policy, or none when it does not fit the policy of this build (a runner of an older bundle wrote it,
@@ -223,10 +213,10 @@ pub struct Register {
     entries: BTreeMap<String, Entry>,
     round: u64,
     policy: Option<DiskPolicy>,
-    partitions: BTreeMap<String, PartitionCost>,
     trash_next: u64,
     use_seq: u64,
     boot: String,
+    results: Results,
     /// The version the file had when it was read, when a newer build wrote it (a downgrade): written back as it was,
     /// so the newer build still reads its own file.
     seen: u32,
@@ -252,10 +242,10 @@ impl Register {
             entries: BTreeMap::new(),
             round: 0,
             policy: None,
-            partitions: BTreeMap::new(),
             trash_next: 0,
             use_seq: 0,
             boot: String::new(),
+            results: Results::default(),
             seen: VERSION,
             foreign: Vec::new(),
         };
@@ -281,10 +271,10 @@ impl Register {
                 self.entries.clear();
                 self.round = d.round;
                 self.policy = d.policy;
-                self.partitions = d.partitions;
                 self.trash_next = d.trash_next;
                 self.use_seq = d.use_seq;
                 self.boot = d.boot;
+                self.results = d.results;
                 self.seen = VERSION;
                 self.foreign.clear();
                 return Ok(false);
@@ -311,10 +301,10 @@ impl Register {
         let v1 = d.version == 1;
         self.round = d.round;
         self.policy = d.policy;
-        self.partitions = d.partitions;
         self.trash_next = d.trash_next;
         self.use_seq = d.use_seq;
         self.boot = d.boot;
+        self.results = d.results;
         self.entries.clear();
         self.foreign.clear();
         for raw in d.items {
@@ -433,10 +423,10 @@ impl Register {
             round: self.round,
             items,
             policy: self.policy.clone(),
-            partitions: self.partitions.clone(),
             trash_next: self.trash_next,
             use_seq: self.use_seq,
             boot: self.boot.clone(),
+            results: self.results.clone(),
         };
         let text = serde_json::to_vec_pretty(&d)
             .map_err(|e| villa::Error::internal(format!("the disk register: {e}")))?;
@@ -515,29 +505,23 @@ impl Register {
         self.change(b, |r| r.apply(id, c, now))
     }
 
-    /// The record of pool folder ID: none for an item that is no pool folder or that has no record yet.
-    pub fn folder(&self, id: &str) -> Option<forseti::disk::folder::Folder> {
-        self.entries.get(id).and_then(|e| e.folder.clone())
+    /// What each build made, as the register was read.
+    pub fn results(&self) -> &Results {
+        &self.results
     }
 
-    /// EVENT to the record of pool folder ID, under the register's lock. SOURCE (the record of the tree a job built from)
-    /// is written whole and atomically before the transition that names it, in the same lock hold, and MAKE builds the
-    /// event from its digest (none when there is no source).
-    pub fn folder_event(
+    /// F's changes of the results and of their parts' items, all in one write under the register's lock. When F fails,
+    /// nothing changes.
+    pub(super) fn results_step<T>(
         &mut self,
         b: &saman::Blocking,
-        id: &str,
-        source: Option<&super::sources::Source>,
-        make: impl FnOnce(Option<String>) -> forseti::disk::folder::Event,
-    ) -> villa::Result<()> {
-        let root = self.root.clone();
-        self.change(b, |r| {
-            let digest = source
-                .map(|s| super::sources::put(b, &root, s))
-                .transpose()?;
-            r.apply(id, Change::Folder(make(digest)), epoch_s())
-                .map(|_| ())
-        })
+        f: impl FnOnce(&mut ResultsStep<'_>) -> villa::Result<T>,
+    ) -> villa::Result<T> {
+        let out = self.change(b, |r| f(&mut ResultsStep { reg: r }));
+        if out.is_err() {
+            self.load(b)?;
+        }
+        out
     }
 
     /// Removes the source records no entry names, as the register stands under its lock: what a crash between a record's
@@ -545,23 +529,12 @@ impl Register {
     /// one is, the lock is taken and the register read again, so a record its writer is about to name is never taken.
     fn sweep_sources(&mut self, b: &saman::Blocking) -> villa::Result<()> {
         let named = |r: &Register| -> std::collections::BTreeSet<String> {
-            r.entries
-                .values()
-                .flat_map(|e| match &e.folder {
-                    // the source a folder is built from, and the sources of its closed layers (a merge will name one)
-                    Some(f) => f
-                        .content
-                        .source()
-                        .map(str::to_string)
-                        .into_iter()
-                        .chain(f.layers.iter().filter_map(|l| match &l.state {
-                            forseti::disk::folder::LayerState::Closed { source, .. } => {
-                                source.clone()
-                            }
-                            _ => None,
-                        }))
-                        .collect::<Vec<_>>(),
-                    None => vec![],
+            r.results
+                .records()
+                .iter()
+                .filter_map(|x| match &x.state {
+                    record::State::Ready { source, .. } => Some(source.clone()),
+                    _ => None,
                 })
                 .collect()
         };
@@ -623,7 +596,6 @@ impl Register {
                     image: None,
                     digest: None,
                     used_seq: 0,
-                    folder: None,
                     state: if making {
                         ItemState::Making
                     } else {
@@ -708,36 +680,6 @@ impl Register {
                 }
                 e.state = next;
             }
-            // the one writer of a folder's record; a folder with no record yet is unrecorded, never empty
-            Change::Folder(ev) => {
-                let now = e
-                    .folder
-                    .clone()
-                    .unwrap_or_else(forseti::disk::folder::Folder::unrecorded);
-                let next = forseti::disk::folder::transition(&now, &ev)?;
-                // a lent folder is held in the item's state too, in this same transition (review 6.3, step 4): the plan
-                // never names it. A state that is not `Kept` (or `Held`) is the host's own to settle (a planned folder is
-                // refused by its lock).
-                use forseti::disk::folder::Phase;
-                // a lent folder, and a shared one while a layer of a job is open, is held by that job
-                let held = |f: &forseti::disk::folder::Folder| {
-                    f.phase == Phase::Lent || (f.phase == Phase::Shared && f.layer_open())
-                };
-                match (held(&now), held(&next)) {
-                    (false, true) if matches!(e.state, ItemState::Kept { .. }) => {
-                        let by = match next.owner.stage.as_str() {
-                            "" => "job".to_string(),
-                            s => s.to_string(),
-                        };
-                        e.state = state::transition(&e.state, &Event::Hold(by))?;
-                    }
-                    (true, false) if matches!(e.state, ItemState::Held { .. }) => {
-                        e.state = state::transition(&e.state, &Event::Release)?;
-                    }
-                    _ => {}
-                }
-                e.folder = Some(next);
-            }
             Change::Add { .. } | Change::Forget => {}
         }
         Ok(Some(e.state.clone()))
@@ -787,15 +729,6 @@ impl Register {
         self.entries.get(id).map_or(0, |e| e.used_seq)
     }
 
-    /// How recently item ID was used, to compare: its use number, then its last-use time. An entry that an older runner
-    /// wrote has no number (0 for all), so the time orders those; a name never does (audit C4: the first name won, and
-    /// the disk guard could take the newest folder of a stage).
-    pub fn use_order(&self, id: &str) -> (u64, u64) {
-        self.entries
-            .get(id)
-            .map_or((0, 0), |e| (e.used_seq, e.item.last_used))
-    }
-
     /// Item ID's state.
     pub fn state(&self, id: &str) -> Option<ItemState> {
         self.entries.get(id).map(|e| e.state.clone())
@@ -819,6 +752,15 @@ impl Register {
                 uses: e.uses,
                 decayed_at: e.decayed_at,
             })
+            .collect()
+    }
+
+    /// Each item that has a folder, and its path under the runner folder.
+    pub fn folders(&self) -> Vec<(String, PathBuf)> {
+        self.entries
+            .iter()
+            .filter(|(_, e)| !e.rel.as_os_str().is_empty())
+            .map(|(id, e)| (id.clone(), e.rel.clone()))
             .collect()
     }
 
@@ -871,28 +813,6 @@ impl Register {
         self.change(b, |r| {
             r.round = next_round(r.round, now_ms);
             Ok(r.round)
-        })
-    }
-
-    /// The cost record of pool partition PART (its path under the runner folder).
-    pub fn partition(&self, part: &str) -> PartitionCost {
-        self.partitions.get(part).cloned().unwrap_or_default()
-    }
-
-    /// A job on a folder of pool partition PART, borrowed BORROW, cost COST_S.
-    pub fn record_borrow(
-        &mut self,
-        b: &saman::Blocking,
-        part: &str,
-        borrow: Borrow,
-        cost_s: f64,
-    ) -> villa::Result<()> {
-        self.change(b, |r| {
-            r.partitions
-                .entry(part.to_string())
-                .or_default()
-                .record(borrow, cost_s);
-            Ok(())
         })
     }
 
@@ -1107,6 +1027,11 @@ impl Register {
                     rel.file_name()
                         .and_then(|n| n.to_str())
                         .map(|n| (ItemKind::Mirror, format!("mirror:{n}")))
+                } else if rel.starts_with(PARTS) {
+                    // a start that did not reach the register left it: no result names it, so the next sweep takes it
+                    rel.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| (ItemKind::Output, super::results::item_id(n)))
                 } else {
                     None
                 };
@@ -1178,6 +1103,32 @@ impl Register {
                 vec![]
             }
         }
+    }
+}
+
+/// The register inside one [`Register::results_step`].
+pub(super) struct ResultsStep<'a> {
+    reg: &'a mut Register,
+}
+
+impl ResultsStep<'_> {
+    pub fn results(&self) -> &Results {
+        &self.reg.results
+    }
+
+    /// E to the results ([`Results::transition`]).
+    pub fn event(&mut self, e: &record::Event) -> villa::Result<()> {
+        self.reg.results.transition(e)
+    }
+
+    /// C to the item ID.
+    pub fn item(&mut self, id: &str, c: Change) -> villa::Result<()> {
+        self.reg.apply(id, c, epoch_s()).map(|_| ())
+    }
+
+    /// The digest of the source record S, written before a result names it.
+    pub fn source(&self, b: &saman::Blocking, s: &super::sources::Source) -> villa::Result<String> {
+        super::sources::put(b, &self.reg.root, s)
     }
 }
 
@@ -1297,7 +1248,7 @@ pub fn blocks_bytes(b: &saman::Blocking, path: &Path) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use forseti::JobTrust;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -2138,6 +2089,68 @@ mod tests {
                 "cost.warm",
             ],
         ),
+        // 7 (2026-12-25): the file has the results of the builds (`results`), and nothing of the output
+        // pool that they replace (`folder` of an entry, `partitions`, `max_folders` of the policy)
+        (
+            7,
+            &[
+                "file.boot",
+                "file.items",
+                "file.policy",
+                "file.results",
+                "file.round",
+                "file.trash_next",
+                "file.use_seq",
+                "file.version",
+                "entry.cost_s",
+                "entry.decayed_at",
+                "entry.digest",
+                "entry.image",
+                "entry.item",
+                "entry.measured",
+                "entry.rel",
+                "entry.state",
+                "entry.used_seq",
+                "entry.uses",
+                "item.budget_bytes",
+                "item.bytes",
+                "item.created",
+                "item.family",
+                "item.id",
+                "item.kind",
+                "item.last_used",
+                "item.machine",
+                "item.name",
+                "item.owner",
+                "item.shared",
+                "item.sizing",
+                "item.trust",
+                "policy.check",
+                "policy.clean_below",
+                "policy.clean_to",
+                "policy.first_check_s",
+                "policy.foreign_budget_s",
+                "policy.hash",
+                "policy.idle_delay_s",
+                "policy.keep_uncollected_s",
+                "policy.kinds",
+                "policy.max_pass_s",
+                "policy.max_removals",
+                "policy.measure_budget_s",
+                "policy.notices",
+                "policy.pace_io_pct",
+                "policy.pace_max_s",
+                "policy.projects",
+                "policy.quota",
+                "policy.report_paths",
+                "policy.reserve",
+                "policy.share_copy_cap",
+                "policy.slice_bytes",
+                "policy.stop_floor",
+                "policy.total",
+                "policy.unset_floor",
+            ],
+        ),
     ];
 
     /// The fields of the file's parts that they cannot be read without (the audit's baseline, 2026-12-18): a new field
@@ -2162,7 +2175,6 @@ mod tests {
         "policy.idle_delay_s",
         "policy.keep_uncollected_s",
         "policy.kinds",
-        "policy.max_folders",
         "policy.max_pass_s",
         "policy.max_removals",
         "policy.pace_io_pct",
@@ -2171,11 +2183,9 @@ mod tests {
         "policy.reserve",
         "policy.stop_floor",
         "policy.total",
-        "cost.cold",
-        "cost.warm",
     ];
 
-    /// A register file with one entry of each part: the entry, its item, the policy and a partition's costs.
+    /// A register file with one entry of each part: the entry, its item and the policy.
     fn written_register(b: &saman::Blocking, root: &Path) -> serde_json::Value {
         let (policy, _) = forseti::disk::policy::resolve(
             500 * 1_000_000_000,
@@ -2191,25 +2201,21 @@ mod tests {
         )
         .unwrap();
         r.set_policy(b, &policy).unwrap();
-        r.record_borrow(b, "pool/p/private/author/tc/out", Borrow::Cold, 30.0)
-            .unwrap();
         let text = eitri::read_string(b, root.join(FILE).as_path(), eitri::SMALL_FILE).unwrap();
         serde_json::from_str(&text).unwrap()
     }
 
-    /// [D] (audit A3) The fields of the file, an entry, its item, the policy and a partition's costs are the ones that
-    /// the table names for `VERSION`.
+    /// [D] (audit A3) The fields of the file, an entry, its item and the policy are the ones that the table
+    /// names for `VERSION`.
     #[test]
     fn the_fields_of_the_register_file_are_the_ones_its_version_names() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let doc = written_register(b, t.path());
-            let cost = doc["partitions"].as_object().unwrap().values().next().unwrap();
             let mut got = crate::shape::dotted("file", crate::shape::fields(&doc));
             got.extend(crate::shape::dotted("entry", crate::shape::fields(&doc["items"][0])));
             got.extend(crate::shape::dotted("item", crate::shape::fields(&doc["items"][0]["item"])));
             got.extend(crate::shape::dotted("policy", crate::shape::fields(&doc["policy"])));
-            got.extend(crate::shape::dotted("cost", crate::shape::fields(cost)));
             let (_, want) = SHAPES
                 .iter()
                 .find(|(v, _)| *v == VERSION)
@@ -2231,12 +2237,6 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let doc = written_register(b, t.path());
-            let cost = doc["partitions"]
-                .as_object()
-                .unwrap()
-                .values()
-                .next()
-                .unwrap();
             let part = |ty: &str, v: Vec<String>| crate::shape::dotted(ty, v);
             let mut got = part(
                 "file",
@@ -2260,12 +2260,6 @@ mod tests {
                     &serde_json::from_value::<DiskPolicy>(doc["policy"].clone()).unwrap(),
                 ),
             ));
-            got.extend(part(
-                "cost",
-                crate::shape::required(
-                    &serde_json::from_value::<PartitionCost>(cost.clone()).unwrap(),
-                ),
-            ));
             assert_eq!(
                 got,
                 REQUIRED.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
@@ -2275,7 +2269,7 @@ mod tests {
         .unwrap();
     }
 
-    /// [D] tmpfs root (F7): the policy the hub sent and each pool partition's costs survive a restart of the runner.
+    /// [D] tmpfs root (F7): the policy the hub sent survives a restart of the runner.
     #[test]
     fn the_policy_survives_a_restart() {
         saman::entry(|b| {
@@ -2289,15 +2283,9 @@ mod tests {
             {
                 let mut r = Register::open(b, t.path()).unwrap();
                 r.set_policy(b, &policy).unwrap();
-                r.record_borrow(b, "pool/p/private/author/tc/out", Borrow::Cold, 30.0)
-                    .unwrap();
-                r.record_borrow(b, "pool/p/private/author/tc/out", Borrow::Warm, 5.0)
-                    .unwrap();
             }
             let again = Register::open(b, t.path()).unwrap();
             assert_eq!(again.policy(), Some(policy));
-            let c = again.partition("pool/p/private/author/tc/out");
-            assert_eq!((c.cold, c.warm), (vec![30.0], vec![5.0]));
         })
         .unwrap();
     }

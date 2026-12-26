@@ -26,6 +26,7 @@ mod one_caller;
 mod plane;
 mod platform_boundary;
 mod ports;
+mod records;
 mod reopen;
 mod scan;
 mod schema;
@@ -255,6 +256,24 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     };
     let helpers = guard_helpers(&mut |f| eitri::fs::read_to_string(b, f).ok(), &files);
     let logging = log_crates(b, &a.root, &files);
+    // the record types of the stores: a type that a listed one leads to can be in any file of the workspace
+    if scope.tables
+        || a.changed
+            .as_deref()
+            .is_none_or(|c| c.iter().any(|p| p.extension().is_some_and(|e| e == "rs")))
+    {
+        // every file, also with --changed: a store's record is in its owner's crate, which the change need not touch
+        let every = match only {
+            Some(_) => rust_files(b, &scanned, None),
+            None => files.clone(),
+        };
+        let sources: Vec<records::Source> = every
+            .iter()
+            .map(|(f, k)| (table::rel(&a.root, f), k.clone()))
+            .collect();
+        let mut read = |f: &str| eitri::fs::read_to_string(b, a.root.join(f)).ok();
+        findings.extend(records::check(&table.store, &sources, &mut read));
+    }
     let mut wanted = Vec::new();
     for (file, krate) in files {
         let rel = table::rel(&a.root, &file);
@@ -748,12 +767,15 @@ fn scan_file(
     hits.extend(allows::check(&parsed, table, krate));
     hits.extend(feature_off::check(&parsed, table, krate));
     hits.extend(platform_boundary::check(&parsed, table, krate, &relative));
-    hits.extend(one_caller::check(
-        &table.one_caller,
-        &relative,
-        krate,
-        &parsed,
-    ));
+    // a test file's calls are tests' calls (its module is under `#[cfg(test)]` in its parent)
+    if !is_test_path(&relative) {
+        hits.extend(one_caller::check(
+            &table.one_caller,
+            &relative,
+            krate,
+            &parsed,
+        ));
+    }
     hits.into_iter()
         .map(|h| Finding {
             file: rel.clone(),

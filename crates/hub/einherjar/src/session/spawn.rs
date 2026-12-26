@@ -148,7 +148,7 @@ pub(super) async fn spawn_spec(
     cwd: &Path,
     sid: &str,
     _: Role,
-    cell: norn::matrix::Verdict,
+    (cell, _): (norn::matrix::Verdict, Option<&gleipnir::Sandbox>),
 ) -> Result<Spawn, Error> {
     let shell = &front.shell_env();
     let (prog, args) = plan
@@ -259,17 +259,19 @@ pub(super) async fn spawn_spec(
     cwd: &Path,
     sid: &str,
     role: Role,
-    cell: norn::matrix::Verdict,
+    (cell, sb): (norn::matrix::Verdict, Option<&gleipnir::Sandbox>),
 ) -> Result<Spawn, Error> {
+    let sb = sb.ok_or_else(|| internal("a sandboxed launch was given no sandbox"))?;
     let env = front.shell_env().paths_env();
-    let (shape, why) = browser_shape(front, cell).await;
+    let (shape, why) = browser_shape(front, cell, sb.kind()).await;
     let secret = shape.as_ref().map(|s| s.secret.clone());
     let resume = front.agent_hub().grant(sid);
     let launched = match launch::kind(role, cwd, scratch) {
-        launch::Kind::Plain => launch::spawn_plain(&env, plan, sid, shape, resume).await,
-        launch::Kind::Chat => launch::spawn_chat(&env, plan, sid, cwd, shape, resume).await,
+        launch::Kind::Plain => launch::spawn_plain(sb, &env, plan, sid, shape, resume).await,
+        launch::Kind::Chat => launch::spawn_chat(sb, &env, plan, sid, cwd, shape, resume).await,
         launch::Kind::Worktree => {
             launch::spawn(
+                sb,
                 &env,
                 plan,
                 &launch::SandboxReq {
@@ -323,18 +325,18 @@ pub(super) async fn spawn_spec(
 }
 
 /// The browser a sandboxed session gets under its `browser` cell CELL (`sandbox::browser_for`): the sandbox the
-/// launch takes, the kernel's Landlock ABI, the program `browser::resolve` finds (read on a blocking thread: the
-/// setting's program is asked its version), the local ports, the message cap and a fresh secret.  Otherwise none, and
+/// launch takes (BACKEND), the kernel's Landlock ABI, the program `browser::resolve` finds (read on a blocking thread:
+/// the setting's program is asked its version), the local ports, the message cap and a fresh secret.  Otherwise none, and
 /// for a cell that allows it, why (with the hub's notice, once per reason per hub run).
 #[cfg(not(any(test, feature = "test-hooks", feature = "test-support")))]
 pub(super) async fn browser_shape(
     front: &dyn Host,
     cell: norn::matrix::Verdict,
+    backend: gleipnir::BackendKind,
 ) -> (Option<crate::sandbox::BrowserShape>, Option<String>) {
     if cell == norn::matrix::Verdict::Never {
         return (None, None);
     }
-    let backend = launch::detect().await.ok().map(|s| s.kind());
     let cur = front.settings().current();
     let shell = front.shell_env().clone();
     let env = shell.paths_env();
@@ -366,7 +368,7 @@ pub(super) async fn browser_shape(
     let v = &cur.loaded.values;
     match crate::sandbox::browser_for(
         cell,
-        backend,
+        Some(backend),
         gleipnir::landlock::kernel_abi(),
         found,
         v.agents_browser_local_ports.clone(),
@@ -485,6 +487,15 @@ pub(super) fn style_of_meta(meta: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// What [`prepare`] makes a launch for: the job, the writing style, the MCP servers, and the sandbox it runs in
+/// ([`session_sandbox`]).
+pub(crate) type PrepareFor<'a> = (
+    Option<&'a str>,
+    Option<&'a str>,
+    &'a [hermod::McpServer],
+    Option<&'a gleipnir::Sandbox>,
+);
+
 /// Everything before the process: the matrix's cells, the provider's lock plan, the refusal of a lock that is not
 /// enforced for a worker or a manager under any preset but the autonomous one, and the spawn spec.  STYLE is the
 /// session's own choice of writing style (see [`resolve_style`]).
@@ -494,7 +505,7 @@ pub(crate) async fn prepare(
     role: Role,
     sid: &str,
     cwd: &Path,
-    (job, style, mcp): (Option<&str>, Option<&str>, &[hermod::McpServer]),
+    (job, style, mcp, sandbox): PrepareFor<'_>,
     module_env: &[(String, String)],
 ) -> Result<Prepared, Error> {
     // while replaying a run, the agent is the ACP replayer of the recording (the rest of the launch is as live)
@@ -631,8 +642,17 @@ pub(crate) async fn prepare(
     }
     // the `browser` cell decides whether the session gets the browser (Allow or Ask: at first use, the broker asks)
     let cell = eff.cell(Action::Browser).verdict;
-    let (spec, status, unsandboxed, browser) =
-        spawn_spec(front, profile, &plan, &scratch, cwd, sid, role, cell).await?;
+    let (spec, status, unsandboxed, browser) = spawn_spec(
+        front,
+        profile,
+        &plan,
+        &scratch,
+        cwd,
+        sid,
+        role,
+        (cell, sandbox),
+    )
+    .await?;
     Ok(Prepared {
         spec,
         status,
@@ -958,9 +978,31 @@ pub(super) fn mcp_entries(mcp: &[hermod::McpServer]) -> Vec<plock::McpEntry> {
         .collect()
 }
 
+/// The sandbox a session's launch runs in, asked once for the whole launch.  None in a build whose launch is the
+/// unsandboxed test one ([`SANDBOXED_LAUNCH`]).
+pub(crate) async fn session_sandbox() -> Result<Option<gleipnir::Sandbox>, Error> {
+    if !SANDBOXED_LAUNCH {
+        return Ok(None);
+    }
+    launch::detect()
+        .await
+        .map(Some)
+        .map_err(|r| refuse(&format!("the sandbox refused the launch: {}", r.message)))
+}
+
+/// The path at which an agent in SANDBOX (none: unsandboxed) starts this program, whose path on the host is OUTSIDE.
+/// bwrap shows neither the data dir nor the hub's own folder, but it always binds this program, read-only, as the inner
+/// helper. The other sandboxes mount nothing.
+pub(super) fn bridge_program(sandbox: Option<gleipnir::Target>, outside: PathBuf) -> PathBuf {
+    match sandbox {
+        Some(gleipnir::Target::LinuxBwrap) => gleipnir::HELPER_INSIDE.into(),
+        Some(gleipnir::Target::LinuxReduced | gleipnir::Target::Macos) | None => outside,
+    }
+}
+
 /// The `mcpServers` entry that gives the session SID the coordination tools (`job_start` among them): Ratatoskr's
-/// `mcp-bridge` to the session's own socket, minted here (or the one a closed session left).  None when the hub has no
-/// store yet (the unit tests): the session then has no tools.
+/// `mcp-bridge` to the session's own socket, minted here (or the one a closed session left).  SANDBOX is what the agent
+/// runs in ([`bridge_program`]).  None when the hub has no store yet (the unit tests): the session then has no tools.
 pub(super) async fn bridge(
     front: &dyn Host,
     profile: &AgentProfile,
@@ -968,6 +1010,7 @@ pub(super) async fn bridge(
     cwd: &Path,
     task: Option<&str>,
     job: Option<&str>,
+    sandbox: Option<gleipnir::Target>,
 ) -> Vec<hermod::McpServer> {
     let socket = match front.mcp().socket_of(sid) {
         Some(path) => {
@@ -1001,11 +1044,12 @@ pub(super) async fn bridge(
     };
     let env = runstav::paths::Env::process();
     let installed = runstav::paths::data_dir(&env).join("bin").join("ratatoskr");
-    let command = if eitri::fs::present_async(&installed).await {
+    let outside = if eitri::fs::present_async(&installed).await {
         installed
     } else {
         std::env::current_exe().unwrap_or(installed)
     };
+    let command = bridge_program(sandbox, outside);
     // the search tool too, when `agents.mcp` holds `search` (the session's `search.sock`, pinned to its folder)
     let mut servers = vec![("drgnx", socket)];
     if let Some(search) = front.mcp().search_socket_of(sid) {
@@ -1182,7 +1226,11 @@ pub(super) async fn launch_steps(
     // a chat (in a project or in its own scratch folder) gets the pair tools from its start (read_file, edit_file,
     // write_file), paired or not: its socket serves the role its row says
     let stages = crate::stages::Stages::new("session launch", sid);
-    let mcp = bridge(front, profile, sid, cwd, task, job).await;
+    // the sandbox before the bridge, whose program has another path in some
+    let sandbox = session_sandbox().await?;
+    stages.at("the sandbox");
+    let target = sandbox.as_ref().and_then(gleipnir::Sandbox::target);
+    let mcp = bridge(front, profile, sid, cwd, task, job, target).await;
     stages.at("the MCP bridge");
     let mcp_servers = mcp_names(&mcp);
     let prep = match prepare(
@@ -1191,7 +1239,7 @@ pub(super) async fn launch_steps(
         role,
         sid,
         cwd,
-        (job, style, &mcp),
+        (job, style, &mcp, sandbox.as_ref()),
         module_env,
     )
     .await

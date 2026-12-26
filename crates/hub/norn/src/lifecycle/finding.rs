@@ -11,7 +11,7 @@
 
 use serde_json::{Value, json};
 use urdr::graph::Tx;
-use urdr::graph::entity::{self, Changes, Ent, EntityNew, Origin};
+use urdr::graph::entity::{self, Changes, Ent, EntityNew, Home, Origin};
 
 use super::{Corrupt, Exit, Refused};
 use crate::scope::Caller;
@@ -244,7 +244,7 @@ pub fn add(tx: &mut Tx<'_>, new: New, _caller: &Caller) -> Result<String, Refuse
         EntityNew {
             id: id.clone(),
             kind: KIND.into(),
-            project: task.project,
+            home: Home::like(&task),
             title: Some(runstav::text::one_line(&new.text, 200, false)),
             status: Some(State::Open.word().into()),
             body: Some(new.text.clone()),

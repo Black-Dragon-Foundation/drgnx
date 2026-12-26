@@ -1828,7 +1828,7 @@ pub async fn approve_job(
         .write(caller, "coord/job-set", move |tx| {
             let ok = write_jobs::approve_proposal(tx, &jid, &Value::Object(data.clone()), now())?;
             if ok && let Some(p) = &pack {
-                norn::write::evidence::rule_pack(tx, &jid, p, None)?;
+                norn::write::evidence::rule_pack(tx, &jid, p)?;
             }
             Ok(ok)
         })

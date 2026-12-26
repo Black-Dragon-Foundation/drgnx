@@ -1,11 +1,11 @@
-//! The source records of the pool's built folders (docs/specs/drgnx/2026-12-19-output-folder-life-review.md, 6.1, and its
-//! amendment of 2026-12-19): the manifest of the tree a folder was built from and the mtimes its files had. A record is an
-//! immutable value, one file `<root>/sources/<sha256>.json` named by the digest of its bytes; the register's entry of the
-//! folder names the digest (`forseti::disk::folder::Content::Built`), and nothing reads a record by listing the folder.
+//! The source records of build results (docs/develop/sleipnir.md, "The results of builds"): the manifest of the tree a
+//! result was built from and the mtimes its files had. A record is an
+//! immutable value, one file `<root>/sources/<sha256>.json` named by the digest of its bytes; the register's record of the
+//! result names the digest ([`forseti::results`]), and nothing reads a record by listing the folder.
 //!
 //! - The file is written whole and atomically before the register transition that names it (a crash between the two leaves
 //!   an unnamed file, which `Register::open` removes under the register's lock).
-//! - A record that is missing or unreadable makes its folder `Unknown(SourceLost)`; it is never warm and never a panic.
+//! - A record that is missing or unreadable makes its result one that no job starts from; never a panic.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

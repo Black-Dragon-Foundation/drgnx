@@ -713,9 +713,8 @@ fn a_saturated_disk_holds_the_scan_until_the_disk_is_calm() {
             claude_lines("5f0c", "/w/orchard", "count the apples"),
         )
         .unwrap();
-        // the disk of the index's folder, with no hold: another store of the disk says it is saturated
-        let provider: std::sync::Arc<dyn stund::Provider> = std::sync::Arc::new(clock.clone());
-        let disks = urdr::disk::Disks::new(Some(provider), std::time::Duration::ZERO);
+        // the disk of the index's folder: another store of the disk says it is saturated
+        let disks = urdr::disk::Disks::default();
         let other = disks.join(b, &state, "test/other.db").unwrap();
         other.report(
             stund::Instant::ORIGIN + clock.elapsed(),

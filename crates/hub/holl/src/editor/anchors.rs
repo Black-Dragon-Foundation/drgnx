@@ -11,6 +11,7 @@ use norn::store::{CoordError, WTx};
 use runstav::methods::folds::{Anchor, FoldsLoad, FoldsLoaded, FoldsSave};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
+use urdr::graph::entity::Home;
 use urdr::graph::entity::Origin;
 
 /// The entity kind of a remembered fold or pin (`norn::kinds::ENTITY_KINDS`).
@@ -73,7 +74,8 @@ pub(crate) fn save_in(tx: &mut WTx<'_>, p: &FoldsSave) -> Result<bool, CoordErro
             Record {
                 id,
                 kind: KIND.into(),
-                project: None,
+                // the editor's own state of a file, for the user
+                home: Home::HUB,
                 title: a.name.clone(),
                 status: None,
                 body: None,

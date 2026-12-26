@@ -44,6 +44,15 @@ pub fn share(share: &str, scope: &Option<Vec<String>>) -> String {
     }
 }
 
+/// The share of the stage E in a check with SCOPE. A stage that names no `outputs-share` is its own share: a build never
+/// starts from the output of a lint, where nothing that it needs is compiled.
+pub fn share_of(e: &vordr::jobs::Entry, scope: &Option<Vec<String>>) -> String {
+    match e.outputs_share.as_str() {
+        "" => share(&format!("stage-{}", e.name), scope),
+        word => share(word, scope),
+    }
+}
+
 /// The note for a stage with a `scope-from` whose check has a filter but no scope.
 pub fn note(canon: &Canon, words: &[Word], role: Role) -> Option<String> {
     let Some(Canon::Str(from)) = canon.get("scope-from") else {

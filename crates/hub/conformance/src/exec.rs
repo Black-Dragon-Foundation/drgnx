@@ -43,15 +43,25 @@ pub struct Runner<'a> {
     active_root: Option<Arc<Root>>,
     /// What the `journal` steps have written as the editor.
     editor: Editor,
-    /// When the scenario's `bound_s` runs out: checked before each step and each `measure` repeat (a step itself
-    /// stops at its own `within_ms`).
-    deadline: Instant,
+    /// The scenario's `bound_s`, for the failure that says it ran out ([`Runner::cut`]).
     bound_s: u64,
+    /// When the whole bound ends: the steps end before it ([`crate::scenario::waits_s`]), a failure's questions by it.
+    bound_end: stund::real::Instant,
+    /// How far the `measure` that failed last had come, for the same failure.
+    repeats: Option<String>,
     /// [`Runner::end`] ran: its hubs, helpers and containers are gone.
     ended: bool,
 }
 
 type R<T = ()> = Result<T, String>;
+
+/// An error when the row's time is over: WHAT does not start.
+fn in_time(what: &str) -> R {
+    if hub::row_is_over() {
+        return Err(format!("{what} was not started"));
+    }
+    Ok(())
+}
 
 /// The editor the `journal` steps play: the one writer of its journals, so its numbers are its own.
 #[derive(Default)]
@@ -124,25 +134,35 @@ pub(crate) fn run_scenario(
     s: &Scenario,
     perf: &mut Vec<(String, Vec<f64>)>,
 ) -> R {
-    let mut r = Runner {
-        cfg,
-        hubs: vec![],
-        conns: BTreeMap::new(),
-        spawned: BTreeMap::new(),
-        runner_links: BTreeMap::new(),
-        http: BTreeMap::new(),
-        caps: Captures::default(),
-        perf,
-        started: 0,
-        active_root: None,
-        editor: Editor::default(),
-        deadline: Instant::now() + Duration::from_secs(s.bound_s),
-        bound_s: s.bound_s,
-        ended: false,
-    };
+    let mut r = Runner::new(cfg, s, perf);
     let ran = r.scenario(b, s);
     r.end(b);
     ran
+}
+
+impl<'a> Runner<'a> {
+    /// The runner of the row S; its time starts now.
+    fn new(cfg: &'a Config, s: &Scenario, perf: &'a mut Vec<(String, Vec<f64>)>) -> Runner<'a> {
+        let now = stund::real::instant();
+        hub::row_waits_until(now + Duration::from_secs(crate::scenario::waits_s(s.bound_s)));
+        Runner {
+            cfg,
+            hubs: vec![],
+            conns: BTreeMap::new(),
+            spawned: BTreeMap::new(),
+            runner_links: BTreeMap::new(),
+            http: BTreeMap::new(),
+            caps: Captures::default(),
+            perf,
+            started: 0,
+            active_root: None,
+            editor: Editor::default(),
+            repeats: None,
+            bound_s: s.bound_s,
+            bound_end: now + Duration::from_secs(s.bound_s),
+            ended: false,
+        }
+    }
 }
 
 impl Runner<'_> {
@@ -160,7 +180,8 @@ impl Runner<'_> {
                 }));
             }
             let at = start.elapsed();
-            let ran = r.within_bound("").and_then(|()| r.step(b, step));
+            let ran = in_time("the step").and_then(|()| r.step(b, step));
+            let ran = ran.map_err(|e| r.cut(e));
             timing.push(format!(
                 "  {:>3} {:<16} at {:>7} ms, took {:>6} ms",
                 i + 1,
@@ -171,6 +192,8 @@ impl Runner<'_> {
             if let Err(e) = ran {
                 let mut why = format!("step {} ({}): {e}", i + 1, step.verb);
                 if s.pending.is_none() {
+                    // the steps are over: the part of the bound that was kept from them is for the questions
+                    hub::row_waits_until(r.bound_end);
                     why.push_str(&r.failure_notes(b, &s.name, &timing));
                     why.push_str(&r.failure_answers(b, &s.on_failure));
                 }
@@ -231,15 +254,17 @@ fn proc_waits(b: &saman::Blocking, pid: u32) -> String {
 }
 
 impl Runner<'_> {
-    /// An error once the scenario's bound has run out, saying so with WHAT it had done.
-    fn within_bound(&self, what: &str) -> R {
-        if Instant::now() < self.deadline {
-            return Ok(());
+    /// The step's failure E, and that the scenario's bound ran out when it did, with how far a `measure` had come. The one
+    /// place that says so: whichever wait, step or repeat met the end first only fails.
+    fn cut(&mut self, e: String) -> String {
+        let repeats = self.repeats.take().unwrap_or_default();
+        if !hub::row_is_over() {
+            return e;
         }
-        Err(format!(
-            "the scenario's bound of {} s ran out{what} (\"bound_s\" in its header)",
+        format!(
+            "the scenario's bound of {} s ran out{repeats} (\"bound_s\" in its header): {e}",
             self.bound_s
-        ))
+        )
     }
 
     /// The steps' TIMING and the end of each hub's logs (its stderr and its own `hub-*.jsonl`), for a failure.
@@ -1377,11 +1402,16 @@ impl Runner<'_> {
             .unwrap_or(1);
         let retry_until = Instant::now() + ms(&step.obj, "retry_ms", 0);
         let within = ms(&step.obj, "within_ms", 30_000);
+        // why the try before this one was not good: a try that is cut short does not hide it
+        let mut before = String::new();
         loop {
-            let outs = self.run_copies(b, &bin, &args, &env, &root, (copies, within))?;
+            let outs = self
+                .run_copies(b, &bin, &args, &env, &root, (copies, within))
+                .map_err(|e| format!("{e}{before}"))?;
             match self.check_run(b, idx, step, &outs) {
                 Ok(()) => return Ok(()),
-                Err(_) if Instant::now() < retry_until => {
+                Err(e) if Instant::now() < retry_until && !hub::row_is_over() => {
+                    before = format!("; the try before it: {e}");
                     // timer: user-schedule — the scenario's own `retry_ms`: it asks for the run to be tried again
                     stund::sleep_blocking(Duration::from_millis(100))
                 }
@@ -1811,11 +1841,15 @@ impl Runner<'_> {
             .get_mut(&name)
             .ok_or_else(|| format!("no connection named {name:?}"))?;
         let mut deadline = hub::Deadline::watching(within, pids);
+        // the last reply that did not match: a wait for the next one that is cut short does not hide it
+        let mut before = String::new();
         loop {
             conn.send_bytes(line.as_bytes())?;
             let left = deadline.left(b);
             // the reply is taken off the connection whether it matches or not, so none piles up for later steps
-            let reply = conn.expect(b, &json!({ "id": id }), left, &mut Captures::default())?;
+            let reply = conn
+                .expect(b, &json!({ "id": id }), left, &mut Captures::default())
+                .map_err(|e| format!("{e}{before}"))?;
             let mut trial = self.caps.clone();
             match matcher::matches(&pattern, &reply, &mut trial) {
                 Ok(()) => {
@@ -1828,7 +1862,8 @@ impl Runner<'_> {
                         deadline.ended(within)
                     ));
                 }
-                Err(_) => {
+                Err(e) => {
+                    before = format!("; the reply before it did not match ({e}): {reply}");
                     if let Some(ms) = step.obj.get("advance_ms").and_then(Value::as_u64) {
                         conn.advance(b, ms, deadline.left(b))?;
                     }
@@ -2673,18 +2708,33 @@ impl Runner<'_> {
             });
         }
         let mut samples: Vec<f64> = Vec::new();
-        for _ in 0..repeat {
-            if !samples.is_empty() {
-                let mean = samples.iter().sum::<f64>() / samples.len() as f64;
-                self.within_bound(&format!(
-                    " in {name} after {} of {repeat} repeats, {mean:.1} ms each on average",
-                    samples.len()
-                ))?;
-            }
+        for n in 0..repeat {
             let t = Instant::now();
-            for s in &inner {
-                self.step(b, s)
-                    .map_err(|e| format!("in {} ({}): {e}", s.verb, name))?;
+            // the scenario looked at its time right before the first repeat
+            let ran = if n == 0 {
+                Ok(())
+            } else {
+                in_time("the next repeat")
+            };
+            let ran = ran.and_then(|()| {
+                inner.iter().try_for_each(|s| {
+                    self.step(b, s)
+                        .map_err(|e| format!("in {} ({name}): {e}", s.verb))
+                })
+            });
+            if let Err(e) = ran {
+                let mean = match samples.len() {
+                    0 => String::new(),
+                    done => format!(
+                        ", {:.1} ms each on average",
+                        samples.iter().sum::<f64>() / done as f64
+                    ),
+                };
+                self.repeats = Some(format!(
+                    " in {name} after {} of {repeat} repeats{mean}",
+                    samples.len()
+                ));
+                return Err(e);
             }
             samples.push(t.elapsed().as_secs_f64() * 1000.0);
         }

@@ -2,9 +2,14 @@
 //! pressure design", 4.5).
 //!
 //! - **One owner, one writer.** The store thread owns a [`Gauge`] and is the only code that feeds it ([`Event`]s of its own
-//!   work), with no hold. Everyone else reads the [`Reading`] of the store's disk ([`crate::Handle::pressure`]), which the
-//!   store's level feeds ([`crate::disk`]: the one state of every store on a disk, with the hold), or waits for it to
-//!   change ([`crate::Handle::pressure_watch`]). No copy of the state lives in a producer.
+//!   work). Everyone else reads the [`Reading`] of the store's disk ([`crate::Handle::pressure`]), which the store's level
+//!   feeds ([`crate::disk`]: the one state of every store on a disk), or waits for it to change
+//!   ([`crate::Handle::pressure_watch`]). No copy of the state lives in a producer.
+//! - **A large write is no slow disk.** A commit counts with its time less what its bytes take on a disk that is well
+//!   ([`Limits::disk_rate`]), so a large step of the index says nothing about the disk by its size alone.
+//! - **It ends at another limit than it begins.** The WAL raises a state at [`Limits::wal_warn`] and ends it below
+//!   [`Limits::wal_clear`]; slow commits end after [`Limits::calm`] good ones. So a state does not come and go at one
+//!   limit, and no time holds it.
 //! - **Events move it, a clock never does.** A commit's time, the age of a background request the thread takes, the WAL's size
 //!   after a write and the depth of the background lane are the only inputs. An idle store keeps its last reading and says
 //!   how old it is ([`Reading::age`]); it does not decay, and nothing probes it.
@@ -53,19 +58,14 @@ impl PressureWhy {
 }
 
 /// A store's pressure. Every state but `Normal` carries its reason and since when.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Pressure {
+    #[default]
     Normal,
     /// Background work waits; the interactive lane goes on.
-    Elevated {
-        since: Instant,
-        why: PressureWhy,
-    },
+    Elevated { since: Instant, why: PressureWhy },
     /// The disk cannot keep up: background work that can pause does.
-    Saturated {
-        since: Instant,
-        why: PressureWhy,
-    },
+    Saturated { since: Instant, why: PressureWhy },
 }
 
 impl Pressure {
@@ -116,10 +116,6 @@ impl Pressure {
 pub struct Reading {
     pub pressure: Pressure,
     pub seen_at: Option<Instant>,
-    /// A fall that the disk's hold keeps pending ([`crate::disk`]): when the state has held long enough to take it. The
-    /// disk's one deadline waits for it and applies the fall itself; none when no fall waits, and always none in a
-    /// store's own reading (a store's own state has no hold).
-    pub settle_at: Option<Instant>,
 }
 
 impl Reading {
@@ -127,7 +123,6 @@ impl Reading {
     pub const UNSEEN: Reading = Reading {
         pressure: Pressure::Normal,
         seen_at: None,
-        settle_at: None,
     };
 
     /// How long before NOW the thread measured (none: never). NOW is the caller's one reading of the clock for the whole
@@ -176,32 +171,35 @@ pub struct Limits {
     pub commit_slow: Duration,
     /// The smoothed commit time from which it is `Saturated`.
     pub commit_stall: Duration,
+    /// The bytes that a disk which is well writes in a second: a commit counts with its time less that of its bytes.
+    pub disk_rate: u64,
     /// The age of a background request, when the thread takes it, from which the store is `Elevated`.
     pub queue_slow: Duration,
     /// The WAL size from which the store is `Elevated`.
     pub wal_warn: u64,
-    /// The WAL size from which it is `Saturated`.
+    /// The WAL size under which a state that the WAL raised ends: well under `wal_warn`, so the writes that go on then do
+    /// not raise it again at once.
+    pub wal_clear: u64,
+    /// The WAL size from which it is `Saturated`, and the size of the whole log, copied back or not, from which it is cut
+    /// ([`crate::sync`]).
     pub wal_hard: u64,
     /// The background requests waiting from which the store is `Saturated`.
     pub depth_full: usize,
     /// How many commits under the lower bound end a state (hysteresis: the state does not flap).
     pub calm: u32,
-    /// How long a disk's state is held before it may fall (a rise is at once): a state that lasts one second is no state
-    /// for a producer to wait on. It is the hold of the [`crate::disk::Disks`] that a store opens without one (a store's
-    /// own gauge has no hold); a `Disks` given to the open has its own.
-    pub hold: Duration,
 }
 
 impl Limits {
     pub const DEFAULT: Limits = Limits {
         commit_slow: Duration::from_millis(100),
         commit_stall: Duration::from_secs(1),
+        disk_rate: 32 << 20,
         queue_slow: Duration::from_secs(1),
         wal_warn: 16 << 20,
+        wal_clear: 8 << 20,
         wal_hard: 64 << 20,
         depth_full: crate::thread::BACKGROUND,
         calm: 8,
-        hold: Duration::from_secs(10),
     };
 
     /// The limits a store opened by the hub judges by: [`Limits::DEFAULT`]; with `test-hooks`, the variable
@@ -234,8 +232,7 @@ impl Limits {
             wal_warn: u64::MAX,
             wal_hard: u64::MAX,
             depth_full: usize::MAX,
-            calm: 8,
-            hold: Duration::ZERO,
+            ..Limits::DEFAULT
         }
     }
 }
@@ -243,8 +240,8 @@ impl Limits {
 /// One measurement of the store thread's own work.
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
-    /// A commit took this long (the disk's sync).
-    Commit(Duration),
+    /// A commit took this long, and wrote this many bytes to the log.
+    Commit { took: Duration, bytes: u64 },
     /// A background request, when the thread took it, had waited this long.
     QueueAge(Duration),
     /// The bytes of the frames that the WAL holds and no checkpoint has copied back, after a write (not the file's size:
@@ -287,12 +284,16 @@ impl Gauge {
         }
     }
 
-    /// What the gauge says now (its own state has no hold, so no fall waits).
+    /// The limits that it judges by.
+    pub(crate) fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    /// What the gauge says now.
     pub fn reading(&self) -> Reading {
         Reading {
             pressure: self.state,
             seen_at: self.seen_at,
-            settle_at: None,
         }
     }
 
@@ -316,8 +317,10 @@ impl Gauge {
     fn judge(&mut self, event: Event) -> Option<(u8, PressureWhy)> {
         let l = self.limits;
         match event {
-            Event::Commit(took) => {
-                let s = took.as_secs_f64();
+            Event::Commit { took, bytes } => {
+                let written =
+                    Duration::from_micros(bytes.saturating_mul(1_000_000) / l.disk_rate.max(1));
+                let s = took.saturating_sub(written).as_secs_f64();
                 let mean = self.mean.map_or(s, |m| m + (s - m) / 4.0);
                 self.mean = Some(mean);
                 let mean = Duration::from_secs_f64(mean);
@@ -338,9 +341,12 @@ impl Gauge {
             }),
             Event::Wal(bytes) | Event::Checkpointed(bytes) => {
                 let why = PressureWhy::CheckpointBehind { wal_bytes: bytes };
+                let behind = matches!(self.state.why(), Some(PressureWhy::CheckpointBehind { .. }));
+                // a state that the WAL raised lasts down to the lower limit
+                let warn = if behind { l.wal_clear } else { l.wal_warn };
                 if bytes >= l.wal_hard {
                     Some((2, why))
-                } else if bytes >= l.wal_warn {
+                } else if bytes >= warn {
                     Some((1, why))
                 } else {
                     None
@@ -393,7 +399,7 @@ impl Gauge {
                 self.fall(now, lower);
             }
             lower => {
-                if matches!(event, Event::Commit(_)) && current > 0 {
+                if matches!(event, Event::Commit { .. }) && current > 0 {
                     self.calm += 1;
                     if let Some((level, why)) = lower
                         && self.easing.is_none_or(|(e, _)| level > e)
@@ -517,7 +523,6 @@ mod tests {
         for other in [None, Some(""), Some("0")] {
             let l = Limits::judged_by(other);
             assert_eq!(l.commit_slow, Limits::DEFAULT.commit_slow, "{other:?}");
-            assert_eq!(l.hold, Limits::DEFAULT.hold, "{other:?}");
         }
     }
 
@@ -543,7 +548,6 @@ mod tests {
             let moved = Reading {
                 pressure: Pressure::Normal,
                 seen_at: Some(at(1)),
-                settle_at: None,
             };
             b.send(moved).unwrap();
             assert_eq!(
@@ -569,13 +573,74 @@ mod tests {
         Duration::from_millis(n)
     }
 
+    /// A commit so small that its bytes take no time.
+    fn commit(took: Duration) -> Event {
+        Event::Commit { took, bytes: 0 }
+    }
+
+    /// The size of a write is no slow disk: a step of the index that writes 24 MiB in 700 ms leaves the state normal, and
+    /// the same time for a small commit raises it. A disk that is slow for its bytes too is still seen.
+    #[test]
+    fn a_large_commit_counts_with_its_time_less_that_of_its_bytes() {
+        let large = |took| Event::Commit {
+            took,
+            bytes: 24 << 20,
+        };
+        let mut g = Gauge::new(Limits::DEFAULT);
+        for i in 0..32 {
+            g.observe(at(i), large(ms(700)));
+        }
+        assert_eq!(g.reading().pressure, Pressure::Normal);
+        let mut g = Gauge::new(Limits::DEFAULT);
+        g.observe(at(1), commit(ms(700)));
+        assert!(matches!(g.reading().pressure, Pressure::Elevated { .. }));
+        let mut g = Gauge::new(Limits::DEFAULT);
+        g.observe(at(1), large(ms(3000)));
+        assert!(
+            matches!(
+                g.reading().pressure,
+                Pressure::Saturated {
+                    why: PressureWhy::CommitSlow { ms: 2250 },
+                    ..
+                }
+            ),
+            "{:?}",
+            g.reading()
+        );
+    }
+
+    /// The WAL raises the state at one limit and ends it at a lower one: a log that goes up and down between the two
+    /// neither raises a state nor ends one, however many good commits come with it.
+    #[test]
+    fn a_wal_between_its_two_limits_changes_nothing() {
+        let l = Limits::DEFAULT;
+        let between = l.wal_warn - 1;
+        let mut g = Gauge::new(l);
+        g.observe(at(1), Event::Wal(between));
+        g.observe(at(1), Event::Checkpointed(between));
+        assert_eq!(g.reading().pressure, Pressure::Normal, "it raises none");
+        g.observe(at(2), Event::Wal(l.wal_warn));
+        assert!(matches!(g.reading().pressure, Pressure::Elevated { .. }));
+        for i in 0..u64::from(4 * l.calm) {
+            g.observe(at(3 + i), commit(ms(1)));
+            g.observe(at(3 + i), Event::Wal(between));
+            g.observe(at(3 + i), Event::Checkpointed(l.wal_clear));
+            assert!(
+                matches!(g.reading().pressure, Pressure::Elevated { .. }),
+                "it ends none"
+            );
+        }
+        assert!(g.observe(at(90), Event::Checkpointed(l.wal_clear - 1)));
+        assert_eq!(g.reading().pressure, Pressure::Normal);
+    }
+
     /// Slow commits raise the state at once, with the reason; fast ones end it only after `calm` of them (hysteresis).
     #[test]
     fn slow_commits_raise_it_and_calm_ones_end_it() {
         let mut g = Gauge::new(Limits::DEFAULT);
         assert_eq!(g.reading(), Reading::UNSEEN);
         for i in 0..3 {
-            g.observe(at(i), Event::Commit(ms(400)));
+            g.observe(at(i), commit(ms(400)));
         }
         let Pressure::Elevated { why, .. } = g.reading().pressure else {
             panic!("slow commits: {:?}", g.reading());
@@ -587,7 +652,7 @@ mod tests {
         // fast commits: the smoothed time falls, then `calm` commits in a row end the state
         let mut ended = None;
         for i in 0..64u64 {
-            g.observe(at(10 + i), Event::Commit(ms(2)));
+            g.observe(at(10 + i), commit(ms(2)));
             if g.reading().pressure == Pressure::Normal {
                 ended = Some(i);
                 break;
@@ -605,7 +670,7 @@ mod tests {
     fn a_stalled_disk_is_saturated_and_steps_down_through_elevated() {
         let mut g = Gauge::new(Limits::DEFAULT);
         for i in 0..4 {
-            g.observe(at(i), Event::Commit(Duration::from_secs(3)));
+            g.observe(at(i), commit(Duration::from_secs(3)));
         }
         assert!(
             matches!(g.reading().pressure, Pressure::Saturated { .. }),
@@ -614,7 +679,7 @@ mod tests {
         );
         let mut saw_elevated = false;
         for i in 0..200u64 {
-            g.observe(at(10 + i), Event::Commit(ms(1)));
+            g.observe(at(10 + i), commit(ms(1)));
             saw_elevated |= matches!(g.reading().pressure, Pressure::Elevated { .. });
             if g.reading().pressure == Pressure::Normal {
                 break;
@@ -673,7 +738,7 @@ mod tests {
         g.observe(at(1), Event::Wal(80 << 20));
         // the commits of the wait read the frames that still pend: the state stays
         for i in 0..24u64 {
-            g.observe(at(2 + i), Event::Commit(ms(1)));
+            g.observe(at(2 + i), commit(ms(1)));
             g.observe(at(2 + i), Event::Wal(80 << 20));
         }
         assert!(matches!(g.reading().pressure, Pressure::Saturated { .. }));
@@ -713,7 +778,10 @@ mod tests {
     fn any_event() -> impl proptest::strategy::Strategy<Value = Event> {
         use proptest::prelude::*;
         prop_oneof![
-            (0u64..4000).prop_map(|n| Event::Commit(Duration::from_millis(n))),
+            (0u64..4000, 0u64..(32 << 20)).prop_map(|(n, bytes)| Event::Commit {
+                took: Duration::from_millis(n),
+                bytes,
+            }),
             (0u64..4000).prop_map(|n| Event::QueueAge(Duration::from_millis(n))),
             (0u64..(128 << 20)).prop_map(Event::Wal),
             (0u64..(128 << 20)).prop_map(Event::Checkpointed),
@@ -747,7 +815,7 @@ mod tests {
             proptest::prop_assert_eq!(run(&events)?.reading(), g.reading());
             // the entry: a run of stalled commits puts any state at `saturated`, whatever came before
             for i in 0..8u64 {
-                g.observe(at(500 + i), Event::Commit(Duration::from_secs(5)));
+                g.observe(at(500 + i), commit(Duration::from_secs(5)));
             }
             proptest::prop_assert!(
                 matches!(g.reading().pressure, Pressure::Saturated { .. }),
@@ -756,13 +824,13 @@ mod tests {
             );
             // the exit: fast commits alone end any state
             for i in 0..200u64 {
-                g.observe(at(1000 + i), Event::Commit(ms(1)));
+                g.observe(at(1000 + i), commit(ms(1)));
             }
             proptest::prop_assert_eq!(g.reading().pressure, Pressure::Normal);
             // the exit of a real producer: each write sends its commit and then the frames that wait for a checkpoint
             // (none), and that pair ends any state too
             for i in 0..8u64 {
-                g.observe(at(2000 + i), Event::Commit(Duration::from_secs(5)));
+                g.observe(at(2000 + i), commit(Duration::from_secs(5)));
             }
             proptest::prop_assert!(
                 matches!(g.reading().pressure, Pressure::Saturated { .. }),
@@ -770,7 +838,7 @@ mod tests {
                 g.reading()
             );
             for i in 0..200u64 {
-                g.observe(at(3000 + 2 * i), Event::Commit(ms(1)));
+                g.observe(at(3000 + 2 * i), commit(ms(1)));
                 g.observe(at(3001 + 2 * i), Event::Wal(0));
             }
             proptest::prop_assert_eq!(g.reading().pressure, Pressure::Normal);
@@ -813,7 +881,6 @@ mod tests {
                 why: PressureWhy::CommitSlow { ms: 400 },
             },
             seen_at: Some(at),
-            settle_at: None,
         };
         let just_under = at + STALE - Duration::from_millis(1);
         assert!(!r.stale(just_under));

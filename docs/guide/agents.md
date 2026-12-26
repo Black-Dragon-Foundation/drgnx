@@ -115,6 +115,33 @@ changed entry as drift.
 | `prompt` | when the user sends a prompt | prints what memory recalls for it |
 | `pre-compact` | before the agent compacts | records the transcript's end as the next recap's boundary |
 
+**A hook refuses only when the named call can answer.** Before a refusal that names a call of the hub, the hook asks the
+hub (`agents/can-answer`) about these files. For an edit, the answer is yes when the agent's `change` and `tx commit`
+reach the file: its server is attached, its project is bound, and the file is in a checkout that `change` can write. The
+refusal then names the `worktree` and the path. With no, or a hub that does not know the
+question, the command runs and the log says `unanswerable`. For a search or a read, the
+search itself judges: the project is open, its pass has ended, and the grammar of the language is installed.
+
+The hook waits 100 milliseconds for that answer. A later answer does not count: the command runs (`allow-late`), and the
+next calls of the session ask nothing and run, until the hub's late answer is ready. A new or compacted session, and a
+new start of the hub, also ask again.
+
+**No call of the hook waits without a bound.** Each call of a tool step has 100 milliseconds, and each call of an event
+that comes once in a turn or a session (`session-start`, `prompt`, `pre-compact`, `stop`) has 1 second. After one late
+call the hook asks nothing more for that event and lets it go (`allow-late`). Three kinds of call guard text, so they
+have 1 second and are made even then:
+
+- **The record write of a memory or research file.** A late answer does not mean that nothing was written, so the edit
+  is refused (`deny-memory-late`). Send the same write again: if it is written, the answer says so.
+- **Which files are mirrors of records, for Edit and Write.** A markdown file of a served project is refused once
+  (`deny-mirror-late`); if the next answer is late too, the edit goes on, and the mirror's writer keeps it beside the
+  file.
+- **The same list and the claim for a shell command.** The command runs, and the log says so.
+
+With no hub at all (no connection), nothing was asked and nothing was written: the edit or the command goes on, and the
+log says `unrouted-memory-write` for a memory or research file, `allow-error` for any other call.
+
+
 A write of a memory or research file with Edit or Write is not refused: the hub makes it a record write, and the hook
 tells the agent so (`route-memory`): a memory file as "memories are records; use `memory op=write` next time", a file
 under `docs/research/` as written as a record, with `memory op=research_write` for next time. Its `stop` also asks once
@@ -139,7 +166,7 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 | a heredoc written into one | `deny-heredoc` | Edit or Write |
 | a loop that sleeps, an `until` loop, a `while` loop that reads no stream, `read -t` as a timer, an interpreter's wait loop, `timeout … tail`, `tail --pid=$(pgrep …)`, a check started detached, `gh run watch` outside Monitor, a `sleep` chain | `deny-wait` | the check as the one `run_in_background` command, and Monitor for progress |
 | a build, a test or a compiler run on a machine that does not build (`agents.local-builds = "deny"`) | `deny-build` | the project's check command (`agents.check-command`) |
-| an Edit or Write of a mirror of the hub's records | `deny-mirror` | `work op=task_write`, `work op=records_write` or `work op=plan_write` |
+| an Edit or Write of a mirror of the hub's records | `deny-mirror` | `work op=task_update`, `work op=records_write` or `work op=plan_write` |
 | an Edit or Write of a file that Hrafn holds | `deny-edit-file` | `change op=edit` with the file's path, which changes many places and files in one call; then `tx op=check` and `tx op=commit` |
 | an Edit or Write of a file that is in the agent's overlay ([the workbench](workbench.md)) | `deny-overlay` | `tx op=commit` or `tx op=discard` first; this outranks every other verdict |
 
@@ -193,7 +220,8 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 
 The log is `<state>/hub/agents-hook.jsonl`, one line per judged event (`event`, the answering `rule` and every rule that
 `fired`). `ratatoskr agents hook stats [--since 2d |
-24h | 2026-11-28] [--json]` counts the refusals by rule, by agent (a subagent by its type) and by session.
+24h | 2026-11-28] [--json]` counts the refusals by rule, by agent (a subagent by its type) and by session, and the
+calls that ran because the hook failed or because the hub answered late.
 
 ## Trusted folders
 

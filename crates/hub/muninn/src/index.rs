@@ -15,7 +15,7 @@ use runstav::methods::search as w;
 use runstav::wire::{Error, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use urdr::graph::search::{BoxFuture, EmbedError, Embedder};
@@ -68,6 +68,29 @@ pub enum EmbedTexts {
     },
 }
 
+/// What a question asks of the index ([`CanAnswer`]): the words of the files, or what the grammars read in them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerOp {
+    /// Lines of a file, or a definition when the question names one.
+    Read,
+    Symbols,
+    Usages,
+    Outline,
+    Search,
+}
+
+/// A question about a question: whether OP has a complete answer now about PATHS, files or folders relative to the checkout
+/// ROOT (none: all of it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanAnswer {
+    pub root: PathBuf,
+    pub op: AnswerOp,
+    pub paths: Vec<String>,
+    /// The definitions that the question names.
+    pub names: Vec<String>,
+}
+
 /// What the hub asks of its search.
 pub trait Index: Send + Sync {
     /// The row P of the wire (`search/*`, `embed/*`).
@@ -76,6 +99,10 @@ pub trait Index: Send + Sync {
     fn query(&self, q: w::QueryParams) -> Boxed<'_, Result<w::QueryAnswer, Error>>;
     /// `search/symbols`, for such a caller.
     fn definitions(&self, p: w::SymbolsParams) -> Boxed<'_, Result<w::SymbolsAnswer, Error>>;
+    /// Whether the question Q would have a complete answer now; else why not, in words. From the state that there is: no
+    /// project is opened, no pass is started and none is waited for. After a "no", a project that has an index and is not
+    /// open, or a worktree that is not, is opened in the background, so the same question has a "yes" later.
+    fn can_answer(&self, q: CanAnswer) -> Boxed<'_, Result<(), String>>;
     /// Its part of the hub's `status`.
     fn state(&self) -> Boxed<'_, IndexState>;
     /// The project of CHECKOUT, opened if it is not open: its id.
@@ -163,6 +190,13 @@ impl Index for Here {
 
     fn definitions(&self, p: w::SymbolsParams) -> Boxed<'_, Result<w::SymbolsAnswer, Error>> {
         Box::pin(async move { self.0.definitions(&*self.host()?, p).await })
+    }
+
+    fn can_answer(&self, q: CanAnswer) -> Boxed<'_, Result<(), String>> {
+        Box::pin(async move {
+            let host = self.host().map_err(|e| e.message)?;
+            self.0.can_answer(&*host, q).await
+        })
     }
 
     fn state(&self) -> Boxed<'_, IndexState> {

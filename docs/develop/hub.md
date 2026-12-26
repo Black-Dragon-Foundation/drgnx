@@ -113,7 +113,7 @@ the open. The parts below the hub read the list through the port `stjorn::host::
 | `Opening` | why (asked for, or again and for what), the epoch, whether the index process was told | open, failed, a reason to open again, a delete, a stop |
 | `Open` | the epoch | a reason to open again, a delete, a stop, the end of the index process |
 | `Closing` | why (deleted, the hub stops, or again), the epoch that ends | the end of the close |
-| `Closed` | why (deleted, the hub stopped, the open failed and how, the index process is down) | somebody asks for it, or a change of the settings while it is held and its index did not open |
+| `Closed` | why (deleted, the hub stopped, the open failed and how, it failed and can be tried again, the index process is down) | somebody asks for it, or a change of the settings while it is held and its index did not open |
 
 - **An epoch** is the number of one opening. A report names its epoch, so a late one is refused and changes nothing.
 - **A holder** is an agent's session or an editor, with the checkout it needs. The entry has the holders beside its state,
@@ -123,7 +123,14 @@ the open. The parts below the hub read the list through the port `stjorn::host::
   close it. The end of a connection and the end of a session release what they hold.
 - **A settings file that cannot be read** fails the opening of its project. Nobody asks for that project again, so the
   hub tries each held project that did not open for its index again at each change of the settings. The repaired file is
-  then followed: a waiting merge lands.
+  then followed: a waiting merge lands. One that nobody holds stays closed, as one that can be tried again.
+- **An opening that nobody waits for** (`Asker::Nobody`, `ProjectMove::OpensUnasked`). An agent's hook asks before each tool
+  call whether the index can answer (`Index::can_answer`). On a "no" for a project that has an index and is not open, the
+  search opens it for the questions that follow; without that, an agent that uses grep would never get the search after a
+  start of the hub. The list lets one opening begin, however many agents ask. It refuses a project whose index did not open,
+  with the reason, until the settings change, a question that waits for its answer asks for the project, or the hub starts
+  again. The search itself refuses a repository without an index, an index that the user stopped, and a folder that the
+  deny list refuses. A project that is open stays open until the hub stops or its index is deleted.
 - **A hold of a project whose opening never began** (the user's deny file is broken when the hub starts, and the sessions
   resume) makes its entry first: `Closed`, with the reason that the open failed. The project's id comes from its
   repository, not from its index. When the file is repaired and the project is asked for, the opening follows the held
@@ -226,6 +233,13 @@ The names of the calls and events, and the type of each line, are once in `leida
   This is so while the service starts, or starts again. When the service is down for good, or says that its runner is down
   (its job store does not open), no end of a job will come: then a session counts as free, and the messages that wait for
   it are delivered. Only the delivery of messages reads it so. An update still takes jobs that are not known as busy.
+- **No answer of the port grows with the store.** The link refuses a line over 16 MiB (`runstav::line::MAX_HUB_LINE`),
+  and the job store holds thousands of ended jobs. So no call gives every job. The hub asks for the jobs that wait or run
+  (`jobs-port/job-live`), and the sweep that looks for an ended job with no wake asks for ids and sessions in pages
+  (`jobs-port/job-ended`), then reads one job by its id.
+- **The record of an ended job comes from `jobs.db`.** A list of all reads the ended jobs' records in pages of 200, and a
+  read of one job reads its record, both on the store's reader threads, so they wait for no write and hold none. An end
+  that is not committed yet comes from the owner's memory.
 - **A hub that refuses the runner records** (its `work.db` is one that it does not take) is no end of the jobs service:
   the service answers, keeps its queue closed and runs no job. Its calls are refused with the reason, `status` shows it
   as `runners`/`down`, and each next call of the hub tries to open the queue again, with no timer.
@@ -238,7 +252,15 @@ The names of the calls and events, and the type of each line, are once in `leida
   old. An answer of the service carries the generation of the set that it saw, and the hub gives the answer on when it
   has that generation, so an answer never speaks of a job that the hub does not know.
 - **What must not be lost** stays in the outbox of `jobs.db` until the hub has answered for it: the end of a job's
-  record in the work graph, and [the end of a check](#runners-keys). The hub takes the same end two times with one effect.
+  record in the work graph, the end of a job as evidence (`job::owed`, below), and [the end of a check](#runners-keys).
+  The hub takes the same end two times with one effect.
+- **An owed end.** The batch that ends a job also writes that its end is owed (`end-owed` in the outbox), and the hub's word
+  (`jobs-port/job-settled`) removes it. The question if a tree is busy reads the live jobs and the owed ends in one look at the
+  store, so there is no moment, and no restart, in which a job neither runs nor is owed. A reader that may have missed an end
+  asks which ends are owed (`jobs-port/owed-ends`).
+- **A read that fails is no answer.** "The store cannot be read" is an error to the caller, never "no such job". A job whose
+  end met such an error is tried again at the next end of a job or the next question about a tree; until then `status` has a
+  `job-end` row that names it (unit tests `exec::tests::owed_ends`).
 - **The hub's files** are the hub's to remove. The disk engine in the service plans over them by four questions
   (`runners_port::disk`). A question with no answer is "not known": nothing of the hub's is removed, and the disk row says
   so.
@@ -252,6 +274,7 @@ The names of the calls and events, and the type of each line, are once in `leida
 | Job | While the service is away | At its next start |
 |---|---|---|
 | on a runner, the local one too | it goes on in its unit | the link comes up, the runner's `hello-ok` lists the attempt, and it goes on |
+| on a runner that lost it, when the service ended before the job went back to the queue | it waits | it goes back to the queue; a job that selects rows first reads the rows that the lost attempt's log shows |
 | in the queue | it waits | it waits again, from `jobs.db`; `jobs why` says that the jobs service restarted |
 | here, plain or sealed; a server; a container with no network and no key | it goes on; its wrapper writes the log and the exit | adopted, with its time box and its progress guard |
 | a session's | the same; its network is the proxy in the hub | adopted |
@@ -275,6 +298,12 @@ never named. The service has an `oom_score_adj` of 500; a job gets the hub's val
 `control::status_and_the_dump_say_how_the_queue_of_the_jobs_service_is` in `ratatoskr/tests`.
 
 ## Processes
+
+**Freed memory.** The hub and its services live long and have many threads, and glibc keeps freed memory in an arena
+for each thread group. `draugr::heap` holds the two answers: a process of `serve` or `service` takes at most two arenas
+from its start, and the search gives the free pages back (`malloc_trim`, about 10 ms) at two events: the index's merge
+after a pass ended, and a project closed. No timer. Measured with 20,001 vectors (2026-12-25): 147 MiB at rest before,
+96 with two arenas, 40 after a trim; the index and a question took the same time. Another system says `unavailable`.
 
 - **The clients** (the editor, the `ratatoskr` CLI, the MCP bridge): everything they need to talk to a hub is the
   wire's types and proofs in `runstav` ([The client](#the-client)). The hub is the Rust binary; no client runs any of it.
@@ -373,7 +402,8 @@ never named. The service has an `oom_score_adj` of 500; a job gets the hub's val
   stall watchdog (`stall.rs`) watches the runtime's two async workers: a task beats every 50 ms, and a plain thread
   warns `the runtime stalled` when a beat is later than the threshold or a named task's poll has run that long, with
   every poll in progress (thread, task name, how long) and, on Linux, each worker's kernel state, wait channel and
-  syscall from `/proc`. `DRGNX_RATATOSKR_STALL_MS` sets the threshold; without it the watchdog runs at 250 ms in a
+  syscall from `/proc`; a worker that waits for a lock (`saman::lock`) also shows the line that asked for it and how long
+  it waits (`waits 397 ms for the lock asked for at FILE:LINE`). `DRGNX_RATATOSKR_STALL_MS` sets the threshold; without it the watchdog runs at 250 ms in a
   `test-hooks` build (conformance, the perf and UI runs) and is off in the installed hub, whose idle wakeups it would
   multiply; it is always off on the virtual clock. `DRGNX_RATATOSKR_STALL_FILE` also appends each report to that
   file. The watchdog stops as the server's run returns, before the runtime shuts down (whose end stops the heartbeat:
@@ -1252,6 +1282,8 @@ request sees the current schema. The records are imported again from the docs. T
 store's and the tools'), which opens at the first read and again when another file stands at the path, and the hub knows no read-only mode: the file has the schema, or the schema manager has
 refused it (a source store that a rebuild would empty, at hub start: `status.store.not_ready` and `doctor` say so and name
 `ratatoskr store reset work.db`), or it has made it again after a backup (`status.store.rebuilt`).
+`status.store.unplaced` counts, by kind, the records that no fact places in a project ([records](records.md), "The
+project of a record").
 
 **No way back.** There is no pre-migration copy and no `store restore-pre7` or `store migrate-check`: before launch a
 store is disposable, and `graph/backup` (the daily copies) is the only copy.
@@ -4187,7 +4219,7 @@ an identity from the agent: not from a tool's arguments, and never from `DRGNX_A
   hex digits of the SHA-1 of its start time in whole seconds. A parent that is init (pid 1) is refused (`not-allowed`,
   "an outside agent needs a parent process"). After the answer line the same connection carries MCP, with
   `hello`'s `cwd` as the tools' home; whatever the bridge sent after `mcp/attach` is read as MCP. An outside identity
-  is unverified: it may report, but a job's tools (`work op=claim`, `work op=update`, `work op=complete`, `work op=decide`)
+  is unverified: it may report, but a job's tools (`work op=job_claim`, `work op=job_update`, `work op=job_complete`, `work op=decide`)
   are a tool error for it.
 - **What `status` says.** `mcp: {sessions, outside}`: the session sockets bound and the outside bridges attached.
 
@@ -4936,7 +4968,9 @@ escape lane's `--ignored` run never picks it up. They need sshd set two ways, th
 `10-fleet.conf`): agent forwarding allowed with `--max-sessions 3`, and a `ForceCommand` that prints Tailscale's
 banner. One row (`an_ssh_login_prompt_reads_as_needs_login`) needs no sshd: its fake `ssh` prints the check and waits.
 Each row first shows the user's own ssh doing what the hub must not (forwarding the agent, running the user's
-`RemoteCommand` on a terminal and their `LocalCommand`, opening their `LocalForward`). The dead-link row stops the
+`RemoteCommand` on a terminal and their `LocalCommand`, opening their `LocalForward`), and that ssh reads the setting
+through the hub's `Include ~/.ssh/config` (ssh expands that `~` by `$HOME`). The jump-host row needs two runners: the link
+comes from `r2`'s address, and a probe through a jump host that does not answer gets no key. The dead-link row stops the
 runner's sshd for the master's connection (`kill -STOP` over a second connection), which a network cut would do too.
 
 ## Runners: cloud machines
@@ -5171,7 +5205,11 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   healthy one is proven. A count, never a timer. Only `setup` is sent back, and, for an artifact's build that may run
   again, a kill on the runner's side (`killed`, `killed from outside: WHO`, `oomd/killed`; reason `Requeue::Killed`, on
   the same count): a build makes the same files on each run, so the kill says nothing of it. A killed command still
-  ends. `sync`, `image`, `disk` and the other infra ends still end the job and strike. The runner's controller writes
+  ends. A job of any kind that its runner stopped because the disk was under its stop floor (`disk`; `Requeue::DiskFull`)
+  goes back on the same count and waits for space; it is no strike. Its result says what the disk watch read (`disk_full`:
+  the free space, the floor, what it had written), the store keeps it (`Job::disk_full`), and the job goes again only when
+  that need fits over the floor (`Job::disk_need_mib`). Its wait and, when the count is used up, its end say the numbers. `sync`, `image` and the other infra ends still end the job
+  and strike. The runner's controller writes
   its own reason: a unit it killed (shed, the one-job kill) that ends before job-exec wrote a result ends `shed`
   (`serve::pump`, read from the attempt's control record), never `killed`.
 - **Late results** (L8): an attempt whose job was requeued that still finishes is `KeepLate`: its log, patch, outputs
@@ -5226,8 +5264,27 @@ the job's `place` is the store's one copy. The retention pass removes the lists 
 (`blobs::sweep`: the digests are read from all rows once; a row that does not parse keeps every list, with a warning). Schema step 6 writes every
 existing job row in this form and drops none.
 
+The values that many jobs hold the same are kept the same way, from 1 KB on: what a spec is derived from, a start's
+container and the project's sizing table. A row holds no fact twice: a start's command and session are left out when the
+job's spec and the job say the same. The facts that are listed or searched are also columns of `job` (`kind`, `session`,
+`submitted`, `name`, `project`, `verdict`, `stage`, `stage_digest`; `job/columns.rs`), written with the body.
+
+The test rows of a run (`job/testrows.rs`) are not kept as whole names: the names are sorted, one list for each crate
+(the part before the first `::`), each list once in `job_blob` by its digest; the list of those digests is also kept
+once; and `job_tests.rows`, `job_check.rec` and `job_check.ended` hold that digest and `(position, verdict)` for each
+test that did not pass. A reader gets the rows in name order. The sweep counts the names of all these places. Schema
+step 17 adds the columns and writes every existing row in these forms; a body or a row that does not parse stays.
+
+An ended job holds no pack, in memory and in its row (`Job::drop_work`): it is the biggest part of a stage's record,
+and only a run needs it. Two of its words stay, the stage name and the compile word (`Job::stage_name`,
+`Job::compiles`). Step 17 drops it from the ended rows too.
+
 The store's map of jobs holds the jobs that have not ended; an ended job is in a second map (`Store::ended`, shared with the
 readers that cannot ask the owner, each entry with the number of the batch that ended it) until `prune` drops it (`jobs.ended-days`).
+An entry there is not the record (`job/gone.rs`, `Gone`): it is the facts that the owner asks for (its end, attempt, kind,
+session, stage, keys, red ends), the shared list of its artifacts, and the record packed with zstd. A reader that needs one
+fact takes a `Store` accessor for it; only `Store::record`, the writes to an ended job and the restart reads of
+`exec/finish.rs` unpack. So 7,500 ended jobs hold about 20 MiB (291 with whole records; `exec/tests/memory.rs`).
 The map that every owner turn changes, and that each batch's snapshot shares, so does not grow with the days the store keeps
 ended jobs, and `next_due`, `run_due` and the per-frame looks (`thaw_frozen`, `move_frozen`, `review_held_on`) read the live jobs
 only. `get`, `rev` and `jobs` read both maps.
@@ -5500,6 +5557,19 @@ project's pins on a Mac (`Settings::values_everywhere`) with `sleipnir tools` ov
 account and outside any job, at `runner add` (before the probe) and at `runner check` (its session closed first, then
 dialled again); a pin that fails is logged, and its jobs wait with "`ratatoskr runner check` on the Mac installs the
 toolchains".
+A job that starts from a build's result (`forseti::StartFrom`) carries `start_on` in its placement: the runner that has the
+result (the runner where the build passed), the reasons of earlier losses and the build itself, to run it again. It is
+offered to that runner only (`WaitReason::ResultOn`). The hub tells each runner the results that jobs need (frame `results`,
+the whole set, after each `hello-ok` and at each change), and each runner says which results it has (frame `held`), which is
+what a check looks at before it uses an earlier build. A runner that refuses the offer with `ResultGone`, or that is removed,
+makes the hub run the build again as one job for all the jobs that wait for the result (`queue/results.rs`); it is a new stage
+of each of their checks. A build is offered only to the runners that can take every job that waits for its result, when there
+is such a runner. A result on a runner that can never take its job (an earlier build that a check uses, a feature that was
+taken away) counts as lost when another runner can take both. No pass removes a needed result: on a full disk new builds wait
+(`jobs why` says how many results stay and for how many jobs), and the jobs over the results start in half of the stop floor,
+because their ends free the disk (`forseti::disk::hold::low`, the one rule for the hub's placement, the runner's admission and
+the stop of running jobs; a health check's canary has it too, because a runner with a new bundle takes no job before one
+passed). `ResultOfOtherTree` ends the job as infra.
 `net_hosts` is what a container job's network grant reaches (its cell over the caps' hosts, as its
 proxy here allows them): a runner's `start` frame carries it, and the runner's proxy allows those hosts (it pins no
 name, so `pins` stay empty). `exec/start` lost `check_machine` and the agents' semaphore:
@@ -5574,9 +5644,9 @@ A tick reads the live jobs once. `Msg::Tick` opens a view of them (`Store::begin
 at its end, after the look at the resource graph (`Queue::graph_in`). While it is open, `Store::live` and
 `Store::live_all` answer from it, so the tick's `live`, drains, `local_running` and graph facts read no more rows. It is
 no cache: a tick opens its own, and every write of the store (`enter`, `submit_ended`, `edit` and `apply`, the jobs a
-cascade wrote too) puts the jobs it wrote back in the same call. A job's frozen inputs are kept in `Core::inputs`,
-by their input key: written when the job enters, read from the store when a live job has none, and dropped at the start of
-a tick when no live job names the key.
+cascade wrote too) puts the jobs it wrote back in the same call. A job's frozen inputs are in the store's memory
+under the job's own id, from its entry to its end. They are not kept by input key: two jobs with one key may come from two
+worktrees (what a runner returns goes to the job's own), or from before and after a push.
 
 **The queue waits on events** (`runners/queue/wake.rs`; the plan `2026-12-15-runners-repair.md`, batch 5). The owner is the
 only driver: it alone decides when a pass runs, and an idle queue with a proven local runner wakes nothing.
@@ -5644,7 +5714,7 @@ the highest effective
 priority) that no pull served for `head-wait` (three windows, 6 s; the one timer of this, `Deadline::HeadWait`) drains
 on ONE runner, the one where it finishes earliest (`forseti::finish_with`): only that runner hears `no-job` with
 `head.drain_here`; every other runner keeps its pulls (`Queue::tell_runners`). A runner's `admit` is answered with
-`start`; a `refuse` puts the job back with the runner's reason, for a check that no pull can know (see below). A refusal for busy threads, slot family, island or output folders (`Threads`, `State`, `IslandBusy`, `OutputBusy`), for a full admission (`Busy`), for the lock or the disk, or for any other reason a runner names after it started the job is held per job and runner (`Remote::busy_held`) until a `finished` frame there, a newer `state` that fills again, a newer `state` that lets more in and covers the hold (`NoRoom` when its free memory for jobs covers the need, `DiskNeed` when the disk covers the need and its reserve above the stop floor, `DiskFloorStop` when the disk is back at the floor; a rise that stays below the need keeps the hold: the NoRoom loop of 2026-12-20 gave back jobs on each jitter of free memory, `runners::queue::tests::room_fit::`), a `disk` report that says the disk's state is over for `DiskReadOnly` and `DiskAlloc` (4 GiB or more unallocated), its `hello-ok` or link loss (a full admission also ends at the runner's next `admit`). A job that waits for a pool folder (`MergeWaiting`, which names the folder; the runner says it after its `admit`, when the job's checkout is there and the pool made its choice) is held until an `outputs-free` names that folder, or the link is new or lost: neither a `finished` nor a state that fills again makes the folder freer, and each offer of the job costs a checkout (1,771 refusals for 360 jobs, `runners::queue::tests::busy_hold::a_merge_refusal_ends_only_with_the_folder_it_names`). An `outputs-free` with no folder ends an `OutputBusy`: the `finished` that it waits for came before the refusal. With no hold, a job at once again was a loop at the speed of the link (the proof run ipf12 saw one job offered and refused many times in a second; `runners::queue::tests::busy_hold::`). A refusal for the machine's own state (`WaitReason::OnBattery`, `state_refusal`) is held per job and runner in `never_held`, as a refusal that never ends by itself is, but its class stays `Transient`: the job waits saying so, and the next job to that runner waits for the event that changes the state (a `state` that says another battery, a new link, a change of the machine's switches), never for a tick (proof run ipf5: 9029 offers in 3.5 minutes, `runners::queue::tests::state_hold::`). A job refused with any wait (`reason` set: before its
+`start`; a `refuse` puts the job back with the runner's reason, for a check that no pull can know (see below). A refusal for busy threads, slot family or island (`Threads`, `State`, `IslandBusy`), for a full admission (`Busy`), for the lock or the disk, or for any other reason a runner names after it started the job is held per job and runner (`Remote::busy_held`) until a `finished` frame there, a newer `state` that fills again, a newer `state` that lets more in and covers the hold (`NoRoom` when its free memory for jobs covers the need, `DiskNeed` when the disk covers the need and its reserve above the stop floor, `DiskFloorStop` when the disk is back at the floor; a rise that stays below the need keeps the hold: the NoRoom loop of 2026-12-20 gave back jobs on each jitter of free memory, `runners::queue::tests::room_fit::`), a `disk` report that says the disk's state is over for `DiskReadOnly` and `DiskAlloc` (4 GiB or more unallocated), its `hello-ok` or link loss (a full admission also ends at the runner's next `admit`). With no hold, a job at once again was a loop at the speed of the link (the proof run ipf12 saw one job offered and refused many times in a second; `runners::queue::tests::busy_hold::`). A refusal for the machine's own state (`WaitReason::OnBattery`, `state_refusal`) is held per job and runner in `never_held`, as a refusal that never ends by itself is, but its class stays `Transient`: the job waits saying so, and the next job to that runner waits for the event that changes the state (a `state` that says another battery, a new link, a change of the machine's switches), never for a tick (proof run ipf5: 9029 offers in 3.5 minutes, `runners::queue::tests::state_hold::`). A job refused with any wait (`reason` set: before its
 process started) was no start: the attempt goes back as `Requeue::Waited` and the job keeps its attempt number, so the next
 attempt is the same number (`runners::queue::tests::refused_hold::`). `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
 reads `offered` for a job that ran); `finished`, a lost link, a `hello` and a preemption go
@@ -6080,9 +6150,13 @@ the output unpacked).
 ## Runners: health
 
 `runners/health.rs` (design §6.9). `is_strike(verdict, StrikeCtx {link_lost_today, link_stayed_up})` is the strike
-table: `infra: setup`, `sync`, `image`, `disk`, `killed` and `health check` always; `runner lost` the second time in a day
+table: `infra: setup`, `sync`, `image`, `killed` and `health check` always; `runner lost` the second time in a day
 (the day's count in the runner's fitness); `key not delivered` only on a link that stayed up; nothing else (reds, crashes, `oom`, `oomd/killed`, `killed from outside`,
-timeouts, `preempted`, evictions, cancels).
+timeouts, `preempted`, evictions, cancels). `infra: disk` is no strike, and a low disk is no part of the health check:
+the disk is full of what jobs need, admission holds each job that has no space, and a bench would stop the jobs whose ends
+free it. It is not silent: while the disk is under its stop floor, `runner list` and `jobs` say so in one line with the
+largest items there and whether one of them may go (`disk::low_line`). A disk that gives errors is another thing: a
+read-only one holds each job (`DiskReadOnly`), and a job that cannot start on it ends `infra: setup`, which counts.
 
 **The fitness record** (`runners/fitness.rs`, audit D2/M5: a bench ended with a hub restart, and the runner's state
 had 16 writers). A runner's `Fitness` is one record in jobs.db (`runner_health.fitness`, schema step 11): the health of
@@ -6129,14 +6203,14 @@ reaches the job layer), and the runner's clock from its last `pong`
 runner's `pong` echoes it and adds its own `now_ms`, and the session stamps t1 as it reads the pong (never at a tick
 or when the queue handles the event). The skew is `now_ms - (t0 + t1) / 2`, sure to within `(t1 - t0) / 2`
 (`health::skew_of`), so a slow link is never read as a skew. `judge(Facts)` passes only when all hold: the probe
-answered with nothing missing and no `check_limits` failure, 20 GB free (and 10 % where the size is known), the canary
+answered with its facts, nothing missing and no `check_limits` failure, the canary
 `Pass`, the clock within 2 s (`CLOCK_SKEW_S`) once the uncertainty is taken off; else it names every part that failed.
 A reading less sure than 5 s (`CLOCK_JUDGE_MAX_MS`) judges nothing: the check logs that it can't judge the clock
 (`health::clock_note`) and never benches for it. It judges once every answer is in,
 or after 120 s (`CHECK_WAIT_S`) with what it has. `judge` answers `Judged`: `Pass`, `Fail(why)` or `Unknown(why)`. A part
 that answered and failed is a `Fail`. A part that gave **no answer** is `Unknown`: a probe that did not come, a tool
 the runner killed at its bound (`hofr::Missing::late`: a `podman info` that took longer than 30 s, the
-caps check), no disk reading (`Facts::disk_free_gb` is none when the probe had no facts, never 0 GB), a canary that did
+caps check), a probe with no facts, a canary that did
 not finish, a clock not read, a canary the runner turned down for its own state (`Facts::turned_down`: on battery; the
 canary never ran, so it tells nothing of the runner's health, and a battery is never a fault: proof run ipf5 benched `local` for it). A
 check whose probe answered and whose canary was turned down is parked (`Facts::parked`): it has no time limit and ends by the event its refusal waits for (`Check::may_offer`: a refusal on battery waits for the runner's `state` to say another battery; any other typed refusal waits for the runner's next `state`, of a newer version; the canary is then offered again), by a lost link or by a pass. The runner admits a canary past the memory room (`serve::admit`: it is `true` in at most 256 MiB); its battery and disk checks still hold it. A `Fail` beats an `Unknown` (the check names only what failed). Every bench
@@ -6590,7 +6664,9 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   such an overlay `open` again. No timer ends an overlay. The agent's other edit tools are refused for a
   file that the overlay holds: the hook of an outside agent asks `tx/holds` (the file, the agent's kind and the process
   ids of the hook's parents), and the file requests of a hub-run session ask the same of their own session key through
-  `einherjar::host::Host::overlay_holds`.
+  `einherjar::host::Host::overlay_holds`. Before a refusal that names a call, the hook asks `agents/can-answer`
+(`holl/src/workbench/tree.rs`, which also resolves the `worktree` of `change` and `tx` and tags the handles of a linked
+worktree).
   - **Replace** (`laekr::overlay::replace`): the places are resolved on the overlay's texts in the same store job that
     applies the changes, and the matches on shared lines become one change of those lines, so it goes through the same
     `hefill::apply` as an edit. A handle carries the hash of its text, and a `path:line@hash` place the hash of its line
@@ -7411,8 +7487,8 @@ stage gets the same over the worktree, so a run never changes the tree whose key
   is still the tree's hash and the command. The layer is removed when the attempt is judged (job-exec on a runner,
   `exec::finish` here); `writes_tree` (a private copy written in place, its changes returned) is unchanged.
 - **Declared outputs** (the preset's `[outputs.*]`: `target`, `node_modules`, `build`) ride in `Derived::outputs`
-  (`check::plan_stage`, from the stage's preset; `outputs-pool = false` sets `unpooled`). A runner lends each one a
-  folder of its output pool and mounts it inside the layer at its path under the stage's folder
+  (`check::plan_stage`, from the stage's preset; `outputs-pool = false` sets `unpooled`). A runner gives each one a
+  folder (over the result that the job starts from, sleipnir.md "The results of builds") and mounts it inside the layer at its path under the stage's folder
   (`/work/DIR/target`, `overlay::output_inside`), where the tool writes it by default whatever its point; `{out:NAME}`
   names the same place. So the build stage's `build/` is the next stage's.
 - **The report** (the preset's `[results] report`, `Derived::report`) is read where the stage wrote it: the upper
@@ -7508,7 +7584,8 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   `runners/health-ended` (`name`, `verdict` pass, unknown or fail, `reason`). `ratatoskr update` waits on it for the
   canary's verdict of each upgraded runner, with one deadline (the check's own limit).
 - **The views.** `jobs/status` (the live jobs and each machine: free memory, reservations, pressure, the island's
-  holder, disk classes), `jobs/why` (the wait chain: each step's `needs` that is still in the queue), `jobs/history`
+  holder, disk classes), `jobs/why` (the wait chain: each step's `needs` that is still in the queue; then `lines`, the
+  job's own lines from `Queue::wait_lines`: waits, sizing, lends and phase times, also of an ended job), `jobs/history`
   (the runs of a stage by machine), `jobs/artifacts`, `jobs/pin` (the user's pin on an artifact key, kept through the
   disk guard; an agent may only list), `jobs/retire` (a worktree's pins go). `jobs/check`, `check-state`, `status`,
   `why`, `history`, `artifacts` and `pin` are for the user's and an agent's connections (an agent sees only its own jobs

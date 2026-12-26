@@ -102,43 +102,6 @@ fn the_prior_is_used_and_marked_until_measured() {
     assert!(value(&empty, NOW, &kind()).per_gb >= 1e18);
 }
 
-/// [D] pure (spec §5.1): a pool folder's cost is the median cold cost less the median warm one, over the last five of
-/// each, and never below zero; none until both exist.
-#[test]
-fn a_pool_folder_cost_is_cold_less_warm() {
-    let mut c = PartitionCost::default();
-    assert_eq!(saving(&c), None);
-    c.record(Borrow::Cold, 3420.0);
-    assert_eq!(saving(&c), None, "no warm sample yet");
-    c.record(Borrow::Warm, 310.0);
-    assert!(close(saving(&c).unwrap(), 3110.0));
-    for cost in [10.0, 30.0, 20.0, 1.0, 2.0, 3.0] {
-        c.record(Borrow::Cold, cost);
-        c.record(Borrow::Warm, cost / 10.0);
-    }
-    assert_eq!(c.cold.len(), 5, "only the last five stay");
-    assert_eq!(c.cold, [10.0, 30.0, 20.0, 1.0, 2.0, 3.0][1..].to_vec());
-    // cold 30 20 1 2 3: median 3; warm 3 2 .1 .2 .3: median .3
-    assert!(close(saving(&c).unwrap(), 2.7), "{:?}", saving(&c));
-    let mut worse = PartitionCost::default();
-    worse.record(Borrow::Cold, 100.0);
-    worse.record(Borrow::Warm, 300.0);
-    assert_eq!(saving(&worse), Some(0.0));
-}
-
-/// [D] pure (spec §5.1, §7): a borrow of a clone counts as neither cold nor warm.
-#[test]
-fn a_cloned_borrow_counts_as_neither() {
-    let mut c = PartitionCost::default();
-    c.record(Borrow::Cloned, 99.0);
-    assert!(c.cold.is_empty() && c.warm.is_empty());
-    c.record(Borrow::Cold, 500.0);
-    c.record(Borrow::Warm, 100.0);
-    c.record(Borrow::Cloned, 1.0);
-    assert_eq!((c.cold.clone(), c.warm.clone()), (vec![500.0], vec![100.0]));
-    assert!(close(saving(&c).unwrap(), 400.0));
-}
-
 /// [D] pure (spec §5.5): a report carries each item's value per gigabyte, its measured cost and its decayed uses; an item
 /// with no measured cost shows the kind's prior and says so.
 #[test]
@@ -163,14 +126,4 @@ fn a_report_carries_each_items_value_cost_and_uses() {
     let u = got["cache:unknown"];
     assert!(close(u.per_gb, 600.0) && u.prior, "{u:?}");
     assert_eq!(u.cost_s, None);
-}
-
-// cache audit A4: the guard also takes a stage's newest folder at the stop floor, so its word never says "not the newest"
-#[test]
-fn the_not_newest_rule_does_not_claim_the_folder_is_not_the_newest() {
-    assert!(
-        !super::FolderRule::NotNewest
-            .text()
-            .contains("not its stage's newest")
-    );
 }

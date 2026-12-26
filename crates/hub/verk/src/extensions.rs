@@ -4,6 +4,7 @@
 //! words only as a quoted `why`, cleaned and cut.  One open card per package across sessions; at most
 //! [`PER_SESSION`] suggestions a session; a session's quote leaves its cards when it ends ([`session_ended`]).
 
+use mimir::Fail;
 use std::ops::RangeInclusive;
 
 use mimir::{BoxFuture, Tool};
@@ -178,17 +179,17 @@ enum Outcome {
     Card { id: i64, title: String, data: Value },
 }
 
-async fn suggest(coord: &Coord, who: &Identity, a: SuggestArgs) -> Result<Answer, String> {
+async fn suggest(coord: &Coord, who: &Identity, a: SuggestArgs) -> Result<Answer, Fail> {
     who.me()?;
     let Identity::Session { sid, .. } = who else {
-        return Err("only an agent session drgnx runs suggests an extension".into());
+        return Err(Fail::refused(
+            "only an agent session drgnx runs suggests an extension",
+        ));
     };
     let id = runstav::text::one_line(&a.id, 120, false);
-    let fact = coord.hub().extension_fact(&id).await.ok_or_else(|| {
-        format!(
+    let fact = coord.hub().extension_fact(&id).await.ok_or_else(|| Fail::not_found(format!(
             "id: {id} is not in the Extensions catalog (pkg:NAME for a package, plugin:NAME for an installed plugin)"
-        )
-    })?;
+        )))?;
     let quote = json!({"session": sid, "text": clean_why(&a.why)});
     let (sid, now) = (sid.clone(), coord.now());
     let outcome = coord
@@ -262,9 +263,9 @@ async fn suggest(coord: &Coord, who: &Identity, a: SuggestArgs) -> Result<Answer
         .await
         .map_err(err)?;
     match outcome {
-        Outcome::Refused => Err(format!(
+        Outcome::Refused => Err(Fail::refused(format!(
             "at most {PER_SESSION} suggestions a session: this session made {PER_SESSION}, and the user sees them on their cards"
-        )),
+        ))),
         Outcome::Card { id, title, data } => {
             coord.hub().card_event(event(id, "open", &title, &data));
             coord.hub().notify();
@@ -299,7 +300,7 @@ impl RichTool for Suggest {
         coord: &'a Coord,
         who: &'a Identity,
         args: SuggestArgs,
-    ) -> BoxFuture<'a, Result<Answer, String>> {
+    ) -> BoxFuture<'a, Result<Answer, Fail>> {
         Box::pin(suggest(coord, who, args))
     }
 }
@@ -402,7 +403,7 @@ mod tests {
                 .call(&(self.coord.clone(), self.agent(sid)), args)
                 .await
             {
-                ToolResult::Err(text) => (true, text, Value::Null),
+                ToolResult::Err(fail) => (true, fail.to_string(), Value::Null),
                 ToolResult::Rich {
                     text, structured, ..
                 } => (false, text, structured.unwrap_or(Value::Null)),

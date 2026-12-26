@@ -148,6 +148,7 @@ fn output_mounts(
                 layer: lent.and_then(|p| p.layer.as_ref()).map(|l| Overlay {
                     upper: l.upper.clone(),
                     work: l.work.clone(),
+                    below: l.below.clone(),
                 }),
                 host: lent.map_or_else(|| m.host.clone(), |p| p.path.clone()),
                 inside: m.inside.clone(),

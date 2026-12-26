@@ -4,11 +4,12 @@
 use proptest::prelude::*;
 
 use super::hold::disk_hold;
-use super::pass::{Event, PassState, Why, step, why_due};
+use super::pass::{Event, PassState, Why, may_go, step, why_due};
 use super::plan::Df;
 use super::policy::{DiskPolicy, defaults_kind};
 use super::{DiskItem, GB, ItemKind};
 use crate::model::{JobTrust, WaitReason};
+use std::collections::BTreeSet;
 
 fn why() -> impl Strategy<Value = Why> {
     prop_oneof![
@@ -16,6 +17,7 @@ fn why() -> impl Strategy<Value = Why> {
         (0u64..100, 0u64..100).prop_map(|(free, clean)| Why::Clean { free, clean }),
         (0u64..100, 0u64..100).prop_map(|(counted, quota)| Why::Quota { counted, quota }),
         any::<u64>().prop_map(|number| Why::Order { number }),
+        Just(Why::Upkeep),
     ]
 }
 
@@ -44,7 +46,8 @@ proptest! {
         prop_assert_eq!(PassState::default(), PassState::Idle);
     }
 
-    // admission reads the free space only: a job that fits above the floor is never held, and a hold names its numbers
+    // admission reads the free space only: a job that fits above the floor is never held, and a hold names its numbers; one
+    // that knows its need names it under the floor too, because the floor alone does not let it start
     #[test]
     fn a_job_that_fits_above_the_floor_is_never_held(
         free in 0u64..1_000_000,
@@ -57,10 +60,9 @@ proptest! {
         prop_assert_eq!(hold.is_none(), fits);
         match hold {
             Some(WaitReason::DiskFloorStop { free_mib, stop_mib }) => {
-                prop_assert!(free_mib < stop_mib);
+                prop_assert!(free_mib < stop_mib && need == 0);
             }
             Some(WaitReason::DiskNeed { free_mib, need_mib, reserved_mib, stop_mib }) => {
-                prop_assert!(free_mib >= stop_mib);
                 prop_assert_eq!((free_mib, need_mib, reserved_mib, stop_mib), (free, need, reserved, stop));
             }
             Some(other) => prop_assert!(false, "{other:?}"),
@@ -115,24 +117,24 @@ fn the_triggers_name_their_reason() {
     };
     let items = [item("a", GB)];
     let p = policy();
-    assert_eq!(why_due(&items, &p, df(50), 0), None);
+    assert_eq!(why_due(&items, &p, df(50), 0, &|_| true), None);
     assert!(matches!(
-        why_due(&items, &p, df(1), 0),
+        why_due(&items, &p, df(1), 0, &|_| true),
         Some(Why::Floor { .. })
     ));
     assert!(matches!(
-        why_due(&items, &p, df(5), 0),
+        why_due(&items, &p, df(5), 0, &|_| true),
         Some(Why::Clean { .. })
     ));
     // an admission's need moves the clean line up
     assert!(matches!(
-        why_due(&items, &p, df(10), 3 * GB),
+        why_due(&items, &p, df(10), 3 * GB, &|_| true),
         Some(Why::Clean { .. })
     ));
     let mut q = p.clone();
     q.quota = Some(GB / 2);
     assert!(matches!(
-        why_due(&items, &q, df(50), 0),
+        why_due(&items, &q, df(50), 0, &|_| true),
         Some(Why::Quota { .. })
     ));
     // two clones of one family count their shared bytes once: under a quota of 5 GB
@@ -141,5 +143,39 @@ fn the_triggers_name_their_reason() {
     (a.shared, b.shared) = (4 * GB, 4 * GB);
     (a.family, b.family) = (Some("f".into()), Some("f".into()));
     q.quota = Some(5 * GB);
-    assert_eq!(why_due(&[a, b], &q, df(50), 0), None);
+    assert_eq!(why_due(&[a, b], &q, df(50), 0, &|_| true), None);
+}
+
+// A share starts a pass only when a pass can take something of its class: what is in use, kept or new stays.
+#[test]
+fn a_share_of_which_nothing_may_go_starts_no_pass() {
+    let p = policy();
+    let free = Df {
+        total: 100 * GB,
+        avail: 50 * GB,
+    };
+    let over = p.budget(ItemKind::Cache) + GB;
+    let now = 10 * 86_400;
+    let due = |i: DiskItem, active: &[&str], pinned: &[&str]| {
+        let set = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect();
+        let (active, pinned): (BTreeSet<String>, BTreeSet<String>) = (set(active), set(pinned));
+        why_due(std::slice::from_ref(&i), &p, free, 0, &|i| {
+            may_go(i, now, &active, &pinned, &p)
+        })
+    };
+    let used = |at: u64| DiskItem {
+        last_used: at,
+        ..item("c", over)
+    };
+    assert_eq!(due(used(now), &[], &[]), None, "new");
+    assert!(due(used(0), &[], &[]).is_some(), "idle");
+    assert_eq!(due(used(0), &["c"], &[]), None, "in use");
+    assert_eq!(due(used(0), &[], &["c"]), None, "kept");
+    // a job folder goes after its `keep`, before it is idle
+    let folder = DiskItem {
+        kind: ItemKind::JobFolder,
+        last_used: now - 2 * 86_400,
+        ..item("j", p.budget(ItemKind::JobFolder) + GB)
+    };
+    assert!(due(folder, &[], &[]).is_some(), "past its keep");
 }

@@ -43,6 +43,22 @@ A table that several stores name (`meta`, which `urdr::schema` makes in every st
 modules of any of them: the scanner reads SQL text, not the connection it runs on. This leaves no hole: `one-door` keeps
 a module from naming another store's file, so a writer module has no connection to another store's `meta`.
 
+## Records
+
+A *record* is a type whose fields a store keeps.
+
+1. It is typed. No field holds `serde_json::Value` or `serde_json::Map`, also not inside `Option`, `Vec`, a tuple or a
+   map, and not in a type that a field leads to.
+2. A fact that the store is searched or listed by is a column.
+3. A value that repeats from row to row is kept once, by its digest.
+4. No fact is kept twice.
+5. A record with a life says which part is dropped at its end.
+
+The `records` key of a `[[store]]` row in `standards.toml` names the store's record types, as the owner crate calls them.
+The rule `record-value` reads each of them from the source, follows its field types through the workspace, and refuses
+a field that breaks rule 1; a listed name that the owner crate does not define is a finding too. A field with
+`#[serde(skip)]` is not stored and not read. Rules 2 to 5 are for review.
+
 ## The scan rules
 
 They are enforced by `cargo xtask standards` (`xtask/src/standards/state.rs` and `stores.rs`), on a crate marked `state`
@@ -95,6 +111,49 @@ pressure measure (`urdr::pressure`, `Event::Checkpointed`). work.db's graph writ
 onto `urdr::Store` in batch 6 (steps 6c and 6d), and only the checkpoint SQL (`urdr::sync::checkpoint`) is shared until
 then.
 
+**The log has a limit** (64 MiB, `Limits::wal_hard`). SQLite begins a log again only when a write finds all of it copied back
+and no question on an older state; in a long run of writes that moment does not come, and a first pass over 175,000 files
+left a log of 34 GB. So a commit that leaves the log at the limit asks for a cut:
+- `PASSIVE` checkpoints copy most of the log back, and the writes go on.
+- Then the database file is flushed (`flush` in `urdr/src/sync.rs`, on SQLite's own handle of the file), and the writes still
+  go on. SQLite flushes it in a `PASSIVE` only when no commit came meanwhile, so with steady writes the flush of the whole
+  log (about 300 ms for 64 MiB on a usual SSD) would come in the next step, with the writes held.
+- Then one `TRUNCATE` holds the writes of the store: no commit comes, it copies and flushes the small rest, and waits 50 ms at most
+  (`CUT_HOLD`) for the reads that began before all was copied. A read that begins after that uses the database file alone.
+  So no question waits, and questions shorter than those 50 ms do not stop a cut.
+- When the copies leave more than 1 MiB (`CUT_LEFT`), a question is on an older state, and the try ends without a `TRUNCATE`.
+  The question could end while the `TRUNCATE` waits for it, and all that is left would be copied and flushed with the writes
+  held (265 ms for 64 MiB).
+- When a read holds the log for longer, the cut is tried again as soon as the reads that ran have ended
+  (`urdr/src/running.rs`: every read of a hub runs on a thread of urdr, so its end is an event, also when it only attached
+  the file; the record belongs to the `Disks` that the hub's stores share).
+- The store takes no background request until the cut has ended; an interactive one goes on. So the log grows over its limit
+  by one background commit, and by what interactive writes add. When one question runs for long and interactive writes go
+  on, the log grows until that question ends; the hub's log says it with the size, each time that it has doubled.
+- Whether a cut is due is one state (`urdr/src/cuts.rs`), which a commit and the end of each try change at once. A commit
+  that comes while a cut runs is refused; when that cut has ended, the sync thread looks at the size of the log and asks
+  itself. So the last commit of a run is cut too, with no further commit.
+- After three tries the background work goes on, whoever holds the log. When questions of the hub hold it in turn, the cut is
+  still tried at the end of each, until the log is cut. Such a later try copies first, which holds no write. When something
+  is left, a question is on an older state, and the try ends there. Else its `TRUNCATE` waits 5 ms at most (`CUT_GLANCE`).
+  When the holder stands still while all questions of before have ended, it is a reader in another process, and the tries
+  end. A question or a write of the hub that ran during the `TRUNCATE` is never taken for one.
+- When questions follow each other without a gap, no try succeeds, and the log grows until a gap comes. On a usual SSD, with
+  questions of 60 ms, a gap of 20 ms was enough at once and one of 5 ms was not. The hub's log counts it: "cuts of the log failed because questions left no gap", with the number of cuts
+  (`failed`) and the largest size (`largest`), at the 1st, 2nd, 4th, 8th … cut and when the log is cut at last.
+- A reader in another process gives no event. The next cut is asked when the log has grown by a quarter of its limit
+  (16 MiB), and so it is after an error of the disk. So the log has no upper bound while that reader stays open: it grows by
+  all that is written meanwhile. The hub's log names the condition, with the size, after the second cut that failed. When
+  the reader has ended, the log is cut when it has grown by 16 MiB since the last try. No part of drgnx is such a reader
+  while the hub runs: `ratatoskr update` stops the hub before it copies the stores. It takes another program that opens
+  the file.
+- Who waits: only the store's own writer thread (for `streams.db`, the thread of its mailbox) waits for the lock, never a
+  runtime worker. The caller of an interactive write gets its answer when the cut lets the write go on. A disk that is
+  very busy can make that longer than 250 ms, because two small flushes stay under the lock.
+- A log that is at the limit when the store opens is cut then.
+
+The owner of the background lane needs no wait of its own for this.
+
 What a commit waits for is the schema's `commit` (`Commit::Fast`: `synchronous=NORMAL`; `Commit::Durable`: `FULL`, for a
 store whose commit has an outward effect: jobs.db, search.db, streams.db). No call site sets `synchronous`. A derived file
 that a build before the NOCOW flag made is made again once, with its rows, so it has the flag (source and live stores
@@ -108,8 +167,7 @@ code line that asked) in `status.held_readers` and in the stack dump (`debug sta
 background work wait on the disk's state (`urdr::pressure::calm`), never on one store's. The hub makes one `Disks` at its
 start and opens every `urdr::Store` on it (`Store::spawn_on`): the Hrafn code stores, vector caches and histories, the
 past-sessions index, `runtime.db`, `decisions.db`, `search.db` and `work.db` (its writer and its read connection). A store opened with
-`Store::spawn` (a tool, a test) gets a private `Disks` and is alone on its disks; that costs one thread (`urdr-disks`), which
-starts with the store's first disk and ends with it. A device id is a mount's: two btrfs subvolumes of one physical disk have two
+`Store::spawn` (a tool, a test) gets a private `Disks` and is alone on its disks. A device id is a mount's: two btrfs subvolumes of one physical disk have two
 ids, so they are two disks. The runners' job store (`jobs.db`) has its own writer thread and is not a member yet; batch 6
 (step 6c) makes it one. The past-sessions scan waits for a calm disk before each scan, and a records import before each
 file. Jobs telemetry is a relay with no store and has no gate.

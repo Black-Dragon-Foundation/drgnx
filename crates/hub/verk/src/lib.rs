@@ -3,6 +3,7 @@
 //! one writer of each `work.db` table), so a change in a tool rebuilds the tools' users, not `norn`'s 19 dependents.
 //! Who calls a tool is `norn::identity::Identity` (the policy in `norn` reads it too).
 
+use mimir::Fail;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -20,9 +21,11 @@ pub mod comment;
 pub mod debug;
 pub mod extensions;
 pub mod facade;
+mod fail;
 pub mod gitfacts;
 pub mod graph;
 pub mod guard;
+mod help;
 pub mod huddle;
 pub mod job;
 pub mod jobs;
@@ -56,42 +59,40 @@ const PID_ALONE: &str = "the agent's start time could not be read: this identity
 trait Who {
     /// The check every call starts with (`drgnx-coord-mcp--guard` calls `--identity`): an identity that is the user
     /// ("user" in any case, spaces around it ignored) or not a plain id refuses every tool.
-    fn check(&self) -> Result<(), String>;
+    fn check(&self) -> Result<(), Fail>;
     /// The caller's id for a write (`drgnx-coord-mcp--me`), checked; an error for a caller with no identity.
-    fn me(&self) -> Result<&str, String>;
+    fn me(&self) -> Result<&str, Fail>;
     /// `hello`'s note for an outside identity that is its pid alone, else `None`.
     fn note(&self) -> Option<&'static str>;
 }
 
 impl Who for Identity {
-    fn check(&self) -> Result<(), String> {
+    fn check(&self) -> Result<(), Fail> {
         let Some(id) = self.id() else { return Ok(()) };
         if id.trim().eq_ignore_ascii_case("user") {
-            return Err(format!(
+            return Err(Fail::refused(format!(
                 "\"user\" is the user: no agent speaks as the user (the agent's id is {id})"
-            ));
+            )));
         }
         if !identity::plain_id(id) {
-            return Err(format!(
+            return Err(Fail::refused(format!(
                 "The agent's id is not a plain id (letters, digits and . _ : - only, at most 64): {id:?}"
-            ));
+            )));
         }
         if let Identity::Outside { kind, .. } = self
             && !identity::valid_kind(kind)
         {
-            return Err(format!(
+            return Err(Fail::refused(format!(
                 "An agent kind is a short lower-case name (claude, codex, zed…), not {kind:?}"
-            ));
+            )));
         }
         Ok(())
     }
 
-    fn me(&self) -> Result<&str, String> {
+    fn me(&self) -> Result<&str, Fail> {
         self.check()?;
-        self.id().ok_or_else(|| {
-            "This server has no agent identity (it serves neither a drgnx session nor an outside agent that names its kind): it can only read"
-                .to_string()
-        })
+        self.id().ok_or_else(|| Fail::refused("This server has no agent identity (it serves neither a drgnx session nor an outside agent that names its kind): it can only read"
+                .to_string()))
     }
 
     fn note(&self) -> Option<&'static str> {
@@ -107,9 +108,9 @@ impl Who for Identity {
 
 /// An error for an outside agent WHO calling TOOL (or naming a job's task, `task T`): the tool's answer text
 /// ([`identity::outside_refusal`]).
-fn not_outside(who: &Identity, tool: &str) -> Result<(), String> {
+fn not_outside(who: &Identity, tool: &str) -> Result<(), Fail> {
     match who {
-        Identity::Outside { .. } => Err(identity::outside_refusal(tool, who)),
+        Identity::Outside { .. } => Err(Fail::needs_user(identity::outside_refusal(tool, who))),
         _ => Ok(()),
     }
 }
@@ -136,7 +137,7 @@ pub trait Hub: Send + Sync {
 
     /// Whether VALUE is a value the setting NAME decodes (a name that is not one of the hub's own settings is the
     /// editor's to judge). The default: yes. The refusal is the decoder's text.
-    fn check_value(&self, _name: &str, _value: &serde_json::Value) -> Result<(), String> {
+    fn check_value(&self, _name: &str, _value: &serde_json::Value) -> Result<(), Fail> {
         Ok(())
     }
 
@@ -158,8 +159,8 @@ pub trait Hub: Send + Sync {
         _id: String,
         _accept: Option<bool>,
         _session: Option<String>,
-    ) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(async { Err("this hub has no records".to_string()) })
+    ) -> BoxFuture<'_, Result<String, Fail>> {
+        Box::pin(async { Err(Fail::refused("this hub has no records")) })
     }
 
     /// The hub's `exec/METHOD` (a job) called as the session SID: its result, or the refusal's text.  The default (no
@@ -169,8 +170,8 @@ pub trait Hub: Send + Sync {
         _sid: &str,
         _method: &'static str,
         _params: serde_json::Value,
-    ) -> BoxFuture<'_, Result<serde_json::Value, String>> {
-        Box::pin(async { Err("jobs are the hub's: none here".to_string()) })
+    ) -> BoxFuture<'_, Result<serde_json::Value, Fail>> {
+        Box::pin(async { Err(Fail::refused("jobs are the hub's: none here")) })
     }
 
     /// The matrix's verdict for the bound outside agent ACTOR (`ext:KIND:PID-HASH`) in ROLE doing ACTION, on a record it
@@ -185,8 +186,8 @@ pub trait Hub: Send + Sync {
         _action: norn::matrix::Action,
         _own_record: bool,
         _change: norn::grants::Change,
-    ) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async { Err("the matrix is the hub's: none here".to_string()) })
+    ) -> BoxFuture<'_, Result<(), Fail>> {
+        Box::pin(async { Err(Fail::refused("the matrix is the hub's: none here")) })
     }
 
     /// A manager tool OP (`agent_start`, …) called as the session SID with ARGS: the answer's text, or the refusal's.
@@ -196,8 +197,8 @@ pub trait Hub: Send + Sync {
         _sid: &str,
         _op: &'static str,
         _args: serde_json::Value,
-    ) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(async { Err("managers are the hub's: none here".to_string()) })
+    ) -> BoxFuture<'_, Result<String, Fail>> {
+        Box::pin(async { Err(Fail::refused("managers are the hub's: none here")) })
     }
 
     /// The session SID waited on a job that runs (refused): the hub counts it and cancels the turn at the limit.
@@ -205,14 +206,14 @@ pub trait Hub: Send + Sync {
 
     /// A paired chat SID's read of PATH (pair mode): the editor's text (unsaved edits included) or the disk's, or the
     /// refusal's text.  The default (no hub): none.
-    fn pair_read(&self, _sid: &str, _path: String) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(async { Err("pair mode is the hub's: none here".to_string()) })
+    fn pair_read(&self, _sid: &str, _path: String) -> BoxFuture<'_, Result<String, Fail>> {
+        Box::pin(async { Err(Fail::refused("pair mode is the hub's: none here")) })
     }
 
     /// A paired chat SID's write W, through the editor that has the file open: the editor's verdict as text, or the
     /// refusal's.  The default (no hub): none.
-    fn pair_write(&self, _sid: &str, _w: pair::PairWrite) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(async { Err("pair mode is the hub's: none here".to_string()) })
+    fn pair_write(&self, _sid: &str, _w: pair::PairWrite) -> BoxFuture<'_, Result<String, Fail>> {
+        Box::pin(async { Err(Fail::refused("pair mode is the hub's: none here")) })
     }
 
     /// Session SID's reply in huddle HUDDLE: TEXT, its position, and the decision it PROPOSES, if any.  The answer is
@@ -223,8 +224,8 @@ pub trait Hub: Send + Sync {
         _huddle: String,
         _text: String,
         _proposal: Option<String>,
-    ) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(async { Err("huddles are the hub's: none here".to_string()) })
+    ) -> BoxFuture<'_, Result<String, Fail>> {
+        Box::pin(async { Err(Fail::refused("huddles are the hub's: none here")) })
     }
 
     /// Session SID's answer TEXT in the thread of COMMENT, which the hub steered to it: the tool's text, or the
@@ -234,8 +235,8 @@ pub trait Hub: Send + Sync {
         _sid: &str,
         _comment: String,
         _text: String,
-    ) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(async { Err("comments are the hub's: none here".to_string()) })
+    ) -> BoxFuture<'_, Result<String, Fail>> {
+        Box::pin(async { Err(Fail::refused("comments are the hub's: none here")) })
     }
 
     /// Session SID's debugger tool OP (`debug_read`, …; graphical debugging D4) with ARGS: the answer's text, or the
@@ -245,8 +246,8 @@ pub trait Hub: Send + Sync {
         _sid: &str,
         _op: &'static str,
         _args: serde_json::Value,
-    ) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(async { Err("the debugger is the hub's: none here".to_string()) })
+    ) -> BoxFuture<'_, Result<String, Fail>> {
+        Box::pin(async { Err(Fail::refused("the debugger is the hub's: none here")) })
     }
 
     /// The role of the hub's session SID (its matrix column), as its session record says now; `None` for an id the hub
@@ -271,7 +272,17 @@ pub trait Hub: Send + Sync {
         _op: String,
         _args: serde_json::Value,
     ) -> BoxFuture<'_, mimir::ToolResult> {
-        Box::pin(async { mimir::ToolResult::Err("the code index is the hub's: none here".into()) })
+        Box::pin(async {
+            mimir::ToolResult::Err(mimir::Fail::refused(
+                "the code index is the hub's: none here",
+            ))
+        })
+    }
+
+    /// The schema of the arguments of the op OP of `code`, from the search tool that answers it, for `op=help`. The default
+    /// (no hub): none.
+    fn code_help(&self, _op: &str) -> Option<serde_json::Value> {
+        None
     }
 
     /// The digest of what changed since the last look of the outside manager SID (Task 32: the hub cannot start an
@@ -291,7 +302,11 @@ pub trait Hub: Send + Sync {
         _op: String,
         _args: serde_json::Value,
     ) -> BoxFuture<'_, mimir::ToolResult> {
-        Box::pin(async { mimir::ToolResult::Err("the workbench is the hub's: none here".into()) })
+        Box::pin(async {
+            mimir::ToolResult::Err(mimir::Fail::refused(
+                "the workbench is the hub's: none here",
+            ))
+        })
     }
 
     /// Whether only the manager writes the loop's records (`work.loop-records-need-manager`), read now. The default (no
@@ -318,7 +333,7 @@ pub trait Hub: Send + Sync {
         _server: &'static str,
         _tool: &'a str,
         args: serde_json::Value,
-    ) -> BoxFuture<'a, Result<serde_json::Value, String>> {
+    ) -> BoxFuture<'a, Result<serde_json::Value, Fail>> {
         Box::pin(async move { Ok(args) })
     }
 
@@ -331,7 +346,7 @@ pub trait Hub: Send + Sync {
     /// The integration branches (`work.integration-branches`) of the project that FOLDER is in; an error when its settings
     /// cannot be read (the branches of no project never stand in for them). The default (a hub with no settings): the
     /// shipped ones.
-    fn integration_branches(&self, _folder: PathBuf) -> BoxFuture<'_, Result<Vec<String>, String>> {
+    fn integration_branches(&self, _folder: PathBuf) -> BoxFuture<'_, Result<Vec<String>, Fail>> {
         Box::pin(async { Ok(vec!["main".to_owned(), "master".to_owned()]) })
     }
 
@@ -346,8 +361,8 @@ pub trait Hub: Send + Sync {
     fn runners_graph(
         &self,
         _around: Option<String>,
-    ) -> BoxFuture<'_, Result<serde_json::Value, String>> {
-        Box::pin(async { Err("the runners are the hub's: none here".to_string()) })
+    ) -> BoxFuture<'_, Result<serde_json::Value, Fail>> {
+        Box::pin(async { Err(Fail::refused("the runners are the hub's: none here")) })
     }
 
     /// The overlap forecast (`graph_read op=overlap`) between the sides A and B (`plan:…`, `lane:…` or
@@ -358,14 +373,18 @@ pub trait Hub: Send + Sync {
         _a: String,
         _b: String,
         _repo: Option<String>,
-    ) -> BoxFuture<'_, Result<serde_json::Value, String>> {
-        Box::pin(async { Err("the overlap forecast is the hub's: none here".to_string()) })
+    ) -> BoxFuture<'_, Result<serde_json::Value, Fail>> {
+        Box::pin(async {
+            Err(Fail::refused(
+                "the overlap forecast is the hub's: none here",
+            ))
+        })
     }
 
     /// The resume brief of lane LANE (`lane_read`): its plan and wave, branch and worktree, last run, task and next
     /// step, waits, notes and owned paths.  The default (no hub): none.
-    fn lane_brief(&self, _lane: String) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(async { Err("the lane brief is the hub's: none here".to_string()) })
+    fn lane_brief(&self, _lane: String) -> BoxFuture<'_, Result<String, Fail>> {
+        Box::pin(async { Err(Fail::refused("the lane brief is the hub's: none here")) })
     }
 
     /// The memory layer's reads that need Hrafn (`memory_recall`, `research_recall`, `memory_brief`), asked as OP with
@@ -375,8 +394,8 @@ pub trait Hub: Send + Sync {
         _op: &str,
         _args: serde_json::Value,
         _home: Option<PathBuf>,
-    ) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(async { Err("recall is the hub's: none here".to_string()) })
+    ) -> BoxFuture<'_, Result<String, Fail>> {
+        Box::pin(async { Err(Fail::refused("recall is the hub's: none here")) })
     }
 
     /// A card a tool made or changed, as the `card` event the editors get (`{id, kind, title, state, data}`).  The
@@ -386,7 +405,7 @@ pub trait Hub: Send + Sync {
     /// Build the review package of TASK, which went into its review (`norn::write::package::build`): the head and the
     /// test edits since the red run come from git, which only the hub reads. The package's id, or none when the task's
     /// runs do not name a red tree, a head and a worktree. The default (no hub): none.
-    fn review_package(&self, _task: String) -> BoxFuture<'_, Result<Option<String>, String>> {
+    fn review_package(&self, _task: String) -> BoxFuture<'_, Result<Option<String>, Fail>> {
         Box::pin(async { Ok(None) })
     }
 }
@@ -698,7 +717,7 @@ mod core_tests {
     fn only_unbound_outside_agents_are_refused_the_task_tools() {
         let out = Identity::outside("zed", 9, Some(1.0), None).unwrap();
         assert_eq!(
-            not_outside(&out, "claim_task").unwrap_err(),
+            not_outside(&out, "claim_task").unwrap_err().message,
             "claim_task needs the user's binding for zed agents in this folder (ratatoskr outside bind --kind zed --root DIR --role worker); until then report with report_edit and note_add"
         );
         assert_eq!(not_outside(&session("s-1"), "claim_task"), Ok(()));
@@ -720,7 +739,7 @@ mod core_tests {
     fn the_user_is_never_an_identity() {
         for id in ["user", "User", " USER ", "uSeR"] {
             let e = session(id).me().unwrap_err();
-            assert!(e.starts_with("\"user\" is the user"), "{id}: {e}");
+            assert!(e.message.starts_with("\"user\" is the user"), "{id}: {e}");
         }
         assert!(session("a]b").check().is_err());
         assert_eq!(session("s-1").me(), Ok("s-1"));
@@ -728,6 +747,7 @@ mod core_tests {
             Identity::None
                 .me()
                 .unwrap_err()
+                .message
                 .contains("no agent identity")
         );
         assert_eq!(Identity::None.check(), Ok(()));
@@ -980,7 +1000,7 @@ mod core_tests {
             match stop.call(&(coord, who), args).await {
                 // with no hub, no session's role is known: the guard takes it as a worker's (Doc A F1)
                 ToolResult::Err(text) => {
-                    assert!(text.contains(guard::MANAGERS_ONLY), "{text}")
+                    assert!(text.message.contains(guard::MANAGERS_ONLY), "{text}")
                 }
                 _ => panic!("a hub-less tool answered"),
             }

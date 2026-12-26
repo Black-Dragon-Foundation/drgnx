@@ -6,6 +6,7 @@ use norn::write::work as w;
 use runstav::methods::comments::Anchor;
 use serde_json::json;
 use std::path::PathBuf;
+use urdr::graph::entity::Home;
 use urdr::graph::entity::{self, EntityNew, Origin};
 
 const SPEC: &str = "# Comments\n\n## Anchors\n\nComments are stored as record links and every one reaches the agent as a steer.\n\nA second paragraph about something else entirely, with its own words.\n";
@@ -29,7 +30,7 @@ async fn fix() -> Fix {
             EntityNew {
                 id: "spec:s".into(),
                 kind: "spec".into(),
-                project: None,
+                home: Home::found(None, "a fixture"),
                 title: Some("Comments".into()),
                 status: None,
                 body: None,

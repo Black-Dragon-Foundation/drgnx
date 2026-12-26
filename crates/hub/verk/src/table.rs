@@ -10,6 +10,7 @@
 //! The role changes what a call may do, never which tools are listed: the list depends on the tier only.
 
 use super::ToolTier;
+use mimir::Code;
 
 /// Who may call a tool with an effect. A read is open to every caller that has the tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +91,26 @@ pub struct ToolRow {
     pub writes: Writes,
     /// One line: why this tier and this rule.
     pub why: &'static str,
+    /// For a body that does several things: the one this op asks for (the body's own `op` argument). Empty for the others.
+    pub verb: &'static str,
+    /// With a verb: the arguments the op takes, the required ones marked with `*`.
+    pub args: &'static [&'static str],
+    /// The error codes the op can give.
+    pub codes: &'static [Code],
 }
+
+/// The codes of an op that writes nothing: it changes no record, so it meets no conflict.
+pub const READ_CODES: &[Code] = &[
+    Code::InvalidArguments,
+    Code::NotFound,
+    Code::NeedsUser,
+    Code::Retry,
+    Code::Refused,
+    Code::Failed,
+];
+
+/// The codes of an op that writes.
+pub const WRITE_CODES: &[Code] = &Code::ALL;
 
 impl ToolRow {
     /// The mark of the row's results (the tool's: [`result_mark`]).
@@ -124,6 +144,43 @@ const fn op(
         tier,
         writes,
         why,
+        verb: "",
+        args: &[],
+        codes: if matches!(writes, Writes::None) {
+            READ_CODES
+        } else {
+            WRITE_CODES
+        },
+    }
+}
+
+/// A core row of `work` for the verb VERB of the body NAME, which takes ARGS; a read.
+const fn read_verb(
+    name: &'static str,
+    op_name: &'static str,
+    verb: &'static str,
+    args: &'static [&'static str],
+    why: &'static str,
+) -> ToolRow {
+    ToolRow {
+        verb,
+        args,
+        ..op(name, "work", op_name, CORE, Writes::None, why)
+    }
+}
+
+/// [`read_verb`] for a verb that writes: a task change, which a chat does not make.
+const fn write_verb(
+    name: &'static str,
+    op_name: &'static str,
+    verb: &'static str,
+    args: &'static [&'static str],
+    why: &'static str,
+) -> ToolRow {
+    ToolRow {
+        verb,
+        args,
+        ..op(name, "work", op_name, CORE, Writes::BoundNotChat, why)
     }
 }
 
@@ -327,20 +384,69 @@ pub const TOOL_TABLE: &[ToolRow] = &[
         Writes::None,
         "the plans and their progress",
     ),
-    op(
+    read_verb(
         "task_read",
-        "work",
-        "task",
-        CORE,
-        Writes::None,
+        "task_get",
+        "get",
+        &["id*", "include", "detail", "links"],
         "the tracker's tasks",
     ),
-    op(
+    read_verb(
+        "task_read",
+        "task_find",
+        "find",
+        &[
+            "kind", "query", "status", "assignee", "labels", "cursor", "detail", "links",
+        ],
+        "the tracker's tasks",
+    ),
+    read_verb(
+        "task_read",
+        "task_ready",
+        "ready",
+        &["labels", "limit", "cursor", "detail", "links"],
+        "the tracker's tasks",
+    ),
+    read_verb(
+        "task_read",
+        "task_mine",
+        "mine",
+        &["cursor", "detail", "links"],
+        "the tracker's tasks",
+    ),
+    read_verb(
         "graph_read",
-        "work",
-        "graph",
-        CORE,
-        Writes::None,
+        "graph_neighbors",
+        "neighbors",
+        &["id*", "kinds", "direction", "depth", "as_of", "links"],
+        "the work graph",
+    ),
+    read_verb(
+        "graph_read",
+        "graph_path",
+        "path",
+        &["start*", "end*", "kinds", "max_depth", "as_of", "links"],
+        "the work graph",
+    ),
+    read_verb(
+        "graph_read",
+        "graph_history",
+        "history",
+        &["id*", "since", "links"],
+        "the work graph",
+    ),
+    read_verb(
+        "graph_read",
+        "graph_who_touched",
+        "who_touched",
+        &["path*", "since", "links"],
+        "the work graph",
+    ),
+    read_verb(
+        "graph_read",
+        "graph_overlap",
+        "overlap",
+        &["start*", "end*", "path", "links"],
         "the work graph",
     ),
     op(
@@ -423,18 +529,113 @@ pub const TOOL_TABLE: &[ToolRow] = &[
         Writes::Bound,
         "always a card; the deny-list is refused outright",
     ),
-    op(
+    write_verb(
         "task_write",
-        "work",
+        "task_create",
+        "create",
+        &[
+            "title*",
+            "body",
+            "priority",
+            "labels",
+            "acceptance",
+            "parent",
+            "req",
+            "links",
+        ],
+        "a task change is graph.change",
+    ),
+    write_verb(
         "task_write",
-        CORE,
-        Writes::BoundNotChat,
+        "task_update",
+        "update",
+        &[
+            "id*",
+            "ver*",
+            "title",
+            "body",
+            "priority",
+            "acceptance",
+            "status",
+            "req",
+            "links",
+        ],
+        "a task change is graph.change",
+    ),
+    write_verb(
+        "task_write",
+        "task_claim",
+        "claim",
+        &["id*", "req", "links"],
+        "a task change is graph.change",
+    ),
+    write_verb(
+        "task_write",
+        "task_heartbeat",
+        "heartbeat",
+        &["id*", "lease*", "req", "links"],
+        "a task change is graph.change",
+    ),
+    write_verb(
+        "task_write",
+        "task_release",
+        "release",
+        &["id*", "lease*", "note", "req", "links"],
+        "a task change is graph.change",
+    ),
+    write_verb(
+        "task_write",
+        "task_handoff",
+        "handoff",
+        &["id*", "lease*", "to", "note", "req", "links"],
+        "a task change is graph.change",
+    ),
+    write_verb(
+        "task_write",
+        "task_reassign",
+        "reassign",
+        &["id*", "ver*", "to", "note", "req", "links"],
+        "a task change is graph.change",
+    ),
+    write_verb(
+        "task_write",
+        "task_split",
+        "split",
+        &["id*", "ver*", "parts*", "mode", "req", "links"],
+        "a task change is graph.change",
+    ),
+    write_verb(
+        "task_write",
+        "task_complete",
+        "complete",
+        &["id*", "lease*", "note", "req", "links"],
+        "a task change is graph.change",
+    ),
+    write_verb(
+        "task_write",
+        "task_link",
+        "link",
+        &["src*", "kind*", "dst*", "wait", "req", "links"],
+        "a task change is graph.change",
+    ),
+    write_verb(
+        "task_write",
+        "task_unlink",
+        "unlink",
+        &["src*", "kind*", "dst*", "req", "links"],
+        "a task change is graph.change",
+    ),
+    write_verb(
+        "task_write",
+        "task_label",
+        "label",
+        &["id*", "add", "remove", "req", "links"],
         "a task change is graph.change",
     ),
     op(
         "claim_task",
         "work",
-        "claim",
+        "job_claim",
         CORE,
         Writes::BoundNotChat,
         "graph.change, and the claim overlap check",
@@ -442,7 +643,7 @@ pub const TOOL_TABLE: &[ToolRow] = &[
     op(
         "update_task",
         "work",
-        "update",
+        "job_update",
         CORE,
         Writes::BoundNotChat,
         "graph.change",
@@ -450,7 +651,7 @@ pub const TOOL_TABLE: &[ToolRow] = &[
     op(
         "complete_task",
         "work",
-        "complete",
+        "job_complete",
         CORE,
         Writes::BoundNotChat,
         "task.done is an ask at most: a card",
@@ -627,7 +828,7 @@ pub const TOOL_TABLE: &[ToolRow] = &[
     op(
         "finding_add",
         "memory",
-        "finding",
+        "research_finding",
         PROCESS,
         Writes::BoundNotChat,
         "a record of the project's research",
@@ -659,7 +860,7 @@ pub const TOOL_TABLE: &[ToolRow] = &[
     op(
         "review_finding_add",
         "work",
-        "finding",
+        "review_finding",
         PROCESS,
         Writes::BoundNotChat,
         "the loop as records",

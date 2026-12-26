@@ -525,7 +525,7 @@ async fn hypothesis(f: &dyn Host, sid: &str, args: &Value) -> villa::Result<Valu
         .writer()
         .db
         .write(tm, move |tx| {
-            norn::write::debug::hypothesis(tx, &i, &s, &r, &t, &st, &ev, None)
+            norn::write::debug::hypothesis(tx, &i, &s, &r, &t, &st, &ev)
         })
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))?;

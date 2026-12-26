@@ -377,12 +377,6 @@ impl Queue {
         })
     }
 
-    /// The demand for runner NAME's pool folders, as the `demand` frame carries it.
-    pub fn demand_on_owner(&self, name: &str) -> Vec<forseti::settle::Demand> {
-        let name = name.to_string();
-        self.hand(move |_, _, st| Self::demand_of(st, &name))
-    }
-
     pub fn set_features_on_owner(&self, name: &str, features: Vec<String>) {
         let name = name.to_string();
         self.hand(move |_, q, st| q.set_features_in(st, &name, features))
@@ -568,7 +562,8 @@ impl Queue {
         let id = id.to_string();
         self.hand(move |_, q, st| {
             let hist = std::iter::once((id.clone(), st.store.events(&id))).collect();
-            q.wait_lines_in(st, &id, now, &hist)
+            let record = st.store.record(&id);
+            q.wait_lines_in(st, &id, record.as_ref(), now, &hist)
         })
     }
 
