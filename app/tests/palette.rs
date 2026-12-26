@@ -41,7 +41,9 @@ fn app_in(b: &saman::Blocking, rt: &saman::Executor, dir: &Path) -> App {
     let hub = erindi::Hub::open_at(dir.join("none.sock"), erindi::Opts::default(), &pool);
     let mut app = App::open(b, &files, hub, pool).unwrap();
     app.add_window(W, (1440, 900), 120);
-    app.scene_frame(b, W, &mot::Theme::builtin()[0]).unwrap();
+    // a window that no compositor configured draws nothing after a key, so the palette would never be built
+    crate::common::configure(&mut app, W, (1440, 900));
+    assert!(crate::common::draw(&mut app, b, W), "the first frame");
     app
 }
 
