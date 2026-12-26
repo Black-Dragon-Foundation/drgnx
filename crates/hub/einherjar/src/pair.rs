@@ -307,6 +307,28 @@ mod tests {
         .unwrap();
     }
 
+    /// [D] A chat never writes a file that holds commands of the runners.
+    #[test]
+    fn a_chat_never_writes_the_job_pack() {
+        saman::entry(|b| {
+            let (_d, root) = checkout(b);
+            let mut e = chat(Preset::Autonomous);
+            e.cells.insert(Action::CodeCiConfig, cell(Verdict::Allow));
+            for rel in [
+                ".drgnx/jobs.toml",
+                ".drgnx/presets/mine.toml",
+                ".cargo/config.toml",
+                "sub/.cargo/config",
+                "rust-toolchain.toml",
+                "sub/rust-toolchain",
+            ] {
+                let r = gate(b, &e, &root, &root.join(rel)).unwrap_err();
+                assert!(r.0.contains("code.ci-config"), "{rel}: {r}");
+            }
+        })
+        .unwrap();
+    }
+
     /// [D] A hub-served read never hands over what the sandbox hides: Gleipnir's credential files and the secrets
     /// table, at any depth; other files read, `.git/` included.
     #[test]

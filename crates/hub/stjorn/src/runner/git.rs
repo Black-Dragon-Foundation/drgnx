@@ -210,6 +210,18 @@ pub fn is_ci_or_build(p: &str) -> bool {
         || base.starts_with("Makefile")
         || base == "build.rs"
         || base.ends_with(".sh")
+        // rustup reads one in any folder, and it can name the toolchain that runs a build
+        || matches!(base, "rust-toolchain.toml" | "rust-toolchain")
+        || is_cargo_config(p)
+        || vordr::jobs::holds_commands(p)
+}
+
+/// Whether P is a configuration that cargo reads, of the tree or of any folder below it (it can name the program that
+/// runs a build or a test): `.cargo/config.toml`, the older `.cargo/config`, or a `.cargo` folder or link itself.
+fn is_cargo_config(p: &str) -> bool {
+    let (folder, base) = p.rsplit_once('/').unwrap_or(("", p));
+    let dot_cargo = |name: &str| name.rsplit('/').next() == Some(".cargo");
+    base == ".cargo" || (matches!(base, "config.toml" | "config") && dot_cargo(folder))
 }
 
 impl HubGit {

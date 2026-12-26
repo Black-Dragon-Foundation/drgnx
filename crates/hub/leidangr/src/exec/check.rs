@@ -67,12 +67,12 @@ impl Source for Texts {
     }
 }
 
-/// The names of the project's own presets in LISTING: `.drgnx/presets/NAME.toml`, sorted.
+/// The names of the project's own presets in LISTING: `NAME.toml` of [`vordr::jobs::PRESETS_DIR`], sorted.
 fn preset_names(listing: &[(String, String)]) -> Vec<String> {
     let mut names: Vec<String> = listing
         .iter()
         .filter_map(|(p, _)| {
-            p.strip_prefix(".drgnx/presets/")
+            p.strip_prefix(vordr::jobs::PRESETS_DIR)
                 .and_then(|r| r.strip_suffix(".toml"))
                 .filter(|n| !n.is_empty() && !n.contains('/'))
                 .map(String::from)
@@ -165,7 +165,8 @@ fn read_base(
     let pack = sync::show_file(b, top, &at, vordr::jobs::FILE)?;
     let mut presets = Vec::new();
     for n in names {
-        if let Some(t) = sync::show_file(b, top, &at, &format!(".drgnx/presets/{n}.toml"))? {
+        let path = format!("{}{n}.toml", vordr::jobs::PRESETS_DIR);
+        if let Some(t) = sync::show_file(b, top, &at, &path)? {
             presets.push((n.clone(), t));
         }
     }
@@ -807,7 +808,7 @@ pub async fn start<H: Host>(
         .flatten();
     let preset_files: Vec<String> = names
         .iter()
-        .map(|n| format!(".drgnx/presets/{n}.toml"))
+        .map(|n| format!("{}{n}.toml", vordr::jobs::PRESETS_DIR))
         .collect();
     let preset_texts = files.texts(preset_files).await.map_err(villa_err)?;
     let presets_tree: Vec<(String, String)> = names

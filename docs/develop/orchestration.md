@@ -296,6 +296,7 @@ The gates' policy files, the jobs file, `test/affected.toml`, `test/frozen.toml`
 (`vordr::pack::POLICY_PATHS`),
 are read at the line's base commit (`orch::policy::Policy::at`), never at the tip: a tip can't change the rules it is
 judged by. A tip that edits one is a `code.ci-config` change at its merge (`runner::git`), so the user answers it.
+The project's presets (`.drgnx/presets/`) ask in the same way: they hold commands too.
 
 ## The Flow lens
 

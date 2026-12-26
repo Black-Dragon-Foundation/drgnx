@@ -55,6 +55,10 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   It claims a task of the tracker with `work op=task_claim` with no card, and `work op=task_complete` puts
   the task into review: you close it. `work op=job_claim` is for a job's task (`JOB#N`): it asks, like any change to a
   task it did not make, and is refused while a task of the same wave that is claimed or dispatched owns a path it owns.
+- A commit through the hub (`tx commit`) of a CI or build file, a cargo configuration (`.cargo/config.toml`), a toolchain
+  file (`rust-toolchain.toml`, `rust-toolchain`), the job pack or a preset (`.drgnx/jobs.toml`,
+  `.drgnx/presets/NAME.toml`) asks `code.ci-config`, a card under Balanced (see
+  [the workbench](workbench.md), "What the hub does not write for an agent").
 - Every tier also has one tool that the bridge answers itself, from the hub's control socket: `hub`, with the ops `status` (each
   beat's age and state, the queue, the sessions, the open files) and `stacks` (one dump of the hub's threads, with
   its path). They answer when the hub is stalled or restarting. Both only read.
