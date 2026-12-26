@@ -143,23 +143,32 @@ that drgnx runs): commit or discard first.
   file when another machine or the built-in model ranks the search, or files past the 64 MiB that the hub holds for
   such vectors. The vectors are in memory only: no overlay text is written to the index or sent to another machine.
 - **`tx check`** answers the problems on the changed lines (the parser's errors, the unresolved names, and the
-  problems of the format and rules commands below) and a `token`. The token binds a commit to exactly these texts.
-- **`tx commit`** takes the `token`, and an optional `message`. It writes the files only when the token is the one
-  `check` gave for the overlay as it is now, and each file on the disk is as it was when the overlay first touched it,
-  or has the overlay's text already. Each file is compared again just before its own write. The write is read back.
-  When the overlay is in a git worktree, the files are committed in one git commit. When your editor holds unsaved text
-  of one of these files that differs from the disk, `check` names the file and `commit` writes nothing: save or drop
-  that text first. When the hub cannot read the unsaved text of a file, `check` and `commit` refuse and name it.
-  - While a commit runs, the session's `change` is refused. When the hub stops in the middle, the overlay is open again:
-    `check` and `commit` once more.
+  problems of the format and rules commands below) and a `token`. The token is of the files that the check saw: every
+  file of the overlay, or with `paths` only those files. A check of a part judges the disk with those files only, so a
+  name that only another file of the overlay defines is reported.
+- **`tx commit`** takes the `token`, and an optional `message`. It writes the files of the token and no other; the
+  other files stay in the overlay. (`paths`, when given, must name the same files.) It writes only when the texts of
+  those files are the ones `check` saw, and each file on the disk is as it was when the overlay first touched it, or
+  has the overlay's text already. A change of another file of the overlay does not make the token stale. Each file is
+  compared again just before its own write. The write is read back. When the overlay is in a git worktree, the files are
+  committed in one git commit. When your editor holds unsaved text of one of these files that differs from the disk,
+  `check` names the file and `commit` writes nothing: save or drop that text first. When the hub cannot read the unsaved
+  text of a file, `check` and `commit` refuse and name it.
+  - While a commit runs, the session's `change` is refused. When the hub stops in the middle, the tokens of those files
+    are gone: `check` and `commit` once more.
   - A refusal before the first write writes nothing and keeps the overlay. When a write fails or does not read back,
     the answer names the files that were not written and the files that were written and not committed. Commit again
     after you repair the cause.
   - When git does not take the commit after the write, the answer names the files, says that they are written to the
-    disk and NOT committed, and gives git's words; the overlay is over then.
+    disk and NOT committed, and gives git's words; these files leave the overlay then.
 - **`tx rebase`** applies the overlay again on the disk's text now (a three-way merge by lines). A file that meets a change
-  of the disk on the same lines keeps the overlay text, and the overlay is `diverged` until the agent changes it.
-- **`tx discard`** ends the overlay and drops its texts. **`tx status`** names its state and its files.
+  of the disk on the same lines keeps the overlay text, and the overlay is `diverged` until the agent changes it. A
+  `diverged` overlay still commits a token of files that the disk did not change.
+- **`tx discard`** ends the overlay and drops its texts; with `paths`, only those files leave it. **`tx status`** names
+  its state and its files. A name in `paths` that the overlay does not hold is refused.
+
+**All agents of one session share one overlay** (a session and its subagents have one key). Each agent passes `paths`
+with its own files to `tx check` and `tx discard`, so that it does not commit or drop the text of another agent.
 
 ### Worktrees
 
@@ -195,7 +204,8 @@ After a commit, the files are reported as the agent's edit (the same record that
 cockpit shows them.
 
 The same ops are open to you from a terminal: `drgnx change edit|patch|replace|rename|imports|signature|move --session KEY FILE` and
-`drgnx tx check|commit|discard|rebase|status --session KEY` (the methods `change/edit`, `change/patch`,
+`drgnx tx check|commit|discard|rebase|status --session KEY` (`--path FILE`, more than once, for `check` and `discard`;
+the methods `change/edit`, `change/patch`,
 `change/replace`, `change/rename`, `change/imports`, `change/signature`,
 `change/move`, `tx/check`,
 `tx/commit`, `tx/discard`, `tx/rebase`, `tx/status`, user class).

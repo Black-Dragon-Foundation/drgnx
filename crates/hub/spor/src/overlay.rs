@@ -3,7 +3,7 @@
 //! [`StreamEvent::Overlay`]); its state is one row of `overlay`, written only by [`crate::transition`]. [`step`] is the one
 //! table of which event moves which state.
 //!
-//! A restart keeps every state but `Ended` as the row says; `Checked`'s token stays valid while the overlay's hash equals it.
+//! A restart keeps every state but `Ended` as the row says; a token stays valid while the hash of its files equals it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -17,33 +17,47 @@ use crate::db;
 use crate::store::Store;
 use crate::stream_state::StreamEvent;
 
+/// What one check saw, which its token names: when (ms) and the files it judged. The token writes exactly those files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    pub at: u64,
+    pub paths: BTreeSet<String>,
+}
+
+/// The tokens that count: a change or a release of a file drops each one that names it.
+pub type Tokens = BTreeMap<String, Checked>;
+
 /// The state of one overlay. BASE is, for each path the overlay touched, the hash of the disk's text when it was first touched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OverlayState {
     /// Made, with no change in it.
     Empty,
-    /// Changes are in it (CHANGES calls changed it).
+    /// Changes are in it (CHANGES calls changed it), and no token names every file.
     Open {
         changes: u32,
         base: BTreeMap<String, String>,
+        tokens: Tokens,
     },
-    /// `check` saw it: TOKEN is the overlay's hash then, AT the wall-clock time of the check (ms; an integer, so the events keep `Eq`).
+    /// One token names every file: `check` saw the overlay as it is.
     Checked {
-        token: String,
-        at: u64,
         base: BTreeMap<String, String>,
+        tokens: Tokens,
     },
-    /// A commit of the texts of TOKEN is writing the files: no change goes in until it ends. It ends by `Committed`,
-    /// `CommitFailed` or `DiskDiffers`; a restart of the hub makes it `Open`.
+    /// A commit of the files of TOKEN is writing them: no change goes in until it ends. It ends by `Committed`,
+    /// `Released`, `CommitFailed` or `DiskDiffers`, or a restart of the hub. DIVERGED: the files that differed when it
+    /// began, none of them its own.
     Committing {
         token: String,
-        at: u64,
         base: BTreeMap<String, String>,
+        tokens: Tokens,
+        diverged: Vec<String>,
     },
-    /// The disk's text of FILES is not the text the overlay was made on: a `commit` refuses, a `rebase` or a `discard` goes on.
+    /// The disk's text of FILES is not the text the overlay was made on: a `commit` of one of them refuses, a `rebase`
+    /// or a `discard` goes on.
     Diverged {
         files: Vec<String>,
         base: BTreeMap<String, String>,
+        tokens: Tokens,
     },
     /// The overlay is over.
     Ended { why: EndWhy },
@@ -66,10 +80,11 @@ pub enum OverlayEvent {
     Changed {
         paths: Vec<(String, String)>,
     },
-    /// `check` saw the overlay and gave TOKEN, at AT.
+    /// `check` saw the files PATHS and gave TOKEN, at AT.
     Checked {
         token: String,
         at: u64,
+        paths: Vec<String>,
     },
     /// The disk's text of FILES is not what the overlay was made on.
     DiskDiffers {
@@ -79,15 +94,19 @@ pub enum OverlayEvent {
     Rebased {
         base: BTreeMap<String, String>,
     },
-    /// A commit of the texts that `check` gave TOKEN begins.
+    /// A commit of the files of TOKEN begins.
     CommitStarted {
         token: String,
     },
-    /// The commit wrote nothing, or not all: the overlay is as `check` saw it.
+    /// The commit wrote nothing, or not all.
     CommitFailed,
-    /// The files were written (COMMIT is the git commit, when there is one).
+    /// Every file of the overlay was written (COMMIT is the git commit, when there is one).
     Committed {
         commit: Option<String>,
+    },
+    /// PATHS left the overlay, which keeps its other files: a commit wrote them, or a discard dropped them.
+    Released {
+        paths: Vec<String>,
     },
     Discarded,
     /// The session that owns it ended. The overlay stays until `commit` or `discard`.
@@ -138,27 +157,36 @@ impl OverlayEvent {
             OverlayEvent::CommitStarted { .. } => "commit-started",
             OverlayEvent::CommitFailed => "commit-failed",
             OverlayEvent::Committed { .. } => "committed",
+            OverlayEvent::Released { .. } => "released",
             OverlayEvent::Discarded => "discarded",
             OverlayEvent::SessionGone => "session-gone",
             OverlayEvent::Restart => "restart",
         }
     }
 }
-
 /// The state `ev` moves `s` to. A state that does not take the event is a refusal that changes nothing.
 pub fn step(s: &OverlayState, ev: &OverlayEvent) -> Result<OverlayState, Refused> {
     let refused = || Refused {
         state: s.word(),
         event: ev.word(),
     };
-    // a restart changes nothing, but a commit that it cut off: the files may be written in part, so the overlay is open
-    // again and a new `check` reads the disk
+    // a restart changes nothing, but a commit that it cut off: its files may be written in part, so no token that
+    // names one of them counts, and a new `check` reads the disk
     if matches!(ev, OverlayEvent::Restart) {
         return Ok(match s {
-            OverlayState::Committing { base, .. } => OverlayState::Open {
-                changes: base.len().max(1) as u32,
-                base: base.clone(),
-            },
+            OverlayState::Committing {
+                token,
+                base,
+                tokens,
+                diverged,
+            } => {
+                let cut: Vec<&String> = tokens
+                    .get(token)
+                    .map(|c| c.paths.iter().collect())
+                    .unwrap_or_default();
+                let kept = without(tokens, &cut);
+                settle(count(base), base.clone(), kept, diverged.clone())
+            }
             _ => s.clone(),
         });
     }
@@ -168,6 +196,7 @@ pub fn step(s: &OverlayState, ev: &OverlayEvent) -> Result<OverlayState, Refused
             OverlayEvent::Changed { paths } if !paths.is_empty() => Ok(OverlayState::Open {
                 changes: 1,
                 base: paths.iter().cloned().collect(),
+                tokens: Tokens::new(),
             }),
             OverlayEvent::SessionGone => Ok(OverlayState::Empty),
             OverlayEvent::Discarded => Ok(OverlayState::Ended {
@@ -175,97 +204,194 @@ pub fn step(s: &OverlayState, ev: &OverlayEvent) -> Result<OverlayState, Refused
             }),
             _ => Err(refused()),
         },
-        OverlayState::Open { changes, base } => match ev {
-            OverlayEvent::Changed { paths } if !paths.is_empty() => Ok(OverlayState::Open {
-                changes: changes + 1,
-                base: first_touch(base, paths),
-            }),
-            OverlayEvent::Checked { token, at } => Ok(OverlayState::Checked {
-                token: token.clone(),
-                at: *at,
-                base: base.clone(),
-            }),
-            OverlayEvent::DiskDiffers { files } if !files.is_empty() => {
-                Ok(OverlayState::Diverged {
-                    files: files.clone(),
-                    base: base.clone(),
-                })
-            }
-            OverlayEvent::Rebased { base } => Ok(OverlayState::Open {
-                changes: *changes,
-                base: base.clone(),
-            }),
-            _ => common(s, ev, refused),
-        },
-        OverlayState::Checked { base, .. } => match ev {
-            OverlayEvent::Changed { paths } if !paths.is_empty() => Ok(OverlayState::Open {
-                changes: base.len().max(1) as u32 + 1,
-                base: first_touch(base, paths),
-            }),
-            OverlayEvent::Checked { token, at } => Ok(OverlayState::Checked {
-                token: token.clone(),
-                at: *at,
-                base: base.clone(),
-            }),
-            OverlayEvent::DiskDiffers { files } if !files.is_empty() => {
-                Ok(OverlayState::Diverged {
-                    files: files.clone(),
-                    base: base.clone(),
-                })
-            }
-            OverlayEvent::Rebased { base } => Ok(OverlayState::Open {
-                changes: base.len().max(1) as u32,
-                base: base.clone(),
-            }),
-            OverlayEvent::CommitStarted { token: of } => match s {
-                OverlayState::Checked { token, at, base } if of == token => {
-                    Ok(OverlayState::Committing {
-                        token: token.clone(),
-                        at: *at,
-                        base: base.clone(),
-                    })
-                }
-                _ => Err(refused()),
-            },
-            _ => common(s, ev, refused),
-        },
-        OverlayState::Committing { token, at, base } => match ev {
+        OverlayState::Open {
+            changes,
+            base,
+            tokens,
+        } => live(s, ev, *changes, base, tokens, &[], refused),
+        OverlayState::Checked { base, tokens } => {
+            live(s, ev, count(base), base, tokens, &[], refused)
+        }
+        OverlayState::Diverged {
+            files,
+            base,
+            tokens,
+        } => live(s, ev, count(base), base, tokens, files, refused),
+        OverlayState::Committing {
+            base,
+            tokens,
+            diverged,
+            ..
+        } => match ev {
             OverlayEvent::Committed { commit } => Ok(OverlayState::Ended {
                 why: EndWhy::Committed {
                     commit: commit.clone(),
                 },
             }),
-            OverlayEvent::CommitFailed => Ok(OverlayState::Checked {
-                token: token.clone(),
-                at: *at,
-                base: base.clone(),
-            }),
+            OverlayEvent::CommitFailed => Ok(settle(
+                count(base),
+                base.clone(),
+                tokens.clone(),
+                diverged.clone(),
+            )),
             OverlayEvent::DiskDiffers { files } if !files.is_empty() => {
                 Ok(OverlayState::Diverged {
-                    files: files.clone(),
+                    files: union(diverged, files),
                     base: base.clone(),
+                    tokens: tokens.clone(),
                 })
             }
-            _ => common(s, ev, refused),
-        },
-        OverlayState::Diverged { files: held, base } => match ev {
-            OverlayEvent::Changed { paths } if !paths.is_empty() => Ok(OverlayState::Diverged {
-                files: held.clone(),
-                base: first_touch(base, paths),
-            }),
-            OverlayEvent::DiskDiffers { files } if !files.is_empty() => {
-                Ok(OverlayState::Diverged {
-                    files: files.clone(),
-                    base: base.clone(),
-                })
+            OverlayEvent::Released { paths } => {
+                released(paths, count(base), base, tokens, diverged).ok_or_else(refused)
             }
-            OverlayEvent::Rebased { base } => Ok(OverlayState::Open {
-                changes: base.len().max(1) as u32,
-                base: base.clone(),
-            }),
             _ => common(s, ev, refused),
         },
     }
+}
+
+/// The events of a state with files that no commit is writing: CHANGES calls, the BASE, the TOKENS and the files that
+/// have DIVERGED.
+fn live(
+    s: &OverlayState,
+    ev: &OverlayEvent,
+    changes: u32,
+    base: &BTreeMap<String, String>,
+    tokens: &Tokens,
+    diverged: &[String],
+    refused: impl Fn() -> Refused,
+) -> Result<OverlayState, Refused> {
+    match ev {
+        OverlayEvent::Changed { paths } if !paths.is_empty() => {
+            let changed: Vec<&String> = paths.iter().map(|(p, _)| p).collect();
+            let (base, tokens) = (first_touch(base, paths), without(tokens, &changed));
+            Ok(if diverged.is_empty() {
+                OverlayState::Open {
+                    changes: changes + 1,
+                    base,
+                    tokens,
+                }
+            } else {
+                OverlayState::Diverged {
+                    files: diverged.to_vec(),
+                    base,
+                    tokens,
+                }
+            })
+        }
+        OverlayEvent::Checked { token, at, paths }
+            if !paths.is_empty() && !paths.iter().any(|p| diverged.contains(p)) =>
+        {
+            let mut tokens = tokens.clone();
+            let check = Checked {
+                at: *at,
+                paths: paths.iter().cloned().collect(),
+            };
+            tokens.insert(token.clone(), check);
+            Ok(settle(changes, base.clone(), tokens, diverged.to_vec()))
+        }
+        OverlayEvent::DiskDiffers { files } if !files.is_empty() => Ok(OverlayState::Diverged {
+            files: union(diverged, files),
+            base: base.clone(),
+            tokens: tokens.clone(),
+        }),
+        OverlayEvent::Rebased { base: now } => {
+            // a file that was applied again, or left, is not what a check saw
+            let moved: Vec<&String> = base
+                .iter()
+                .filter(|(p, h)| now.get(*p) != Some(h))
+                .map(|(p, _)| p)
+                .collect();
+            Ok(settle(
+                changes,
+                now.clone(),
+                without(tokens, &moved),
+                Vec::new(),
+            ))
+        }
+        OverlayEvent::Released { paths } => {
+            released(paths, changes, base, tokens, diverged).ok_or_else(refused)
+        }
+        OverlayEvent::CommitStarted { token } => match tokens.get(token) {
+            Some(c) if !diverged.iter().any(|f| c.paths.contains(f)) => {
+                Ok(OverlayState::Committing {
+                    token: token.clone(),
+                    base: base.clone(),
+                    tokens: tokens.clone(),
+                    diverged: diverged.to_vec(),
+                })
+            }
+            _ => Err(refused()),
+        },
+        _ => common(s, ev, refused),
+    }
+}
+
+/// The state without the files PATHS; none when PATHS is empty or no file would be left (that is the end of the
+/// overlay, which `Committed` and `Discarded` say).
+fn released(
+    paths: &[String],
+    changes: u32,
+    base: &BTreeMap<String, String>,
+    tokens: &Tokens,
+    diverged: &[String],
+) -> Option<OverlayState> {
+    let mut base = base.clone();
+    base.retain(|p, _| !paths.contains(p));
+    if paths.is_empty() || base.is_empty() {
+        return None;
+    }
+    let gone: Vec<&String> = paths.iter().collect();
+    let diverged = diverged
+        .iter()
+        .filter(|f| !paths.contains(f))
+        .cloned()
+        .collect();
+    Some(settle(changes, base, without(tokens, &gone), diverged))
+}
+
+/// The state of the files that stay: diverged while one differs, checked when one token names every file, else open.
+fn settle(
+    changes: u32,
+    base: BTreeMap<String, String>,
+    tokens: Tokens,
+    diverged: Vec<String>,
+) -> OverlayState {
+    if !diverged.is_empty() {
+        OverlayState::Diverged {
+            files: diverged,
+            base,
+            tokens,
+        }
+    } else if tokens
+        .values()
+        .any(|c| base.keys().all(|p| c.paths.contains(p)))
+    {
+        OverlayState::Checked { base, tokens }
+    } else {
+        OverlayState::Open {
+            changes,
+            base,
+            tokens,
+        }
+    }
+}
+
+/// TOKENS without each one that names a file of PATHS.
+fn without(tokens: &Tokens, paths: &[&String]) -> Tokens {
+    tokens
+        .iter()
+        .filter(|(_, c)| !paths.iter().any(|p| c.paths.contains(*p)))
+        .map(|(t, c)| (t.clone(), c.clone()))
+        .collect()
+}
+
+fn union(a: &[String], b: &[String]) -> Vec<String> {
+    let all: BTreeSet<&String> = a.iter().chain(b).collect();
+    all.into_iter().cloned().collect()
+}
+
+fn count(base: &BTreeMap<String, String>) -> u32 {
+    base.len().max(1) as u32
 }
 
 /// The events of every state that is not over: the end of its session changes nothing, a discard ends it.
@@ -329,21 +455,35 @@ fn hash_text(t: &str) -> String {
 
 /// The row's `data` for STATE, and its word.
 pub(crate) fn to_json(s: &OverlayState) -> Value {
-    let base = |b: &BTreeMap<String, String>| json!(b);
+    let tokens = |t: &Tokens| -> Value {
+        t.iter()
+            .map(|(token, c)| (token.clone(), json!({ "at": c.at, "paths": c.paths })))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    };
     match s {
         OverlayState::Empty => json!({ "s": "empty" }),
-        OverlayState::Open { changes, base: b } => {
-            json!({ "s": "open", "changes": changes, "base": base(b) })
+        OverlayState::Open {
+            changes,
+            base,
+            tokens: t,
+        } => json!({ "s": "open", "changes": changes, "base": base, "tokens": tokens(t) }),
+        OverlayState::Checked { base, tokens: t } => {
+            json!({ "s": "checked", "base": base, "tokens": tokens(t) })
         }
-        OverlayState::Checked { token, at, base: b } => {
-            json!({ "s": "checked", "token": token, "at": at, "base": base(b) })
-        }
-        OverlayState::Committing { token, at, base: b } => {
-            json!({ "s": "committing", "token": token, "at": at, "base": base(b) })
-        }
-        OverlayState::Diverged { files, base: b } => {
-            json!({ "s": "diverged", "files": files, "base": base(b) })
-        }
+        OverlayState::Committing {
+            token,
+            base,
+            tokens: t,
+            diverged,
+        } => json!({
+            "s": "committing", "token": token, "base": base, "tokens": tokens(t), "diverged": diverged
+        }),
+        OverlayState::Diverged {
+            files,
+            base,
+            tokens: t,
+        } => json!({ "s": "diverged", "files": files, "base": base, "tokens": tokens(t) }),
         OverlayState::Ended { why } => match why {
             EndWhy::Committed { commit } => {
                 json!({ "s": "ended", "why": "committed", "commit": commit })
@@ -351,6 +491,37 @@ pub(crate) fn to_json(s: &OverlayState) -> Value {
             EndWhy::Discarded => json!({ "s": "ended", "why": "discarded" }),
         },
     }
+}
+
+fn words(v: &Value) -> Option<Vec<String>> {
+    v.as_array()?
+        .iter()
+        .map(|f| f.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The tokens of the row V over BASE. A row of a version that kept one `token` and no `tokens` (`checked`, `committing`)
+/// has that token for every file of BASE; any other row without `tokens` has none.
+fn tokens_of(v: &Value, base: &BTreeMap<String, String>) -> Option<Tokens> {
+    if let Some(map) = v.get("tokens") {
+        return map
+            .as_object()?
+            .iter()
+            .map(|(token, c)| {
+                let at = c.get("at")?.as_u64()?;
+                let paths = words(c.get("paths")?)?.into_iter().collect();
+                Some((token.clone(), Checked { at, paths }))
+            })
+            .collect();
+    }
+    let Some(token) = v.get("token") else {
+        return Some(Tokens::new());
+    };
+    let check = Checked {
+        at: v.get("at")?.as_u64()?,
+        paths: base.keys().cloned().collect(),
+    };
+    Some(Tokens::from([(token.as_str()?.to_owned(), check)]))
 }
 
 fn from_value(v: &Value) -> Option<OverlayState> {
@@ -361,31 +532,42 @@ fn from_value(v: &Value) -> Option<OverlayState> {
             .map(|(k, h)| Some((k.clone(), h.as_str()?.to_owned())))
             .collect()
     };
+    let held = |v: &Value| -> Option<(BTreeMap<String, String>, Tokens)> {
+        let base = base(v)?;
+        let tokens = tokens_of(v, &base)?;
+        Some((base, tokens))
+    };
     Some(match v.get("s")?.as_str()? {
         "empty" => OverlayState::Empty,
-        "open" => OverlayState::Open {
-            changes: u32::try_from(v.get("changes")?.as_u64()?).ok()?,
-            base: base(v)?,
-        },
-        "checked" => OverlayState::Checked {
-            token: v.get("token")?.as_str()?.to_owned(),
-            at: v.get("at")?.as_u64()?,
-            base: base(v)?,
-        },
-        "committing" => OverlayState::Committing {
-            token: v.get("token")?.as_str()?.to_owned(),
-            at: v.get("at")?.as_u64()?,
-            base: base(v)?,
-        },
-        "diverged" => OverlayState::Diverged {
-            files: v
-                .get("files")?
-                .as_array()?
-                .iter()
-                .map(|f| f.as_str().map(str::to_owned))
-                .collect::<Option<_>>()?,
-            base: base(v)?,
-        },
+        "open" => {
+            let (base, tokens) = held(v)?;
+            OverlayState::Open {
+                changes: u32::try_from(v.get("changes")?.as_u64()?).ok()?,
+                base,
+                tokens,
+            }
+        }
+        "checked" => {
+            let (base, tokens) = held(v)?;
+            OverlayState::Checked { base, tokens }
+        }
+        "committing" => {
+            let (base, tokens) = held(v)?;
+            OverlayState::Committing {
+                token: v.get("token")?.as_str()?.to_owned(),
+                base,
+                tokens,
+                diverged: v.get("diverged").map_or(Some(Vec::new()), words)?,
+            }
+        }
+        "diverged" => {
+            let (base, tokens) = held(v)?;
+            OverlayState::Diverged {
+                files: words(v.get("files")?)?,
+                base,
+                tokens,
+            }
+        }
         "ended" => OverlayState::Ended {
             why: match v.get("why")?.as_str()? {
                 "committed" => EndWhy::Committed {

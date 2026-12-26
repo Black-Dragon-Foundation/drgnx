@@ -8,7 +8,10 @@ description: How to change files: drgnx's `change` tool for many places, your Re
 ## Several places or files: one `change` call
 
 A change goes into your overlay, not to the disk. `tx op=check` shows the problems on the changed lines and gives a
-token; `tx op=commit args={token}` writes the files. `tx op=discard` drops them.
+token; `tx op=commit args={token}` writes the files that the check saw. `tx op=discard` drops them.
+
+All agents of one session (you and your subagents) share one overlay. So pass `args={paths: [...]}` with your own
+files to `tx op=check` and `tx op=discard`: then your commit writes only your files, and you drop only your text.
 
 | You want | Use |
 |---|---|

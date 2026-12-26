@@ -72,6 +72,10 @@ pub struct WorkbenchParams {
     /// `tx/commit`: the message of the git commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// `tx/check`, `tx/discard`: the files of the overlay that the call is about (all of them without it). `tx/commit`
+    /// writes the files of its token; when this is given there it names the same files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
 }
 
 /// The arguments of one op of the tools `change` and `tx`: keys of [`WorkbenchParams`], and `worktree`.
@@ -116,9 +120,9 @@ pub const OP_ARGS: &[OpArgs] = &[
         &["include", "skip"],
     ),
     takes("change", "move", &["def", "to"], &["include", "skip"]),
-    takes("tx", "check", &[], &[]),
-    takes("tx", "commit", &["token"], &["message"]),
-    takes("tx", "discard", &[], &[]),
+    takes("tx", "check", &[], &["paths"]),
+    takes("tx", "commit", &["token"], &["message", "paths"]),
+    takes("tx", "discard", &[], &["paths"]),
     takes("tx", "rebase", &[], &[]),
     takes("tx", "status", &[], &[]),
 ];

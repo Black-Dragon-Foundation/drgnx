@@ -18,55 +18,192 @@ fn changed(path: &str, hash: &str) -> OverlayEvent {
     }
 }
 
+fn checked(token: &str, paths: &[&str]) -> OverlayEvent {
+    OverlayEvent::Checked {
+        token: token.into(),
+        at: 5,
+        paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+    }
+}
+
+fn tokens(of: &[(&str, &[&str])]) -> Tokens {
+    of.iter()
+        .map(|(t, paths)| {
+            let paths = paths.iter().map(|p| (*p).to_owned()).collect();
+            ((*t).to_owned(), Checked { at: 5, paths })
+        })
+        .collect()
+}
+
+fn start(token: &str) -> OverlayEvent {
+    OverlayEvent::CommitStarted {
+        token: token.into(),
+    }
+}
+
+fn released(paths: &[&str]) -> OverlayEvent {
+    OverlayEvent::Released {
+        paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+    }
+}
+
+fn differs(path: &str) -> OverlayEvent {
+    OverlayEvent::DiskDiffers {
+        files: vec![path.into()],
+    }
+}
+
+fn run(events: &[OverlayEvent]) -> OverlayState {
+    events
+        .iter()
+        .fold(OverlayState::Empty, |s, ev| step(&s, ev).unwrap())
+}
+
 #[test]
 fn a_change_after_check_makes_the_token_stale() {
-    let s = step(&OverlayState::Empty, &changed("a.rs", "h1")).unwrap();
+    let s = run(&[changed("a.rs", "h1")]);
     assert_eq!(
         s,
         OverlayState::Open {
             changes: 1,
-            base: base(&[("a.rs", "h1")])
+            base: base(&[("a.rs", "h1")]),
+            tokens: Tokens::new(),
         }
     );
-    let s = step(
-        &s,
-        &OverlayEvent::Checked {
-            token: "t1".into(),
-            at: 5,
-        },
-    )
-    .unwrap();
+    let s = step(&s, &checked("t1", &["a.rs"])).unwrap();
     assert_eq!(
         s,
         OverlayState::Checked {
-            token: "t1".into(),
-            at: 5,
-            base: base(&[("a.rs", "h1")])
+            base: base(&[("a.rs", "h1")]),
+            tokens: tokens(&[("t1", &["a.rs"])]),
         }
     );
-    // a change moves it back to open, with the disk hash of the first touch kept
+    // a change moves it back to open and drops the token, with the disk hash of the first touch kept
     let s = step(&s, &changed("a.rs", "h-later")).unwrap();
     assert_eq!(
         s,
         OverlayState::Open {
             changes: 2,
-            base: base(&[("a.rs", "h1")])
+            base: base(&[("a.rs", "h1")]),
+            tokens: Tokens::new(),
         }
     );
-    // a second path is added to the base
-    let s = step(&s, &changed("b.rs", "h2")).unwrap();
+    assert!(step(&s, &start("t1")).is_err());
+}
+
+/// A token names its files: a change of another file does not drop it, and its commit releases only its files.
+#[test]
+fn a_change_of_another_file_keeps_the_token() {
+    let s = run(&[
+        changed("a.rs", "h1"),
+        checked("ta", &["a.rs"]),
+        changed("b.rs", "h2"),
+    ]);
     assert_eq!(
         s,
         OverlayState::Open {
-            changes: 3,
-            base: base(&[("a.rs", "h1"), ("b.rs", "h2")])
+            changes: 2,
+            base: base(&[("a.rs", "h1"), ("b.rs", "h2")]),
+            tokens: tokens(&[("ta", &["a.rs"])]),
         }
     );
+    let writing = step(&s, &start("ta")).unwrap();
+    assert_eq!(
+        step(&writing, &released(&["a.rs"])).unwrap(),
+        OverlayState::Open {
+            changes: 2,
+            base: base(&[("b.rs", "h2")]),
+            tokens: Tokens::new(),
+        }
+    );
+    // the same file changed: the token is gone
+    let s = step(&s, &changed("a.rs", "h1")).unwrap();
+    assert!(step(&s, &start("ta")).is_err());
+}
+
+/// A commit of a part that fails leaves the word that is true: the whole overlay was not checked.
+#[test]
+fn a_failed_commit_of_a_part_goes_back_to_open() {
+    let open = run(&[
+        changed("a.rs", "h1"),
+        changed("b.rs", "h2"),
+        checked("ta", &["a.rs"]),
+    ]);
+    assert_eq!(open.word(), "open");
+    let writing = step(&open, &start("ta")).unwrap();
+    assert_eq!(step(&writing, &OverlayEvent::CommitFailed).unwrap(), open);
+    // a restart in the middle: the files of the cut commit can be written in part, so their tokens are gone
+    let after = step(&writing, &OverlayEvent::Restart).unwrap();
+    assert_eq!(after.word(), "open");
+    assert!(step(&after, &start("ta")).is_err());
+}
+
+/// The disk changed under one file: the files of another token are still committed, and the state stays diverged.
+#[test]
+fn a_diverged_file_does_not_stop_the_commit_of_other_files() {
+    let s = run(&[
+        changed("a.rs", "h1"),
+        changed("b.rs", "h2"),
+        checked("ta", &["a.rs"]),
+        checked("tb", &["b.rs"]),
+        differs("a.rs"),
+    ]);
+    assert_eq!(s.word(), "diverged");
+    assert!(step(&s, &start("ta")).is_err());
+    let writing = step(&s, &start("tb")).unwrap();
+    assert!(step(&writing, &changed("a.rs", "h")).is_err());
+    assert_eq!(
+        step(&writing, &released(&["b.rs"])).unwrap(),
+        OverlayState::Diverged {
+            files: vec!["a.rs".into()],
+            base: base(&[("a.rs", "h1")]),
+            tokens: tokens(&[("ta", &["a.rs"])]),
+        }
+    );
+    assert_eq!(step(&writing, &OverlayEvent::CommitFailed).unwrap(), s);
+}
+
+/// Two checks of two parts, and two commits one after the other.
+#[test]
+fn two_checks_give_two_commits() {
+    let s = run(&[
+        changed("a.rs", "h1"),
+        changed("b.rs", "h2"),
+        checked("ta", &["a.rs"]),
+        checked("tb", &["b.rs"]),
+        start("ta"),
+        released(&["a.rs"]),
+    ]);
+    // the one file that is left has its token, which names every file
+    assert_eq!(s.word(), "checked");
+    let writing = step(&s, &start("tb")).unwrap();
+    let done = OverlayEvent::Committed { commit: None };
+    assert_eq!(step(&writing, &done).unwrap().word(), "ended");
+}
+
+#[test]
+fn a_discard_of_a_part_keeps_the_rest() {
+    let s = run(&[
+        changed("a.rs", "h1"),
+        changed("b.rs", "h2"),
+        differs("a.rs"),
+    ]);
+    assert_eq!(
+        step(&s, &released(&["a.rs"])).unwrap(),
+        OverlayState::Open {
+            changes: 2,
+            base: base(&[("b.rs", "h2")]),
+            tokens: Tokens::new(),
+        }
+    );
+    // a release of every file is no release: `discarded` or `committed` says that
+    assert!(step(&s, &released(&["a.rs", "b.rs"])).is_err());
+    assert!(step(&s, &released(&[])).is_err());
 }
 
 #[test]
 fn the_end_of_the_session_keeps_the_overlay_and_its_state() {
-    let open = step(&OverlayState::Empty, &changed("a.rs", "h1")).unwrap();
+    let open = run(&[changed("a.rs", "h1")]);
     assert_eq!(step(&open, &OverlayEvent::SessionGone).unwrap(), open);
     let ended = step(&open, &OverlayEvent::Discarded).unwrap();
     assert!(step(&ended, &OverlayEvent::SessionGone).is_err());
@@ -74,7 +211,7 @@ fn the_end_of_the_session_keeps_the_overlay_and_its_state() {
 
 #[test]
 fn a_commit_needs_a_check_and_ends_the_overlay_for_good() {
-    let open = step(&OverlayState::Empty, &changed("a.rs", "h1")).unwrap();
+    let open = run(&[changed("a.rs", "h1")]);
     let commit = OverlayEvent::Committed {
         commit: Some("abc".into()),
     };
@@ -85,31 +222,21 @@ fn a_commit_needs_a_check_and_ends_the_overlay_for_good() {
             event: "committed"
         })
     );
-    let checked = step(
-        &open,
-        &OverlayEvent::Checked {
-            token: "t".into(),
-            at: 1,
-        },
-    )
-    .unwrap();
+    let done = step(&open, &checked("t", &["a.rs"])).unwrap();
     // the commit begins only from the check's own token, and takes no change while it writes
-    let start = |t: &str| OverlayEvent::CommitStarted { token: t.into() };
-    assert!(step(&checked, &start("other")).is_err());
-    assert!(step(&checked, &commit).is_err());
-    let writing = step(&checked, &start("t")).unwrap();
+    assert!(step(&done, &start("other")).is_err());
+    assert!(step(&done, &commit).is_err());
+    let writing = step(&done, &start("t")).unwrap();
     assert!(step(&writing, &changed("a.rs", "h")).is_err());
     assert!(step(&writing, &start("t")).is_err());
-    assert_eq!(
-        step(&writing, &OverlayEvent::CommitFailed).unwrap(),
-        checked
-    );
+    assert_eq!(step(&writing, &OverlayEvent::CommitFailed).unwrap(), done);
     // a restart in the middle: open again, so a new check reads the disk
     assert_eq!(
         step(&writing, &OverlayEvent::Restart).unwrap(),
         OverlayState::Open {
             changes: 1,
-            base: base(&[("a.rs", "h1")])
+            base: base(&[("a.rs", "h1")]),
+            tokens: Tokens::new(),
         }
     );
     let ended = step(&writing, &commit).unwrap();
@@ -134,23 +261,19 @@ fn a_commit_needs_a_check_and_ends_the_overlay_for_good() {
 
 #[test]
 fn a_disk_that_differs_diverges_the_overlay_and_a_rebase_opens_it_again() {
-    let open = step(&OverlayState::Empty, &changed("a.rs", "h1")).unwrap();
-    let diverged = step(
-        &open,
-        &OverlayEvent::DiskDiffers {
-            files: vec!["a.rs".into()],
-        },
-    )
-    .unwrap();
+    let open = run(&[changed("a.rs", "h1")]);
+    let diverged = step(&open, &differs("a.rs")).unwrap();
     assert_eq!(
         diverged,
         OverlayState::Diverged {
             files: vec!["a.rs".into()],
-            base: base(&[("a.rs", "h1")])
+            base: base(&[("a.rs", "h1")]),
+            tokens: Tokens::new(),
         }
     );
-    // a diverged overlay is not committed
+    // a diverged overlay is not committed, and no check of the diverged file counts
     assert!(step(&diverged, &OverlayEvent::Committed { commit: None }).is_err());
+    assert!(step(&diverged, &checked("t", &["a.rs"])).is_err());
     // the files must be named: a state with a reason
     assert!(step(&open, &OverlayEvent::DiskDiffers { files: Vec::new() }).is_err());
     let rebased = step(
@@ -164,7 +287,8 @@ fn a_disk_that_differs_diverges_the_overlay_and_a_rebase_opens_it_again() {
         rebased,
         OverlayState::Open {
             changes: 1,
-            base: base(&[("a.rs", "h9")])
+            base: base(&[("a.rs", "h9")]),
+            tokens: Tokens::new(),
         }
     );
     // a discard goes from every state
@@ -213,26 +337,35 @@ fn the_overlay_hash_is_of_the_paths_and_their_texts_and_nothing_else() {
 
 #[test]
 fn a_state_reads_back_as_it_was_written() {
-    let open = OverlayState::Open {
-        changes: 2,
-        base: base(&[("a.rs", "h1")]),
+    let held = || (base(&[("a.rs", "h1")]), tokens(&[("t", &["a.rs"])]));
+    let open = {
+        let (base, tokens) = held();
+        OverlayState::Open {
+            changes: 2,
+            base,
+            tokens,
+        }
     };
+    let (checked_base, checked_tokens) = held();
+    let (diverged_base, diverged_tokens) = held();
+    let (writing_base, writing_tokens) = held();
     for s in [
         OverlayState::Empty,
         open,
         OverlayState::Checked {
-            token: "t".into(),
-            at: 2,
-            base: base(&[("a.rs", "h1")]),
+            base: checked_base,
+            tokens: checked_tokens,
         },
         OverlayState::Diverged {
             files: vec!["a.rs".into()],
-            base: base(&[("a.rs", "h1")]),
+            base: diverged_base,
+            tokens: diverged_tokens,
         },
         OverlayState::Committing {
             token: "t".into(),
-            at: 2,
-            base: base(&[("a.rs", "h1")]),
+            base: writing_base,
+            tokens: writing_tokens,
+            diverged: vec!["b.rs".into()],
         },
         OverlayState::Ended {
             why: EndWhy::Committed { commit: None },
@@ -246,18 +379,58 @@ fn a_state_reads_back_as_it_was_written() {
     assert!(from_json("{\"s\":\"nope\"}").is_err());
 }
 
+/// The rows of the installed version have one `token` and no `tokens`: that token is the one of every file of the base.
+#[test]
+fn a_row_of_the_version_with_one_token_reads() {
+    let at_five = |paths: &[&str]| tokens(&[("t", paths)]);
+    assert_eq!(
+        from_json(r#"{"s":"checked","token":"t","at":5,"base":{"a.rs":"h1","b.rs":"h2"}}"#)
+            .unwrap(),
+        OverlayState::Checked {
+            base: base(&[("a.rs", "h1"), ("b.rs", "h2")]),
+            tokens: at_five(&["a.rs", "b.rs"]),
+        }
+    );
+    let writing =
+        from_json(r#"{"s":"committing","token":"t","at":5,"base":{"a.rs":"h1"}}"#).unwrap();
+    assert_eq!(
+        writing,
+        OverlayState::Committing {
+            token: "t".into(),
+            base: base(&[("a.rs", "h1")]),
+            tokens: at_five(&["a.rs"]),
+            diverged: Vec::new(),
+        }
+    );
+    assert_eq!(
+        step(&writing, &OverlayEvent::Restart).unwrap().word(),
+        "open"
+    );
+    assert_eq!(
+        from_json(r#"{"s":"open","changes":1,"base":{"a.rs":"h1"}}"#).unwrap(),
+        run(&[changed("a.rs", "h1")])
+    );
+    assert_eq!(
+        from_json(r#"{"s":"diverged","files":["a.rs"],"base":{"a.rs":"h1"}}"#)
+            .unwrap()
+            .word(),
+        "diverged"
+    );
+}
+
 fn event() -> impl Strategy<Value = OverlayEvent> {
     let path = prop::sample::select(vec!["a.rs", "b.rs"]);
+    let part = prop::sample::select(vec![vec!["a.rs"], vec!["b.rs"], vec!["a.rs", "b.rs"]]);
+    let token = prop::sample::select(vec!["t1", "t2"]);
     prop_oneof![
         4 => (path.clone(), prop::sample::select(vec!["h1", "h2"]))
             .prop_map(|(p, h)| changed(p, h)),
-        3 => prop::sample::select(vec!["t1", "t2"])
-            .prop_map(|t| OverlayEvent::Checked { token: t.into(), at: 1 }),
-        1 => path.clone().prop_map(|p| OverlayEvent::DiskDiffers { files: vec![p.into()] }),
+        3 => (token.clone(), part.clone()).prop_map(|(t, p)| checked(t, &p)),
+        1 => path.clone().prop_map(differs),
         1 => Just(OverlayEvent::Rebased { base: base(&[("a.rs", "h9")]) }),
         2 => Just(OverlayEvent::Committed { commit: None }),
-        3 => prop::sample::select(vec!["t1", "t2"])
-            .prop_map(|t| OverlayEvent::CommitStarted { token: t.into() }),
+        3 => token.prop_map(start),
+        2 => part.prop_map(|p| released(&p)),
         1 => Just(OverlayEvent::CommitFailed),
         1 => Just(OverlayEvent::Discarded),
         2 => Just(OverlayEvent::SessionGone),
@@ -266,9 +439,9 @@ fn event() -> impl Strategy<Value = OverlayEvent> {
 }
 
 proptest! {
-    /// Over any events, restarts included: a refused event changes nothing; a restart changes nothing and is its own repeat; a
-    /// diverged overlay names its files; the end of the session changes no state; the end is final; and a discard ends every
-    /// state that is not over.
+    /// Over any events, restarts included: a refused event changes nothing; a restart changes nothing but a commit that
+    /// it cut off and is its own repeat; a diverged overlay names its files; each token names only files of the overlay;
+    /// the end of the session changes no state; the end is final; and a discard ends every state that is not over.
     #[test]
     fn overlay_property_reasons_ends_stop_and_restart(events in prop::collection::vec(event(), 0..24)) {
         let mut s = OverlayState::Empty;
@@ -280,7 +453,7 @@ proptest! {
             }
             if ev == OverlayEvent::Restart {
                 if matches!(was, OverlayState::Committing { .. }) {
-                    prop_assert_eq!(s.word(), "open");
+                    prop_assert!(s.word() == "open" || s.word() == "diverged" || s.word() == "checked");
                 } else {
                     prop_assert_eq!(&s, &was);
                 }
@@ -288,6 +461,12 @@ proptest! {
             }
             if let OverlayState::Diverged { files, .. } = &s {
                 prop_assert!(!files.is_empty());
+            }
+            if let OverlayState::Open { base, tokens, .. }
+            | OverlayState::Checked { base, tokens }
+            | OverlayState::Diverged { base, tokens, .. } = &s
+            {
+                prop_assert!(tokens.values().all(|t| t.paths.iter().all(|p| base.contains_key(p))), "{s:?}");
             }
             if ev == OverlayEvent::SessionGone {
                 prop_assert_eq!(&s, &was);

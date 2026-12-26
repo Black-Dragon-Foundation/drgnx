@@ -346,11 +346,62 @@ fn edit_in<T>(
     Ok((out, extra))
 }
 
-/// What a commit that has begun works from: the overlay's stream, its files and their base.
-type Started = (StreamId, Vec<Changed>, BTreeMap<String, String>);
+/// What a commit that has begun works from: the overlay's stream, the token's files and their base, and whether they
+/// are every file of the overlay.
+struct Started {
+    stream: StreamId,
+    files: Vec<Changed>,
+    base: BTreeMap<String, String>,
+    every: bool,
+}
 
-/// The start of a commit of TOKEN: the overlay's stream, its files and their base, with the overlay marked as being
-/// committed; a refusal when the token is not the one of the last check.
+/// ONLY, when each name is one of HELD (all of HELD without it); else the refusal that names the others.
+fn named(held: Vec<String>, only: Option<&[String]>) -> villa::Result<Vec<String>> {
+    let Some(only) = only else {
+        return Ok(held);
+    };
+    let unknown: Vec<&str> = only
+        .iter()
+        .filter(|p| !held.contains(p))
+        .map(String::as_str)
+        .collect();
+    if only.is_empty() || !unknown.is_empty() {
+        return Err(villa::Error::invalid(format!(
+            "paths: the overlay does not hold {}",
+            if unknown.is_empty() {
+                "an empty list".to_owned()
+            } else {
+                unknown.join(", ")
+            }
+        )));
+    }
+    Ok(held.into_iter().filter(|p| only.contains(p)).collect())
+}
+
+/// The files that a commit with TOKEN writes in STATE: the ones its check judged.
+fn files_of_token(state: &OverlayState, token: &str) -> Result<Vec<String>, Refusal> {
+    let (tokens, diverged): (_, &[String]) = match state {
+        OverlayState::Open { tokens, .. } | OverlayState::Checked { tokens, .. } => (tokens, &[]),
+        OverlayState::Diverged { tokens, files, .. } => (tokens, files),
+        OverlayState::Committing { .. } => return Err(Refusal::Running),
+        OverlayState::Empty | OverlayState::Ended { .. } => return Err(Refusal::StaleToken),
+    };
+    let Some(check) = tokens.get(token) else {
+        return Err(Refusal::StaleToken);
+    };
+    let differs: Vec<String> = diverged
+        .iter()
+        .filter(|f| check.paths.contains(*f))
+        .cloned()
+        .collect();
+    if !differs.is_empty() {
+        return Err(Refusal::DiskDiffers { files: differs });
+    }
+    Ok(check.paths.iter().cloned().collect())
+}
+
+/// The start of a commit of TOKEN, with the overlay marked as being committed; a refusal when the token is not one of a
+/// check whose files have their texts still.
 fn commit_starts(
     b: &saman::Blocking,
     st: &mut Store,
@@ -361,19 +412,29 @@ fn commit_starts(
         return Ok(Err(Refusal::StaleToken));
     };
     let state = st.overlay_state(s)?;
-    match &state {
-        OverlayState::Checked { token: checked, .. } if checked == token => {}
-        OverlayState::Committing { .. } => return Ok(Err(Refusal::Running)),
-        _ => return Ok(Err(Refusal::StaleToken)),
+    let paths = match files_of_token(&state, token) {
+        Ok(paths) => paths,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let mut files = files_in(b, st, seat)?;
+    let base = base_of(&state);
+    let every = paths.len() == base.len();
+    files.retain(|c| paths.contains(&c.path));
+    if spor::overlay::overlay_hash(&texts_of(&files)) != token {
+        return Ok(Err(Refusal::StaleToken));
     }
-    let files = files_in(b, st, seat)?;
     st.overlay_event(
         s,
         &OverlayEvent::CommitStarted {
             token: token.to_owned(),
         },
     )?;
-    Ok(Ok((s, files, base_of(&state))))
+    Ok(Ok(Started {
+        stream: s,
+        files,
+        base,
+        every,
+    }))
 }
 
 /// Each file that the overlay touched, on the store's thread.
@@ -713,15 +774,22 @@ impl Service {
         .await?
     }
 
-    /// `check` over the overlay of SEAT; its token is kept in the state (`Checked`).
+    /// `check` over the overlay of SEAT, or over the files ONLY of it: it judges the disk with those texts, and its token
+    /// is kept in the state.
     pub async fn overlay_check(
         &self,
         seat: &Seat,
         set: Arc<ParserSet>,
         commands: Commands,
         unsaved: muninn::host::EditorTexts,
+        only: Option<Vec<String>>,
     ) -> villa::Result<Verdict> {
-        let files = self.overlay_files(seat).await?;
+        let mut files = self.overlay_files(seat).await?;
+        let paths = named(
+            files.iter().map(|c| c.path.clone()).collect(),
+            only.as_deref(),
+        )?;
+        files.retain(|c| paths.contains(&c.path));
         let root = seat.root.clone();
         let seen = files.clone();
         let verdict = crate::clock::blocking(move |b| {
@@ -740,7 +808,7 @@ impl Service {
         let (seat, token, at) = (seat.clone(), verdict.token.clone(), now_ms());
         self.call(move |_, st| match find(st, &seat)? {
             Some(s) => st
-                .overlay_event(s, &OverlayEvent::Checked { token, at })
+                .overlay_event(s, &OverlayEvent::Checked { token, at, paths })
                 .map(|_| ()),
             None => Ok(()),
         })
@@ -748,9 +816,19 @@ impl Service {
         Ok(verdict)
     }
 
-    /// Whether `commit` with TOKEN would write the files now: the token of the last check, no unsaved editor text and
-    /// each file on the disk as it was. Nothing is written; a disk that differs makes the overlay `Diverged`, as at a
-    /// commit. It comes before the user is asked, so that no card is raised for a commit that is refused anyway.
+    /// The files that a commit with TOKEN would write, or why it writes nothing.
+    pub(crate) async fn overlay_token_files(
+        &self,
+        seat: &Seat,
+        token: &str,
+    ) -> villa::Result<Result<Vec<String>, Refusal>> {
+        Ok(files_of_token(&self.overlay_state(seat).await?, token))
+    }
+
+    /// Whether `commit` with TOKEN would write the files now: a token of a check whose files have their texts still, no
+    /// unsaved editor text and each file on the disk as it was. Nothing is written; a disk that differs makes the overlay
+    /// `Diverged`, as at a commit. It comes before the user is asked, so that no card is raised for a commit that is
+    /// refused anyway.
     pub(crate) async fn overlay_ready(
         &self,
         seat: &Seat,
@@ -758,12 +836,12 @@ impl Service {
         unsaved: &muninn::host::EditorTexts,
     ) -> villa::Result<Result<(), Refusal>> {
         let state = self.overlay_state(seat).await?;
-        match &state {
-            OverlayState::Checked { token: checked, .. } if checked == token => {}
-            OverlayState::Committing { .. } => return Ok(Err(Refusal::Running)),
-            _ => return Ok(Err(Refusal::StaleToken)),
-        }
-        let files = self.overlay_files(seat).await?;
+        let paths = match files_of_token(&state, token) {
+            Ok(paths) => paths,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let mut files = self.overlay_files(seat).await?;
+        files.retain(|c| paths.contains(&c.path));
         let (texts, base, root) = (texts_of(&files), base_of(&state), seat.root.clone());
         let (token, unsaved) = (token.to_owned(), unsaved.clone());
         let ready = crate::clock::blocking(move |b| {
@@ -795,8 +873,9 @@ impl Service {
         Ok(ready)
     }
 
-    /// `commit` of the overlay of SEAT with TOKEN (and a git commit of the files when MESSAGE is given). A refusal leaves the
-    /// overlay as it was, except that a disk that differs makes it `Diverged`.
+    /// `commit` of the files of TOKEN in the overlay of SEAT (and a git commit of them when MESSAGE is given); the other
+    /// files stay in the overlay. A refusal leaves the overlay as it was, except that a disk that differs makes it
+    /// `Diverged`.
     pub async fn overlay_commit(
         &self,
         seat: &Seat,
@@ -810,7 +889,12 @@ impl Service {
         let started = self
             .call(move |b, st| commit_starts(b, st, &seat_at, &of))
             .await??;
-        let (stream, files, base) = match started {
+        let Started {
+            stream,
+            files,
+            base,
+            every,
+        } = match started {
             Ok(x) => x,
             Err(refusal) => return Ok(Err(refusal)),
         };
@@ -848,7 +932,7 @@ impl Service {
                 return Err(e);
             }
         };
-        // the files are on the disk now: the overlay is over, whether or not git takes the commit
+        // the files are on the disk now: they leave the overlay, whether or not git takes the commit
         let committed = match &message {
             Some(message) => {
                 let (root, paths, message) =
@@ -860,8 +944,14 @@ impl Service {
             None => Ok(None),
         };
         let commit = committed.as_ref().ok().cloned().flatten();
-        self.commit_event(stream, OverlayEvent::Committed { commit })
-            .await?;
+        let ev = if every {
+            OverlayEvent::Committed { commit }
+        } else {
+            OverlayEvent::Released {
+                paths: written.files.clone(),
+            }
+        };
+        self.commit_event(stream, ev).await?;
         match committed {
             Ok(commit) => Ok(Ok(Committed {
                 files: written.files,
@@ -919,15 +1009,36 @@ impl Service {
         .await?
     }
 
-    /// `discard`: the overlay of SEAT ends and its texts go.
-    pub async fn overlay_discard(&self, seat: &Seat) -> villa::Result<()> {
-        let seat2 = seat.clone();
-        self.call(move |_, st| match find(st, &seat2)? {
-            Some(s) => st.overlay_event(s, &OverlayEvent::Discarded).map(|_| ()),
-            None => Ok(()),
+    /// `discard`: the overlay of SEAT ends and its texts go; with ONLY, those files leave it and the others stay. The
+    /// files that left.
+    pub async fn overlay_discard(
+        &self,
+        seat: &Seat,
+        only: Option<Vec<String>>,
+    ) -> villa::Result<Vec<String>> {
+        let seat = seat.clone();
+        self.call(move |_, st| -> villa::Result<Vec<String>> {
+            let Some(s) = find(st, &seat)? else {
+                named(Vec::new(), only.as_deref())?;
+                return Ok(Vec::new());
+            };
+            let all: Vec<String> = base_of(&st.overlay_state(s)?).into_keys().collect();
+            let gone = named(all.clone(), only.as_deref())?;
+            let ev = if only.is_none() || gone.len() == all.len() {
+                OverlayEvent::Discarded
+            } else if matches!(st.overlay_state(s)?, OverlayState::Committing { .. }) {
+                return Err(villa::Error::conflict(
+                    "a commit of this overlay is running: call again when it has answered",
+                ));
+            } else {
+                OverlayEvent::Released {
+                    paths: gone.clone(),
+                }
+            };
+            st.overlay_event(s, &ev)?;
+            Ok(gone)
         })
-        .await??;
-        Ok(())
+        .await?
     }
 }
 
