@@ -28,6 +28,8 @@ pub enum Msg {
     FoldersResync,
     /// The hub's status was read once the link was ready (`app::embedder`): the embedder it names, none when it names none.
     Embedder(Box<Option<runstav::methods::hub::EmbedderStatus>>),
+    /// The recent folders were looked at (`App::check_recent`): each, and whether it is gone.
+    Gone(Vec<(std::path::PathBuf, bool)>),
     /// The desktop's file chooser ended a request (`app::chooser`).
     Chosen(Box<skel::dialog::Answer>),
     /// A new file was made for window WINDOW, and opens in it.

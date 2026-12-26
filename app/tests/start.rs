@@ -6,6 +6,7 @@
 use drgnx::frame::{App, Changed};
 use drgnx::project::Recent;
 use drgnx::settings::Files;
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 const W: u64 = 1;
@@ -56,7 +57,27 @@ fn app_with(
     app.add_window(W, (1440, 900), 120);
     app
 }
-
+/// The check of the recent folders answered: a row is gone on the page.
+fn checked(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) {
+    rt.drive(async {
+        stund::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                app.poll_hub_told(b).unwrap();
+                if app.start_rows().iter().any(|(_, r)| r.missing) {
+                    return;
+                }
+                let fd = app.inbox_fd().as_fd().try_clone_to_owned().unwrap();
+                tokio::net::UnixStream::from_std(std::os::unix::net::UnixStream::from(fd))
+                    .unwrap()
+                    .readable()
+                    .await
+                    .unwrap();
+            }
+        })
+        .await
+        .expect("the folders were never looked at");
+    });
+}
 tests! {
 fn with_no_hub_the_start_page_still_opens_a_folder(b) {
     let rt = saman::Executor::new(1).unwrap();
@@ -87,6 +108,8 @@ fn a_gone_folder_stays_listed_and_opening_the_start_action_asks_for_a_folder(b) 
     let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
     // `two` is the newest; its folder is removed before the editor starts
     let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[&two]);
+    // the folders are looked at off the UI thread; the answer is a message
+    checked(b, &rt, &mut app);
     let rows: Vec<(String, bool)> = app
         .start_rows()
         .into_iter()

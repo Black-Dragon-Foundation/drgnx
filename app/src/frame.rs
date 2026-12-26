@@ -299,7 +299,8 @@ impl App {
             tracing::warn!("the recent projects were not read: {e}");
             Vec::new()
         });
-        let gone = crate::start::gone(b, &roots);
+        // which folders are gone is looked at off the UI thread (`check_recent`); until then none is
+        let gone = vec![false; roots.len()];
         welcome.set_recent(roots, gone);
         let hub_state = models::hub::Link::new(
             &mut engine,
@@ -334,7 +335,7 @@ impl App {
         if let Some(l) = link.as_ref().filter(|l| l.hub().state().is_ready()) {
             crate::embedder::read(l);
         }
-        Ok(App {
+        let mut app = App {
             engine,
             held,
             hub_state,
@@ -377,7 +378,9 @@ impl App {
             _index: Index::none(),
             theme,
             lines: stafr::LineCache::new(LINES),
-        })
+        };
+        app.check_recent();
+        Ok(app)
     }
 
     /// The way the app asks the user a question (the UI's modal, or a headless one that answers the default).
@@ -458,7 +461,8 @@ impl App {
         };
         // the start page lists the root first (the file's own rule, [`crate::start::after`])
         self.welcome
-            .remember(b2, project.root(), crate::project::MAX_RECENT);
+            .remember(project.root(), crate::project::MAX_RECENT);
+        self.check_recent();
         self.project = Some(project);
         self.open_explorer();
         self.sync_chrome();
@@ -633,6 +637,10 @@ impl App {
                 Msg::Settings => {}
                 // the next frame lands the finished save (`frame_layers`), so a frame is due
                 Msg::Saved => shown = true,
+                Msg::Gone(told) => {
+                    self.welcome.set_gone(told);
+                    shown = true;
+                }
                 Msg::Model(m) => self.model = Some(**m),
                 Msg::Index(read) => {
                     // a read of a project that is closed now is dropped

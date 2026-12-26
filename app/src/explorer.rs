@@ -27,7 +27,7 @@ use kvardi::Lp;
 use runstav::methods::explorer::{ListAnswer, Mark};
 use serde_json::json;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -940,13 +940,15 @@ impl Explorer {
             return head_changed;
         }
         let held: Vec<(u64, Obj<File>)> = have.iter().map(|(o, f)| (f.id, *o)).collect();
+        // one look at each held row: a folder of any size costs one pass
+        let by_id: HashMap<u64, Obj<File>> = held.iter().copied().collect();
         e.write(Origin::Model, |w| {
             let objs: Vec<(u64, Obj<File>)> = want
                 .iter()
-                .map(|row| match held.iter().find(|(id, _)| *id == row.id) {
+                .map(|row| match by_id.get(&row.id).map(|o| (row.id, *o)) {
                     Some((id, o)) => {
                         o.update(w, |m| *m = row.clone());
-                        (*id, *o)
+                        (id, o)
                     }
                     None => (row.id, w.insert(row.clone())),
                 })

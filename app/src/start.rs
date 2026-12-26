@@ -249,10 +249,30 @@ impl Welcome {
         self.gone = gone;
     }
 
-    /// ROOT was opened: it is the newest, and the folders are looked at again.
-    pub fn remember(&mut self, b: &saman::Blocking, root: &Path, max: usize) {
-        self.roots = after(&self.roots, root, max);
-        self.gone = gone(b, &self.roots);
+    /// ROOT was opened: it is the newest. A folder that was gone stays so until a check says else; ROOT itself is here.
+    pub fn remember(&mut self, root: &Path, max: usize) {
+        let gone: Vec<&PathBuf> = self
+            .roots
+            .iter()
+            .zip(&self.gone)
+            .filter_map(|(r, g)| g.then_some(r))
+            .collect();
+        let roots = after(&self.roots, root, max);
+        self.gone = roots
+            .iter()
+            .map(|r| r != root && gone.contains(&r))
+            .collect();
+        self.roots = roots;
+    }
+
+    /// The check of the folders answered: TOLD says of each folder it looked at whether it is gone. A folder the answer
+    /// does not name stays as it is.
+    pub fn set_gone(&mut self, told: &[(PathBuf, bool)]) {
+        for (root, gone) in self.roots.iter().zip(self.gone.iter_mut()) {
+            if let Some((_, g)) = told.iter().find(|(p, _)| p == root) {
+                *gone = *g;
+            }
+        }
     }
 
     /// The roots the rows show.
@@ -335,6 +355,19 @@ impl Welcome {
 }
 
 impl crate::frame::App {
+    /// Look at the recent folders on the work pool: which are gone comes back as [`Msg::Gone`].
+    pub(crate) fn check_recent(&mut self) {
+        let roots = self.welcome.roots().to_vec();
+        if roots.is_empty() {
+            return;
+        }
+        let post = self.post.clone();
+        self.io.run("app:recent-folders", move |b| {
+            let gone = gone(b, &roots);
+            post.send(Msg::Gone(roots.into_iter().zip(gone).collect()));
+            Ok(())
+        });
+    }
     /// The start page's model, to read.
     pub fn start_state(&mut self) -> Start {
         self.welcome.state(&mut self.engine)
