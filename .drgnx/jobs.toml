@@ -558,7 +558,7 @@ git = "ro"
 preset = "cargo"
 deps = true
 lane = "timing"
-run = ["sh", "-c", 'for row in memory memory memory memory-grow far-edit open regex merge display; do cargo bench --locked -j {jobs} -p spor --bench text_tree -- "$row" || exit 1; done']
+run = ["sh", "-c", 'for row in memory memory memory memory-grow far-edit open regex merge merge-same display; do cargo bench --locked -j {jobs} -p spor --bench text_tree -- "$row" || exit 1; done']
 parser = "exit"
 caches = ["sccache"]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }

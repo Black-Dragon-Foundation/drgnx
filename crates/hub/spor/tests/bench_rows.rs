@@ -92,12 +92,14 @@ fn every_row_runs_at_a_small_size() {
         assert!(named(&regex, "regex: matches").min > 0.0);
         let merge = rows::merge(&s).expect("merge");
         assert_eq!(merge.len(), 3);
+        let same = rows::merge_same(&s).expect("merge at one place");
+        assert_eq!(same.len(), 2);
         let display = rows::display(&s).expect("display");
         assert_eq!(
             named(&display, "display: sync after one typed char").n,
             s.display_keys
         );
-        for lines in [memory, grow, far, open, regex, merge, display] {
+        for lines in [memory, grow, far, open, regex, merge, same, display] {
             for l in lines {
                 assert!(l.p50.is_finite(), "{}", l.text());
             }

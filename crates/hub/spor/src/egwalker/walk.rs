@@ -10,8 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::graph::{CharId, Frontier, Graph, Lv};
-use super::state::{BASE_SPAN, Cid, Prep, State};
+use super::graph::{CharId, Frontier, Graph, Lv, Tie};
+use super::state::{BASE_SPAN, Cid, Pieces, Prep, Spans, State};
 
 /// An op moved to the position it has in the effect version (the text of `from` plus the ops before it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,9 +59,62 @@ fn broken(what: &str) -> villa::Error {
     villa::Error::internal(format!("the merge is inconsistent: {what}"))
 }
 
-struct Merge<'g> {
+/// What a merge needs of its state. [`State`] is the state; the tests also run the old state through the walk.
+pub(super) trait MergeState: Sized {
+    fn start(base: bool) -> villa::Result<Self>;
+    fn insert(
+        &mut self,
+        p: u64,
+        first: Cid,
+        len: u64,
+        tie: &dyn Fn(Cid) -> Tie,
+    ) -> villa::Result<u64>;
+    fn delete(&mut self, p: u64, n: u64) -> villa::Result<(Pieces, Spans)>;
+    fn update(
+        &mut self,
+        c: Cid,
+        len: u64,
+        f: &dyn Fn(Prep) -> villa::Result<Prep>,
+    ) -> villa::Result<()>;
+    fn eff_len(&self) -> u64;
+    fn base_end(&self) -> u64;
+}
+
+impl MergeState for State {
+    fn start(base: bool) -> villa::Result<Self> {
+        State::new(base)
+    }
+    fn insert(
+        &mut self,
+        p: u64,
+        first: Cid,
+        len: u64,
+        tie: &dyn Fn(Cid) -> Tie,
+    ) -> villa::Result<u64> {
+        State::insert(self, p, first, len, tie)
+    }
+    fn delete(&mut self, p: u64, n: u64) -> villa::Result<(Pieces, Spans)> {
+        State::delete(self, p, n)
+    }
+    fn update(
+        &mut self,
+        c: Cid,
+        len: u64,
+        f: &dyn Fn(Prep) -> villa::Result<Prep>,
+    ) -> villa::Result<()> {
+        State::update(self, c, len, f)
+    }
+    fn eff_len(&self) -> u64 {
+        State::eff_len(self)
+    }
+    fn base_end(&self) -> u64 {
+        State::base_end(self)
+    }
+}
+
+struct Merge<'g, S> {
     g: &'g Graph,
-    st: State,
+    st: S,
     /// The prepare version, as nodes.
     vp: Vec<usize>,
     /// The chars each applied delete removed (a run-length list; local to this merge).
@@ -71,18 +124,18 @@ struct Merge<'g> {
     moved: u64,
 }
 
-impl<'g> Merge<'g> {
+impl<'g, S: MergeState> Merge<'g, S> {
     /// A merge that starts at the version `v`.
-    fn new(g: &'g Graph, v: &[usize]) -> Merge<'g> {
-        Merge {
+    fn new(g: &'g Graph, v: &[usize]) -> villa::Result<Merge<'g, S>> {
+        Ok(Merge {
             g,
-            st: State::new(!v.is_empty()),
+            st: S::start(!v.is_empty())?,
             vp: v.to_vec(),
             targets: BTreeMap::new(),
             out: Vec::new(),
             applied: 0,
             moved: 0,
-        }
+        })
     }
 
     /// Applies the events of `set` (ascending nodes), down one branch at a time.
@@ -236,11 +289,23 @@ impl Graph {
         to: &Frontier,
         from_len: usize,
     ) -> villa::Result<(Vec<XfOp>, Stats)> {
+        self.merge_on::<State>(from, to, from_len)
+            .map(|(ops, stats, _)| (ops, stats))
+    }
+
+    /// The merge of `transform`, on a state of type `S`, which it also returns (none for a history with no
+    /// concurrency).
+    pub(super) fn merge_on<S: MergeState>(
+        &self,
+        from: &Frontier,
+        to: &Frontier,
+        from_len: usize,
+    ) -> villa::Result<(Vec<XfOp>, Stats, Option<S>)> {
         let a = self.nodes_of(from)?;
         let b = self.nodes_of(to)?;
         let w = self.window(&a, &b, &BTreeSet::new())?;
         if w.only_b.is_empty() {
-            return Ok((Vec::new(), Stats::default()));
+            return Ok((Vec::new(), Stats::default(), None));
         }
         if w.only_a.is_empty() && self.is_chain(&w.only_b, &a) {
             let mut len = from_len;
@@ -270,9 +335,9 @@ impl Graph {
                     });
                 }
             }
-            return Ok((ops, Stats::default()));
+            return Ok((ops, Stats::default(), None));
         }
-        let mut m = Merge::new(self, &w.v);
+        let mut m = Merge::<S>::new(self, &w.v)?;
         m.apply_set(&w.shared, false)?;
         m.apply_set(&w.only_a, false)?;
         // The start text is a placeholder of BASE_SPAN chars. Its real length is what `from_len` leaves after the
@@ -299,7 +364,7 @@ impl Graph {
             applied: m.applied,
             moved: m.moved,
         };
-        Ok((m.out, stats))
+        Ok((m.out, stats, Some(m.st)))
     }
 
     /// Where each char is in the text at `at`. The merge starts before the events of the chars, runs over all the
@@ -324,7 +389,7 @@ impl Graph {
         b.dedup();
         let forbid: BTreeSet<usize> = b.iter().copied().collect();
         let w = self.window(&a, &b, &forbid)?;
-        let mut m = Merge::new(self, &w.v);
+        let mut m = Merge::<State>::new(self, &w.v)?;
         m.apply_set(&w.shared, false)?;
         m.apply_set(&w.only_a, false)?;
         let mut out = Vec::with_capacity(ids.len());
@@ -332,7 +397,7 @@ impl Graph {
             let loc = match n {
                 Some(n) if w.only_b.binary_search(&n).is_err() => {
                     let cid = BASE_SPAN + u64::from(self.nodes[n].first.0) + u64::from(id.off);
-                    match m.st.locate(cid) {
+                    match m.st.locate(cid)? {
                         Some((true, pos)) => Loc::At(pos as usize),
                         Some((false, pos)) => Loc::Deleted(pos as usize),
                         None => Loc::Absent,

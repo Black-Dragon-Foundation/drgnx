@@ -632,6 +632,44 @@ pub fn merge(sizes: &Sizes) -> villa::Result<Vec<Line>> {
     Ok(out)
 }
 
+/// Two writers who each type `writer_events` chars at the same place, one event for each char, and the merge of each
+/// writer's version with the other's. Each merge runs once: it can cost the square of the chars.
+pub fn merge_same(sizes: &Sizes) -> villa::Result<Vec<Line>> {
+    let each = sizes.writer_events;
+    let mut g = Graph::new();
+    let base = g.add(
+        WriterKey([9; 16]),
+        1,
+        &Frontier::root(),
+        ListOp::Ins { pos: 0, len: 1_000 },
+    )?;
+    let mut a = base.clone();
+    let mut b = base;
+    for i in 0..each {
+        let seq = i as u64 + 1;
+        let op = ListOp::Ins {
+            pos: 500 + i,
+            len: 1,
+        };
+        a = g.add(WriterKey([1; 16]), seq, &a, op)?;
+        b = g.add(WriterKey([2; 16]), seq, &b, op)?;
+    }
+    let both = a.union(&b);
+    let mut out = Vec::new();
+    for (name, from) in [
+        ("first writer's version", &a),
+        ("second writer's version", &b),
+    ] {
+        let t = stund::real::Instant::now();
+        std::hint::black_box(g.transform(from, &both, 1_000 + each)?);
+        out.push(Line::of(
+            format!("merge: same place, from the {name}"),
+            "ms",
+            vec![ms(t)],
+        ));
+    }
+    Ok(out)
+}
 /// The display's rows of a long text with wrap on: made whole, and synced after edits.
 pub fn display(sizes: &Sizes) -> villa::Result<Vec<Line>> {
     let mut text = String::new();

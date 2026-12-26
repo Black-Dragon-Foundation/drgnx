@@ -90,9 +90,9 @@ impl RunTree {
     }
 
     /// Where the child `kid` stands in the node `n`.
-    fn index(&self, n: u32, kid: u32) -> usize {
+    fn index(&self, n: u32, kid: u32) -> villa::Result<usize> {
         let at = self.node(n).kids.iter().position(|&k| k == kid);
-        at.unwrap_or_default()
+        Ok(at.unwrap_or_default())
     }
 
     fn leftmost_leaf(&self, mut n: u32) -> u32 {
@@ -109,12 +109,12 @@ impl RunTree {
     }
 
     /// Puts `run` after the run `prev` (none: at the start) and gives its handle.
-    pub(crate) fn insert_after(&mut self, prev: Option<RunId>, run: Run) -> RunId {
+    pub(crate) fn insert_after(&mut self, prev: Option<RunId>, run: Run) -> villa::Result<RunId> {
         let id = self.runs.len() as RunId;
         let (leaf, at) = match prev {
             Some(p) => {
                 let leaf = self.runs[p as usize].1;
-                (leaf, self.index(leaf, p) + 1)
+                (leaf, self.index(leaf, p)? + 1)
             }
             None => (self.leftmost_leaf(self.root), 0),
         };
@@ -126,12 +126,12 @@ impl RunTree {
             self.node_mut(n).sum.add(sum);
             n = self.node(n).parent;
         }
-        self.split(leaf);
-        id
+        self.split(leaf)?;
+        Ok(id)
     }
 
     /// Cuts `n` and the nodes above it while they have too many children.
-    fn split(&mut self, mut n: u32) {
+    fn split(&mut self, mut n: u32) -> villa::Result<()> {
         while self.node(n).kids.len() > FAN {
             let half = self.node(n).kids.len() / 2;
             let kids = self.node_mut(n).kids.split_off(half);
@@ -166,12 +166,13 @@ impl RunTree {
                 self.node_mut(n).parent = root;
                 self.node_mut(right).parent = root;
                 self.root = root;
-                return;
+                return Ok(());
             }
-            let at = self.index(parent, n) + 1;
+            let at = self.index(parent, n)? + 1;
             self.node_mut(parent).kids.insert(at, right);
             n = parent;
         }
+        Ok(())
     }
 
     pub(crate) fn run(&self, id: RunId) -> &Run {
@@ -200,19 +201,19 @@ impl RunTree {
             .copied()
     }
 
-    pub(crate) fn next(&self, id: RunId) -> Option<RunId> {
+    pub(crate) fn next(&self, id: RunId) -> villa::Result<Option<RunId>> {
         let (mut n, mut kid) = (self.runs[id as usize].1, id);
         while n != NONE {
             let node = self.node(n);
-            if let Some(&after) = node.kids.get(self.index(n, kid) + 1) {
+            if let Some(&after) = node.kids.get(self.index(n, kid)? + 1) {
                 if node.leaf {
-                    return Some(after);
+                    return Ok(Some(after));
                 }
-                return self.node(self.leftmost_leaf(after)).kids.first().copied();
+                return Ok(self.node(self.leftmost_leaf(after)).kids.first().copied());
             }
             (n, kid) = (node.parent, n);
         }
-        None
+        Ok(None)
     }
 
     /// The run that holds char `p` of the prepare version, and the char's offset in it.
@@ -252,9 +253,9 @@ impl RunTree {
     }
 
     /// The order of two runs in the document: their order in the first node that holds both.
-    pub(crate) fn cmp(&self, a: RunId, b: RunId) -> Ordering {
+    pub(crate) fn cmp(&self, a: RunId, b: RunId) -> villa::Result<Ordering> {
         if a == b {
-            return Ordering::Equal;
+            return Ok(Ordering::Equal);
         }
         let (mut x, mut y) = (a, b);
         let (mut over_x, mut over_y) = (self.runs[a as usize].1, self.runs[b as usize].1);
@@ -263,7 +264,7 @@ impl RunTree {
             (x, y) = (over_x, over_y);
             (over_x, over_y) = (self.node(x).parent, self.node(y).parent);
         }
-        self.index(over_x, x).cmp(&self.index(over_y, y))
+        Ok(self.index(over_x, x)?.cmp(&self.index(over_y, y)?))
     }
 
     /// The broken rule of the tree, if one: the sums, the links and the one depth of the leaves.
@@ -354,7 +355,7 @@ mod tests {
         while let Some(id) = at {
             walked.push(id);
             prop_assert!(walked.len() <= model.len(), "the walk does not end");
-            at = tree.next(id);
+            at = tree.next(id).expect("the run is in the tree");
         }
         prop_assert_eq!(&walked, model);
         let mut prep = 0;
@@ -368,10 +369,23 @@ mod tests {
             }
             let other = model[(i * 7 + 3) % model.len()];
             let j = (i * 7 + 3) % model.len();
-            prop_assert_eq!(tree.cmp(id, other), i.cmp(&j));
+            prop_assert_eq!(
+                tree.cmp(id, other).expect("both are in the tree"),
+                i.cmp(&j)
+            );
         }
         prop_assert_eq!(tree.at_prep(prep), None);
         Ok(())
+    }
+    #[test]
+    fn a_run_that_its_leaf_lacks_is_an_error() {
+        let mut tree = RunTree::default();
+        let a = tree.insert_after(None, run(0, 1)).expect("an insert");
+        let b = tree.insert_after(Some(a), run(1, 1)).expect("an insert");
+        let leaf = tree.runs[a as usize].1;
+        tree.nodes[leaf as usize].kids.retain(|&k| k != a);
+        assert!(tree.next(a).is_err(), "next of a run that is not there");
+        assert!(tree.cmp(a, b).is_err(), "cmp of a run that is not there");
     }
 
     proptest! {
@@ -387,7 +401,9 @@ mod tests {
                     Op::Insert(at, len) => {
                         let at = (at * model.len() as f64) as usize;
                         let prev = at.checked_sub(1).map(|i| model[i]);
-                        let id = tree.insert_after(prev, run(next, *len));
+                        let id = tree
+                            .insert_after(prev, run(next, *len))
+                            .expect("an insert");
                         next += len;
                         model.insert(at, id);
                     }

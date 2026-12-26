@@ -83,7 +83,7 @@ fn beyond() -> villa::Error {
     villa::Error::invalid("a position is beyond the text")
 }
 
-fn broken(what: &str) -> villa::Error {
+pub(super) fn broken(what: &str) -> villa::Error {
     villa::Error::internal(format!("the merge state is inconsistent: {what}"))
 }
 
@@ -101,7 +101,7 @@ pub(crate) struct State {
 impl State {
     /// A state that starts with the start text: one run of `BASE_SPAN` chars. With `base` false (the start of time) the
     /// text is empty and has no run.
-    pub fn new(base: bool) -> State {
+    pub fn new(base: bool) -> villa::Result<State> {
         let mut s = State {
             tree: RunTree::default(),
             ids: BTreeMap::new(),
@@ -116,9 +116,9 @@ impl State {
                 prep: Prep::Ins,
                 eff: true,
             };
-            s.add(None, run);
+            s.add(None, run)?;
         }
-        s
+        Ok(s)
     }
 
     pub(super) fn prep_len(&self) -> u64 {
@@ -154,25 +154,25 @@ impl State {
     }
 
     /// The order of two spots: by their runs in the tree, then by the offset in one run.
-    fn order(&self, a: Spot, b: Spot) -> Ordering {
-        match (a, b) {
-            (Spot::At(x, i), Spot::At(y, j)) => self.tree.cmp(x, y).then(i.cmp(&j)),
+    fn order(&self, a: Spot, b: Spot) -> villa::Result<Ordering> {
+        Ok(match (a, b) {
+            (Spot::At(x, i), Spot::At(y, j)) => self.tree.cmp(x, y)?.then(i.cmp(&j)),
             (Spot::Start, Spot::Start) | (Spot::End, Spot::End) => Ordering::Equal,
             (Spot::Start, _) | (_, Spot::End) => Ordering::Less,
             (Spot::End, _) | (_, Spot::Start) => Ordering::Greater,
-        }
+        })
     }
 
     /// Puts `run` after the run `prev` (none: at the start), and keeps the index.
-    fn add(&mut self, prev: Option<RunId>, run: Run) -> RunId {
+    fn add(&mut self, prev: Option<RunId>, run: Run) -> villa::Result<RunId> {
         let first = run.first;
-        let id = self.tree.insert_after(prev, run);
+        let id = self.tree.insert_after(prev, run)?;
         self.ids.insert(first, id);
-        id
+        Ok(id)
     }
 
     /// Cuts the run `id` at char `at` (0 < at < len), and gives the handle of the second part.
-    fn split(&mut self, id: RunId, at: u64) -> RunId {
+    fn split(&mut self, id: RunId, at: u64) -> villa::Result<RunId> {
         let mut head = self.tree.run(id).clone();
         let rest = head.split_off(at);
         self.tree.change(id, |run| *run = head);
@@ -203,7 +203,7 @@ impl State {
         r: Option<Cid>,
         me: Tie,
         tie: &dyn Fn(Cid) -> Tie,
-    ) -> usize {
+    ) -> villa::Result<usize> {
         let lp = self.spot_left(l);
         let rp = self.spot_right(r);
         let mut scanning = false;
@@ -218,7 +218,7 @@ impl State {
                         break;
                     }
                     scanning = false;
-                } else if self.order(self.spot_right(o.origin_right), rp) == Ordering::Less {
+                } else if self.order(self.spot_right(o.origin_right), rp)? == Ordering::Less {
                     if !scanning {
                         scanning = true;
                         saved = i;
@@ -226,12 +226,12 @@ impl State {
                 } else {
                     scanning = false;
                 }
-            } else if self.order(self.spot_left(o.origin_left), lp) == Ordering::Less {
+            } else if self.order(self.spot_left(o.origin_left), lp)? == Ordering::Less {
                 dest = i;
                 break;
             }
         }
-        if scanning { saved } else { dest }
+        Ok(if scanning { saved } else { dest })
     }
 
     /// Inserts a run of `len` chars with ids from `first` at prepare position `p`. Returns the position of the run in the
@@ -258,13 +258,17 @@ impl State {
                 .ok_or_else(|| broken("no run holds the char before the position"))?;
             let run = self.tree.run(id);
             let (l, inside) = (run.first + off, off + 1 < run.len);
-            let rest = inside.then(|| self.split(id, off + 1));
+            let rest = if inside {
+                Some(self.split(id, off + 1)?)
+            } else {
+                None
+            };
             (Some(id), Some(l), rest)
         };
         let mut scan = Vec::new();
         let mut at = match (rest, prev) {
             (Some(rest), _) => Some(rest),
-            (None, Some(id)) => self.tree.next(id),
+            (None, Some(id)) => self.tree.next(id)?,
             (None, None) => self.tree.first(),
         };
         if rest.is_none() {
@@ -273,11 +277,11 @@ impl State {
                     break;
                 }
                 scan.push(id);
-                at = self.tree.next(id);
+                at = self.tree.next(id)?;
             }
         }
         let r = at.map(|id| self.tree.run(id).first);
-        let d = self.place(&scan, l, r, tie(first), tie);
+        let d = self.place(&scan, l, r, tie(first), tie)?;
         let after = d.checked_sub(1).map(|i| scan[i]).or(prev);
         let id = self.add(
             after,
@@ -289,13 +293,12 @@ impl State {
                 prep: Prep::Ins,
                 eff: true,
             },
-        );
+        )?;
         if let Some(l) = l.filter(|l| *l < BASE_SPAN) {
             self.base_end = self.base_end.max(l + 1);
         }
-        Ok(self.tree.before(id).1)
+        Ok(self.tree.before(id)?.1)
     }
-
     /// Deletes `n` chars from prepare position `p`: each char that is `Ins` in the prepare version becomes `Del(1)`.
     /// Returns the pieces it deleted (the delete's targets, as ids) and the deletes in the effect text, as `(pos, len)`
     /// in the order to apply them (a char that an applied event deleted before gives none).
@@ -316,16 +319,16 @@ impl State {
         loop {
             if self.tree.run(id).prep == Prep::Ins {
                 if off > 0 {
-                    id = self.split(id, off);
+                    id = self.split(id, off)?;
                     off = 0;
                 }
                 let len = self.tree.run(id).len;
                 let take = remaining.min(len);
                 if take < len {
-                    self.split(id, take);
+                    self.split(id, take)?;
                 }
                 let (first, eff) = (self.tree.run(id).first, self.tree.run(id).eff);
-                let pos = self.tree.before(id).1;
+                let pos = self.tree.before(id)?.1;
                 self.tree.change(id, |run| {
                     run.prep = Prep::Del(1);
                     run.eff = false;
@@ -344,7 +347,7 @@ impl State {
             }
             id = self
                 .tree
-                .next(id)
+                .next(id)?
                 .ok_or_else(|| broken("a delete runs past the end"))?;
         }
         for (c, l) in &targets {
@@ -371,10 +374,10 @@ impl State {
             let chunk_end = end.min(first + self.tree.run(id).len);
             let prep = f(self.tree.run(id).prep)?;
             if c > first {
-                id = self.split(id, c - first);
+                id = self.split(id, c - first)?;
             }
             if chunk_end - c < self.tree.run(id).len {
-                self.split(id, chunk_end - c);
+                self.split(id, chunk_end - c)?;
             }
             self.tree.change(id, |run| run.prep = prep);
             c = chunk_end;
@@ -384,13 +387,21 @@ impl State {
 
     /// Where a char is in the effect text: `Some((true, pos))` when it is there, `Some((false, pos))` when it was
     /// deleted (`pos` is where it stood), `None` when the merge never saw it.
-    pub fn locate(&self, cid: Cid) -> Option<(bool, u64)> {
-        let (first, id) = self.holder(cid)?;
-        let before = self.tree.before(id).1;
-        Some(if self.tree.run(id).eff {
+    pub fn locate(&self, cid: Cid) -> villa::Result<Option<(bool, u64)>> {
+        let Some((first, id)) = self.holder(cid) else {
+            return Ok(None);
+        };
+        let before = self.tree.before(id)?.1;
+        Ok(Some(if self.tree.run(id).eff {
             (true, before + (cid - first))
         } else {
             (false, before)
-        })
+        }))
+    }
+
+    /// The broken rule of the state's tree, if one.
+    #[cfg(test)]
+    pub(super) fn audit(&self) -> Result<(), String> {
+        self.tree.audit()
     }
 }

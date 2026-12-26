@@ -1063,3 +1063,49 @@ fn locate_reports_at_deleted_and_absent() {
     };
     assert!(s.g.locate(&[bad], &at(&[e1])).is_err());
 }
+
+#[test]
+fn many_events_typed_backward_give_the_right_text() {
+    // 36k one-char events typed at one place, forward, backward at the start (pos 0) and backward after the first char
+    // (pos 1), with one concurrent event so that the merge builds a state
+    let letter = |lv: usize| char::from(b'a' + (lv % 26) as u8);
+    let apply = |ops: &[XfOp]| {
+        let mut t: Vec<char> = Vec::new();
+        for op in ops {
+            match *op {
+                XfOp::Ins { pos, lv, len } => {
+                    t.splice(pos..pos, (0..len).map(|k| letter(lv.0 as usize + k)));
+                }
+                XfOp::Del { pos, len, .. } => {
+                    t.drain(pos..pos + len);
+                }
+            }
+        }
+        t.into_iter().collect::<String>()
+    };
+    for at_pos in [None, Some(0), Some(1)] {
+        let mut g = Graph::new();
+        let mut at = Frontier::root();
+        let mut typed: Vec<char> = Vec::new();
+        for i in 0..36_000usize {
+            let pos = at_pos.map_or(i, |p: usize| p.min(i));
+            typed.insert(pos, letter(i));
+            at = g
+                .add(key(1), i as u64 + 1, &at, ListOp::Ins { pos, len: 1 })
+                .expect("add");
+        }
+        let z = g
+            .add(key(2), 1, &Frontier::root(), ListOp::Ins { pos: 0, len: 1 })
+            .expect("z");
+        let (ops, stats) = g
+            .transform_with_stats(&Frontier::root(), &at.union(&z), 0)
+            .expect("merge");
+        assert_eq!(stats.states, 1);
+        // the writer with the smaller key goes first, so the other writer's char ends the text
+        let want: String = typed
+            .into_iter()
+            .chain(std::iter::once(letter(36_000)))
+            .collect();
+        assert!(apply(&ops) == want, "the text typed at {at_pos:?}");
+    }
+}

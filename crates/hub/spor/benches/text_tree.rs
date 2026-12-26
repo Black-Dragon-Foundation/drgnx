@@ -1,6 +1,6 @@
 //! The text-tree benchmark: `cargo bench -p spor --bench text_tree -- ROW` runs one row of
 //! `text_tree/rows.rs` at full size and prints its numbers. ROW is `memory`, `memory-grow`, `far-edit`, `open`, `regex`,
-//! `merge` or `display`. A memory number needs a fresh process, so each row is one run of the program. The job pack's `bench-text`
+//! `merge`, `merge-same` or `display`. A memory number needs a fresh process, so each row is one run of the program. The job pack's `bench-text`
 //! stage runs them all on the timing lane.
 
 use std::path::Path;
@@ -63,6 +63,7 @@ fn scene(token: &saman::Blocking) -> villa::Result<()> {
         "open" => rows::open_and_index(token, dir, &FULL)?,
         "regex" => rows::regex(token, dir, &FULL)?,
         "merge" => rows::merge(&FULL)?,
+        "merge-same" => rows::merge_same(&FULL)?,
         "display" => rows::display(&FULL)?,
         other => return Err(villa::Error::invalid(format!("no row `{other}`"))),
     };
