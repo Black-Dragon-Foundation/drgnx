@@ -447,13 +447,9 @@ impl<W: Write + 'static> Serve<W> {
                             | forseti::WaitReason::DiskFloorStop { .. }
                     )
                 );
-                // the disk's own state (read-only, btrfs with no space to allocate): no pass can end it, so the disk is
-                // reported now and at every disk event after, until an offer is admitted: the hub holds the job until a
-                // report says the disk is fine
-                let health_wait = matches!(
-                    &no.reason,
-                    Some(forseti::WaitReason::DiskReadOnly | forseti::WaitReason::DiskAlloc)
-                );
+                // the disk went read-only: no pass can end it, so the disk is reported now and at every disk event
+                // after, until an offer is admitted: the hub holds the job until a report says the disk is fine
+                let health_wait = matches!(&no.reason, Some(forseti::WaitReason::DiskReadOnly));
                 if self.send(&Frame::Refuse {
                     r,
                     why: no.why,

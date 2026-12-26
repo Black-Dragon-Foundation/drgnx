@@ -506,7 +506,6 @@ fn artifact(
     spec.derived.caches = caches_of(&canon);
     spec.derived.expand = true;
     spec.derived.env = pairs_of(&canon, "env");
-    spec.derived.io_heavy = e.class == Class::IoHeavy;
     // the features the build needs on its machine, as a stage's job has them: placement refuses a machine without them
     // with a typed reason, and the runner's container takes what each feature allows
     spec.features = strs(&canon, "features");
@@ -865,7 +864,6 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         toolchain: tc.as_ref().map(|t| t.identity.clone()),
         caches,
         expand: true,
-        io_heavy: class == Class::IoHeavy,
         host: e.host,
         // looked up in the job's image before its command by whichever machine runs it (`forseti::toolcheck`), whatever
         // command a units plan puts there
@@ -2829,7 +2827,6 @@ run = ["true"]
             assert_eq!(spec.expect.min_ran, Some(1));
             assert_eq!(spec.artifacts.len(), 1);
             assert!(spec.derived.expand);
-            assert!(spec.derived.io_heavy);
             assert_eq!(spec.role, Role::Author);
             let t = plan(b, &["perf"]);
             let mut spec = crate::runners::queue::blank_spec("perf");

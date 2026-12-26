@@ -400,8 +400,7 @@ fn disk_fs(
             level: match btrfs_level(b) {
                 BtrfsLevel::Ok => "ok",
                 BtrfsLevel::Warn => "warn",
-                BtrfsLevel::Floor => "floor",
-                BtrfsLevel::Hold => "hold",
+                BtrfsLevel::Low => "low",
             }
             .into(),
             reclaim_count: b.reclaim_count,

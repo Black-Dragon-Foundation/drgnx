@@ -48,19 +48,9 @@ pub fn machine_checks(job: &Job, m: &MachineState, limits: &Limits) -> Result<()
 
 /// The work disk's health and its stop floor.
 fn disk(job: &Job, m: &MachineState, limits: &Limits) -> Result<(), WaitReason> {
-    // the work disk's health (Task 28): a read-only flip holds every job that writes there; a heavy job also waits on
-    // a network filesystem and on btrfs with under 4 GiB unallocated
-    let health = &m.disk_health;
-    if health.read_only {
+    // a read-only flip holds every job: each one writes there
+    if m.disk_health.read_only {
         return Err(WaitReason::DiskReadOnly);
-    }
-    if job.spec.derived.io_heavy {
-        if health.network {
-            return Err(WaitReason::DiskNetwork);
-        }
-        if health.unallocated.is_some_and(|u| u < 4 * crate::disk::GIB) {
-            return Err(WaitReason::DiskAlloc);
-        }
     }
     // the stop floor stays free after the job's need and the need of the jobs admitted before it that have not written
     // yet; the floor is the runner's policy (`limits.disk_stop_gb`), a pass that runs holds nothing
@@ -213,36 +203,6 @@ mod tests {
         m.disk_free_gb = 9;
         assert!(machine_checks(&tests, &m, &lim).is_err());
         assert!(machine_checks(&canary, &m, &lim).is_err());
-    }
-
-    #[test]
-    fn unallocated_under_4_gib_holds_io_heavy_jobs() {
-        // [D] pure (Task 28): btrfs with under 4 GiB unallocated holds a job that writes the disk hard, not others
-        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
-        let mut m = machine(MachineRole::Dedicated);
-        let mut heavy = job("h", Priority::P3, 0);
-        heavy.spec.derived.io_heavy = true;
-        let light = job("l", Priority::P3, 0);
-        m.disk_health.unallocated = Some(4 << 30);
-        assert_eq!(machine_checks(&heavy, &m, &lim), Ok(()));
-        m.disk_health.unallocated = Some((4 << 30) - 1);
-        assert_eq!(machine_checks(&heavy, &m, &lim), Err(WaitReason::DiskAlloc));
-        assert_eq!(machine_checks(&light, &m, &lim), Ok(()));
-    }
-
-    #[test]
-    fn io_heavy_never_places_on_a_network_fs() {
-        // [D] pure (Task 28): NFS, SMB, 9p and virtiofs: a heavy job waits (`DiskNetwork`); a light one runs
-        let lim = Limits::for_role(MachineRole::Dedicated, 32768, 16);
-        let mut m = machine(MachineRole::Dedicated);
-        m.disk_health.network = true;
-        let mut heavy = job("h", Priority::P3, 0);
-        heavy.spec.derived.io_heavy = true;
-        assert_eq!(
-            machine_checks(&heavy, &m, &lim),
-            Err(WaitReason::DiskNetwork)
-        );
-        assert_eq!(machine_checks(&job("l", Priority::P3, 0), &m, &lim), Ok(()));
     }
 
     #[test]

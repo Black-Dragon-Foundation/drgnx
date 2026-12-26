@@ -195,12 +195,6 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::OutputsUnreadable { output } => {
             format!("its runner could not read the record of its `{output}` output's folders (a disk fault)")
         }
-        WaitReason::DiskAlloc => {
-            "btrfs has under 4 GiB unallocated: a heavy job waits (`runner disk` shows the balance command)".into()
-        }
-        WaitReason::DiskNetwork => {
-            "the runner's work disk is a network filesystem: a heavy job never places there".into()
-        }
         WaitReason::DiskReadOnly => {
             "the runner's work disk went read-only (a remount after errors): it waits".into()
         }

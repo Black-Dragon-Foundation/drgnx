@@ -1150,17 +1150,10 @@ impl Ctx {
         let (running, uncollected) = job_folder_holds(root, &folders, policy.keep_uncollected_s);
         let keep_newest = policy.kind(ItemKind::Version).keep_newest.unwrap_or(1);
         let old = old_bundles(&self.bundle, &bundles, &folders, keep_newest);
-        // btrfs under 16 GiB unallocated plans as if below the stop floor, whatever `df` says: off, as the constant says
-        let forced = forseti::disk::SPACE_RULES_ACT
-            && self.fs_now(b2).iter().any(|r| {
-                r.btrfs.as_ref().is_some_and(|b| {
-                    forseti::disk::btrfs_level(b) >= forseti::disk::BtrfsLevel::Floor
-                })
-            });
         let pass = Pass {
             df: Df {
                 total: df.total,
-                avail: if forced { 0 } else { df.avail },
+                avail: df.avail,
             },
             trash_pending: 0,
             idle,
@@ -1214,14 +1207,6 @@ impl Ctx {
             score: None,
             rule: "disk.kinds.version.keep-newest".into(),
         }));
-        if forced {
-            // a removal for the stop floor stops once `df` says the floor is met: these are planned by btrfs's
-            // allocation, which `df` does not show
-            for e in plan.iter_mut().filter(|e| e.step == 1) {
-                e.step = 0;
-                e.why = fplan::Why::Ordered("btrfs under 16 GiB unallocated".into());
-            }
-        }
         let legacy: Vec<fplan::Evict> = reg
             .items()
             .iter()

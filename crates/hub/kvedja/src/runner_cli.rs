@@ -2163,7 +2163,7 @@ mod tests {
                 "latency_ms": 4.0, "temp_c": 47.0,
                 "btrfs": {"unallocated": 12_000_000_000u64, "data_total": 300_000_000_000u64,
                           "data_used": 100_000_000_000u64, "meta_total": 10_000_000_000u64,
-                          "meta_used": 5_000_000_000u64, "slack": 200_000_000_000u64, "level": "floor",
+                          "meta_used": 5_000_000_000u64, "slack": 200_000_000_000u64, "level": "low",
                           "reclaim_count": 7, "reclaim_bytes": 4096, "dynamic_reclaim": false, "still_s": 7200},
                 "notes": [{"level": "alarm", "text": "btrfs: 12.0 GB unallocated",
                            "command": "sudo btrfs balance start -dusage=50 /srv"}]
@@ -2178,7 +2178,7 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
   quota 200.0 GB
   /srv btrfs · 412.0 GB free of 1000.0 GB
     4.0 ms/IO · 47°C
-    btrfs 12.0 GB unallocated (floor)
+    btrfs 12.0 GB unallocated (low)
     data 100.0/300.0 GB (slack 200.0 GB) · meta 5.0/10.0 GB
     reclaim 7 times, 4096 B, still 2h · dynamic reclaim off
     ! btrfs: 12.0 GB unallocated

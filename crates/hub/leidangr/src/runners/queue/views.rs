@@ -1002,20 +1002,15 @@ impl Queue {
                 })
                 .collect()
         };
-        // the filesystem's allocation, and the alarm when little of it is left (no job waits for it: forseti's space rules
-        // are off)
+        // the filesystem's allocation: no shortage and no wait comes from it
         let notes_of = |name: &str| -> Vec<String> {
             let mut notes: Vec<String> = disks
                 .iter()
                 .filter(|d| d.machine == name)
                 .filter_map(|d| d.btrfs_unallocated)
-                .flat_map(|b| {
+                .map(|b| {
                     let gib = b as f64 / (1u64 << 30) as f64;
-                    let mut v = vec![format!("btrfs: {gib:.1} GiB unallocated")];
-                    if b < 4 << 30 {
-                        v.push("ALARM: btrfs has under 4 GiB unallocated".to_string());
-                    }
-                    v
+                    format!("btrfs: {gib:.1} GiB unallocated")
                 })
                 .collect();
             // the parts of build results, each with its size and idle time

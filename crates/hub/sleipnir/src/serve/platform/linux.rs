@@ -368,7 +368,7 @@ impl Platform for LinuxPlatform {
     }
     fn machine(&self, b: &saman::Blocking, now: u64, limits: &Limits) -> io::Result<MachineState> {
         let mut state = self.probe.machine(b, now, limits)?;
-        // what admission reads of the work disk: a read-only flip, a network filesystem, btrfs's unallocated bytes
+        // what admission reads of the work disk: a read-only flip
         state.disk_health = crate::sync::fs::machine_readings(b, std::slice::from_ref(&self.root))
             .first()
             .map(|r| r.health())

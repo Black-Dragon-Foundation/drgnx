@@ -557,19 +557,14 @@ impl Queue {
         }
     }
 
-    /// Runner NAME's disk report REP: the refusals for its disk's state end when the report says it is over: a read-only
-    /// filesystem that is writable now, a btrfs with 4 GiB or more unallocated (or no btrfs).
+    /// Runner NAME's disk report REP: the refusals for a read-only filesystem end when the report says it is writable.
     fn disk_may_end(st: &mut Core, name: &str, rep: &forseti::disk::DiskReport) {
-        let writable = !rep.fs.iter().any(|f| f.read_only);
-        let allocated = rep
-            .btrfs_unallocated
-            .is_none_or(|u| u >= 4 * forseti::disk::GIB);
+        if rep.fs.iter().any(|f| f.read_only) {
+            return;
+        }
         if let Some(r) = st.runners.get_mut(name) {
-            r.busy_held.retain(|_, why| match why {
-                WaitReason::DiskReadOnly => !writable,
-                WaitReason::DiskAlloc => !allocated,
-                _ => true,
-            });
+            r.busy_held
+                .retain(|_, why| *why != WaitReason::DiskReadOnly);
         }
     }
 
