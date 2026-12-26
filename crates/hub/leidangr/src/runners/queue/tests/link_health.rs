@@ -164,12 +164,19 @@ fn a_barrier_returns_once_the_owners_output_is_taken() {
             let dir = tempfile::tempdir().unwrap();
             let (q, links) = test_queue(b, dir.path(), None, true);
             let asker = q.clone();
+            let (answered, has_answer) = tokio::sync::oneshot::channel();
             let _asks = crate::clock::spawn("test:asks", async move {
                 asker.setup_ask(|_, _, _| ()).await.unwrap();
+                saman::delivered(answered.send(()), "the test waits for it");
                 std::future::pending::<()>().await
             });
-            let left = crate::clock::settle_real(Duration::from_secs(1), &[]).await;
-            assert_eq!(left.waiting, ["test:asks"], "{left:?}");
+            has_answer.await.unwrap();
+            // the ask is over and its task is parked: only the output that nobody takes holds it now
+            skuld::wait_until_async("the ask waits for its output", 30, || async {
+                let left = crate::clock::settle_real(Duration::ZERO, &[]).await;
+                (left.waiting == ["test:asks"] && left.busy.is_empty()).then_some(())
+            })
+            .await;
             let _pump = q.feed_links(links, 100);
             let left = stund::real::timeout(Duration::from_secs(10), crate::clock::barrier()).await;
             assert_eq!(left, Ok(vec![]), "the output is not taken");
