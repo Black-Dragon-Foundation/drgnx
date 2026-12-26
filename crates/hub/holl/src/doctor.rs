@@ -255,7 +255,7 @@ pub fn report(
             b,
             Path::new(env.home().unwrap_or("/")),
             std::env::current_dir().ok().as_deref(),
-            &crate::update::links::layout_of(env).stable(),
+            &crate::update::links::layout_of(env).stable_of(b),
         ),
     });
     let hub_browser = running
@@ -635,7 +635,7 @@ pub fn store_notices(outcomes: &[runstav::methods::hub::StoreOutcome]) -> Vec<Va
                 "refused" => (
                     "store-refused",
                     format!(
-                        "{} is refused ({why}) and left as it is: `ratatoskr doctor` names the fix",
+                        "{} is refused ({why}) and left as it is: `drgnx doctor` names the fix",
                         o.file
                     ),
                 ),
@@ -687,7 +687,7 @@ pub fn outcome_lines(outcomes: &[Value]) -> String {
         match row["outcome"].as_str().unwrap_or("") {
             "refused" => out.push_str(&format!(
                 "\n{file}: refused (found {from}, this binary makes {to}: {why}); it does not serve. \
-                 `ratatoskr update --back` restores the older install; `ratatoskr store reset {file}` \
+                 `drgnx update --back` restores the older install; `drgnx store reset {file}` \
                  backs the file up and makes it again"
             )),
             "rebuilt" => out.push_str(&format!(
@@ -736,7 +736,7 @@ pub fn status(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
         if json_out {
             annall::out_line(&(json!({"running": false, "error": why})).to_string());
         }
-        annall::err_line(&format!("ratatoskr status: {why}"));
+        annall::err_line(&format!("drgnx status: {why}"));
         return 1;
     }
     // the control socket first (it answers while the hub's runtime is blocked): a hub it says is stalled is told at once,
@@ -947,7 +947,7 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
     let lock_path = paths::lock_path(&socket);
     if eitri::fs::symlink_metadata(b, &lock_path).is_ok_and(|m| !m.is_file()) {
         annall::err_line(&format!(
-            "ratatoskr doctor: {} is not a hub lock file: remove it with `rm -r {}`",
+            "drgnx doctor: {} is not a hub lock file: remove it with `rm -r {}`",
             lock_path.display(),
             lock_path.display()
         ));
@@ -1066,7 +1066,7 @@ fn pack_lines(packs: &Value) -> String {
         let name = p["pack"].as_str().unwrap_or("?");
         if p["removed"] == true {
             out.push_str(&format!(
-                "\npack {name} removed by you; `ratatoskr packs install {name}` to get it back: its files read as text"
+                "\npack {name} removed by you; `drgnx packs install {name}` to get it back: its files read as text"
             ));
             continue;
         }
@@ -1078,7 +1078,7 @@ fn pack_lines(packs: &Value) -> String {
     }
     if unbuilt {
         out.push_str(
-            "\n`ratatoskr packs install` builds the hub's grammars (it needs git, the network and a C compiler); a running hub is told to read them (`search/packs-reload`) and parses with them at once",
+            "\n`drgnx packs install` builds the hub's grammars (it needs git, the network and a C compiler); a running hub is told to read them (`search/packs-reload`) and parses with them at once",
         );
     }
     out
@@ -1190,11 +1190,11 @@ fn deny_list_line(deny: &Value) -> String {
     let problem = deny["problem"].as_str().unwrap_or("?");
     match deny["state"].as_str() {
         Some("stopped") => format!(
-            "\ndeny-list: the search is stopped: {problem}: repair the file, or `ratatoskr search bypass-deny`"
+            "\ndeny-list: the search is stopped: {problem}: repair the file, or `drgnx search bypass-deny`"
         ),
         Some("bypassed") => format!(
             "\ndeny-list: the search goes on past a problem, as you said: {problem}: it can show a file that you keep \
-             out, and it makes no new vectors; repair the file, or `ratatoskr search bypass-deny --off`"
+             out, and it makes no new vectors; repair the file, or `drgnx search bypass-deny --off`"
         ),
         _ => String::new(),
     }
@@ -1245,7 +1245,7 @@ pub fn restart(b: &saman::Blocking, env: &Env) -> i32 {
             0
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr restart: {e}"));
+            annall::err_line(&format!("drgnx restart: {e}"));
             1
         }
     }
@@ -1329,7 +1329,7 @@ mod tests {
         assert_eq!(v["job_agents"], JOB_AGENTS);
         // the agent kit: nothing set up in the empty home, so the hint
         assert!(
-            text(&v, &working()).contains("ratatoskr agents setup"),
+            text(&v, &working()).contains("drgnx agents setup"),
             "{}",
             v["agents"]
         );
@@ -1477,7 +1477,7 @@ mod tests {
             };
             let plan = crate::agents_kit::setup::plan(b, &s).unwrap();
             crate::agents_kit::setup::apply(b, &plan).unwrap();
-            let running_version = Path::new("/data/versions/abc-1/bin/ratatoskr");
+            let running_version = Path::new("/data/versions/abc-1/bin/drgnx");
             let v = report(b, &env, running_version, None, &working());
             let lines = v["agents"].to_string();
             assert!(lines.contains("zed in your user files: current"), "{lines}");
@@ -1646,7 +1646,11 @@ mod tests {
             );
             let layout = crate::update::links::layout_of(&env);
             eitri::fs::create_dir_all(b, layout.version("v1").join("bin")).unwrap();
-            eitri::fs::write(b, layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
+            let program = layout
+                .version("v1")
+                .join("bin")
+                .join(crate::update::swap::OLD_PROGRAM);
+            eitri::fs::write(b, program, "x").unwrap();
             crate::update::swap::swap(b, &layout, "v1").unwrap();
             let bin = d.path().join("home/.local/bin");
             let c = commands_section(b, &env);
@@ -1750,13 +1754,11 @@ mod tests {
             {"pack": "java", "built": false, "why": "no lock"},
             {"pack": "c", "built": true}
         ]));
-        assert!(
-            lines.contains("pack go removed by you; `ratatoskr packs install go` to get it back")
-        );
+        assert!(lines.contains("pack go removed by you; `drgnx packs install go` to get it back"));
         assert!(lines.contains("pack java not built (no lock)"));
         // the command that builds it, once, after the packs: the retired `drgnx packs` is named nowhere
         assert_eq!(
-            lines.matches("`ratatoskr packs install` builds").count(),
+            lines.matches("`drgnx packs install` builds").count(),
             1,
             "{lines}"
         );
@@ -2094,8 +2096,8 @@ mod tests {
             t.contains("work.db: refused (found 99, this binary makes 20"),
             "{t}"
         );
-        assert!(t.contains("ratatoskr update --back"), "{t}");
-        assert!(t.contains("ratatoskr store reset work.db"), "{t}");
+        assert!(t.contains("drgnx update --back"), "{t}");
+        assert!(t.contains("drgnx store reset work.db"), "{t}");
         assert!(
             t.contains("runtime.db: rebuilt from 6 to 7")
                 && t.contains("/d/backup/pre-abc/hub/runtime.db"),

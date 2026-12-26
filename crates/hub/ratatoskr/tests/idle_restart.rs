@@ -6,12 +6,10 @@ use holl::update::swap::{Layout, swap};
 
 fn version(b: &saman::Blocking, layout: &Layout, id: &str) {
     eitri::fs::create_dir_all(b, layout.version(id).join("bin")).unwrap();
-    eitri::fs::write(
-        b,
-        layout.version(id).join("bin/ratatoskr"),
-        format!("hub {id}"),
-    )
-    .unwrap();
+    eitri::fs::write(b, layout.version(id).join("bin/drgnx"), format!("hub {id}")).unwrap();
+    let version = layout.version(id);
+    let manifest = holl::update::manifest::Manifest::compute(b, &version, id).unwrap();
+    manifest.write(b, &version).unwrap();
 }
 
 #[test]
@@ -24,11 +22,7 @@ fn a_swap_of_current_is_seen_by_the_watch() {
         swap(b, &layout, "v1").unwrap();
         // what the hub resolves its executable to at start
         let exe = eitri::fs::canonicalize(b, layout.stable()).unwrap();
-        assert!(
-            exe.ends_with("versions/v1/bin/ratatoskr"),
-            "{}",
-            exe.display()
-        );
+        assert!(exe.ends_with("versions/v1/bin/drgnx"), "{}", exe.display());
         let path = watch_path(b, &exe, &layout.stable());
         assert_eq!(path, layout.stable(), "the stable path is watched");
         let watch = ExeWatch::new(b, &path).unwrap();

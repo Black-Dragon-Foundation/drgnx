@@ -63,10 +63,10 @@ impl<'a> RealHost<'a> {
     /// The binary that asks the hub things: the install's stable path when it is there, else this one.
     fn me(&self, b: &saman::Blocking, layout: Option<&Layout>) -> PathBuf {
         layout
-            .map(Layout::stable)
+            .map(|l| l.stable_of(b))
             .filter(|p| eitri::fs::present(b, p))
             .or_else(|| std::env::current_exe().ok())
-            .unwrap_or_else(|| PathBuf::from("ratatoskr"))
+            .unwrap_or_else(|| PathBuf::from(super::swap::PROGRAM))
     }
 
     fn output(
@@ -335,13 +335,13 @@ impl Host for RealHost<'_> {
         }
     }
 
-    fn start(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
+    fn start(&self, b: &saman::Blocking, program: &Path) -> villa::Result<()> {
         // the files are final: the lock goes, so the hub that starts can take it
         saman::lock(&self.held).take();
         // the update holds its lock through this `ensure`: it says whose it is, so that it does not wait for itself, while
         // every other `ensure` waits for the update to end (`supervise::wait_update`)
-        let bin = self.me(b, Some(layout));
-        let out = stofn::proc::Command::new(&bin)
+        let bin = program;
+        let out = stofn::proc::Command::new(bin)
             .args(["ensure", "--timeout", &START.as_secs().to_string()])
             .env(
                 crate::supervise::UPDATE_PID_VAR,
@@ -474,7 +474,7 @@ impl Host for RealHost<'_> {
             return Ok(vec![]);
         };
         // the kits whose user files hold drgnx's server: one that the user took out is not asked about
-        let kinds = kinds_set_up(b, Path::new(home), &Scope::User, &layout.stable())?;
+        let kinds = kinds_set_up(b, Path::new(home), &Scope::User, &layout.stable_of(b))?;
         // the new version's own setup answers: its texts and entries are the ones to compare with
         let bin = self.me(b, Some(layout));
         let mut out = vec![];
@@ -847,10 +847,10 @@ pub fn run(b: &saman::Blocking, env: &Env, args: &Args) -> i32 {
         }
         match &end {
             UpdateEnd::Refused { at, why, .. } => {
-                annall::err_line(&format!("ratatoskr update: stopped at {at:?}: {why}"));
+                annall::err_line(&format!("drgnx update: stopped at {at:?}: {why}"));
             }
             UpdateEnd::RolledBack { why } => {
-                annall::err_line(&format!("ratatoskr update: rolled back: {why}"));
+                annall::err_line(&format!("drgnx update: rolled back: {why}"));
             }
             UpdateEnd::Done { .. } => {}
         }

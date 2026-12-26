@@ -26,11 +26,11 @@ use crate::agents_kit::log::{self, Entry};
 use crate::agents_kit::setup::{self, Kind, Scope, Setup};
 use crate::client::{Client, Wait};
 
-pub const USAGE: &str = "usage: ratatoskr agents hook pre-bash|post-bash|pre-edit|post-edit|pre-monitor|pre-grep|stop|session-end|session-start|prompt|pre-compact [--kind claude|opencode] [--project DIR] [--record DIR]\n\
-    \x20      ratatoskr agents hook record-only --kind kimi|codex --record DIR\n\
-    \x20      ratatoskr agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]\n\
-    \x20      ratatoskr agents hook stats [--since DAY|Nh|Nd] [--json]\n\
-    \x20      ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--tier core|process|full] [--check] [--remove] [--yes]";
+pub const USAGE: &str = "usage: drgnx agents hook pre-bash|post-bash|pre-edit|post-edit|pre-monitor|pre-grep|stop|session-end|session-start|prompt|pre-compact [--kind claude|opencode] [--project DIR] [--record DIR]\n\
+    \x20      drgnx agents hook record-only --kind kimi|codex --record DIR\n\
+    \x20      drgnx agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]\n\
+    \x20      drgnx agents hook stats [--since DAY|Nh|Nd] [--json]\n\
+    \x20      drgnx agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--tier core|process|full] [--check] [--remove] [--yes]";
 
 /// How long the hook waits to connect to the hub's socket (a connect that cannot be made is no hub).
 const HOOK_WAIT: Duration = Duration::from_secs(1);
@@ -1276,7 +1276,7 @@ fn stats(b: &saman::Blocking, env: &Env, since: Option<&str>, as_json: bool) -> 
     let since_ms = match since.map(|s| log::since(s, now_ms())).transpose() {
         Ok(t) => t,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr agents: {e}"));
+            annall::err_line(&format!("drgnx agents: {e}"));
             return 2;
         }
     };
@@ -1285,7 +1285,7 @@ fn stats(b: &saman::Blocking, env: &Env, since: Option<&str>, as_json: bool) -> 
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
-            annall::err_line(&format!("ratatoskr agents: {}: {e}", path.display()));
+            annall::err_line(&format!("drgnx agents: {}: {e}", path.display()));
             return 1;
         }
     };
@@ -1323,14 +1323,14 @@ pub(crate) fn run_setup(
         tier,
     } = opts;
     let fail = |e: &dyn std::fmt::Display| {
-        annall::err_line(&format!("ratatoskr agents setup: {e}"));
+        annall::err_line(&format!("drgnx agents setup: {e}"));
         1
     };
     let Some(home) = env.home().filter(|h| h.starts_with('/')) else {
         return fail(&"HOME is not set to an absolute folder");
     };
     // the install's stable path, never the running version's (`update` deletes old versions)
-    let bin = crate::update::links::layout_of(env).stable();
+    let bin = crate::update::links::layout_of(env).stable_of(b2);
     let (scope, code) = match project {
         None => (Scope::User, Vec::new()),
         Some(p) => {
@@ -1369,16 +1369,14 @@ pub(crate) fn run_setup(
     }
     annall::out_text(&setup::render(&changes));
     if check {
-        annall::out_line("out of date: run `ratatoskr agents setup` to write it");
+        annall::out_line("out of date: run `drgnx agents setup` to write it");
         return 1;
     }
     let stdin = std::io::stdin();
     match spurn::terminal::confirm(yes, stdin.is_terminal()) {
         spurn::terminal::Confirm::Go => {}
         spurn::terminal::Confirm::Refuse => {
-            annall::err_line(
-                "ratatoskr agents setup: run it in a terminal to confirm, or pass --yes",
-            );
+            annall::err_line("drgnx agents setup: run it in a terminal to confirm, or pass --yes");
             return 2;
         }
         spurn::terminal::Confirm::Ask => {
@@ -1415,7 +1413,7 @@ fn code_roots(b: &saman::Blocking, env: &Env, project: &Path) -> Vec<Served> {
             .collect(),
         Err(e) => {
             annall::err_line(&format!(
-                "ratatoskr agents setup: no code servers: the hub's roots are not known ({e})"
+                "drgnx agents setup: no code servers: the hub's roots are not known ({e})"
             ));
             Vec::new()
         }

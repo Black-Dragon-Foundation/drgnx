@@ -1,16 +1,16 @@
 # Installing and updating
 
-One command installs a new build of the hub and moves its stores to it: `ratatoskr update`. It keeps the build that
-ran before, so `ratatoskr update --back` returns to it.
+One command installs a new build of the hub and moves its stores to it: `drgnx update`. It keeps the build that
+ran before, so `drgnx update --back` returns to it.
 
 ## The install
 
 Everything is in your data folder:
 
-- `versions/COMMIT-BUILD/`: one folder per build. It holds `bin/ratatoskr`, the runners' `bundle/` and a
+- `versions/COMMIT-BUILD/`: one folder per build. It holds `bin/drgnx`, the runners' `bundle/` and a
   `manifest.json` (the commit, the protocol numbers and a checksum of each file).
 - `current` and `previous`: links to two of those folders. An update changes them with one rename each.
-- `bin/NAME`: the stable path of each command the build ships (`ratatoskr`, and `drgnx` when the build holds the
+- `bin/NAME`: the stable path of each command the build ships (`drgnx`, and `drgnx-editor` when the build holds the
   editor; the list comes from the build's manifest). Each leads through `current`, so a swap changes what it starts.
 - `backup/pre-COMMIT/`: copies of the source stores the update changed.
 - `update.lock`: held while an update runs.
@@ -19,20 +19,40 @@ Everything is in your data folder:
 ### Your commands
 
 Every update, and `update --back`, makes sure each command is in your user command folder (`$XDG_BIN_HOME`, else
-`~/.local/bin`) as a link to its `bin/NAME`: `~/.local/bin/ratatoskr -> <data>/bin/ratatoskr`. The link names the stable
+`~/.local/bin`) as a link to its `bin/NAME`: `~/.local/bin/drgnx -> <data>/bin/drgnx`. The link names the stable
 path, not a version, so a later update or `--back` changes what it runs and the link stays.
 
 - A link that is already ours stays as it is.
 - A file or a link that is not ours is never changed. The update names it, counts a warning, and prints the one command
-  that would replace it, for example `ln -sfn <data>/bin/ratatoskr ~/.local/bin/ratatoskr`. Run it only if you want
+  that would replace it, for example `ln -sfn <data>/bin/drgnx ~/.local/bin/drgnx`. Run it only if you want
   drgnx's command there.
-- When the folder is not in your `PATH`, the update and `ratatoskr doctor` say so and print the line to add, for example
+- When the folder is not in your `PATH`, the update and `drgnx doctor` say so and print the line to add, for example
   `export PATH="$HOME/.local/bin:$PATH"` (with your real folder). They never edit a shell profile. `doctor --json` has
   these facts in `commands` (`links`, `on_path`, `warnings`).
 
-## Look first: `ratatoskr store plan`
+## One command: `drgnx`
 
-`ratatoskr store plan` (`--json` for a machine) lists what the new build would do to each store file: make it, keep it,
+`drgnx` is the one command you type. It was two programs before: the hub's commands were `ratatoskr`, and `drgnx`
+was the editor.
+
+- A command word (`drgnx jobs`, `drgnx update`) runs that command. `drgnx --help` and `drgnx --version` print the
+  usage and the version.
+- No argument, a path or another option opens the editor (`drgnx-editor`, beside `drgnx`). A build that ships no
+  editor says `drgnx: this build has no editor`. To open a file with the name of a command, give it as a path:
+  `drgnx ./search`.
+- **The first install of this build** is different. An installed `ratatoskr update` asks the new build for a
+  `bin/ratatoskr`, finds none, stops and changes nothing. Run the new program one time:
+  `BUILD/bin/drgnx update --from BUILD --runners later`, then `drgnx runner upgrade NAME` for each runner. Later
+  builds install with `drgnx update`.
+- The update removes its own `ratatoskr` links and makes the `drgnx` ones. A `ratatoskr` file of yours in the
+  command folder stays, and the update names it. In your own agent files it changes only the program path of the
+  entries that drgnx wrote, and prints each change. Project files are not searched: `drgnx doctor` names an entry
+  whose program is missing.
+- `drgnx update --back` brings back the old names, links and entries. Its last lines give the command that goes
+  forward again.
+## Look first: `drgnx store plan`
+
+`drgnx store plan` (`--json` for a machine) lists what the new build would do to each store file: make it, keep it,
 migrate it by N steps, rebuild it, or refuse it because the file is newer than the build. It also gives the space the
 backups need. It writes nothing. A plan whose backups do not fit exits with 5. A row that would lose data starts with
 `WARNING`.
@@ -40,13 +60,13 @@ backups need. It writes nothing. A plan whose backups do not fit exits with 5. A
 ## Update
 
 ```
-ratatoskr update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--stop-unread] [--runners now|later] [--json]
+drgnx update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--stop-unread] [--runners now|later] [--json]
 ```
 
 The steps, in order:
 
 1. Take the lock. A second update exits with 3 and names the first one's process. While the lock is held, the update
-   owns the hub's start and stop: every other `ratatoskr ensure` (a `jobs check`, the MCP bridge, any command that
+   owns the hub's start and stop: every other `drgnx ensure` (a `jobs check`, the MCP bridge, any command that
    starts the hub) waits for the update to end, up to its own `--timeout`, and then uses the hub the update started. It
    never starts one under the update. If the update does not end in time, `ensure` exits 1 and names the update's pid.
    The update also takes `update.gate` exclusive, and each `ensure` that may start a hub holds it shared from its first
@@ -65,7 +85,7 @@ The steps, in order:
    (exit 2) and says to run the update in such a worktree, or to pass `--force`. A hub of this build answers by commit.
 3. Build it and put it in `versions/`, or take `--from DIR`, a folder made by `xtask/runner-bundle.sh --install`.
    The build is the `install-bundle` stage of the project file, run on the runners as
-   `ratatoskr jobs check WORKTREE tag=install-<12 hex of C> --out STATE/build/C install-bundle=ARCH,ARCH`, in the clean
+   `drgnx jobs check WORKTREE tag=install-<12 hex of C> --out STATE/build/C install-bundle=ARCH,ARCH`, in the clean
    worktree that holds C (the same one step 2 asks about). It makes the hub and the runner bundle only for the targets in
    use: the architecture of the hub's own machine, and of each Linux runner the hub keeps (`runner list`: `arm64` is
    `aarch64`; a Mac runner needs no Linux bundle), each once. With no runner of another architecture, only the hub's own
@@ -75,7 +95,7 @@ The steps, in order:
 
    The stage reuses its release folder (`outputs-share = "release"`) and the compiler cache, so a build of a commit near
    one that was built before compiles only what changed. This works because the commit and the build id are not compiled
-   into the binary: the build writes them into the copy it ships (`ratatoskr version --stamp SRC --out DST --commit C
+   into the binary: the build writes them into the copy it ships (`drgnx version --stamp SRC --out DST --commit C
    --build-id N`), before the manifest's sha256s and before any signing step, so a signature covers them. The command
    refuses (exit 1, nothing written) unless the file holds the stamp's marker exactly once and every value fits its
    field. A binary that nobody stamped (a development build) says commit `unknown` and keeps its own compile-time build
@@ -88,18 +108,18 @@ The steps, in order:
    **The install contract.** A release builds the next release: the `install-bundle` stage, and every stage, artifact,
    toolchain and cache it reaches, may use only the pack features that the previous release knows. The repository keeps
    the previous release's schema in `test/jobs/install-contract.json` (the keys of each table, the row parsers, the
-   built-in presets, the placeholders and the newest format, as `ratatoskr jobs pack schema` prints them). A test
+   built-in presets, the placeholders and the newest format, as `drgnx jobs pack schema` prints them). A test
    (`vordr::contract`) reads the pack against that file, so a change that the installed hub could not build is red in
    the gate, never at install time. A new pack feature reaches the install stage one release after it ships. Before the
    first tag, "the previous release" is the installed hub: after each install, write the file again with the installed
-   hub's `ratatoskr jobs pack schema > test/jobs/install-contract.json`, and commit it.
+   hub's `drgnx jobs pack schema > test/jobs/install-contract.json`, and commit it.
 
    **When the installed hub cannot build or judge the commit** (its pack is refused, or its runner system does not
    answer), the refusal says how to go on without it. On a machine that can build, in a clean worktree at the commit,
-   run `bash xtask/runner-bundle.sh --install DIR`. Then run `ratatoskr update --from DIR --force --runners later`. Add
+   run `bash xtask/runner-bundle.sh --install DIR`. Then run `drgnx update --from DIR --force --runners later`. Add
    `--stop-unread` when the hub cannot say what is busy (step 5).
    `--from` needs neither the pack nor the runners of the installed hub. `--force` stands for the green record that it
-   cannot give, and for nothing else: step 5 still waits until the hub is idle. `--runners later` leaves the runners; run `ratatoskr runner upgrade NAME` for each one when the
+   cannot give, and for nothing else: step 5 still waits until the hub is idle. `--runners later` leaves the runners; run `drgnx runner upgrade NAME` for each one when the
    new hub's runner system answers.
 4. Plan the stores, as `store plan` does. The plan shows a loss of data as a warning. Without `--accept-loss` (or a
    yes at the terminal) the update stops with 2 and changes nothing.
@@ -124,7 +144,7 @@ The steps, in order:
    is then compacted (`VACUUM`), with the hub stopped and no other connection to it. If the compaction fails (no room,
    or another connection), the update logs it and the file stays as it is.
 8. Swap `current`: `previous` becomes the old build. An install made before `versions/` has a plain file
-   `bin/ratatoskr` and a `bundle/` folder beside it. The first update copies them to `versions/` as the old build
+   `bin/ratatoskr` (the command's name then) and a `bundle/` folder beside it. The first update copies them to `versions/` as the old build
    (named by what the old binary says it is, or `flat`), so `previous` exists and `--back` works. Your own `*.bak-*`
    copies are not part of that version, and no update removes them.
 9. Start the hub from the new build and check that it runs this commit and opened every store. A new hub binds its
@@ -139,13 +159,13 @@ The steps, in order:
     in a WARNING line. A list that cannot be read is named there too, by its table and key: nothing on it is allowed
     until you set it again, also when the backup has an older list for it. The other lists are kept.
 11. Upgrade the runners one at a time (`--runners now`, the default). A runner that fails is named: it takes no jobs
-    until `ratatoskr runner upgrade NAME` works. After the copy, the update waits for the runner's health check (the
+    until `drgnx runner upgrade NAME` works. After the copy, the update waits for the runner's health check (the
     canary) on the hub's event `runners/health-ended` (no polling) and says its verdict: "canary passed", or a warning with the reason. With `--runners later` the update
     names the runners it left (`runners not upgraded: …`); each gets the bundle at its next link, when it holds no
-    attempt, or at `ratatoskr runner upgrade NAME`.
-12. Ask about your agent kits. For each agent CLI whose user files hold drgnx's server (`ratatoskr agents setup
+    attempt, or at `drgnx runner upgrade NAME`.
+12. Ask about your agent kits. For each agent CLI whose user files hold drgnx's server (`drgnx agents setup
     --user`), the update runs the new build's `agents setup --kind K --user --check`. A kit that the new build would
-    write differently is told with the changes and the command that writes them (`ratatoskr agents setup --kind K
+    write differently is told with the changes and the command that writes them (`drgnx agents setup --kind K
     --user`); **the update writes nothing** in your agent files: they are yours, and you may have taken drgnx's server
     or hooks out on purpose (then the kit is not set up, and nothing is asked). A kit that differs is no warning; a check
     that does not answer is one.
@@ -153,11 +173,11 @@ The steps, in order:
 
 ## What an update never assumes
 
-- **No machine, host or user is named in the update or the install.** The runners are what `ratatoskr runner list`
+- **No machine, host or user is named in the update or the install.** The runners are what `drgnx runner list`
   says: any number, any names, none at all. With no runner, steps 3 and 11 ask nothing of a runner (the build is for
   the hub's own architecture). A machine with its jobs off (a laptop) is a normal case, not an error. Nothing waits for
   one particular machine.
-- **One start path.** Every start of the hub, by any command, runs the install's stable path (`bin/ratatoskr`), never
+- **One start path.** Every start of the hub, by any command, runs the install's stable path (`bin/drgnx`), never
   the version folder of the binary that asked. A client that began before an update, and still runs an old build, starts
   the current one.
 - **One owner while an update runs.** See step 1: the update lock and its gate are what `ensure` waits on; the update
@@ -166,8 +186,8 @@ The steps, in order:
 ## Jobs on battery after this update
 
 Jobs now run on battery by default, on this machine and on each runner. Before, a `shared` machine waited for mains
-power. Who wants the pause switches it on once after the update: `ratatoskr runner switch --battery-ok off` for this
-machine, `ratatoskr runner profile NAME --battery-ok off` for a runner. The old setting does not move: its "off" was the
+power. Who wants the pause switches it on once after the update: `drgnx runner switch --battery-ok off` for this
+machine, `drgnx runner profile NAME --battery-ok off` for a runner. The old setting does not move: its "off" was the
 default, so it does not say what you chose. After `update --back`, the older hub reads its old setting again: this
 machine runs jobs on battery if you had allowed that, there or since the update with `--battery-ok on`; else it pauses.
 
@@ -180,7 +200,7 @@ The search index now also fills on battery, on the fast GPU (`search.battery-eng
 ## Your agents after an update
 
 An agent CLI starts its MCP servers once and keeps them. After step 6 the hub of the new build runs, and the servers
-of your agent are still the old binary. This does not break them: `drgnx` (`ratatoskr mcp-bridge`) passes every line to
+of your agent are still the old binary. This does not break them: `drgnx` (`drgnx mcp-bridge`) passes every line to
 the hub, and the hub runs the tools, so the old process decodes no answer of the new hub. They connect again when the hub is back (a call that comes while the hub
 is away waits, then answers "drgnx hub restarting; retry"). You do not run `/mcp` and you do not restart the agent.
 When the new build writes its kit differently (new skills, other hook entries), step 12 tells you and names the
@@ -194,23 +214,24 @@ jobs from `runtime.db`, and then compacts the file while the hub is stopped. The
 
 ## The editor
 
-A build may hold the editor too: `bin/drgnx`, and its icons in `share/icons/hicolor/NxN/apps/drgnx.png` (16 to 1024
-px). The manifest lists them like every other file, so `ratatoskr version --manifest` hashes them. A build with no
-`bin/drgnx` is a hub-only build, and the steps below do nothing for it. `version --manifest DIR` takes a relative `DIR`
+A build may hold the editor too: `bin/drgnx-editor`, and its icons in `share/icons/hicolor/NxN/apps/drgnx.png` (16 to
+1024 px). The manifest lists them like every other file, so `drgnx version --manifest` hashes them. A build with no
+`bin/drgnx-editor` is a hub-only build, and the steps below do nothing for it. `version --manifest DIR` takes a relative `DIR`
 from the folder you run the command in, as `update --from DIR` does.
 
-- After the hub's own check, the update runs `drgnx --self-check` of the new version (15 s at most). It needs no window
-  and no hub. It finds a face for each text role and reads a built-in theme. It exits 0, or exits 1 and says in one line
-  which part failed. A failure rolls the update back as a hub failure does (exit 6), and the line is in the message.
+- After the hub's own check, the update runs `drgnx-editor --self-check` of the new version (15 s at most). It needs no
+  window and no hub. It finds a face for each text role and reads a built-in theme. It exits 0, or exits 1 and says in
+  one line which part failed. A failure rolls the update back as a hub failure does (exit 6), and the line is in the
+  message.
 - After a good check, the update writes the desktop entry (`<XDG data>/applications/drgnx.desktop`, which starts
-  `current/bin/drgnx`) and the icons (`<XDG data>/icons/hicolor/`). It writes a file only when its content changed, so
+  `current/bin/drgnx-editor`) and the icons (`<XDG data>/icons/hicolor/`). It writes a file only when its content changed, so
   a second update of the same editor writes nothing.
 - The update writes how it ended to `<data>/last-update.toml` (`schema = 1`; the update is the one writer). At start,
   the editor reads it and says one notice for an update that was rolled back: the version and the step.
 - When the hub says another version than the editor's own, the editor says one notice with "Restart now". It never
   restarts by itself, and it looks at the version only when the hub link becomes ready.
 
-## Going back: `ratatoskr update --back`
+## Going back: `drgnx update --back`
 
 `--back` swaps `current` and `previous`, puts back the source stores from `backup/pre-COMMIT/` and starts the older
 build. Every write to those stores since the update is lost, so it needs `--accept-loss` when no terminal is there.
@@ -222,7 +243,7 @@ build keeps them. A list in both files comes from the current file; a list only 
 read is not carried, and the last lines of `--back` name it.
 
 `--back` stops the hub first and then takes its lock. When something still holds the lock after 60 s, `--back` ends there
-with exit code 1. No file and no version has changed, but the hub is stopped: `ratatoskr ensure` starts it again when the
+with exit code 1. No file and no version has changed, but the hub is stopped: `drgnx ensure` starts it again when the
 lock is free.
 
 ## What is kept
@@ -236,5 +257,5 @@ own `*.bak-*` copies of the binary and the bundle stay.
 ## A hub of another build
 
 A hub whose bundle folder holds another commit or runner protocol than its own copies no files to a runner. It logs
-an error, and `ratatoskr runner list` shows "run ratatoskr update". A runner that speaks another runner protocol stays
-linked and takes no job: its row reads `old protocol N (hub M): ratatoskr runner upgrade NAME`.
+an error, and `drgnx runner list` shows "run drgnx update". A runner that speaks another runner protocol stays
+linked and takes no job: its row reads `old protocol N (hub M): drgnx runner upgrade NAME`.
