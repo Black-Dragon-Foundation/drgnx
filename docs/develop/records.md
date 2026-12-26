@@ -251,7 +251,10 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   writes one of its records. Each reason names the records. `--dry-run` runs the same transaction, the mirror's row and
   first render included, and rolls it back. Both runs list, for each file, the records created (a research's sources and
   findings too), updated and retired, and the `effects`: each change of a state, each new card and a file that is
-  written again. The records, their marks and links, and the mirror's row are one transaction. When only the write of
+  written again; for a ledger also its `move` records and that its notes are about the plan beside it (also a plan
+  earlier in the same run). The records, their marks and links, the mirror's row and a repository that the hub learns
+  from the file's folder are one transaction. The transaction takes the text that was read: a file that holds another
+  text then is left out (`the file changed: run again`), and the write after it keeps a save that it displaces. When only the write of
   the file fails after it, the report says that the records and the mirror are written and the file is not. A failure in
   one file is its problem line, and the report of the other files stays.
   "Newer" compares the time of the record's last change with the file's modification time, so a file that a tool such as

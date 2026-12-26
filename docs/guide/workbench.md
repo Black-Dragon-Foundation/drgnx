@@ -36,11 +36,11 @@ side of it (fewer at the start and end of the file): at least three, and as many
 file. A change takes a handle as follows:
 
 - The window stands at the handle's numbers: the change goes there. When the window also stands somewhere else, and the
-  text is at the numbers, the place is in doubt and the change is refused.
+  text is at the numbers, the place is in doubt: the change is refused, and the answer gives the other place with its
+  text.
 - The window stands in exactly one other place, and the text stands nowhere else: the change follows it. The first line
   of the answer says `moved: lines A-B are now C-D`, and the answer shows the new place with its lines after the change.
-  A handle with fewer than three lines on a side is not followed: the change is refused with the handle of the place
-  now. A change of a part (`lines`, `after`) is refused after a move, with the handle of the place now, and so is a
+  When the text stands elsewhere too, the change is refused with the handle of that place. A change of a part (`lines`, `after`) is refused after a move, with the handle of the place now, and so is a
   `def` of `rename`, `signature` or `move`: their numbers can be old.
 - The window is not there, because a line beside the range changed: the change goes in only when the text is at the
   handle's numbers and nowhere else in the file. So text that was removed and written again at the same numbers, once
@@ -49,7 +49,10 @@ file. A change takes a handle as follows:
   the only one elsewhere. The change goes into the copy. The answer says so and shows the lines, so check the place.
 - Known limit: equal lines, or a copy of the block, put in or taken out before the shown place can leave the handle's
   numbers with the same text around them. No reading of the text can tell, and the change goes to the numbers.
-- In every other case the change is refused with the text that is at those numbers now.
+- In every other case the change is refused. Each handle that a refusal gives has its lines under it, with their
+  numbers.
+- A change that followed a move, or that replaced text which stands elsewhere in the file too, shows the lines that it
+  replaced under `replaced:`. Look at them: in the two cases above, they are how a wrong place is seen.
 - When 64 lines on each side do not make the window unique (long runs of equal lines, as in a lock file or a log), the
   handle ends in `.0` and no change takes it: name a longer range.
 
@@ -193,8 +196,9 @@ that drgnx runs): commit or discard first.
   committed in one git commit. When your editor holds unsaved text of one of these files that differs from the disk,
   `check` names the file and `commit` writes nothing: save or drop that text first. When the hub cannot read the unsaved
   text of a file, `check` and `commit` refuse and name it.
-  - While a commit runs, the session's `change` is refused. When the hub stops in the middle, the tokens of those files
-    are gone: `check` and `commit` once more.
+  - While a commit of the overlay runs, a `change`, a `tx rebase` and a `tx discard` of that overlay are refused. A file
+    leaves the overlay only when its text there is the text that was written; else it stays, and the answer names it.
+    When the hub stops in the middle, the tokens of those files are gone: `check` and `commit` once more.
   - A refusal before the first write writes nothing and keeps the overlay. When a write fails or does not read back,
     the answer names the files that were not written and the files that were written and not committed. Commit again
     after you repair the cause.
