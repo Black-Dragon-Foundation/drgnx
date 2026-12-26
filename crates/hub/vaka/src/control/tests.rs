@@ -772,6 +772,45 @@ fn a_silent_client_does_not_hold_the_control_thread() {
     .unwrap();
 }
 
+// `memory` counts on a thread of its own: an owner whose count waits holds no other answer
+#[test]
+fn a_busy_owner_does_not_hold_the_control_thread() {
+    saman::entry(|b| {
+        let (_dir, ctl, _stop) = running(b);
+        let (entered, inside) = std::sync::mpsc::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        let _held = draugr::heap::owner("slow test owner", move || {
+            entered.send(()).ok()?;
+            // the test sends, or drops the sender when it fails
+            saman::lock(&released).recv().ok()?;
+            Some(7)
+        });
+        let at = ctl.clone();
+        let asker = saman::spawn_thread("asks-memory", move |b| {
+            client::ask(b, &at, "memory", Duration::from_secs(30))
+        })
+        .unwrap();
+        inside
+            .recv_timeout(Duration::from_secs(10))
+            .expect("`memory` asks the owner");
+        let began = stund::real::instant();
+        client::ask(b, &ctl, "ping", Duration::from_secs(5)).unwrap();
+        let took = began.elapsed();
+        assert!(took < Duration::from_millis(100), "{took:?}");
+        release.send(()).unwrap();
+        let answer = asker.join().unwrap().unwrap();
+        assert_eq!(answer["pid"], std::process::id(), "{answer}");
+        assert!(
+            answer["owners"].as_array().is_some_and(|all| all
+                .iter()
+                .any(|o| o == &serde_json::json!({"name": "slow test owner", "bytes": 7}))),
+            "{answer}"
+        );
+    })
+    .unwrap();
+}
+
 // a `Service` beat that stands still shows in the control socket's `status` as `degraded`, the hub stays `ok` for
 // `health` (no process fault), and the name leaves the list when the part moves on
 #[test]

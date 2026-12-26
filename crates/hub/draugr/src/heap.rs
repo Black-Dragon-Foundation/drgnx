@@ -1,9 +1,15 @@
-//! The memory that this process's allocator keeps after it was freed. The hub, the runners' service and the search
-//! service are long-lived processes with many threads; glibc gives each thread group an arena of its own and keeps what
-//! is freed in it, so at 20,000 vectors a search held 147 MiB where 40 MiB were in use (measured 2026-12-25; with two
-//! arenas 96 MiB, and the index and a question took the same time). Two answers, both only of the glibc allocator:
-//! [`limit_arenas`] once, at a process's start, and [`trim`] at an event that freed much (a pass or a merge that ended,
-//! a project that closed). Where there is no such allocator both say [`villa::Kind::Unavailable`].
+//! The memory of this process: what its allocator keeps after it was freed, what the process has, and the large owners
+//! by name. The hub, the runners' service and the search service are long-lived processes with many threads; glibc gives
+//! each thread group an arena of its own and keeps what is freed in it, so at 20,000 vectors a search held 147 MiB where
+//! 40 MiB were in use (measured 2026-12-25; with two arenas 96 MiB, and the index and a question took the same time).
+//! Two answers, both only of the glibc allocator: [`limit_arenas`] once, at a process's start, and [`trim`] at an event
+//! that freed much (a pass or a merge that ended, a project that closed). Where there is no such allocator both say
+//! [`villa::Kind::Unavailable`].
+//!
+//! The report: [`usage`] is the process's own numbers, and each large owner says its bytes through [`owner`]. The
+//! allocator cannot say who asked for a byte, so what no owner names stays visible as the rest.
+
+use std::sync::Arc;
 
 /// The arenas of a long-lived process of the hub.
 pub const ARENAS: i32 = 2;
@@ -45,20 +51,127 @@ pub fn trim() -> villa::Result<()> {
     Err(not_here())
 }
 
+/// The memory of this process, in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// What is the process's own: its anonymous memory in RAM and in swap.
+    pub private: u64,
+    /// The part of `private` that is in swap.
+    pub swap: u64,
+    /// The most that was resident at one time.
+    pub peak: u64,
+    /// What the allocator has given out and not got back; none where the allocator cannot say.
+    pub in_use: Option<u64>,
+}
+
+/// The numbers of the status text of a process (`/proc/PID/status`); `in_use` is none.
+fn of_status(_status: &str) -> Usage {
+    Usage::default()
+}
+
+/// The memory of this process now. It takes the lock of each arena, so call it on a thread that may block.
+pub fn usage(_b: &saman::Blocking) -> villa::Result<Usage> {
+    Ok(of_status(""))
+}
+
+type Count = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
+
+/// An owner of memory on the list; it leaves the list when this drops.
+#[derive(Debug)]
+pub struct Owner;
+
+/// COUNT says the bytes of NAME, and runs only when somebody asks; none: its lock is busy.
+pub fn owner(
+    _name: &'static str,
+    _count: impl Fn() -> Option<u64> + Send + Sync + 'static,
+) -> Owner {
+    Owner
+}
+
+/// The owners on the list, each with its bytes now.
+pub fn owners() -> Vec<(&'static str, Option<u64>)> {
+    let none: Vec<(&'static str, Count)> = Vec::new();
+    none.iter().map(|(name, count)| (*name, count())).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    //! test-pattern: pure (D): a status text and this process's own allocator; no clock, no wait.
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const MIB: u64 = 1 << 20;
+
     #[test]
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     fn the_allocator_of_this_system_takes_both_calls() {
-        super::limit_arenas().unwrap();
-        super::trim().unwrap();
+        limit_arenas().unwrap();
+        trim().unwrap();
     }
 
     #[test]
     #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
     fn a_system_without_the_calls_says_so() {
-        for r in [super::limit_arenas(), super::trim()] {
+        for r in [limit_arenas(), trim()] {
             assert_eq!(r.unwrap_err().kind(), villa::Kind::Unavailable);
         }
+    }
+
+    #[test]
+    fn private_adds_the_swap_of_a_status_text() {
+        let u = of_status(
+            "Name:\tx\nVmHWM:\t     300 kB\nRssAnon:\t     100 kB\nRssFile:\t 7 kB\nVmSwap:\t      50 kB\n",
+        );
+        assert_eq!((u.private, u.swap, u.peak), (153_600, 51_200, 307_200));
+        assert_eq!(u.in_use, None);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn a_block_of_64_mib_is_in_private_and_in_use() {
+        saman::entry(|b| {
+            let now = || {
+                let u = usage(b).unwrap();
+                (u.private, u.in_use.unwrap())
+            };
+            let near = |got: u64, want: u64| got.abs_diff(want) <= 4 * MIB;
+            let before = now();
+            let block = std::hint::black_box(vec![7u8; 64 * MIB as usize]);
+            let with = now();
+            assert!(near(with.0, before.0 + 64 * MIB), "{before:?} {with:?}");
+            assert!(near(with.1, before.1 + 64 * MIB), "{before:?} {with:?}");
+            drop(block);
+            trim().unwrap();
+            let after = now();
+            assert!(near(after.0, before.0), "{before:?} {after:?}");
+            assert!(near(after.1, before.1), "{before:?} {after:?}");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn an_owner_counts_only_when_asked_and_goes_when_dropped() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let held = owner("test owner", move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Some(5)
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let of_it = |all: Vec<(&'static str, Option<u64>)>| {
+            all.into_iter()
+                .filter(|(name, _)| *name == "test owner")
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of_it(owners()), [("test owner", Some(5))]);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        drop(held);
+        assert_eq!(of_it(owners()), []);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", not(target_env = "gnu")))]
+    fn another_allocator_gives_no_in_use() {
+        saman::entry(|b| assert_eq!(usage(b).unwrap().in_use, None)).unwrap();
     }
 }
