@@ -100,6 +100,19 @@ fn a_start_or_explorer_scene_shows_its_state() {
     })
     .unwrap();
 }
+
+#[test]
+fn a_palette_scene_shows_the_window_under_the_palette() {
+    saman::entry(|b| {
+        let under = render(b, "window-dark", 1, None).unwrap();
+        let over = render(b, "palette-dark", 1, None).unwrap();
+        // the app's mark at the title row's start: far from the palette
+        let at = 19 * under.size.0 as usize + 22;
+        assert_eq!(over.px[at], under.px[at]);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_scene_takes_its_theme_from_its_name_or_the_option() {
     saman::entry(|b| {

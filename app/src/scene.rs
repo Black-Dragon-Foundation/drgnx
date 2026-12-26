@@ -246,6 +246,8 @@ pub fn render(
             }
         }
     }
+    // a layer whose picture did not change commits none: every layer is drawn again, so that the picture holds them all
+    app.docs.documents().repaint(WINDOW);
     let commits = app.scene_frame(b, WINDOW, &theme)?;
     let layers: Vec<&Committed> = commits.iter().filter_map(|c| c.scene.as_deref()).collect();
     let mut backing = Backing::new(size.0, size.1);
