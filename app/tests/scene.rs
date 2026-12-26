@@ -106,6 +106,28 @@ fn a_start_or_explorer_scene_shows_its_state() {
 }
 
 #[test]
+fn the_more_rows_button_stands_inside_the_dock() {
+    saman::entry(|b| {
+        let boxes = boxes(b, "explorer-more");
+        let at = |t: &str| {
+            boxes
+                .iter()
+                .find(|x| x.text == t)
+                .unwrap_or_else(|| panic!("no block says {t}"))
+        };
+        // the dock's right edge is that of its head's last button
+        let (button, name) = (at("Show all"), at("aurora"));
+        assert!(
+            button.w > 0.0 && button.x + button.w <= name.x + 240.0,
+            "Show all stands at {} with width {}, past the dock",
+            button.x,
+            button.w
+        );
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_palette_scene_shows_the_window_under_the_palette() {
     saman::entry(|b| {
         let under = render(b, "window-dark", 1, None).unwrap();
