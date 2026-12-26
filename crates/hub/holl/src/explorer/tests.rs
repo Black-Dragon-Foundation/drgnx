@@ -112,6 +112,52 @@ fn excluded_names_are_left_out_and_not_counted() {
     assert_eq!(a.total, 3);
 }
 
+/// A dot file is a file like any other: listed unless its name is left out.
+#[test]
+fn a_hidden_file_is_listed() {
+    let dir = made(&[".env.example", ".gitignore", "a"], &[".github"]);
+    assert_eq!(
+        names(&all(dir.path())),
+        [".github/", ".env.example", ".gitignore", "a"]
+    );
+}
+
+/// A link to a folder opens as a folder; a link to a file, and a link that leads nowhere, are files.
+#[test]
+fn a_link_is_listed_as_what_it_leads_to() {
+    let dir = made(&["file"], &["folder"]);
+    for (to, link) in [
+        ("folder", "to_folder"),
+        ("file", "to_file"),
+        ("nothing", "to_nothing"),
+    ] {
+        saman::entry(|b| eitri::fs::symlink(b, to, dir.path().join(link)))
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(
+        names(&all(dir.path())),
+        ["folder/", "to_folder/", "file", "to_file", "to_nothing"]
+    );
+}
+
+/// A watched folder that goes away is told, and its next listing says why in place.
+#[test]
+fn a_watched_folder_that_goes_away_is_told() {
+    let dir = made(&[], &["d"]);
+    let d = dir.path().join("d");
+    let (tell, got) = told();
+    let dirs = Dirs::telling(tell);
+    watch(&dirs, 1, &d, true);
+    saman::entry(|b| eitri::fs::remove_dir(b, &d))
+        .unwrap()
+        .unwrap();
+    assert_eq!(next(&got, 10), d);
+    let gone = win(&d, &Exclude::default(), 0, 10).unwrap_err();
+    assert!(gone.message.contains("no such folder"), "{gone:?}");
+    dirs.gone(1);
+}
+
 fn status(files: &[(&str, Mark)]) -> marks::Status {
     files
         .iter()
