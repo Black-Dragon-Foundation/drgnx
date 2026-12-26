@@ -11,7 +11,8 @@
 //! is tried again, is the state of [`crate::cuts`].
 //!
 //! The last step of a cut holds the store's writes, so it waits only a moment ([`CUT_HOLD`]). When a question holds the log
-//! for longer, the cut is tried again as soon as the reads that ran have ended ([`crate::running`]).
+//! for longer, the cut is tried again as soon as the reads that ran have ended ([`crate::running`]). After the first tries it
+//! holds no write while a question is on an older state ([`cut`]).
 
 use crate::cuts::{Cuts, Tried};
 use crate::{Connection, Error, Result};
@@ -95,6 +96,10 @@ pub(crate) type Ran = Option<(u64, u64)>;
 /// gives no event for the end of its locks; a read that runs longer is waited for by its own event ([`crate::running`]).
 const CUT_HOLD: Duration = Duration::from_millis(50);
 
+/// [`CUT_HOLD`] for a later try of the same cut. There can be one at the end of each question, so together they must leave
+/// the time to the writes.
+const CUT_GLANCE: Duration = Duration::from_millis(5);
+
 /// The database file of CONN on the disk, with the store's writes going on. A `PASSIVE` checkpoint flushes it only when no
 /// commit came during its copy; without this, a store with steady writes leaves the whole flush (300 ms for 64 MiB on a
 /// usual SSD) to the last step of a cut, which holds the writes.
@@ -135,14 +140,25 @@ pub(crate) fn flush(conn: &Connection) -> rusqlite::Result<()> {
 /// The log cut to nothing on CONN, if no read holds it for long (the report says whether it is). `PASSIVE` checkpoints do the
 /// long part first, and the database file is flushed, with the store's writes going on. Then `TRUNCATE` holds the writes, so
 /// no commit comes: it copies and flushes the small rest, and waits at most [`CUT_HOLD`] for the reads that began before all
-/// was copied. A read that begins after that uses the database file alone and holds nothing, so questions that overlap
-/// without an end do not stop a cut.
+/// was copied. A read that begins after that uses the database file alone and holds nothing, so questions shorter than that
+/// wait do not stop a cut.
+///
+/// A LATER try, one for which no background work waits, comes at the end of each question that held the log. So it must cost
+/// the writes almost nothing: when its copy leaves something, a read is on an older state and the last step would fail, so
+/// the try ends there; else the last step waits only [`CUT_GLANCE`]. READS says whether work of this process ran in it.
 fn cut(
     conn: &Connection,
+    later: bool,
     reads: &crate::running::Reads,
     hold: &dyn Fn(At),
 ) -> rusqlite::Result<Tried> {
     let mut copied = checkpoint(conn, Kind::Passive)?;
+    if later && copied.done < copied.log {
+        return Ok(Tried {
+            report: copied,
+            ours: true,
+        });
+    }
     for _ in 1..CUT_COPIES {
         if copied.done == copied.log {
             break;
@@ -151,7 +167,7 @@ fn cut(
     }
     // last, so that what the copies wrote is on the disk before the writes are held; an error ends the cut
     flush(conn)?;
-    conn.busy_timeout(CUT_HOLD)?;
+    conn.busy_timeout(if later { CUT_GLANCE } else { CUT_HOLD })?;
     let quiet = reads.none_since();
     hold(At::Holds);
     let ran = checkpoint(conn, Kind::Truncate);
@@ -250,7 +266,8 @@ impl Syncer {
                     }
                     Msg::Cut => {
                         let before = size();
-                        let tried = cut(&conn, &reads, &hold);
+                        let later = !state.holds();
+                        let tried = cut(&conn, later, &reads, &hold);
                         hold(At::Ran);
                         // before the report: the store that it wakes finds the cut ended
                         let after = state.after(before, tried.as_ref().ok());
@@ -427,7 +444,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         assert!(flush(&conn).is_err());
         assert!(
-            cut(&conn, &Reads::default(), &|_| {}).is_err(),
+            cut(&conn, false, &Reads::default(), &|_| {}).is_err(),
             "a cut flushes, and its error ends it"
         );
     }
@@ -456,9 +473,11 @@ mod tests {
             let left = checkpoint(&conn, Kind::Passive).unwrap();
             assert!(left.done < left.log && !left.busy, "{left:?}");
             let reads = Reads::default();
-            assert!(cut(&conn, &reads, &|_| {}).unwrap().report.busy);
+            assert!(cut(&conn, false, &reads, &|_| {}).unwrap().report.busy);
+            // a later try does not take it: its report is the copy's
+            assert!(!cut(&conn, true, &reads, &|_| {}).unwrap().report.busy);
             drop(old);
-            assert_eq!(cut(&conn, &reads, &|_| {}).unwrap().report.log, 0);
+            assert_eq!(cut(&conn, true, &reads, &|_| {}).unwrap().report.log, 0);
         })
         .unwrap();
     }

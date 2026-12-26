@@ -120,7 +120,7 @@ left a log of 34 GB. So a commit that leaves the log at the limit asks for a cut
   log (about 300 ms for 64 MiB on a usual SSD) would come in the next step, with the writes held.
 - Then one `TRUNCATE` holds the writes of the store: no commit comes, it copies and flushes the small rest, and waits 50 ms at most
   (`CUT_HOLD`) for the reads that began before all was copied. A read that begins after that uses the database file alone.
-  So no question waits, and questions that overlap without an end do not stop a cut.
+  So no question waits, and questions shorter than those 50 ms do not stop a cut.
 - When a read holds the log for longer, the cut is tried again as soon as the reads that ran have ended
   (`urdr/src/running.rs`: every read of a hub runs on a thread of urdr, so its end is an event, also when it only attached
   the file; the record belongs to the `Disks` that the hub's stores share).
@@ -131,8 +131,10 @@ left a log of 34 GB. So a commit that leaves the log at the limit asks for a cut
   that comes while a cut runs is refused; when that cut has ended, the sync thread looks at the size of the log and asks
   itself. So the last commit of a run is cut too, with no further commit.
 - After three tries the background work goes on, whoever holds the log. When questions of the hub hold it in turn, the cut is
-  still tried at the end of each, until the log is cut. When the holder stands still while all questions of before have
-  ended, it is a reader in another process, and the tries end.
+  still tried at the end of each, until the log is cut. Such a later try copies first, which holds no write. When something
+  is left, a question is on an older state, and the try ends there. Else its `TRUNCATE` waits 5 ms at most (`CUT_GLANCE`).
+  When the holder stands still while all questions of before have ended, it is a reader in another process, and the tries
+  end. A question or a write of the hub that ran during the `TRUNCATE` is never taken for one.
 - A reader in another process gives no event. The next cut is asked when the log has grown by a quarter of its limit
   (16 MiB), and so it is after an error of the disk. So the log has no upper bound while that reader stays open: it grows by
   all that is written meanwhile. The hub's log names the condition, with the size, after the second cut that failed. When

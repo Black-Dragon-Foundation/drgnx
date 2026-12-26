@@ -44,14 +44,16 @@ struct Holder {
 }
 
 impl Holder {
-    /// The next try found R. Whether the holder is a reader outside this process.
+    /// The next try found TRIED. Whether the holder is a reader outside this process.
     fn is_outside(&mut self, tried: &Tried) -> bool {
         let r = &tried.report;
         // fewer frames: the log began again, and nobody held it then
         let last = self.last.replace(r.log).filter(|last| *last <= r.log);
-        // a read that began after the last try is on a state that has all frames of that try. With no commit since, all of
-        // them are copied, and a read that begins then holds nothing: one more try is enough
-        let stood = last.is_some_and(|last| r.done < last || r.log == last);
+        // a read that began after the last try is on a state that has all frames of that try, so it does not keep them from
+        // being copied. When all is copied and the log has the frames of the last try, the numbers say nothing: a write can
+        // hold the last step, and a log that began again can have as many frames with a new question on it. Then the holder
+        // is outside only if no work of this process ran in that step
+        let stood = last.is_some_and(|last| r.done < last || (!tried.ours && r.log == last));
         self.still = if stood { self.still + 1 } else { 0 };
         self.still >= 2
     }
