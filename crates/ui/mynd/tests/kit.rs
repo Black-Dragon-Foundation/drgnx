@@ -345,6 +345,24 @@ fn a_rows_ring_lies_over_the_surface_of_its_state() {
     );
 }
 #[test]
+fn a_dimmed_text_keeps_its_full_colour_in_high_contrast_only() {
+    for (theme, full) in [("dark", false), ("light", false), ("high-contrast", true)] {
+        let (prims, _, t) = drawn_in(theme, |ui| {
+            ui.text(|_| "ignored".to_owned()).colour(Token::Fg).dim();
+        });
+        let fg = t.colour(Token::Fg).to_argb();
+        let drawn = runs(&prims);
+        assert_eq!(drawn.len(), 1, "{theme}");
+        assert_eq!(
+            drawn[0].2 == fg,
+            full,
+            "{theme}: {:#x} of {fg:#x}",
+            drawn[0].2
+        );
+    }
+}
+
+#[test]
 fn an_icon_button_has_no_surface_and_a_subtle_picture() {
     let (prims, _, t) = drawn(|ui| {
         ui.icon_button(mynd::Icon("x"), "Close", "a.run");

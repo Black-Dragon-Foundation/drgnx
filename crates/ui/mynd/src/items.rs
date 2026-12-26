@@ -739,9 +739,10 @@ impl Emit<'_> {
         if !self.dim {
             return argb;
         }
+        let share = self.theme.colour(Token::DimShare).to_argb() >> 24;
         [24, 16, 8, 0]
             .into_iter()
-            .map(|shift| (((argb >> shift) & 0xff) * 55 / 100) << shift)
+            .map(|shift| (((argb >> shift) & 0xff) * share / 255) << shift)
             .fold(0, |out, channel| out | channel)
     }
 }

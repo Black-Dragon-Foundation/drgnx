@@ -45,6 +45,11 @@ doc = "the selected row in an unfocused view"
 name = "sel-quiet-ring"
 kind = "colour"
 doc = "the 1 px ring of the selected row in an unfocused view; clear where the tint alone says it"
+
+[[token]]
+name = "dim-share"
+kind = "colour"
+doc = "only its alpha is read: the share of its colour that a dimmed text keeps (all of it in high contrast, which needs 7:1)"
 [[token]]
 name = "control"
 kind = "colour"
