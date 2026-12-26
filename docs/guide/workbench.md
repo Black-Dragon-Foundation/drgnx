@@ -27,23 +27,51 @@ The method is `agents/hook-session`, which only the hook calls. It never starts 
 
 A **handle** names a range of a file's text: `H:src/a.rs:3-42@0123456789ab` (a range), or
 `H:src/a.rs#alpha:3-42@0123456789ab` (a definition). The numbers are the first and the last line, and the last part is
-the first 12 hex characters of the SHA-256 of the range's bytes. Every hit of a `code` answer (`search`, `symbols`,
-`outline`, `usages`) ends with its handle, and `code op=read args={handle}` reads that range.
+the first 12 hex characters of the SHA-256 of the range's bytes, then `.K.` and 16 hex characters of the range's window.
+Every hit of a `code` answer (`search`, `symbols`, `outline`, `usages`) ends with its handle, and
+`code op=read args={handle}` reads that range.
 
-The hub keeps what it sent to each agent, the **seen ledger** (the agent's key and one row for each range sent, with the
-call that sent it and the text). It answers a read with it:
+**A handle names the place that was shown, not a text at a line number.** The window is the range with K lines on each
+side of it (fewer at the start and end of the file): at least three, and as many as make it stand in one place of the
+file. A change takes a handle as follows:
 
-- **A range the agent was sent and that did not change** answers one line: `3-42 unchanged since call 1 (H:…); read
-  fresh=true for the text`. The agent's context may have dropped the old answer with no sign, so every such line names
-  the way back. `fresh=true` answers the full text, and the hub then forgets what it sent up to that call.
-- **A range that changed** answers the diff (`@@ -A,B +C,D @@`, `-` and `+` lines, no context lines) and the new handle.
-  When the old text is gone from the store, the answer is the full text, never a partial diff.
-- **A range that overlaps in part** answers each part as above: `30-50 unchanged since call 1 (H:…)`, then the rest in full.
+- The window stands at the handle's numbers: the change goes there. When the window also stands somewhere else, and the
+  text is at the numbers, the place is in doubt: the change is refused, and the answer gives the other place with its
+  text.
+- The window stands in exactly one other place, and the text stands nowhere else: the change follows it. The first line
+  of the answer says `moved: lines A-B are now C-D`, and the answer shows the new place with its lines after the change.
+  When the text stands elsewhere too, the change is refused with the handle of that place. A change of a part (`lines`, `after`) is refused after a move, with the handle of the place now, and so is a
+  `def` of `rename`, `signature` or `move`: their numbers can be old.
+- The window is not there, because a line beside the range changed: the change goes in only when the text is at the
+  handle's numbers and nowhere else in the file. So text that was removed and written again at the same numbers, once
+  in the file, takes the change.
+- Known limit: the shown lines were changed or removed, and a full copy of them with three lines on each side stands as
+  the only one elsewhere. The change goes into the copy. The answer says so and shows the lines, so check the place.
+- Known limit: equal lines, or a copy of the block, put in or taken out before the shown place can leave the handle's
+  numbers with the same text around them. No reading of the text can tell, and the change goes to the numbers.
+- In every other case the change is refused. Each handle that a refusal gives has its lines under it, with their
+  numbers.
+- A change that followed a move, or that replaced text which stands elsewhere in the file too, shows the lines that it
+  replaced under `replaced:`. Look at them: in the two cases above, they are how a wrong place is seen.
+- When 64 lines on each side do not make the window unique (long runs of equal lines, as in a lock file or a log), the
+  handle ends in `.0` and no change takes it: name a longer range.
+
+`path:line@hash` of a search answer carries the same window.
+
+The hub keeps what it sent under each agent key, the **seen ledger** (the key and one row for each range sent, with
+the call that sent it and the text).
+
+**A read answers the text every time.** A session and its subagents ask under one key, and no MCP request names the
+agent that asks (a `tools/call` of Claude Code names only the tool use). So no range is answered with `unchanged`, and
+no diff is given against text that another agent was sent. No kind of agent is known to have no subagents, so this is
+the one rule for every kind.
+
 - **A read that names no lines and no symbol** answers at most 100 lines, and the last line says `more: lines 101-300`.
-- **A range sent `workbench.seen-max-calls` calls ago or more** (default 40) is sent in full again.
+- `fresh=true` also makes the hub forget what it sent up to the call that sent the range.
 
-A `clear` or a compaction of the agent's context empties its ledger, and so does the end of the agent process. A hub restart
-keeps the ledger; a power loss may drop the last rows, and the text is then sent in full again.
+The ledger is no proof for `change`: an agent's place carries its own (below). A `clear` or a compaction of the agent's
+context empties it, and so does the end of the agent process. A hub restart keeps the ledger; a power loss may drop the
+last rows. A range sent `workbench.seen-max-calls` calls ago or more (default 40) is no longer in it.
 
 ## The overlay: change, check, commit
 
@@ -52,14 +80,28 @@ session and worktree. The files on the disk stay as they are until a commit. Whi
 in an overlay, the agent's own edit of it is refused (the hook of an outside agent, and the file requests of a session
 that drgnx runs): commit or discard first.
 
-- **`change`** puts changes into the overlay. Op `edit` takes `changes`: each one names a range by `handle`, or by `path`
-  and `lines` (`"3-3"`), or `after` a line, or `create` for a new file, and gives the `new` text. Op `patch` takes a
-  patch with context lines and no line numbers. Each change has its own outcome line (`1. in H:…` or `1. refused (…)`).
+- **`change`** puts changes into the overlay. Op `edit` takes `changes`: each one names its place and gives the `new`
+  text. The place is `{handle, lines: "A-B"}` (those lines of the handle's range), `{handle, after: N}` (new lines after
+  line N of its range), `{handle}` (all of its range), `{path, after: 0}` (at the start of a file) or
+  `{path, create: true}` (a new file). `lines` and `after` are the file's line numbers, as `code op=read` shows them; a
+  line outside the handle's range is refused. The handle proves all of its range: when one of its lines changed, the
+  place is refused with the current handle, also when the part you named did not change. Several changes of one call
+  can name parts of one handle; they are judged against the text as the call found it, and parts that overlap are
+  refused. The answer gives a handle of the whole range you held, as the call leaves it, so the next change needs no
+  read. Op `patch` takes a patch with context lines and no line numbers. Each change has its own outcome line
+  (`1. in H:…` or `1. refused (…)`). **A call is made whole or not at all:** when one change is refused, nothing of the
+  call is written, the answer is an error that says so, and the other changes read `not made`. Send the whole call
+  again.
+- **A place with no hash is refused** for an agent: `path` with `lines` or with `after` above 0, and `path:line` or
+  `path:A-B` of `replace` and of the `def` of `rename`, `signature` and `move`. Line numbers prove nothing about the text,
+  and the agents of one session share one key, so the hub cannot know which of them saw the lines. The refusal writes
+  nothing and gives the form that goes in (the handle, or `path:line@hash`) with the current text of the lines, so one
+  more call is enough. The editor's own calls keep these forms.
   A handle that a `code` answer gave for a file of the overlay is a handle of the overlay's text, so it is accepted by
   an edit in that overlay. A handle of text that your editor holds and has not saved is refused by that name: save the
   file first.
 - **`change replace`** makes one replacement in a list of places. `handles` names them: each entry is a handle, a
-  `path:line@hash` as a search answer gives it, a `path:line`, `path:12-40` (at most 50 lines), or `path:all` for a
+  `path:line@hash` as a search answer gives it, or `path:all` for a
   whole file. A path with `*` and `:all` (`crates/**/*.rs:all`) names each file of the worktree that the glob matches:
   no file on the deny-list, at most 500 files, and a file with no match is not an error. A glob with no `/` matches at any
   depth. An exact line of a `code search` answer to an agent reads `path:line@hash: text`; the hash is of that line.
@@ -71,9 +113,8 @@ that drgnx runs): commit or discard first.
     with different lines that share a line are refused.
   - When one place has no match, nothing changes and the answer names each such place. With `partial: true`, the other
     places change.
-  - A handle of other text is refused. A `path:line` place with no hash is refused when the session read other text at
-    one of its lines: read the file again, or give a handle. It proves less than a handle or a hash: the lines can move
-    after the search, so look at the lines that the answer shows.
+  - A handle of other text is refused. A `path:line` or `path:12-40` place (at most 50 lines) has no hash: an agent's
+    call is refused (above), and the editor's call is refused when its session read other text at one of the lines.
   - The answer shows each changed line before and after, in short form (at most 30), and names each file that changed
     since the session read it.
 - **`change rename`** renames one Rust definition and its uses in one call. `def` is the place of the definition
@@ -143,23 +184,39 @@ that drgnx runs): commit or discard first.
   file when another machine or the built-in model ranks the search, or files past the 64 MiB that the hub holds for
   such vectors. The vectors are in memory only: no overlay text is written to the index or sent to another machine.
 - **`tx check`** answers the problems on the changed lines (the parser's errors, the unresolved names, and the
-  problems of the format and rules commands below) and a `token`. The token binds a commit to exactly these texts.
-- **`tx commit`** takes the `token`, and an optional `message`. It writes the files only when the token is the one
-  `check` gave for the overlay as it is now, and each file on the disk is as it was when the overlay first touched it,
-  or has the overlay's text already. Each file is compared again just before its own write. The write is read back.
-  When the overlay is in a git worktree, the files are committed in one git commit. When your editor holds unsaved text
-  of one of these files that differs from the disk, `check` names the file and `commit` writes nothing: save or drop
-  that text first. When the hub cannot read the unsaved text of a file, `check` and `commit` refuse and name it.
-  - While a commit runs, the session's `change` is refused. When the hub stops in the middle, the overlay is open again:
-    `check` and `commit` once more.
+  problems of the format and rules commands below) and a `token`. The token is of the files that the check saw: every
+  file of the overlay, or with `paths` only those files. The answer names them (`checked: …`); an empty overlay gets no
+  token. A file that changed on the disk under the overlay is refused until `tx rebase` merges it. A check of a part
+  judges the disk with those files only, so a name that only another file of the overlay defines is reported.
+- **`tx commit`** takes the `token`, and an optional `message`. It writes the files of the token and no other; the
+  other files stay in the overlay. (`paths`, when given, must name the same files.) It writes only when the texts of
+  those files are the ones `check` saw, and each file on the disk is as it was when the overlay first touched it, or
+  has the overlay's text already. A change of another file of the overlay does not make the token stale. Each file is
+  compared again just before its own write. The write is read back. When the overlay is in a git worktree, the files are
+  committed in one git commit. When your editor holds unsaved text of one of these files that differs from the disk,
+  `check` names the file and `commit` writes nothing: save or drop that text first. When the hub cannot read the unsaved
+  text of a file, `check` and `commit` refuse and name it.
+  - While a commit of the overlay runs, a `change`, a `tx rebase` and a `tx discard` of that overlay are refused. A file
+    leaves the overlay only when its text there is the text that was written; else it stays, and the answer names it.
+    When the hub stops in the middle, the tokens of those files are gone: `check` and `commit` once more.
   - A refusal before the first write writes nothing and keeps the overlay. When a write fails or does not read back,
     the answer names the files that were not written and the files that were written and not committed. Commit again
     after you repair the cause.
   - When git does not take the commit after the write, the answer names the files, says that they are written to the
-    disk and NOT committed, and gives git's words; the overlay is over then.
+    disk and NOT committed, and gives git's words; these files leave the overlay then.
 - **`tx rebase`** applies the overlay again on the disk's text now (a three-way merge by lines). A file that meets a change
-  of the disk on the same lines keeps the overlay text, and the overlay is `diverged` until the agent changes it.
-- **`tx discard`** ends the overlay and drops its texts. **`tx status`** names its state and its files.
+  of the disk on the same lines keeps the overlay text, and the overlay is `diverged` for that file until a `tx rebase`
+  merges it or `tx discard` drops it: to make the change again on the disk's new text, discard the file first. A
+  `diverged` overlay still commits a token of files that the disk did not change.
+- **`tx discard`** ends the overlay and drops its texts; with `paths`, only those files leave it. **`tx status`** names
+  its state and its files. A name in `paths` that the overlay does not hold is refused. While a commit of the overlay
+  runs, a discard is refused. When the commit's end cannot be recorded, the answer names the files that were or can be
+  written: compare them with the disk, then use `tx check` or `tx discard`. A list of files over 1,000 bytes in
+  `tx check` is a count; `tx status` names them.
+
+**All agents of one session share one overlay** (a session and its subagents have one key). Each agent passes `paths`
+with its own files to `tx check` and `tx discard`. `paths` separates files, not agents: when two agents changed one
+file, its text holds both changes, and the agent that commits or drops the file does so for both.
 
 ### Worktrees
 
@@ -182,8 +239,8 @@ Without one, the first `change` is refused with the command to run, not the comm
 
 - A path under `.git` (in any case form), the agents' own configuration (`.claude`, `.codex`, `.gemini`, `.envrc`,
   `mise.toml`), a secret file, and a link that leads to one of these or out of the worktree are refused.
-- A file on your deny list is refused, with the words of a denied `code` read. `commit` asks again, so a list that you
-  change after the edit stops it.
+- A file on your deny list is refused, with the words of a denied `code` read. `commit` asks again, and asks a last time
+  directly before it writes, after every wait, so a list that you change after the edit stops it.
 - `commit` asks the permissions matrix for the agent: `code.edit`, `code.ci-config` when a file is a CI or build file
   (`.github/`, `Makefile*`, `build.rs`, `*.sh`, a cargo configuration `.cargo/config.toml` or `.cargo/config` at any
   depth, a toolchain file `rust-toolchain.toml` or `rust-toolchain` at any depth, the job pack `.drgnx/jobs.toml` or a
@@ -198,7 +255,8 @@ After a commit, the files are reported as the agent's edit (the same record that
 cockpit shows them.
 
 The same ops are open to you from a terminal: `drgnx change edit|patch|replace|rename|imports|signature|move --session KEY FILE` and
-`drgnx tx check|commit|discard|rebase|status --session KEY` (the methods `change/edit`, `change/patch`,
+`drgnx tx check|commit|discard|rebase|status --session KEY` (`--path FILE`, more than once, for `check` and `discard`;
+the methods `change/edit`, `change/patch`,
 `change/replace`, `change/rename`, `change/imports`, `change/signature`,
 `change/move`, `tx/check`,
 `tx/commit`, `tx/discard`, `tx/rebase`, `tx/status`, user class).

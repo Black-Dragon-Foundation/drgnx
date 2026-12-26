@@ -357,7 +357,9 @@ fn a_commit_with_a_message_makes_one_git_commit_of_those_files_with_the_hooks() 
             },
         )
         .unwrap();
-        let id = git_commit(b, &root, &w.files, "change by handle").unwrap();
+        let id = git_commit(b, &root, &w.files, "change by handle")
+            .unwrap()
+            .unwrap();
         assert_eq!(sh(b, &root, "git rev-parse HEAD").trim(), id);
         let shown = sh(b, &root, "git show --name-status --format=%s HEAD");
         assert_eq!(
@@ -375,6 +377,32 @@ fn a_commit_with_a_message_makes_one_git_commit_of_those_files_with_the_hooks() 
             "the user's staged file is still staged"
         );
         assert_eq!(sh(b, &root, "git rev-list --count HEAD").trim(), "2");
+    })
+    .unwrap();
+}
+
+/// The commit is made and its id cannot be read: that is not "no commit".
+#[test]
+fn a_git_commit_whose_id_cannot_be_read_is_still_made() {
+    saman::entry(|b| {
+        let (_d, root) = on_disk(b);
+        sh(
+            b,
+            &root,
+            "git init -q -b main && git config user.name t && git config user.email t@example.com \
+             && git config commit.gpgsign false && git add . && git commit -q -m init \
+             && printf '#!/bin/sh\\nmv .git/HEAD .git/HEAD.kept\\n' > .git/hooks/post-commit \
+             && chmod +x .git/hooks/post-commit",
+        );
+        put(b, &root, "a.rs", "fn a2() {}\n");
+        let id = git_commit(b, &root, &["a.rs".to_owned()], "change").unwrap();
+        assert_eq!(id, None);
+        let log = sh(
+            b,
+            &root,
+            "mv .git/HEAD.kept .git/HEAD && git log -1 --format=%s",
+        );
+        assert_eq!(log.trim(), "change");
     })
     .unwrap();
 }

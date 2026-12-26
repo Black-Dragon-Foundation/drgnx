@@ -125,7 +125,9 @@ pub fn from_args(args: &Value) -> villa::Result<Signature> {
         Some(_) => Err(bad(format!("args: `{key}` is a list of places"))),
     };
     let Some(def) = obj.get("def") else {
-        return Err(bad("args: `def` is the place of the function (path:line)"));
+        return Err(bad(
+            "args: `def` is the place of the function (path:line@hash or its handle)",
+        ));
     };
     let edits = obj
         .get("edits")
@@ -152,7 +154,7 @@ pub(super) fn plan(
     let Some(text) = view.text(path)? else {
         return Err(bad(format!("{path}: no such file")));
     };
-    File::new(path, &text).resolve(&[&signature.def.lines], seen)?;
+    File::new(path, &text).definition(&signature.def.lines, seen)?;
     let line = line_of(&signature.def)?;
     let (def, col) = def_at(b, set, path, &text, line)?;
     let (_, receiver) = rewrite_params(b, set, path, &text, (line, col), &signature.edits)?;

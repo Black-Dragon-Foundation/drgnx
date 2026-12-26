@@ -31,6 +31,47 @@ pub fn looks_like_secret(text: &str) -> Option<&'static str> {
     }
 }
 
+/// TEXT with every secret-looking part replaced by `[redacted: KIND]`: what every log and file of the hub holds of a
+/// text that an agent or the user gave.  A private key (it spans lines) takes the whole text; otherwise each line is
+/// looked at, and within a hit line each word: a hit that no single word explains (`KEY = value` over three words)
+/// takes the line.
+pub fn redact(text: &str) -> String {
+    match looks_like_secret(text) {
+        None => return text.to_string(),
+        Some(kind @ "private-key") => return format!("[redacted: {kind}]"),
+        Some(_) => {}
+    }
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let tail = &line[body.len()..];
+        let Some(line_kind) = looks_like_secret(body) else {
+            out.push_str(line);
+            continue;
+        };
+        let mut hit = false;
+        let mut redone = String::with_capacity(body.len());
+        for word in body.split_inclusive(char::is_whitespace) {
+            let w = word.trim_end();
+            match looks_like_secret(w) {
+                Some(kind) if !w.is_empty() => {
+                    hit = true;
+                    redone.push_str(&format!("[redacted: {kind}]"));
+                    redone.push_str(&word[w.len()..]);
+                }
+                _ => redone.push_str(word),
+            }
+        }
+        if hit {
+            out.push_str(&redone);
+        } else {
+            out.push_str(&format!("[redacted: {line_kind}]"));
+        }
+        out.push_str(tail);
+    }
+    out
+}
+
 const KEY_PREFIXES: &[&str] = &[
     "sk-",
     "sk-ant-",

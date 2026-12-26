@@ -745,6 +745,50 @@ pub enum Placed {
     Ambiguous(Vec<String>),
 }
 
+/// A repository as [`Door::look_repo`] saw it, for a caller whose own transaction learns it.
+pub struct Seeing(Looked);
+
+impl Seeing {
+    /// The node of the repository's project: the one the table holds, else written now in TX, so that it is written
+    /// with what the caller writes or not at all. None: a folder that no git holds, or one that two projects match.
+    pub fn place(&self, tx: &mut Tx<'_>) -> Result<Option<i64>, WriteError> {
+        let Looked {
+            observed,
+            seen,
+            known,
+            ..
+        } = &self.0;
+        let (n, row) = match known {
+            Some((n, row)) => (*n, row.clone()),
+            None => {
+                let title = observed.title();
+                let main = observed.root().to_string_lossy().into_owned();
+                let Ok((n, row)) = learn(tx, seen, &title, &main)? else {
+                    return Ok(None);
+                };
+                (n, row)
+            }
+        };
+        Ok((!matches!(state_of(&row.binding), State::Provisional(Why::NoGit))).then_some(n))
+    }
+}
+
+/// [`place_seen`] with the repository's slug as its alias.
+fn learn(
+    tx: &mut Tx<'_>,
+    seen: &Seen,
+    title: &str,
+    main: &str,
+) -> Result<Result<(i64, Row), binding::Refused>, WriteError> {
+    let placed = place_seen(tx, seen, title, main)?;
+    if let Ok((n, _)) = &placed
+        && matches!(seen, Seen::Repo(_))
+    {
+        alias(tx, title, *n)?;
+    }
+    Ok(placed)
+}
+
 /// A folder as git shows it and as the table holds it ([`Door::look`]).
 struct Looked {
     observed: Observed,
@@ -861,6 +905,22 @@ impl Door {
         }
     }
 
+    /// DIR's repository, read and not written ([`Seeing::place`] writes it in the caller's transaction); none for a
+    /// folder that no git repo holds and the table does not know. An error when git could not answer.
+    pub async fn look_repo(&self, dir: &Path) -> villa::Result<Option<Seeing>> {
+        let looked = self.look(dir).await?;
+        if looked.known.is_none() && matches!(looked.seen, Seen::Folder { .. }) {
+            return Ok(None);
+        }
+        if let Some(why) = &looked.git_error {
+            return Err(villa::Error::unavailable(format!(
+                "the project of {}: {why}",
+                dir.display()
+            )));
+        }
+        Ok(Some(Seeing(looked)))
+    }
+
     /// DIR as git shows it and as the table holds it (a read: nothing is written).
     async fn look(&self, dir: &Path) -> villa::Result<Looked> {
         let at = dir.to_path_buf();
@@ -940,15 +1000,7 @@ impl Door {
             .db
             .write(
                 TxMeta::new("hub", Class::System, "project:identify"),
-                move |tx| {
-                    let Ok((n, row)) = place_seen(tx, &seen, &title, &main)? else {
-                        return Ok(Err(()));
-                    };
-                    if matches!(seen, Seen::Repo(_)) {
-                        alias(tx, &title, n)?;
-                    }
-                    Ok(Ok((n, row)))
-                },
+                move |tx| Ok(learn(tx, &seen, &title, &main)?.map_err(|_| ())),
             )
             .await
             .map_err(coord)?;

@@ -23,6 +23,11 @@ pub const OPS: [&str; 7] = [
     "move",
 ];
 
+/// The places of `change op=edit`, the one to use first.
+const PLACES: &str = "A change of edit: {handle, lines: \"A-B\", new} replaces those lines of a handle's range; also \
+{handle, new} (all of it), {handle, after: N, new}, {path, after: 0, new} and {path, create: true, new}. The handle is \
+that of a code answer; A, B and N are the file's line numbers. path:line and {path, lines} have no hash and are refused.";
+
 /// The ops of a workbench tool's schema: its own, and `help`.
 pub(super) fn with_help<'a>(ops: &[&'a str]) -> Vec<&'a str> {
     ops.iter().copied().chain([HELP]).collect()
@@ -55,6 +60,10 @@ impl Tool<Ctx> for Change {
         })
     }
 
+    fn always_load(&self) -> bool {
+        true
+    }
+
     fn check(&self, args: &Value) -> Result<(), ArgsError> {
         check_of(args, "change", &OPS)
     }
@@ -67,6 +76,9 @@ impl Tool<Ctx> for Change {
 /// The check of a call of the workbench tool TOOL: the op is one of OPS or `help`, and the op takes each key.
 pub(super) fn check_of(call: &Value, tool: &str, ops: &[&str]) -> Result<(), ArgsError> {
     let (op, args) = parts_of(call, ops)?;
+    if op == HELP {
+        return help::asked(&args, ops).map(drop);
+    }
     let own = OpArgs::of(tool, op);
     let keys: Vec<&str> = own.map(|a| a.keys().collect()).unwrap_or_default();
     let object = args.as_object();
@@ -83,16 +95,24 @@ pub(super) fn check_of(call: &Value, tool: &str, ops: &[&str]) -> Result<(), Arg
     }
 }
 
-/// `op=help` of a workbench tool: each op with its arguments.
-fn help_of(tool: &str, ops: &[&str]) -> ToolResult {
+/// `op=help` of a workbench tool: each op with its arguments; ONLY names the one op that was asked about.
+fn help_of(tool: &str, ops: &[&str], only: Option<&str>) -> ToolResult {
     let mut lines = vec![format!(
         "{tool}: {{op, args}}; `*` marks a required argument."
     )];
-    lines.extend(ops.iter().filter_map(|op| {
-        let writes =
-            super::table::op_row(tool, op).map_or(super::table::Writes::None, |r| r.writes);
-        OpArgs::of(tool, op).map(|a| help::line(op, writes, &a.schema()))
-    }));
+    // the places of `edit` are one of several forms, which the types of the schema cannot say
+    if tool == "change" && only.is_none_or(|n| n == "edit") {
+        lines.push(PLACES.to_owned());
+    }
+    lines.extend(
+        ops.iter()
+            .filter(|op| only.is_none_or(|n| n == **op))
+            .filter_map(|op| {
+                let writes =
+                    super::table::op_row(tool, op).map_or(super::table::Writes::None, |r| r.writes);
+                OpArgs::of(tool, op).map(|a| help::line(op, writes, &a.schema()))
+            }),
+    );
     ToolResult::Ok {
         text: lines.join("\n"),
         structured: None,
@@ -115,7 +135,8 @@ pub(super) fn call_of<'a>(
             Err(e) => return ToolResult::Err(e.into()),
         };
         if op == HELP {
-            return help_of(tool, ops);
+            // `check_of` has judged the name
+            return help_of(tool, ops, args["op"].as_str());
         }
         // the role rule of the op that is called (a chat changes no file), before anything else
         let writes =

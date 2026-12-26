@@ -425,9 +425,10 @@ fn an_applied_clear_resets_the_sessions_seen_ledger() {
     .unwrap();
 }
 
-/// `workbench.seen-max-calls`: a range the agent was sent that many reads ago is sent in full again.
+/// `search/read` of a session: a session and its subagents send their calls under one key, so each read is answered
+/// with the text.
 #[test]
-fn a_range_sent_too_many_reads_ago_is_sent_in_full_again() {
+fn a_session_is_sent_the_text_by_every_read() {
     saman::entry(|_b| {
         saman::block_on_current(async move {
             let w = world().await;
@@ -475,13 +476,7 @@ fn a_range_sent_too_many_reads_ago_is_sent_in_full_again() {
                     .to_owned()
             };
             let first = read().await;
-            assert_ne!(read().await, first, "what was sent is not sent again");
-            let most = w.f.settings.workbench_seen_max_calls();
-            let mut again = false;
-            for _ in 0..most + 2 {
-                again |= read().await == first;
-            }
-            assert!(again, "not sent in full again after {most} reads");
+            assert_eq!(read().await, first);
             w.f.end_now().await;
         })
     })

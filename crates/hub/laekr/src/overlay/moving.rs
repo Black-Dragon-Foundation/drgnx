@@ -81,7 +81,9 @@ pub fn from_args(args: &Value) -> villa::Result<Move> {
         Some(_) => Err(bad(format!("args: `{key}` is a list of places"))),
     };
     let Some(def) = obj.get("def") else {
-        return Err(bad("args: `def` is the place of the item (path:line)"));
+        return Err(bad(
+            "args: `def` is the place of the item (path:line@hash or its handle)",
+        ));
     };
     let to = obj.get("to").and_then(Value::as_str).unwrap_or_default();
     if to.is_empty() {
@@ -107,7 +109,7 @@ pub(super) fn plan(
     let Some(text) = view.text(path)? else {
         return Err(bad(format!("{path}: no such file")));
     };
-    File::new(path, &text).resolve(&[&moving.def.lines], seen)?;
+    File::new(path, &text).definition(&moving.def.lines, seen)?;
     let line = line_of(&moving.def)?;
     let (def, _) = def_at(b, set, path, &text, line)?;
     // a move that cannot be made is refused for that, before any question about a use

@@ -106,6 +106,7 @@ const CLAUDE_HOOKS: &[(&str, Option<&str>, &str)] = &[
     ("PreToolUse", Some("Bash"), "pre-bash"),
     ("PreToolUse", Some("Monitor"), "pre-monitor"),
     ("PreToolUse", Some("Grep|Glob|Read"), "pre-grep"),
+    ("PreToolUse", Some("mcp__drgnx__.*"), "pre-mcp"),
     (
         "PreToolUse",
         Some("Edit|Write|MultiEdit|NotebookEdit"),

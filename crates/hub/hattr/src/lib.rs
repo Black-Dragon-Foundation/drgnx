@@ -417,7 +417,7 @@ pub const RUNTIME: &[RuntimeSetting] = &[
     setting(
         "workbench.seen-max-calls",
         S,
-        "How many calls an agent's `code read` trusts what it sent earlier: a range sent that many calls ago is sent in full again (the agent's context may have lost it).",
+        "How many calls the hub keeps the record of a range that it sent under an agent's key. A `code read` answers the text every time, whatever this value is.",
     ),
     setting(
         "workbench.format-command",

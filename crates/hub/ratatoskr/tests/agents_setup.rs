@@ -138,6 +138,7 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
             format!("{BIN} agents hook pre-bash --kind claude --project {proj}"),
             format!("{BIN} agents hook pre-monitor --kind claude --project {proj}"),
             format!("{BIN} agents hook pre-grep --kind claude --project {proj}"),
+            format!("{BIN} agents hook pre-mcp --kind claude --project {proj}"),
             format!("{BIN} agents hook pre-edit --kind claude --project {proj}"),
         ]
     );

@@ -2055,7 +2055,7 @@ fn the_task_tools_of_a_bound_outside_agent_ask_the_matrix_first() {
 }
 
 #[test]
-fn limit_over_50_is_refused() {
+fn work_status_refuses_a_limit_outside_1_to_50() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let w = world_with_plans(b, &[("a", None, None)]).await;

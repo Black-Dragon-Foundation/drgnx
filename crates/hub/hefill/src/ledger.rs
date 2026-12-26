@@ -94,7 +94,7 @@ pub fn judge(
         .map(|s| {
             s.text.is_none()
                 && crate::handle::hash_of(&lines(file, s.handle.start, s.handle.end))
-                    == s.handle.hash
+                    == s.handle.text_hash()
         })
         .collect();
     let verdict = |n: u32| -> Verdict {
@@ -154,6 +154,23 @@ pub fn judge(
         ));
     }
     parts.into_iter().map(|(p, _)| p).collect()
+}
+
+/// Whether the calls under the session key KEY can come from more than one agent: one connection of an outside agent
+/// carries its main agent and every agent that it started, and a tool call does not say which of them it is. No key is
+/// known to have one agent only, so every key can. What the hub was sent or has sent under such a key is no proof of
+/// what the caller saw: a read answers its text, and a change takes only a place that carries its own proof.
+pub fn may_serve_many(_key: &str) -> bool {
+    true
+}
+
+/// TEXT with each line behind its number, the first of them FIRST, as a read shows them.
+pub fn numbered(text: &str, first: u32) -> String {
+    text.lines()
+        .zip(first..)
+        .map(|(line, n)| format!("{n}: {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The one line that answers an unchanged part: the lines, the call, the handle and the way back to the text.

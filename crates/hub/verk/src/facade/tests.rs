@@ -158,3 +158,41 @@ fn a_code_answer_is_marked_disposable_and_a_work_answer_keep() {
         ToolResult::Err(_)
     ));
 }
+
+/// The limit of Claude Code for the description of a tool it loads at the start, and for a server's `instructions`.
+const LOADED_LIMIT: usize = 4096;
+
+#[test]
+fn code_change_and_tx_alone_load_at_the_start_and_fit_in_the_limit() {
+    let (_, list) = rendered(&Caller::bound(ToolTier::Process, false), &Arc::default());
+    let mut marked: Vec<&str> = Vec::new();
+    let mut bytes = 0;
+    for t in list.iter().filter(|t| t.always_load()) {
+        marked.push(t.name());
+        let len = t.description().chars().count();
+        assert!(len <= LOADED_LIMIT, "{}: {len} characters", t.name());
+        bytes += len + t.input_schema().to_string().len() + t.name().len();
+    }
+    marked.sort_unstable();
+    assert_eq!(marked, ["change", "code", "tx"]);
+    assert!(mimir::server::INSTRUCTIONS.chars().count() <= LOADED_LIMIT);
+    // about 3 bytes a token at worst: the three add less than 6,000 tokens (the plan's stop)
+    assert!(bytes < 6000 * 3, "{bytes} bytes");
+}
+
+/// `op=help` with `{op}` is the help of that op, on a facade, a workbench tool and `code` alike.
+#[test]
+fn op_help_takes_the_name_of_one_op() {
+    let (_, list) = rendered(&Caller::bound(ToolTier::Process, false), &Arc::default());
+    for (tool, op) in [("work", "note"), ("change", "edit"), ("code", "read")] {
+        let t = list.iter().find(|t| t.name() == tool).unwrap();
+        let asked = t.check(&json!({"op": "help", "args": {"op": op}}));
+        assert!(asked.is_ok(), "{tool}: {asked:?}");
+        let wrong = t.check(&json!({"op": "help", "args": {"op": "nope"}}));
+        assert_eq!(
+            wrong.map_err(|e| e.path),
+            Err("args.op".to_owned()),
+            "{tool}"
+        );
+    }
+}

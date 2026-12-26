@@ -52,6 +52,9 @@ pub enum Lines {
 pub enum Proof {
     /// Nothing: only the read ledger and the matcher can speak against the place.
     None,
+    /// Nothing, from a caller whose reads are no proof ([`hefill::ledger::may_serve_many`]): refused, and the answer
+    /// gives the form that goes in.
+    Needed,
     /// The hash of a handle: of all its lines.
     Handle(String),
     /// The hash of one line as a search showed it (`PATH:LINE@HASH`).
@@ -75,7 +78,7 @@ impl Place {
     pub(super) fn parse(s: &str) -> Result<Place, String> {
         let bad = || {
             format!(
-                "not a handle or a place (path:line, path:line@hash, path:A-B, path:all): {s:?}"
+                "not a handle or a place (path:line@hash or path:all; the editor also takes path:line and path:A-B): {s:?}"
             )
         };
         if let Some(h) = Handle::parse(s) {
@@ -193,6 +196,8 @@ pub struct Replaced {
     pub unmatched: Vec<String>,
     /// The files that hold, at other lines, another text than the session last read there.
     pub changed_since_read: BTreeSet<String>,
+    /// Each place whose text was not at its numbers: where it was found.
+    pub moved: Vec<String>,
 }
 
 /// The most changed blocks, and the most places with no match, that an answer names.
@@ -205,9 +210,15 @@ impl Replaced {
     pub fn text(&self) -> String {
         let matches: usize = self.files.values().sum();
         let mut out = format!(
-            "replaced {matches} matches in {} files (in your overlay)\n",
+            "replaced {matches} matches in {} files (in your overlay)",
             self.files.len()
         );
+        // a place that was followed is in the first line: a wrong one must be seen at once
+        if !self.moved.is_empty() {
+            out.push_str("; ");
+            out.push_str(&self.moved.join("; "));
+        }
+        out.push('\n');
         changed_lines(&self.shown, &mut out);
         if !self.unmatched.is_empty() {
             out.push_str(&format!(
@@ -247,10 +258,10 @@ pub(super) fn changed_lines(shown: &[Shown], out: &mut String) {
     }
 }
 
-/// Whether S has the form of [`hefill::handle::line_hash`].
+/// Whether S has the form of the proof of a line as a search shows it: [`hefill::handle::line_hash`], with the window
+/// that [`hefill::handle::proof_of`] adds.
 fn is_line_hash(s: &str) -> bool {
-    s.len() == hefill::handle::LINE_HASH_HEX
-        && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    hefill::handle::is_proof(s, hefill::handle::LINE_HASH_HEX)
 }
 
 /// The replacement that ARGS ask for: `handles`; `old` with `new` (and `word`), or `pattern` with `rewrite`; and
@@ -329,6 +340,23 @@ pub(super) fn plan(
     for place in &replace.places {
         by_path.entry(&place.path).or_default().push(&place.lines);
     }
+    // every place that needs a hash at once, so that one more call is enough
+    let need: Vec<String> = by_path
+        .iter()
+        .filter_map(|(path, places)| Some((File::new(path, texts.get(*path)?), places)))
+        .flat_map(|(file, places)| {
+            places
+                .iter()
+                .filter_map(|l| file.needs_hash(l))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    if !need.is_empty() {
+        return Err(villa::Error::invalid(format!(
+            "{}\nNothing is changed",
+            need.join("\n")
+        )));
+    }
     let mut changes = Vec::new();
     let mut done = Replaced::default();
     for (path, places) in by_path {
@@ -338,7 +366,10 @@ pub(super) fn plan(
             )));
         };
         let file = File::new(path, text);
-        let ranges = file.resolve(&places, seen)?;
+        let resolved = file.resolve(&places, seen)?;
+        done.moved
+            .extend(resolved.moved.iter().map(|m| m.said(path)));
+        let ranges = resolved.ranges;
         let mut silent = Vec::new();
         let unmatched = if replace.globbed.contains(path) {
             &mut silent
@@ -373,6 +404,28 @@ fn label(path: &str, start: usize, end: usize) -> String {
         format!("{path}:{start}")
     } else {
         format!("{path}:{start}-{end}")
+    }
+}
+
+/// The line ranges of the places of one file, and each of them whose text was not at its numbers.
+pub(super) struct Resolved {
+    pub(super) ranges: Vec<(usize, usize)>,
+    pub(super) moved: Vec<Moved>,
+}
+
+/// The numbers that a place named and the lines where its text was found.
+pub(super) struct Moved {
+    pub(super) was: (usize, usize),
+    pub(super) now: (usize, usize),
+}
+
+impl Moved {
+    pub(super) fn said(&self, path: &str) -> String {
+        format!(
+            "moved: {} is now {}",
+            label(path, self.was.0, self.was.1),
+            label(path, self.now.0, self.now.1)
+        )
     }
 }
 
@@ -445,14 +498,45 @@ impl<'a> File<'a> {
             })
     }
 
-    /// The line ranges that PLACES name, in order, each proved as far as it can be: no two share a line.
-    pub(super) fn resolve(
-        &self,
-        places: &[&Lines],
-        seen: &[Sent],
-    ) -> villa::Result<Vec<(usize, usize)>> {
+    /// Why LINES cannot go in as named, when they are a place that needs a hash: the place as it goes in, and its text.
+    fn needs_hash(&self, lines: &Lines) -> Option<String> {
+        let Lines::Range {
+            start,
+            end,
+            proof: Proof::Needed,
+        } = lines
+        else {
+            return None;
+        };
+        let (start, end) = (*start as usize, *end as usize);
+        if end > self.count() {
+            return None;
+        }
+        let text = &self.text[self.at[start - 1]..self.at[end]];
+        let form = if start == end {
+            let hash = hefill::handle::line_hash(self.line(start));
+            let proof = hefill::handle::proof_of(self.text, start as u32, start as u32, hash);
+            format!("{}:{start}@{proof}", self.path)
+        } else {
+            let (from, to) = (start as u32, end as u32);
+            hefill::handle::Handle::in_file(self.path, None, self.text, from, to).fmt()
+        };
+        Some(format!(
+            "{}: a place with no hash: give {form}\n{}",
+            label(self.path, start, end),
+            hefill::ledger::numbered(text, start as u32)
+        ))
+    }
+
+    /// The line ranges that PLACES name, in order, each proved as far as it can be: no two share a line. A place with a
+    /// proof is where the proof finds its text ([`hefill::handle::find`]).
+    pub(super) fn resolve(&self, places: &[&Lines], seen: &[Sent]) -> villa::Result<Resolved> {
         let refuse = |m: String| Err(villa::Error::invalid(format!("{m}. Nothing is changed")));
+        let lines: Vec<&str> = self.text.split_inclusive('\n').collect();
         let mut ranges = Vec::with_capacity(places.len());
+        let mut moved = Vec::new();
+        // one for all the places: each pass over the file is made once
+        let index = hefill::handle::Index::of(lines);
         for place in places {
             let (start, end, proof) = match place {
                 Lines::All if self.count() == 0 => continue,
@@ -460,6 +544,64 @@ impl<'a> File<'a> {
                 Lines::Range { start, end, proof } => (*start as usize, *end as usize, Some(proof)),
             };
             let name = label(self.path, start, end);
+            let shown = match proof {
+                Some(Proof::Handle(hash) | Proof::Shown(hash)) => Some(hash),
+                _ => None,
+            };
+            if let Some(hash) = shown {
+                use hefill::handle::Found;
+                match index.find(start as u32, end as u32, hash) {
+                    Found::Near(at) => {
+                        let at = at as usize;
+                        let last = at + (end - start);
+                        let place = index.handle(self.path, None, at as u32, last as u32);
+                        return refuse(format!(
+                            "{name}: the text of this place is at {} now, and that is not certain enough to follow: \
+                             give {}",
+                            label(self.path, at, last),
+                            place.fmt()
+                        ));
+                    }
+                    Found::At(at) => {
+                        let at = at as usize;
+                        let now = (at, at + (end - start));
+                        if at != start {
+                            moved.push(Moved {
+                                was: (start, end),
+                                now,
+                            });
+                        }
+                        ranges.push(now);
+                    }
+                    Found::Repeats => {
+                        return refuse(format!(
+                            "{name}: these lines repeat too often to name a place: name a longer range"
+                        ));
+                    }
+                    Found::Either(at) => {
+                        return refuse(format!(
+                            "{name}: the text is at these lines and the lines as shown stand at line {at} too: read \
+                             them again"
+                        ));
+                    }
+                    Found::Several => {
+                        return refuse(format!(
+                            "{name}: this text stands in more than one place: read it again"
+                        ));
+                    }
+                    Found::Gone if matches!(proof, Some(Proof::Shown(_))) => {
+                        return refuse(format!(
+                            "{name}: not the line that the search showed: search again"
+                        ));
+                    }
+                    Found::Gone => {
+                        return refuse(format!(
+                            "{name}: not the lines of its handle now: read them again"
+                        ));
+                    }
+                }
+                continue;
+            }
             if end > self.count() {
                 return refuse(format!(
                     "{name}: the file has {} lines: search again",
@@ -467,21 +609,9 @@ impl<'a> File<'a> {
                 ));
             }
             match proof {
-                // the whole file: no line number to be wrong
-                None => {}
-                Some(Proof::Handle(hash)) => {
-                    let lines = &self.text[self.at[start - 1]..self.at[end]];
-                    if hefill::handle::hash_of(lines) != *hash {
-                        return refuse(format!(
-                            "{name}: not the lines of its handle now: read them again"
-                        ));
-                    }
-                }
-                Some(Proof::Shown(hash)) => {
-                    if hefill::handle::line_hash(self.line(start)) != *hash {
-                        return refuse(format!(
-                            "{name}: not the line that the search showed: search again"
-                        ));
+                Some(Proof::Needed) => {
+                    if let Some(why) = self.needs_hash(place) {
+                        return refuse(why);
                     }
                 }
                 Some(Proof::None) => {
@@ -493,6 +623,8 @@ impl<'a> File<'a> {
                         ));
                     }
                 }
+                // the whole file has no line number to be wrong, and a proof with a hash is judged above
+                _ => {}
             }
             ranges.push((start, end));
         }
@@ -505,7 +637,20 @@ impl<'a> File<'a> {
                 label(self.path, w[1].0, w[1].1)
             ));
         }
-        Ok(ranges)
+        Ok(Resolved { ranges, moved })
+    }
+
+    /// The line of the one place of the definition that an op is about: a place that moved is refused with where it is,
+    /// because the op names the definition by its line.
+    pub(super) fn definition(&self, place: &Lines, seen: &[Sent]) -> villa::Result<()> {
+        let resolved = self.resolve(&[place], seen)?;
+        match resolved.moved.first() {
+            None => Ok(()),
+            Some(m) => Err(villa::Error::invalid(format!(
+                "{}: name it by that line. Nothing is changed",
+                m.said(self.path)
+            ))),
+        }
     }
 
     /// The replacements of MATCHER that begin in RANGES, in order; a range with none goes into UNMATCHED.

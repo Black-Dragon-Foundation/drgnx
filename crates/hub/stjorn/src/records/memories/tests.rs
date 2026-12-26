@@ -2,7 +2,7 @@
 //! test-pattern: D (a temp org folder and work.db; the records as the hub reads them).
 
 use super::*;
-use crate::records::adopt::tests::{one, put};
+use crate::records::adopt::tests::{backdate, one, put};
 use crate::records::fixture::{Fix, fixed};
 use crate::records::{adopt::adopt, adopt::mirror_refusal};
 use serde_json::json;
@@ -127,6 +127,27 @@ fn adopting_the_research_fixture_rerenders_each_and_the_survey_gives_41_sources(
         assert!(r.problems.is_empty(), "{:?}", r.problems);
         assert_eq!(eitri::fs::read_to_string_async(&p).await.unwrap(), survey);
         assert_eq!(count(&f, "source").await, "44");
+    })
+}
+
+#[test]
+fn a_dry_run_of_a_research_names_its_sources_and_findings() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = put(&f, "docs/research/drgnx/2026-11-28-a.md", RESEARCH_A).await;
+        let mut runs = Vec::new();
+        for dry in [true, false] {
+            let lane = f.mirrors.lane();
+            let paths = std::slice::from_ref(&p);
+            let r = adopt(lane, &f.db, &f.root, paths, dry, false)
+                .await
+                .unwrap();
+            assert!(r.problems.is_empty(), "{:?}", r.problems);
+            runs.push(r.adopted[0].created.clone());
+        }
+        // the research, its 3 sources and 2 findings
+        assert_eq!(runs[1].len(), 6, "{:?}", runs[1]);
+        assert_eq!(runs[0], runs[1]);
     })
 }
 
@@ -325,11 +346,14 @@ fn a_memory_mirror_an_older_hub_made_is_ended_and_its_file_kept() {
         let live = super::super::mirror::live(&f.db).await.unwrap();
         assert!(!live.contains(&p), "{live:?}");
         for path in [&p, &index] {
-            assert_eq!(
-                super::super::mirror::state(&f.db, path).await.unwrap(),
-                Some(super::super::mirror::State::Detached {
-                    why: super::super::mirror::DetachWhy::RecordOnly
-                }),
+            assert!(
+                matches!(
+                    super::super::mirror::state(&f.db, path).await.unwrap(),
+                    Some(super::super::mirror::State::Detached {
+                        why: super::super::mirror::DetachWhy::RecordOnly,
+                        ..
+                    })
+                ),
                 "{path:?}"
             );
         }
@@ -410,5 +434,108 @@ fn a_memorys_header_gives_its_date_and_names_what_is_not_kept() {
         };
         // the later of the two dates
         assert_eq!(confirmed_at, parse_iso("2026-12-01T00:00:00Z"));
+    })
+}
+
+/// The files a report adopts and the files it leaves out, by name, each with the reason.
+fn outcome(r: &AdoptReport) -> (Vec<String>, Vec<(String, String)>) {
+    let name = |p: &str| p.rsplit('/').next().unwrap_or_default().to_owned();
+    (
+        r.adopted
+            .iter()
+            .map(|a| name(&a.path.to_string_lossy()))
+            .collect(),
+        r.problems
+            .iter()
+            .map(|p| (name(&p.file), p.message.clone()))
+            .collect(),
+    )
+}
+
+#[test]
+fn a_dry_run_names_each_file_the_real_run_leaves_out_and_why() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let mut paths = Vec::new();
+        for name in ["kept", "forgotten", "deleted"] {
+            let text = FACT.replace("desktop-builder", name);
+            paths.push(put(&f, &format!("kb/memory/{name}.md"), &text).await);
+        }
+        let run = |dry: bool, paths: &[PathBuf]| {
+            let (lane, db, root) = (f.mirrors.lane().clone(), f.db.clone(), f.root.clone());
+            let paths = paths.to_vec();
+            async move {
+                adopt(&lane, &db, &root, &paths, dry, false)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+        };
+        assert_eq!(run(false, &paths[1..]).await.unwrap().adopted.len(), 2);
+        let forgotten = norn::write::memory::memory_id(&Scope::Org, "forgotten");
+        let deleted = norn::write::memory::memory_id(&Scope::Org, "deleted");
+        f.db.write(crate::records::adopt::user_meta("test"), move |tx| {
+            let caller = norn::lifecycle::caller_of(tx);
+            mem::forget(tx, &forgotten, "the user asked", &caller).map_err(co)?;
+            let n = urdr::graph::entity::by_id(tx.sql(), &deleted)?
+                .ok_or_else(|| CoordError::Refused("no memory".into()))?
+                .n;
+            norn::recorded::retire(tx, n)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let writes = one(&f, "select cast(count(*) as text) from tx", vec![]).await;
+
+        let dry = run(true, &paths).await.unwrap();
+        let (adopted, left_out) = outcome(&dry);
+        assert_eq!(adopted, ["kept.md"], "{:?}", dry.problems);
+        assert_eq!(
+            left_out.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            ["forgotten.md", "deleted.md"]
+        );
+        assert!(
+            left_out[0].1.contains("forgotten: the user asked"),
+            "{left_out:?}"
+        );
+        assert!(left_out[1].1.contains("deleted"), "{left_out:?}");
+        assert_eq!(
+            writes,
+            one(&f, "select cast(count(*) as text) from tx", vec![]).await,
+            "a dry run wrote"
+        );
+        assert_eq!(count(&f, "memory").await, "1");
+
+        let real = run(false, &paths).await;
+        assert_eq!(real.as_ref().map(outcome), Ok((adopted, left_out)));
+        assert_eq!(count(&f, "memory").await, "2");
+    })
+}
+
+#[test]
+fn a_memory_record_newer_than_its_file_is_not_overwritten() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let rel = "kb/memory/desktop-builder.md";
+        let newer = FACT.replace("slow link", "fast link");
+        let (p, r) = adopt_one(&f, rel, &newer).await;
+        assert_eq!(r.adopted.len(), 1, "{r:?}");
+        let old = put(&f, rel, FACT).await;
+        backdate(&old).await;
+        for dry in [true, false] {
+            let r = adopt(
+                f.mirrors.lane(),
+                &f.db,
+                &f.root,
+                std::slice::from_ref(&p),
+                dry,
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(r.adopted.is_empty(), "dry {dry}: {:?}", r.adopted);
+            assert!(r.problems[0].message.contains("newer"), "{:?}", r.problems);
+        }
+        let body = one(&f, "select body from entity where kind = 'memory'", vec![]).await;
+        assert!(body.contains("fast link"), "{body}");
     })
 }

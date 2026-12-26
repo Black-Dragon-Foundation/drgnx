@@ -21,7 +21,8 @@ pub struct WorkbenchParams {
     /// `change/patch`: the patch, with context lines and no line numbers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch: Option<String>,
-    /// `change/replace`: the places, each a handle, `PATH:LINE`, `PATH:A-B` or `PATH:all`.
+    /// `change/replace`: the places, each a handle, `PATH:LINE@HASH` or `PATH:all` (the editor also: `PATH:LINE`,
+    /// `PATH:A-B`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handles: Option<Vec<String>>,
     /// `change/replace`: the literal text to find.
@@ -42,7 +43,8 @@ pub struct WorkbenchParams {
     /// `change/replace`: change the places that match when others do not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial: Option<bool>,
-    /// `change/rename`, `signature` and `move`: the place of the definition (`PATH:LINE`).
+    /// `change/rename`, `signature` and `move`: the place of the definition (`PATH:LINE@HASH` or its handle; the editor
+    /// also: `PATH:LINE`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub def: Option<String>,
     /// `change/rename`: the new name; `change/move`: the file that takes the item.
@@ -72,6 +74,10 @@ pub struct WorkbenchParams {
     /// `tx/commit`: the message of the git commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// `tx/check`, `tx/discard`: the files of the overlay that the call is about (all of them without it). `tx/commit`
+    /// writes the files of its token; when this is given there it names the same files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
 }
 
 /// The arguments of one op of the tools `change` and `tx`: keys of [`WorkbenchParams`], and `worktree`.
@@ -116,9 +122,9 @@ pub const OP_ARGS: &[OpArgs] = &[
         &["include", "skip"],
     ),
     takes("change", "move", &["def", "to"], &["include", "skip"]),
-    takes("tx", "check", &[], &[]),
-    takes("tx", "commit", &["token"], &["message"]),
-    takes("tx", "discard", &[], &[]),
+    takes("tx", "check", &[], &["paths"]),
+    takes("tx", "commit", &["token"], &["message", "paths"]),
+    takes("tx", "discard", &[], &["paths"]),
     takes("tx", "rebase", &[], &[]),
     takes("tx", "status", &[], &[]),
 ];
@@ -163,7 +169,9 @@ impl OpArgs {
     }
 }
 
-/// One change of `change/edit`: it names exactly one place (`handle`, or `path` with `lines`, `after` or `create`).
+/// One change of `change/edit`: it names exactly one place (`handle`, alone or with `lines` or `after`; or `path` with
+/// `lines`, `after` or `create`). An agent's place must carry a proof: `path` with `lines`, or with `after` above 0,
+/// is the editor's only.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChangeSpec {
@@ -172,7 +180,7 @@ pub struct ChangeSpec {
     pub handle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// `START-END`: the lines to replace.
+    /// `START-END`: the lines to replace, in the file's line numbers; with `handle`, a part of its range.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<String>,
     /// Insert after this line (0: at the top).
@@ -306,7 +314,7 @@ pub(crate) fn methods() -> Vec<Method> {
             "change/edit", ChangeEdit(WorkbenchParams) -> WorkbenchAnswer,
             size: Small,
             classes: [User], writes: false,
-            doc: "changes by handle, path and lines, or a new file, into a session's overlay (the disk is not written); one outcome for each change",
+            doc: "changes by handle (all of it or a part), by path for the editor, or as a new file, into a session's overlay (the disk is not written); one outcome for each change",
         ),
         method!(
             "change/patch", ChangePatch(WorkbenchParams) -> WorkbenchAnswer,

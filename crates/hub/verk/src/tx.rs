@@ -19,7 +19,7 @@ impl Tool<Ctx> for Tx {
     }
 
     fn description(&self) -> &str {
-        "Your overlay; commit writes what check saw. op: check, commit, discard, rebase, status."
+        "Your overlay (one for all agents of a session: name your files in paths); commit writes what check saw. op: check, commit, discard, rebase, status."
     }
 
     fn input_schema(&self) -> Value {
@@ -35,6 +35,10 @@ impl Tool<Ctx> for Tx {
             "required": ["op"],
             "additionalProperties": false
         })
+    }
+
+    fn always_load(&self) -> bool {
+        true
     }
 
     fn check(&self, args: &Value) -> Result<(), ArgsError> {

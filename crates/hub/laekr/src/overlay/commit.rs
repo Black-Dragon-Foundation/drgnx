@@ -101,9 +101,21 @@ pub enum Refusal {
     },
     /// A commit of this overlay is running.
     Running,
+    /// A file is one that the hub never writes for an agent, or is on the deny list: nothing was written. The words name
+    /// it.
+    Denied(String),
     /// These files are written and read back, and git did not take the commit: they are on the disk, not committed, and the
     /// overlay is over.
     GitFailed { files: Vec<String>, why: String },
+    /// The write of these files ended with an error: they are written, or can be.
+    Unsure { files: Vec<String>, why: String },
+    /// These files are written and read back, GIT is what git did, and the hub's store did not take the end of the
+    /// commit: the overlay can still hold them.
+    NotRecorded {
+        files: Vec<String>,
+        git: String,
+        why: String,
+    },
 }
 
 impl fmt::Display for Refusal {
@@ -127,9 +139,20 @@ impl fmt::Display for Refusal {
                 }
             ),
             Refusal::Running => f.write_str("a commit of this overlay is running"),
+            Refusal::Denied(why) => f.write_str(why),
             Refusal::GitFailed { files, why } => write!(
                 f,
                 "written to the disk and not committed ({}): git did not make the commit: {why}",
+                files.join(", ")
+            ),
+            Refusal::Unsure { files, why } => write!(
+                f,
+                "these files are written, or can be written: {}. The write ended with an error: {why}",
+                files.join(", ")
+            ),
+            Refusal::NotRecorded { files, git, why } => write!(
+                f,
+                "these files are written to the disk: {}; {git}. The hub could not record it: {why}",
                 files.join(", ")
             ),
         }
@@ -262,7 +285,8 @@ fn may_write(b: &saman::Blocking, files: &dyn Files, req: &Request<'_>, path: &s
     req.base.get(path) == Some(&now) || ours == now
 }
 
-/// One git commit of exactly PATHS (under ROOT) with MESSAGE, the repository's hooks running; the commit's id. Never
+/// One git commit of exactly PATHS (under ROOT) with MESSAGE, the repository's hooks running; the commit's id, or none
+/// when the commit is made and its id cannot be read. An error means that no commit is made. Never
 /// `--no-verify`. The paths are staged first (a new file, a deletion) and committed with `--only`, so that the user's other
 /// staged changes stay staged and out of the commit.
 pub fn git_commit(
@@ -270,7 +294,7 @@ pub fn git_commit(
     root: &Path,
     paths: &[String],
     message: &str,
-) -> villa::Result<String> {
+) -> villa::Result<Option<String>> {
     use stofn::git::{As, COMMIT, LOCAL, git};
     let with_paths = |head: &[&str]| -> Vec<String> {
         head.iter()
@@ -295,8 +319,13 @@ pub fn git_commit(
         None,
         As::Reader,
         LOCAL,
-    )?;
-    Ok(String::from_utf8_lossy(&id).trim().to_owned())
+    );
+    if let Err(e) = &id {
+        tracing::warn!(error = %e, "a commit is made and its id was not read");
+    }
+    Ok(id
+        .ok()
+        .map(|id| String::from_utf8_lossy(&id).trim().to_owned()))
 }
 
 #[cfg(test)]

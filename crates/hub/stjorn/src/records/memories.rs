@@ -16,7 +16,7 @@ use saga::memory::Front;
 use saga::record::ParseProblem;
 
 use super::mirror::MirrorLane;
-use super::structure::villa_of;
+use super::structure::{Foreseen, changed_after, loses_lines, villa_of};
 use crate::coord::fail;
 
 /// The row kind of a memory's mirror.
@@ -243,10 +243,88 @@ pub(super) fn text_of(
 pub(super) struct Made {
     pub entity: String,
     pub pieces: u64,
+    /// The ids of the records that are new, and what the user sees of the write ([`super::adopt::seen_in`]).
+    pub born: Vec<String>,
+    pub effects: Vec<String>,
+    /// Whether the file was written; the records stand also when it was not.
+    pub written: villa::Result<()>,
 }
 
-/// The memory or research file at PATH (TEXT, already checked) adopted: its records written, its file a mirror, in
-/// one transaction. A memory is active at the time of its header.
+/// The [`Foreseen`] of TEXT, the memory or research file at PATH; SINCE is the time of the file.
+pub(super) async fn foresee(
+    db: &CoordDb,
+    path: &Path,
+    kind: &str,
+    text: &str,
+    since: f64,
+) -> villa::Result<Foreseen> {
+    let shown = path.to_string_lossy().into_owned();
+    let first = |p: Vec<ParseProblem>| {
+        villa::Error::invalid(p.first().map(ToString::to_string).unwrap_or_default())
+    };
+    // the id, and for a memory what it would hold
+    let (id, fields) = if kind == MEMORY {
+        let parsed = saga::memory::parse_memory(text, &shown).map_err(first)?;
+        let f = memory_fields(&parsed).map_err(villa::Error::invalid)?;
+        (mem::memory_id(&f.scope, &f.name), Some(f))
+    } else {
+        let parsed = saga::research::parse_research(text, &shown).map_err(first)?;
+        (res::research_id(&Scope::Org, &parsed.title), None)
+    };
+    let file = text.to_owned();
+    db.read(move |c| {
+        let mut out = Foreseen {
+            ids: vec![id.clone()],
+            ..Default::default()
+        };
+        // the record of this memory, when it holds what the file holds: nothing to write
+        let held = match &fields {
+            Some(f) => mem::find(c, &f.scope, &f.name).map_err(co)?.map(|cur| {
+                let same = cur.fields.description == f.description
+                    && cur.fields.body == f.body
+                    && cur.fields.mem_type == f.mem_type
+                    && cur.state.is_active();
+                let takes = !cur.state.is_active()
+                    || cur.fields.mem_type != f.mem_type
+                    || loses_lines(&cur.fields.description, &f.description)
+                    || loses_lines(&cur.fields.body, &f.body);
+                (cur.id, same, takes)
+            }),
+            None => {
+                let takes = res::research_read(c, &id)
+                    .map_err(co)?
+                    .is_some_and(|r| loses_lines(&research_text(&r), &file));
+                Some((id.clone(), false, takes))
+            }
+        };
+        let row = match &held {
+            Some((id, ..)) => urdr::graph::entity::by_id(c, id)?.filter(|e| e.retired_tx.is_none()),
+            None => None,
+        };
+        match (held, row) {
+            (Some((_, true, _)), _) => {}
+            (Some((id, false, takes)), Some(e)) => {
+                if changed_after(c, e.n, since)? {
+                    out.newer.push(id.clone());
+                }
+                if takes {
+                    out.takes.push(id.clone());
+                }
+                out.updated.push(id);
+            }
+            _ => out.created.push(id),
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| villa_of(fail(e)))
+}
+
+/// The memory or research file at PATH (TEXT, already checked) adopted: its records written, a research file a
+/// mirror of them, in one transaction. A memory is active at the time of its header. Without KEEP that transaction is
+/// rolled back and nothing else is written: a dry run does, and is refused, what the real run is. Without APPLY the
+/// file holds an earlier text of its mirror: no record is written, the file is a mirror again.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn adopt_file(
     lane: &MirrorLane,
     db: &CoordDb,
@@ -254,6 +332,8 @@ pub(super) async fn adopt_file(
     path: &Path,
     kind: &'static str,
     text: &str,
+    keep: bool,
+    apply: bool,
 ) -> villa::Result<Made> {
     let meta = super::adopt::user_meta("records/adopt");
     let shown = path.to_string_lossy().into_owned();
@@ -268,32 +348,64 @@ pub(super) async fn adopt_file(
         })?;
         let fields = memory_fields(&parsed).map_err(villa::Error::invalid)?;
         let confirmed = file_time(path, &parsed.front).await;
-        let id = db
-            .write(meta, move |tx| {
-                let caller = norn::lifecycle::caller_of(tx);
-                let w = mem::adopt(tx, fields, &caller, Some(confirmed)).map_err(co)?;
-                Ok(w.id)
-            })
-            .await
-            .map_err(|e| villa_of(fail(e)))?;
+        let adopt = move |tx: &mut urdr::graph::Tx<'_>| -> Result<_, CoordError> {
+            let caller = norn::lifecycle::caller_of(tx);
+            let id = if apply {
+                mem::adopt(tx, fields, &caller, Some(confirmed))
+                    .map_err(co)?
+                    .id
+            } else {
+                mem::memory_id(&fields.scope, &fields.name)
+            };
+            Ok((id, super::adopt::seen_in(tx)?))
+        };
+        let (id, (born, effects)) = if keep {
+            db.write(meta, adopt).await
+        } else {
+            db.rehearse(meta, adopt).await
+        }
+        .map_err(|e| villa_of(fail(e)))?;
         return Ok(Made {
             entity: id,
             pieces: 1,
+            born,
+            effects,
+            written: Ok(()),
         });
     }
     let parsed = saga::research::parse_research(text, &shown).map_err(|p| {
         villa::Error::invalid(p.first().map(ToString::to_string).unwrap_or_default())
     })?;
-    let (_, (id, findings)) =
-        super::mirror::create(lane, db, path, kind, Some(root), meta, move |tx| {
+    let records = move |tx: &mut urdr::graph::Tx<'_>| -> Result<_, CoordError> {
+        let (id, findings) = if apply {
             let caller = norn::lifecycle::caller_of(tx);
-            let (id, findings) = research_records(tx, &parsed, rel, &caller)?;
-            Ok((id.clone(), (id, findings)))
-        })
-        .await?;
+            research_records(tx, &parsed, rel, &caller)?
+        } else {
+            (res::research_id(&Scope::Org, &parsed.title), 0)
+        };
+        Ok((Some(id.clone()), (id, findings, super::adopt::seen_in(tx)?)))
+    };
+    let (render, (id, findings, (born, mut effects)), written) = super::mirror::adopt_in(
+        lane,
+        db,
+        path,
+        kind,
+        Some(root),
+        meta,
+        keep,
+        saga::view::digest(text),
+        records,
+    )
+    .await?;
+    if render.is_some() {
+        effects.push(super::adopt::WRITTEN_AGAIN.to_owned());
+    }
     Ok(Made {
         entity: id,
         pieces: 1 + findings,
+        born,
+        effects,
+        written,
     })
 }
 

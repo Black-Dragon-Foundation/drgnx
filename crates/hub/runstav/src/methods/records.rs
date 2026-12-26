@@ -394,6 +394,32 @@ pub struct AdoptedFile {
         deserialize_with = "null_as_empty"
     )]
     pub not_kept: Vec<String>,
+    /// The ids of the records that the file makes, changes and retires (also on a dry run).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_empty"
+    )]
+    pub created: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_empty"
+    )]
+    pub updated: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_empty"
+    )]
+    pub retired: Vec<String>,
+    /// What else the adoption does, also on a dry run: each change of a state, each new card, a file written again.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_empty"
+    )]
+    pub effects: Vec<String>,
 }
 
 /// What keeps a file from being adopted: the file, the task (when one), the line (1-based) and why.
