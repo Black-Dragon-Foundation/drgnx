@@ -895,6 +895,8 @@ pub fn hold_files(lane: &MirrorLane, f: impl Fn() + Send + Sync + 'static) {
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Step {
+    /// An adopted file read and its records foreseen, before the transaction that takes them.
+    AdoptRead,
     /// `Rendering` committed, before the new bytes are written.
     RenderingCommitted,
     /// The new bytes written to the temp file, before the swap.
@@ -910,6 +912,7 @@ pub enum Step {
 #[cfg(not(any(test, feature = "test-support")))]
 #[derive(Clone, Copy, Debug)]
 enum Step {
+    AdoptRead,
     RenderingCommitted,
     BeforeSwap,
     Swapped,
@@ -2274,6 +2277,9 @@ async fn created<T: Send + 'static>(
 /// that transaction rolled back, so a dry run does all that the real run does.  IMPORT answers the head of the file's
 /// records (none: no mirror).  The text that the file gets (none: it holds it already), what IMPORT answered, and
 /// whether the file was written: the records and the mirror stand also when it was not.
+///
+/// IMPORTED is the digest of the text that IMPORT takes: a file that holds another text is refused, and the render knows
+/// this one as the text on disk, so the swap keeps any other that it displaces.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn adopt_in<T: Send + 'static>(
     lane: &MirrorLane,
@@ -2283,6 +2289,7 @@ pub(super) async fn adopt_in<T: Send + 'static>(
     root: Option<&Path>,
     meta: TxMeta,
     keep: bool,
+    imported: Digest,
     import: impl FnOnce(&mut WTx<'_>) -> Result<(Option<String>, T), CoordError> + Send + 'static,
 ) -> villa::Result<(Option<String>, T, villa::Result<()>)> {
     let (l, db, path) = (lane.clone(), db.clone(), path.to_path_buf());
@@ -2292,7 +2299,11 @@ pub(super) async fn adopt_in<T: Send + 'static>(
         if let Some(why) = l.refusal(&path).await? {
             return Err(villa::Error::refused(why));
         }
+        reached(&l, &path, Step::AdoptRead).await?;
         let now_disk = disk_now(&path).await?.map(|t| view::digest(&t));
+        if now_disk.as_ref() != Some(&imported) {
+            return Err(villa::Error::refused("the file changed: run again"));
+        }
         let p = path.clone();
         let root = root.map(|r| r.to_string_lossy().into_owned());
         let act = move |tx: &mut WTx<'_>| {

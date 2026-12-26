@@ -356,7 +356,7 @@ impl Run<'_> {
         }
         let apply = known != Some(true);
         let keep = !dry_run;
-        let (ops, data, home) = structure::prepare(db, path, kind, &text, keep).await?;
+        let (ops, data, home) = structure::prepare(db, path, kind, &text).await?;
         let ledger = kind == RecordKind::Ledgers;
         // a ledger's notes are about the plan beside it (`<x>.ledger.md` → `<x>.md`), when that plan is in the graph
         let plan = ledger.then(|| {
@@ -364,9 +364,15 @@ impl Run<'_> {
             path.with_file_name(name.replace(".ledger.md", ".md"))
         });
         let (file, body) = (path.clone(), text.clone());
+        // a plan of this run that a dry run rolled back is not in the graph: a ledger beside it is told of it all the same
+        let with_run = plan
+            .as_ref()
+            .is_some_and(|plan| report.adopted.iter().any(|a| a.path == *plan));
         // one transaction: the records, their marks and links, and the mirror's row
         let import = move |tx: &mut WTx<'_>| {
+            let mut ledger_says = Vec::new();
             if apply {
+                let home = home.of(tx)?;
                 structure::apply_in(tx, &ops, &data, Class::User, home)?;
             }
             let live = super::pieces_in(tx.sql(), &file)?;
@@ -396,10 +402,18 @@ impl Run<'_> {
                 // a ledger's `Moved …` bullets are `move` records, so the overlap forecast compares moved files at
                 // their new paths
                 let plan_id = plan_head.as_ref().map(|p| p.id.as_str());
-                super::moves::record_in(tx, &file, plan_id, &body)?;
+                let moved = super::moves::record_in(tx, &file, plan_id, &body)?;
+                if moved > 0 {
+                    ledger_says.push(format!("{moved} move records of its `Moved` lines"));
+                }
+                if plan_head.is_some() || with_run {
+                    ledger_says.push("its notes are about the plan beside it".to_owned());
+                }
             }
             let head = live.first().map(|p| p.id.clone());
-            Ok((head.clone(), (head, live.len() as u64, seen_in(tx)?)))
+            let (born, mut effects) = seen_in(tx)?;
+            effects.append(&mut ledger_says);
+            Ok((head.clone(), (head, live.len() as u64, (born, effects))))
         };
         let made = super::mirror::adopt_in(
             lane,
@@ -409,6 +423,7 @@ impl Run<'_> {
             Some(root),
             user_meta("records/adopt"),
             keep,
+            saga::view::digest(&text),
             import,
         )
         .await;

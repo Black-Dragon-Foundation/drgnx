@@ -724,3 +724,80 @@ fn a_dry_run_reports_what_the_real_run_does_and_writes_nothing() {
         assert!(!real.adopted[0].effects.is_empty(), "{:?}", real.adopted);
     })
 }
+
+/// A plan that an adopt writes again, so its run passes every step of a render.
+const BLOCKED: &str = "# B\n\n### Task 1: a\n\n**Status:** blocked — needs the key\n\n- [ ] x\n";
+
+/// The user saves P at STEP of the next work on it, with SAVED.
+fn save_at(f: &Fix, p: &Path, step: crate::records::mirror::Step, saved: &str) {
+    let (at, saved) = (p.to_path_buf(), saved.to_owned());
+    crate::records::mirror::on_step(f.mirrors.lane(), p, step, move || {
+        let (at, saved) = (at.clone(), saved.clone());
+        async move {
+            eitri::fs::write_async(&at, saved).await.unwrap();
+            crate::records::mirror::Hook::Go
+        }
+    });
+}
+
+/// Whether the file at P, or a save file beside it, holds LINE.
+async fn kept_somewhere(p: &Path, line: &str) -> bool {
+    let dir = p.parent().unwrap().to_path_buf();
+    let name = p.file_name().unwrap().to_string_lossy().into_owned();
+    let found = crate::clock::blocking(move |b| {
+        eitri::fs::read_dir(b, &dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|f| f.to_string_lossy().contains(name.as_str()))
+            .filter_map(|f| eitri::fs::read_to_string(b, f).ok())
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap();
+    found.iter().any(|t| t.contains(line))
+}
+
+/// A save between the read of the file and the transaction: nothing is taken and the file is left alone.
+#[test]
+fn a_save_after_the_read_refuses_the_adopt() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = put(&f, "docs/plans/drgnx/b.md", BLOCKED).await;
+        let saved = format!("{BLOCKED}- [ ] saved\n");
+        save_at(&f, &p, crate::records::mirror::Step::AdoptRead, &saved);
+        let r = report(&f, &p, false).await;
+        assert!(r.adopted.is_empty(), "{:?}", r.adopted);
+        assert!(
+            format!("{:?}", r.problems).contains("the file changed: run again"),
+            "{:?}",
+            r.problems
+        );
+        assert_eq!(eitri::fs::read_to_string_async(&p).await.unwrap(), saved);
+        let records = "select cast(count(*) as text) from entity where kind in ('task', 'plan')";
+        assert_eq!(one(&f, records, Vec::new()).await, "0");
+    })
+}
+
+/// A save between the transaction and the swap is never written over and lost.
+#[test]
+fn a_save_between_the_transaction_and_the_swap_is_kept() {
+    use crate::records::mirror::Step;
+    for step in [Step::RenderingCommitted, Step::BeforeSwap] {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = put(&f, "docs/plans/drgnx/b.md", BLOCKED).await;
+            save_at(&f, &p, step, &format!("{BLOCKED}- [ ] saved\n"));
+            let r = report(&f, &p, false).await;
+            // in the file or a save file, or held by the mirror for the user: never gone
+            let sql = "select cast(count(*) as text) from mirror_edit where instr(text, '- [ ] saved') > 0";
+            let held = one(&f, sql, Vec::new()).await;
+            let file = eitri::fs::read_to_string_async(&p).await.unwrap();
+            let state = crate::records::mirror::state(&f.db, &p).await.unwrap();
+            assert!(
+                held != "0" || kept_somewhere(&p, "- [ ] saved").await,
+                "{step:?}: {held} {state:?} {:?}\n{file}",
+                r.problems
+            );
+        })
+    }
+}

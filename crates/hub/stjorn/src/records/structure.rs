@@ -412,18 +412,34 @@ pub(super) async fn prepare(
     file: &Path,
     kind: RecordKind,
     text: &str,
-    keep: bool,
-) -> villa::Result<(Vec<GraphOp>, Vec<Value>, Home)> {
+) -> villa::Result<(Vec<GraphOp>, Vec<Value>, FileHome)> {
     let live = super::pieces(db, file).await.map_err(villa_of)?;
     let ops = ops_of(kind, file, text, &live)?;
     let data = pieces_data(&ops, &live, file, kind);
     // git reads the checkout: before the write, never under the writer
-    let home = if keep {
-        home_of(db, file).await?
-    } else {
-        home_shown(db, file).await?
+    let dir = file.parent().unwrap_or(file);
+    let home = FileHome {
+        repo: norn::project::Door::new(db.clone()).look_repo(dir).await?,
+        shown: home_shown(db, file).await?,
     };
     Ok((ops, data, home))
+}
+
+/// The home of the pieces of a file: the project of its repository, which the file's own transaction learns, else what
+/// the folder itself shows.
+pub(super) struct FileHome {
+    repo: Option<norn::project::Seeing>,
+    shown: Home,
+}
+
+impl FileHome {
+    pub(super) fn of(&self, tx: &mut WTx<'_>) -> Result<Home, CoordError> {
+        let known = match &self.repo {
+            Some(repo) => repo.place(tx).map_err(CoordError::from)?,
+            None => None,
+        };
+        Ok(known.map_or(self.shown, Home::project))
+    }
 }
 
 /// The home that the folder of FILE shows by itself, with nothing written.

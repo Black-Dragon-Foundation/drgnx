@@ -385,8 +385,18 @@ pub(super) async fn adopt_file(
         };
         Ok((Some(id.clone()), (id, findings, super::adopt::seen_in(tx)?)))
     };
-    let (render, (id, findings, (born, mut effects)), written) =
-        super::mirror::adopt_in(lane, db, path, kind, Some(root), meta, keep, records).await?;
+    let (render, (id, findings, (born, mut effects)), written) = super::mirror::adopt_in(
+        lane,
+        db,
+        path,
+        kind,
+        Some(root),
+        meta,
+        keep,
+        saga::view::digest(text),
+        records,
+    )
+    .await?;
     if render.is_some() {
         effects.push(super::adopt::WRITTEN_AGAIN.to_owned());
     }
