@@ -155,11 +155,11 @@ fn a_turn_whose_snapshot_gives_no_answer_goes_on_at_the_limit() {
             .unwrap();
         held.waits().await;
         let s = process(&fx, &sid);
-        skuld::wait_until_async("the turn goes on without its snapshot", 30, || async {
-            crate::clock::advance(SNAPSHOT_WITHIN).await;
-            (s.cell().row().turn != life::TurnMark::Unsent).then_some(())
-        })
-        .await;
+        // One advance, the snapshot's whole limit: its timeout was made before git ran. No second one: the turn's task is
+        // outside the clock's tracking (`stall::spawn`), so the advance may return before the turn has run, and a further
+        // advance could reach its next limit (the row's, `DISK_WITHIN`), which puts the prompt back in the queue
+        crate::clock::advance(SNAPSHOT_WITHIN).await;
+        until_sending(&s).await;
         until_said(&fx, "kept prompt").await;
         drop(held);
         fx.front.end_now().await;
