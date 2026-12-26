@@ -416,7 +416,7 @@ mod tests {
 
     fn tie(c: Cid) -> Tie {
         let writer = if c < LARGE { 1 } else { 2 };
-        ([writer; 16], c, 0)
+        (vefr::WriterKey([writer; 16]), c, 0)
     }
 
     /// One writer types forward at position 500, and then the other one types at the same place, not knowing it.
