@@ -250,7 +250,7 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
             .unwrap()
             .unwrap();
         assert_eq!(done.files, ["a.rs"]);
-        assert_eq!(done.commit, None);
+        assert_eq!(done.git, GitDone::NotAsked);
         assert_eq!(
             on_disk(&root, "a.rs").await.as_deref(),
             Some("fn a2() {}\n\nfn b_by_the_user() {}\n")

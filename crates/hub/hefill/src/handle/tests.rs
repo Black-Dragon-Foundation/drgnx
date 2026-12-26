@@ -62,3 +62,17 @@ fn a_text_that_is_no_handle_is_none() {
 
 mod cost;
 mod place;
+
+/// A window of fewer than three lines on a side, as an older hub made it, follows no move: it names where it stands now.
+#[test]
+fn a_short_window_names_a_moved_place_and_does_not_follow_it() {
+    let was = "a\nb\nshown\nc\nd\n";
+    let proof = format!(
+        "{}.1.{}",
+        line_hash("shown"),
+        Index::new(was).rolling().window(2, 1, 1)
+    );
+    assert_eq!(Index::new(was).find(3, 3, &proof), Found::At(3));
+    let moved = format!("top\n{was}");
+    assert_eq!(Index::new(&moved).find(3, 3, &proof), Found::Near(4));
+}

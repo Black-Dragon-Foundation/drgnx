@@ -210,9 +210,15 @@ impl Replaced {
     pub fn text(&self) -> String {
         let matches: usize = self.files.values().sum();
         let mut out = format!(
-            "replaced {matches} matches in {} files (in your overlay)\n",
+            "replaced {matches} matches in {} files (in your overlay)",
             self.files.len()
         );
+        // a place that was followed is in the first line: a wrong one must be seen at once
+        if !self.moved.is_empty() {
+            out.push_str("; ");
+            out.push_str(&self.moved.join("; "));
+        }
+        out.push('\n');
         changed_lines(&self.shown, &mut out);
         if !self.unmatched.is_empty() {
             out.push_str(&format!(
@@ -222,9 +228,6 @@ impl Replaced {
         }
         for path in &self.changed_since_read {
             out.push_str(&format!("{path} changed since you read it\n"));
-        }
-        for place in &self.moved {
-            out.push_str(&format!("{place}\n"));
         }
         out
     }
@@ -532,6 +535,8 @@ impl<'a> File<'a> {
         let lines: Vec<&str> = self.text.split_inclusive('\n').collect();
         let mut ranges = Vec::with_capacity(places.len());
         let mut moved = Vec::new();
+        // one for all the places: each pass over the file is made once
+        let index = hefill::handle::Index::of(lines);
         for place in places {
             let (start, end, proof) = match place {
                 Lines::All if self.count() == 0 => continue,
@@ -545,7 +550,18 @@ impl<'a> File<'a> {
             };
             if let Some(hash) = shown {
                 use hefill::handle::Found;
-                match hefill::handle::find(&lines, start as u32, end as u32, hash) {
+                match index.find(start as u32, end as u32, hash) {
+                    Found::Near(at) => {
+                        let at = at as usize;
+                        let last = at + (end - start);
+                        let place = index.handle(self.path, None, at as u32, last as u32);
+                        return refuse(format!(
+                            "{name}: the text of this place is at {} now, and that is not certain enough to follow: \
+                             give {}",
+                            label(self.path, at, last),
+                            place.fmt()
+                        ));
+                    }
                     Found::At(at) => {
                         let at = at as usize;
                         let now = (at, at + (end - start));

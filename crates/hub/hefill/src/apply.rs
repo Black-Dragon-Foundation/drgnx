@@ -6,7 +6,7 @@
 //! change in the same call move it (this module knows them). A change whose range an earlier change of the call removed,
 //! replaced or cut is refused (`RangeRemovedBy`).
 //!
-//! A handle names the place that was shown ([`crate::handle::find`]): its text can have moved, and then a change of the
+//! A handle names the place that was shown ([`crate::handle::Index::find`]): its text can have moved, and then a change of the
 //! whole handle follows it and says so, and a change of a part is refused.
 //!
 //! The request has no field for the old text: the hash of a handle is the proof that the agent saw the lines.
@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::handle::{Found as Place, Handle, MAX_K, find, hash_of};
+use crate::handle::{Found as Place, Handle, Index, MAX_K, hash_of};
 use crate::ledger::{diff, numbered};
 
 /// What a change is about.
@@ -71,6 +71,8 @@ pub enum RefuseWhy {
     Repeats,
     /// The handle's text moved to these two lines, and the change names a part of it by number.
     PartMoved(u32, u32),
+    /// The handle's window is at these two lines, and that is not certain enough to follow ([`Place::Near`]).
+    MovedUnsure(u32, u32),
 }
 
 /// Names the refusal of a handle that is of UNSAVED text: of the outcomes of CHANGES that say the hash differs, those whose
@@ -112,6 +114,8 @@ pub enum Outcome {
     In {
         handle: Handle,
         moved: Option<Moved>,
+        /// With MOVED: the new lines of the place, with their numbers, so that a wrong place is seen at once.
+        place: Option<String>,
     },
     /// The change did not go in. CURRENT is the handle of the lines now (for a stale handle), DIFF what changed since the
     /// text the agent was sent (when the hub still has it); for a place with no hash, the lines as they are.
@@ -135,7 +139,9 @@ impl RefuseWhy {
         match self {
             RefuseWhy::HashDiffers => "hash differs".to_owned(),
             RefuseWhy::RangeRemovedBy(n) => format!("range removed by change {}", n + 1),
-            RefuseWhy::PathOutsideWorktree => "path outside the worktree".to_owned(),
+            RefuseWhy::PathOutsideWorktree => {
+                "path outside the worktree, or not a plain path (`./a`, `a//b`)".to_owned()
+            }
             RefuseWhy::NoSuchFile => "no such file".to_owned(),
             RefuseWhy::FileExists => "file exists".to_owned(),
             RefuseWhy::Unsaved => "the handle is of unsaved editor text: save it first".to_owned(),
@@ -151,6 +157,10 @@ impl RefuseWhy {
             RefuseWhy::PartMoved(a, b) => format!(
                 "the text of the handle is at lines {a}-{b} now: name the part by the numbers of that place"
             ),
+            RefuseWhy::MovedUnsure(a, b) => format!(
+                "the place of the handle is at lines {a}-{b} now, and that is not certain enough to follow: send the \
+                 handle of that place"
+            ),
         }
     }
 }
@@ -162,18 +172,27 @@ impl Outcome {
             Outcome::In {
                 handle,
                 moved: None,
+                ..
             } => format!("in {}", handle.fmt()),
             Outcome::In {
                 handle,
                 moved: Some(Moved { was, now }),
-            } => format!(
-                "in {} (moved: lines {}-{} are now {}-{})",
-                handle.fmt(),
-                was.0,
-                was.1,
-                now.0,
-                now.1
-            ),
+                place,
+            } => {
+                let mut s = format!(
+                    "in {} (moved: lines {}-{} are now {}-{})",
+                    handle.fmt(),
+                    was.0,
+                    was.1,
+                    now.0,
+                    now.1
+                );
+                if let Some(place) = place {
+                    s.push('\n');
+                    s.push_str(place);
+                }
+                s
+            }
             Outcome::Refused { why, current, diff } => {
                 let mut s = format!("refused ({})", why.words());
                 if let Some(h) = current {
@@ -189,6 +208,22 @@ impl Outcome {
     }
 }
 
+/// The most lines of a place that moved that an outcome shows.
+const PLACE_SHOWN: usize = 40;
+
+/// TEXT, the new lines of a place from line FIRST, as an outcome shows them.
+fn place_of(text: &str, first: u32) -> String {
+    let lines = text.split_inclusive('\n').count();
+    let shown: String = text.split_inclusive('\n').take(PLACE_SHOWN).collect();
+    let mut out = numbered(&shown, first);
+    if lines == 0 {
+        out = format!("(no lines: the place at line {first} is deleted)");
+    } else if lines > PLACE_SHOWN {
+        out.push_str(&format!("… {} more lines", lines - PLACE_SHOWN));
+    }
+    out
+}
+
 fn refused(why: RefuseWhy) -> Outcome {
     Outcome::Refused {
         why,
@@ -197,9 +232,10 @@ fn refused(why: RefuseWhy) -> Outcome {
     }
 }
 
-/// A path that is empty, absolute or leaves the worktree.
+/// A path that is empty, absolute, leaves the worktree, or is not written the one way (`./a`, `a//b`): the files of an
+/// overlay are known by these strings, and one file must have one.
 fn outside(path: &str) -> bool {
-    path.is_empty() || path.starts_with('/') || path.split('/').any(|c| c == "..")
+    path.split('/').any(|c| matches!(c, "" | "." | ".."))
 }
 
 /// TEXT as its lines, each with its line end.
@@ -249,10 +285,10 @@ fn meets(s: usize, e: usize, prev: &Edit) -> bool {
     }
 }
 
-/// The lines `start..end` of LINES that are the place H was shown for, and where that is when the text moved; else the
+/// The lines `start..end` of the file that are the place H was shown for, and where that is when the text moved; else the
 /// refusal of the change.
 fn held_by(
-    lines: &[String],
+    file: &Index,
     path: &str,
     h: &Handle,
     seen: &dyn Fn(&Handle) -> Option<String>,
@@ -260,8 +296,8 @@ fn held_by(
     if h.start == 0 {
         return Err(refused(RefuseWhy::PastEnd));
     }
-    let views: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let why = match find(&views, h.start, h.end, &h.hash) {
+    let n = file.line_count();
+    let why = match file.find(h.start, h.end, &h.hash) {
         Place::At(at) => {
             let len = (h.end - h.start) as usize + 1;
             let (s, last) = (at as usize - 1, at + (h.end - h.start));
@@ -271,33 +307,34 @@ fn held_by(
             });
             return Ok((s, s + len, moved));
         }
-        Place::Gone if h.end as usize > lines.len() => return Err(refused(RefuseWhy::PastEnd)),
+        Place::Near(at) => {
+            let last = at + (h.end - h.start);
+            return Err(Outcome::Refused {
+                why: RefuseWhy::MovedUnsure(at, last),
+                current: Some(file.handle(path, h.symbol.as_deref(), at, last)),
+                diff: None,
+            });
+        }
+        Place::Gone if h.end as usize > n => return Err(refused(RefuseWhy::PastEnd)),
         Place::Gone => RefuseWhy::HashDiffers,
         Place::Several => RefuseWhy::Several,
         Place::Repeats => RefuseWhy::Repeats,
     };
-    let last = (h.end as usize).min(lines.len()) as u32;
-    let current = (h.start <= last)
-        .then(|| Handle::in_file(path, h.symbol.as_deref(), &lines.concat(), h.start, last));
+    let last = (h.end as usize).min(n) as u32;
+    let current = (h.start <= last).then(|| file.handle(path, h.symbol.as_deref(), h.start, last));
     let diff = current.as_ref().and_then(|_| {
-        let now = lines[h.start as usize - 1..last as usize].concat();
+        let now = file.text(h.start, last);
         seen(h).map(|old| diff(&old, &now, h.start))
     });
     Err(Outcome::Refused { why, current, diff })
 }
 
 /// The refusal of a part of H whose text is at MOVED's lines now: the handle of that place, to name the part again.
-fn part_moved(lines: &[String], path: &str, h: &Handle, moved: Moved) -> Outcome {
+fn part_moved(file: &Index, path: &str, h: &Handle, moved: Moved) -> Outcome {
     let (start, end) = moved.now;
     Outcome::Refused {
         why: RefuseWhy::PartMoved(start, end),
-        current: Some(Handle::in_file(
-            path,
-            h.symbol.as_deref(),
-            &lines.concat(),
-            start,
-            end,
-        )),
+        current: Some(file.handle(path, h.symbol.as_deref(), start, end)),
         diff: None,
     }
 }
@@ -324,8 +361,22 @@ pub fn apply(
     changes: &[Change],
     seen: &dyn Fn(&Handle) -> Option<String>,
 ) -> Vec<Outcome> {
+    apply_as(texts, changes, seen, true)
+}
+
+/// [`apply`]. Without HANDLES, the handle of a change that went in names its lines and their text only: a caller that
+/// shows no handle pays for no window.
+pub fn apply_as(
+    texts: &mut BTreeMap<String, String>,
+    changes: &[Change],
+    seen: &dyn Fn(&Handle) -> Option<String>,
+    handles: bool,
+) -> Vec<Outcome> {
     let mut out: Vec<Option<Outcome>> = vec![None; changes.len()];
     let mut files: BTreeMap<String, Found> = BTreeMap::new();
+    // each file as the call found it, read once for all its handles
+    let found_texts: &BTreeMap<String, String> = texts;
+    let mut indexes: BTreeMap<&str, Index> = BTreeMap::new();
     let mut created: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for (i, ch) in changes.iter().enumerate() {
         let path = match &ch.at {
@@ -342,7 +393,7 @@ pub fn apply(
             continue;
         }
         if let Target::NewFile { .. } = &ch.at {
-            if texts.contains_key(path) || created.contains_key(path) {
+            if found_texts.contains_key(path) || created.contains_key(path) {
                 out[i] = Some(refused(RefuseWhy::FileExists));
             } else {
                 created.insert(path.to_owned(), (i, ch.new.clone()));
@@ -350,10 +401,11 @@ pub fn apply(
             continue;
         }
         if !files.contains_key(path) {
-            let Some(text) = texts.get(path) else {
+            let Some((name, text)) = found_texts.get_key_value(path) else {
                 out[i] = Some(refused(RefuseWhy::NoSuchFile));
                 continue;
             };
+            indexes.insert(name.as_str(), Index::new(text));
             files.insert(
                 path.to_owned(),
                 Found {
@@ -362,14 +414,14 @@ pub fn apply(
                 },
             );
         }
-        let Some(file) = files.get_mut(path) else {
+        let (Some(file), Some(index)) = (files.get_mut(path), indexes.get(path)) else {
             continue;
         };
         let n = file.lines.len();
         let mut held = None;
         let mut moved = None;
         let (s, e) = match &ch.at {
-            Target::Handle(h) => match held_by(&file.lines, path, h, seen) {
+            Target::Handle(h) => match held_by(index, path, h, seen) {
                 Ok((s, e, to)) => {
                     moved = to;
                     (s, e)
@@ -383,9 +435,9 @@ pub fn apply(
                 held: h,
                 start,
                 end,
-            } => match held_by(&file.lines, path, h, seen) {
+            } => match held_by(index, path, h, seen) {
                 Ok((_, _, Some(to))) => {
-                    out[i] = Some(part_moved(&file.lines, path, h, to));
+                    out[i] = Some(part_moved(index, path, h, to));
                     continue;
                 }
                 Ok((s, e, None)) => {
@@ -401,9 +453,9 @@ pub fn apply(
                     continue;
                 }
             },
-            Target::WithinAfter { held: h, after } => match held_by(&file.lines, path, h, seen) {
+            Target::WithinAfter { held: h, after } => match held_by(index, path, h, seen) {
                 Ok((_, _, Some(to))) => {
-                    out[i] = Some(part_moved(&file.lines, path, h, to));
+                    out[i] = Some(part_moved(index, path, h, to));
                     continue;
                 }
                 Ok((s, e, None)) => {
@@ -427,13 +479,7 @@ pub fn apply(
                 let current = file.lines[*start as usize - 1..*end as usize].concat();
                 out[i] = Some(Outcome::Refused {
                     why: RefuseWhy::NoHash,
-                    current: Some(Handle::in_file(
-                        path,
-                        None,
-                        &file.lines.concat(),
-                        *start,
-                        *end,
-                    )),
+                    current: Some(index.handle(path, None, *start, *end)),
                     diff: Some(numbered(&current, *start)),
                 });
                 continue;
@@ -476,6 +522,8 @@ pub fn apply(
             moved,
         });
     }
+    drop(indexes);
+    let mut made: Vec<(String, String)> = Vec::new();
     for (path, mut file) in files {
         if file.edits.is_empty() {
             continue;
@@ -507,10 +555,19 @@ pub fn apply(
         }
         result.extend_from_slice(&file.lines[cursor.min(file.lines.len())..]);
         let whole = result.concat();
+        let index = Index::new(&whole);
+        let handle_of = |first: u32, last: u32| {
+            if handles {
+                index.handle(&path, None, first, last)
+            } else {
+                Handle::of(&path, None, &index.text(first, last), first, last)
+            }
+        };
         for (change, first, last, moved) in placed_as {
             out[change] = Some(Outcome::In {
-                handle: Handle::in_file(&path, None, &whole, first, last),
+                handle: handle_of(first, last),
                 moved,
+                place: moved.map(|_| place_of(&index.text(first, last), first)),
             });
         }
         // a part of a handle's range answers with the whole range, which the next change can name
@@ -520,124 +577,144 @@ pub fn apply(
             };
             let (from, to) = (moved(&placed, s, false), moved(&placed, e, true));
             out[edit.change] = Some(Outcome::In {
-                handle: Handle::in_file(&path, None, &whole, from as u32 + 1, to as u32),
+                handle: handle_of(from as u32 + 1, to as u32),
                 moved: None,
+                place: None,
             });
         }
-        texts.insert(path, whole);
+        made.push((path, whole));
     }
     for (path, (i, new)) in created {
         let lines = new_lines(&new);
         let text: String = lines.concat();
+        let last = lines.len() as u32;
         out[i] = Some(Outcome::In {
-            handle: Handle::in_file(&path, None, &text, 1, lines.len() as u32),
+            handle: if handles {
+                Handle::in_file(&path, None, &text, 1, last)
+            } else {
+                Handle::of(&path, None, &text, 1, last)
+            },
             moved: None,
+            place: None,
         });
-        texts.insert(path, text);
+        made.push((path, text));
     }
+    texts.extend(made);
     out.into_iter()
         .map(|o| o.unwrap_or_else(|| refused(RefuseWhy::NoSuchFile)))
         .collect()
 }
 
-/// The files that PATCH updates (`*** Update File: PATH`): the texts [`patch_to_changes`] needs.
-pub fn patch_paths(patch: &str) -> Vec<String> {
-    patch
-        .lines()
-        .filter_map(|l| l.strip_prefix("*** Update File: "))
-        .map(|p| p.trim().to_owned())
-        .collect()
+/// The file a part of a patch names, and its lines.
+enum Part {
+    Update(String, Vec<Vec<String>>),
+    Add(String, Vec<String>),
 }
 
-/// The changes that PATCH names, against TEXTS: hunks with context and no line numbers (`*** Begin Patch`, `*** Update File:
-/// PATH` or `*** Add File: PATH`, hunks that start with `@@`, lines that start with a space, `-` or `+`). A hunk that matches no
-/// place, or more than one, is an error that names it.
+/// A patch, read once. The files it names ([`Patch::paths`]) and the changes it makes ([`Patch::changes`]) come from the
+/// same parts, so that no change is made to a file that the list does not name.
+pub struct Patch(Vec<Part>);
+
+impl Patch {
+    /// The parts of PATCH (`*** Begin Patch`, `*** Update File: PATH` or `*** Add File: PATH`, hunks that start with `@@`,
+    /// lines that start with a space, `-` or `+`). No file is read.
+    pub fn read(patch: &str) -> villa::Result<Patch> {
+        let mut parts: Vec<Part> = Vec::new();
+        let mut open = false;
+        for line in patch.lines() {
+            if line == "*** Begin Patch" {
+                continue;
+            }
+            if line == "*** End Patch" {
+                open = false;
+                continue;
+            }
+            if let Some(path) = line.strip_prefix("*** Update File: ") {
+                parts.push(Part::Update(path.trim().to_owned(), Vec::new()));
+                open = true;
+                continue;
+            }
+            if let Some(path) = line.strip_prefix("*** Add File: ") {
+                parts.push(Part::Add(path.trim().to_owned(), Vec::new()));
+                open = true;
+                continue;
+            }
+            if line.starts_with("*** ") {
+                return Err(villa::Error::invalid(format!(
+                    "a patch line that is not supported: {line}"
+                )));
+            }
+            match parts.last_mut().filter(|_| open) {
+                Some(Part::Update(_, hunks)) => {
+                    if line.starts_with("@@") {
+                        hunks.push(Vec::new());
+                    } else {
+                        if hunks.is_empty() {
+                            hunks.push(Vec::new());
+                        }
+                        if let Some(h) = hunks.last_mut() {
+                            h.push(line.to_owned());
+                        }
+                    }
+                }
+                Some(Part::Add(path, lines)) => match line.strip_prefix('+') {
+                    Some(text) => lines.push(text.to_owned()),
+                    None => {
+                        return Err(villa::Error::invalid(format!(
+                            "{path}: a line of an added file starts with `+`"
+                        )));
+                    }
+                },
+                None => {
+                    return Err(villa::Error::invalid(format!(
+                        "a patch line before any file: {line}"
+                    )));
+                }
+            }
+        }
+        Ok(Patch(parts))
+    }
+
+    /// Each file that the patch updates or adds.
+    pub fn paths(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .map(|p| match p {
+                Part::Update(path, _) | Part::Add(path, _) => path.clone(),
+            })
+            .collect()
+    }
+
+    /// The changes against TEXTS. A hunk has context and no line numbers: one that matches no place, or more than one, is
+    /// an error that names it.
+    pub fn changes(&self, texts: &BTreeMap<String, String>) -> villa::Result<Vec<Change>> {
+        let mut out = Vec::new();
+        for part in &self.0 {
+            match part {
+                Part::Add(path, lines) => out.push(Change {
+                    at: Target::NewFile { path: path.clone() },
+                    new: lines.iter().map(|l| format!("{l}\n")).collect(),
+                }),
+                Part::Update(path, hunks) => {
+                    for (n, hunk) in hunks.iter().enumerate() {
+                        out.push(hunk_to_change(texts, path, n + 1, hunk)?);
+                    }
+                }
+            }
+        }
+        if out.is_empty() {
+            return Err(villa::Error::invalid("the patch changes no file"));
+        }
+        Ok(out)
+    }
+}
+
+/// [`Patch::read`] and [`Patch::changes`] of PATCH.
 pub fn patch_to_changes(
     texts: &BTreeMap<String, String>,
     patch: &str,
 ) -> villa::Result<Vec<Change>> {
-    /// The file a patch part names, and its lines.
-    enum Part {
-        Update(String, Vec<Vec<String>>),
-        Add(String, Vec<String>),
-    }
-    fn flush(
-        part: Option<Part>,
-        texts: &BTreeMap<String, String>,
-        out: &mut Vec<Change>,
-    ) -> villa::Result<()> {
-        match part {
-            None => {}
-            Some(Part::Add(path, lines)) => out.push(Change {
-                at: Target::NewFile { path },
-                new: lines.iter().map(|l| format!("{l}\n")).collect(),
-            }),
-            Some(Part::Update(path, hunks)) => {
-                for (n, hunk) in hunks.iter().enumerate() {
-                    out.push(hunk_to_change(texts, &path, n + 1, hunk)?);
-                }
-            }
-        }
-        Ok(())
-    }
-    let mut out = Vec::new();
-    let mut part: Option<Part> = None;
-    for line in patch.lines() {
-        if line == "*** Begin Patch" {
-            continue;
-        }
-        if line == "*** End Patch" {
-            flush(part.take(), texts, &mut out)?;
-            continue;
-        }
-        if let Some(path) = line.strip_prefix("*** Update File: ") {
-            flush(part.take(), texts, &mut out)?;
-            part = Some(Part::Update(path.trim().to_owned(), Vec::new()));
-            continue;
-        }
-        if let Some(path) = line.strip_prefix("*** Add File: ") {
-            flush(part.take(), texts, &mut out)?;
-            part = Some(Part::Add(path.trim().to_owned(), Vec::new()));
-            continue;
-        }
-        if line.starts_with("*** ") {
-            return Err(villa::Error::invalid(format!(
-                "a patch line that is not supported: {line}"
-            )));
-        }
-        match &mut part {
-            Some(Part::Update(_, hunks)) => {
-                if line.starts_with("@@") {
-                    hunks.push(Vec::new());
-                } else {
-                    if hunks.is_empty() {
-                        hunks.push(Vec::new());
-                    }
-                    if let Some(h) = hunks.last_mut() {
-                        h.push(line.to_owned());
-                    }
-                }
-            }
-            Some(Part::Add(path, lines)) => match line.strip_prefix('+') {
-                Some(text) => lines.push(text.to_owned()),
-                None => {
-                    return Err(villa::Error::invalid(format!(
-                        "{path}: a line of an added file starts with `+`"
-                    )));
-                }
-            },
-            None => {
-                return Err(villa::Error::invalid(format!(
-                    "a patch line before any file: {line}"
-                )));
-            }
-        }
-    }
-    flush(part.take(), texts, &mut out)?;
-    if out.is_empty() {
-        return Err(villa::Error::invalid("the patch changes no file"));
-    }
-    Ok(out)
+    Patch::read(patch)?.changes(texts)
 }
 
 /// The change of the hunk N (from 1) of PATH: its context finds the place, only the lines that differ are the change.

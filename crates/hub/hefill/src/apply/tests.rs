@@ -49,6 +49,7 @@ fn three_changes_in_one_file_are_one_call_and_move_the_later_handles() {
     let at = |start: u32, end: u32| Outcome::In {
         handle: h(&t["a.rs"], start, end),
         moved: None,
+        place: None,
     };
     // the handles name the lines as the call leaves them
     assert_eq!(out, vec![at(2, 4), at(6, 7), at(10, 10),]);
@@ -263,6 +264,7 @@ fn an_outcome_is_one_line_and_a_refusal_names_the_current_handle() {
     let ok = Outcome::In {
         handle: h(&f, 1, 2),
         moved: None,
+        place: None,
     };
     assert_eq!(ok.line(), format!("in {}", h(&f, 1, 2).fmt()));
     let refused = Outcome::Refused {
@@ -434,6 +436,7 @@ fn covering(text: &str, start: u32, end: u32) -> Outcome {
     Outcome::In {
         handle: h(text, start, end),
         moved: None,
+        place: None,
     }
 }
 

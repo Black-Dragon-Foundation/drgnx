@@ -357,7 +357,9 @@ fn a_commit_with_a_message_makes_one_git_commit_of_those_files_with_the_hooks() 
             },
         )
         .unwrap();
-        let id = git_commit(b, &root, &w.files, "change by handle").unwrap();
+        let id = git_commit(b, &root, &w.files, "change by handle")
+            .unwrap()
+            .unwrap();
         assert_eq!(sh(b, &root, "git rev-parse HEAD").trim(), id);
         let shown = sh(b, &root, "git show --name-status --format=%s HEAD");
         assert_eq!(

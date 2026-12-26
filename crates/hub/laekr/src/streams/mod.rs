@@ -165,6 +165,10 @@ pub struct Service {
     watcher: Mutex<Option<watch::Watches>>,
     /// The thread that takes the watch's words (made with the watcher), joined by [`Service::stop`].
     watch_thread: Mutex<Option<JoinHandle<()>>>,
+    /// The overlays whose commit runs now ([`Service::overlay_settle`]).
+    pub(crate) running: crate::overlay::Commits,
+    /// The files of a worktree as a commit writes and reads them; a test puts one that fails.
+    pub(crate) disk: Arc<dyn crate::overlay::commit::Files + Send + Sync>,
 }
 
 impl Service {
@@ -200,6 +204,8 @@ impl Service {
             hooks: Mutex::new(Hooks::default()),
             watcher: Mutex::new(None),
             watch_thread: Mutex::new(None),
+            running: Default::default(),
+            disk: Arc::new(crate::overlay::commit::Disk),
         })
     }
 

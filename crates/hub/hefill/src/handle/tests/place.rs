@@ -19,29 +19,89 @@ fn shown(file: &str, start: u32, end: u32) -> Handle {
     handle_of(&target, file)
 }
 
-/// The file NOW after the change of the whole of H to NEW, and whether it went in.
-fn changed(now: &str, h: &Handle, new: &str) -> (String, bool) {
+/// The file NOW after the change of the whole of H to NEW, and what became of the change.
+fn outcome(now: &str, h: &Handle, new: &str) -> (String, Outcome) {
     let mut texts = BTreeMap::from([("a.rs".to_owned(), now.to_owned())]);
     let change = Change {
         at: Target::Handle(h.clone()),
         new: new.to_owned(),
     };
-    let out = apply(&mut texts, &[change], &|_| None);
-    let went = matches!(out[0], Outcome::In { .. });
-    (texts.remove("a.rs").unwrap(), went)
+    let mut out = apply(&mut texts, &[change], &|_| None);
+    (texts.remove("a.rs").unwrap(), out.remove(0))
 }
 
-/// Two blocks end with the same line. Lines added above put the other block's `}` at the number of the shown one.
+/// The file NOW after the change of the whole of H to NEW, and whether it went in.
+fn changed(now: &str, h: &Handle, new: &str) -> (String, bool) {
+    let (after, out) = outcome(now, h, new);
+    (after, matches!(out, Outcome::In { .. }))
+}
+
+/// Two blocks end with the same line. Lines added above put the other block's `}` at the number of the shown one: the
+/// change is refused with the handle of the shown place, which then takes it.
 #[test]
-fn lines_added_above_a_repeated_line_take_the_change_with_the_shown_place() {
+fn lines_added_above_a_repeated_line_are_refused_with_the_shown_place() {
     let was = "fn a() {\n    x();\n    }\nfn b() {\n    y();\n    }\n";
     let h = shown(was, 6, 6);
     let now = "fn z() {\n    w();\n    }\nfn a() {\n    x();\n    }\nfn b() {\n    y();\n    }\n";
-    let (after, _) = changed(now, &h, "    } // b\n");
-    assert_eq!(
-        after,
-        "fn z() {\n    w();\n    }\nfn a() {\n    x();\n    }\nfn b() {\n    y();\n    } // b\n"
+    let (same, out) = outcome(now, &h, "    } // b\n");
+    assert_eq!(same, now);
+    let Outcome::Refused {
+        current: Some(there),
+        ..
+    } = out
+    else {
+        panic!("{out:?}");
+    };
+    assert_eq!((there.start, there.end), (9, 9));
+    let (after, went) = changed(now, &there, "    } // b\n");
+    assert!(went && after.ends_with("    y();\n    } // b\n"), "{after}");
+}
+
+const BLOCK: &str = "a\nb\nc\nshown();\nd\ne\nf\n";
+
+/// Text that stands once and moved is followed, and the answer says so with the new lines and their numbers.
+#[test]
+fn a_followed_move_says_both_places_and_shows_the_new_lines() {
+    let h = shown(BLOCK, 4, 4);
+    let now = format!("top\n{BLOCK}");
+    let (after, out) = outcome(&format!("0\n1\n2\n{now}"), &h, "new();\n");
+    let said = out.line();
+    assert!(
+        said.starts_with("in H:")
+            && said
+                .lines()
+                .next()
+                .unwrap()
+                .contains("moved: lines 4-4 are now 8-8"),
+        "{said}"
     );
+    assert!(
+        said.lines()
+            .any(|l| l.ends_with("new();") && l.contains('8')),
+        "{said}"
+    );
+    assert!(after.contains("new();"), "{after}");
+}
+
+/// A neighbour changed, and a copy of the old block stands lower: the text is where it was shown, so the copy is not
+/// taken.
+#[test]
+fn a_copy_of_the_old_block_does_not_take_the_change_from_the_shown_line() {
+    let h = shown(BLOCK, 4, 4);
+    let edited = BLOCK.replace("b\n", "B\n");
+    let now = format!("{edited}{BLOCK}");
+    let (same, went) = changed(&now, &h, "new();\n");
+    assert!(!went && same == now, "{same}");
+}
+
+/// The same with the shown line moved: neither the copy nor the line takes the change.
+#[test]
+fn a_copy_of_the_old_block_does_not_take_the_change_from_a_moved_line() {
+    let h = shown(BLOCK, 4, 4);
+    let edited = BLOCK.replace("b\n", "B\n");
+    let now = format!("top\n{edited}{BLOCK}");
+    let (same, went) = changed(&now, &h, "new();\n");
+    assert!(!went && same == now, "{same}");
 }
 
 /// The line that was shown once is removed there and written in another function.
@@ -57,23 +117,18 @@ fn text_that_left_its_place_for_another_one_is_not_followed() {
 
 #[test]
 fn the_first_and_the_last_line_of_a_file_are_places_of_their_own() {
-    let was = "x\nmid\nx\n";
-    for (n, want) in [
-        (1, "new\n// top\nx\nmid\nx\n"),
-        (3, "// top\nx\nmid\nnew\n"),
-    ] {
+    let was = "x\n1\n2\n3\n4\nmid\n5\n6\n7\n8\ny\n";
+    for n in [1, 11] {
         let h = shown(was, n, n);
-        let now = format!("// top\n{was}");
-        // the first line has a line above it now: its window is at the start of the file no longer
-        let (after, went) = changed(&now, &h, "new\n");
-        if n == 1 {
-            assert!(!went, "{after}");
-        } else {
-            assert_eq!(after, want);
-        }
         let (same, went) = changed(was, &h, "new\n");
         assert!(went, "line {n}: {same}");
     }
+    // the window of the last line does not reach the start of the file: a line added there moves it
+    let (after, went) = changed(&format!("// top\n{was}"), &shown(was, 11, 11), "new\n");
+    assert!(went && after.ends_with("8\nnew\n"), "{after}");
+    // the first line has a line above it now: its window is at the start of the file no longer
+    let (after, went) = changed(&format!("// top\n{was}"), &shown(was, 1, 1), "new\n");
+    assert!(!went, "{after}");
 }
 
 /// A neighbour changed and the text stayed at its numbers, in one place: the handle holds. Twice in the file: it does not.
@@ -103,8 +158,8 @@ fn a_file_of_equal_lines_refuses_what_is_not_certain() {
 /// takes it; a line by an end of the file has one.
 #[test]
 fn a_line_deep_in_a_run_of_equal_lines_names_no_place() {
-    let was = "x\n".repeat(100_000);
-    let h = shown(&was, 50_000, 50_000);
+    let was = "x\n".repeat(10_000);
+    let h = shown(&was, 5_000, 5_000);
     assert!(h.hash.ends_with(".0"), "{}", h.hash);
     assert_eq!(Handle::parse(&h.fmt()).as_ref(), Some(&h));
     let (after, went) = changed(&was, &h, "new\n");
@@ -114,52 +169,124 @@ fn a_line_deep_in_a_run_of_equal_lines_names_no_place() {
     assert!(changed(&was, &first, "new\n").1);
 }
 
-/// A file of lines from a small alphabet, so that many are equal.
-fn file() -> impl Strategy<Value = Vec<u8>> {
-    prop::collection::vec(0u8..3, 1..14)
+/// A line of the model: the line that it is, and its text.
+type Line = (u32, u8);
+
+#[derive(Clone, Debug)]
+enum Edit {
+    Insert(prop::sample::Index, u8),
+    Remove(prop::sample::Index),
+    /// The line at the place gets other text: it is another line.
+    Change(prop::sample::Index, u8),
+    /// A copy of some lines, put at another place.
+    Copy(prop::sample::Index, usize, prop::sample::Index),
 }
 
-fn text(lines: &[u8]) -> String {
-    lines.iter().map(|l| format!("{l}\n")).collect()
+fn edit() -> impl Strategy<Value = Edit> {
+    let i = any::<prop::sample::Index>;
+    prop_oneof![
+        (i(), 0u8..5).prop_map(|(a, t)| Edit::Insert(a, t)),
+        i().prop_map(Edit::Remove),
+        (i(), 0u8..5).prop_map(|(a, t)| Edit::Change(a, t)),
+        (i(), 1..12usize, i()).prop_map(|(a, n, b)| Edit::Copy(a, n, b)),
+    ]
+}
+
+/// The lines after the edits EDITS of the lines WAS.
+fn after_edits(was: &[Line], edits: &[Edit]) -> Vec<Line> {
+    let mut now = was.to_vec();
+    let mut next = was.len() as u32;
+    let mut new = |t: u8| {
+        next += 1;
+        (next, t)
+    };
+    for edit in edits {
+        match edit {
+            Edit::Insert(at, t) => now.insert(at.index(now.len() + 1), new(*t)),
+            Edit::Remove(at) if now.len() > 1 => {
+                now.remove(at.index(now.len()));
+            }
+            Edit::Change(at, t) if !now.is_empty() => {
+                let at = at.index(now.len());
+                if now[at].1 != *t {
+                    now[at] = new(*t);
+                }
+            }
+            Edit::Copy(from, n, to) if !now.is_empty() => {
+                let from = from.index(now.len());
+                let block: Vec<Line> = now[from..(from + n).min(now.len())]
+                    .iter()
+                    .map(|l| new(l.1))
+                    .collect();
+                let to = to.index(now.len() + 1);
+                now.splice(to..to, block);
+            }
+            _ => {}
+        }
+    }
+    now
+}
+
+fn text(lines: &[Line]) -> String {
+    lines.iter().map(|l| format!("{}\n", l.1)).collect()
+}
+
+fn texts(lines: &[Line]) -> Vec<u8> {
+    lines.iter().map(|l| l.1).collect()
+}
+
+/// The texts of the lines of the window of the range of LEN lines at AT: the lines before, and the range with those after.
+fn window(lines: &[Line], at: usize, len: usize, k: usize) -> (Vec<u8>, Vec<u8>) {
+    let lo = at.saturating_sub(k);
+    let hi = (at + len + k).min(lines.len());
+    (texts(&lines[lo..at]), texts(&lines[at..hi]))
 }
 
 proptest! {
-    /// Whatever happened to the file, a change that goes in replaces the text that was shown, with the lines around it
-    /// that were shown, or text that stands at the shown numbers and nowhere else.
+    #![proptest_config(ProptestConfig::with_cases(2_000))]
+
+    /// Whatever happened to the file, a change that goes in replaces the lines that were shown. The one exception: the
+    /// shown lines are no longer there (changed or removed), and their text is at the same number, or a copy of the whole
+    /// window stands elsewhere and the text is nowhere else.
     #[test]
-    fn a_change_goes_to_the_shown_text_or_nowhere(
-        was in file(),
+    fn a_change_goes_to_the_shown_lines_or_nowhere(
+        was in prop::collection::vec(0u8..5, 1..20),
         at in any::<prop::sample::Index>(),
-        edits in prop::collection::vec((any::<prop::sample::Index>(), prop::option::of(0u8..3)), 0..4),
+        len in 1..4usize,
+        edits in prop::collection::vec(edit(), 0..5),
     ) {
-        let at = at.index(was.len());
-        let h = shown(&text(&was), at as u32 + 1, at as u32 + 1);
-        let mut now = was.clone();
-        for (place, line) in edits {
-            match line {
-                Some(l) => now.insert(place.index(now.len() + 1), l),
-                None if now.len() > 1 => {
-                    now.remove(place.index(now.len()));
-                }
-                None => {}
-            }
-        }
+        let was: Vec<Line> = was.into_iter().enumerate().map(|(i, t)| (i as u32, t)).collect();
+        let len = len.min(was.len());
+        let at = at.index(was.len() - len + 1);
+        let h = shown(&text(&was), at as u32 + 1, (at + len) as u32);
+        let now = after_edits(&was, &edits);
         let (after, went) = changed(&text(&now), &h, "new\n");
-        if went {
-            let to = after.lines().position(|l| l == "new").unwrap();
-            prop_assert_eq!(now[to], was[at]);
-            let around = |f: &[u8], i: usize| (i.checked_sub(1).map(|p| f[p]), f.get(i + 1).copied());
-            let surroundings = around(&now, to) == around(&was, at);
-            let only = now.iter().filter(|&&l| l == was[at]).count() == 1;
-            prop_assert!(surroundings || (only && to == at), "{:?} -> {:?} at {}", was, now, to);
-        } else {
+        if !went {
             prop_assert_eq!(after, text(&now));
+            return Ok(());
         }
+        let to = after.lines().position(|l| l == "new").unwrap();
+        prop_assert_eq!(texts(&now[to..to + len]), texts(&was[at..at + len]));
+        let ids = |l: &[Line]| l.iter().map(|l| l.0).collect::<Vec<_>>();
+        let shown_ids = ids(&was[at..at + len]);
+        let intact = now.windows(len).position(|w| ids(w) == shown_ids);
+        if let Some(there) = intact {
+            prop_assert_eq!(to, there, "{:?} -> {:?}, {} lines at {}", was, now, len, at);
+            return Ok(());
+        }
+        let alone = now.windows(len).filter(|w| texts(w) == texts(&was[at..at + len])).count() == 1;
+        let k: usize = h.hash.split('.').nth(1).unwrap().parse().unwrap();
+        let copied = window(&now, to, len, k) == window(&was, at, len, k);
+        prop_assert!(
+            (to == at && (alone || copied)) || (to != at && alone && copied && k >= 3),
+            "{:?} -> {:?}, {} lines at {} to {}", was, now, len, at, to
+        );
     }
 
     /// A handle of a file that did not change goes in where it was shown.
     #[test]
-    fn a_handle_of_an_unchanged_file_holds(was in file(), at in any::<prop::sample::Index>()) {
+    fn a_handle_of_an_unchanged_file_holds(was in prop::collection::vec(0u8..3, 1..14), at in any::<prop::sample::Index>()) {
+        let was: Vec<Line> = was.into_iter().enumerate().map(|(i, t)| (i as u32, t)).collect();
         let at = at.index(was.len());
         let h = shown(&text(&was), at as u32 + 1, at as u32 + 1);
         let (after, went) = changed(&text(&was), &h, "new\n");

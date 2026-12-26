@@ -282,10 +282,14 @@ fn unanswered(
             reasons.join("; ")
         ));
     }
+    let mut indexes: BTreeMap<&str, hefill::handle::Index> = BTreeMap::new();
     for ((path, line), (_, why)) in left.iter().take(LISTED) {
         let text = texts.get(*path).map(String::as_str).unwrap_or_default();
         let held = text.lines().nth(*line as usize - 1).unwrap_or_default();
-        let proof = hefill::handle::proof_of(text, *line, *line, hefill::handle::line_hash(held));
+        let index = indexes
+            .entry(*path)
+            .or_insert_with(|| hefill::handle::Index::new(text));
+        let proof = index.proof(*line, *line, hefill::handle::line_hash(held));
         out.push_str(&format!(
             "\n{path}:{line}@{proof}: {}  [{}]",
             short(held),

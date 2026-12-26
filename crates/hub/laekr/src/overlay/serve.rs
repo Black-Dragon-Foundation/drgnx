@@ -13,10 +13,10 @@ use serde_json::Value;
 use spor::overlay::OverlayState;
 use stofn::caller::Caller;
 
-use super::Seat;
 use super::check::Commands;
 use super::commit::Refusal;
 use super::replace::{Lines, Proof};
+use super::{GitDone, Seat};
 use crate::host::Host;
 use crate::streams::Service;
 
@@ -67,6 +67,10 @@ pub async fn serve(
         return refused(format!("{} is on no branch the hub knows", root.display()));
     };
     let seat = Seat { key, root, branch };
+    // a commit that no call runs any more is ended before this one reads the state
+    if let Err(e) = svc.overlay_settle(&seat).await {
+        return refused(e.to_string());
+    }
     // what the key was sent is no proof of what this caller saw: a place must carry its own
     let shared = by == By::Agent && hefill::ledger::may_serve_many(&seat.key);
     let done = match (tool, op) {
@@ -416,21 +420,13 @@ async fn patch(
     let Some(text) = args.get("patch").and_then(Value::as_str) else {
         return Err(villa::Error::invalid("patch: the text of a patch"));
     };
+    let patch = hefill::apply::Patch::read(text)?;
     // no text of a file that the door refuses is read, not even to find the patch's context in it
-    if let Err(why) = super::door::paths(
-        f,
-        &seat.root,
-        hefill::apply::patch_paths(text)
-            .into_iter()
-            .collect::<Vec<_>>(),
-    )
-    .await
-    {
+    if let Err(why) = super::door::paths(f, &seat.root, patch.paths()).await {
         return Ok(refused(why));
     }
-    let paths: Vec<String> = hefill::apply::patch_paths(text).into_iter().collect();
     let unsaved = f.editor_unsaved(&seat.root).await?;
-    let (out, changes) = svc.overlay_patch(seat, text.to_owned(), paths).await?;
+    let (out, changes) = svc.overlay_patch(seat, patch).await?;
     Ok(answer(&changes, out, &unsaved))
 }
 
@@ -570,10 +566,11 @@ async fn commit(
         {
             Ok(done) => {
                 report_edit(f, seat, &done.files).await;
-                let git = done
-                    .commit
-                    .map(|c| format!("; git commit {c}"))
-                    .unwrap_or_default();
+                let git = match &done.git {
+                    GitDone::Made(c) => format!("; git commit {c}"),
+                    GitDone::NotAsked => String::new(),
+                    other => format!("; {other}"),
+                };
                 ok(format!(
                     "committed {} files: {}{git}",
                     done.files.len(),
@@ -586,6 +583,15 @@ async fn commit(
                 refused(format!(
                     "these files are written to the disk and are NOT committed: {}. They left the overlay. git said: {why}",
                     files.join(", ")
+                ))
+            }
+            // the files are or can be on the disk: they are reported as an edit, and the answer names them
+            Err(why @ (Refusal::Unsure { .. } | Refusal::NotRecorded { .. })) => {
+                if let Refusal::Unsure { files, .. } | Refusal::NotRecorded { files, .. } = &why {
+                    report_edit(f, seat, files).await;
+                }
+                refused(format!(
+                    "{why}. The overlay can still hold these files: compare the disk, then `tx check` or `tx discard`."
                 ))
             }
             Err(why) => not_committed(why, !svc.overlay_files(seat).await?.is_empty()),
