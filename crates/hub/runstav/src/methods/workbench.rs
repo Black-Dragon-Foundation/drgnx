@@ -21,7 +21,8 @@ pub struct WorkbenchParams {
     /// `change/patch`: the patch, with context lines and no line numbers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch: Option<String>,
-    /// `change/replace`: the places, each a handle, `PATH:LINE`, `PATH:A-B` or `PATH:all`.
+    /// `change/replace`: the places, each a handle, `PATH:LINE@HASH` or `PATH:all` (the editor also: `PATH:LINE`,
+    /// `PATH:A-B`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handles: Option<Vec<String>>,
     /// `change/replace`: the literal text to find.
@@ -42,7 +43,8 @@ pub struct WorkbenchParams {
     /// `change/replace`: change the places that match when others do not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial: Option<bool>,
-    /// `change/rename`, `signature` and `move`: the place of the definition (`PATH:LINE`).
+    /// `change/rename`, `signature` and `move`: the place of the definition (`PATH:LINE@HASH` or its handle; the editor
+    /// also: `PATH:LINE`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub def: Option<String>,
     /// `change/rename`: the new name; `change/move`: the file that takes the item.

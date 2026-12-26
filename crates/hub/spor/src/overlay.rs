@@ -473,7 +473,13 @@ pub(crate) fn to_json(s: &OverlayState) -> Value {
             tokens: t,
         } => json!({ "s": "open", "changes": changes, "base": base, "tokens": tokens(t) }),
         OverlayState::Checked { base, tokens: t } => {
-            json!({ "s": "checked", "base": base, "tokens": tokens(t) })
+            let mut row = json!({ "s": "checked", "base": base, "tokens": tokens(t) });
+            // the version before this one reads one `token` of every file: the newest one, after a step back to it
+            if let Some((token, check)) = t.iter().max_by_key(|(_, c)| c.at) {
+                row["token"] = json!(token);
+                row["at"] = json!(check.at);
+            }
+            row
         }
         OverlayState::Committing {
             token,
@@ -481,7 +487,8 @@ pub(crate) fn to_json(s: &OverlayState) -> Value {
             tokens: t,
             diverged,
         } => json!({
-            "s": "committing", "token": token, "base": base, "tokens": tokens(t), "diverged": diverged
+            "s": "committing", "token": token, "at": t.get(token).map_or(0, |c| c.at), "base": base,
+            "tokens": tokens(t), "diverged": diverged
         }),
         OverlayState::Diverged {
             files,

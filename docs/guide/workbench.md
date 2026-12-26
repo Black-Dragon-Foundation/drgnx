@@ -27,8 +27,24 @@ The method is `agents/hook-session`, which only the hook calls. It never starts 
 
 A **handle** names a range of a file's text: `H:src/a.rs:3-42@0123456789ab` (a range), or
 `H:src/a.rs#alpha:3-42@0123456789ab` (a definition). The numbers are the first and the last line, and the last part is
-the first 12 hex characters of the SHA-256 of the range's bytes. Every hit of a `code` answer (`search`, `symbols`,
-`outline`, `usages`) ends with its handle, and `code op=read args={handle}` reads that range.
+the first 12 hex characters of the SHA-256 of the range's bytes, then `.K.` and 16 hex characters of the range's window.
+Every hit of a `code` answer (`search`, `symbols`, `outline`, `usages`) ends with its handle, and
+`code op=read args={handle}` reads that range.
+
+**A handle names the place that was shown, not a text at a line number.** The window is the range with K lines on each
+side of it (fewer at the start and end of the file): at least one, and as many as make it stand in one place of the file.
+A change takes a handle as follows:
+
+- The window stands in exactly one place: the change goes there. When that is not at the handle's numbers, the answer
+  says `moved: lines A-B are now C-D`. A change of a part (`lines`, `after`) is refused then, with the handle of the
+  place now, and so is a `def` of `rename`, `signature` or `move`: their numbers can be old.
+- The window is not there, because a line beside the range changed: the change goes in only when the text is at the
+  handle's numbers and nowhere else in the file.
+- In every other case the change is refused with the text that is at those numbers now.
+- When 64 lines on each side do not make the window unique (long runs of equal lines, as in a lock file or a log), the
+  handle ends in `.0` and no change takes it: name a longer range.
+
+`path:line@hash` of a search answer carries the same window.
 
 The hub keeps what it sent under each agent key, the **seen ledger** (the key and one row for each range sent, with
 the call that sent it and the text).
@@ -61,7 +77,9 @@ that drgnx runs): commit or discard first.
   can name parts of one handle; they are judged against the text as the call found it, and parts that overlap are
   refused. The answer gives a handle of the whole range you held, as the call leaves it, so the next change needs no
   read. Op `patch` takes a patch with context lines and no line numbers. Each change has its own outcome line
-  (`1. in H:…` or `1. refused (…)`).
+  (`1. in H:…` or `1. refused (…)`). **A call is made whole or not at all:** when one change is refused, nothing of the
+  call is written, the answer is an error that says so, and the other changes read `not made`. Send the whole call
+  again.
 - **A place with no hash is refused** for an agent: `path` with `lines` or with `after` above 0, and `path:line` or
   `path:A-B` of `replace` and of the `def` of `rename`, `signature` and `move`. Line numbers prove nothing about the text,
   and the agents of one session share one key, so the hub cannot know which of them saw the lines. The refusal writes
@@ -155,8 +173,9 @@ that drgnx runs): commit or discard first.
   such vectors. The vectors are in memory only: no overlay text is written to the index or sent to another machine.
 - **`tx check`** answers the problems on the changed lines (the parser's errors, the unresolved names, and the
   problems of the format and rules commands below) and a `token`. The token is of the files that the check saw: every
-  file of the overlay, or with `paths` only those files. A check of a part judges the disk with those files only, so a
-  name that only another file of the overlay defines is reported.
+  file of the overlay, or with `paths` only those files. The answer names them (`checked: …`); an empty overlay gets no
+  token. A file that changed on the disk under the overlay is refused until `tx rebase` merges it. A check of a part
+  judges the disk with those files only, so a name that only another file of the overlay defines is reported.
 - **`tx commit`** takes the `token`, and an optional `message`. It writes the files of the token and no other; the
   other files stay in the overlay. (`paths`, when given, must name the same files.) It writes only when the texts of
   those files are the ones `check` saw, and each file on the disk is as it was when the overlay first touched it, or
@@ -173,13 +192,15 @@ that drgnx runs): commit or discard first.
   - When git does not take the commit after the write, the answer names the files, says that they are written to the
     disk and NOT committed, and gives git's words; these files leave the overlay then.
 - **`tx rebase`** applies the overlay again on the disk's text now (a three-way merge by lines). A file that meets a change
-  of the disk on the same lines keeps the overlay text, and the overlay is `diverged` until the agent changes it. A
+  of the disk on the same lines keeps the overlay text, and the overlay is `diverged` for that file until a `tx rebase`
+  merges it or `tx discard` drops it: to make the change again on the disk's new text, discard the file first. A
   `diverged` overlay still commits a token of files that the disk did not change.
 - **`tx discard`** ends the overlay and drops its texts; with `paths`, only those files leave it. **`tx status`** names
   its state and its files. A name in `paths` that the overlay does not hold is refused.
 
 **All agents of one session share one overlay** (a session and its subagents have one key). Each agent passes `paths`
-with its own files to `tx check` and `tx discard`, so that it does not commit or drop the text of another agent.
+with its own files to `tx check` and `tx discard`. `paths` separates files, not agents: when two agents changed one
+file, its text holds both changes, and the agent that commits or drops the file does so for both.
 
 ### Worktrees
 
@@ -202,8 +223,8 @@ Without one, the first `change` is refused with the command to run, not the comm
 
 - A path under `.git` (in any case form), the agents' own configuration (`.claude`, `.codex`, `.gemini`, `.envrc`,
   `mise.toml`), a secret file, and a link that leads to one of these or out of the worktree are refused.
-- A file on your deny list is refused, with the words of a denied `code` read. `commit` asks again, so a list that you
-  change after the edit stops it.
+- A file on your deny list is refused, with the words of a denied `code` read. `commit` asks again, and asks a last time
+  directly before it writes, after every wait, so a list that you change after the edit stops it.
 - `commit` asks the permissions matrix for the agent: `code.edit`, `code.ci-config` when a file is a CI or build file
   (`.github/`, `Makefile*`, `build.rs`, `*.sh`, a cargo configuration `.cargo/config.toml` or `.cargo/config` at any
   depth, a toolchain file `rust-toolchain.toml` or `rust-toolchain` at any depth, the job pack `.drgnx/jobs.toml` or a
