@@ -23,7 +23,4 @@
 {"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "invalid-params"}}}
 {"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/do", "params": {"id": "$sid", "op": "deliver-queue"}}}
 {"do": "expect", "conn": "c", "json": {"id": 7, "result": true}}
-{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select json_extract(turn, '$') from asession where sid = '$sid'", "rows": [["sent"]], "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 42, "method": "__test_advance", "params": {"ms": 1500}}}
-{"do": "expect", "conn": "c", "json": {"id": 42, "result": {"now_ms": "$number"}}}
-{"do": "poll", "conn": "c", "json": {"id": 903, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 903, "result": {"entries": {"$contains": [{"type": "agent", "text": "You said: kept"}]}}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 903, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 903, "result": {"entries": {"$contains": [{"type": "agent", "text": "You said: kept"}]}}}, "within_ms": 10000, "advance_ms": 1500}

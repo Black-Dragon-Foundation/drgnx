@@ -523,6 +523,10 @@ impl Session {
         // its entry is the agent's now: in the transcript file first, then off the queue in the row (a hub that dies
         // between the two runs the prompt again at the next start; it never loses it), both landed before it goes
         self.flush_transcript();
+        // the test's delay below counts from here: a scenario moves its clock once it sees the row, and a delay that began
+        // after the row could miss that move and never end
+        #[cfg(feature = "test-hooks")]
+        let row_from = crate::clock::now();
         let mut kept = Ok(());
         let landed = async {
             self.disk.written().await;
@@ -551,7 +555,7 @@ impl Session {
                     .unwrap_or(0)
             });
             if ms > 0 {
-                crate::clock::sleep(std::time::Duration::from_millis(ms)).await;
+                crate::clock::sleep_until(row_from + std::time::Duration::from_millis(ms)).await;
             }
         }
         let ask = (item.origin == Origin::User).then(|| {
