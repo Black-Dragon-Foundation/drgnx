@@ -273,7 +273,7 @@ pub fn main(b: &saman::Blocking, args: BridgeArgs) -> u8 {
                 Some(local),
             ));
             if let Some(counter) = counter {
-                counter.end();
+                counter.end(b);
             }
             end
         }
@@ -312,9 +312,9 @@ impl Counter {
     }
 
     /// Every call sent before this is written when it returns.
-    fn end(self) {
+    fn end(self, b: &saman::Blocking) {
         saman::delivered(self.calls.send(None), "the end of the bridge's log");
-        if self.thread.join().is_err() {
+        if saman::join(b, self.thread).is_err() {
             annall::err_line("drgnx mcp-bridge: the thread that counts the calls panicked");
         }
     }
