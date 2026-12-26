@@ -28,7 +28,7 @@ pub(crate) mod testrows;
 pub mod transition;
 pub mod writer;
 
-pub use passes::{Evidence, StageRef, UnitResult};
+pub use passes::{Evidence, RowCounts, StageRef, UnitResult};
 pub use phase::{
     By, CacheStats, Class, End, Failure, Found, Held, How, Job, Kind, Lost, Phase, Proc, RED_ENDS,
     RedEnd, Refusal, Requeue, Room, Site, Stop, Why, tail_of,
@@ -40,8 +40,8 @@ pub use store::{
     answered,
 };
 pub use transition::{
-    Ctx, Effect, Event, EvictRun, OomRun, Reported, STOP_WAIT_S, WAIT_LIMIT_S, freeze_rerun,
-    infra_retry, passed, transition,
+    Ctx, Effect, Event, EvictRun, OomRun, Reported, STOP_WAIT_S, Verdicts, WAIT_LIMIT_S,
+    freeze_rerun, infra_retry, passed, transition,
 };
 pub use writer::RowOp;
 

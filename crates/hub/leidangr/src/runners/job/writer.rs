@@ -721,7 +721,7 @@ impl Sink {
             Sink::Thread(w) => match w.state() {
                 urdr::StoreState::Ended(urdr::state::End::Failed(why)) => Some(why),
                 urdr::StoreState::Ended(urdr::state::End::FileChanged(what)) => Some(format!(
-                    "{what}, so nothing more is written. If you moved it: put the moved file back there, then `ratatoskr stop` and `ratatoskr ensure`. If it is lost: `ratatoskr stop`, `ratatoskr store restore jobs.db FILE` with your last backup, then `ratatoskr ensure`"
+                    "{what}, so nothing more is written. If you moved it: put the moved file back there, then `drgnx stop` and `drgnx ensure`. If it is lost: `drgnx stop`, `drgnx store restore jobs.db FILE` with your last backup, then `drgnx ensure`"
                 )),
                 urdr::StoreState::Ended(urdr::state::End::Panicked) => {
                     Some("the job store's thread panicked".into())

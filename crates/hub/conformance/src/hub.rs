@@ -658,20 +658,40 @@ pub struct Deadline {
 
 thread_local! {
     static ROW_END: std::cell::Cell<Option<stund::real::Instant>> = const { std::cell::Cell::new(None) };
+    /// A test's hold on the row's clock ([`row_ends_when`]).
+    #[cfg(test)]
+    static ROW_HELD: std::cell::Cell<Option<&'static dyn Fn() -> bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// The waits of the row that this thread runs end at END, shortly before the row's bound: the run's watchdog ends a row at
 /// its bound with no word of what it waited for, so a wait that fails before it can still ask the hub.
 pub fn row_waits_until(end: stund::real::Instant) {
     ROW_END.with(|e| e.set(Some(end)));
+    #[cfg(test)]
+    ROW_HELD.set(None);
+}
+
+/// A test holds the row's clock: the row's time is also over once OVER says so (an event of the row's own steps), until
+/// [`row_waits_until`] sets an end again. OVER is kept for the test process's life.
+#[cfg(test)]
+pub fn row_ends_when(over: impl Fn() -> bool + 'static) {
+    ROW_HELD.set(Some(Box::leak(Box::new(over))));
+}
+
+fn held_over() -> bool {
+    #[cfg(test)]
+    return ROW_HELD.get().is_some_and(|over| over());
+    #[cfg(not(test))]
+    false
 }
 
 /// Whether the time of the row that this thread runs is over. The one clock of a row: its waits end by it, and it says
 /// whether another step or repeat starts.
 pub fn row_is_over() -> bool {
-    ROW_END
-        .with(std::cell::Cell::get)
-        .is_some_and(|end| stund::real::instant() >= end)
+    held_over()
+        || ROW_END
+            .with(std::cell::Cell::get)
+            .is_some_and(|end| stund::real::instant() >= end)
 }
 
 /// How many windows of a hub's disk time a wait does not charge. Past them the disk time is charged: a thread of the hub
@@ -712,6 +732,10 @@ impl Deadline {
         }
         self.not_run += credit;
         let left = self.budget.look_credited(now, !excused, credit);
+        if held_over() {
+            self.cut = !left.is_zero();
+            return Duration::ZERO;
+        }
         let Some(end) = self.row_end else {
             return left;
         };

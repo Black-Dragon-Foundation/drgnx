@@ -368,7 +368,7 @@ fn each_service_of_the_registry_is_closed_to_other_processes() {
             ours.set_read_timeout(Some(Duration::from_secs(60)))
                 .unwrap();
             let spec = draugr::Spec {
-                program: env!("CARGO_BIN_EXE_ratatoskr").into(),
+                program: env!("CARGO_BIN_EXE_drgnx").into(),
                 args: vec![
                     "service".into(),
                     name.into(),

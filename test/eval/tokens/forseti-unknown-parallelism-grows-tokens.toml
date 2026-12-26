@@ -1,5 +1,5 @@
 name = "forseti-unknown-parallelism-grows-tokens"
 start = "dc02935d2"
 brief = "The test `an_unknown_parallelism_lets_the_tokens_grow` fails. Fix the code so it passes. Do not change the test."
-check = "ratatoskr jobs check . nextest='test(=an_unknown_parallelism_lets_the_tokens_grow)'"
+check = "drgnx jobs check . nextest='test(=an_unknown_parallelism_lets_the_tokens_grow)'"
 allowed = ["crates/hub/forseti/src/", "crates/hub/leidangr/src/", "crates/hub/sleipnir/src/"]

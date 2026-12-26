@@ -587,18 +587,18 @@ impl Core {
         }
     }
 
-    /// Job ID's verdict VERDICT arrives at NOW with the units it ran that passed (EV): its end and their passes, in the
-    /// store's one transaction ([`jb::Store::apply_ended`]).
+    /// Job ID's attempt ended with VERDICTS at NOW, with the units it ran that passed (EV): its end and their passes, in
+    /// the store's one transaction ([`jb::Store::apply_ended`]).
     pub(super) fn apply_ended(
         &mut self,
         id: &str,
-        verdict: forseti::Verdict,
+        verdicts: impl Into<jb::Verdicts>,
         ev: &jb::Evidence,
         oom: Option<jb::OomRun>,
         now: u64,
     ) -> Vec<(String, jb::Effect)> {
         let ctx = self.ctx_for(now, id);
-        match self.store.apply_ended(id, verdict, ev, oom, &ctx) {
+        match self.store.apply_ended(id, verdicts, ev, oom, &ctx) {
             Ok(fx) => fx,
             Err(e) => {
                 tracing::debug!("runners: job {id}: {}", e.message());
@@ -608,8 +608,9 @@ impl Core {
     }
 
     /// Job ID's test rows RESULT says, kept beside the job in the store (how many ran and how many did not pass) before
-    /// its end, for its stage's row in a check: the store reads them in the transaction that ends the job.
-    pub(super) fn keep_counts(&mut self, id: &str, result: &Value) {
+    /// its end, for its stage's row in a check: the store reads them in the transaction that ends the job. The counts are
+    /// the end's evidence too ([`jb::Evidence::rows`]).
+    pub(super) fn keep_counts(&mut self, id: &str, result: &Value) -> jb::RowCounts {
         let rows = result.get("rows").and_then(Value::as_array);
         let ran = rows.map_or(0, Vec::len);
         let failed = rows.into_iter().flatten().filter(|r| {
@@ -644,6 +645,10 @@ impl Core {
                 "runners: job {id}: its test rows are not kept: {}",
                 e.message()
             );
+        }
+        jb::RowCounts {
+            ran: ran as u32,
+            failed: failed as u32,
         }
     }
 

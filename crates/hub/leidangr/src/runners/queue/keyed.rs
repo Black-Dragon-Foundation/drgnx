@@ -256,6 +256,7 @@ impl Queue {
         let fx = st.apply(
             &r.job,
             jb::Event::Verdict {
+                attempt: verdict.clone(),
                 verdict,
                 ran_on: None,
                 failure: Some(jb::Failure::Infra {

@@ -65,7 +65,7 @@ impl std::fmt::Display for KeyRefusal {
                 write!(
                     f,
                     "the host key of {host} is not known (your known_hosts holds none for it). It presents: {}. \
-                     Check it, then confirm it with: ratatoskr runner add {host} ...{pins} (the options as before)",
+                     Check it, then confirm it with: drgnx runner add {host} ...{pins} (the options as before)",
                     keys.join(", ")
                 )
             }

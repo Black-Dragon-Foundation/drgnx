@@ -1,5 +1,5 @@
 name = "ratatoskr-over-limit-answer-refused"
 start = "48a5f8546"
 brief = "The test `an_answer_whose_strings_are_over_the_limit_is_refused_unserialized` fails (a stub `answer_line_off` is in the code). Make it pass. Do not change the test."
-check = "ratatoskr jobs check . nextest='test(=an_answer_whose_strings_are_over_the_limit_is_refused_unserialized)'"
+check = "drgnx jobs check . nextest='test(=an_answer_whose_strings_are_over_the_limit_is_refused_unserialized)'"
 allowed = ["crates/hub/ratatoskr/src/", "crates/hub/runstav/src/wire.rs"]

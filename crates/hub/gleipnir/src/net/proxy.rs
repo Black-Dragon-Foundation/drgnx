@@ -2712,14 +2712,14 @@ mod tests {
             );
 
             // the host's addresses and the deny list are read at each request
-            host_addrs.write().unwrap().0.insert(lan.ip());
+            *host_addrs.write().unwrap() = HostAddrs::from_iter([lan.ip()]);
             let (_s, code) = connect_to(&p, "192.168.1.20:8080").await;
             assert_eq!(code, 403);
             assert_eq!(
                 r.said(),
                 vec![refused("192.168.1.20:8080", RefuseWhy::Loopback)]
             );
-            host_addrs.write().unwrap().0.clear();
+            *host_addrs.write().unwrap() = HostAddrs::default();
             w.set_deny_hosts(vec!["192.168.1.20".into()]);
             let (_s, code) = connect_to(&p, "192.168.1.20:8080").await;
             assert_eq!(code, 403);

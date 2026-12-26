@@ -444,7 +444,7 @@ fn a_description_query_finds_the_entity_by_its_alias() {
         write_mem(
             &f,
             "hub-store",
-            "The ratatoskr service keeps one store for all the records.",
+            "The ratatoskr process keeps one store for all the records.",
             Authority::Fact,
         )
         .await;

@@ -987,7 +987,7 @@ impl Queue {
         self.paused_in(st, name).then(|| {
             (
                 WaitReason::PausedByUser,
-                Class::NeedsUser(format!("ratatoskr runner resume {name}")),
+                Class::NeedsUser(format!("drgnx runner resume {name}")),
             )
         })
     }
@@ -1256,7 +1256,7 @@ impl Queue {
             each.push(refusal(
                 "runners",
                 WaitReason::NoRunner,
-                Class::NeedsUser("ratatoskr runner add HOST".into()),
+                Class::NeedsUser("drgnx runner add HOST".into()),
                 None,
             ));
         }

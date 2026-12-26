@@ -4,7 +4,7 @@
 over SSH. It is a library, shared by the hub and the runners, and the `sleipnir` binary (its modes: `serve`, `job-exec`, `job-helper`, `bench`, `git-receive`, `credential-helper`), with `drgnx-key` beside it.
 The scheduling decisions are [`forseti`](forseti.md)'s; sleipnir reads the machine for them and carries them out.
 
-**"The hub" in this page** is the hub's jobs service (`ratatoskr service runners`): the process that has the queue and the
+**"The hub" in this page** is the hub's jobs service (`drgnx service runners`): the process that has the queue and the
 other end of each runner's link ([hub.md](hub.md#the-hub-and-its-jobs)). The local runner's `serve` is its child. The hub
 itself never talks to a runner. When the jobs service ends, by a crash, a kill or a restart, a runner sees only that its
 link ended:
@@ -82,7 +82,7 @@ fixture trees; `Probe::system(name, slice_root, folder)` is the real machine.
 
 ### The runner contract
 
-`contract(probe, podman) -> Result<Facts, Vec<Missing>>` is what `ratatoskr runner add` and every `hello` check. A host
+`contract(probe, podman) -> Result<Facts, Vec<Missing>>` is what `drgnx runner add` and every `hello` check. A host
 that lacks any item is refused with the whole list, each with its fix. `Facts.key_facts` holds the runner's key facts
 (`kernel`, `cpu`, `memory`, `gpu`) in the text of a recording (`helper::facts::collect`, one function for the probe and
 the recorder), so the hub can build the fixed part of a traced stage's key before a job runs. A Mac runner sends none.

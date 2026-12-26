@@ -1897,22 +1897,22 @@ impl Store {
                     ..
                 } => j.frozen_attempt = Some(j.attempt),
                 // a fail after a freeze that goes back to the queue is counted in the same transaction: once per job
-                Event::Verdict { verdict, .. }
-                    if phase.queued() && transition::freeze_rerun(&j, verdict) =>
+                Event::Verdict { attempt, .. }
+                    if phase.queued() && transition::freeze_rerun(&j, attempt) =>
                 {
                     j.freeze_reruns += 1
                 }
                 // a stalled attempt of an artifact's build that goes back to the queue is counted in the same
                 // transaction: a build runs once more for a stall, never again
-                Event::Verdict { verdict, .. }
-                    if phase.queued() && transition::stall_retry(&j, verdict, ctx.stall_max) =>
+                Event::Verdict { attempt, .. }
+                    if phase.queued() && transition::stall_retry(&j, attempt, ctx.stall_max) =>
                 {
                     j.stalls += 1
                 }
                 // an attempt that could not start and goes back to the queue is counted in the same transaction
-                Event::Verdict { verdict, .. }
+                Event::Verdict { attempt, .. }
                     if phase.queued()
-                        && transition::infra_retry(&j, verdict, ctx.infra_setup_max) =>
+                        && transition::infra_retry(&j, attempt, ctx.infra_setup_max) =>
                 {
                     j.infra_requeues += 1
                 }
@@ -1931,8 +1931,8 @@ impl Store {
                     j.build_again(lost, again, *why)
                 }
                 // it runs one time more as a build, so its runner lets its tool compile
-                Event::Verdict { verdict, .. }
-                    if phase.queued() && transition::as_build(&j, verdict) =>
+                Event::Verdict { attempt, .. }
+                    if phase.queued() && transition::as_build(&j, attempt) =>
                 {
                     if let Some(f) = &mut j.spec.derived.start_from {
                         f.may_build = true;

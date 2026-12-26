@@ -159,7 +159,7 @@ pub fn foreign_reason(
     let m = manifest?;
     if m.commit != commit || m.runner_proto != runner_proto {
         return Some(format!(
-            "the hub's bundle is not its own build (bundle {} proto {}, hub {commit} proto {runner_proto}): run ratatoskr update",
+            "the hub's bundle is not its own build (bundle {} proto {}, hub {commit} proto {runner_proto}): run drgnx update",
             m.commit, m.runner_proto
         ));
     }

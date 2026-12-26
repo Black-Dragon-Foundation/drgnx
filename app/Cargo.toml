@@ -12,7 +12,7 @@ autotests = false  # tests/main.rs is the one program of every tests/*.rs
 path = "src/lib.rs"
 
 [[bin]]
-name = "drgnx"
+name = "drgnx-editor"
 path = "src/main.rs"
 
 # the window bench driver: `cargo bench -p drgnx --bench ui_scene` (docs/develop/ui.md, "The window bench")

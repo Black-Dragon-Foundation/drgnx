@@ -1,5 +1,5 @@
 name = "sleipnir-merged-layer-owes-walk"
 start = "5f6d44ee1"
 brief = "The test `a_merged_layer_owes_the_walk_and_a_dropped_one_does_not` fails (a stub is in the code). Make it pass. Do not change the test."
-check = "ratatoskr jobs check . nextest='test(=a_merged_layer_owes_the_walk_and_a_dropped_one_does_not)'"
+check = "drgnx jobs check . nextest='test(=a_merged_layer_owes_the_walk_and_a_dropped_one_does_not)'"
 allowed = ["crates/hub/sleipnir/src/"]

@@ -1020,7 +1020,7 @@ fn an_empty_answer_without_a_grammar_says_that_it_is_not_known() {
         ]
     };
     let why = "not known: this hub has no grammar for go, rust, so it did not look for definitions and uses in their \
-               files; `ratatoskr packs install` builds the grammars\n";
+               files; `drgnx packs install` builds the grammars\n";
     let missing = json!([{"why": "no-grammar", "files": ["go", "rust"], "more": 0}]);
     let [symbols, named, outline, usages] = answers(missing);
     assert!(symbols.starts_with(why), "{symbols}");

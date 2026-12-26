@@ -4,7 +4,7 @@
 //! through the `fleet` stage (`ratatoskr jobs check WT fleet=fleet::fleet_real_path::`; docs/develop/ci.md):
 //!
 //! ```text
-//! cargo test -p ratatoskr --features fleet,test-hooks --test fleet --no-run   # and target/debug/ratatoskr beside it
+//! cargo test -p ratatoskr --features fleet,test-hooks --test fleet --no-run   # and target/debug/drgnx beside it
 //! # the runner bundle in the fleet's share (`fleet.sh put`): the programs of tests/support/fleet_root.rs
 //! fleet.sh up --runners 1
 //! DRGNX_FLEET_TEST_BIN=<the test binary> fleet.sh test --test-threads=1 --exact fleet_real_path::<row>
@@ -39,7 +39,7 @@ pub(crate) fn on_r1(b: &saman::Blocking, script: &str) -> String {
 fn hub_binary(b: &saman::Blocking) -> PathBuf {
     let beside = std::env::current_exe()
         .ok()
-        .and_then(|e| Some(e.parent()?.parent()?.join("ratatoskr")));
+        .and_then(|e| Some(e.parent()?.parent()?.join("drgnx")));
     match beside {
         Some(p) if eitri::fs::is_file(b, &p) => p,
         _ => PathBuf::from(BIN),
@@ -158,7 +158,7 @@ pub(crate) fn on_a_runner_in(b: &saman::Blocking, mut root: Root) -> OnR1 {
     // the hub binary in a folder of its own, with the runner bundle where the hub looks for it (`bundle/` beside its
     // build folder): the shared test-hooks build, whole
     let hub_dir = root.dir.path().join("b");
-    let bin = hub_dir.join("debug/ratatoskr");
+    let bin = hub_dir.join("debug/drgnx");
     let bundle = hub_dir.join("bundle").join(std::env::consts::ARCH);
     eitri::fs::create_dir_all(b, bin.parent().unwrap()).unwrap();
     eitri::fs::create_dir_all(b, &bundle).unwrap();

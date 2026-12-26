@@ -317,7 +317,7 @@ by the `wat` crate (a dev-dependency only) for a disabled proposal and for 1 001
 installed, which the user approved and with which files, which run for a project, and the I/O the host's calls get.
 It runs nothing; it hands the host the plugins it would run.
 
-- **Install** is the CLI's: `ratatoskr plugins install PATH [--replace]` (`drgnx plugins …`) reads `plugin.json` and
+- **Install** is the CLI's: `drgnx plugins install PATH [--replace]` (`drgnx plugins …`) reads `plugin.json` and
   `plugin.wasm` of PATH through `eitri` (no link followed), parses the manifest, and copies both into
   `<data>/plugins/NAME/` (0700, files 0600) through a staging folder and a rename; an existing name is refused without
   `--replace`, which puts the new files in the folder's place whole. `list` asks the hub; `remove NAME` deletes the

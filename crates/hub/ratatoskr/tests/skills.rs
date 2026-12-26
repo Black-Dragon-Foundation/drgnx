@@ -118,10 +118,7 @@ fn no_shipped_text_names_an_old_tool() {
             include_str!("../../../../agents/kit/knowledge.md"),
         ),
         ("ratatoskr --help", holl::cli::USAGE),
-        (
-            "ratatoskr card|task|decision… --help",
-            holl::door_cli::USAGE,
-        ),
+        ("drgnx card|task|decision… --help", holl::door_cli::USAGE),
     ];
     // every page of the user guide: shipped text that tells a person which tool an agent calls. The tool table (between
     // its two markers) is generated from the table of tools and names each op by its body, so it is not read.

@@ -605,7 +605,7 @@ pub fn from_manifest(dir: &Path, m: &Value) -> villa::Result<Option<RunRecord>> 
         stages: Vec::new(),
         artifacts: Vec::new(),
         cost_usd,
-        replay: Some(format!("DRGNX_REPLAY={} ratatoskr serve", dir.display())),
+        replay: Some(format!("DRGNX_REPLAY={} drgnx serve", dir.display())),
         meta: Some(recording_of(m)?),
     }))
 }

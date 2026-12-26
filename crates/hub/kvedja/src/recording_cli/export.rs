@@ -18,7 +18,7 @@ pub(super) fn run(
 ) -> i32 {
     let Some(run) = super::find_run(b, name, env) else {
         annall::err_line(&format!(
-            "ratatoskr recording export: no recording named {name}"
+            "drgnx recording export: no recording named {name}"
         ));
         return 1;
     };
@@ -32,7 +32,7 @@ pub(super) fn run(
             0
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr recording export: {e}"));
+            annall::err_line(&format!("drgnx recording export: {e}"));
             1
         }
     }

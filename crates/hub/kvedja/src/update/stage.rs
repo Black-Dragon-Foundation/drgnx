@@ -95,7 +95,7 @@ pub fn adopt_flat(
     layout: &Layout,
     ask: &dyn Fn(&Path) -> villa::Result<Value>,
 ) -> villa::Result<Option<String>> {
-    let bin = layout.stable();
+    let bin = layout.root.join("bin").join(super::swap::OLD_PROGRAM);
     if layout.current_id(b).is_some()
         || !eitri::fs::symlink_metadata(b, &bin).is_ok_and(|m| m.is_file())
     {
@@ -140,8 +140,9 @@ pub fn adopt_flat(
 
 /// The flat install's binary BIN and its `bundle/` copied into NEW (a version folder being made).
 fn copy_flat(b: &saman::Blocking, layout: &Layout, bin: &Path, new: &Path) -> villa::Result<()> {
-    hlaup::copy(b, bin, &new.join("bin").join("ratatoskr"))
-        .map_err(|e| villa::Error::io(format!("bin/ratatoskr: {e}")))?;
+    let program = Path::new("bin").join(super::swap::OLD_PROGRAM);
+    hlaup::copy(b, bin, &new.join(&program))
+        .map_err(|e| villa::Error::io(format!("{}: {e}", program.display())))?;
     copy_tree(b, &layout.root.join("bundle"), &new.join("bundle"))
 }
 
@@ -200,7 +201,7 @@ fn judged(
     ask: &dyn Fn(&Path) -> villa::Result<Value>,
 ) -> villa::Result<()> {
     manifest.verify(b, dir)?;
-    let said = ask(&dir.join("bin").join("ratatoskr"))?;
+    let said = ask(&dir.join("bin").join(super::swap::program_in(manifest)))?;
     let text = |k: &str| said.get(k).and_then(Value::as_str).unwrap_or("");
     if text("commit") != manifest.commit || text("build_id") != manifest.build_id {
         return Err(villa::Error::invalid(format!(

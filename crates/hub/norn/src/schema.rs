@@ -324,7 +324,7 @@ inventory::submit!(urdr::schema::Registered(&CHAIN));
 fn refused_text(found: u32, why: &urdr::schema::RefuseWhy) -> String {
     format!(
         "work.db is refused (found schema {found}, this binary makes {SCHEMA}: {why:?}); it does not serve. \
-         `ratatoskr update --back` restores the older install; `ratatoskr store reset work.db` backs it up and makes it again"
+         `drgnx update --back` restores the older install; `drgnx store reset work.db` backs it up and makes it again"
     )
 }
 
@@ -419,7 +419,7 @@ fn open(b: &saman::Blocking, conn: &mut Connection) -> OpenOutcome {
         },
         // only a file put in place after the manager opened the path (another process, another version)
         Ok(s) => OpenOutcome::NotReady(format!(
-            "work.db is schema {s}, not {SCHEMA}: it is refused at the next start (`ratatoskr store reset work.db`)"
+            "work.db is schema {s}, not {SCHEMA}: it is refused at the next start (`drgnx store reset work.db`)"
         )),
     }
 }
@@ -896,7 +896,7 @@ mod tests {
                 let OpenOutcome::NotReady(text) = rule(b, &mut conn, &file) else {
                     panic!("schema {found}: the store must not be ready");
                 };
-                assert!(text.contains("ratatoskr store reset work.db"), "{text}");
+                assert!(text.contains("drgnx store reset work.db"), "{text}");
                 drop(conn);
                 assert_eq!(
                     eitri::fs::read(b, &file).unwrap(),

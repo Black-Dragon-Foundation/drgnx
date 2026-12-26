@@ -45,7 +45,7 @@ A fetched pack may not use a built-in pack's name, a language name the index alr
 
 ## Rules for a pack that is not built in
 
-`ratatoskr packs check` and the pack job refuse a fetched pack when:
+`drgnx packs check` and the pack job refuse a fetched pack when:
 
 - a command's `argv[0]` is not the program its `find` or `install` names (a bare name, a `{tools}/…` path, or
   `{program}`); a formatter's `argv[0]` is a bare program name;
@@ -64,7 +64,7 @@ predicates, `{n}` intervals, `\d`-style escapes and `(?…)` groups are refused.
 ## Checking a pack
 
 ```
-ratatoskr packs check DIR [--builtin] [--other DIR]…
+drgnx packs check DIR [--builtin] [--other DIR]…
 ```
 
 Reads `pack.toml`, every file it names,
@@ -96,12 +96,12 @@ bad arguments. Fetching, building and loading grammars, and compiling the querie
 
 The test fixture is the vendored tree-sitter-json grammar (MIT) in a throwaway git repository.
 
-## `ratatoskr packs sync`, `load-check` and `pin`
+## `drgnx packs sync`, `load-check` and `pin`
 
 ```
-ratatoskr packs sync --builtin OUT [--sources DIR] [PACK…]
-ratatoskr packs load-check LIB NAME MIN_ABI [FILE=PATH]…
-ratatoskr packs pin REPO COMMIT [--src DIR]
+drgnx packs sync --builtin OUT [--sources DIR] [PACK…]
+drgnx packs load-check LIB NAME MIN_ABI [FILE=PATH]…
+drgnx packs pin REPO COMMIT [--src DIR]
 ```
 
 - `sync --builtin` is the job above for the built-in packs PACK (the hub's twelve when none is named): the libraries go
@@ -243,14 +243,14 @@ doctor` prints `pack X not built (why)` and names the command below. The registr
 grammar the lock names that is built after the hub started is found without a restart; a new lock is read at the next
 start.
 
-`ratatoskr packs install [PACK…]` installs them: it builds the grammars of the twelve packs the hub parses with (rust,
+`drgnx packs install [PACK…]` installs them: it builds the grammars of the twelve packs the hub parses with (rust,
 c, cpp, shell, python, javascript, typescript, tsx, go, java, csharp, elisp), or of the packs named, with the pack job (git,
 the network and a C compiler), puts the libraries in `<data>/grammars/NAME/COMMIT/` and writes the lock
 `<config>/drgnx.lock.toml`. The lock's other grammars and its packs stay; a lock that does not read is refused and left
 as it is, before anything is built. With no `drgnx.lock.toml` it starts from an empty lock. When it ends it calls `search/packs-reload` on a running
 hub, which reads the lock, `active.toml` and the libraries again and takes the new parser set (nothing watches them; the
 reload is explicit). Until it has run, code files read as text. A pack in the
-lock's `removed_packs` is skipped by a plain `install`, and `ratatoskr doctor` says `pack X removed by you; ratatoskr
+lock's `removed_packs` is skipped by a plain `install`, and `drgnx doctor` says `pack X removed by you; ratatoskr
 packs install X to get it back`; installing it by name forgets the record.
 
 **The code index parses again when the grammars change.** Each store records the language stamp its rows were parsed
@@ -259,7 +259,7 @@ before a query, run tier 1 when the stamp moved, though no file changed (`hrafn:
 and a hub restart, symbols, outlines and references come without an edit.
 
 **Tests** parse with the same loader. `test/packs/hub-grammars.sh CACHE` builds those twelve packs' grammars with the pack
-job (`ratatoskr packs sync --builtin OUT [PACK...]`) into `CACHE/KEY` (KEY: a hash of their commits, tree hashes and
+job (`drgnx packs sync --builtin OUT [PACK...]`) into `CACHE/KEY` (KEY: a hash of their commits, tree hashes and
 sources) and prints `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS`; before the hub installs anything, the registry reads
 those two variables. An unchanged set of pins reuses the folder; a pin change builds a new one. Run it in a container
 (it needs network, git and a C compiler); `chunk_golden.rs` and the other Hrafn goldens run on these libraries, so a
@@ -295,7 +295,7 @@ image whose .NET SDK is pinned by SHA-512 in `test/container/debug-adapters-imag
 ## Fetched packs: the parse worker
 
 A pack that is not built in brings a grammar library somebody else wrote. The hub never loads it: `hrafn::chunk::worker`
-runs it in a worker process, `ratatoskr hrafn-parse --lib FILE --grammar NAME --sha256 HASH` (this binary again), which
+runs it in a worker process, `drgnx hrafn-parse --lib FILE --grammar NAME --sha256 HASH` (this binary again), which
 checks the library's hash, loads it, builds the pack's `chunks.scm` and `tags.scm` (and its fold query: `folds.scm`, else
 one from `tags.scm`; a fold query that does not build fails only the `Folds` requests), and answers requests until its stdin
 ends. The tree never crosses the process: a request is one file (`path`, `text`, `budget`, at most 4 MiB), the answer is
@@ -310,7 +310,7 @@ files no built-in language takes) goes through `chunk_file_refs` to the worker; 
   returns cannot check a flag). A fault, a bad frame, a wrong answer or a missed deadline ends the process and its group, fails
   that file (it reads as text) and the next file starts a fresh worker; a fourth crash in 60 s (the supervisor's window of 3 restarts is the one count
   of crashes; an answer between two crashes does not end it) and the pack reads as text until its set is replaced or the hub restarts. The worker's state is
-  one enum (`Idle`, `Live`, `Dead`, `Stopped`, each with a typed reason) moved by one `transition`. A reason, with the end of the worker's stderr, goes to the log once and to `ratatoskr doctor`
+  one enum (`Idle`, `Live`, `Dead`, `Stopped`, each with a typed reason) moved by one `transition`. A reason, with the end of the worker's stderr, goes to the log once and to `drgnx doctor`
   (`pack X not built (why): its files read as text`).
 - **The sandbox** (`parse_worker.rs`): Gleipnir's full tier, a spec with two read-only files (a copy of the library and this
   binary) and nothing else: no write root, no home, no session dir, no socket, `Net::None` (a network namespace with nothing

@@ -70,7 +70,7 @@ fn the_real_window_opens_on_kwin_and_idles() {
             eitri::fs::present(b, run.path().join(socket))
         });
 
-        let editor = TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx")), &[], &env)
+        let editor = TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx-editor")), &[], &env)
             .expect("spawn drgnx");
         wait_for("the first frame to be presented", || {
             count(b, home.path(), "first-presented") == 1

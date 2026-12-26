@@ -115,7 +115,7 @@ Fix what you find. Do not start a second review.
 
 ## The gate
 
-Give the plan to the user. Ask the user to read it and to approve it with `ratatoskr task approve TASK plan` (TASK is
+Give the plan to the user. Ask the user to read it and to approve it with `drgnx task approve TASK plan` (TASK is
 the task's id). Then the hub records the gate `plan_approved` and moves the task on to its build by itself. No agent can
 approve: do not record the approval yourself. Call `work op=next`: the next skill is `drgnx-build`.
 

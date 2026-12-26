@@ -7,6 +7,7 @@
 //! needs the hub's own crates: `serve`, `status`, `doctor`, `restart`, the sandbox helpers and Hrafn's workers.
 
 use holl::cli::{self, Command, Supervisor};
+use holl::route::Route;
 use holl::{doctor, idle, server, version};
 use runstav::paths::Env;
 use std::process::ExitCode;
@@ -28,33 +29,64 @@ fn main() -> ExitCode {
         }) {
             Ok(c) => code(c),
             Err(e) => {
-                annall::err_line(&format!("ratatoskr: cannot start: {e}"));
+                annall::err_line(&format!("drgnx: cannot start: {e}"));
                 ExitCode::from(Exit::CannotStart as u8)
             }
         };
     }
-    let command = match cli::parse(std::env::args_os().skip(1)) {
-        Ok(c) => c,
-        Err(e) => {
-            annall::err_line(&format!("ratatoskr: {e}\n{}", cli::USAGE));
-            return ExitCode::from(Exit::Usage as u8);
+    let command = match holl::route::route(std::env::args_os().nth(1).as_deref()) {
+        // no command word: a file, a folder, an option of the editor or nothing at all
+        Route::Editor => return editor(),
+        Route::Help => {
+            annall::out_line(cli::USAGE);
+            return ExitCode::SUCCESS;
         }
+        Route::Version => Command::Version { json: false },
+        Route::Command => match cli::parse(std::env::args_os().skip(1)) {
+            Ok(c) => c,
+            Err(e) => {
+                annall::err_line(&format!("drgnx: {e}\n{}", cli::USAGE));
+                return ExitCode::from(Exit::Usage as u8);
+            }
+        },
     };
     // a long-lived process keeps few arenas, set before its first thread ([`draugr::heap`])
     if matches!(command, Command::Serve(_) | Command::Service { .. })
         && let Err(e) = draugr::heap::limit_arenas()
         && e.kind() != villa::Kind::Unavailable
     {
-        annall::err_line(&format!("ratatoskr: {}", e.message()));
+        annall::err_line(&format!("drgnx: {}", e.message()));
     }
     // no runtime owns this thread yet: the commands get its token
     match saman::entry(|b| run(b, command)) {
         Ok(c) => c,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr: cannot start: {e}"));
+            annall::err_line(&format!("drgnx: cannot start: {e}"));
             ExitCode::from(Exit::CannotStart as u8)
         }
     }
+}
+
+/// The editor, the `drgnx-editor` beside this program, takes this process over with the same arguments.
+fn editor() -> ExitCode {
+    if let Ok(exe) = std::env::current_exe() {
+        let editor = exe.with_file_name(holl::update::editor::BIN);
+        let err = draugr::exec(&draugr::Spec {
+            program: editor.clone(),
+            args: std::env::args_os().skip(1).collect(),
+            env: stig::vars(),
+            cwd: None,
+            stdin_null: false,
+            pass_fds: Vec::new(),
+            new_session: false,
+        });
+        if err.kind() != std::io::ErrorKind::NotFound {
+            annall::err_line(&format!("drgnx: cannot run {}: {err}", editor.display()));
+            return ExitCode::from(Exit::CannotStart as u8);
+        }
+    }
+    annall::err_line("drgnx: this build has no editor");
+    ExitCode::FAILURE
 }
 
 /// COMMAND on the main thread, B its token: `kvedja`'s commands, then the ones that need the hub's crates.
@@ -93,7 +125,7 @@ fn run(b: &saman::Blocking, command: Command) -> ExitCode {
             match holl::service_child::run(&name, &dir, &socket) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
-                    annall::err_line(&format!("ratatoskr service: {}", e.message()));
+                    annall::err_line(&format!("drgnx service: {}", e.message()));
                     ExitCode::from(Exit::Usage as u8)
                 }
             }
@@ -112,7 +144,7 @@ fn run(b: &saman::Blocking, command: Command) -> ExitCode {
         Command::Serve(args) => serve(args),
         // `kvedja::run_client` ran every other command: none is left to reach this arm
         other => {
-            annall::err_line(&format!("ratatoskr: no way to run {other:?}"));
+            annall::err_line(&format!("drgnx: no way to run {other:?}"));
             ExitCode::from(Exit::Usage as u8)
         }
     }
@@ -131,7 +163,7 @@ fn serve(args: cli::ServeArgs) -> ExitCode {
     }) {
         Ok(r) => r,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr: cannot start: no async runtime: {e}"));
+            annall::err_line(&format!("drgnx: cannot start: no async runtime: {e}"));
             return ExitCode::from(Exit::CannotStart as u8);
         }
     };
@@ -143,7 +175,7 @@ fn serve(args: cli::ServeArgs) -> ExitCode {
         // launchd restarts on every non-zero exit, so only 75 and a crash may reach it
         (Exit::CannotStart | Exit::Usage | Exit::AnotherHub, Supervisor::Launchd) => {
             annall::err_line(&format!(
-                "ratatoskr: exit {} mapped to 0 for launchd (the reason is in the hub's log)",
+                "drgnx: exit {} mapped to 0 for launchd (the reason is in the hub's log)",
                 exit as u8
             ));
             ExitCode::SUCCESS
@@ -156,7 +188,7 @@ fn serve(args: cli::ServeArgs) -> ExitCode {
 /// across this call and goes with the exec (every descriptor is close-on-exec); only a failed exec returns.
 fn reexec() -> ExitCode {
     let Some(exe) = idle::start_exe() else {
-        annall::err_line("ratatoskr: cannot restart: no resolved executable path");
+        annall::err_line("drgnx: cannot restart: no resolved executable path");
         return ExitCode::from(Exit::CannotStart as u8);
     };
     let mut env: Vec<_> = stig::vars()
@@ -174,7 +206,7 @@ fn reexec() -> ExitCode {
         new_session: false,
     });
     annall::err_line(&format!(
-        "ratatoskr: cannot execute {} again: {err}",
+        "drgnx: cannot execute {} again: {err}",
         exe.display()
     ));
     ExitCode::from(Exit::CannotStart as u8)

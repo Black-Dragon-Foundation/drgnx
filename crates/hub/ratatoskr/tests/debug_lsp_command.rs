@@ -13,7 +13,7 @@ use skald::manifest::{Fill, LspCommand, Put, Select};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const BIN: &str = env!("CARGO_BIN_EXE_ratatoskr");
+const BIN: &str = env!("CARGO_BIN_EXE_drgnx");
 
 fn put(key: &str, field: Option<&str>, index: Option<usize>) -> Put {
     Put {
@@ -88,11 +88,9 @@ fn rig_with(b: &saman::Blocking, mode: &str, port: Option<u16>, fill: Vec<Fill>)
     let file = root.join("Main.java");
     eitri::fs::write(b, &file, "class Main {}").unwrap();
     let bin = Path::new(BIN);
-    let mut server = vec![
-        "{tools}/ratatoskr".to_owned(),
-        "debug-lsp-mock".into(),
-        mode.into(),
-    ];
+    // the program that this build made, by its own name: an old copy in the output folder can't stand in for it
+    let program = format!("{{tools}}/{}", bin.file_name().unwrap().to_str().unwrap());
+    let mut server = vec![program.clone(), "debug-lsp-mock".into(), mode.into()];
     match port {
         Some(p) => {
             server.push(p.to_string());
@@ -103,7 +101,7 @@ fn rig_with(b: &saman::Blocking, mode: &str, port: Option<u16>, fill: Vec<Fill>)
     let spec = LspCommand {
         server,
         root: None,
-        init_options: Some(json!({"bundles": ["{tools}/ratatoskr"]})),
+        init_options: Some(json!({"bundles": [program]})),
         debug_command: "vscode.java.startDebugSession".into(),
         debug_args: vec![],
         fill,

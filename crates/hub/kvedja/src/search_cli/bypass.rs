@@ -22,7 +22,7 @@ fn terms(s: &w::DenyListStatus) -> String {
          - What still holds: {holds}.\n\
          - Other files that you keep out can show in answers, also to agents. What an agent reads now cannot be taken back.\n\
          - Nothing gets a new vector, and no pack is written.\n\
-         - It ends when the file changes, when the hub restarts, or with `ratatoskr search bypass-deny --off`.\n",
+         - It ends when the file changes, when the hub restarts, or with `drgnx search bypass-deny --off`.\n",
         s.problem.as_deref().unwrap_or("?")
     )
 }
@@ -62,7 +62,7 @@ pub(super) fn go(
         let now = match call(params) {
             Ok(now) => now,
             Err(e) => {
-                say(out, &format!("ratatoskr search: {e}\n"));
+                say(out, &format!("drgnx search: {e}\n"));
                 return 1;
             }
         };

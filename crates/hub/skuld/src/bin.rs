@@ -129,7 +129,7 @@ mod tests {
             profile_dir_of(custom).unwrap(),
             Path::new("/build/w/target/x86_64-unknown-linux-musl/ci")
         );
-        assert_eq!(profile_dir_of(Path::new("/usr/bin/ratatoskr")), None);
+        assert_eq!(profile_dir_of(Path::new("/usr/bin/drgnx")), None);
     }
 
     #[test]

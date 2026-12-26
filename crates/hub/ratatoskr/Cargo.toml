@@ -10,7 +10,7 @@ autotests = false  # tests/main.rs is the one binary of the test files; the flee
 
 # the hub's code is `holl`'s; this package is the binary and the tests that run it
 [[bin]]
-name = "ratatoskr"
+name = "drgnx"
 path = "src/main.rs"
 
 [features]

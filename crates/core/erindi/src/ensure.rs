@@ -43,8 +43,8 @@ pub(crate) fn run(b: &saman::Blocking, bin: PathBuf) {
             bin = %bin.display(),
             status = %out.status,
             stderr = %out.stderr_text(),
-            "`ratatoskr ensure` did not start a hub"
+            "`drgnx ensure` did not start a hub"
         ),
-        Err(e) => tracing::warn!(bin = %bin.display(), "`ratatoskr ensure` did not run: {e}"),
+        Err(e) => tracing::warn!(bin = %bin.display(), "`drgnx ensure` did not run: {e}"),
     }
 }

@@ -18,9 +18,9 @@ use crate::supervise::ENSURE_TIMEOUT;
 /// How long one call to the hub may take (a bind runs git once).
 const CALL: Duration = Duration::from_secs(30);
 
-pub const USAGE: &str = "usage: ratatoskr outside bind --kind K --root DIR --role manager|worker|chat [--json]\n\
-    \x20      ratatoskr outside unbind ID [--json]\n\
-    \x20      ratatoskr outside list [--json]";
+pub const USAGE: &str = "usage: drgnx outside bind --kind K --root DIR --role manager|worker|chat [--json]\n\
+    \x20      drgnx outside unbind ID [--json]\n\
+    \x20      drgnx outside list [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct OutsideCommand {
@@ -161,7 +161,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: OutsideCommand) -> i32 {
             i32::from(matches!(cmd.sub, Sub::Unbind(_)) && a != json!(true))
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr outside: {e}"));
+            annall::err_line(&format!("drgnx outside: {e}"));
             1
         }
     }

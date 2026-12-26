@@ -114,7 +114,7 @@ fn caps_json(usd: Option<f64>, weekly: Option<f64>, minutes: Option<u64>) -> Opt
 }
 
 fn fail(what: &str, why: impl std::fmt::Display) -> i32 {
-    annall::err_line(&format!("ratatoskr recording {what}: {why}"));
+    annall::err_line(&format!("drgnx recording {what}: {why}"));
     1
 }
 

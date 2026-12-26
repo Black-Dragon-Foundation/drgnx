@@ -14,7 +14,7 @@ killed run records nothing, so the next run runs the package again. `tooling/drg
 stage has a record at the tree's keys; it is the gate for `main`. A `=FILTER` stage is never cached or recorded.
 
 The `ship` stage builds what ships, the way the release build does: `xtask/runner-bundle.sh --check` runs clippy with
-`-D warnings` on `-p sleipnir -p ferja --bins --target <arch>-unknown-linux-musl` and on `-p ratatoskr --bin ratatoskr`.
+`-D warnings` on `-p sleipnir -p ferja --bins --target <arch>-unknown-linux-musl` and on `-p ratatoskr --bin drgnx`.
 These packages are built alone, so they get a feature set of their own, not the workspace's (`--all-features`, with
 `test-hooks`): code under `cfg(not(feature = "test-hooks"))` is compiled there and nowhere else. The stage has one
 record for the whole workspace, and `drgnx-green.sh` needs it, so a tree that cannot ship is never green.
@@ -217,7 +217,7 @@ in `forseti::passkey` (pure: keys, plans, which units a run may record) and `hol
   would refuse.
 - `UnitCache::whole_key` (a stage with `key-paths` only) keys the stage as one unit over every input; `recordable`
   adds the record `.` at that key when a passing run recorded every unit, and `gate_keys` is what green asks for.
-- `ratatoskr jobs green` (`runners::green`) asks the records about the project file's `[gate]`; the gate is read from the
+- `drgnx jobs green` (`runners::green`) asks the records about the project file's `[gate]`; the gate is read from the
   base commit like a gate's pack.
 
 **Listing the units (the runner lists, the hub keys).** The hub plans and submits a stage with the stage's `[units]`
@@ -318,14 +318,14 @@ and never runs in a test.
 The 20 task files are in `test/eval/tokens/*.toml`. Each is a merged fix of this project that a red test first showed:
 `start` is the commit with the failing test (and a stub, where the fix added a function), `check` runs that one test on
 the runners, and `allowed` is the crates the real fix touched (`kvedja::eval::tests` reads them all). The command:
-`ratatoskr eval tokens tasks [DIR]` lists the task files and fails on one that does not parse; `report FILE...` prints
+`drgnx eval tokens tasks [DIR]` lists the task files and fails on one that does not parse; `report FILE...` prints
 the report of recorded runs (each FILE is a JSON list of `TaskRun`); `claude --tasks N --model M --profile-fallback P
 --profile-drgnx P [--repo DIR] [--keys-fd N] --live` is the live arm. Only the user starts it, by hand, with `--live`:
 no builder, gate or test passes `--live` (without it the command refuses before it reads a task or starts anything),
 and tests only replay.
 
 The live arm has no launcher of its own. Each task, in each arm, is a scripted session through the hub's agent path
-(`kvedja::agents_run::play`, the same as `ratatoskr agents run`), with the arm's profile (the fallback's has no drgnx
+(`kvedja::agents_run::play`, the same as `drgnx agents run`), with the arm's profile (the fallback's has no drgnx
 server and no drgnx hooks), in a clone of `--repo` at the task's `start` commit (`kvedja::eval::live`). The session,
 its record and its token counts are the hub's: `timeline/get` (scope session) answers them, and `tokens::run_of` reads
 them (the turns are the `think` steps; the cached input and the output are the rollup's). The check runs in the clone

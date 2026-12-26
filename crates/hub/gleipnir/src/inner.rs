@@ -604,7 +604,7 @@ pub fn inner_main(args: impl Iterator<Item = OsString>) -> i32 {
 #[cfg(not(target_os = "linux"))]
 pub fn inner_main(args: impl Iterator<Item = OsString>) -> i32 {
     drop(args);
-    annall::err_line("ratatoskr sandbox-inner: the inner helper is Linux only");
+    annall::err_line("drgnx sandbox-inner: the inner helper is Linux only");
     EXIT_SETUP
 }
 
@@ -654,7 +654,7 @@ mod linux {
         match ready {
             Ok(ready) => run(ready),
             Err(e) => {
-                annall::err_line(&format!("ratatoskr sandbox-inner: {e}"));
+                annall::err_line(&format!("drgnx sandbox-inner: {e}"));
                 if let Err(w) = write_all(STATUS_FD, status_err_line(&e).as_bytes()) {
                     // the parent's end of the status pipe is gone: the stderr line above is all there is
                     tracing::debug!(error = %w, "the status line was not written");
@@ -863,14 +863,12 @@ mod linux {
                 }
                 if let Err(e) = landlock::restrict(b2, &b.landlock, abi_cap) {
                     annall::err_line(&format!(
-                        "ratatoskr sandbox-inner: the browser layer: Landlock: {e}"
+                        "drgnx sandbox-inner: the browser layer: Landlock: {e}"
                     ));
                     libc::_exit(EXIT_SETUP);
                 }
                 if let Err(e) = seccomp::install(&prog) {
-                    annall::err_line(&format!(
-                        "ratatoskr sandbox-inner: the browser's seccomp: {e}"
-                    ));
+                    annall::err_line(&format!("drgnx sandbox-inner: the browser's seccomp: {e}"));
                     libc::_exit(EXIT_SETUP);
                 }
                 libc::execve(argv_p[0], argv_p.as_ptr(), envp_p.as_ptr());
@@ -910,7 +908,7 @@ mod linux {
         // SAFETY: close_range only closes descriptors; Landlock needs Linux 5.13, close_range 5.9.
         if unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) } != 0 {
             annall::err_line(&format!(
-                "ratatoskr sandbox-inner: cannot close descriptors: {}",
+                "drgnx sandbox-inner: cannot close descriptors: {}",
                 io::Error::last_os_error()
             ));
             return EXIT_SETUP;
@@ -919,7 +917,7 @@ mod linux {
             // SAFETY: a NUL-terminated path.
             if unsafe { libc::chdir(dir.as_ptr()) } != 0 {
                 annall::err_line(&format!(
-                    "ratatoskr sandbox-inner: cannot enter {}: {}",
+                    "drgnx sandbox-inner: cannot enter {}: {}",
                     dir.to_string_lossy(),
                     io::Error::last_os_error()
                 ));
@@ -930,7 +928,7 @@ mod linux {
         // aborts) must not make the host write its memory out, which where `core_pattern` is a pipe takes seconds and
         // fills the disk's queue. One byte, not 0 (a pipe ignores 0); soft and hard alike, so it cannot be raised.
         if let Err(e) = limit_core() {
-            annall::err_line(&format!("ratatoskr sandbox-inner: {e}"));
+            annall::err_line(&format!("drgnx sandbox-inner: {e}"));
             return EXIT_SETUP;
         }
         // The caps last: the relay and the browser host started under the helper's own limits, and the program is the
@@ -938,7 +936,7 @@ mod linux {
         if let Some(r) = &ready.rlimits
             && let Err(e) = apply_rlimits(r)
         {
-            annall::err_line(&format!("ratatoskr sandbox-inner: {e}"));
+            annall::err_line(&format!("drgnx sandbox-inner: {e}"));
             return EXIT_SETUP;
         }
         let argv = nul_terminated(&ready.argv);
@@ -956,13 +954,13 @@ mod linux {
         match cannot {
             Some((path, e)) => {
                 annall::err_line(&format!(
-                    "ratatoskr sandbox-inner: cannot run {}: {e}",
+                    "drgnx sandbox-inner: cannot run {}: {e}",
                     path.to_string_lossy()
                 ));
                 EXIT_CANNOT_EXEC
             }
             None => {
-                annall::err_line(&format!("ratatoskr sandbox-inner: {program}: not found"));
+                annall::err_line(&format!("drgnx sandbox-inner: {program}: not found"));
                 EXIT_NOT_FOUND
             }
         }

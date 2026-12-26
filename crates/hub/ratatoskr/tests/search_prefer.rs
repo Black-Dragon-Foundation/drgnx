@@ -386,7 +386,7 @@ fn builtin(b: &saman::Blocking, dir: &Path) -> WorkerEmbedder {
         .clone();
     WorkerEmbedder::new(WorkerSpec {
         owners,
-        exe: PathBuf::from(env!("CARGO_BIN_EXE_ratatoskr")),
+        exe: PathBuf::from(env!("CARGO_BIN_EXE_drgnx")),
         model: BUILTIN.into(),
         dir: model_dir(),
         device_cache: dir.join("device.json"),

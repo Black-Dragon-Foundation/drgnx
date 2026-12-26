@@ -30,7 +30,7 @@ hears back.
 **A command line's question** (`spurn::terminal`) is the same rule for a person at a terminal. `terminal::confirm(yes,
 terminal)` says whether to go on (`Confirm::Go` with `--yes`, `Ask` on a terminal, `Refuse` without one: a script never
 waits), and `terminal::ask(question, input, out)` writes the question and reads the answer from the given streams, so a
-test drives it with buffers. The `ratatoskr graph`, `agents` and `search` commands use it; none reads stdin itself.
+test drives it with buffers. The `drgnx graph`, `agents` and `search` commands use it; none reads stdin itself.
 
 **Enforced by:** the conformance test. The layer rule that only `spurn` reaches the UI's modal API waits for that API,
 which does not exist yet (B1). Owner: `spurn`. Conformance: `crates/std/spurn/tests/conformance.rs`.

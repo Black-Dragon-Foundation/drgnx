@@ -2,7 +2,7 @@
 //! container is near. Rows that run in the runner, not in the harness (test/runners/README.md):
 //!
 //! ```text
-//! ratatoskr jobs check WORKTREE 'fleet=hub:fleet::fleet_hub::'
+//! drgnx jobs check WORKTREE 'fleet=hub:fleet::fleet_hub::'
 //! ```
 
 use crate::support::{Hub, Root, ask};
@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// The candidate's hub, which the stage puts in the runners' share.
-const HUB: &str = "/fleet/share/ratatoskr";
+const HUB: &str = "/fleet/share/drgnx";
 
 /// The hub starts, answers `status` as itself, and ends at its SIGTERM.
 #[test]

@@ -257,7 +257,7 @@ pub(super) fn own_value(set: &[Override], name: &str) -> Option<Value> {
 /// that holds a secret.
 fn hide(note: &mut Value, declared: &impl Fn(&str) -> bool) {
     const WHY: &str =
-        "the hub refused settings.toml of this level; its log and `ratatoskr doctor` say why";
+        "the hub refused settings.toml of this level; its log and `drgnx doctor` say why";
     if note.get("file").is_some() {
         note["file"] = Value::from(WHY);
     }

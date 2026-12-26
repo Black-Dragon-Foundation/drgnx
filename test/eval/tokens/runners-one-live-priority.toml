@@ -1,5 +1,5 @@
 name = "runners-one-live-priority"
 start = "d81f95ab5"
 brief = "The test `a_bump_and_a_new_priority_in_either_order_leave_one_live_priority` fails. Fix the code so it passes. Do not change the test."
-check = "ratatoskr jobs check . nextest='test(=a_bump_and_a_new_priority_in_either_order_leave_one_live_priority)'"
+check = "drgnx jobs check . nextest='test(=a_bump_and_a_new_priority_in_either_order_leave_one_live_priority)'"
 allowed = ["crates/hub/forseti/src/", "crates/hub/leidangr/src/"]

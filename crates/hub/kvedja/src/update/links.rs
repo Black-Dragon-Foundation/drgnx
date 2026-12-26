@@ -1,6 +1,6 @@
-//! The user's command links: each command the install ships (`ratatoskr`, `drgnx`, from the version's manifest) has a
-//! link `<XDG bin folder>/NAME -> <data>/bin/NAME`, and that stable path leads through `current` ([`super::swap`]), so a
-//! swap (an update, `update --back`) changes what the user's command runs and no link needs a change.
+//! The user's command links: each command the install ships (`drgnx`, `drgnx-editor`, from the version's manifest) has
+//! a link `<XDG bin folder>/NAME -> <data>/bin/NAME`, and that stable path leads through `current` ([`super::swap`]),
+//! so a swap (an update, `update --back`) changes what the user's command runs and no link needs a change.
 //!
 //! The update is the one writer. A link that is ours stays. A file or a link that is not ours is never touched: it is
 //! named, with the one command that would replace it. A folder that is not in the user's `PATH` is named with the line to
@@ -51,6 +51,8 @@ pub struct Report {
     pub path_line: Option<String>,
     /// The links this call made.
     pub made: Vec<PathBuf>,
+    /// The place of the command's name from before the rename, when it is not ours, with what is there.
+    pub left: Option<(PathBuf, String)>,
 }
 
 impl Report {
@@ -67,16 +69,23 @@ impl Report {
                     c.fix()
                 )),
                 Place::Free => Some(format!(
-                    "WARNING: {} is missing (`ratatoskr update` makes it). To make it now: {}",
+                    "WARNING: {} is missing (`drgnx update` makes it). To make it now: {}",
                     c.link.display(),
                     c.fix()
                 )),
                 Place::Ours => None,
             })
             .collect();
+        if let Some((path, what)) = &self.left {
+            out.push(format!(
+                "WARNING: {} is {what}; it is not changed. The command is now `{}`.",
+                path.display(),
+                swap::PROGRAM
+            ));
+        }
         if let Some(line) = &self.path_line {
             out.push(format!(
-                "WARNING: {} is not in your PATH, so `ratatoskr` is not found by name. Add this line to your shell profile: {line}",
+                "WARNING: {} is not in your PATH, so `drgnx` is not found by name. Add this line to your shell profile: {line}",
                 self.dir.as_deref().map_or_else(String::new, |d| d.display().to_string())
             ));
         }
@@ -108,6 +117,7 @@ pub fn inspect(b: &saman::Blocking, env: &Env, layout: &Layout) -> Report {
         .current_id(b)
         .map(|id| swap::commands_of(b, layout, &id))
         .unwrap_or_default();
+    let names_left = names.clone();
     let commands = names
         .into_iter()
         .map(|name| {
@@ -121,6 +131,12 @@ pub fn inspect(b: &saman::Blocking, env: &Env, layout: &Layout) -> Report {
             }
         })
         .collect();
+    let renamed = !names_left.is_empty() && !names_left.iter().any(|n| n == swap::OLD_PROGRAM);
+    let old = dir.join(swap::OLD_PROGRAM);
+    let left = match place_of(b, &old, &layout.root.join("bin").join(swap::OLD_PROGRAM)) {
+        Place::Foreign(what) if renamed => Some((old, what)),
+        _ => None,
+    };
     let path_line =
         (!env.on_path(&dir)).then(|| format!("export PATH=\"{}:$PATH\"", dir.display()));
     Report {
@@ -128,10 +144,11 @@ pub fn inspect(b: &saman::Blocking, env: &Env, layout: &Layout) -> Report {
         commands,
         path_line,
         made: Vec::new(),
+        left,
     }
 }
-
-/// [`inspect`], then each free place made our link. A place that is not ours stays as it is.
+/// [`inspect`], then each free place made our link, and our link of a command that the version does not ship taken out.
+/// A place that is not ours stays as it is.
 pub fn ensure(b: &saman::Blocking, env: &Env, layout: &Layout) -> villa::Result<Report> {
     let mut report = inspect(b, env, layout);
     let Some(dir) = report.dir.clone() else {
@@ -145,6 +162,24 @@ pub fn ensure(b: &saman::Blocking, env: &Env, layout: &Layout) -> villa::Result<
         swap::set_link(b, &dir, &c.name, &target)?;
         c.place = Place::Ours;
         report.made.push(c.link.clone());
+    }
+    // after the new links: a stop in between leaves both names, never neither
+    if report.commands.is_empty() {
+        return Ok(report);
+    }
+    let Ok(entries) = eitri::fs::read_dir(b, &dir) else {
+        return Ok(report);
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if report.commands.iter().any(|c| c.name == name) {
+            continue;
+        }
+        let want = layout.root.join("bin").join(&name);
+        if place_of(b, &entry.path(), &want) == Place::Ours {
+            eitri::fs::remove_file(b, entry.path())
+                .map_err(|e| villa::Error::io(format!("{}: {e}", entry.path().display())))?;
+        }
     }
     Ok(report)
 }

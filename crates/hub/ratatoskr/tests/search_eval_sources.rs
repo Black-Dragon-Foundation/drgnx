@@ -169,7 +169,7 @@ fn eval_run(
     let home = dir.join("home");
     eitri::fs::create_dir_all(b, &home).unwrap();
     let out = dir.join(format!("{tag}.json"));
-    let run = holl::proc::Command::new(env!("CARGO_BIN_EXE_ratatoskr"))
+    let run = holl::proc::Command::new(env!("CARGO_BIN_EXE_drgnx"))
         .args(["search", "eval", "run"])
         .arg(root)
         .arg("--rows")

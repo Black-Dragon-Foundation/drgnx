@@ -1,8 +1,8 @@
-//! The editor in the install (viewer Task 27): a version folder may hold `bin/drgnx` (the editor, built from the same
-//! commit as the hub) and `share/icons/hicolor/<size>/apps/drgnx.png`; the manifest lists them like every other file. The
-//! check step runs `drgnx --self-check` after the hub's own check, and a failure rolls the update back as a hub failure
-//! does. After a good check, `update` is the one writer of the desktop entry and the icons: they point at `current`.
-//! A version with no `bin/drgnx` is a hub-only build, and every function here does nothing for it.
+//! The editor in the install (viewer Task 27): a version folder may hold `bin/drgnx-editor` (the editor, built from the
+//! same commit as the hub) and `share/icons/hicolor/<size>/apps/drgnx.png`; the manifest lists them like every other
+//! file. The check step runs `drgnx-editor --self-check` after the hub's own check, and a failure rolls the update back
+//! as a hub failure does. After a good check, `update` is the one writer of the desktop entry and the icons: they point
+//! at `current`. A version with no `bin/drgnx-editor` is a hub-only build, and every function here does nothing for it.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,12 +13,12 @@ use stig::Xdg;
 use super::swap::Layout;
 
 /// The editor's file name in a version's `bin/`.
-pub const BIN: &str = "drgnx";
+pub const BIN: &str = "drgnx-editor";
 
 /// The desktop entry's file name, in `<XDG data>/applications/`.
 pub const DESKTOP: &str = "drgnx.desktop";
 
-/// How long `drgnx --self-check` may take before the check says it failed.
+/// How long `drgnx-editor --self-check` may take before the check says it failed.
 const SELF_CHECK: Duration = Duration::from_secs(15);
 
 /// The editor of the version `current` names.
@@ -26,7 +26,7 @@ pub fn bin_of(layout: &Layout) -> PathBuf {
     layout.current().join("bin").join(BIN)
 }
 
-/// `drgnx --self-check` of the current version: Ok when it exits 0, or when the version has no editor. The error names the
+/// `drgnx-editor --self-check` of the current version: Ok when it exits 0, or when the version has no editor. The error names the
 /// line the editor said, so the user sees which part failed.
 pub fn check(b2: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
     let bin = bin_of(layout);

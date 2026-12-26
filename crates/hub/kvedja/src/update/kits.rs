@@ -45,7 +45,7 @@ pub fn lines(drifts: &[KitDrift]) -> Vec<String> {
         ));
         out.extend(d.text.lines().map(|l| format!("    {l}")));
         out.push(format!(
-            "    to write it: ratatoskr agents setup --kind {} --user",
+            "    to write it: drgnx agents setup --kind {} --user",
             d.kind
         ));
     }
@@ -63,7 +63,7 @@ mod tests {
             drift_of("claude", Some(0), "the claude kit is current\n", "").unwrap(),
             None
         );
-        let plan = "/h/.claude.json\n  - update the MCP server drgnx\nout of date: run `ratatoskr agents setup` to write it\n";
+        let plan = "/h/.claude.json\n  - update the MCP server drgnx\nout of date: run `drgnx agents setup` to write it\n";
         assert_eq!(
             drift_of("zed", Some(1), plan, "").unwrap(),
             Some(KitDrift {
@@ -94,7 +94,7 @@ mod tests {
             "claude",
             "nothing was written",
             "  - update the shell hooks of Stop",
-            "ratatoskr agents setup --kind claude --user",
+            "drgnx agents setup --kind claude --user",
         ] {
             assert!(said.contains(part), "{part}: {said}");
         }

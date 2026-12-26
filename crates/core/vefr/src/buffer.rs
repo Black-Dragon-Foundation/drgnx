@@ -10,8 +10,6 @@ pub struct Buffer {
     rope: Rope,
     version: u64,
     window: Window,
-    /// where the next idle-compaction step starts; `None` before a pass and after one
-    pub(crate) compact_at: Option<usize>,
 }
 
 impl Buffer {
@@ -20,7 +18,6 @@ impl Buffer {
             rope,
             version: 0,
             window: Window::default(),
-            compact_at: None,
         }
     }
 
@@ -31,10 +28,6 @@ impl Buffer {
 
     pub fn rope(&self) -> &Rope {
         &self.rope
-    }
-
-    pub(crate) fn rope_mut(&mut self) -> &mut Rope {
-        &mut self.rope
     }
 
     pub(crate) fn window(&self) -> &Window {

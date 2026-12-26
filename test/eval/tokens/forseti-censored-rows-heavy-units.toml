@@ -1,5 +1,5 @@
 name = "forseti-censored-rows-heavy-units"
 start = "7f317d35b"
 brief = "The test `the_estimates_heavy_units_leave_a_censored_rows_units_out` fails. Fix the code so it passes. Do not change the test."
-check = "ratatoskr jobs check . nextest='test(=the_estimates_heavy_units_leave_a_censored_rows_units_out)'"
+check = "drgnx jobs check . nextest='test(=the_estimates_heavy_units_leave_a_censored_rows_units_out)'"
 allowed = ["crates/hub/forseti/src/estimate.rs"]

@@ -265,7 +265,7 @@ impl Fixture {
                 serve_web_upstream(bind_tcp(Ipv4Addr::LOCALHOST.into())?, count("web-upstream"));
             let wtcp = bind_tcp(Ipv4Addr::LOCALHOST.into())?;
             let web_tcp = wtcp.local_addr()?;
-            let host_addrs = HostAddrs([IpAddr::V4(HOST_LAN)].into_iter().collect());
+            let host_addrs = HostAddrs::from_iter([IpAddr::V4(HOST_LAN)]);
             let never = NeverSet {
                 loopback_ports: [gateway_tcp.port(), proxy_tcp.port(), web_tcp.port()]
                     .into_iter()

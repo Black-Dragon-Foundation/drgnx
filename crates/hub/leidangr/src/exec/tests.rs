@@ -998,7 +998,7 @@ fn exec_runs_in_the_starters_sandbox() {
     saman::block_on_current(async move {
         // The sandbox's helper is the process's own binary, here the test harness: the hub binary the same build made
         // (`<target>/<profile>/ratatoskr`, skuld::profile_dir) takes its place.
-        let hub = skuld::workspace_bin("ratatoskr", None, None);
+        let hub = skuld::workspace_bin("drgnx", None, None);
         assert!(
             eitri::fs::is_file_async(&hub).await,
             "{} is not built (cargo test builds it with the package's tests)",

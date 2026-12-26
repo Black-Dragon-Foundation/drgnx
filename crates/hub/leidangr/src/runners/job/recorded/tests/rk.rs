@@ -243,7 +243,7 @@ fn the_no_record_line_counts_units_by_reason() {
     assert_eq!(
         no_record_line("nextest", "J", &stats("incomplete (3 losses)"), &reports).as_deref(),
         Some(
-            "warning: nextest: 3 units not recorded, they run again (cross-unit 2, escape 1): ratatoskr jobs reads J"
+            "warning: nextest: 3 units not recorded, they run again (cross-unit 2, escape 1): drgnx jobs reads J"
         )
     );
 }
@@ -362,7 +362,7 @@ fn a_stage_whose_units_have_no_reads_prints_a_warning() {
     assert!(line.contains("nextest"), "{line}");
     assert!(line.contains("2 units passed"), "{line}");
     assert!(line.contains("no reads"), "{line}");
-    assert!(line.contains("ratatoskr jobs reads J"), "{line}");
+    assert!(line.contains("drgnx jobs reads J"), "{line}");
 }
 
 // [D] pure: a stage in which no unit passed has nothing to warn of
@@ -384,7 +384,7 @@ fn an_output_stage_that_records_nothing_prints_one_warning() {
     assert_eq!(
         no_record_line("nextest", "J", &stats, &[]).as_deref(),
         Some(
-            "warning: nextest: not recorded (no-output-key): every unit runs again: ratatoskr jobs reads J"
+            "warning: nextest: not recorded (no-output-key): every unit runs again: drgnx jobs reads J"
         )
     );
 }

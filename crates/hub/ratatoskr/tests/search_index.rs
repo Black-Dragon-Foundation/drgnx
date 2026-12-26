@@ -37,7 +37,7 @@ const DIMS: usize = 384;
 const BOUND: Duration = Duration::from_secs(180);
 
 fn exe() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ratatoskr"))
+    PathBuf::from(env!("CARGO_BIN_EXE_drgnx"))
 }
 
 /// What the built-in model's vectors are keyed by: its fingerprint (`vec.model` is never the model's name).

@@ -4,6 +4,7 @@
 //! for every package).
 
 mod build_profile;
+mod command_name;
 mod conformance_script;
 mod drgnx_followers;
 mod drgnx_pack;

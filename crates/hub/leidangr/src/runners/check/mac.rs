@@ -93,7 +93,7 @@ pub(super) fn refuse_unnamed_pin(
     match pinned {
         Some(file) => Err(villa::Error::invalid(format!(
             "the stage `{stage}` runs on a Mac and `{file}` pins a toolchain that `runners.mac-toolchains` does not name: \
-             name it in the project's settings (`runners.mac-toolchains`, as `rust@1.95`), then run `ratatoskr runner \
+             name it in the project's settings (`runners.mac-toolchains`, as `rust@1.95`), then run `drgnx runner \
              check NAME` for the Mac"
         ))),
         None => Ok(()),

@@ -528,7 +528,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
         }
         "mcp" => {
             return Err(villa::Error::invalid(
-                "search mcp is gone: an agent asks about the code with the `code` tool of the `drgnx` server (`ratatoskr agents setup` writes it)",
+                "search mcp is gone: an agent asks about the code with the `code` tool of the `drgnx` server (`drgnx agents setup` writes it)",
             ));
         }
         other => {
@@ -760,7 +760,7 @@ pub fn run(b2: &saman::Blocking, env: &Env, cmd: SearchCommand) -> i32 {
     let cwd = match std::env::current_dir() {
         Ok(c) => c,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr search: no working directory: {e}"));
+            annall::err_line(&format!("drgnx search: no working directory: {e}"));
             return 1;
         }
     };
@@ -1016,12 +1016,12 @@ pub fn run(b2: &saman::Blocking, env: &Env, cmd: SearchCommand) -> i32 {
                 0
             }
             Err(e) => {
-                annall::err_line(&format!("ratatoskr search: {e}"));
+                annall::err_line(&format!("drgnx search: {e}"));
                 1
             }
         },
         Err(e) => {
-            annall::err_line(&format!("ratatoskr search: {e}"));
+            annall::err_line(&format!("drgnx search: {e}"));
             1
         }
     }

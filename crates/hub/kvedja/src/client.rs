@@ -1011,14 +1011,12 @@ pub(crate) mod tests {
         got.unwrap();
         assert_eq!(listed, 3, "it read the list after each move");
 
-        let why = "it ended too often, and stays down until `ratatoskr services restart runners`";
+        let why = "it ended too often, and stays down until `drgnx services restart runners`";
         let (got, listed) = waited_for(&[
             ("backoff", None),
             (
                 "down",
-                Some(
-                    "it ended too often, and stays down until `ratatoskr services restart runners`",
-                ),
+                Some("it ended too often, and stays down until `drgnx services restart runners`"),
             ),
         ]);
         let e = got.expect_err("nothing starts it but the user");

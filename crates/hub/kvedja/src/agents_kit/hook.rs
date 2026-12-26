@@ -1234,7 +1234,8 @@ fn target<'a>(v: &Verdict, cx: &'a Context) -> Option<&'a Served> {
         .copied()
 }
 
-const RULE: &str = " Rule: the search-and-edit hook (`ratatoskr agents setup` installed it; docs/guide/agents.md).";
+const RULE: &str =
+    " Rule: the search-and-edit hook (`drgnx agents setup` installed it; docs/guide/agents.md).";
 
 /// The refusal's text: what to call instead. Empty for an allow.
 pub fn message(v: &Verdict, cx: &Context) -> String {
@@ -1425,7 +1426,7 @@ fn wait_message(v: &Verdict, cx: &Context) -> String {
          the lines you would act on and exits with the run (`tail --pid=PID -n +1 -f LOG | grep --line-buffered -E \
          'FAIL|error|panicked|Summary'`); match failure lines too, since silence is not success. A bare wait on a \
          detached run is ONE run_in_background `tail --pid=PID -f /dev/null; tail -20 LOG`. One waiter per agent: \
-         stop your own earlier waiters first. Rule: the wait hook (`ratatoskr agents setup` installed it; \
+         stop your own earlier waiters first. Rule: the wait hook (`drgnx agents setup` installed it; \
          docs/guide/agents.md).",
         v.why,
         check_example(cx),

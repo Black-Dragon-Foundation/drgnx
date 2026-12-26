@@ -187,7 +187,7 @@ pub fn run_manifest(b: &saman::Blocking, dir: &Path, build_id: &str) -> i32 {
         Ok(cwd) => from_cwd(&cwd, dir),
         Err(e) => {
             annall::err_line(&format!(
-                "ratatoskr version --manifest: the folder the command runs in: {e}"
+                "drgnx version --manifest: the folder the command runs in: {e}"
             ));
             return 1;
         }
@@ -196,7 +196,7 @@ pub fn run_manifest(b: &saman::Blocking, dir: &Path, build_id: &str) -> i32 {
     match manifest::Manifest::compute(b, dir, build_id).and_then(|m| m.write(b, dir)) {
         Ok(()) => 0,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr version --manifest: {e}"));
+            annall::err_line(&format!("drgnx version --manifest: {e}"));
             1
         }
     }
@@ -261,8 +261,8 @@ pub trait Host {
     ) -> Result<(), NotIdle>;
     /// Ask the hub to stop and wait until it serves no more.
     fn stop(&self, b: &saman::Blocking) -> villa::Result<()>;
-    /// `ratatoskr ensure` through the stable path.
-    fn start(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()>;
+    /// `ensure` through PROGRAM, the stable path of the version that `current` names.
+    fn start(&self, b: &saman::Blocking, program: &Path) -> villa::Result<()>;
     /// The new hub's `status` and `doctor`, against the PLAN.
     fn check(
         &self,
@@ -460,7 +460,7 @@ fn carry_allow(
         Ok(Carried { rows, lost }) => {
             said.lost.extend(lost.iter().map(|bad| {
                 format!(
-                    "WARNING: {} could not be read before {} was put back ({}): nothing on that allow-list is allowed until you set it again (`ratatoskr jobs allow`); the backup {} still holds the older list, if there was one",
+                    "WARNING: {} could not be read before {} was put back ({}): nothing on that allow-list is allowed until you set it again (`drgnx jobs allow`); the backup {} still holds the older list, if there was one",
                     bad.name(),
                     schema.file,
                     bad.why,
@@ -646,9 +646,7 @@ fn forward(
             return refused(
                 Step::Choose,
                 2,
-                format!(
-                    "{commit} has no green record (ratatoskr jobs green); --force goes on anyway"
-                ),
+                format!("{commit} has no green record (drgnx jobs green); --force goes on anyway"),
             );
         }
         Err(e) if args.force => {
@@ -731,9 +729,17 @@ fn forward(
     let old_id = layout.current_id(b);
     if old_id.as_deref() == Some(staged.id.as_str()) {
         host.say(&format!("update: already at {commit}"));
-        return UpdateEnd::Done { warnings: 0 };
+        // a stop between two links leaves them half made: a second run makes them whole
+        if let Err(e) = swap::swap(b, layout, &staged.id) {
+            return refused(Step::Swap, 1, e.to_string());
+        }
+        let warnings = make_links(b, host, env, layout);
+        return UpdateEnd::Done { warnings };
     }
-    let new_bin = staged.dir.join("bin").join("ratatoskr");
+    let new_bin = staged
+        .dir
+        .join("bin")
+        .join(swap::program_of(b, layout, &staged.id));
     // step 5: the schema plan, made by the new binary
     if let Some(end) = early(host, Step::Plan) {
         return end;
@@ -844,7 +850,7 @@ fn forward(
         return after.unwind(b, Step::Swap, 1, &e.to_string());
     }
     // step 11: start
-    if let Err(e) = ph.time(name::HUB_START, || host.start(b, layout)) {
+    if let Err(e) = ph.time(name::HUB_START, || host.start(b, &layout.stable_of(b))) {
         return after.roll_back(
             b,
             old_id.as_deref(),
@@ -877,7 +883,7 @@ fn forward(
 /// the green record that the hub cannot give then, and `--runners later` for the runners that it cannot reach.
 fn without_the_hub(commit: &str) -> String {
     format!(
-        "without the installed hub's runners: in a clean worktree at {commit}, run `bash xtask/runner-bundle.sh --install DIR`, then `ratatoskr update --from DIR --force --runners later`"
+        "without the installed hub's runners: in a clean worktree at {commit}, run `bash xtask/runner-bundle.sh --install DIR`, then `drgnx update --from DIR --force --runners later`"
     )
 }
 
@@ -1021,7 +1027,7 @@ impl After<'_> {
                 .say(&format!("WARNING: the files could not be put back: {e}")),
         }
         if self.was_running
-            && let Err(e) = self.host.start(b, self.layout)
+            && let Err(e) = self.host.start(b, &self.layout.stable_of(b))
         {
             self.host
                 .say(&format!("WARNING: the old hub did not start again: {e}"));
@@ -1062,13 +1068,89 @@ impl After<'_> {
             Ok(said) => said.say(host),
             Err(e) => host.say(&format!("WARNING: the files could not be put back: {e}")),
         }
-        if let Err(e) = host.start(b, self.layout) {
+        if let Err(e) = host.start(b, &self.layout.stable_of(b)) {
             host.say(&format!("WARNING: the old hub did not start again: {e}"));
         }
         UpdateEnd::RolledBack {
             why: why.to_string(),
         }
     }
+}
+
+/// The user's command links made to fit the version that `current` names; the number of warnings said.
+fn make_links(b: &saman::Blocking, host: &dyn Host, env: &Env, layout: &Layout) -> u32 {
+    let mut warnings = 0;
+    match links::ensure(b, env, layout) {
+        Ok(report) => {
+            if !report.made.is_empty() {
+                host.say(&format!(
+                    "  your commands: {} link(s) made in {}",
+                    report.made.len(),
+                    report
+                        .dir
+                        .as_deref()
+                        .map_or_else(String::new, |d| d.display().to_string())
+                ));
+            }
+            for line in report.warnings() {
+                warnings += 1;
+                host.say(&line);
+            }
+        }
+        Err(e) => {
+            warnings += 1;
+            host.say(&format!("WARNING: your command links were not made: {e}"));
+        }
+    }
+    warnings
+}
+
+/// The agents' user files that name the other program of the install made to name the one of `current`, each file and
+/// entry said. A file that cannot be read or written is a warning with the command that does it, never an end of the
+/// update. The number of warnings said.
+fn repoint_agents(b: &saman::Blocking, host: &dyn Host, env: &Env, layout: &Layout) -> u32 {
+    use crate::agents_kit::setup;
+    let Some(home) = env.home().filter(|h| h.starts_with('/')) else {
+        return 0;
+    };
+    let to = layout.stable_of(b);
+    let (name, other) = if to.ends_with(swap::OLD_PROGRAM) {
+        (swap::OLD_PROGRAM, swap::PROGRAM)
+    } else {
+        (swap::PROGRAM, swap::OLD_PROGRAM)
+    };
+    let from = layout.root.join("bin").join(other);
+    let mut warnings = 0;
+    for (kind, changes) in setup::repoint(b, Path::new(home), &from, &to) {
+        let kind = kind.name();
+        let command = format!("{name} agents setup --kind {kind} --user");
+        let written = changes.and_then(|changes| {
+            let (by_hand, ours): (Vec<_>, Vec<_>) = changes.into_iter().partition(|c| c.by_hand);
+            setup::apply(b, &ours)?;
+            Ok((ours, by_hand))
+        });
+        match written {
+            Ok((ours, by_hand)) => {
+                for line in setup::render(&ours).lines() {
+                    host.say(&format!("  {line}"));
+                }
+                for c in by_hand {
+                    warnings += 1;
+                    host.say(&format!(
+                        "WARNING: {} holds comments, so it was not written. To change it: {command}",
+                        c.path.display()
+                    ));
+                }
+            }
+            Err(e) => {
+                warnings += 1;
+                host.say(&format!(
+                    "WARNING: the {kind} entries were not changed ({e}). To write them: {command}"
+                ));
+            }
+        }
+    }
+    warnings
 }
 
 /// Steps 14 to 16: the runners, the clean-up, the report.
@@ -1095,29 +1177,10 @@ fn finish(
             ));
         }
     }
-    // the user's commands (`ratatoskr`, `drgnx`) are links in their bin folder to the install's stable paths
-    match links::ensure(b, env, layout) {
-        Ok(report) => {
-            if !report.made.is_empty() {
-                host.say(&format!(
-                    "  your commands: {} link(s) made in {}",
-                    report.made.len(),
-                    report
-                        .dir
-                        .as_deref()
-                        .map_or_else(String::new, |d| d.display().to_string())
-                ));
-            }
-            for line in report.warnings() {
-                warnings += 1;
-                host.say(&line);
-            }
-        }
-        Err(e) => {
-            warnings += 1;
-            host.say(&format!("WARNING: your command links were not made: {e}"));
-        }
-    }
+    // the user's commands are links in their bin folder to the install's stable paths
+    warnings += make_links(b, host, env, layout);
+    // the agents' entries run the program of the version that is current now: only its path in them changes
+    warnings += repoint_agents(b, host, env, layout);
     if args.runners == RunnersMode::Now {
         match host.runners(b, layout) {
             Ok(names) => {
@@ -1131,7 +1194,7 @@ fn finish(
                                 Err(e) => {
                                     warnings += 1;
                                     host.say(&format!(
-                                    "WARNING: runner {name}: bundle copied, canary NOT passed ({e}); it takes no jobs. Fix it, then: ratatoskr runner upgrade {name}"
+                                    "WARNING: runner {name}: bundle copied, canary NOT passed ({e}); it takes no jobs. Fix it, then: drgnx runner upgrade {name}"
                                 ));
                                 }
                             }
@@ -1139,7 +1202,7 @@ fn finish(
                         Err(e) => {
                             warnings += 1;
                             host.say(&format!(
-                                "WARNING: runner {name}: FAILED ({e}); it runs the old bundle and takes no jobs. Fix it, then: ratatoskr runner upgrade {name}"
+                                "WARNING: runner {name}: FAILED ({e}); it runs the old bundle and takes no jobs. Fix it, then: drgnx runner upgrade {name}"
                             ));
                         }
                     }
@@ -1148,7 +1211,7 @@ fn finish(
             Err(e) => {
                 warnings += 1;
                 host.say(&format!(
-                    "WARNING: the runners cannot be listed ({e}): ratatoskr runner list"
+                    "WARNING: the runners cannot be listed ({e}): drgnx runner list"
                 ));
             }
         }
@@ -1157,7 +1220,7 @@ fn finish(
     {
         // `--runners later`: what is left undone is said, with the command that does it
         host.say(&format!(
-            "  runners not upgraded: {}; each runs its old bundle until: ratatoskr runner upgrade NAME",
+            "  runners not upgraded: {}; each runs its old bundle until: drgnx runner upgrade NAME",
             names.join(", ")
         ));
     }
@@ -1167,7 +1230,7 @@ fn finish(
         Err(e) => {
             warnings += 1;
             host.say(&format!(
-                "WARNING: the agent kits were not checked ({e}): ratatoskr agents setup --kind K --user --check"
+                "WARNING: the agent kits were not checked ({e}): drgnx agents setup --kind K --user --check"
             ));
         }
     }
@@ -1281,7 +1344,7 @@ fn back(
     if let Err(e) = take_lock(b, host) {
         // the hub was stopped and is not started here: who holds the lock may still write the store files
         let next = if was_running {
-            "; the hub is stopped and nothing has changed: `ratatoskr ensure` starts it again when the lock can be taken"
+            "; the hub is stopped and nothing has changed: `drgnx ensure` starts it again when the lock can be taken"
         } else {
             "; nothing has changed"
         };
@@ -1291,7 +1354,7 @@ fn back(
         Ok(said) => said,
         Err(e) => {
             if was_running {
-                annall::done(host.start(b, layout), "start again");
+                annall::done(host.start(b, &layout.stable_of(b)), "start again");
             }
             return refused(Step::Backup, 5, e.to_string());
         }
@@ -1300,7 +1363,7 @@ fn back(
     if let Err(e) = swap::swap_back(b, layout) {
         return refused(Step::Swap, 1, e.to_string());
     }
-    if let Err(e) = ph.time(name::HUB_START, || host.start(b, layout)) {
+    if let Err(e) = ph.time(name::HUB_START, || host.start(b, &layout.stable_of(b))) {
         return refused(Step::Start, 1, format!("the old hub did not start: {e}"));
     }
     match ph.time(name::BUNDLE_CHECK, || host.check(b, layout, &plan)) {
@@ -1318,6 +1381,18 @@ fn back(
     }
     let end = finish(b, host, env, layout, args, ph, warnings);
     said.lost.iter().for_each(|l| host.say(l));
+    let (left, now) = (
+        swap::program_of(b, layout, &cur),
+        swap::program_of(b, layout, &prev),
+    );
+    if left != now && now == swap::OLD_PROGRAM {
+        let version = layout.version(&cur);
+        host.say(&format!(
+            "to go forward again: {} update --from {}",
+            version.join("bin").join(left).display(),
+            version.display()
+        ));
+    }
     end
 }
 

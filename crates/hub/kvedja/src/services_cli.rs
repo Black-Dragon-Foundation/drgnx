@@ -39,13 +39,11 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: ServicesCommand) -> i32 {
             0
         }
         Ok(_) => {
-            annall::err_line(&format!(
-                "ratatoskr services: the hub runs no {name} service"
-            ));
+            annall::err_line(&format!("drgnx services: the hub runs no {name} service"));
             1
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr services: {e}"));
+            annall::err_line(&format!("drgnx services: {e}"));
             1
         }
     }

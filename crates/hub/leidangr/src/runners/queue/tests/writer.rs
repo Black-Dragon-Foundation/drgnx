@@ -410,9 +410,9 @@ fn a_replaced_jobs_db_stops_the_queue_and_the_result_is_taken_after_the_restart(
             for word in [
                 "jobs.db",
                 "replaced",
-                "ratatoskr stop",
-                "ratatoskr ensure",
-                "ratatoskr store restore jobs.db",
+                "drgnx stop",
+                "drgnx ensure",
+                "drgnx store restore jobs.db",
             ] {
                 assert!(e.message().contains(word), "{word:?} not in {e:?}");
             }

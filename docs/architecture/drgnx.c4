@@ -611,7 +611,7 @@ views {
   }
   dynamic view flow_check {
     title 'How a check runs on a build machine'
-    you -> drgnx.cli 'ratatoskr jobs check'
+    you -> drgnx.cli 'drgnx jobs check'
     drgnx.cli -> drgnx.hub.door.protocol 'asks for a check'
     drgnx.hub.door.protocol -> drgnx.hub.work.jobs 'puts it in the queue'
     drgnx.hub.work.jobs -> drgnx.runner 'sends the source and the job'

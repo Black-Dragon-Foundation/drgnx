@@ -470,7 +470,7 @@ fn a_chat_is_not_a_worker_and_a_bad_session_id_is_refused() {
             role: Role::Chat,
         };
         // the reduced tier's sandbox is found on every host: the role is refused before it is used
-        let helper = crate::helper_at(Path::new("/usr/bin/ratatoskr"));
+        let helper = crate::helper_at(Path::new("/usr/bin/drgnx"));
         let sb = Sandbox::detect(b, Tier::Reduced, helper, None).unwrap();
         let refused = saman::Executor::new(1).unwrap().block_on(spawn(
             &sb,

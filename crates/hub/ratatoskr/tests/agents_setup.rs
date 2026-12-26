@@ -10,7 +10,7 @@ use holl::agents_kit::texts::TEXTS;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-const BIN: &str = "/opt/drgnx/bin/ratatoskr";
+const BIN: &str = "/opt/drgnx/bin/drgnx";
 
 fn read(b: &saman::Blocking, p: &Path) -> String {
     eitri::fs::read_to_string(b, p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
@@ -206,7 +206,7 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
     assert!(md.starts_with("# My project\n\nMy own rules.\n"), "{md}");
     assert!(block(&md).contains("drgnx-search-and-read"), "{md}");
     // a moved binary: the check names it
-    let moved = project(&p, Kind::Claude, "/new/bin/ratatoskr");
+    let moved = project(&p, Kind::Claude, "/new/bin/drgnx");
     let again = setup::plan(b, &moved).unwrap();
     assert!(
         setup::render(&again).contains("update the MCP server drgnx"),
@@ -585,7 +585,7 @@ fn the_doctor_says_whether_the_kit_is_current() {
         let p = place(b);
         let none = setup::report(b, &p.home, Some(&p.proj), Path::new(BIN));
         assert!(
-            none.iter().any(|l| l.contains("ratatoskr agents setup")),
+            none.iter().any(|l| l.contains("drgnx agents setup")),
             "{none:?}"
         );
         let s = project(&p, Kind::Claude, BIN);
@@ -596,7 +596,7 @@ fn the_doctor_says_whether_the_kit_is_current() {
                 .any(|l| l.contains("claude") && l.contains("current")),
             "{now:?}"
         );
-        let moved = setup::report(b, &p.home, Some(&p.proj), Path::new("/new/bin/ratatoskr"));
+        let moved = setup::report(b, &p.home, Some(&p.proj), Path::new("/new/bin/drgnx"));
         assert!(
             moved.iter().any(|l| l.contains("claude")
                 && l.contains("out of date")
@@ -645,7 +645,7 @@ fn a_rewrite_keeps_the_tier_the_user_set_on_the_entry() {
                 write(
                     b,
                     &path,
-                    &json!({key: {"drgnx": entry("/old/bin/ratatoskr", tier)}}).to_string(),
+                    &json!({key: {"drgnx": entry("/old/bin/drgnx", tier)}}).to_string(),
                 );
                 let shown = setup::render(&setup::plan(b, &s).unwrap());
                 assert!(

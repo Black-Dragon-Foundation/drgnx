@@ -1,5 +1,5 @@
 # The standard recording script: one session, eight turns, a rejected permission, a cancel and a compaction.
-# `ratatoskr agents run --profile P --script test/recordings/turns/standard.toml`
+# `drgnx agents run --profile P --script test/recordings/turns/standard.toml`
 profile = "kimi"
 cwd = "."
 # a chat never allows a code edit; a worker asks (the matrix cell code.edit of the worker column must be `ask`)

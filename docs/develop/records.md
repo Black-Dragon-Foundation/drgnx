@@ -67,7 +67,7 @@ All four satisfy `render(parse(t)) == t`. A 1600-row register parses in well und
 
 ## Adopting and keeping in step
 
-`ratatoskr graph import-records --root DIR [--only specs|plans|ledgers|decisions|deferred|build-board|board]
+`drgnx graph import-records --root DIR [--only specs|plans|ledgers|decisions|deferred|build-board|board]
 [--path FILE] [--dry-run]` (method `records/import`; `records/status` lists the files and their conflicted records). The importer
 finds `docs/specs/**/*.md`, `docs/plans/**/*.md` (ledgers end in `.ledger.md`), `docs/decisions/**/*.md`,
 `docs/adr/**/*.md`, `DEFERRED.md` and `BUILD-BOARD.md` under DIR; `board.org` only with `--only board`. A spec a
@@ -98,7 +98,7 @@ doors of the work graph"); while the user's deny file has a problem the import i
   import or a `records/write` adopted it; a mirror's render detaches it, "Records and their mirrors"). `--path` on a
   skipped file is refused (`FILE is over 2 MiB` / `FILE is git-ignored`). An import compares a piece's data as the
   merge patch it would write: keys other writers keep on a piece (a ledger's marks) make no change.
-- **Not for this project.** `records/forget-root {root}` (the user only; `ratatoskr graph forget-root ROOT`) retires
+- **Not for this project.** `records/forget-root {root}` (the user only; `drgnx graph forget-root ROOT`) retires
   every record of a file under ROOT, with the links and rulings those files made and their mirror rows
   (detached, `forgot`), and turns ROOT's `records.adopt` off. It answers `{pieces, files}`. No file is read, written or touched:
   their bytes and times stay as they were. While `records.adopt` is off, an import of ROOT or of a folder inside it is
@@ -111,7 +111,7 @@ doors of the work graph"); while the user's deny file has a problem the import i
   `.drgnx/settings.toml` may set it too (a served project's value counts as well). No `meta` row any more: an earlier
   store's `setting:records-adopt:ROOT` rows move into those files at the hub's first start.
 
-- **Forgetting moved files.** `ratatoskr graph forget --root DIR [--missing] [--path FILE]... [--dry-run] [--yes]` retires
+- **Forgetting moved files.** `drgnx graph forget --root DIR [--missing] [--path FILE]... [--dry-run] [--yes]` retires
   what the scan-era (parsed) sources under DIR still hold when their files are gone: `--missing` takes every source whose
   file no longer exists, `--path` names one (even a present one; a path the store holds nothing of is reported). It lists
   the sources (a dry run stops there), asks unless `--yes` (without a terminal it needs `--yes`), then calls
@@ -196,8 +196,8 @@ doors of the work graph"); while the user's deny file has a problem the import i
   (a reason always needs the line). `parse_spec` and `render_spec` do the same for a spec or decision (`approved`,
   `accepted`, `adopted`, `final` are `done`; `proposed`, `draft` `open`; `superseded`, `rejected` `dropped`). Every
   word they cannot map is a `ParseProblem` (`FILE:LINE: task N: "wibble" is no status …`), and the file is refused.
-  Set it with `ratatoskr plan status PLAN TASK STATUS [--reason TEXT]`, or `work op=plan_write` with `status` and `reason`.
-  `ratatoskr task status ID STATUS [--reason TEXT]` writes the reason as a note on a tracker task.
+  Set it with `drgnx plan status PLAN TASK STATUS [--reason TEXT]`, or `work op=plan_write` with `status` and `reason`.
+  `drgnx task status ID STATUS [--reason TEXT]` writes the reason as a note on a tracker task.
 - **Reading an imported file: `Mirrors::sync(path)`.** One way only: it reads the file, parses it, keeps the graph's
   id for a piece the graph knows by an older id with the same text (`align`: records adopted before the ids were
   keyed) and makes the graph hold the file's text in one transaction (`structure::apply_text`: edited pieces update
@@ -240,12 +240,12 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
 - **A git-ignored file is no mirror.** Every render but the adoption's asks the git rules of the mirror's root first: a
   file that became ignored is moved to `detached {ignored}` by that move (its pieces' marks cleared), never written.
 
-- **Adopting, once.** `records/adopt {root, paths, dry_run?, ledgers?}` (the user; `ratatoskr records adopt PATH…
+- **Adopting, once.** `records/adopt {root, paths, dry_run?, ledgers?}` (the user; `drgnx records adopt PATH…
   [--root ORG] [--dry-run] [--ledgers]`) parses each file into records (statuses through `saga::status::adopt_status`: `review` becomes
   `in-review`, every synonym is mapped), makes each file a `clean` mirror and marks its pieces
   `data.records.mirror`. A file with a word that maps to no status is not adopted: the report names the file, the
   task, the line and the word, and the CLI exits 1. A file the personal-notes rule denies is refused unread.
-  `records/write` and `plans/write` make their new files mirrors from the start. `records/mirrors` (`ratatoskr records
+  `records/write` and `plans/write` make their new files mirrors from the start. `records/mirrors` (`drgnx records
   mirrors [--json]`) lists every row: `{mirrors: [{path, entity?, state, reason?, last_render?}]}`.
 - **After adoption** the walker (`records/import`, `import_core`) reads the file no more: it lists a mirror as it is.
 - **Rendering.** After a change to a mirror's records it is rendered (`Rendering` committed first, the text and the
@@ -323,17 +323,17 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   `stjorn::records::worker::write_list`) whenever the set of mirrors changes: the mirrors' task writes it after each
   pass and each change it sends (`holl::records::watch`). The harness hooks read it as it is, with no age check:
   one refuses an agent's file edit of a mirror (naming the tool to use); the other claims the mirrors a shell command
-  names before it runs (`ratatoskr records claim PATH… --agent ID`, `records/claim {paths, agent?}`, a `mirror_claim`
-  row) and releases them after it (`ratatoskr records release PATH… --agent ID`, `records/release`). A change seen
+  names before it runs (`drgnx records claim PATH… --agent ID`, `records/claim {paths, agent?}`, a `mirror_claim`
+  row) and releases them after it (`drgnx records release PATH… --agent ID`, `records/release`). A change seen
   while a claim is open, or at its release, is the agent's and is held with its bytes. A claim ends by its release, by
-  the agent's session end (`records/release` with no paths, `ratatoskr records release --agent ID`: every claim it
+  the agent's session end (`records/release` with no paths, `drgnx records release --agent ID`: every claim it
   holds) or by a hub restart, never by time. Both answer `{mirrors: natnum}`, the mirrors among the paths. An agent
   that is killed runs no session-end hook: the hub ends the claims of its hook ids (`KIND:SESSION`, the key a claim
   keeps) when it sees the agent process end (`workbench::watch`, a `pidfd` event) and when it starts and finds the
   process gone (`workbench::restore`), as `ClaimEnd::ProcessEnded`; a change the agent made under a claim is seen as
   its own, as at a release.
 - **Edit provenance.** The org's edit hook (PostToolUse on Edit, Write and Bash) reports each edit with the tool that
-  made it: `ratatoskr records edited PATH… --tool edit|write|shell|script|formatter|generator [--agent ID] [--note
+  made it: `drgnx records edited PATH… --tool edit|write|shell|script|formatter|generator [--agent ID] [--note
   TEXT]` (`records/edited`, user class). The hub writes an `edit` event with the tool, `touched` links from the lane
   whose worktree holds the files (and from the task it works on), and the hook's note as a `rule` note on that lane:
   the hook adds one when a shell command changed a tracked source file outside `cargo fmt`, a registered generator and
@@ -344,7 +344,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
 - **Ledgers.** A plan's `<x>.ledger.md` adopts too: its head and sections are notes (`data.kind = "ledger"`), each
   `about` the head of the plan `<x>.md`, and the mirror renders from them byte for byte. Ledgers are not adopted until
   the user turns that on: `records/adopt` refuses a `*.ledger.md` by its name, the problem naming the option, unless
-  `ledgers: true` (`ratatoskr records adopt --ledgers`) asks for them.
+  `ledgers: true` (`drgnx records adopt --ledgers`) asks for them.
 - **Owned paths.** An adopted task keeps its `**Files:**` paths as `data.files`, and the plan's head keeps the lanes'
   `Owns` table as `data.owns {LANE: [paths]}` (a path ending in `/` owns the folder).
 - **Moved files.** A ledger's `Moved …` bullet (and the bullets nested under it) maps files to new places:
@@ -375,8 +375,8 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   nothing. `lanes/list {plan?}` and `lane op=read {plan}` list them; `lanes/brief {lane}` and
   `lane op=read {lane}` answer the **resume brief** (`starf::work::brief`): the lane, its plan and wave, branch,
   worktree, base and head, the uncommitted count, what it owns, its current task and next step, its last run with
-  the run's verdict, what it waits for, and the last notes about it. CLI: `ratatoskr lane list [--plan P]`,
-  `ratatoskr lane brief LANE`.
+  the run's verdict, what it waits for, and the last notes about it. CLI: `drgnx lane list [--plan P]`,
+  `drgnx lane brief LANE`.
 - **Flakes** (`norn::write::flakes`, `stjorn::flakes`, their lifecycle `norn::lifecycle::flake`): one `flake` entity
   per test row (`flake:<12 hex>`), `data {test, first_run, last_run, count, state}`, status `open | owned | fixed |
   proved | wontfix` (`data.state`: the runs, the owner `who`, the fix `commit` with `since`, `by` and its proving
@@ -387,7 +387,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   `{op: fixed, test, commit}` and `{op: wontfix, test, reason}` (the user) take it on; after a fix only a passing run
   whose lane worktree has the fix commit counts, and `work.flake-proof-runs` (3) of them prove it. A fix with no
   proving run in 14 days goes back to its owner, as does a failure after the fix; a failure after it was proved opens
-  it again. `flakes/list` and the outside tool `lane op=flake` list them; CLI: `ratatoskr flake list|own TEST OWNER|fixed
+  it again. `flakes/list` and the outside tool `lane op=flake` list them; CLI: `drgnx flake list|own TEST OWNER|fixed
   TEST COMMIT|wontfix TEST REASON`.
 
 ## Wait points and the merge queue
@@ -407,7 +407,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   merge at a time. `ready` needs a `run` with `verdict = "pass"` on the merge's head; a new head sends a merge back to
   queued; a gating or ready merge not landed in 24 h is refused (timeout). Landing or refusing a merge tells the tasks
   that wait on it. Doors: `queue/list`, `queue/write {op: add|order|gating|ready|refuse}` (the user; `add` names its
-  `repo`, `ratatoskr queue list|add [--repo DIR]|order|refuse`), and the outside tools `queue op=read`, `queue op=write` (a
+  `repo`, `drgnx queue list|add [--repo DIR]|order|refuse`), and the outside tools `queue op=read`, `queue op=write` (a
   bound manager; `repo` defaults to the agent's home folder). A merge into a target that is not one of
   `work.integration-branches` is refused at once (target not watched).
 - **The ref watcher** (`stjorn::refs`): it follows each [open project](hub.md#open-projects) as a reader of the
@@ -453,7 +453,7 @@ a project of 2,000 record files and about 50 MB (900 plans of 20 tasks, 199 ledg
 and a 1,500-row `DEFERRED.md`), then, N times (5 by default) on a fresh store, times the cold import, the second
 (idempotent) import, `sync_all` and `records/status`, and removes the tree. The medians and the process's peak RSS
 are written as a `vag` report to `crates/std/vag/baselines/records_org_scale.json`. They are a baseline, not a bar:
-the bars are set from them. Run it on a quiet machine: `ratatoskr jobs check WORKTREE measure` runs it on the runner's
+the bars are set from them. Run it on a quiet machine: `drgnx jobs check WORKTREE measure` runs it on the runner's
 timing island. The stage's log then has the cores, the island and the numbers (the job's tree is read-only, so the
 baseline file stays as it is).
 
@@ -490,7 +490,7 @@ A merge-gate check that ended and a recording that finished each become one `run
   Two deliveries of one check's end make one run: the writer looks again before it creates.
 - **Recordings.** The recordings source reads each manifest it lists: a `complete` one makes a run titled `recording
   <dir>: complete`, with the manifest's provenance, adapters and providers, its spend (`cost_usd`) and `replay`, the
-  command that replays it (`DRGNX_REPLAY=<dir> ratatoskr serve`). An `incomplete` one makes none yet; a manifest of
+  command that replays it (`DRGNX_REPLAY=<dir> drgnx serve`). An `incomplete` one makes none yet; a manifest of
   another format or a newer version is skipped and logged. When the disk register removes a recording, its run stays and
   `replay` becomes `replay_gone: true`.
 - **Links.** `ran_for` goes from the run to the commit (`commit:<sha>`, when the graph has it) and to each live plan
@@ -642,7 +642,7 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
   under the same name updates it; a write under a new name that is at least 60 % the same words (name and description)
   as an active memory is refused with that memory's name, unless the writer sets `new=true`
   (`write::memory::near`).
-- **The import.** `ratatoskr records adopt FILE…` (the memory files under `kb/memory/`) makes one record for each file
+- **The import.** `drgnx records adopt FILE…` (the memory files under `kb/memory/`) makes one record for each file
   (name, type, description, body, `[[links]]`) with no mirror. The record's time is the later of the file's own
   `modified:` and `updated:` lines, else the time of the file's last git commit, else the file's time on disk: never the time of the import. A file that
   does not parse is refused by name with its reason. A second run changes nothing (same text, no new row). The report
@@ -652,7 +652,7 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
 - **The brief.** A session starts with a pointer (`memory op=recall`, `read`, `write`) and a few memories in short form
   (one line each): the user's rules, what is known of the user, and the facts for the work, under a byte budget
   (`stjorn::recall::BRIEF_*_BYTES`; the rest says how many more there are). Everything else is `memory op=recall`.
-- **The export.** `ratatoskr memory export` prints every active memory as the text of a file; the user redirects it. The
+- **The export.** `drgnx memory export` prints every active memory as the text of a file; the user redirects it. The
   hub writes no file of its own.
 - **Research.** `head`, numbered sources (`- S<n> …`), `tail`. A source is a record keyed by its locator, so two
   researches share one. A claim is a numbered item with an `[S1]` citation; adoption makes each cited claim a finding

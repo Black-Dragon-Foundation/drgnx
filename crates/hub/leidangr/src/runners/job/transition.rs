@@ -193,10 +193,12 @@ pub enum Event {
     Started,
     /// Its attempt went back to the queue, for REQUEUE.
     Requeued(Requeue),
-    /// Its current attempt's verdict, and for one that is not a pass what it failed with (a missing one is filled from
-    /// the verdict, so a ran job's end always has it).
+    /// Its current attempt ended, with the job's VERDICT over the rows of every attempt, and for one that is not a pass
+    /// what it failed with (a missing one is filled from the verdict, so a ran job's end always has it).
     Verdict {
         verdict: Verdict,
+        /// The verdict of the attempt alone ([`Verdicts`]): whether it goes back to the queue is decided from this one.
+        attempt: Verdict,
         /// The runner of the attempt that ran, when it is not the phase's ([`super::passes::Evidence::ran_on`]).
         ran_on: Option<String>,
         failure: Option<Failure>,
@@ -269,14 +271,36 @@ pub enum Event {
 }
 
 impl Event {
-    /// A verdict with no failure of its own: a pass, or an end whose reason the store fills from the verdict.
+    /// A verdict with no failure of its own: a pass, or an end whose reason the store fills from the verdict. The job's is
+    /// the attempt's.
     pub fn verdict(verdict: Verdict) -> Event {
         Event::Verdict {
+            attempt: verdict.clone(),
             verdict,
             ran_on: None,
             failure: None,
             cache: None,
             phases: vec![],
+        }
+    }
+}
+
+/// The two verdicts of an attempt's end. They differ only when the attempt passed and a row of an attempt before it did
+/// not: the job is red then, and the attempt, its runner and its retry are judged by the pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdicts {
+    /// What the attempt that ended did: whether it goes back to the queue, and whether its runner has a strike.
+    pub attempt: Verdict,
+    /// What the job's end says, over the rows of every attempt.
+    pub job: Verdict,
+}
+
+/// An attempt whose rows are all of the job's: both verdicts are the one.
+impl From<Verdict> for Verdicts {
+    fn from(v: Verdict) -> Verdicts {
+        Verdicts {
+            attempt: v.clone(),
+            job: v,
         }
     }
 }
@@ -1100,8 +1124,8 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 ..
             }
             | Phase::Detached { .. },
-            Event::Verdict { verdict, .. },
-        ) if freeze_rerun(job, verdict) => Ok(requeue(Requeue::AfterFreeze)),
+            Event::Verdict { attempt, .. },
+        ) if freeze_rerun(job, attempt) => Ok(requeue(Requeue::AfterFreeze)),
         // an artifact's build the progress guard stopped as `stall`: the attempt is forgotten and the build runs once more
         (
             Phase::Running {
@@ -1114,8 +1138,8 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             }
             | Phase::Offered { .. }
             | Phase::Detached { .. },
-            Event::Verdict { verdict, .. },
-        ) if stall_retry(job, verdict, ctx.stall_max) => Ok(requeue(Requeue::Stalled)),
+            Event::Verdict { attempt, .. },
+        ) if stall_retry(job, attempt, ctx.stall_max) => Ok(requeue(Requeue::Stalled)),
         // a stage whose tool compiled over its build's result: it runs one time more, as a build
         (
             Phase::Running {
@@ -1128,8 +1152,8 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             }
             | Phase::Offered { .. }
             | Phase::Detached { .. },
-            Event::Verdict { verdict, .. },
-        ) if as_build(job, verdict) => Ok(requeue(Requeue::AsBuild)),
+            Event::Verdict { attempt, .. },
+        ) if as_build(job, attempt) => Ok(requeue(Requeue::AsBuild)),
         // an attempt that could not start on its runner (`infra: setup`): the machine was slow, which says nothing of the
         // job. It goes back to the queue with its reason and no end, so the jobs that need it keep waiting for it; the end
         // after `infra-setup-max` sends is the job's
@@ -1144,8 +1168,8 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             }
             | Phase::Offered { .. }
             | Phase::Detached { .. },
-            Event::Verdict { verdict, .. },
-        ) if infra_retry(job, verdict, ctx.infra_setup_max) => Ok(requeue(match verdict {
+            Event::Verdict { attempt, .. },
+        ) if infra_retry(job, attempt, ctx.infra_setup_max) => Ok(requeue(match attempt {
             Verdict::Infra(why) if why == forseti::classify::infra::DISK => Requeue::DiskFull,
             Verdict::Infra(why) if why != forseti::classify::infra::SETUP => {
                 Requeue::Killed(why.clone())
@@ -1176,6 +1200,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 failure,
                 cache,
                 phases,
+                ..
             },
         ) => Ok(end_with(
             verdict.clone(),

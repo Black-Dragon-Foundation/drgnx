@@ -495,7 +495,7 @@ fn a_complete_recording_is_a_run_with_its_replay() {
             assert_eq!(r.cost_usd, Some(1.25));
             assert_eq!(
                 r.replay.as_deref(),
-                Some("DRGNX_REPLAY=/org/recordings/drgnx/2026-11-01-smoke ratatoskr serve")
+                Some("DRGNX_REPLAY=/org/recordings/drgnx/2026-11-01-smoke drgnx serve")
             );
             let meta = r
                 .meta

@@ -25,7 +25,7 @@
 {"do": "kill", "pid": "$P4", "signal": "KILL"}
 {"do": "poll", "conn": "c", "json": {"id": 5, "method": "services/list"}, "expect": {"id": 5, "result": {"services": {"$contains": [{"service": "runners", "state": "down", "why": "$string"}]}}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "exec/list", "params": {}}}
-{"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "unavailable", "message": {"$text": "ratatoskr services restart runners"}, "data": {"service": "runners", "state": "down", "sent": false}}}, "within_ms": 10000}
+{"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "unavailable", "message": {"$text": "drgnx services restart runners"}, "data": {"service": "runners", "state": "down", "sent": false}}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 7, "method": "exec/start", "params": {"argv": ["sh", "-c", "echo ran > $ROOT/ran"], "cwd": "$ROOT"}}}
 {"do": "expect", "conn": "c", "json": {"id": 7, "error": {"code": "unavailable", "data": {"service": "runners", "state": "down", "sent": false}}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/list"}}

@@ -12,7 +12,7 @@ use runstav::paths::Env;
 use crate::agents_cli::SetupOpts;
 use crate::agents_kit::setup::{self, Kind, Scope};
 
-pub const USAGE: &str = "usage: ratatoskr setups apply drgnx-process --outside [--project DIR | --user] [--kind claude|opencode|zed]… [--yes]";
+pub const USAGE: &str = "usage: drgnx setups apply drgnx-process --outside [--project DIR | --user] [--kind claude|opencode|zed]… [--yes]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct SetupsCommand {
@@ -79,13 +79,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SetupsCo
 /// Runs the command: the exit status (the worst of the kinds').
 pub fn run(b: &saman::Blocking, env: &Env, c: SetupsCommand) -> i32 {
     let fail = |why: &str| {
-        annall::err_line(&format!("ratatoskr setups: {why}"));
+        annall::err_line(&format!("drgnx setups: {why}"));
         1
     };
     let Some(home) = env.home().filter(|h| h.starts_with('/')) else {
         return fail("HOME is not set to an absolute folder");
     };
-    let bin = crate::update::links::layout_of(env).stable();
+    let bin = crate::update::links::layout_of(env).stable_of(b);
     let scope = match &c.project {
         Some(p) => Scope::Project(crate::agents_cli::absolute(b, p)),
         None => Scope::User,
@@ -100,7 +100,7 @@ pub fn run(b: &saman::Blocking, env: &Env, c: SetupsCommand) -> i32 {
     };
     if kinds.is_empty() {
         return fail(
-            "no agent CLI is set up here: run `ratatoskr agents setup` first, or name one with --kind",
+            "no agent CLI is set up here: run `drgnx agents setup` first, or name one with --kind",
         );
     }
     kinds

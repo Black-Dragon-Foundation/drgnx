@@ -26,7 +26,7 @@ pub fn run(b: &saman::Blocking, env: &runstav::paths::Env, cmd: EmbedCommand) ->
     let a = match answer {
         Ok(a) => a,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr embed serve: {e}"));
+            annall::err_line(&format!("drgnx embed serve: {e}"));
             return 1;
         }
     };

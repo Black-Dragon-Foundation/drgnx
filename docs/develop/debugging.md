@@ -51,7 +51,7 @@ with canned answers, events, reverse requests whose answers it checks, and the a
 it did not expect, a request after the script's end, or a client that leaves early, and `Mock::finish` names what it
 expected and what came, with a log of every request and its arguments. The steps are JSON (the module's doc lists
 them); the `vor-mock SCRIPT.json` binary (built with the feature) plays one on stdio for ERT, and so does a test-hooks
-hub's `ratatoskr debug-mock SCRIPT.json`, which the `debug/*` conformance rows name as their adapter (`$HUB_BIN`).
+hub's `drgnx debug-mock SCRIPT.json`, which the `debug/*` conformance rows name as their adapter (`$HUB_BIN`).
 
 ```json
 [{"expect": "initialize", "ok": {"supportsTerminateRequest": true}},
@@ -250,7 +250,7 @@ missing from the answer is an error naming it, unless it is `optional = true`, w
 the launch only when it is a plain string or a list of strings with no `${`: nothing else (an object, a nested list, a
 variable) is ever copied in, and a value put in is never read for variables again.
 
-`ratatoskr doctor` prints, per adapter, each part with its pinned and installed version (or what is missing). The
+`drgnx doctor` prints, per adapter, each part with its pinned and installed version (or what is missing). The
 Java adapter pins Temurin JDK 25, jdtls and java-debug by hash; nothing is looked up on the system. The live test
 (`java_breaks_steps_and_inspects_through_jdtls`, ignored; `DRGNX_DEBUG_LIVE_JAVA_TOOLS` names the installed tools) breaks,
 steps and inspects a small Java file.

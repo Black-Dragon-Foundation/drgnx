@@ -19,11 +19,11 @@ use crate::supervise::ENSURE_TIMEOUT;
 /// How long one call to the hub may take (a check may run the project's commands).
 const CALL: Duration = Duration::from_secs(120);
 
-pub const USAGE: &str = "usage: ratatoskr change edit --session KEY [--root DIR] CHANGES.json\n\
-    \x20      ratatoskr change patch --session KEY [--root DIR] PATCH.txt\n\
-    \x20      ratatoskr change replace|rename|imports|signature|move --session KEY [--root DIR] ARGS.json\n\
-    \x20      ratatoskr tx check|rebase|discard|status --session KEY [--root DIR]\n\
-    \x20      ratatoskr tx commit --session KEY [--root DIR] --token TOKEN [--message TEXT]";
+pub const USAGE: &str = "usage: drgnx change edit --session KEY [--root DIR] CHANGES.json\n\
+    \x20      drgnx change patch --session KEY [--root DIR] PATCH.txt\n\
+    \x20      drgnx change replace|rename|imports|signature|move --session KEY [--root DIR] ARGS.json\n\
+    \x20      drgnx tx check|rebase|discard|status --session KEY [--root DIR]\n\
+    \x20      drgnx tx commit --session KEY [--root DIR] --token TOKEN [--message TEXT]";
 
 #[derive(Debug, PartialEq)]
 pub struct WorkbenchCommand {

@@ -187,14 +187,14 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         .and_then(|r| r);
     if let Err(e) = resolved {
         annall::err_line(&format!(
-            "ratatoskr: cannot resolve its own path ({e}): restart-when-idle is off"
+            "drgnx: cannot resolve its own path ({e}): restart-when-idle is off"
         ));
     }
     let exe_watch = idle::start_watch().await;
     if let Err(e) = urdr::check_floor(SQLITE_FLOOR) {
         let have = urdr::sqlite_version_number();
         annall::err_line(&format!(
-            "ratatoskr: cannot start: SQLite {}.{}.{} is below 3.51.3 ({e})",
+            "drgnx: cannot start: SQLite {}.{}.{} is below 3.51.3 ({e})",
             have / 1_000_000,
             have / 1000 % 1000,
             have % 1000
@@ -209,7 +209,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         match crate::clock::blocking(move |b| paths::socket_path(b, &at)).await {
             Ok(s) => s,
             Err(e) => {
-                annall::err_line(&format!("ratatoskr: cannot start: the socket path: {e}"));
+                annall::err_line(&format!("drgnx: cannot start: the socket path: {e}"));
                 return Exit::CannotStart;
             }
         }
@@ -230,7 +230,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     .map_err(|e| std::io::Error::other(e.to_string()))
     .and_then(|r| r);
     if let Err(e) = made {
-        annall::err_line(&format!("ratatoskr: cannot start: {e}"));
+        annall::err_line(&format!("drgnx: cannot start: {e}"));
         return Exit::CannotStart;
     }
     // no hub before this one answers its hooks' questions now
@@ -239,7 +239,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Ok(cleared) => {
             annall::done(cleared, "the hooks' late marks");
         }
-        Err(e) => annall::err_line(&format!("ratatoskr: the hooks' late marks: {e}")),
+        Err(e) => annall::err_line(&format!("drgnx: the hooks' late marks: {e}")),
     }
     // the hub's folder by its true name, found once: what it makes under it (forks' trees, plugins) is then named
     // without a link, as the sandbox and the no-link file layer require (a link above it: macOS's /var, a moved home)
@@ -258,7 +258,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Ok(g) => g,
         Err(e) => {
             annall::err_line(&format!(
-                "ratatoskr: cannot start: the log in {}: {e}",
+                "drgnx: cannot start: the log in {}: {e}",
                 log_dir.display()
             ));
             return Exit::CannotStart;

@@ -2267,7 +2267,7 @@ mod artifact_rows {
                 );
                 let (_, refused) = d.done("xal1").await;
                 let why = refused["verdict"]["Infra"].as_str().unwrap_or_default();
-                let command = format!("ratatoskr jobs allow p image {digest}");
+                let command = format!("drgnx jobs allow p image {digest}");
                 assert!(why.contains(&command), "{refused}");
                 assert!(
                     d.q.job_on_owner(&build).is_none(),

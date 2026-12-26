@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The pack-built grammars the hub's tests parse with (language packs Task 6a): builds the hub's ten built-in packs'
-# grammars with the pack job (`ratatoskr packs sync --builtin`) into CACHE/KEY, KEY being a hash of their pins, and
+# grammars with the pack job (`drgnx packs sync --builtin`) into CACHE/KEY, KEY being a hash of their pins, and
 # prints the two variables a test run needs. An unchanged set of pins reuses the folder; a pin change builds a new one.
 # Needs network, git and a C compiler: run it in a container (never on the host). Usage:
 #   eval "$(bash test/packs/hub-grammars.sh CACHE)"      # sets DRGNX_PACK_LOCK and DRGNX_PACK_GRAMMARS
-# On macOS too (a CI job): RATATOSKR=path/to/ratatoskr names the hub binary to sync with, so a job does not rebuild it.
+# On macOS too (a CI job): RATATOSKR=path/to/drgnx names the hub binary to sync with, so a job does not rebuild it.
 # With a second word, SOURCES, the build needs no network: SOURCES/NAME/COMMIT holds each grammar's source at its pinned
 # commit (the pack's `grammar-sources` fetch makes it), and the pack job checks each tree's hash as it does a clone's.
 #   eval "$(bash test/packs/hub-grammars.sh CACHE SOURCES)"
@@ -140,7 +140,7 @@ if [ ! -f "$dir/drgnx.lock.toml" ]; then
   if [ -n "${RATATOSKR:-}" ]; then
     "$RATATOSKR" packs sync --builtin "$tmp" ${from[@]+"${from[@]}"} $packs >&2
   else
-    (cd "$here" && cargo run --locked -q -p ratatoskr --bin ratatoskr -- packs sync --builtin "$tmp" ${from[@]+"${from[@]}"} $packs) >&2
+    (cd "$here" && cargo run --locked -q -p ratatoskr --bin drgnx -- packs sync --builtin "$tmp" ${from[@]+"${from[@]}"} $packs) >&2
   fi
   fixtures "$tmp/fixtures"
   # a run that built the same key at the same time wins; ours is dropped

@@ -57,7 +57,7 @@ fn a_job_that_waits_for_a_lost_allow_list_says_so() {
             q.submit_on_owner(s, 100);
             assert_eq!(placed(&q, 100), None);
             let why = q.why("x1").await.unwrap();
-            for word in ["cannot be read", "ratatoskr jobs allow drgnx host"] {
+            for word in ["cannot be read", "drgnx jobs allow drgnx host"] {
                 assert!(why[0].text.contains(word), "{word:?} is not in {why:?}");
             }
             let e = q

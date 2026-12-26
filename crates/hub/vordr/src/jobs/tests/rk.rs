@@ -71,7 +71,7 @@ fn a_version_3_pack_names_the_hub_it_needs() {
     assert!(
         e[0].msg.contains("needs format 3")
             && e[0].msg.contains("formats 1 and 2")
-            && e[0].msg.contains("ratatoskr update"),
+            && e[0].msg.contains("drgnx update"),
         "{}",
         e[0].msg
     );

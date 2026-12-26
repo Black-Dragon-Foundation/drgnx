@@ -142,12 +142,21 @@ fn look(b: &saman::Blocking, path: &Path) -> (Option<u32>, i64) {
 
 // ---- the builds
 
-/// A build folder for COMMIT: `bin/ratatoskr`, `bundle/x86_64/sleipnir` and a manifest naming the commit and build.
+/// A build folder for COMMIT: `bin/drgnx`, `bundle/x86_64/sleipnir` and a manifest naming the commit and build.
 fn build(b2: &saman::Blocking, dir: &Path, commit: &str) -> PathBuf {
+    build_named(b2, dir, commit, NEW)
+}
+
+/// The name of the hub's program in a build of today, and in one of before the rename.
+const NEW: &str = "drgnx";
+const OLD: &str = "ratatoskr";
+
+/// [`build`] whose hub program is NAME.
+fn build_named(b2: &saman::Blocking, dir: &Path, commit: &str, name: &str) -> PathBuf {
     let b = dir.join(format!("build-{commit}"));
     eitri::fs::create_dir_all(b2, b.join("bin")).unwrap();
     eitri::fs::create_dir_all(b2, b.join("bundle/x86_64")).unwrap();
-    eitri::fs::write(b2, b.join("bin/ratatoskr"), format!("hub of {commit}")).unwrap();
+    eitri::fs::write(b2, b.join("bin").join(name), format!("hub of {commit}")).unwrap();
     eitri::fs::write(
         b2,
         b.join("bundle/x86_64/sleipnir"),
@@ -414,11 +423,12 @@ impl Host for Fake {
         Ok(())
     }
 
-    fn start(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
+    fn start(&self, b: &saman::Blocking, program: &Path) -> villa::Result<()> {
         self.note(format!(
             "start {}",
-            layout.current_id(b).unwrap_or_default()
+            self.layout.current_id(b).unwrap_or_default()
         ));
+        self.note(format!("program {}", program.display()));
         self.note(format!("start-holding={}", self.holding.get()));
         self.holding.set(false);
         self.running.set(true);
@@ -865,7 +875,7 @@ fn a_back_that_does_not_get_the_lock_names_the_command_that_starts_the_hub_again
                     assert_eq!((at, code), (Step::Stop, 1), "{why}");
                     assert!(why.contains("the hub's lock is still held"), "{why}");
                     assert!(why.contains("nothing has changed"), "{why}");
-                    assert_eq!(why.contains("`ratatoskr ensure`"), was_running, "{why}");
+                    assert_eq!(why.contains("`drgnx ensure`"), was_running, "{why}");
                 }
                 other => panic!("{other:?}: {}", fake.said()),
             }
@@ -930,7 +940,7 @@ fn swap_renames_current_and_keeps_previous() {
         );
         assert_eq!(
             eitri::fs::read_link(b, fake.layout.stable()).unwrap(),
-            PathBuf::from("../current/bin/ratatoskr")
+            PathBuf::from("../current/bin/drgnx")
         );
         assert_eq!(
             eitri::fs::read_to_string(b, eitri::fs::canonicalize(b, fake.layout.stable()).unwrap())
@@ -948,13 +958,16 @@ fn swap_renames_current_and_keeps_previous() {
     .unwrap();
 }
 
-/// The flat layout of the first installs: `bin/ratatoskr` a file and `bundle/` beside it, with the user's own backups.
+/// The flat layout of the first installs: the old program a file in `bin/` and `bundle/` beside it, with the user's
+/// own backups.
 fn flat_install(b: &saman::Blocking, fake: &Fake) {
     let root = &fake.layout.root;
+    let program = format!("bin/{OLD}");
+    let backup = format!("{program}.bak-1");
     for (rel, text) in [
-        ("bin/ratatoskr", "old hub"),
+        (program.as_str(), "old hub"),
         ("bundle/x86_64/sleipnir", "old sleipnir"),
-        ("bin/ratatoskr.bak-1", "older hub"),
+        (backup.as_str(), "older hub"),
         ("bundle/x86_64.bak-1/sleipnir", "older sleipnir"),
     ] {
         eitri::fs::create_dir_all(b, root.join(rel).parent().unwrap()).unwrap();
@@ -981,7 +994,7 @@ fn the_first_update_from_the_flat_layout_keeps_the_old_binary_as_previous_and_ba
             .expect("the old binary is previous");
         let kept = fake.layout.version(&prev);
         assert_eq!(
-            eitri::fs::read_to_string(b, kept.join("bin/ratatoskr")).unwrap(),
+            eitri::fs::read_to_string(b, kept.join("bin").join(OLD)).unwrap(),
             "old hub"
         );
         assert_eq!(
@@ -994,7 +1007,8 @@ fn the_first_update_from_the_flat_layout_keeps_the_old_binary_as_previous_and_ba
         );
         assert_eq!(Manifest::read(b, &kept).unwrap().commit, "old");
         // the user's backups stay where they were
-        for rel in ["bin/ratatoskr.bak-1", "bundle/x86_64.bak-1/sleipnir"] {
+        let backup = format!("bin/{OLD}.bak-1");
+        for rel in [backup.as_str(), "bundle/x86_64.bak-1/sleipnir"] {
             assert!(eitri::fs::present(b, fake.layout.root.join(rel)), "{rel}");
         }
         // `--back` returns to the old build
@@ -1029,8 +1043,11 @@ fn a_failed_first_update_from_the_flat_layout_rolls_back_to_the_old_binary() {
         );
         assert_eq!(fake.current_commit(b), "old");
         assert_eq!(
-            eitri::fs::read_to_string(b, eitri::fs::canonicalize(b, fake.layout.stable()).unwrap())
-                .unwrap(),
+            eitri::fs::read_to_string(
+                b,
+                eitri::fs::canonicalize(b, fake.layout.stable_of(b)).unwrap()
+            )
+            .unwrap(),
             "old hub"
         );
     })
@@ -1087,7 +1104,7 @@ fn an_update_tells_the_agent_kits_that_differ_and_writes_none() {
         for part in [
             "nothing was written",
             "  - update the MCP server drgnx",
-            "ratatoskr agents setup --kind claude --user",
+            "drgnx agents setup --kind claude --user",
         ] {
             assert!(said.contains(part), "{part}: {said}");
         }
@@ -1169,8 +1186,8 @@ fn copy_tree(b: &saman::Blocking, from: &Path, to: &Path) {
     }
 }
 
-/// A build of COMMIT that also holds the editor: `bin/drgnx` is a script that says SAYS on stderr and exits CODE for
-/// `--self-check`, and the shipped icons. Its manifest lists them.
+/// A build of COMMIT that also holds the editor: `bin/drgnx-editor` is a script that says SAYS on stderr and exits CODE
+/// for `--self-check`, and the shipped icons. Its manifest lists them.
 fn build_with_editor(
     b2: &saman::Blocking,
     dir: &Path,
@@ -1179,7 +1196,7 @@ fn build_with_editor(
     says: &str,
 ) -> PathBuf {
     let b = build(b2, dir, commit);
-    let bin = b.join("bin/drgnx");
+    let bin = b.join("bin/drgnx-editor");
     eitri::fs::write(
         b2,
         &bin,
@@ -1260,7 +1277,7 @@ fn the_desktop_entry_points_at_current_and_is_rewritten_only_when_changed() {
         ));
         let entry = data_home(&fake).join("applications/drgnx.desktop");
         let text = eitri::fs::read_to_string(b, &entry).unwrap();
-        let current_bin = fake.layout.current().join("bin/drgnx");
+        let current_bin = fake.layout.current().join("bin/drgnx-editor");
         assert!(
             text.contains(&format!("Exec={} ", current_bin.display())),
             "{text}"
@@ -2144,7 +2161,7 @@ fn an_update_waits_for_each_runners_canary_and_says_its_verdict() {
         assert!(
             said.contains("runner a:")
                 && said.contains("no drgnx-njosn")
-                && said.contains("ratatoskr runner upgrade a"),
+                && said.contains("drgnx runner upgrade a"),
             "{said}"
         );
         assert!(
@@ -2173,7 +2190,7 @@ fn runners_later_says_which_runners_it_left_and_the_command() {
         let said = fake.said();
         assert!(
             said.contains("runners not upgraded: a, b")
-                && said.contains("ratatoskr runner upgrade NAME"),
+                && said.contains("drgnx runner upgrade NAME"),
             "{said}"
         );
     })
@@ -2194,7 +2211,7 @@ fn an_offline_runner_is_named_and_gets_no_job_until_upgraded() {
         assert!(
             said.contains("runner desk: FAILED")
                 && said.contains("takes no jobs")
-                && said.contains("ratatoskr runner upgrade desk"),
+                && said.contains("drgnx runner upgrade desk"),
             "{said}"
         );
         assert!(said.contains("runner mac: bundle copied"), "{said}");
@@ -2316,7 +2333,7 @@ fn a_build_of_another_commit_than_the_typed_one_is_refused_before_the_hub_stops(
 fn version_dir(b: &saman::Blocking, layout: &Layout, id: &str, age: u64) {
     let dir = layout.version(id);
     eitri::fs::create_dir_all(b, dir.join("bin")).unwrap();
-    eitri::fs::write(b, dir.join("bin/ratatoskr"), id).unwrap();
+    eitri::fs::write(b, dir.join("bin").join(OLD), id).unwrap();
     aged(b, &dir, age);
 }
 
@@ -2442,7 +2459,7 @@ fn clean_lists_then_removes_the_old_debris_once() {
         // the user's own backups of the flat layout: update did not make them, so it never removes them
         let theirs = [
             layout.root.join("ratatoskr.bak-20261101"),
-            layout.root.join("bin/ratatoskr.bak-20261101"),
+            layout.root.join("bin").join(format!("{OLD}.bak-20261101")),
             layout.root.join("bundle/x86_64.bak-20261101"),
         ];
         for p in debris.iter().chain(&theirs) {
@@ -2497,10 +2514,10 @@ fn bundles_follows_a_symlinked_current() {
         let layout = Layout::new(&d.path().join("data"));
         eitri::fs::create_dir_all(b, layout.version("v1").join("bin")).unwrap();
         eitri::fs::create_dir_all(b, layout.version("v1").join("bundle")).unwrap();
-        eitri::fs::write(b, layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
+        eitri::fs::write(b, layout.version("v1").join("bin").join(OLD), "x").unwrap();
         swap(b, &layout, "v1").unwrap();
         // the stable path is a link through `current`: the bundle is the version's, not one beside the link
-        let found = manifest::bundle_set(b, &layout.stable(), "c1", 2).dir;
+        let found = manifest::bundle_set(b, &layout.stable_of(b), "c1", 2).dir;
         assert_eq!(
             found,
             eitri::fs::canonicalize(b, layout.version("v1").join("bundle")).unwrap()
@@ -2524,17 +2541,14 @@ fn a_bundle_of_another_build_is_foreign_to_the_hub() {
             .runner_proto;
         // the hub that runs c1 has its own bundle; one that runs c2, or another runner protocol, has not
         assert_eq!(
-            manifest::bundle_set(b, &layout.stable(), "c1", proto).foreign,
+            manifest::bundle_set(b, &layout.stable_of(b), "c1", proto).foreign,
             None
         );
         for (commit, proto) in [("c2", proto), ("c1", proto + 1)] {
-            let why = manifest::bundle_set(b, &layout.stable(), commit, proto)
+            let why = manifest::bundle_set(b, &layout.stable_of(b), commit, proto)
                 .foreign
                 .unwrap_or_default();
-            assert!(
-                why.contains("run ratatoskr update"),
-                "{commit} {proto}: {why}"
-            );
+            assert!(why.contains("run drgnx update"), "{commit} {proto}: {why}");
         }
     })
     .unwrap();
@@ -2547,15 +2561,21 @@ fn a_hub_started_by_ensure_runs_the_stable_path() {
         let env = env_in(d.path());
         let layout = Layout::new(&paths::data_dir(&env));
         eitri::fs::create_dir_all(b, layout.version("v1").join("bin")).unwrap();
-        eitri::fs::write(b, layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
+        eitri::fs::write(b, layout.version("v1").join("bin").join(OLD), "x").unwrap();
         swap(b, &layout, "v1").unwrap();
         // the supervisor's unit names the stable path, so a swap of `current` is what its restart starts
-        let exe = eitri::fs::canonicalize(b, layout.stable()).unwrap();
-        assert_eq!(holl::supervise::unit_exe(b, &env, &exe), layout.stable());
+        let exe = eitri::fs::canonicalize(b, layout.stable_of(b)).unwrap();
+        assert_eq!(
+            holl::supervise::unit_exe(b, &env, &exe),
+            layout.stable_of(b)
+        );
         // a binary outside the install gets the stable path too, whatever binary asked; only a data folder with no install
         // keeps the path of the binary that runs (a development tree)
-        let dev = d.path().join("target/ratatoskr");
-        assert_eq!(holl::supervise::unit_exe(b, &env, &dev), layout.stable());
+        let dev = d.path().join("target/drgnx");
+        assert_eq!(
+            holl::supervise::unit_exe(b, &env, &dev),
+            layout.stable_of(b)
+        );
         let bare = tempfile::tempdir().unwrap();
         assert_eq!(
             holl::supervise::unit_exe(b, &env_in(bare.path()), &dev),
@@ -2579,7 +2599,7 @@ fn a_fresh_home_gets_a_link_for_every_command_the_build_ships() {
         let b1 = build_with_editor(b, d.path(), "c1", 0, "fine");
         let end = fake.update(b, &fake.from(&b1));
         assert!(matches!(end, UpdateEnd::Done { warnings: 0 }), "{end:?}");
-        for name in ["ratatoskr", "drgnx"] {
+        for name in ["drgnx", "drgnx-editor"] {
             let link = user_bin(d.path()).join(name);
             assert_eq!(
                 eitri::fs::read_link(b, &link).unwrap(),
@@ -2614,7 +2634,7 @@ fn a_file_that_is_not_ours_in_the_bin_folder_is_kept_and_named() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let fake = Fake::new(d.path());
-        let mine = user_bin(d.path()).join("ratatoskr");
+        let mine = user_bin(d.path()).join("drgnx");
         eitri::fs::create_dir_all(b, mine.parent().unwrap()).unwrap();
         eitri::fs::write(b, &mine, "#!/bin/sh\necho mine\n").unwrap();
         let b1 = build_with_editor(b, d.path(), "c1", 0, "fine");
@@ -2628,15 +2648,15 @@ fn a_file_that_is_not_ours_in_the_bin_folder_is_kept_and_named() {
         let said = fake.said();
         let fix = format!(
             "ln -sfn {} {}",
-            layout_bin(&fake, "ratatoskr").display(),
+            layout_bin(&fake, "drgnx").display(),
             mine.display()
         );
         assert!(said.contains(&fix), "{said}");
         assert!(matches!(end, UpdateEnd::Done { warnings: 1 }), "{end:?}");
         // the other command is still linked
-        assert!(eitri::fs::read_link(b, user_bin(d.path()).join("drgnx")).is_ok());
+        assert!(eitri::fs::read_link(b, user_bin(d.path()).join("drgnx-editor")).is_ok());
         // a link to another place is foreign too
-        let other = user_bin(d.path()).join("drgnx");
+        let other = user_bin(d.path()).join("drgnx-editor");
         eitri::fs::remove_file(b, &other).unwrap();
         eitri::fs::symlink(b, "/usr/bin/true", &other).unwrap();
         let b2 = build_with_editor(b, d.path(), "c2", 0, "fine");
@@ -2700,7 +2720,7 @@ fn the_command_links_survive_update_back() {
         );
         assert!(matches!(end, UpdateEnd::Done { .. }), "{end:?}");
         assert_eq!(fake.current_commit(b), "c1");
-        for name in ["ratatoskr", "drgnx"] {
+        for name in ["drgnx", "drgnx-editor"] {
             let link = user_bin(d.path()).join(name);
             assert_eq!(
                 eitri::fs::read_link(b, &link).unwrap(),
@@ -2767,7 +2787,7 @@ fn a_foreign_manifest_is_named() {
     assert_eq!(manifest::foreign_reason(Some(&m("c1", 1)), "c1", 1), None);
     for other in [m("c0", 1), m("c1", 0)] {
         let why = manifest::foreign_reason(Some(&other), "c1", 1).unwrap();
-        assert!(why.contains("run ratatoskr update"), "{why}");
+        assert!(why.contains("run drgnx update"), "{why}");
     }
 }
 
@@ -2934,3 +2954,5 @@ fn store_apply_compacts_a_migrated_file_and_not_a_kept_one() {
     })
     .unwrap();
 }
+
+mod rename;

@@ -9,5 +9,5 @@
 {"do": "send", "conn": "r1", "json": {"t": "disk", "free": 800000000000, "total": 1000000000000, "ours": 2000000000, "round": 1, "items": [{"id": "cache:c1", "kind": "cache", "owner": "p", "machine": "", "bytes": 2000000000, "last_used": 1, "created": 1, "trust": "Private"}], "states": {"cache:c1": {"doomed": {"evict": {"id": "cache:c1", "step": 3, "why": "total", "score": 0.5, "rule": "disk.total"}}}}}}
 {"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/disk", "params": {"name": "r1"}}, "expect": {"id": 1, "result": {"machines": [{"name": "r1", "items": [{"id": "cache:c1"}]}]}}, "within_ms": 10000}
 {"do": "run", "args": ["runner", "disk-why", "r1", "cache:c1"], "expect_code": 0, "expect_stdout": "planned at step 3: disk.total"}
-{"do": "run", "args": ["runner", "disk-why", "r1", "cache:nope"], "expect_code": 1, "expect_stderr": "ratatoskr runner"}
+{"do": "run", "args": ["runner", "disk-why", "r1", "cache:nope"], "expect_code": 1, "expect_stderr": "drgnx runner"}
 {"do": "run", "args": ["runner", "disk-why", "r1"], "expect_code": 2, "expect_stderr": "disk-why NAME ID"}

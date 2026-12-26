@@ -230,7 +230,7 @@ impl VectorsWhy {
                 Part::Builtin => format!("the built-in model did not answer: {error}"),
                 Part::NewerChunks => format!("newer chunks have no vectors: {error}"),
             },
-            VectorsWhy::Rerank(RerankWhy::NotInstalled) => "search.rerank is on, but the reranker is not installed or has no GPU engine (ratatoskr search download)".to_owned(),
+            VectorsWhy::Rerank(RerankWhy::NotInstalled) => "search.rerank is on, but the reranker is not installed or has no GPU engine (drgnx search download)".to_owned(),
             VectorsWhy::Rerank(RerankWhy::Failed(error)) => error.clone(),
             VectorsWhy::CpuFallback { reason } => {
                 format!("the built-in model lost its GPU and runs on the CPU: {reason}")

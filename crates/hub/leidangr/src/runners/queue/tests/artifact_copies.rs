@@ -964,7 +964,7 @@ fn an_input_no_machine_may_make_names_the_consent() {
             );
             assert_eq!(
                 local.class,
-                Class::NeedsUser("ratatoskr jobs allow p build-net mine".into())
+                Class::NeedsUser("drgnx jobs allow p build-net mine".into())
             );
             let builds = q.core(|st| {
                 st.store
@@ -1017,7 +1017,7 @@ fn a_build_that_needs_the_sandbox_is_made_only_where_it_is_granted() {
             assert_eq!(
                 local.class,
                 Class::NeedsUser(format!(
-                    "ratatoskr runner feature {LOCAL} sandbox on --project p"
+                    "drgnx runner feature {LOCAL} sandbox on --project p"
                 ))
             );
             let builds = q.core(|st| {
@@ -1101,12 +1101,12 @@ fn a_base_not_allowed_names_the_allow_command() {
             let w = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
             let digest = digest_of(&key('c'));
             assert!(
-                w.contains(&format!("ratatoskr jobs allow p image {digest}")),
+                w.contains(&format!("drgnx jobs allow p image {digest}")),
                 "{w}"
             );
             assert_eq!(copy_on(&q, 'c', v, "r1"), None, "no pull off the list");
             // and the second way, after the exact one
-            let any = w.find("`ratatoskr jobs allow p image any`");
+            let any = w.find("`drgnx jobs allow p image any`");
             assert!(any.is_some() && w.find(&digest) < any, "{w}");
         })
     })
@@ -1133,7 +1133,7 @@ fn a_plain_job_with_a_digest_not_allowed_names_the_allow_command() {
             q.submit_on_owner(plain("x1"), 101);
             q.tick(101);
             let digest = digest_of(&key('c'));
-            let command = format!("ratatoskr jobs allow p image {digest}");
+            let command = format!("drgnx jobs allow p image {digest}");
             let refusals = match phase(&q, "x1") {
                 Phase::Ended(End {
                     how: How::NoMachine(each),
@@ -1184,7 +1184,7 @@ fn a_job_waiting_on_a_build_held_for_an_allow_names_the_allow_command() {
             q.tick(100);
             q.tick(101);
             let maker = building(&q, 'n', v, "r1");
-            let command = "ratatoskr jobs allow p net crates.io:443";
+            let command = "drgnx jobs allow p net crates.io:443";
             let own = q.row_on_owner(&maker).unwrap().waiting.unwrap_or_default();
             assert!(own.contains(command), "the build's own wait: {own}");
             let w = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
@@ -1220,7 +1220,7 @@ fn a_job_held_for_a_build_that_needs_an_allow_needs_the_user_too() {
             let maker = building(&q, 'n', v, "r1");
             let want = NeedsUser::Allow {
                 entry: "net crates.io:443".into(),
-                command: "ratatoskr jobs allow p net crates.io:443".into(),
+                command: "drgnx jobs allow p net crates.io:443".into(),
             };
             for id in [maker.as_str(), "x1"] {
                 let (q2, id2) = (q.clone(), id.to_string());

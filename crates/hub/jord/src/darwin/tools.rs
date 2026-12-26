@@ -146,7 +146,7 @@ pub fn records_for(
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .ok_or_else(|| {
                     villa::Error::not_found(format!(
-                        "no {pin} on this Mac (`ratatoskr runner check` installs the project's pins)"
+                        "no {pin} on this Mac (`drgnx runner check` installs the project's pins)"
                     ))
                 })
         })

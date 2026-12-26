@@ -34,22 +34,22 @@ const RECORD_KINDS: [&str; 7] = [
 /// A backup, an export or a scrub of a big store takes a while; the hub answers when it is done.
 const LONG: Duration = Duration::from_secs(600);
 
-pub const USAGE: &str = "usage: ratatoskr graph export [--project P --out DIR] [--since TX] [--with activity] [--history] [--json]\n\
-    \x20      ratatoskr graph import DIR [--json]\n\
-    \x20      ratatoskr graph backup [now] [--json]\n\
-    \x20      ratatoskr graph revert --tx N | --entity ID --to-ver V [--cascade] [--json]\n\
-    \x20      ratatoskr graph excise ID|TX [--field F]... --reason R [--rotate-backups] [--transcripts] [--yes] [--json]\n\
-    \x20      ratatoskr graph scrub [--json]\n\
-    \x20      ratatoskr graph grants [list [--who W] | grant WHO WHAT [--access read|edit-user-tasks] [--expires T] | revoke ID] [--json]\n\
-    \x20      ratatoskr graph grants grant --who WHO --where PROJECT|plan:ID|task:ID --what OP... [--until T] [--json]\n\
-    \x20      ratatoskr graph grants edit ID [--what OP...] [--until T|none] [--json]   show WHO [--json]\n\
-    \x20      ratatoskr graph settings [only-user-closes on|off [--project DIR]] [--json]\n\
-    \x20      ratatoskr graph sql 'SELECT …' [--json]\n\
-    \x20      ratatoskr graph compact [--dry-run] [--json]\n\
-    \x20      ratatoskr graph proposed accept|reject TX... [--json]\n\
-    \x20      ratatoskr graph forget --root DIR [--missing] [--path FILE]... [--dry-run] [--yes] [--json]\n\
-    \x20      ratatoskr graph import-records --root DIR [--only specs|plans|ledgers|decisions|deferred|build-board|board] [--path FILE] [--dry-run] [--adopt] [--json]\n\
-    \x20      ratatoskr graph forget-root ROOT [--json]";
+pub const USAGE: &str = "usage: drgnx graph export [--project P --out DIR] [--since TX] [--with activity] [--history] [--json]\n\
+    \x20      drgnx graph import DIR [--json]\n\
+    \x20      drgnx graph backup [now] [--json]\n\
+    \x20      drgnx graph revert --tx N | --entity ID --to-ver V [--cascade] [--json]\n\
+    \x20      drgnx graph excise ID|TX [--field F]... --reason R [--rotate-backups] [--transcripts] [--yes] [--json]\n\
+    \x20      drgnx graph scrub [--json]\n\
+    \x20      drgnx graph grants [list [--who W] | grant WHO WHAT [--access read|edit-user-tasks] [--expires T] | revoke ID] [--json]\n\
+    \x20      drgnx graph grants grant --who WHO --where PROJECT|plan:ID|task:ID --what OP... [--until T] [--json]\n\
+    \x20      drgnx graph grants edit ID [--what OP...] [--until T|none] [--json]   show WHO [--json]\n\
+    \x20      drgnx graph settings [only-user-closes on|off [--project DIR]] [--json]\n\
+    \x20      drgnx graph sql 'SELECT …' [--json]\n\
+    \x20      drgnx graph compact [--dry-run] [--json]\n\
+    \x20      drgnx graph proposed accept|reject TX... [--json]\n\
+    \x20      drgnx graph forget --root DIR [--missing] [--path FILE]... [--dry-run] [--yes] [--json]\n\
+    \x20      drgnx graph import-records --root DIR [--only specs|plans|ledgers|decisions|deferred|build-board|board] [--path FILE] [--dry-run] [--adopt] [--json]\n\
+    \x20      drgnx graph forget-root ROOT [--json]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct GraphCommand {
@@ -858,7 +858,7 @@ fn forget_run(b: &saman::Blocking, env: &Env, cmd: &GraphCommand) -> i32 {
     let (_, listing) = match cmd.request(&cwd, 0.0) {
         Ok(r) => r,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("drgnx graph: {e}"));
             return 2;
         }
     };
@@ -869,7 +869,7 @@ fn forget_run(b: &saman::Blocking, env: &Env, cmd: &GraphCommand) -> i32 {
     let mut client = match Client::user(b, env, Duration::from_secs(5)) {
         Ok(c) => c,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("drgnx graph: {e}"));
             return 1;
         }
     };
@@ -878,7 +878,7 @@ fn forget_run(b: &saman::Blocking, env: &Env, cmd: &GraphCommand) -> i32 {
     let mut rows = match client.call("graph/sql", listing.clone(), LONG) {
         Ok(a) => a,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("drgnx graph: {e}"));
             return 1;
         }
     };
@@ -887,7 +887,7 @@ fn forget_run(b: &saman::Blocking, env: &Env, cmd: &GraphCommand) -> i32 {
         let page = match client.call("graph/sql", listing.clone(), LONG) {
             Ok(a) => a,
             Err(e) => {
-                annall::err_line(&format!("ratatoskr graph: {e}"));
+                annall::err_line(&format!("drgnx graph: {e}"));
                 return 1;
             }
         };
@@ -931,7 +931,7 @@ fn forget_run(b: &saman::Blocking, env: &Env, cmd: &GraphCommand) -> i32 {
         Confirm::Go => {}
         Confirm::Refuse => {
             annall::err_line(
-                "ratatoskr graph forget: it retires what these files held; run it in a terminal to confirm, or pass --yes",
+                "drgnx graph forget: it retires what these files held; run it in a terminal to confirm, or pass --yes",
             );
             return 2;
         }
@@ -956,7 +956,7 @@ fn forget_run(b: &saman::Blocking, env: &Env, cmd: &GraphCommand) -> i32 {
                 code |= i32::from(!ok);
             }
             Err(e) => {
-                annall::err_line(&format!("ratatoskr graph: {e}"));
+                annall::err_line(&format!("drgnx graph: {e}"));
                 return 1;
             }
         }
@@ -1224,7 +1224,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: GraphCommand) -> i32 {
     let cwd = match std::env::current_dir() {
         Ok(c) => c,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr graph: no working directory: {e}"));
+            annall::err_line(&format!("drgnx graph: no working directory: {e}"));
             return 1;
         }
     };
@@ -1235,7 +1235,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: GraphCommand) -> i32 {
     let (method, params) = match cmd.request(&cwd, now) {
         Ok(r) => r,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("drgnx graph: {e}"));
             return 2;
         }
     };
@@ -1251,7 +1251,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: GraphCommand) -> i32 {
             Confirm::Go => {}
             Confirm::Refuse => {
                 annall::err_line(
-                    "ratatoskr graph excise: it cannot be undone; run it in a terminal to confirm, or pass --yes",
+                    "drgnx graph excise: it cannot be undone; run it in a terminal to confirm, or pass --yes",
                 );
                 return 2;
             }
@@ -1283,7 +1283,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: GraphCommand) -> i32 {
             i32::from(!ok)
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr graph: {e}"));
+            annall::err_line(&format!("drgnx graph: {e}"));
             1
         }
     }

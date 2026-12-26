@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::graph::{CharId, Frontier, Graph, Lv};
-use super::state::{BASE_SPAN, Cid, Prep, STEP, State};
+use super::state::{BASE_SPAN, Cid, Prep, State};
 
 /// An op moved to the position it has in the effect version (the text of `from` plus the ops before it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,8 +41,6 @@ pub struct Stats {
     pub states: u64,
     /// How many events were applied to the state.
     pub applied: u64,
-    /// How many times all the order keys were spread again.
-    pub respreads: u64,
     /// How many retreats and advances of one event the merge made, to move the prepare version between events.
     pub moved: u64,
 }
@@ -74,17 +72,17 @@ struct Merge<'g> {
 }
 
 impl<'g> Merge<'g> {
-    /// A merge that starts at the version `v`; `cap` is the largest step of an order key.
-    fn new(g: &'g Graph, v: &[usize], cap: u64) -> Merge<'g> {
-        Merge {
+    /// A merge that starts at the version `v`.
+    fn new(g: &'g Graph, v: &[usize]) -> villa::Result<Merge<'g>> {
+        Ok(Merge {
             g,
-            st: State::new(!v.is_empty(), cap),
+            st: State::new(!v.is_empty())?,
             vp: v.to_vec(),
             targets: BTreeMap::new(),
             out: Vec::new(),
             applied: 0,
             moved: 0,
-        }
+        })
     }
 
     /// Applies the events of `set` (ascending nodes), down one branch at a time.
@@ -238,23 +236,22 @@ impl Graph {
         to: &Frontier,
         from_len: usize,
     ) -> villa::Result<(Vec<XfOp>, Stats)> {
-        self.transform_with_key_step(from, to, from_len, STEP)
+        self.merge_with_state(from, to, from_len)
+            .map(|(ops, stats, _)| (ops, stats))
     }
 
-    /// `transform_with_stats` with a smaller largest step for the order keys (for the tests: a step of 1 fills the gaps
-    /// between the keys at once, so that the keys are spread again often, and the property tests meet that path).
-    pub fn transform_with_key_step(
+    /// The merge of `transform`, which also returns its state (none for a history with no concurrency).
+    pub(super) fn merge_with_state(
         &self,
         from: &Frontier,
         to: &Frontier,
         from_len: usize,
-        step: u64,
-    ) -> villa::Result<(Vec<XfOp>, Stats)> {
+    ) -> villa::Result<(Vec<XfOp>, Stats, Option<State>)> {
         let a = self.nodes_of(from)?;
         let b = self.nodes_of(to)?;
         let w = self.window(&a, &b, &BTreeSet::new())?;
         if w.only_b.is_empty() {
-            return Ok((Vec::new(), Stats::default()));
+            return Ok((Vec::new(), Stats::default(), None));
         }
         if w.only_a.is_empty() && self.is_chain(&w.only_b, &a) {
             let mut len = from_len;
@@ -284,9 +281,9 @@ impl Graph {
                     });
                 }
             }
-            return Ok((ops, Stats::default()));
+            return Ok((ops, Stats::default(), None));
         }
-        let mut m = Merge::new(self, &w.v, step);
+        let mut m = Merge::new(self, &w.v)?;
         m.apply_set(&w.shared, false)?;
         m.apply_set(&w.only_a, false)?;
         // The start text is a placeholder of BASE_SPAN chars. Its real length is what `from_len` leaves after the
@@ -311,10 +308,9 @@ impl Graph {
         let stats = Stats {
             states: 1,
             applied: m.applied,
-            respreads: m.st.respreads,
             moved: m.moved,
         };
-        Ok((m.out, stats))
+        Ok((m.out, stats, Some(m.st)))
     }
 
     /// Where each char is in the text at `at`. The merge starts before the events of the chars, runs over all the
@@ -339,7 +335,7 @@ impl Graph {
         b.dedup();
         let forbid: BTreeSet<usize> = b.iter().copied().collect();
         let w = self.window(&a, &b, &forbid)?;
-        let mut m = Merge::new(self, &w.v, STEP);
+        let mut m = Merge::new(self, &w.v)?;
         m.apply_set(&w.shared, false)?;
         m.apply_set(&w.only_a, false)?;
         let mut out = Vec::with_capacity(ids.len());

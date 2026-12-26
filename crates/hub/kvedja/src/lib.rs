@@ -32,6 +32,7 @@ pub mod outside_cli;
 pub mod packs_cli;
 pub mod plugins_cli;
 pub mod recording_cli;
+pub mod route;
 pub mod run;
 pub mod runner_cli;
 pub mod search_cli;

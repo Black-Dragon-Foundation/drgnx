@@ -311,7 +311,7 @@ pub fn run_plan(b: &saman::Blocking, env: &Env, json: bool) -> i32 {
             exit_code(&plan)
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr store plan: {e}"));
+            annall::err_line(&format!("drgnx store plan: {e}"));
             1
         }
     }
@@ -397,7 +397,7 @@ pub fn run_apply(b: &saman::Blocking, env: &Env, accept_loss: bool, json: bool) 
             0
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr store apply: {e}"));
+            annall::err_line(&format!("drgnx store apply: {e}"));
             1
         }
     }

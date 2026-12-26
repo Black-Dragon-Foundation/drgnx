@@ -1,5 +1,5 @@
 name = "forseti-no-par-peak-when-core-bound"
 start = "bb17ef2fa1d0c234af134664d42377131ca80c86"
 brief = "The test `a_pass_bound_by_its_cores_gives_no_par_peak` in forseti fails. Fix the code so it passes. Do not change the test."
-check = "ratatoskr jobs check . nextest='test(=a_pass_bound_by_its_cores_gives_no_par_peak)'"
+check = "drgnx jobs check . nextest='test(=a_pass_bound_by_its_cores_gives_no_par_peak)'"
 allowed = ["crates/hub/forseti/src/"]

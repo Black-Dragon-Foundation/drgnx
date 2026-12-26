@@ -104,7 +104,7 @@ Then give the spec to the user with a list of the decisions that you made.
 Nothing gets built until the user approves the spec. Building includes product code, scaffolds, new dependencies, new
 projects, and the build skill. Reading and research are not building.
 
-Ask the user to approve the spec with `ratatoskr task approve TASK spec` (TASK is the task's id). Then the hub records
+Ask the user to approve the spec with `drgnx task approve TASK spec` (TASK is the task's id). Then the hub records
 the gate `spec_approved` and moves the task on to its plan by itself. No agent can approve: do not record the approval
 yourself, and do not change the spec's status to say that the user approved it. Call `work op=next`: the next skill is
 `drgnx-plan`.

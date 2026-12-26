@@ -136,7 +136,7 @@ fn the_search_comes_back_with_its_projects_after_its_process_ends() {
         assert!(status["result"]["pid"].is_number(), "{status}");
 
         // a command has nobody to ask it again: it waits for the search
-        let asked = holl::proc::Command::new(env!("CARGO_BIN_EXE_ratatoskr"))
+        let asked = holl::proc::Command::new(env!("CARGO_BIN_EXE_drgnx"))
             .args(["search", "symbols"])
             .arg(&proj)
             .arg("quokka_dig")
@@ -195,7 +195,7 @@ fn the_user_starts_a_search_that_is_down_again() {
         let a = symbols(&mut asks, &proj, "quokka_dig");
         assert_eq!(a["error"]["code"], "unavailable", "{a}");
         let said = a["error"]["message"].as_str().unwrap_or_default();
-        assert!(said.contains("ratatoskr services restart index"), "{a}");
+        assert!(said.contains("drgnx services restart index"), "{a}");
 
         let done = asks.call("services/restart", json!({"service": "index"}));
         assert!(done.get("error").is_none(), "{done}");

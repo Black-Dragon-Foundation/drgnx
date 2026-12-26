@@ -27,7 +27,7 @@ pollster.workspace = true
 # the UI thread's wait on a descriptor (`ui::wait_readable`)
 rustix = { workspace = true, features = ["event"] }
 
-# `Handle::task_dump` (`ratatoskr debug stacks`). Linux only: tokio refuses the feature elsewhere, and the cfg
+# `Handle::task_dump` (`drgnx debug stacks`). Linux only: tokio refuses the feature elsewhere, and the cfg
 # `tokio_unstable` that makes `runtime::Handle::dump` exist is set for Linux builds by `.cargo/config.toml`. The feature
 # brings tokio's `backtrace` dependency.
 [target.'cfg(target_os = "linux")'.dependencies]

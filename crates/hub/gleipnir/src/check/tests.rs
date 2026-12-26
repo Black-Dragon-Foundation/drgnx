@@ -209,7 +209,7 @@ fn explain_table() {
     // anything else: the first stderr line
     let (reason, fix) = why(Some("\n  boom: nothing known\nsecond"), &healthy());
     assert_eq!(reason, "the sandbox cannot start here: boom: nothing known");
-    assert!(fix.unwrap().contains("ratatoskr sandbox check --json"));
+    assert!(fix.unwrap().contains("drgnx sandbox check --json"));
     assert_eq!(
         why(None, &healthy()).0,
         "the sandbox cannot start here: no message"

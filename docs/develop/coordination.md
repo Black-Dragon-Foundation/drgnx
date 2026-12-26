@@ -360,14 +360,14 @@ A tool's errors are `isError` results.
 ### How an agent reaches the tools
 
 Every agent session the hub starts gets the coordination tools in ACP's `mcpServers` as Ratatoskr's bridge:
-`<data>/bin/ratatoskr mcp-bridge --socket PATH`, with an empty environment. An agent under bwrap does not see the data
+`<data>/bin/drgnx mcp-bridge --socket PATH`, with an empty environment. An agent under bwrap does not see the data
 folder, so its command is `/run/gleipnir/helper`: the hub's own program, which bwrap always binds read-only
 (`agents::session::bridge_program`). PATH is the `mcp.sock` of a session the
 hub minted for it (`mcp/session`, called by the hub's own session start just before `session/new` or `session/load`):
 the socket is the identity, and it names the session's **id** (`s-…` — a name like "claude · drgnx" repeats across hubs
 and editors), its job and task. A session's end closes the socket (`mcp/session-close`). When the
 session cannot be made the agent starts without the coordination tools and says why in its transcript. An agent
-outside drgnx runs `ratatoskr mcp-bridge --outside --kind KIND` (`drgnx coord mcp --kind KIND` execs it) and gets an
+outside drgnx runs `drgnx mcp-bridge --outside --kind KIND` (`drgnx coord mcp --kind KIND` execs it) and gets an
 identity of its own (below). Messages are addressed to a session's id (or its name).
 
 | Tool | Does |
@@ -420,7 +420,7 @@ never from an argument or an environment variable:
 - **A job agent's row is the hub's.** The runner registers it (kind `job`: cwd and worktree the task folder, branch,
   base). For an agent with such a row, `hello` changes nothing of it, runs no git and answers the hub's cwd, worktree
   and base; `work op=report_edit` resolves paths against that row; the Work space keeps showing the task folder's edits.
-- **Agents outside drgnx** connect through `ratatoskr mcp-bridge --outside --kind KIND` (KIND a short lower-case name:
+- **Agents outside drgnx** connect through `drgnx mcp-bridge --outside --kind KIND` (KIND a short lower-case name:
   `claude`, `codex`, `zed`…) and speak as `ext:KIND:PID-HASH`. PID is the agent's process: the bridge's parent. HASH is
   6 hex digits of a SHA-1 of that process's start time, to the second, so a pid used again by another process later is
   another agent. Both are read when the bridge attaches (`mcp/attach`).
@@ -442,7 +442,7 @@ the user (below), also plans, specs and decision records in its project, as the 
   `report_submit ends a drgnx job's task: …`. Jobs are started by the user and run by drgnx's own agents.
 - Unbound, `work op=job_claim`, `work op=job_update`, `work op=job_complete`, `work op=plan`, `work op=plan_write`, `work op=records`, `work op=records_write` and
   `work op=decide` answer `T needs the user's
-  binding for KIND agents in this folder (ratatoskr outside bind --kind KIND --root DIR --role worker); until then
+  binding for KIND agents in this folder (drgnx outside bind --kind KIND --root DIR --role worker); until then
   report with work op=report_edit and work op=note` (`norn::identity::outside_refusal`; DIR is the bridge's folder).
 - `escalate` answers `ask the user with work op=ask`.
 - `work op=send` counts against the same limit as the reports.
@@ -451,7 +451,7 @@ the user (below), also plans, specs and decision records in its project, as the 
   environment. `work op=agents` and recipient lookup ignore a leaked job too.
 
 **Binding an outside agent** (`norn::bindings`, `stjorn/src/outside.rs`). An outside agent's rights come
-only from the user's binding: `ratatoskr outside bind --kind KIND --root DIR --role manager|worker|chat` (the
+only from the user's binding: `drgnx outside bind --kind KIND --root DIR --role manager|worker|chat` (the
 methods `outside/bind`, `outside/unbind`, `outside/bindings`, user class only; their handlers refuse any other
 caller too, because the tools' `Hub::exec` checks no registry class). DIR is resolved to its project's top-level (a
 linked worktree's main repository, `norn::project::resolve`); `/`, the home folder and a folder in no repository are
@@ -583,7 +583,7 @@ closed at once, and it has no terminal. It is killed after 3 seconds, and its an
 anything.
 
 **The command** an outside agent's MCP config holds is `<checkout>/bin/drgnx coord mcp --kind KIND` (stdio), which
-execs `ratatoskr mcp-bridge --outside --kind KIND`.
+execs `drgnx mcp-bridge --outside --kind KIND`.
 
 ### The tools in Ratatoskr (`crates/hub/norn/src/tools`)
 
@@ -823,7 +823,7 @@ reviewer's, and for an agent of a task already in review whose turn went on), so
 the task back; the job's data also keeps, per task, how often its agent ended and was nudged (cleared on review and on
 retry) and when a task in review began to wait for its agent's turn to end (after 600 seconds, a `stalled` card), so a
 hub restart does not reset them; `fallback` events carry job, task, agent, from, to, why, and the successor's handover
-names the decision log's version. `bin/drgnx job` (`ratatoskr job`, `job_cli.rs`: one call each, text from `format_job`
+names the decision log's version. `bin/drgnx job` (`drgnx job`, `job_cli.rs`: one call each, text from `format_job`
 or the answer with `--json`) and the Plan Job commands use the hub's `job/*` methods (`--budget` must be a number, else
 exit 2). A proposal with a budget lists in its data the profiles of its routes whose gateway chain has a provider
 without a `price`, and warns (the proposal card, `warnings` in the summary): the gateway cannot count what they spend.
@@ -979,7 +979,7 @@ reuses a live one, and `agents/stop` and `agents/kill` close it. Test builds run
   outside its own task): it becomes `current`, the decision it replaces becomes `replaced`, the log version moves and one
   event says so. It is the user's act; no tool of an agent calls it. The door is the wire method `decisions/accept`
   (class `user`; `stjorn::runner::effects::decision_accept`, which refuses a decision that is not proposed with
-  `invalid-params`) and the CLI `ratatoskr decision accept N`.
+  `invalid-params`) and the CLI `drgnx decision accept N`.
 - **Withdrawing.** `decisions::withdraw` sets a decision `withdrawn` and `notes::withdraw` a finding; both move the
   decision log's version and write one event, so `held_check` holds every reader at its next write and
   `decisions_since` reports the decision. A note with no status is live. `work::conclusions::after(session, seq)`

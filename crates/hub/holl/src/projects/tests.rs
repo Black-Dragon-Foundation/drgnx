@@ -512,7 +512,7 @@ fn the_text_of_a_search_that_is_down_names_the_action() {
         ClosedWhy::IndexDown.to_string(),
         Refused::IndexDown.to_string(),
     ] {
-        assert!(text.contains("ratatoskr services restart index"), "{text}");
+        assert!(text.contains("drgnx services restart index"), "{text}");
     }
 }
 

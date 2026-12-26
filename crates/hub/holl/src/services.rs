@@ -1164,7 +1164,7 @@ fn wire_state(state: &ChildState<Refusal>) -> ServiceState {
 
 /// How the user starts the service NAME again.
 fn restart_action(name: &str) -> String {
-    format!("`ratatoskr services restart {name}`")
+    format!("`drgnx services restart {name}`")
 }
 
 /// The notice of a down CHILD of the supervisor whose standard TEXT says it stays down until the hub restarts: a

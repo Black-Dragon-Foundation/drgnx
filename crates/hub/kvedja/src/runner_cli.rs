@@ -893,7 +893,7 @@ fn watch_line(link: &Value) -> Option<String> {
 pub fn format_list_at(list: &Value, now: u64) -> String {
     let runners = list["runners"].as_array().cloned().unwrap_or_default();
     if runners.is_empty() {
-        return "no runners: ratatoskr runner add HOST --trust mine\n".into();
+        return "no runners: drgnx runner add HOST --trust mine\n".into();
     }
     let mut out = String::new();
     for r in &runners {
@@ -981,7 +981,7 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
         }
         if let Some(by) = r["paused_by"].as_str() {
             let text = format!(
-                "paused by {by}: no new job (ratatoskr runner resume {})",
+                "paused by {by}: no new job (drgnx runner resume {})",
                 r["name"].as_str().unwrap_or("")
             );
             for l in wrap(&text, 2) {
@@ -991,7 +991,7 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
         }
         if let Some(why) = r["stale_bundle"].as_str() {
             let text = format!(
-                "old bundle: {why} (ratatoskr runner upgrade {})",
+                "old bundle: {why} (drgnx runner upgrade {})",
                 r["name"].as_str().unwrap_or("")
             );
             for l in wrap(&text, 2) {
@@ -1465,7 +1465,7 @@ fn top(b: &saman::Blocking, env: &Env, name: Option<String>, every_ms: u64) -> i
         return hub;
     }
     let fail = |e: villa::Error| {
-        annall::err_line(&format!("ratatoskr runner: {e}"));
+        annall::err_line(&format!("drgnx runner: {e}"));
         1
     };
     let mut c = match Client::user(b, env, Duration::from_secs(5)) {
@@ -1580,7 +1580,7 @@ fn confirm_host_key(b: &saman::Blocking, env: &Env, params: &mut Value) -> Optio
         })
         .collect();
     let mut typed = format!(
-        "ratatoskr runner add {host} --trust {}",
+        "drgnx runner add {host} --trust {}",
         params["trust"].as_str()?
     );
     for (k, flag) in [
@@ -1781,7 +1781,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
             0
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr runner: {e}"));
+            annall::err_line(&format!("drgnx runner: {e}"));
             1
         }
     }
@@ -1801,7 +1801,7 @@ fn reclaim_answer(b: &saman::Blocking, env: &Env, asked: &Value, a: &Value) -> i
         match reclaim_pages(a, &mut next) {
             Ok(got) => got,
             Err(e) => {
-                annall::err_line(&format!("ratatoskr runner: {e}"));
+                annall::err_line(&format!("drgnx runner: {e}"));
                 return 1;
             }
         }
@@ -1818,7 +1818,7 @@ fn reclaim_answer(b: &saman::Blocking, env: &Env, asked: &Value, a: &Value) -> i
     };
     if (ids.len() as u64) < total {
         annall::err_line(&format!(
-            "ratatoskr runner: {total} item(s) {}; the first {} are listed",
+            "drgnx runner: {total} item(s) {}; the first {} are listed",
             if dry {
                 "in the plan"
             } else {
@@ -2435,7 +2435,7 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
             flat.contains(
-                "old bundle: the hub's bundle was not copied: disk full (ratatoskr runner upgrade desktop)"
+                "old bundle: the hub's bundle was not copied: disk full (drgnx runner upgrade desktop)"
             ),
             "{text}"
         );
@@ -2469,7 +2469,7 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         let text = format_list(&json!({"runners": [r]}));
         let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            flat.contains("paused by user: no new job (ratatoskr runner resume desktop)"),
+            flat.contains("paused by user: no new job (drgnx runner resume desktop)"),
             "{text}"
         );
         let none = format_list(&json!({"runners": [runner("desktop", "ready")]}));
@@ -2941,7 +2941,7 @@ job   a3f              1.0     1024      2.5
             ("ssh-ed25519".to_string(), "SHA256:aaa".to_string()),
             ("ssh-rsa".to_string(), "SHA256:bbb".to_string()),
         ];
-        let text = unconfirmed_text("desk", &keys, "ratatoskr runner add desk --trust mine");
+        let text = unconfirmed_text("desk", &keys, "drgnx runner add desk --trust mine");
         assert!(
             text.contains("desk") && text.contains("not known"),
             "{text}"
@@ -2949,9 +2949,7 @@ job   a3f              1.0     1024      2.5
         assert!(text.contains("ssh-ed25519 SHA256:aaa"), "{text}");
         assert!(text.contains("ssh-rsa SHA256:bbb"), "{text}");
         assert!(
-            text.contains(
-                "ratatoskr runner add desk --trust mine --pin SHA256:aaa --pin SHA256:bbb"
-            ),
+            text.contains("drgnx runner add desk --trust mine --pin SHA256:aaa --pin SHA256:bbb"),
             "{text}"
         );
         for l in text.lines() {

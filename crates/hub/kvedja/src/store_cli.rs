@@ -113,7 +113,7 @@ fn locate(env: &Env, name: &str) -> Result<(&'static urdr::Schema, PathBuf), Str
 
 /// An error line on stderr and exit 1.
 fn failed(text: &str) -> i32 {
-    annall::err_line(&format!("ratatoskr: {text}"));
+    annall::err_line(&format!("drgnx: {text}"));
     1
 }
 
@@ -123,7 +123,7 @@ fn agreed(yes: bool, terminal: bool, question: &str) -> bool {
     match confirm(yes, terminal) {
         Confirm::Go => true,
         Confirm::Refuse => {
-            annall::err_line("ratatoskr: not a terminal to ask; run it with --yes");
+            annall::err_line("drgnx: not a terminal to ask; run it with --yes");
             false
         }
         Confirm::Ask => ask(
@@ -139,7 +139,7 @@ fn agreed(yes: bool, terminal: bool, question: &str) -> bool {
 /// returned value drops.
 fn hold_hub_lock(b: &saman::Blocking, env: &Env, what: &str) -> Result<crate::lock::Lock, String> {
     crate::lock::hold(b, env).map_err(|e| match e {
-        crate::lock::HoldError::Held => format!("a hub runs: `ratatoskr stop` first, then {what}"),
+        crate::lock::HoldError::Held => format!("a hub runs: `drgnx stop` first, then {what}"),
         e => format!("cannot tell whether a hub runs: {e}"),
     })
 }
@@ -694,7 +694,7 @@ mod tests {
 
             let hub = crate::lock::acquire(b, &lock_dir(b, &env)).expect("the lock of a hub");
             let why = hold_hub_lock(b, &env, "change jobs.db").map(|_| ()).unwrap_err();
-            assert!(why.contains("`ratatoskr stop` first"), "{why}");
+            assert!(why.contains("`drgnx stop` first"), "{why}");
             assert_eq!(run_with(b, &env, &restore, false), 1, "a hub runs");
             assert!(!eitri::fs::present(b, &live), "nothing is written");
             assert!(eitri::fs::present(b, beside(&live)), "nothing is removed");

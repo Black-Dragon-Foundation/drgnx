@@ -99,7 +99,7 @@ pub fn run_client(
         Command::Eval(args) => match eval::run(b2, &env(), args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                annall::err_line(&format!("ratatoskr: {e}"));
+                annall::err_line(&format!("drgnx: {e}"));
                 ExitCode::from(Exit::Usage as u8)
             }
         },

@@ -102,8 +102,8 @@ pub(super) fn load_blocking(
 /// no path of it.
 pub(super) fn build_hint(arch: Option<&str>) -> String {
     match arch {
-        Some(arch) => format!("build the runner bundle for {arch}, then `ratatoskr update`"),
-        None => "build the runner bundle again, then `ratatoskr update`".into(),
+        Some(arch) => format!("build the runner bundle for {arch}, then `drgnx update`"),
+        None => "build the runner bundle again, then `drgnx update`".into(),
     }
 }
 
@@ -205,7 +205,7 @@ mod tests {
             unreadable(std::path::Path::new("/b"), "sleipnir", &"gone"),
         ];
         for t in texts {
-            assert!(t.contains("`ratatoskr update`"), "{t}");
+            assert!(t.contains("`drgnx update`"), "{t}");
             assert!(!t.contains("xtask/") && !t.contains(".sh"), "{t}");
         }
         assert!(build_hint(Some("aarch64")).contains("aarch64"));

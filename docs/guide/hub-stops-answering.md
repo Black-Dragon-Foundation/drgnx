@@ -1,15 +1,15 @@
 # When the hub stops answering
 
-If `ratatoskr status` or any other command hangs or times out, the hub may be stuck. Do not kill it first. Ask it for its
+If `drgnx status` or any other command hangs or times out, the hub may be stuck. Do not kill it first. Ask it for its
 state, then decide.
 
 ## Ask the hub for its state
 
 The hub has a control socket that a thread of its own serves. It answers when the rest of the hub is stuck.
-`ratatoskr status` asks it first: when a core part of the hub has stopped, the command prints the parts and exits
+`drgnx status` asks it first: when a core part of the hub has stopped, the command prints the parts and exits
 with 1. When only a service of the hub stands still (a database, the runners queue, a child process), the hub goes on:
 `status` lists it as `degraded` until it moves again, the hub writes one dump and shows one notice, and a restart is
-not forced. `ratatoskr restart` and `ratatoskr stop` use the control socket first too. If the hub stalls, systemd restarts it after 60
+not forced. `drgnx restart` and `drgnx stop` use the control socket first too. If the hub stalls, systemd restarts it after 60
 seconds without a sign of life, and writes the dump first; after three such restarts in one hour the hub only dumps and
 tells. An outside agent can call the MCP tool `hub` with `op` `status` or `stacks` the same way. A stop that does not end in
 10 seconds is forced: the stores drain for at most 5 seconds and the hub's process groups end.
@@ -17,7 +17,7 @@ tells. An outside agent can call the MCP tool `hub` with `op` `status` or `stack
 Run:
 
 ```
-ratatoskr debug stacks
+drgnx debug stacks
 ```
 
 The command asks the control socket for the dump. If the socket does not answer, it finds the running hub, checks that
@@ -33,7 +33,7 @@ hub pid 4242: its state is in <log folder>/stacks-<time>.txt
 The file is plain text. Read it, and send it with a bug report: it holds no secret.
 
 If the command prints that no new file came, the hub does not run a thread of its own for the signal (a hub from before
-this command, or one that is stopped by the system). Then stop it with `ratatoskr stop`, or as the last step, with
+this command, or one that is stopped by the system). Then stop it with `drgnx stop`, or as the last step, with
 `kill` on the pid in the hub lock.
 
 ## What the file holds
@@ -66,7 +66,7 @@ tells you.
 The hub keeps some programs as children: the runner of your own machine, the search engine, the embedding worker and
 the parse workers. If one of them stops by itself, the hub starts it again after a short wait. If it stops 4 times
 inside 60 seconds, the hub gives up on it until the hub restarts. You see one notice, `child-down:NAME`, and one line
-in the hub's log. Search then answers with the reason, and the runner `local` takes no jobs. Run `ratatoskr restart` to
+in the hub's log. Search then answers with the reason, and the runner `local` takes no jobs. Run `drgnx restart` to
 give the child its restarts again. A search engine that stops after its idle time is not a crash and does not count.
 
 ## Notes

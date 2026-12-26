@@ -454,11 +454,11 @@ mod tests {
             Service::Runners,
             ServiceState::Down,
             true,
-            Some("ratatoskr jobs"),
+            Some("drgnx jobs"),
         );
         assert_eq!(
             e.message,
-            "The link to the runners service ended with this call in flight: its outcome is not known. `ratatoskr jobs` shows it."
+            "The link to the runners service ended with this call in flight: its outcome is not known. `drgnx jobs` shows it."
         );
         assert_eq!(e.data.as_deref().map(|d| &d["sent"]), Some(&json!(true)));
     }

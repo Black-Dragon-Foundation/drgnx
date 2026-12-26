@@ -841,7 +841,7 @@ fn the_user_starts_a_down_service_again_and_its_ends_count_from_zero() {
             .why
             .clone()
             .unwrap_or_default();
-        assert!(why.contains("ratatoskr services restart index"), "{why}");
+        assert!(why.contains("drgnx services restart index"), "{why}");
         assert!(r.services.restart(Service::Index));
         let (_probe, end) = r.start().await;
         r.until("running", |r| r.state() == ServiceState::Running)
@@ -880,7 +880,7 @@ fn the_notice_of_a_down_service_names_the_restart() {
     let text = "it stays down until the hub restarts";
     assert_eq!(
         down_notice("service:index", text),
-        "service:index: it stays down until `ratatoskr services restart index`"
+        "service:index: it stays down until `drgnx services restart index`"
     );
     assert_eq!(down_notice("runners", text), format!("runners: {text}"));
 }

@@ -123,7 +123,7 @@ fn a_binary_that_was_never_stamped_says_unknown() {
 fn the_command_writes_a_copy_and_refuses_a_file_without_the_block() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let src = d.path().join("ratatoskr");
+        let src = d.path().join("drgnx");
         let dst = d.path().join("stamped");
         eitri::fs::write(b, &src, image()).unwrap();
         assert_eq!(run(b, &src, &dst, "abc", "42", "/w"), 0);

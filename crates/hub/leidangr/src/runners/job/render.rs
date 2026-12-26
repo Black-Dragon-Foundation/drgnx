@@ -38,7 +38,7 @@ pub fn refusal(r: &Refusal) -> String {
 /// EACH machine's refusal, joined; `no machine is known` without any.
 pub fn machines(each: &[Refusal]) -> String {
     if each.is_empty() {
-        return "no machine is known (`ratatoskr runner add HOST`)".into();
+        return "no machine is known (`drgnx runner add HOST`)".into();
     }
     each.iter().map(refusal).collect::<Vec<_>>().join("; ")
 }

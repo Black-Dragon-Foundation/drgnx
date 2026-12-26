@@ -1,12 +1,36 @@
 //! The install's layout and its two links (design §6.1): `versions/<id>/`, `current`, `previous` and the stable
-//! `bin/ratatoskr`. A link is made beside the old one and renamed over it, so a reader finds one version or the other.
+//! `bin/drgnx`. A link is made beside the old one and renamed over it, so a reader finds one version or the other.
 
 use std::path::{Path, PathBuf};
+
+use super::manifest::Manifest;
 
 /// The folders of one install, under the data folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
     pub root: PathBuf,
+}
+
+/// The hub's program in a version from before the rename, and in a version of today.
+pub const OLD_PROGRAM: &str = "ratatoskr";
+pub const PROGRAM: &str = "drgnx";
+
+/// The name of the hub's program in the version that MANIFEST names. A version from before the rename can hold
+/// `bin/drgnx` as its editor, so the old program's file decides.
+pub fn program_in(manifest: &Manifest) -> &'static str {
+    if manifest
+        .sha256
+        .contains_key(&Path::new("bin").join(OLD_PROGRAM))
+    {
+        OLD_PROGRAM
+    } else {
+        PROGRAM
+    }
+}
+
+/// The name of the hub's program in version ID. A version with no readable manifest is one from before the rename.
+pub fn program_of(b: &saman::Blocking, layout: &Layout, id: &str) -> &'static str {
+    Manifest::read(b, &layout.version(id)).map_or(OLD_PROGRAM, |m| program_in(&m))
 }
 
 /// The name of a version's folder.
@@ -62,9 +86,18 @@ impl Layout {
         self.root.join("previous")
     }
 
-    /// The path that the user, the supervisor and the editor run.
+    /// The path of the program of a version of today.
     pub fn stable(&self) -> PathBuf {
-        self.root.join("bin").join("ratatoskr")
+        self.root.join("bin").join(PROGRAM)
+    }
+
+    /// The path that the user, the supervisor and the editor run: the stable path of the program of the version that
+    /// `current` names.
+    pub fn stable_of(&self, b: &saman::Blocking) -> PathBuf {
+        let name = self
+            .current_id(b)
+            .map_or(PROGRAM, |id| program_of(b, self, &id));
+        self.root.join("bin").join(name)
     }
 
     pub fn backup_root(&self) -> PathBuf {
@@ -141,14 +174,34 @@ pub fn swap(b: &saman::Blocking, layout: &Layout, id: &str) -> villa::Result<()>
             &format!("../current/bin/{name}"),
         )?;
     }
+    drop_links(b, layout, id)
+}
+
+/// The stable paths of commands that version ID does not ship taken out: a link through `current`, as [`swap`] makes
+/// it, is one of ours.
+fn drop_links(b: &saman::Blocking, layout: &Layout, id: &str) -> villa::Result<()> {
+    let commands = commands_of(b, layout, id);
+    let bin = layout.root.join("bin");
+    let entries = eitri::fs::read_dir(b, &bin)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", bin.display())))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ours = Path::new("../current/bin").join(&name);
+        if !commands.contains(&name)
+            && eitri::fs::read_link(b, entry.path()).is_ok_and(|to| to == ours)
+        {
+            eitri::fs::remove_file(b, entry.path())
+                .map_err(|e| villa::Error::io(format!("{}: {e}", entry.path().display())))?;
+        }
+    }
     Ok(())
 }
 
-/// The commands version ID ships: the files its manifest lists directly under `bin/`. A version with no readable
-/// manifest ships `ratatoskr`, the one command every build has.
+/// The commands version ID ships: the files its manifest lists directly under `bin/`, and the hub's program. A
+/// version with no readable manifest ships the program of before the rename alone.
 pub fn commands_of(b: &saman::Blocking, layout: &Layout, id: &str) -> Vec<String> {
-    let Ok(m) = super::manifest::Manifest::read(b, &layout.version(id)) else {
-        return vec!["ratatoskr".to_string()];
+    let Ok(m) = Manifest::read(b, &layout.version(id)) else {
+        return vec![OLD_PROGRAM.to_string()];
     };
     let mut names: Vec<String> = m
         .sha256
@@ -160,8 +213,9 @@ pub fn commands_of(b: &saman::Blocking, layout: &Layout, id: &str) -> Vec<String
             parts.next().is_none().then_some(name)
         })
         .collect();
-    if !names.iter().any(|n| n == "ratatoskr") {
-        names.push("ratatoskr".to_string());
+    let program = program_in(&m);
+    if !names.iter().any(|n| n == program) {
+        names.push(program.to_string());
     }
     names.sort();
     names

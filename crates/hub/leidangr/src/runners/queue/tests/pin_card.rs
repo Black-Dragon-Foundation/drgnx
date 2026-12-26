@@ -36,8 +36,8 @@ fn a_changed_pin_and_a_jump_hosts_key_show_as_cards_with_their_command() {
             for part in [
                 "SHA256:old",
                 "SHA256:new",
-                "ratatoskr runner remove r1 --yes",
-                "ratatoskr runner add r1.example --trust mine --pin SHA256:new",
+                "drgnx runner remove r1 --yes",
+                "drgnx runner add r1.example --trust mine --pin SHA256:new",
             ] {
                 assert!(card.contains(part), "{part} in {card}");
             }

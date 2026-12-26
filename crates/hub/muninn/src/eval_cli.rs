@@ -1219,7 +1219,7 @@ pub fn run(b2: &saman::Blocking, env: &runstav::paths::Env, cmd: EvalCommand) ->
             0
         }
         Err(e) => {
-            annall::err_line(&format!("ratatoskr search eval: {}", e.message()));
+            annall::err_line(&format!("drgnx search eval: {}", e.message()));
             1
         }
     };
@@ -1274,7 +1274,7 @@ pub fn run(b2: &saman::Blocking, env: &runstav::paths::Env, cmd: EvalCommand) ->
                 i32::from(!pass)
             }
             Err(e) => {
-                annall::err_line(&format!("ratatoskr search eval: {e}"));
+                annall::err_line(&format!("drgnx search eval: {e}"));
                 1
             }
         },

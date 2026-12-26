@@ -217,7 +217,7 @@ pub fn embedder_plan(planned: Option<&PlannedGpu>, no_gpu: NoGpu, installed: boo
     let Some(p) = planned else {
         return match no_gpu {
             NoGpu::Ask => EmbedderPlan::None {
-                why: "no GPU is visible: the indexer waits until you choose what to do (search.no-gpu; `ratatoskr doctor` lists the options)".into(),
+                why: "no GPU is visible: the indexer waits until you choose what to do (search.no-gpu; `drgnx doctor` lists the options)".into(),
             },
             NoGpu::Pack => EmbedderPlan::None {
                 why: "no local engine by your choice (search.no-gpu is pack): a pack or a remote GPU supplies the vectors".into(),
@@ -895,7 +895,7 @@ pub fn smi_failure(ok: bool, stdout: &str, stderr: &str) -> Option<String> {
 /// The options a machine with no usable GPU is offered, as the doctor and the status word them.
 pub fn no_gpu_options() -> Vec<String> {
     vec![
-        "a pack or a remote GPU: `ratatoskr search import PACK`, or a `vectors` provider (the desktop's service); set search.no-gpu to \"pack\"".into(),
+        "a pack or a remote GPU: `drgnx search import PACK`, or a `vectors` provider (the desktop's service); set search.no-gpu to \"pack\"".into(),
         "CPU indexing within a CPU limit: set search.no-gpu to \"cpu\" and search.cpu-limit to the share of the CPUs".into(),
         "CPU indexing only while the machine is idle: set search.no-gpu to \"cpu-idle\"".into(),
     ]

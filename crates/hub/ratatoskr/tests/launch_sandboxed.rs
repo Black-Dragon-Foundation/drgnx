@@ -13,7 +13,7 @@ use runstav::paths::{self, Env};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const RATATOSKR: &str = env!("CARGO_BIN_EXE_ratatoskr");
+const RATATOSKR: &str = env!("CARGO_BIN_EXE_drgnx");
 
 struct Fx {
     _dir: tempfile::TempDir,

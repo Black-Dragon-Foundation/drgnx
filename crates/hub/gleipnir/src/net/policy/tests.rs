@@ -813,6 +813,47 @@ fn any_target() -> impl Strategy<Value = Target> {
         .prop_map(|(host, port)| Target { host, port })
 }
 
+/// Before the first read of the interfaces nothing is connected: a public address may be the host's own.
+#[test]
+fn an_unread_host_address_set_takes_every_address_for_the_hosts_own() {
+    let n = never();
+    let answer = [sa("93.184.216.34:443")];
+    let asked = [
+        ("93.184.216.34:443", &[][..]),
+        ("example.com:443", &answer[..]),
+    ];
+    for (target, resolved) in asked {
+        let judged = |h: &HostAddrs| {
+            let ctx = WebCtx {
+                web: true,
+                deny_hosts: &[],
+                grants: &[],
+                now: NOW,
+                host_addrs: h,
+                never: &n,
+            };
+            judge(&t(target), resolved, &ctx)
+        };
+        assert!(
+            matches!(judged(&HostAddrs::default()), Judgement::Connect(_)),
+            "{target}"
+        );
+        let unread = judged(&HostAddrs::Unread);
+        assert!(
+            !matches!(unread, Judgement::Connect(_)),
+            "{target}: {unread:?}"
+        );
+    }
+    assert_eq!(
+        classify(ip("2a01:4f8::10"), &HostAddrs::Unread),
+        Class::HostOwn
+    );
+    assert_eq!(
+        classify(ip("127.0.0.1"), &HostAddrs::Unread),
+        Class::Loopback
+    );
+}
+
 proptest! {
     /// With no grant, nothing that is not public is ever connected, whatever is asked and whatever DNS says.
     #[test]
@@ -822,7 +863,7 @@ proptest! {
         web in any::<bool>(),
         own in prop::collection::btree_set(any_ip(), 0..3),
     ) {
-        let h = HostAddrs(own);
+        let h = HostAddrs::Read(own);
         let n = never();
         let ctx = WebCtx { web, deny_hosts: &[], grants: &[], now: NOW, host_addrs: &h, never: &n };
         let answer: Vec<SocketAddr> = answer.into_iter().map(|a| SocketAddr::new(a, target.port)).collect();

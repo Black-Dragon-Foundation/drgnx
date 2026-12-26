@@ -1,5 +1,5 @@
 name = "sleipnir-owed-walk-is-settling"
 start = "0d67f2501"
 brief = "The test `a_folder_owed_its_walk_is_settling_until_it_ends` fails (a stub `settle_writable` is in the code). Make it pass. Do not change the test."
-check = "ratatoskr jobs check . nextest='test(=a_folder_owed_its_walk_is_settling_until_it_ends)'"
+check = "drgnx jobs check . nextest='test(=a_folder_owed_its_walk_is_settling_until_it_ends)'"
 allowed = ["crates/hub/sleipnir/src/", "crates/hub/forseti/src/"]

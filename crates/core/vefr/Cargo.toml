@@ -1,6 +1,6 @@
 [package]
 name = "vefr"
-description = "Vefr, the editor's text: a rope on a vendored sum tree, char and line dimensions, mapped huge files, idle compaction, edit stamps, emit and apply, and anchors that resolve across versions"
+description = "Vefr, the editor's text: a rope on a B+ tree of pages, char and line dimensions, mapped huge files, edit stamps, emit and apply, and anchors that resolve across versions"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,14 +11,13 @@ publish = false
 villa.workspace = true
 eitri.workspace = true
 saman.workspace = true  # the blocking token that the original file's reads take
-stund.workspace = true
-heapless.workspace = true
 rayon.workspace = true
 memchr.workspace = true
 memmap2.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+stund.workspace = true
 stig.workspace = true
 raun.workspace = true
 proptest.workspace = true

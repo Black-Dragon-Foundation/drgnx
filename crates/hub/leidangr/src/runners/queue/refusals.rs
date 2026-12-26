@@ -7,12 +7,12 @@ use super::*;
 /// RUNNER is the machine, STATE its state (a login's command is in it).
 pub(super) fn class_of(r: &WaitReason, runner: &str, state: Option<&RunnerState>) -> Class {
     match r {
-        WaitReason::Benched => Class::NeedsUser(format!("ratatoskr runner unbench {runner}")),
-        WaitReason::OldProtocol => Class::NeedsUser(format!("ratatoskr runner upgrade {runner}")),
+        WaitReason::Benched => Class::NeedsUser(format!("drgnx runner unbench {runner}")),
+        WaitReason::OldProtocol => Class::NeedsUser(format!("drgnx runner upgrade {runner}")),
         // a check that failed runs again by itself every 5 minutes; `runner check` runs it now
         WaitReason::Unproven => match state {
             Some(RunnerState::Unproven { failed: Some(_) }) => {
-                Class::NeedsUser(format!("ratatoskr runner check {runner}"))
+                Class::NeedsUser(format!("drgnx runner check {runner}"))
             }
             _ => Class::Transient,
         },
@@ -24,7 +24,7 @@ pub(super) fn class_of(r: &WaitReason, runner: &str, state: Option<&RunnerState>
         },
         WaitReason::NeedsKeys => Class::NeedsUser(format!("give {runner} its keys on its card")),
         WaitReason::AwaitingConfirm => Class::NeedsUser(format!("confirm {runner} on its card")),
-        WaitReason::Features(_) => Class::NeedsUser(format!("ratatoskr runner check {runner}")),
+        WaitReason::Features(_) => Class::NeedsUser(format!("drgnx runner check {runner}")),
         WaitReason::Trust(_)
         | WaitReason::Os(_)
         | WaitReason::Pinned(_)

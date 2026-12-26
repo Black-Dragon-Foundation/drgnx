@@ -1,5 +1,5 @@
 name = "urdr-log-kept-on-new-file"
 start = "4c41fe802b8e300b1f11742dda4293b63f2cf436"
 brief = "The test `a_new_file_keeps_its_log_when_the_old_connections_close` in urdr fails. Find why and fix the code so it passes. Do not change the test."
-check = "ratatoskr jobs check . nextest='test(=a_new_file_keeps_its_log_when_the_old_connections_close)'"
+check = "drgnx jobs check . nextest='test(=a_new_file_keeps_its_log_when_the_old_connections_close)'"
 allowed = ["crates/hub/urdr/src/", "crates/hub/norn/src/"]

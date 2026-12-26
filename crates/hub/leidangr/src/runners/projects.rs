@@ -67,7 +67,7 @@ impl Resolved {
             Resolved::NotRegistered => (
                 ProjectId::default(),
                 Some(format!(
-                    "its tree is in no registered project: `ratatoskr jobs project add {}` registers it",
+                    "its tree is in no registered project: `drgnx jobs project add {}` registers it",
                     tree.display()
                 )),
             ),
@@ -482,7 +482,7 @@ mod tests {
                 assert_eq!(p.resolve(&other).await, Resolved::NotRegistered);
                 let (pid, why) = p.resolve(&other).await.for_job(&other, &|i| i.0.clone());
                 assert_eq!(pid, ProjectId::default());
-                assert!(why.unwrap().contains("ratatoskr jobs project add"));
+                assert!(why.unwrap().contains("drgnx jobs project add"));
             });
         })
         .unwrap();

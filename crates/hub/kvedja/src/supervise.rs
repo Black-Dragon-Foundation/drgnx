@@ -4,7 +4,7 @@
 //!
 //! | where | how | restarted on a crash |
 //! |---|---|---|
-//! | Linux with a user systemd | `systemd-run --user --unit=ratatoskr-HASH --collect -p Restart=on-failure …` | yes; 75 forced, 1 2 3 never |
+//! | Linux with a user systemd | `systemd-run --user --unit=drgnx-hub-HASH --collect -p Restart=on-failure …` | yes; 75 forced, 1 2 3 never |
 //! | macOS with a `gui/UID` domain | `launchctl bootstrap` of `<state>/hub/launchd.plist` (`kickstart` when loaded) | yes; `serve --supervisor launchd` maps 1 2 3 to 0 |
 //! | otherwise (`RATATOSKR_SUPERVISOR=none`, containers) | the binary starts itself detached (`setsid`), `serve --supervisor self` | no; a restart re-executes it |
 //!
@@ -90,12 +90,12 @@ pub fn hash(socket: &Path) -> String {
 
 /// The transient systemd unit of this data dir.
 pub fn unit_name(hash: &str) -> String {
-    format!("ratatoskr-{hash}")
+    format!("drgnx-hub-{hash}")
 }
 
 /// The launchd label of this data dir.
 pub fn label(hash: &str) -> String {
-    format!("org.blackdragonfoundation.ratatoskr.{hash}")
+    format!("org.blackdragonfoundation.drgnx-hub-{hash}")
 }
 
 /// The names of [`SUPERVISOR_ENV`] that are set (and not empty) in ENV.
@@ -678,7 +678,7 @@ fn start(
                 Launched::Started => Ok(None),
                 Launched::NoDomain => {
                     annall::err_line(&format!(
-                        "ratatoskr ensure: no gui/{} launchd domain (an SSH session?): the hub detaches itself and is not restarted on a crash",
+                        "drgnx ensure: no gui/{} launchd domain (an SSH session?): the hub detaches itself and is not restarted on a crash",
                         env.uid
                     ));
                     detach(b, exe)
@@ -690,7 +690,7 @@ fn start(
         Mode::SelfDetach(why) => {
             if let Some(why) = why {
                 annall::err_line(&format!(
-                    "ratatoskr ensure: {why}: the hub detaches itself and is not restarted on a crash"
+                    "drgnx ensure: {why}: the hub detaches itself and is not restarted on a crash"
                 ));
             }
             detach(b, exe)
@@ -714,13 +714,13 @@ fn log_reason(b: &saman::Blocking, env: &Env) -> Option<(String, PathBuf)> {
     reason.map(|r| (r, file))
 }
 
-/// The path a supervisor starts the hub at: when the data folder has an install, always its stable path (`bin/ratatoskr`,
+/// The path a supervisor starts the hub at: when the data folder has an install, always its stable path (`bin/drgnx`,
 /// through `current`), whichever binary asked for the start. A client that runs from a version folder (a bridge, a `jobs
 /// check` started before an update) holds an old build: its own path would start that build after a swap of `current`. A
 /// supervisor that restarts the hub after a swap also starts the new build. EXE, the binary that runs, is the answer only
 /// where there is no install (a development tree).
 pub fn unit_exe(b: &saman::Blocking, env: &Env, exe: &Path) -> PathBuf {
-    let stable = crate::update::links::layout_of(env).stable();
+    let stable = crate::update::links::layout_of(env).stable_of(b);
     if eitri::fs::present(b, &stable) {
         stable
     } else {
@@ -742,7 +742,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     let socket = paths::socket_path(b, env);
     // a socket directory that is not this user's private one: nothing there is trusted, and no hub could start there
     if let Some(why) = client::refused(b, &socket) {
-        annall::err_line(&format!("ratatoskr ensure: {why}"));
+        annall::err_line(&format!("drgnx ensure: {why}"));
         return 1;
     }
     let lock_path = paths::lock_path(&socket);
@@ -769,10 +769,10 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     // corrected before the first look. One that is not there has no update in it, and the hub makes it
     if eitri::fs::present(b, &layout.root)
         && let Err(e) = layout.make_private(b, &|line| {
-            annall::err_line(&format!("ratatoskr ensure: {line}"));
+            annall::err_line(&format!("drgnx ensure: {line}"));
         })
     {
-        annall::err_line(&format!("ratatoskr ensure: {}", unread_lock(&e)));
+        annall::err_line(&format!("drgnx ensure: {}", unread_lock(&e)));
         return 1;
     }
     let own = env
@@ -791,13 +791,13 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         Ok(gate) => gate,
         Err(Updating::Runs(pid)) => {
             annall::err_line(&format!(
-                "ratatoskr ensure: an update runs (pid {}) and owns the hub until it ends: try again then",
+                "drgnx ensure: an update runs (pid {}) and owns the hub until it ends: try again then",
                 pid.map_or_else(|| "unknown".to_string(), |p| p.to_string())
             ));
             return 1;
         }
         Err(Updating::Unread(why)) => {
-            annall::err_line(&format!("ratatoskr ensure: {why}"));
+            annall::err_line(&format!("drgnx ensure: {why}"));
             return 1;
         }
     };
@@ -836,21 +836,21 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         }
         Err(Held::Ending(pid)) => {
             annall::err_line(&format!(
-                "ratatoskr ensure: a hub is ending here (pid {}): it still writes its store; try again once it has ended",
+                "drgnx ensure: a hub is ending here (pid {}): it still writes its store; try again once it has ended",
                 pid_text(pid)
             ));
             return 1;
         }
         Err(Held::NotServing(pid)) => {
             annall::err_line(&format!(
-                "ratatoskr ensure: a hub holds the lock here (pid {}) and does not answer on its socket: no second hub starts",
+                "drgnx ensure: a hub holds the lock here (pid {}) and does not answer on its socket: no second hub starts",
                 pid_text(pid)
             ));
             return 1;
         }
         Err(Held::Unreadable(kind)) => {
             annall::err_line(&format!(
-                "ratatoskr ensure: the hub's lock cannot be read ({kind}): no second hub starts"
+                "drgnx ensure: the hub's lock cannot be read ({kind}): no second hub starts"
             ));
             return 1;
         }
@@ -858,7 +858,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     let exe = match crate::idle::resolve_exe(b) {
         Ok(e) => e,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr ensure: cannot find its own path: {e}"));
+            annall::err_line(&format!("drgnx ensure: cannot find its own path: {e}"));
             return 1;
         }
     };
@@ -868,7 +868,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     let mut child = match start(b, env, &socket, &exe, deadline) {
         Ok(c) => c,
         Err(e) => {
-            annall::err_line(&format!("ratatoskr ensure: cannot start a hub: {e}"));
+            annall::err_line(&format!("drgnx ensure: cannot start a hub: {e}"));
             return 1;
         }
     };
@@ -911,7 +911,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         ),
     };
     annall::err_line(&format!(
-        "ratatoskr ensure: the hub did not answer and was silent for {} s{last}: {why}",
+        "drgnx ensure: the hub did not answer and was silent for {} s{last}: {why}",
         timeout.as_secs()
     ));
     1
@@ -1134,12 +1134,12 @@ pub fn stop(b: &saman::Blocking, env: &Env, timeout: Duration) -> i32 {
     match lock::holder(b, &lock_path) {
         // a refused directory says why itself
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-            annall::err_line(&format!("ratatoskr stop: {e}"));
+            annall::err_line(&format!("drgnx stop: {e}"));
             1
         }
         Err(e) => {
             annall::err_line(&format!(
-                "ratatoskr stop: cannot look at {}: {e}",
+                "drgnx stop: cannot look at {}: {e}",
                 lock_path.display()
             ));
             1
@@ -1173,7 +1173,7 @@ fn stop_ratatoskr(
             .and_then(|mut c| c.call("shutdown", json!({}), Duration::from_secs(5)));
         if let Err(e) = asked {
             annall::err_line(&format!(
-                "ratatoskr stop: the hub did not take a shutdown ({e})"
+                "drgnx stop: the hub did not take a shutdown ({e})"
             ));
         }
     }
@@ -1198,7 +1198,7 @@ fn stop_ratatoskr(
                 0
             } else {
                 annall::err_line(&format!(
-                    "ratatoskr stop: pid {p} did not stop within {} s",
+                    "drgnx stop: pid {p} did not stop within {} s",
                     timeout.as_secs()
                 ));
                 1
@@ -1206,7 +1206,7 @@ fn stop_ratatoskr(
         }
         Err(why) => {
             annall::err_line(&format!(
-                "ratatoskr stop: the hub did not stop and {why}; signal it yourself{}",
+                "drgnx stop: the hub did not stop and {why}; signal it yourself{}",
                 pid.map_or_else(String::new, |p| format!(": pid {p}"))
             ));
             1
@@ -1280,7 +1280,7 @@ mod tests {
         ]);
         let args = systemd_args(
             "ratatoskr-abcd1234",
-            Path::new("/srv/r/ratatoskr"),
+            Path::new("/srv/r/drgnx"),
             &present(&e),
         );
         for n in after_setenv(&args) {
@@ -1300,7 +1300,7 @@ mod tests {
             );
         }
         assert_eq!(args.last().unwrap(), "serve");
-        assert_eq!(args[args.len() - 2], "/srv/r/ratatoskr");
+        assert_eq!(args[args.len() - 2], "/srv/r/drgnx");
     }
 
     #[test]
@@ -1388,10 +1388,10 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("launchd.plist");
             let label = label("abcd1234");
-            assert_eq!(label, "org.blackdragonfoundation.ratatoskr.abcd1234");
+            assert_eq!(label, "org.blackdragonfoundation.drgnx-hub-abcd1234");
             let text = launchd_plist(
                 &label,
-                Path::new("/srv/r/ratatoskr"),
+                Path::new("/srv/r/drgnx"),
                 &[(stig::HOME_VAR.into(), "/srv/u & <x>".into())],
                 Path::new("/s/launchd.log"),
             );
@@ -1819,7 +1819,7 @@ mod tests {
                 hash(Path::new("/run/u/drgnx/hub-0a1b2c3d.sock")),
                 "0a1b2c3d"
             );
-            assert_eq!(unit_name("0a1b2c3d"), "ratatoskr-0a1b2c3d");
+            assert_eq!(unit_name("0a1b2c3d"), "drgnx-hub-0a1b2c3d");
             assert_eq!(
                 choose(b, &env(&[("RATATOSKR_SUPERVISOR", "none")])),
                 Mode::SelfDetach(None)
@@ -2140,7 +2140,7 @@ mod tests {
     }
 
     // [D] pure (the same race): the hub that `ensure` starts runs the install's stable path, never the version folder of
-    // the client that asked (a bridge or a `jobs check` started from `versions/ID/bin/ratatoskr`): after a swap that folder
+    // the client that asked (a bridge or a `jobs check` started from `versions/ID/bin/drgnx`): after a swap that folder
     // is another build than `current`
     #[test]
     fn a_hub_is_started_at_the_stable_path_whatever_binary_asked() {
@@ -2148,8 +2148,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let data = dir.path().join("data");
             let e = env(&[("DRGNX_DATA_DIR", data.to_str().unwrap())]);
-            let stable = paths::data_dir(&e).join("bin").join("ratatoskr");
-            let client = paths::data_dir(&e).join("versions/old/bin/ratatoskr");
+            let stable = paths::data_dir(&e).join("bin").join("drgnx");
+            let client = paths::data_dir(&e).join("versions/old/bin/drgnx");
             // no install: the binary that runs is the one that starts
             assert_eq!(unit_exe(b, &e, &client), client);
             eitri::fs::create_dir_all(b, stable.parent().unwrap()).unwrap();
@@ -2157,7 +2157,7 @@ mod tests {
             assert_eq!(unit_exe(b, &e, &client), stable);
             // a development build beside an install starts the install's hub too: one hub per data folder, one binary
             assert_eq!(
-                unit_exe(b, &e, Path::new("/work/target/debug/ratatoskr")),
+                unit_exe(b, &e, Path::new("/work/target/debug/drgnx")),
                 stable
             );
         })

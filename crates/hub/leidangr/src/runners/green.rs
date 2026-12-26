@@ -100,7 +100,7 @@ pub fn run_stages(g: &Green) -> Vec<String> {
 /// What `jobs output` says of stage STAGE at WORKTREE's tree when no pass answers it: what to run.
 pub fn no_pass_text(stage: &str, worktree: &str) -> String {
     format!(
-        "no passed run of the stage `{stage}` at this tree (or its job is gone): run `ratatoskr jobs check {worktree} {stage}`"
+        "no passed run of the stage `{stage}` at this tree (or its job is gone): run `drgnx jobs check {worktree} {stage}`"
     )
 }
 
@@ -233,7 +233,7 @@ mod tests {
                 .to_string();
             assert!(e.contains("xtask-bin"), "{e}");
             assert!(
-                e.contains("ratatoskr jobs check /w/wt xtask-bin"),
+                e.contains("drgnx jobs check /w/wt xtask-bin"),
                 "it names the command: {e}"
             );
             assert!(e.contains(&no_pass_text("xtask-bin", "/w/wt")), "{e}");

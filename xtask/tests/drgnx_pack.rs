@@ -724,7 +724,7 @@ fn the_conformance_shards_run_the_build_stages_binaries_over_its_result() {
         "--features ratatoskr/test-hooks,ferja/test-hooks,brokkr/test-support --test host",
         // the rows run from the folder the cargo command used
         "debug/domr",
-        "debug/ratatoskr",
+        "debug/drgnx",
         "--shard \"$CONFORMANCE_SHARD\"",
         "--timings test/conformance/timings.json",
         "--require-all",
@@ -1739,7 +1739,7 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
 #[test]
 fn a_preset_adds_only_the_look_for_its_programs_to_drgnxs_stages() {
     let p = pack();
-    assert_eq!(p.stages.len(), 32);
+    assert_eq!(p.stages.len(), 33);
     let without_preset = |c: forseti::Canon| match c {
         forseti::Canon::Plist(mut kv) => {
             kv.retain(|(k, _)| k != "preset");

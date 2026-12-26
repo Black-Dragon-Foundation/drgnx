@@ -132,7 +132,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: PluginsCommand) -> i32 {
                     0
                 }
                 Err(e) => {
-                    annall::err_line(&format!("ratatoskr plugins: {e}"));
+                    annall::err_line(&format!("drgnx plugins: {e}"));
                     1
                 }
             }
@@ -144,7 +144,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: PluginsCommand) -> i32 {
                 0
             }
             Err(e) => {
-                annall::err_line(&format!("ratatoskr plugins: {e}"));
+                annall::err_line(&format!("drgnx plugins: {e}"));
                 1
             }
         },
@@ -165,7 +165,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: PluginsCommand) -> i32 {
                     0
                 }
                 Err(e) => {
-                    annall::err_line(&format!("ratatoskr plugins: {e}"));
+                    annall::err_line(&format!("drgnx plugins: {e}"));
                     1
                 }
             }
