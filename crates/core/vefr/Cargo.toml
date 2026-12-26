@@ -11,14 +11,13 @@ publish = false
 villa.workspace = true
 eitri.workspace = true
 saman.workspace = true  # the blocking token that the original file's reads take
-stund.workspace = true
-heapless.workspace = true
 rayon.workspace = true
 memchr.workspace = true
 memmap2.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+stund.workspace = true
 stig.workspace = true
 raun.workspace = true
 proptest.workspace = true

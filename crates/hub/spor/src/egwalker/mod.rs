@@ -11,9 +11,7 @@
 
 mod graph;
 #[cfg(test)]
-mod old_state;
-#[cfg(test)]
-mod same;
+mod model;
 mod state;
 mod tree;
 mod walk;

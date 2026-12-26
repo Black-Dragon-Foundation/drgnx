@@ -392,6 +392,19 @@ impl State {
     pub(super) fn audit(&self) -> Result<(), String> {
         self.tree.audit()
     }
+
+    /// Each run in document order: its first char, its chars and its two states.
+    #[cfg(test)]
+    pub(super) fn runs(&self) -> villa::Result<Vec<(Cid, u64, Prep, bool)>> {
+        let mut out = Vec::new();
+        let mut at = self.tree.first();
+        while let Some(id) = at {
+            let r = self.tree.run(id);
+            out.push((r.first, r.len, r.prep, r.eff));
+            at = self.tree.next(id)?;
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]

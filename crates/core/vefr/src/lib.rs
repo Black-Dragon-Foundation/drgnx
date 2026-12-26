@@ -9,13 +9,10 @@
 
 mod anchor;
 mod buffer;
-mod compact;
 mod mapped;
 mod original;
 mod rope;
 mod stamp;
-/// Zed's sum tree, vendored (see `THIRD_PARTY.md`); public because `spor`'s merge state uses it.
-pub mod sum_tree;
 mod summary;
 mod text_tree;
 

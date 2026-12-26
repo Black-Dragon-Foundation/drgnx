@@ -25,7 +25,6 @@ of a mapped file (through `eitri`). It runs on the UI thread, so nothing in it w
 - **The index of a mapped file:** `Rope::first_paint` indexes the start of the file; `Rope::index_rest` indexes the
   rest on several threads. Between the two, the indexed part can be edited, and `is_pending` says that the lengths and
   the number of lines are not final. An edit past the indexed part is `Kind::Unavailable`.
-- **No idle compaction:** the pages stay full enough without it. `Buffer::compact_idle(budget)` returns at once.
 
 ## Stamps, emit and apply
 

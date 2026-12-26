@@ -226,11 +226,6 @@ impl Rope {
         self.check()
     }
 
-    /// A step of idle compaction. The pages of the tree stay full enough without one, so a pass ends at once.
-    pub fn repack_step(&mut self, _at: usize) -> Option<usize> {
-        None
-    }
-
     /// Every entry's bytes, in order.
     pub fn chunks(&self) -> impl Iterator<Item = &[u8]> {
         let cx = self.cx();
