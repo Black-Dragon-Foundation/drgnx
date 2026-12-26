@@ -403,3 +403,38 @@ fn a_folder_made_again_is_watched_again() {
     );
     dirs.gone(1);
 }
+
+/// The end of a watch is the end of the call: the folder is not read and git is not asked (a project is left).
+#[test]
+fn ending_a_watch_reads_no_folder_and_no_status() {
+    let dir = made(&["a.rs"], &[]);
+    let (tell, _got) = told();
+    let dirs = Dirs::telling(tell);
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let status = |_: &saman::Blocking, _: &Path| {
+        asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(marks::Status::new())
+    };
+    let ask = |watch| Listing {
+        conn: 1,
+        dir: dir.path().to_path_buf(),
+        watch,
+        exclude: Exclude::default(),
+        offset: 0,
+        limit: 1,
+        repo: Some(dir.path().to_path_buf()),
+    };
+    saman::entry(|b| {
+        let on = listing(b, &dirs, ask(Some(true)), &status).unwrap();
+        assert_eq!(on.total, 1);
+        let off = listing(b, &dirs, ask(Some(false)), &status).unwrap();
+        assert_eq!((off.total, off.entries.len()), (0, 0), "nothing is read");
+    })
+    .unwrap();
+    assert_eq!(
+        asked.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "git ran once, for the listing"
+    );
+    dirs.gone(1);
+}

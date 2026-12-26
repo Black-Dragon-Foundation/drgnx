@@ -66,26 +66,68 @@ pub(crate) async fn list(f: &Front, c: &Caller, p: ListParams) -> Result<ListAns
     let offset = p.offset.unwrap_or(0) as usize;
     let limit = p.limit.unwrap_or(LIMIT_DEFAULT) as usize;
     let repo = p.repo.map(|r| PathBuf::from(r.as_str()));
-    let (conn, on) = (c.conn_id, p.watch == Some(true));
+    let (conn, watch) = (c.conn_id, p.watch);
     let dirs = f.explorer.clone();
     crate::clock::blocking(move |b| {
-        dirs.set(b, conn, dir.clone(), on)?;
-        let read = read_window(b, &dir, &exclude, offset, limit).map(|mut answer| {
-            if let Some(repo) = repo {
-                // the marks decorate the answer; git's complaint is not this listing's to tell
-                if let Ok(status) = marks::read(b, &repo) {
-                    mark(b, &mut answer.entries, &dir, &repo, &status);
-                }
-            }
-            answer
-        });
-        if read.is_err() && on {
-            dirs.set(b, conn, dir, false)?;
-        }
-        read
+        let ask = Listing {
+            conn,
+            dir,
+            watch,
+            exclude,
+            offset,
+            limit,
+            repo,
+        };
+        listing(b, &dirs, ask, &|b, repo| marks::read(b, repo))
     })
     .await
     .map_err(|e| invalid("dir", &e.to_string()))?
+}
+
+/// What one `explorer/list` asks.
+struct Listing {
+    conn: u64,
+    dir: PathBuf,
+    watch: Option<bool>,
+    exclude: Exclude,
+    offset: usize,
+    limit: usize,
+    repo: Option<PathBuf>,
+}
+
+/// The git status of a repository.
+type Status<'a> = dyn Fn(&saman::Blocking, &Path) -> villa::Result<marks::Status> + 'a;
+
+fn listing(
+    b: &saman::Blocking,
+    dirs: &watch::Dirs,
+    ask: Listing,
+    status: &Status<'_>,
+) -> Result<ListAnswer, Error> {
+    let Listing {
+        conn,
+        dir,
+        watch,
+        exclude,
+        offset,
+        limit,
+        repo,
+    } = ask;
+    let on = watch == Some(true);
+    dirs.set(b, conn, dir.clone(), on)?;
+    let read = read_window(b, &dir, &exclude, offset, limit).map(|mut answer| {
+        if let Some(repo) = repo {
+            // the marks decorate the answer; git's complaint is not this listing's to tell
+            if let Ok(status) = status(b, &repo) {
+                mark(b, &mut answer.entries, &dir, &repo, &status);
+            }
+        }
+        answer
+    });
+    if read.is_err() && on {
+        dirs.set(b, conn, dir, false)?;
+    }
+    read
 }
 
 #[cfg(test)]

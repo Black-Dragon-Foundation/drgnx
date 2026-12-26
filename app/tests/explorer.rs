@@ -64,6 +64,28 @@ fn click_last(b: &saman::Blocking, app: &mut App, name: &str) {
     common::click(app, b, 1, at);
 }
 
+/// The top and bottom of the Explorer's list in window 1.
+fn list_view(app: &mut App) -> (f32, f32) {
+    let r = app
+        .window_boxes(1)
+        .into_iter()
+        .find(|x| x.kind == "list" && x.rect.x.0 < 254.0)
+        .expect("the Explorer's list")
+        .rect;
+    (r.y.0, r.y.0 + r.h.0)
+}
+
+/// The top and bottom of the tree row that says NAME: rows are 26 px, their text is in the middle.
+fn row_edges(app: &mut App, name: &str) -> Option<(f32, f32)> {
+    app.window_boxes(1)
+        .into_iter()
+        .find(|x| x.text == name && x.rect.x.0 < 254.0)
+        .map(|x| {
+            let middle = x.rect.y.0 + x.rect.h.0 / 2.0;
+            (middle - 13.0, middle + 13.0)
+        })
+}
+
 fn key_named(b: &saman::Blocking, app: &mut App, n: lykill::Named) {
     common::key(
         app,
@@ -871,6 +893,211 @@ fn a_row_that_a_click_does_nothing_on_has_no_hover_surface(b) {
     common::draw(&mut app, b, 1);
     let note = common::middle(&mut app, 1, "This folder is empty.");
     assert_eq!(over(&mut app, note), Changed::Nothing, "a note has no hover");
+    (stub, app, rt)
+}
+
+fn a_click_that_moves_in_its_row_runs_the_row(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &["one.rs", "two.rs"]));
+    let (x, y) = common::middle(&mut app, 1, "one.rs");
+    // the icon stands before the name
+    common::drag(&mut app, b, 1, (x - 30.0, y), (x, y));
+    assert!(tab_shows(&mut app, "one.rs"), "icon to name: {}", app.window_text(1));
+    let (x, y) = common::middle(&mut app, 1, "two.rs");
+    common::drag(&mut app, b, 1, (x, y), (230.0, y));
+    assert!(tab_shows(&mut app, "two.rs"), "name to the row's empty part: {}", app.window_text(1));
+    (stub, app, rt)
+}
+
+fn a_click_from_a_rows_label_to_its_icon_runs_the_row(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_at(b, &rt, dir.path(), dir.path().join("none.sock"));
+    common::configure(&mut app, 1, (1440, 900));
+    common::draw(&mut app, b, 1);
+    let label = app
+        .window_boxes(1)
+        .into_iter()
+        .find(|x| x.text == "Open folder\u{2026}")
+        .unwrap_or_else(|| panic!("{}", app.window_text(1)))
+        .rect;
+    let y = label.y.0 + label.h.0 / 2.0;
+    common::chooser();
+    common::drag(&mut app, b, 1, (label.x.0 + 5.0, y), (label.x.0 - 14.0, y));
+    assert!(common::chooser().is_some(), "{}", app.window_text(1));
+    (app, rt)
+}
+
+fn folders_two_levels_below_a_folder_that_came_back_are_listed_again(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&["sub"], &[]));
+    let (sub, deep) = (root.join("sub"), root.join("sub").join("deep"));
+    click_row(b, &mut app, "sub");
+    answered(b, &rt, &mut stub, &mut app, &sub, Some(tree(&["deep"], &["mid.rs"])));
+    click_row(b, &mut app, "deep");
+    answered(b, &rt, &mut stub, &mut app, &deep, Some(listing(&["before.rs"])));
+    let changed = |stub: &Wire, version: u64| {
+        stub.push(&json!({"event": "bus/change", "data": {
+            "store": "explorer", "instance_id": "i1", "version": version,
+            "delta": {"kind": "folders", "dirs": [root.to_string_lossy()]}}}));
+    };
+    rt.block_on(take(&mut stub, "the follow of the store `explorer`", |r| {
+        r["method"] == "bus/subscribe"
+            && r["params"]["cursors"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(|c| c["store"] == "explorer"))
+    }));
+    changed(&stub, 1);
+    rt.drive(told(b, &mut app, |m| matches!(m, Msg::Folders(_))));
+    answered(b, &rt, &mut stub, &mut app, &root, Some(tree(&[], &[])));
+    changed(&stub, 2);
+    rt.drive(told(b, &mut app, |m| matches!(m, Msg::Folders(_))));
+    answered(b, &rt, &mut stub, &mut app, &root, Some(tree(&["sub"], &[])));
+    answered(b, &rt, &mut stub, &mut app, &sub, Some(tree(&["deep"], &["mid.rs"])));
+    answered(b, &rt, &mut stub, &mut app, &deep, Some(listing(&["after.rs"])));
+    assert!(app.window_text(1).contains("after.rs"), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+fn a_row_below_the_view_comes_to_the_bottom_edge_whole(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<String> = (0..100).map(|i| format!("f{i:02}.rs")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &files));
+    click_row(b, &mut app, "f00.rs");
+    for _ in 0..40 {
+        key_named(b, &mut app, lykill::Named::Down);
+    }
+    let view = list_view(&mut app);
+    let (top, bottom) = row_edges(&mut app, "f40.rs").expect("the selected row is built");
+    assert!(top >= view.0 && bottom <= view.1 + 1.0, "{top}..{bottom} in {view:?}");
+    assert!(view.1 - bottom <= 2.0, "it stands at the bottom edge: {bottom} in {view:?}");
+    (stub, app, rt)
+}
+
+fn no_key_filter_resize_or_wheel_leaves_room_below_the_last_row(b) {
+    use lykill::Named::{Backspace, Down, End, Escape, Home, PageDown, PageUp, Up};
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<String> = (0..100).map(|i| format!("f{i:02}.rs")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &files));
+    click_row(b, &mut app, "f00.rs");
+    // a fixed sequence: a failure names its step, and comes again
+    let mut seed: u64 = 0x5eed;
+    let mut next = move |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % n
+    };
+    for step in 0..250 {
+        let op = next(9);
+        match op {
+            0 => key_named(b, &mut app, [Down, Up, Home][next(3) as usize]),
+            1 => key_named(b, &mut app, [PageDown, PageUp, End][next(3) as usize]),
+            2 | 3 => {
+                let view = list_view(&mut app);
+                let by = (next(1200) as f64) - 600.0;
+                common::wheel(&mut app, b, 1, (100.0, view.0 + 5.0), by, 0);
+            }
+            4 => {
+                common::configure(&mut app, 1, (1440, 300 + next(700) as i32));
+                common::turn(&mut app, b, 1);
+            }
+            5 => {
+                common::press(&mut app, b, 1, "explorer.filter", None);
+                let digit = char::from(b'0' + next(10) as u8);
+                common::type_keys(&mut app, b, 1, &digit.to_string());
+            }
+            6 => key_named(b, &mut app, Backspace),
+            7 => key_named(b, &mut app, Escape),
+            _ => key_named(b, &mut app, End),
+        }
+        let view = list_view(&mut app);
+        let all = app.explorer_rows().len() as f32 * 26.0;
+        let edges: Vec<(f32, f32)> = app
+            .window_boxes(1)
+            .iter()
+            .filter(|x| x.kind == "text" && x.rect.x.0 < 254.0 && x.text.ends_with(".rs"))
+            .map(|x| {
+                let middle = x.rect.y.0 + x.rect.h.0 / 2.0;
+                (middle - 13.0, middle + 13.0)
+            })
+            .collect();
+        if edges.is_empty() {
+            continue;
+        }
+        let top = edges.iter().map(|r| r.0).fold(f32::MAX, f32::min);
+        let bottom = edges.iter().map(|r| r.1).fold(f32::MIN, f32::max);
+        assert!(top <= view.0 + 2.0, "step {step} op {op}: room above, {top} in {view:?}");
+        assert!(
+            all <= view.1 - view.0 || bottom >= view.1 - 2.0,
+            "step {step} op {op}: room below, {bottom} in {view:?}"
+        );
+    }
+    (stub, app, rt)
+}
+
+fn a_key_for_the_palette_builds_no_explorer_rows(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<String> = (0..20_000).map(|i| format!("f{i:05}.rs")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &files));
+    assert!(app.explorer_work() >= 20_000, "the rows were built");
+    key_named(b, &mut app, lykill::Named::F(1));
+    assert!(app.palette_mode(1).is_some());
+    let before = app.explorer_work();
+    common::type_keys(&mut app, b, 1, "op");
+    key_named(b, &mut app, lykill::Named::Down);
+    assert_eq!(app.explorer_work(), before);
+    (stub, app, rt)
+}
+
+fn the_wheel_works_as_soon_as_the_pointer_enters(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<String> = (0..100).map(|i| format!("f{i:02}.rs")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &files));
+    let (x, y) = common::middle(&mut app, 1, "f10.rs");
+    let at = PointerEv {
+        x: f64::from(x),
+        y: f64::from(y),
+        ..PointerEv::default()
+    };
+    app.step(Record::new(ShellEvent::PointerEnter(at), 1, 0)).unwrap();
+    let turned = skel::event::ScrollEv {
+        dy: 100.0,
+        ..skel::event::ScrollEv::default()
+    };
+    app.step(Record::new(ShellEvent::Scroll(turned), 1, 0)).unwrap();
+    common::turn(&mut app, b, 1);
+    let after = common::middle(&mut app, 1, "f10.rs").1;
+    assert!(after < y - 20.0, "{y} then {after}");
+    (stub, app, rt)
+}
+
+fn closing_the_window_gives_quit(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &[]));
+    let got = common::press(&mut app, b, 1, "window.close", None);
+    assert_eq!(got, Changed::Quit);
+    (stub, app, rt)
+}
+
+fn a_copy_that_fails_is_a_notice(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&["sub"], &[]));
+    click_row(b, &mut app, "sub");
+    answered(b, &rt, &mut stub, &mut app, &root.join("sub"), None);
+    common::break_clipboard();
+    click_row(b, &mut app, "Copy path");
+    assert!(app.window_text(1).contains("did not run"), "{}", app.window_text(1));
     (stub, app, rt)
 }
 }

@@ -496,6 +496,8 @@ pub struct Explorer {
     shut: BTreeSet<PathBuf>,
     /// Why the hub is away ([`crate::views::away_text`]); empty when it is not.
     away: String,
+    /// The rows built since the Explorer was made (a test counts them).
+    work: std::cell::Cell<u64>,
 }
 
 impl Explorer {
@@ -536,6 +538,7 @@ impl Explorer {
             query,
             filtering: false,
             changed_only: false,
+            work: std::cell::Cell::new(0),
             all: BTreeSet::new(),
             shut: BTreeSet::new(),
             away: String::new(),
@@ -1089,6 +1092,7 @@ impl Explorer {
             e.write(Origin::Model, |w| self.head.update(w, |m| *m = head));
         }
         let want = self.plan(e);
+        self.work.set(self.work.get() + want.len() as u64);
         let have = e.pull(self.shown);
         if have.iter().map(|(_, f)| f).eq(want.iter()) {
             return head_changed;
@@ -1334,6 +1338,11 @@ impl App {
     }
 
     /// The Explorer's rows now.
+    pub fn explorer_work(&self) -> u64 {
+        self.explorer.as_ref().map_or(0, |x| x.work.get())
+    }
+
+    /// The rows of the Explorer now (a test reads them).
     pub fn explorer_rows(&mut self) -> Vec<File> {
         self.explorer
             .as_ref()

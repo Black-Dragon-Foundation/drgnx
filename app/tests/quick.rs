@@ -92,6 +92,47 @@ fn opened(app: &mut App, name: &str) -> bool {
             .contains("The text view is not built yet.")
 }
 
+/// Take what the link tells until WANT accepts a message.
+fn pump(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    app: &mut App,
+    want: impl Fn(&drgnx::link::Msg) -> bool,
+) {
+    rt.drive(async {
+        stund::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                woken(app).await;
+                let (_, msgs) = app.poll_hub_told(b).unwrap();
+                if msgs.iter().any(&want) {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("the message never reached the UI thread");
+    });
+    common::turn(app, b, 1);
+}
+
+/// The hub drops the connection, the editor sees it, and the link comes back.
+fn lose_the_link(b: &saman::Blocking, rt: &saman::Executor, stub: &Wire, app: &mut App) {
+    stub.drop_connection();
+    for ready in [false, true] {
+        rt.drive(async {
+            stund::timeout(std::time::Duration::from_secs(10), async {
+                while app.hub_state().is_some_and(|s| s.is_ready()) != ready {
+                    woken(app).await;
+                    app.poll_hub_told(b).unwrap();
+                }
+            })
+            .await
+            .expect("the link did not change");
+        });
+    }
+    common::turn(app, b, 1);
+}
+
 tests! {
 fn quick_open_asks_the_hub_one_query_at_a_time_and_shows_the_newest(b) {
     let rt = pool();
@@ -186,5 +227,78 @@ fn without_a_hub_quick_open_lists_the_held_files_and_says_so(b) {
     common::press(&mut app, b, 1, "palette.quick-open", None);
     assert!(app.palette_text(1).contains("No project is open"), "{}", app.palette_text(1));
     (app, rt)
+}
+
+fn enter_opens_no_row_of_an_older_query(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, _root) = open(b, &rt, dir.path());
+    let first = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &first, &names(&["old.rs"]));
+    type_keys(&mut app, b, 1, "m");
+    let second = asked(&rt, &mut stub);
+    type_keys(&mut app, b, 1, "a");
+    key(&mut app, b, 1, named(Named::Enter));
+    answer(b, &rt, &stub, &mut app, &second, &names(&["m.rs"]));
+    assert_eq!(app.palette_mode(1), Some(Mode::Files), "{}", app.window_text(1));
+    let third = asked(&rt, &mut stub);
+    assert_eq!(third["params"]["query"], json!("ma"));
+    answer(b, &rt, &stub, &mut app, &third, &names(&["ma.rs"]));
+    assert!(opened(&mut app, "ma.rs"), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+fn an_error_is_not_kept_over_a_lost_link(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, _root) = open(b, &rt, dir.path());
+    let first = asked(&rt, &mut stub);
+    stub.push(&json!({"id": first["id"], "error": {"code": "internal", "message": "broken"}}));
+    pump(b, &rt, &mut app, |m| matches!(m, drgnx::link::Msg::Files(_)));
+    assert!(app.palette_text(1).contains("broken"), "{}", app.palette_text(1));
+    lose_the_link(b, &rt, &stub, &mut app);
+    let again = asked(&rt, &mut stub);
+    assert_eq!(again["params"]["query"], json!(""));
+    (stub, app, rt)
+}
+
+fn a_waiting_enter_ends_when_the_hub_goes_away(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, _root) = open(b, &rt, dir.path());
+    let first = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &first, &names(&["old.rs"]));
+    type_keys(&mut app, b, 1, "x");
+    asked(&rt, &mut stub);
+    key(&mut app, b, 1, named(Named::Enter));
+    lose_the_link(b, &rt, &stub, &mut app);
+    let again = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &again, &names(&["x.rs"]));
+    assert_eq!(app.palette_mode(1), Some(Mode::Files), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+fn quick_open_over_the_command_palette_starts_with_an_empty_field(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, _root) = open(b, &rt, dir.path());
+    let first = asked(&rt, &mut stub);
+    key(&mut app, b, 1, named(Named::Escape));
+    common::press(&mut app, b, 1, "palette.open", None);
+    type_keys(&mut app, b, 1, "open");
+    let ctrl_p = KeyEvent {
+        ctrl: true,
+        ..KeyEvent::ch('p')
+    };
+    key(&mut app, b, 1, ctrl_p);
+    assert_eq!(app.palette_mode(1), Some(Mode::Files));
+    answer(b, &rt, &stub, &mut app, &first, &names(&["a.rs"]));
+    let second = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &second, &names(&["a.rs"]));
+    type_keys(&mut app, b, 1, "h");
+    let third = asked(&rt, &mut stub);
+    assert_eq!(third["params"]["query"], json!("h"), "{}", app.palette_text(1));
+    assert!(!app.palette_text(1).contains("open"), "{}", app.palette_text(1));
+    (stub, app, rt)
 }
 }

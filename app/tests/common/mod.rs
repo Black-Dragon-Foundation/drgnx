@@ -50,6 +50,7 @@ pub fn draw(app: &mut App, b: &saman::Blocking, id: u64) -> bool {
 struct Asked {
     acts: Vec<(u64, WindowAct)>,
     asked: Vec<Request>,
+    copy_fails: bool,
 }
 
 thread_local! {
@@ -61,6 +62,9 @@ struct Recording;
 impl Desktop for Recording {
     fn act(&mut self, window: u64, act: &WindowAct) -> villa::Result<()> {
         ASKED.with_borrow_mut(|r| r.acts.push((window, act.clone())));
+        if matches!(act, WindowAct::Copy(_)) && ASKED.with_borrow(|r| r.copy_fails) {
+            return Err(villa::Error::refused("the clipboard is taken"));
+        }
         Ok(())
     }
 
@@ -74,15 +78,21 @@ pub fn acts() -> Vec<(u64, WindowAct)> {
     ASKED.with_borrow_mut(|r| std::mem::take(&mut r.acts))
 }
 
+/// From now on the clipboard takes nothing (this test's thread).
+pub fn break_clipboard() {
+    ASKED.with_borrow_mut(|r| r.copy_fails = true);
+}
+
 /// The oldest file chooser request the desktop got and no test took.
 pub fn chooser() -> Option<Request> {
     ASKED.with_borrow_mut(|r| (!r.asked.is_empty()).then(|| r.asked.remove(0)))
 }
 
 /// The turn after the events, as the run loop runs it ([`App::turn`]), and the frame.
-pub fn turn(app: &mut App, b: &saman::Blocking, id: u64) {
-    app.turn(b, &mut Recording).expect("the turn");
+pub fn turn(app: &mut App, b: &saman::Blocking, id: u64) -> Changed {
+    let got = app.turn(b, &mut Recording).expect("the turn");
     draw(app, b, id);
+    got
 }
 
 /// The user's click on a part that runs ID, with its object: what a click does, then the turn.
@@ -92,16 +102,16 @@ pub fn press(
     id: u64,
     command: &str,
     arg: Option<tafl::AnyObj>,
-) {
+) -> Changed {
     app.press(id, command, arg);
-    turn(app, b, id);
+    turn(app, b, id)
 }
 
 /// The user presses EV in window ID, and the turn runs. The key waits for the turn as `App::step` makes it wait (the
 /// shell's raw key is read by lykill only).
-pub fn key(app: &mut App, b: &saman::Blocking, id: u64, ev: KeyEvent) {
+pub fn key(app: &mut App, b: &saman::Blocking, id: u64, ev: KeyEvent) -> Changed {
     app.queue_key(id, ev);
-    turn(app, b, id);
+    turn(app, b, id)
 }
 
 /// The user types TEXT, one key at a time.
@@ -120,6 +130,25 @@ pub fn middle(app: &mut App, id: u64, text: &str) -> (f32, f32) {
         .unwrap_or_else(|| panic!("no block says {text}: {}", app.window_text(id)))
         .rect;
     (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0)
+}
+
+/// The left button goes down at FROM and up at TO (window px) in window ID, and the turn runs.
+pub fn drag(app: &mut App, b: &saman::Blocking, id: u64, from: (f32, f32), to: (f32, f32)) {
+    let at = |p: (f32, f32), state: u32| PointerEv {
+        x: f64::from(p.0),
+        y: f64::from(p.1),
+        button: 0x110,
+        state,
+    };
+    for event in [
+        ShellEvent::PointerMotion(at(from, 0)),
+        ShellEvent::Button(at(from, NHSHELL_BUTTON_PRESSED)),
+        ShellEvent::PointerMotion(at(to, 0)),
+        ShellEvent::Button(at(to, 0)),
+    ] {
+        app.step(Record::new(event, id, 0)).expect("the pointer");
+    }
+    turn(app, b, id);
 }
 
 /// The pointer is at AT in window ID and the wheel turns: DY precise pixels, or V120 wheel steps; then the turn.
