@@ -265,7 +265,7 @@ pub async fn serve(
         Params::GraphProposed(p) => proposed(w, caller, p).await,
         Params::GraphSql(p) => sql(tools, p).await,
         Params::GraphExport(p) => export_of(w, tools, p).await,
-        Params::GraphImport(p) => import(w, tools, p).await,
+        Params::GraphImport(p) => import(w, tools, moves.lane, p).await,
         Params::GraphBackup(_) => backup_now(tools, hub).await,
         Params::GraphCompact(p) => compact_of(w, tools, caller, p).await,
         Params::GraphScrub(_) => scrub_of(w).await,
@@ -2027,10 +2027,12 @@ fn port(r: export::Report, closed: Option<String>) -> Value {
     })
 }
 
-/// `graph/export`.
+/// `graph/export`. The folder stays only while the list that it was written under is in force: a copy of what the user keeps
+/// out now would be one that no later change of the list takes away.
 async fn export_of(w: &Writer, tools: &Coord, p: api::ExportParams) -> Result<Value, Error> {
     let (g, looked) = door(tools).await?;
     let deny = looked.door();
+    let judged = looked.search();
     let dir = match &p.out {
         Some(o) => PathBuf::from(o.as_str()),
         None => data_dir(&g).join("export"),
@@ -2055,15 +2057,39 @@ async fn export_of(w: &Writer, tools: &Coord, p: api::ExportParams) -> Result<Va
         may_export(b, &deny, e.source.as_deref(), &e.id, &e.data)
             && project.is_none_or(|n| e.project == Some(n))
     });
-    Ok(port(
-        export::export(&g.pool, dir, opts, allow).await,
-        closed,
-    ))
+    let r = export::export(&g.pool, dir, opts, allow).await;
+    // with no list at the begin no record with a path left, so no other list can have to say something to it
+    if r.error.is_none()
+        && let Ok(judged) = judged
+        && let Err(why) = g.deny.stands(&judged).await
+    {
+        let dir = r.dir.clone();
+        crate::clock::blocking(move |b| eitri::fs::remove_dir_all(b, &dir))
+            .await
+            .map_err(|e| internal(e.to_string()))?
+            .map_err(|e| {
+                internal(format!(
+                    "graph/export: {why}, and the folder {} could not be removed ({e}): delete it, it can hold a record that \
+                     you keep out",
+                    show(&r.dir)
+                ))
+            })?;
+        return Err(internal(format!(
+            "graph/export: {why}, so nothing is exported: export again"
+        )));
+    }
+    Ok(port(r, closed))
 }
 
-/// `graph/import`: never a grant.
-async fn import(w: &Writer, tools: &Coord, p: api::ImportParams) -> Result<Value, Error> {
+/// `graph/import`: never a grant. What the list denies that is in force after the last write goes again.
+async fn import(
+    w: &Writer,
+    tools: &Coord,
+    lane: Option<&crate::records::mirror::MirrorLane>,
+    p: api::ImportParams,
+) -> Result<Value, Error> {
     let (g, looked) = door(tools).await?;
+    let was = looked.now();
     // door 2: the personal-notes deny-list (`norn::deny::may_import`)
     let deny = looked.door();
     let closed = deny.closed();
@@ -2072,6 +2098,17 @@ async fn import(w: &Writer, tools: &Coord, p: api::ImportParams) -> Result<Value
     });
     let r = export::import(&g.writer, PathBuf::from(p.dir.as_str()), allow).await;
     w.signals.wrote();
+    if looked.failed().is_none() {
+        // also after an error: it can come after a part of the records
+        let kept = crate::records::if_moved(lane, &w.db, &g.deny, &was).await;
+        kept.map_err(|e| {
+            internal(format!(
+                "graph/import: the records are written, and it is not known yet whether you keep one of them out ({}). It \
+                 goes as soon as that is known",
+                e.message
+            ))
+        })?;
+    }
     Ok(port(r, closed))
 }
 

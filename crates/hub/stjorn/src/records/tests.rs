@@ -1342,7 +1342,7 @@ fn what_a_newer_list_denies_goes_after_a_read_under_the_older_one() {
             plan_with_ledger(&f, "Pair").await;
             let was = f.deny.held().now();
             f.import(None, false).await;
-            let lane = f.mirrors.lane();
+            let lane = Some(f.mirrors.lane());
             if_moved(lane, &f.db, &f.deny, &was).await.unwrap();
             assert_eq!(titled(&f, "Pair").await, 1);
             f.deny_file(b, &denies(&f, PAIR));

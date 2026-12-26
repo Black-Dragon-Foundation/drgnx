@@ -33,27 +33,32 @@ pub(super) async fn ledger_text(
 }
 
 /// Another list came in force since WAS, while files were read under it: what the new one denies goes again, because its
-/// own removal may have come before these writes.  A file that was adopted meanwhile ends as a mirror too.
-pub(super) async fn if_moved(
-    lane: &MirrorLane,
+/// own removal may have come before these writes.  A file that was adopted meanwhile ends as a mirror too, in LANE (none: a
+/// caller with no mirrors).
+pub(crate) async fn if_moved(
+    lane: Option<&MirrorLane>,
     db: &CoordDb,
     deny: &SharedDeny,
     was: &Arc<DenyList>,
 ) -> Result<(), Error> {
     let looked = deny.look().await;
-    if let Some(why) = looked.failed() {
-        return Err(err(format!("deny-list: {why}")));
-    }
-    let now = looked.now();
-    if Arc::ptr_eq(&now, was) {
-        return Ok(());
-    }
+    let no_answer = || match looked.failed() {
+        Some(why) => Err(err(format!("deny-list: {why}"))),
+        None => Ok(()),
+    };
+    // also with no answer: the hub has applied this list already, so it does not come again. One that is not known yet is a
+    // change later, and the hub applies it then
+    let Some(now) = deny.other_than(was) else {
+        return no_answer();
+    };
     let Some(writer) = db.graph_writer() else {
         return Err(err("the graph store is not open"));
     };
-    let report = mirror::apply_privacy(lane, db, writer, now)
-        .await
-        .map_err(structure::wire_of)?;
+    let report = match lane {
+        Some(lane) => mirror::apply_privacy(lane, db, writer, now).await,
+        None => norn::privacy::apply(writer, now).await,
+    }
+    .map_err(structure::wire_of)?;
     if let Some(notice) = report.notice {
         tracing::info!("the deny list changed while records were read: {notice}");
     }

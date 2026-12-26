@@ -25,7 +25,8 @@ pub mod write;
 use crate::coord::fail;
 use crate::dispatch::Caller;
 use crate::host::Host;
-use door::{file_door, if_moved, ledger_text};
+pub(crate) use door::if_moved;
+use door::{file_door, ledger_text};
 pub(crate) use gitlog::git_out;
 use gitlog::{main_repo, resolve_commits};
 use ignore::{GitIgnore, Ignore};
@@ -979,7 +980,7 @@ impl Mirrors {
         ledger_marks(db, path, self.settings.get(), &list).await?;
         board_plan_links(db, path).await?;
         plan_spec_links(db, path).await?;
-        if_moved(self.lane(), db, deny, &was).await?;
+        if_moved(Some(self.lane()), db, deny, &was).await?;
         // the comment threads on the file's records find their paragraphs again; a failure leaves them where they were
         if let Some(reanchor) = self.reanchor.get()
             && let Err(e) = reanchor(db, path).await
@@ -2305,7 +2306,7 @@ pub async fn import_core(
         row.entities += acts;
         row.ops += acts;
     }
-    if_moved(mirrors.lane(), db, shared, &was).await?;
+    if_moved(Some(mirrors.lane()), db, shared, &was).await?;
     if only.is_none() && one.is_none() {
         let list = (!skips.is_empty()).then(|| json!(skips).to_string());
         kv_set(db, skipped_key(&lexical(root)), list).await?;
@@ -2524,7 +2525,7 @@ pub async fn adopt_files(
     )
     .await;
     // also after an adoption that failed: it may have stored the records of a file before the list was another one
-    if_moved(f.records().lane(), &f.writer().db, &shared, &was).await?;
+    if_moved(Some(f.records().lane()), &f.writer().db, &shared, &was).await?;
     let r = r.map_err(structure::wire_of)?;
     if !dry && !r.adopted.is_empty() {
         // new mirrors: the mirrors' task watches their folders from its next pass

@@ -515,7 +515,7 @@ fn an_import_holds_the_paths_back_until_the_deny_file_is_right() {
                 race.stop(b, away).await;
                 let bring = || async {
                     let p = serde_json::from_value(json!({"dir": dir})).unwrap();
-                    import(&race.w, &race.coord, p).await.unwrap()
+                    import(&race.w, &race.coord, None, p).await.unwrap()
                 };
                 let a = bring().await;
                 let why = a["error"].as_str().unwrap_or_default();
@@ -1990,10 +1990,101 @@ fn a_save_of_the_deny_file_is_in_force_at_the_next_question_of_each_door() {
             let file = into.config.join(norn::deny::DENY_FILE);
             eitri::fs::write_async(&file, text).await.unwrap();
             let p = json!({"dir": race.dir.path().join("again")});
-            import(&into.w, &into.coord, serde_json::from_value(p).unwrap())
+            let p = serde_json::from_value(p).unwrap();
+            import(&into.w, &into.coord, None, p).await.unwrap();
+            assert_eq!(into.canaries().await, 0, "graph/import");
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The user saves the deny file while an export is written: the folder does not stay, whether the new list keeps a
+/// record of it out or nobody knows what it says. The next export has none of what is kept out.
+#[test]
+fn an_export_written_under_an_older_list_does_not_stay() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for broken in [false, true] {
+                let race = Race::new(b).await;
+                race.task().await;
+                race.task_of_a_file().await;
+                let out = race.dir.path().join("out");
+                let entry = json!({"kind": "folder", "path": race.dir.path().join("w")});
+                let kept = json!({"version": 1, "entries": [entry]}).to_string();
+                let text = if broken { "{".to_owned() } else { kept };
+                let file = race.config.join(norn::deny::DENY_FILE);
+                let written = out.join("entities.jsonl");
+                race.deny.at_each_step(move |b, step| {
+                    // the look after the export is the first one that finds the folder
+                    if step == norn::deny::Step::Stamps && eitri::fs::present(b, &written) {
+                        eitri::replace_file(b, &file, text.as_bytes()).unwrap();
+                    }
+                });
+                let p = serde_json::from_value(json!({"out": out})).unwrap();
+                let e = export_of(&race.w, &race.coord, p).await.unwrap_err();
+                assert!(e.message.contains("nothing is exported"), "{e:?}");
+                assert!(!eitri::fs::present(b, &out), "broken: {broken}");
+                let (_, text) = race.export("out").await;
+                assert!(!text.contains(CANARY), "{text}");
+            }
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The user saves the deny file while an import writes: what the new list keeps out goes again at once.
+#[test]
+fn what_an_import_wrote_under_an_older_list_goes_again() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let from = Race::new(b).await;
+            from.task().await;
+            from.task_of_a_file().await;
+            from.export("all").await;
+            let race = Race::new(b).await;
+            let entry = json!({"kind": "folder", "path": from.dir.path().join("w")});
+            let text = json!({"version": 1, "entries": [entry]}).to_string();
+            let file = race.config.join(norn::deny::DENY_FILE);
+            let looks = std::sync::atomic::AtomicUsize::new(0);
+            race.deny.at_each_step(move |b, step| {
+                // the first look is the one before the import
+                if step == norn::deny::Step::Stamps
+                    && looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
+                {
+                    eitri::replace_file(b, &file, text.as_bytes()).unwrap();
+                }
+            });
+            let p = json!({"dir": from.dir.path().join("all")});
+            let p = serde_json::from_value(p).unwrap();
+            import(&race.w, &race.coord, None, p).await.unwrap();
+            assert_eq!(race.canaries().await, 0);
+            assert!(status_of(&race.w, "task:t1").await.is_some());
+        })
+    })
+    .unwrap();
+}
+
+/// Pattern D. The hub has the newer list and has applied it already, and then the disk gives no answer: what an import wrote
+/// under the older list goes all the same, because the hub does not apply that list a second time.
+#[test]
+fn what_a_known_list_denies_goes_also_when_the_next_look_fails() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let race = Race::new(b).await;
+            let was = race.deny.look().await.now();
+            let entry = json!({"kind": "folder", "path": race.dir.path().join("w")});
+            let text = json!({"version": 1, "entries": [entry]}).to_string();
+            let file = race.config.join(norn::deny::DENY_FILE);
+            eitri::replace_file(b, &file, text.as_bytes()).unwrap();
+            race.deny.look().await;
+            race.task_of_a_file().await;
+            assert_eq!(race.canaries().await, 1);
+            race.deny
+                .at_each_step(|_, _| panic!("the disk gives nothing"));
+            crate::records::if_moved(None, &race.w.db, &race.deny, &was)
                 .await
                 .unwrap();
-            assert_eq!(into.canaries().await, 0, "graph/import");
+            assert_eq!(race.canaries().await, 0);
         })
     })
     .unwrap();
