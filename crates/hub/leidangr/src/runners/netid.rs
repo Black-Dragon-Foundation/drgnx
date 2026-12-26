@@ -224,7 +224,7 @@ struct At {
     start: bool,
     /// The next file of the tree is what an interpreter runs.
     operand: bool,
-    /// What asks for that file is the `.` or the `source` of a shell.
+    /// What asks for that file is the `.` or the `source` of a shell, and only options stand after it.
     sourced: bool,
     /// Inside the text of a shell.
     text: bool,
@@ -344,8 +344,9 @@ impl<'a> Tree<'a> {
         let start = std::mem::replace(&mut at.start, false);
         if at.operand && word.starts_with('-') {
             at.operand = if at.sourced {
-                // the two that a shell's `.` takes; before any other option the `.` is a folder (`find . -name x`)
-                matches!(word, "--" | "-p")
+                // the two that a shell's `.` takes (the folder of `-p` may be a part of the word); before any other option
+                // the `.` is a folder (`find . -name x`)
+                word == "--" || word.starts_with("-p")
             } else {
                 // after `-c` stands a text, not a file
                 word.starts_with("--") || !word.ends_with('c')
@@ -362,6 +363,9 @@ impl<'a> Tree<'a> {
             // the folder that stands after an interpreter's options leaves it what it runs
             at.sourced |= !at.operand;
             at.operand = true;
+        } else {
+            // a word that no file of the tree has (`$LIB`) may be what the `.` read: an option after it proves no folder
+            at.sourced = false;
         }
     }
 }
