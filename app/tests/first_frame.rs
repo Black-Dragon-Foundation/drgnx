@@ -41,7 +41,7 @@ fn frame_done() -> Record {
 fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
     let mut app = App::new(b).unwrap();
     app.add_window(W, size, 120);
-    assert_eq!(app.step(configure(1, size)).unwrap(), Changed::Redraw);
+    assert!(app.step(configure(1, size)).unwrap().redraws());
     assert!(app.commit(b).is_some(), "the first frame");
     app.step(frame_done()).unwrap();
     app
@@ -75,10 +75,7 @@ fn a_resize_redraws_the_cards_at_the_new_size() {
         app.commit(b);
         app.step(frame_done()).unwrap();
         let before = app.commits;
-        assert_eq!(
-            app.step(configure(2, (1000, 700))).unwrap(),
-            Changed::Redraw
-        );
+        assert!(app.step(configure(2, (1000, 700))).unwrap().redraws());
         app.commit(b).expect("a frame for the new size");
         let cards = app.cards(W);
         // at 1000 px both docks fold (the fold table): the editor and the right dock's strip are left
@@ -99,7 +96,7 @@ fn a_theme_change_redraws_the_live_window_at_once() {
         app.settings()
             .set_override(b, "ui.theme", serde_json::json!("light"), None, "test")
             .unwrap();
-        assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+        assert!(app.poll_settings().unwrap().redraws());
         let f = app.commit(b).expect("a frame for the new theme");
         assert!(
             damage(&f).iter().map(Rect::area).sum::<u64>() > 0,
@@ -138,7 +135,7 @@ fn an_unchanged_window_commits_no_frame() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
-        assert_eq!(app.open_path(b, &project).unwrap(), Changed::Redraw);
+        assert!(app.open_path(b, &project).unwrap().redraws());
         let f = app.commit(b).expect("a frame for the new title");
         let damage = &damage(&f);
         assert!(!damage.is_empty(), "the title changed: no damage");

@@ -192,7 +192,7 @@ fn opened(
     let root = folder(b, dir, "proj");
     stub.answer("search/status", status(state, 3));
     let mut app = app_at(b, rt, dir, stub.socket());
-    assert_eq!(app.open_path(b, &root).unwrap(), Changed::Redraw);
+    assert!(app.open_path(b, &root).unwrap().redraws());
     // the first read answered: the state shows, and the store is followed after the list
     rt.drive(told(b, &mut app, is_read));
     assert!(app.index_state().is_ok());
@@ -239,7 +239,7 @@ fn the_project_id_comes_from_the_hub(b) {
     answer["id"] = json!("main7");
     stub.answer("search/status", answer);
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
-    assert_eq!(app.open_path(b, &root).unwrap(), Changed::Redraw);
+    assert!(app.open_path(b, &root).unwrap().redraws());
     let methods = rt.block_on(async {
         let mut methods = Vec::new();
         loop {

@@ -106,7 +106,7 @@ impl App {
             return Changed::Nothing;
         }
         docs.link(blocks);
-        Changed::Redraw
+        self.all_dirty()
     }
 
     fn show_markup(&mut self, b: &saman::Blocking, os: u64, name: &str) -> villa::Result<Changed> {

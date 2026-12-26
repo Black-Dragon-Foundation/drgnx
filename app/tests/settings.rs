@@ -128,7 +128,7 @@ fn the_editor_never_writes_a_settings_file(b) {
     // with no hub: the change is the editor's own, in memory
     let none = dir.path().join("none.sock");
     let mut alone = app_at(b, &rt, dir.path(), none);
-    assert_eq!(alone.command(b, W, "zoom.app-in").unwrap(), Changed::Redraw);
+    assert!(alone.command(b, W, "zoom.app-in").unwrap().redraws());
     alone
         .settings()
         .set_override(b, "font.code.size", json!(16.0), None, "test")
@@ -216,7 +216,7 @@ fn with_no_hub_a_change_applies_in_memory_and_says_it_is_not_saved(b) {
     let mut app = App::new(b).unwrap();
     app.add_window(W, (1024, 768), 120);
     assert_eq!(app.notices().len(), 0);
-    assert_eq!(app.command(b, W, "zoom.app-in").unwrap(), Changed::Redraw);
+    assert!(app.command(b, W, "zoom.app-in").unwrap().redraws());
     assert!(app.displays().scale(W).unwrap().app > 1.0);
     assert_eq!(app.settings().provenance("ui.zoom").unwrap().level, Level::Override);
     assert_eq!(app.notices().len(), 1);

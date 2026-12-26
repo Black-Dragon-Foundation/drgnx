@@ -192,7 +192,7 @@ fn a_frame_waits_for_its_done_and_says_so(b) {
     assert!(app.commit(b).is_some(), "the first frame");
     // the frame is not shown yet: a change draws nothing, and the window says it waits
     assert!(app.frame_in_flight(1));
-    assert_eq!(app.open_path(b, dir.path()).unwrap(), Changed::Redraw);
+    assert!(app.open_path(b, dir.path()).unwrap().redraws());
     assert!(app.commit(b).is_none(), "no frame while one waits");
     assert!(app.frame_in_flight(1));
     // `common::draw` steps the FrameDone, and the next frame is drawn
@@ -239,7 +239,7 @@ fn the_left_dock_shows_the_explorer_of_the_open_project(b) {
     let text_before = app.window_text(1);
     assert_eq!(before, 1, "the cards before the project opens; the text: {text_before}");
     // the run loop draws after a step that changed something
-    assert_eq!(app.open_path(b, &root).unwrap(), Changed::Redraw);
+    assert!(app.open_path(b, &root).unwrap().redraws());
     common::draw(&mut app, b, 1);
     rt.block_on(stund::timeout(std::time::Duration::from_secs(10), async {
         loop {
@@ -277,7 +277,7 @@ fn a_click_on_an_explorer_file_gives_the_path_a_palette_command_waits_for(b) {
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     common::configure(&mut app, 1, (1440, 900));
     assert!(common::draw(&mut app, b, 1), "the first frame");
-    assert_eq!(app.open_path(b, &sub).unwrap(), Changed::Redraw);
+    assert!(app.open_path(b, &sub).unwrap().redraws());
     common::draw(&mut app, b, 1);
     rt.block_on(told_listed(b, &mut app));
     assert_eq!(app.project().unwrap().root(), sub);
@@ -362,7 +362,7 @@ fn the_root_is_listed_with_a_watch_and_a_change_lists_it_again(b) {
     let root = eitri::fs::canonicalize(b, root).unwrap();
     stub.answer("explorer/list", listing(&["a.rs"]));
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
-    assert_eq!(app.open_path(b, &root).unwrap(), Changed::Redraw);
+    assert!(app.open_path(b, &root).unwrap().redraws());
     // the root's listing is asked for with a watch, and the repository the marks are read in
     // and the bus store `explorer` is followed
     let (asked, _follow) = rt.block_on(list_and_follow(&mut stub));
@@ -421,11 +421,11 @@ fn typing_filters_the_rows_the_hub_listed(b) {
     app.open_path(b, &root).unwrap();
     rt.block_on(told(b, &mut app, is_listed));
     assert_eq!(lines(&mut app), ["  gateway.rs", "  frame.rs"]);
-    assert_eq!(app.explorer_filter("gate"), Changed::Redraw);
+    assert!(app.explorer_filter("gate").redraws());
     assert_eq!(lines(&mut app), ["  gateway.rs"]);
     let head = app.explorer_head().unwrap();
     assert_eq!((head.found, head.of, head.filter.as_str()), (1, 2, "gate"));
-    assert_eq!(app.explorer_filter(""), Changed::Redraw);
+    assert!(app.explorer_filter("").redraws());
     assert_eq!(lines(&mut app), ["  gateway.rs", "  frame.rs"]);
     (stub, app, rt)
 }

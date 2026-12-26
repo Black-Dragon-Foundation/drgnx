@@ -82,7 +82,7 @@ fn opening_a_project_does_not_wait_for_the_disk() {
         let repo = folder(b, &d.path().join("repo"));
         let release = hold(&work);
         // the worker is held: the open returns, and the recent list has not been written yet
-        assert_eq!(app.open_path(b, &repo).unwrap(), Changed::Redraw);
+        assert!(app.open_path(b, &repo).unwrap().redraws());
         assert_eq!(app.title(), "repo");
         assert!(
             app.recent(b).unwrap().is_empty(),

@@ -25,7 +25,7 @@ fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
         W,
         0,
     );
-    assert_eq!(app.step(configure).unwrap(), Changed::Redraw);
+    assert!(app.step(configure).unwrap().redraws());
     app.commit(b).expect("the first frame");
     app.step(Record::new(
         ShellEvent::FrameDone(FrameDoneEv::default()),
@@ -118,18 +118,14 @@ fn hover_names_the_source_line_and_the_line_links_its_blocks() {
         assert_eq!(app.hover_link(), Some(&site));
         app.pointer_move(W, (-50.0, -50.0));
         assert_eq!(app.hover_link(), None, "the pointer left every block");
-        assert_eq!(
-            app.link_source_line(&site.module, site.line),
-            Changed::Redraw
-        );
+        assert!(app.link_source_line(&site.module, site.line).redraws());
         assert_eq!(
             app.link_source_line(&site.module, site.line),
             Changed::Nothing,
             "the same link again changes nothing"
         );
-        assert_eq!(
-            app.link_source_line(&site.module, 100_000),
-            Changed::Redraw,
+        assert!(
+            app.link_source_line(&site.module, 100_000).redraws(),
             "a line that built nothing ends the link"
         );
     })

@@ -44,8 +44,9 @@ impl App {
     pub fn run_keys(&mut self, b: &saman::Blocking) -> villa::Result<Changed> {
         let mut out = Changed::Nothing;
         for (os, ev) in std::mem::take(&mut self.keys_in) {
-            if self.key(b, os, ev) == Changed::Redraw {
-                out = Changed::Redraw;
+            let did = self.key(b, os, ev);
+            if did.redraws() {
+                out = did;
             }
         }
         Ok(out)

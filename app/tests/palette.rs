@@ -93,7 +93,7 @@ fn with_nothing_typed_recent_first_then_by_name(b) {
         .find(|r| r.0 == "zoom.pane-reset")
         .expect("the zoom command is in the palette");
     type_text(b, &mut app, &title.to_lowercase());
-    assert_eq!(app.key(b, W, named(Named::Enter)), Changed::Redraw);
+    assert!(app.key(b, W, named(Named::Enter)).redraws());
     assert_eq!(app.palette_mode(W), None, "the palette stays open after a command ran");
     // the next time it is the first row, and the rest keep their order by name
     app.key(b, W, ctrl_shift('p'));
@@ -190,7 +190,7 @@ fn escape_closes_the_palette_and_a_second_open_toggles_nothing_twice(b) {
     // the same key again: still one palette
     app.key(b, W, named(Named::F(1)));
     assert_eq!(app.palette_mode(W), Some(Mode::Commands));
-    assert_eq!(app.key(b, W, named(Named::Escape)), Changed::Redraw);
+    assert!(app.key(b, W, named(Named::Escape)).redraws());
     assert_eq!(app.palette_mode(W), None);
     (app, rt)
 }
@@ -199,7 +199,7 @@ fn the_start_pages_all_commands_row_opens_the_palette(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(b, &rt, dir.path());
-    assert_eq!(app.press(W, "palette.open", None), Changed::Redraw);
+    assert!(app.press(W, "palette.open", None).redraws());
     assert_eq!(app.palette_mode(W), Some(Mode::Commands));
     (app, rt)
 }

@@ -146,10 +146,10 @@ fn opening_never_waits_for_the_hub() {
         eitri::fs::write(b, &f, "# a\n").unwrap();
         assert_eq!(app.title(), "drgnx");
         // the commands run at once, with no hub
-        assert_eq!(
+        assert!(
             app.open_command(b, "file.open", json!({"path": f.to_string_lossy()}))
-                .unwrap(),
-            Changed::Redraw
+                .unwrap()
+                .redraws()
         );
         assert_eq!(app.title(), "repo");
         assert_eq!(app.project().unwrap().file(), Some(f.as_path()));

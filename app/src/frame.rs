@@ -46,12 +46,23 @@ pub const UNTITLED: &str = "drgnx";
 pub enum Changed {
     /// Nothing that shows.
     Nothing,
-    /// A window needs a new frame.
-    Redraw,
+    /// A window needs a new frame: it was marked ([`Marked`]).
+    Redraw(Marked),
     /// The last window closed, or the display went: the editor ends.
     Quit,
     /// A click on a window button: the run loop asks the shell ([`App::take_shell_acts`] has them).
     Shell,
+}
+
+/// The proof that a window was marked for a frame: only this module makes one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Marked(());
+
+impl Changed {
+    /// Whether a window needs a new frame.
+    pub fn redraws(self) -> bool {
+        matches!(self, Changed::Redraw(_))
+    }
 }
 
 /// One window as the UI thread knows it.
@@ -527,7 +538,19 @@ impl App {
         if self.windows.is_empty() {
             Changed::Nothing
         } else {
-            Changed::Redraw
+            Changed::Redraw(Marked(()))
+        }
+    }
+
+    /// Window ID needs a frame. [`Changed::Redraw`] is made only where a window is marked, so it cannot say that one
+    /// draws again when none does.
+    pub(crate) fn dirty(&mut self, id: u64) -> Changed {
+        match self.windows.get_mut(&id) {
+            Some(w) => {
+                w.dirty = true;
+                Changed::Redraw(Marked(()))
+            }
+            None => Changed::Nothing,
         }
     }
 
@@ -656,8 +679,8 @@ impl App {
         // the index's and the hub's state show in the status bar: its window draws again
         if shown {
             self.sync_chrome();
-            if self.all_dirty() == Changed::Redraw {
-                return Ok((Changed::Redraw, told));
+            if self.all_dirty().redraws() {
+                return Ok((Changed::Redraw(Marked(())), told));
             }
         }
         Ok((settings, told))
@@ -691,7 +714,7 @@ impl App {
             if let Some(w) = self.windows.get_mut(&c.window) {
                 trace(Trace::Scaled);
                 w.dirty = true;
-                out = Changed::Redraw;
+                out = Changed::Redraw(Marked(()));
             }
         }
         out
@@ -741,12 +764,12 @@ impl App {
                 for w in self.windows.values_mut() {
                     w.dirty = true;
                 }
-                out = Changed::Redraw;
+                out = Changed::Redraw(Marked(()));
             }
         }
         // a new theme draws every window again at once; a name that is no theme keeps the current one
         match self.theme.poll() {
-            Ok(true) if self.all_dirty() == Changed::Redraw => out = Changed::Redraw,
+            Ok(true) if self.all_dirty().redraws() => out = Changed::Redraw(Marked(())),
             Ok(_) => {}
             Err(e) => tracing::warn!("ui.theme: {e}"),
         }
@@ -862,13 +885,17 @@ impl App {
             // a key waits for the run loop's turn (no I/O here): [`App::run_keys`]. It can move what is under the
             // pointer (a list scrolls), so the hover surface goes until the pointer moves again
             ShellEvent::Key(k) => {
-                self.docs.documents().hover(ev.window, None);
+                w.dirty |= self.docs.documents().hover(ev.window, None);
                 if let Some(key) = lykill::KeyEvent::from_skel(&k) {
                     self.queue_key(ev.window, key);
                 }
                 return Ok(scaled);
             }
-            ShellEvent::PointerLeave(_) => self.docs.documents().hover(ev.window, None),
+            ShellEvent::PointerLeave(_) => {
+                let gone = self.docs.documents().hover(ev.window, None);
+                w.dirty |= gone;
+                gone
+            }
             ShellEvent::FrameDone(_) => {
                 w.in_flight = false;
                 if !self.presented {
@@ -889,8 +916,8 @@ impl App {
             // the workbench's window is the size of the OS window: its docks fold and unfold by the one rule
             self.resize_workbench(ev.window, size);
         }
-        Ok(if redraw || scaled == Changed::Redraw {
-            Changed::Redraw
+        Ok(if redraw || scaled.redraws() {
+            Changed::Redraw(Marked(()))
         } else {
             Changed::Nothing
         })

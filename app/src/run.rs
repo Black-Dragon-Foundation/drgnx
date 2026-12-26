@@ -109,7 +109,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
                             return Ok(ExitCode::SUCCESS);
                         }
                     }
-                    Changed::Nothing | Changed::Redraw => {}
+                    Changed::Nothing | Changed::Redraw(_) => {}
                 }
             }
             // what the hub link posted, and a setting that changed (`ui.zoom`), show with the next frame

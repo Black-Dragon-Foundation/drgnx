@@ -44,7 +44,7 @@ fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
 fn first_frame(b: &saman::Blocking, size: (i32, i32)) -> (App, Frame) {
     let mut app = App::new(b).unwrap();
     app.add_window(W, size, 120);
-    assert_eq!(app.step(configure(1, size)).unwrap(), Changed::Redraw);
+    assert!(app.step(configure(1, size)).unwrap().redraws());
     let f = app.commit(b).expect("the first frame");
     app.step(frame_done()).unwrap();
     (app, f)
@@ -138,10 +138,7 @@ fn a_window_given_room_shows_its_docks() {
         let _dir = open_project(b, &mut app);
         let narrow = app.cards(W).len();
         app.step(frame_done()).unwrap();
-        assert_eq!(
-            app.step(configure(2, (1440, 900))).unwrap(),
-            Changed::Redraw
-        );
+        assert!(app.step(configure(2, (1440, 900))).unwrap().redraws());
         app.commit(b).expect("a frame for the new size");
         let wide = app.cards(W);
         assert_eq!(wide.len(), 3, "a wide window has its three cards: {wide:?}");
@@ -150,7 +147,7 @@ fn a_window_given_room_shows_its_docks() {
             "a window of 700 px kept all {narrow} cards: it did not fold"
         );
         app.step(frame_done()).unwrap();
-        assert_eq!(app.step(configure(3, (700, 600))).unwrap(), Changed::Redraw);
+        assert!(app.step(configure(3, (700, 600))).unwrap().redraws());
         app.commit(b).expect("a frame for the small size");
         assert!(
             app.cards(W).len() < 3,
@@ -174,7 +171,7 @@ fn the_title_row_keeps_its_parts_over_a_resize() {
         app.commit(b).expect("a frame for the new title");
         for (serial, size) in [(2, (420, 700)), (3, (1440, 900))] {
             app.step(frame_done()).unwrap();
-            assert_eq!(app.step(configure(serial, size)).unwrap(), Changed::Redraw);
+            assert!(app.step(configure(serial, size)).unwrap().redraws());
             app.commit(b).expect("a frame for the new size");
             let text = app.window_text(W);
             for part in ["orchard", SEARCH] {
@@ -232,10 +229,7 @@ fn a_failing_segment_is_skipped_and_recorded_once() {
         .unwrap();
     for (serial, w) in [(2, 1441), (3, 1442), (4, 1443)] {
         next_frame(b, &mut app);
-        assert_eq!(
-            app.step(configure(serial, (w, 900))).unwrap(),
-            Changed::Redraw
-        );
+        assert!(app.step(configure(serial, (w, 900))).unwrap().redraws());
     }
     // the last frame says what the builds before it could not raise
     app.commit(b);
@@ -291,7 +285,7 @@ fn theme_switch_redraws_the_chrome_at_once() {
         app.settings()
             .set_override(b, "ui.theme", serde_json::json!("light"), None, "test")
             .unwrap();
-        assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+        assert!(app.poll_settings().unwrap().redraws());
         let light = app.commit(b).expect("a frame for the new theme");
         let damaged: u64 = light
             .layers
@@ -558,7 +552,7 @@ fn land_saves_runs_once_per_frame_with_the_apps_notices() {
         });
         let (changed, told) = app.poll_hub_told(b).unwrap();
         assert_eq!(told, vec![Msg::Saved]);
-        assert_eq!(changed, Changed::Redraw, "the wake asks for a frame");
+        assert!(changed.redraws(), "the wake asks for a frame");
         assert_eq!(app.saves_pending(), 1, "nothing lands before the frame");
         assert!(app.notices().is_empty(), "nothing is posted before a frame");
         next_frame(b, &mut app);

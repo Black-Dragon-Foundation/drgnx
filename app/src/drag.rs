@@ -159,7 +159,7 @@ impl App {
         // the row or button under the pointer gets the hover surface
         let (x, y) = self.lp_at(os, at);
         let hovered = if self.docs.documents().hover(os, Some((x, y))) {
-            Changed::Redraw
+            self.dirty(os)
         } else {
             Changed::Nothing
         };
@@ -221,7 +221,7 @@ impl App {
             }
         });
         match done {
-            Ok(()) => Changed::Redraw,
+            Ok(()) => self.all_dirty(),
             Err(r) => {
                 tracing::debug!("a drop was refused: {r}");
                 Changed::Nothing

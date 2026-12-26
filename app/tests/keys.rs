@@ -64,7 +64,7 @@ fn the_digits_open_the_start_pages_recent_rows(b) {
     // the page lists `two` (key 1) and `one` (key 2)
     assert_eq!(app.start_rows().len(), 2);
     app.key(b, W, KeyEvent::ch('2'));
-    assert_eq!(app.run_start(b).unwrap(), Changed::Redraw);
+    assert!(app.run_start(b).unwrap().redraws());
     assert_eq!(app.project().unwrap().root(), one);
     // with a project open the page is gone, and a digit opens nothing
     app.key(b, W, KeyEvent::ch('1'));

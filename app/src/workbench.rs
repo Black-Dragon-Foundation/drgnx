@@ -440,7 +440,7 @@ impl App {
                     }
                 });
                 match done {
-                    Ok(()) => Changed::Redraw,
+                    Ok(()) => self.all_dirty(),
                     Err(r) => {
                         tracing::debug!("`{id}` was refused: {r}");
                         Changed::Nothing

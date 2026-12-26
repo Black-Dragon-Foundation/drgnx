@@ -18,7 +18,7 @@ pub fn configure(app: &mut App, id: u64, size: (i32, i32)) {
     let changed = app
         .step(Record::new(ShellEvent::Configure(ev), id, 0))
         .expect("the configure");
-    assert_eq!(changed, Changed::Redraw, "a configure asks for a frame");
+    assert!(changed.redraws(), "a configure asks for a frame");
 }
 
 /// The frame of window ID now, shown at once (`FrameDone` steps in the same call, as the compositor answers). The window

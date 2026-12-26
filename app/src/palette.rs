@@ -584,7 +584,7 @@ impl App {
             return self.start_pick(id, os);
         }
         match self.run_id(b, os, id, Value::Null) {
-            Changed::Nothing => Changed::Redraw,
+            Changed::Nothing => self.all_dirty(),
             changed => changed,
         }
     }

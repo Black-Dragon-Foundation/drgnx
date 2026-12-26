@@ -23,7 +23,7 @@ fn shown(b: &saman::Blocking) -> App {
         W,
         0,
     );
-    assert_eq!(app.step(configure).unwrap(), Changed::Redraw);
+    assert!(app.step(configure).unwrap().redraws());
     app.commit(b).expect("the first frame");
     app.step(Record::new(
         ShellEvent::FrameDone(FrameDoneEv::default()),
