@@ -630,6 +630,10 @@ fn a_request_the_limit_cut_off_still_fills_the_cache_and_is_not_sent_again() {
             // the rest of the step's keys, on the clock
             clock::advance(Duration::from_secs(2)).await;
             let sent = m.calls.load(Ordering::SeqCst);
+            assert_eq!(
+                sent, 3,
+                "one request each for the chunk, its file and its folder"
+            );
             let after = embed_dirty_on_clock(&fx, &cache, Duration::from_millis(500)).await;
             assert_eq!(after, Default::default(), "nothing is fresh now");
             assert_eq!(

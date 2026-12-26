@@ -1019,6 +1019,8 @@ lowest pending line:
      ones against a list).
    - a store thread's answer (runtime.db, work.db's writer and read pools): urdr marks the waiting task itself
      (`urdr::wait`, with its `test-hooks`).
+   - a look at the deny list: its thread is of a task that all questions share, so the question marks itself
+     (`saman::wait::begin`).
    - a blocking thread's answer: `saman::spawn_blocking` marks the task that calls it until it has the result
      (`saman::wait`, the same hook, which the virtual clock installs). `clock::blocking` uses it, and so do the crates
      below eykt that cannot call `clock` (norn's project door runs git on one). Without this mark, a barrier ended while

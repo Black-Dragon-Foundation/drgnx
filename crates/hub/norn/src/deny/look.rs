@@ -275,6 +275,11 @@ impl SharedDeny {
         if matches!(self.0.origin, Origin::Given) {
             return self.in_memory(None);
         }
+        // the look's thread is of a task that all questions share, so the hub's test clock hears of this wait here
+        let _waiting = match &self.0.origin {
+            Origin::Files(_) => saman::wait::begin(),
+            _ => None,
+        };
         let mine = self.turn(again);
         // the look that runs now, then the one of this question
         let mut failed = None;
@@ -422,15 +427,6 @@ impl SharedDeny {
         self.in_memory(None)
     }
 
-    /// The list that is known, when it is another one than WAS: with no look, so only to take out what it denies, never to
-    /// let something in.
-    pub fn other_than(&self, was: &Arc<DenyList>) -> Option<Arc<DenyList>> {
-        match &*saman::lock(&self.0.held) {
-            Held::Told(held) => (!Arc::ptr_eq(&held.now, was)).then(|| held.now.clone()),
-            Held::NotTold | Held::Over(_) => None,
-        }
-    }
-
     /// Whether LIST, which a look gave, is still the one that says all that the user keeps out. For the end of an answer:
     /// one that was made under another list is not given.
     pub fn still(&self, list: &Arc<DenyList>) -> bool {
@@ -470,6 +466,15 @@ impl Looked {
         match &self.held {
             Err(NoList::NoLook(why)) => Some(why),
             _ => None,
+        }
+    }
+
+    /// The list that is known now, when it is another one than WAS; also when this look gave no answer. So it is only to take
+    /// out what it denies, never to let something in.
+    pub fn other_than(&self, was: &Arc<DenyList>) -> Option<Arc<DenyList>> {
+        match &*saman::lock(&self.deny.0.held) {
+            Held::Told(held) => (!Arc::ptr_eq(&held.now, was)).then(|| held.now.clone()),
+            Held::NotTold | Held::Over(_) => None,
         }
     }
 

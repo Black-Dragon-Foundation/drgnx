@@ -48,7 +48,7 @@ pub(crate) async fn if_moved(
     };
     // also with no answer: the hub has applied this list already, so it does not come again. One that is not known yet is a
     // change later, and the hub applies it then
-    let Some(now) = deny.other_than(was) else {
+    let Some(now) = looked.other_than(was) else {
         return no_answer();
     };
     let Some(writer) = db.graph_writer() else {

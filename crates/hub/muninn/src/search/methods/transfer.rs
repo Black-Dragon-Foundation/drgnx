@@ -49,12 +49,14 @@ impl Drop for Written {
     /// A question that nobody waits for any more has no answer, so its pack goes too.
     fn drop(&mut self) {
         if let Some(pack) = saman::lock(&self.0).take() {
-            saman::spawn_blocking("search-pack-goes", move |b| {
-                if let Err(e) = gone(b, &pack) {
-                    tracing::warn!("search: the pack {} stays: {e}", pack.display());
+            clock::spawn("search:pack-goes", async move {
+                let at = pack.clone();
+                match clock::blocking(move |b| gone(b, &at)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => tracing::warn!("search: the pack {} stays: {e}", pack.display()),
+                    Err(e) => tracing::warn!("search: the pack {} stays: {e}", pack.display()),
                 }
-            })
-            .detach("ends with the removal of one file");
+            });
         }
     }
 }

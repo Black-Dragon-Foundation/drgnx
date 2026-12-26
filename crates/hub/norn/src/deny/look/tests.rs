@@ -258,6 +258,36 @@ fn a_look_that_hangs_is_a_refusal_and_its_end_is_an_event() {
     });
 }
 
+/// Pattern D. The hub's test clock hears that the question waits for a thread, and not only that the look does: else an
+/// advance goes on while a door has no answer yet, and a test sees half of what the door does.
+#[test]
+fn a_question_says_that_it_waits_for_a_thread() {
+    static WAITS: AtomicUsize = AtomicUsize::new(0);
+    struct Wait;
+    impl Drop for Wait {
+        fn drop(&mut self) {
+            WAITS.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    run(async |b| {
+        let f = Fx::new(b);
+        let deny = SharedDeny::load(b, &f.home, &f.config);
+        saman::wait::set(|_| {
+            WAITS.fetch_add(1, Ordering::SeqCst);
+            Box::new(Wait)
+        });
+        let (comes, go, _) = held_at(&deny, Step::Stamps);
+        let mut asked = Box::pin(deny.look());
+        begun(&mut asked).await;
+        word(comes).await;
+        let waits = WAITS.load(Ordering::SeqCst);
+        assert_eq!(waits, 2, "the look and the question");
+        go.send(()).unwrap();
+        assert!(asked.await.failed().is_none());
+        assert_eq!(WAITS.load(Ordering::SeqCst), 0);
+    });
+}
+
 /// Pattern D. A look takes almost its whole limit, and a question comes as it begins: the question waits for that look and
 /// for its own one, which takes as long. Both were in time, so no question is refused.
 #[test]
