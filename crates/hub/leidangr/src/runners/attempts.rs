@@ -18,7 +18,9 @@
 //! at once. Preemption requeues at once and is never a verdict. Only a `finished` frame gives a verdict (a cancel
 //! that can't reach the runner stays owed: the runner's next hello gets it, and a grace that ends first ends the attempt
 //! `cancelled`). An attempt that finishes after its job was requeued is
-//! late: its result is kept as that attempt's ([`Effect::KeepLate`]), never applied.
+//! late: its result is kept as that attempt's ([`Effect::KeepLate`]), never applied. While that job has not ended, a runner
+//! that lists its late attempt is told to stop it, and does not get the job again before the attempt's end or the limit of
+//! that wait ([`StopSent`]); so before that limit one machine never has two live attempts of a job.
 
 use hofr::{AttemptInfo, JobRef, Nonce};
 use serde::{Deserialize, Serialize};
@@ -90,7 +92,8 @@ pub enum StopSent {
     /// Its runner has not said that it ended: that runner does not get the job again before UNTIL (seconds since the
     /// epoch). Any other machine may take it at once.
     Waits { until: u64 },
-    /// No word came in that time: the runner may get the job again. A `hello` that lists the attempt stops it again.
+    /// No word came in that time: the runner may get the job again. A `hello` that lists the attempt stops it again, and the
+    /// runner waits again.
     Over,
 }
 
@@ -504,6 +507,20 @@ impl Core {
                                 Some(EndWhy::NoWordPastWallMax),
                                 &mut out,
                             );
+                            // the link may live and the attempt too: its runner is told to stop it, and does not get the
+                            // job again beside it
+                            let a = self.attempts.get_mut(&key).expect("an attempt");
+                            if a.state == AttemptState::Requeued {
+                                a.stop = Some(StopSent::at(now));
+                                out.push(Effect::SendCancel {
+                                    runner: a.runner.clone(),
+                                    r: JobRef {
+                                        job: key.0.clone(),
+                                        attempt: key.1,
+                                        nonce: a.nonce,
+                                    },
+                                });
+                            }
                         }
                         _ => {}
                     }
@@ -832,13 +849,14 @@ impl Core {
             .collect()
     }
 
-    /// The hub sends RUNNER a stop for late attempt R at NOW. The first stop starts the wait; a later one (the next `hello`
-    /// lists the attempt still) does not start it again.
+    /// The hub sends the runner of late attempt R, which it still lists, a stop at NOW. The first stop starts the wait. While
+    /// a wait runs, a later one does not move its limit; after a wait that is over, the attempt lives still, and the wait
+    /// starts again.
     pub fn stop_sent(&mut self, r: &JobRef, now: u64) {
         if let Some(a) = self.get_mut(r)
             && a.nonce == r.nonce
             && a.state == AttemptState::Requeued
-            && a.stop.is_none()
+            && !matches!(a.stop, Some(StopSent::Waits { .. }))
         {
             a.stop = Some(StopSent::at(now));
         }

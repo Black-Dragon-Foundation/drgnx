@@ -2681,13 +2681,15 @@ impl Queue {
                         nonce: a.nonce,
                     };
                     let runner = a.runner.clone();
-                    // a late attempt whose rows the next attempt reruns is stopped, its log and result kept: no row runs to
-                    // its end twice. The attempt's own record says it is late: its number alone does not, as the offer after
-                    // a refused one has the same number. The job may have ended by now, so its late facts are read, not the
+                    // a late attempt whose job has not ended is stopped, its log and result kept: the job runs again, and
+                    // never beside it on one machine. After the job's end only one whose rows another attempt ran is
+                    // stopped. The attempt's own record says it is late: its number alone does not, as the offer after a
+                    // refused one has the same number. The job may have ended by now, so its late facts are read, not the
                     // live job; with the job pruned nothing can use the attempt, and it is stopped too
                     let facts = st.store.late_facts(&job);
                     let stop = a.state == super::super::attempts::AttemptState::Requeued
-                        && (a.stop.is_some() || facts.as_ref().is_none_or(|j| j.selects_rows));
+                        && (a.stop.is_some()
+                            || facts.as_ref().is_none_or(|j| !j.ended || j.selects_rows));
                     if stop && st.runners.contains_key(&runner) {
                         st.attempts.stop_sent(&r, now);
                     }

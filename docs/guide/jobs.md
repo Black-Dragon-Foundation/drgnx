@@ -104,8 +104,11 @@ snapshot, whatever you edit meanwhile.
   its controller holds (a pressure, a settle, a mode change). The job that
   waited longest (the head) is drained for on one runner only, after 6 s.
 - One machine never runs two attempts of a job side by side. When the hub stopped an attempt there (you started the job
-  again, or the machine gave no answer to an offer), the job says `waits until its last attempt has ended there` for that
-  machine, for 2 minutes at most. Another machine that is free takes the job at once.
+  again, the machine gave no answer, or it was away for so long that the job went back to the queue, and it comes back with
+  the attempt still running), the job says `waits until its last attempt has ended there` for that machine, for 2 minutes at
+  most. Another machine that is free takes the job at once.
+- Each attempt has its own log. A job that goes back to the queue says `waits until the hub has put the log of its last attempt
+  aside` for a moment. It stays there longer only when the hub's disk does not answer; you can stop the job meanwhile.
 - No stage words: the project file's `default-pipeline` runs. A file without one asks you to name the stages.
 - A stage ended because what it needs (an artifact, another stage) failed shows `setup rc=1` first in `summary.txt`, and
   the stages after it `rc=no-result`.

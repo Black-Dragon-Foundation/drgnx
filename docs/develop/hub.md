@@ -5186,13 +5186,14 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   to the queue as a refusal (`refused`), or ends cancelled when it was stopped. Its time is the clock's deadline
   `Due::Offer` (a peer that may vanish: no event can say a dropped offer).
 - **One machine has one attempt of a job at a time.** When the hub tells a runner to stop an attempt and its job goes back to
-  the queue (an offer taken back, the user's restart, an eviction by a drain, a late attempt that a `hello` lists), the
-  attempt's record keeps the stop (`Attempt::stop`, `StopSent::Waits {until}`). Until the attempt ends there, `Queue::candidates`
-  keeps that runner off the job with the reason `WaitReason::LastAttempt {attempt, until}`; any other machine may take the job
+  the queue (an offer taken back, the user's restart, an eviction by a drain, no word past the wall maximum, a late attempt
+  that a `hello` lists, for example when its runner was away for longer than its grace), the attempt's record
+  keeps the stop (`Attempt::stop`, `StopSent::Waits {until}`). Until the attempt ends there, `Queue::candidates` keeps that runner off the job with the reason `WaitReason::LastAttempt {attempt, until}`; any other machine may take the job
   at once. The wait ends on the runner's word (`finished`, a `refuse`, or a `hello` that does not list the attempt), or at the
   limit of `LAST_ATTEMPT_WAIT_S` (120 s, `Due::LastAttempt`: a runner that dropped the attempt has nothing to say). At the
-  limit the record says `StopSent::Over`. A second stop does not move the limit, and it is in the store, so a hub that starts
-  again waits only for what is left. A `hello` that still lists such an attempt gets the `cancel` again.
+  limit the record says `StopSent::Over`. While the wait runs, a second stop does not move the limit, and it is in the store,
+  so a hub that starts again waits only for what is left. A `hello` that still lists such an attempt gets the `cancel` again;
+  after `Over` it proves that the attempt lives, so the wait starts again (`Core::stop_sent`).
 - **A cancel is its attempt's** (audit D4): `Cancel {job}` notes the attempt it was owed to (the job's current one), and
   only that attempt ends cancelled by it; a later attempt of the same job starts with no cancel.
 - **`detached`** is exactly the design's (§6.9): no verdict, and the runner's control link is down (`LinkLost`), or the
@@ -5231,7 +5232,8 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   (`serve::pump`, read from the attempt's control record), never `killed`.
 - **Late results** (L8): an attempt whose job was requeued that still finishes is `KeepLate`: its log, patch, outputs
   and rows are kept as that attempt's, never applied, and never replace the current attempt's verdict.
-  A late attempt whose rows the next attempt reruns gets a `cancel` after each `hello-ok` that lists it. Only the state
+  A late attempt gets a `cancel` after each `hello-ok` that lists it while its job has not ended; after the job's end, one
+  whose rows another attempt reran gets it, and one of a job without rows runs on. Only the state
   `requeued` in the attempt's own record says that it is late: a refused offer was no start, so the next offer has the same
   attempt number, and a mark by number would stop the attempt that runs. An end by a `cancelled` verdict with no stop in
   the store reads as `stopped` by the runner that said it, never as a failed step. The rule reads the job's record, so it
