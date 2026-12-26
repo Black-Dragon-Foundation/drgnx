@@ -30,6 +30,10 @@ pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
     } else {
         explorer(app, name);
     }
+    if name == "explorer-tab" {
+        let file = std::path::Path::new(ROOT).join("Cargo.toml");
+        app.open_tab(super::WINDOW, &file, smidja::How::Pin)?;
+    }
     app.sync_chrome();
     Ok(())
 }
