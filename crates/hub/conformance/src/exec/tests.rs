@@ -152,7 +152,7 @@ fn a_row_that_the_bound_cut_still_gets_its_answers() {
         .unwrap();
         let e = r.scenario(b, &s).unwrap_err();
         r.end(b);
-        assert!(peer.join().unwrap().contains("\"id\":90"));
+        assert!(saman::join(b, peer).unwrap().contains("\"id\":90"));
         assert!(e.contains("status answered: {\"id\":90"), "{e}");
     })
     .unwrap();
