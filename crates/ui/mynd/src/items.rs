@@ -364,6 +364,7 @@ impl Emit<'_> {
                     // layout measured (whole glyph advances), with a pixel of rounding
                     let words = ellipsize(b2, self.fonts, role, text, r.w, s);
                     self.text(b2, name.item(0), style, &words, Placed { r, clip }, 0)?;
+                } else {
                     self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
                 }
             }
