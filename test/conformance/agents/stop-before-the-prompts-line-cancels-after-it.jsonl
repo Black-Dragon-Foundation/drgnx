@@ -5,16 +5,11 @@
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"] } }\n"}
 {"do": "start", "hub": "h", "args": ["--test-clock"], "env": {"RATATOSKR_TEST_ASK_DELAY_MS": "1500"}}
 {"do": "connect", "conn": "c", "hub": "h"}
-{"do": "connect", "conn": "e", "hub": "h"}
-{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
-{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
-{"do": "send", "conn": "e", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}}
-{"do": "expect", "conn": "e", "json": {"id": 901, "result": {"seq": "$number"}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "silent 30"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
-{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "busy"}}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 901, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 901, "result": {"session": {"status": "busy"}}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "kept"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
 {"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select json_extract(turn, '$') from asession where sid = '$sid'", "rows": [["sent"]], "within_ms": 10000}
@@ -23,9 +18,7 @@
 {"do": "send", "conn": "c", "json": {"id": 40, "method": "__test_advance", "params": {"ms": 1500}}}
 {"do": "expect", "conn": "c", "json": {"id": 40, "result": {"now_ms": "$number"}}}
 {"do": "file", "label": "the cancel reaches the agent after the prompt", "path": "$ROOT/acp.log", "contains": "\"after_prompts\":1}}", "within_ms": 10000}
-{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "idle", "paused": true, "queue": ["kept"]}}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/get", "params": {"id": "$sid"}}}
-{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"session": {"status": "idle", "paused": true}, "seq": "$number", "entries": {"$contains": [{"type": "stop", "stop": "Cancelled"}]}}}}
+{"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 902, "result": {"session": {"status": "idle", "paused": true, "queue": ["kept"]}, "entries": {"$contains": [{"type": "stop", "stop": "Cancelled"}]}}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/do", "params": {"id": "$sid", "op": "requeue", "n": 5, "text": "x"}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "invalid-params"}}}
 {"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/do", "params": {"id": "$sid", "op": "deliver-queue"}}}
@@ -33,4 +26,4 @@
 {"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select json_extract(turn, '$') from asession where sid = '$sid'", "rows": [["sent"]], "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 42, "method": "__test_advance", "params": {"ms": 1500}}}
 {"do": "expect", "conn": "c", "json": {"id": 42, "result": {"now_ms": "$number"}}}
-{"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$sid", "entries": {"$contains": [["$any", {"type": "agent", "text": "You said: kept"}]]}}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 903, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 903, "result": {"entries": {"$contains": [{"type": "agent", "text": "You said: kept"}]}}}, "within_ms": 10000}
