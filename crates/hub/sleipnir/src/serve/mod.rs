@@ -796,9 +796,7 @@ impl<W: Write + 'static> Serve<W> {
             Some(lock) => {
                 let of = starting::Of {
                     hub: cfg.hub_id.clone(),
-                    root: eitri::fs::canonicalize(b, &cfg.root).map_err(|e| {
-                        villa::Error::io(format!("{}: {e}", cfg.root.display())).with_source(e)
-                    })?,
+                    root: cfg.root.clone(),
                 };
                 let got = start.lock(b, &lock, Some(of), &|who| {
                     account::taken_text(&cfg.name, who)

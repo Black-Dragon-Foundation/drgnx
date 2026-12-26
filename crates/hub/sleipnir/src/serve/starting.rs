@@ -29,8 +29,8 @@ struct Holder {
     of: Option<Of>,
 }
 
-/// Whose runner a `serve` is. Every hub has the same id, so the folder, with every link in it resolved, tells two hubs
-/// apart; it stays the same over an update.
+/// Whose runner a `serve` is. Every hub has the same id, so the folder tells two hubs apart. It has one name: the lock of
+/// the folder is taken first, and it refuses a path with a link in it. It stays the same over an update.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Of {
     pub(super) hub: String,

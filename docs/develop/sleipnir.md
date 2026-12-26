@@ -1810,9 +1810,9 @@ would remove each other's images and set each other's limits, also when each has
   no other place for it: when the folder does not exist, the start ends with an error that names the folder and
   `loginctl enable-linger`. A lock in the home folder or in `/tmp` would be a second lock, and two runners could each have
   one. macOS has no such folder, so a Mac has no such lock: one hub for each account is a rule for the user there.
-- **Who has it.** The holder writes its hub and its folder, with every link in it resolved, beside the lock
-  (`drgnx-runner.json`). Every hub has the same id, so the folder tells two hubs apart. An update keeps the folder: only
-  `bin/<version>` in it changes.
+- **Who has it.** The holder writes its hub and its folder beside the lock (`drgnx-runner.json`). Every hub has the same
+  id, so the folder tells two hubs apart. A folder has one name: the lock of the folder, which is taken first, refuses a
+  path with a link in it. An update keeps the folder: only `bin/<version>` in it changes.
 - **The next `serve` of the same hub waits** for the old one, as for the lock of the folder: a restart, an update, an
   update back, or an old `serve` that still ends.
 - **Another hub's `serve` is refused at once.** Its `bye` has the holder in the field `account` (its folder, its hub, its

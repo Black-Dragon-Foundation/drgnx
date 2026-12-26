@@ -289,7 +289,8 @@ fn a_local_runner_that_is_refused_is_started_again_only_when_the_user_asks() {
         let beats = saman::beat::listen();
         saman::block_on_current(async move {
             let d = tempfile::tempdir().unwrap();
-            let (q, _rx) = test_queue(b, d.path(), None, true);
+            let (q, links) = test_queue(b, d.path(), None, true);
+            let _pump = q.feed_links(links, 100);
             let (free, bye) = (d.path().join("free"), d.path().join("bye"));
             let mut w = hofr::FrameWriter::new(Vec::new());
             w.write(&Frame::Bye {

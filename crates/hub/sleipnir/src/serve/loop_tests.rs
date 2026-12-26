@@ -361,31 +361,19 @@ fn a_second_serve_waits_for_the_first_and_says_so() {
 }
 
 /// [D] A hub hands its runner over: the old `serve` still holds the account for some time. The new `serve` of the same
-/// hub is no second runner, also when its folder is named through a link: it says that it waits, and it starts when the
-/// old one has ended.
+/// hub is no second runner: it says that it waits, and it starts when the old one has ended.
 #[test]
 fn the_next_serve_of_a_hub_waits_while_the_old_one_still_has_the_account() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (run, root) = (d.path().join("run"), d.path().join("root"));
-        for made in [&run, &root] {
-            eitri::fs::create_dir_all(b, made).unwrap();
-        }
-        let (by_link, root) = (
-            d.path().join("by-link"),
-            eitri::fs::canonicalize(b, &root).unwrap(),
-        );
-        eitri::fs::symlink(b, &root, &by_link).unwrap();
+        eitri::fs::create_dir_all(b, &run).unwrap();
         let lock = run.join(super::account::LOCK);
         let old = eitri::claim::take_alone(b, &lock).unwrap();
         let word = serde_json::json!({"pid": 7, "state": "ending",
             "of": {"hub": "hubA", "root": root}});
         eitri::replace_file(b, &lock.with_extension("json"), word.to_string().as_bytes()).unwrap();
-        let by_link = Config {
-            root: by_link,
-            ..cfg(d.path())
-        };
-        let new = start_cfg(by_link, Fake::new(run), Box::new(|_| {}));
+        let new = start(d.path(), Fake::new(run));
         new.hello();
         let said = new.next(b, "the word that it waits, before its hello-ok", |f| {
             if matches!(f, Frame::HelloOk { .. } | Frame::Bye { .. }) {

@@ -82,7 +82,10 @@ pub use testprogress::{RunningTest, TestProgress};
 /// the results that it has), `derived.start_from` and `derived.result_key` in the `job` frame's spec, `disk_mib` in
 /// `job-waiting`, `counted` in `disk` (its sizes are real bytes), and `build_again_max` in the `machine` frame's sizing. The frames of the output pool (`outputs-free`, `demand`,
 /// `settle`) are gone, and so is `merge` in the sizing.
-pub const PROTO_VERSION: u32 = 28;
+/// 29: `froze` and a hello's frozen attempt carry `disk_mbs`, the job's own work on the full disk that a freeze was for;
+/// `bye` carries `account`, the runner that has the account, so this `serve` did not start; the `job` frame's spec has no
+/// `derived.io_heavy`, and the wait reasons `DiskAlloc` and `DiskNetwork` are gone.
+pub const PROTO_VERSION: u32 = 29;
 /// A job's returned outputs larger than this stay on the runner, for a `fetch`; the hub's limit and the runner's are this
 /// one. The install package is 276 MB; both sides hold the archive in memory while they move it.
 pub const OUTPUTS_MAX: u64 = 512 << 20;
@@ -914,6 +917,10 @@ mod tests {
                 watch: Some("inotify_init1: Too many open files".into()),
             },
             Frame::bye("done"),
+            Frame::Bye {
+                why: "refused".into(),
+                account: Some("the runner in /r of hub h, process 7, serving".into()),
+            },
         ]
     }
 

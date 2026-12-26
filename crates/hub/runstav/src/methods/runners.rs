@@ -433,7 +433,7 @@ pub struct Runner {
     /// it runs the hub's own. `runners/upgrade` tries again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_bundle: Option<String>,
-    /// Why the hub does not dial the runner: another drgnx runner has its account. The words name that one and what to
+    /// Why the hub does not dial the runner: another runner of drgnx has its account. The words name that one and what to
     /// do; `runners/resume` dials it again. Absent: it is not so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_taken: Option<String>,
@@ -515,8 +515,8 @@ pub struct Runners {
     /// here misses nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<straumr::Cursor>,
-    /// Why this machine's own runner is off though the user did not pause it, and what to do: another drgnx runner has
-    /// its account. Absent: it is not so. (`local` is no row of the list.)
+    /// Why this machine's own runner is off though the user did not pause it, and what to do: another runner of drgnx
+    /// has its account. Absent: it is not so. (`local` is no row of the list.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_off: Option<String>,
 }

@@ -2454,7 +2454,7 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
         );
     }
 
-    // [D] pure: a runner whose account another drgnx runner has says so with the hub's words, and so does this machine's
+    // [D] pure: a runner whose account another runner of drgnx has says so with the hub's words, and so does this machine's
     // own runner, which is no row: also when the list has no runner
     #[test]
     fn the_list_says_that_another_runner_has_the_account() {
