@@ -24,7 +24,7 @@ use urdr::graph::guard::{self, Guard};
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Class, TxMeta, WriteError, WriterHandle, entity, link, search};
 
-use crate::deny::{self, ALLOW_FILE, DENY_FILE, DenyList, EntryKind, SharedDeny, Source, Verdict};
+use crate::deny::{self, DenyList, EntryKind, SharedDeny, Source, Verdict};
 use crate::store::CoordError;
 use crate::write::event::{self, Event, EventKind};
 
@@ -67,15 +67,12 @@ pub struct PrivacyReport {
     pub notice: Option<String>,
 }
 
-/// The opt-in files as last seen by [`tick`].
+/// What [`tick`] has applied.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Watch {
-    /// `personal-notes-allow.json`'s.
-    pub seen: Option<Stamp>,
-    /// `personal-notes-deny.json`'s.
-    pub deny_seen: Option<Stamp>,
-    /// The first tick has applied (at the hub's start, against the applied state in `meta`).
-    pub started: bool,
+    /// The generation of the list that was applied last ([`SharedDeny::changes`]). None before the first tick has applied
+    /// one (at the hub's start, against the applied state in `meta`).
+    pub applied: Option<u64>,
     /// The last failure said, so a store that stays unready is said once.
     pub failed: Option<String>,
 }
@@ -510,64 +507,51 @@ pub fn delete_copies(b: &saman::Blocking, work_db: &Path, wanted: &[PathBuf]) ->
     gone
 }
 
-/// A file's mtime, its size, and the change time of its inode: a repair by its permissions alone moves only that one.
-pub type Stamp = (SystemTime, u64, (i64, i64));
+/// A file's mtime, its size, and its inode with the change time of that: a repair by its permissions alone moves only the
+/// time, and a save that puts another file in the place moves the inode, also in the same tick of the clock.
+pub type Stamp = (SystemTime, u64, (u64, i64, i64));
 
-/// FILE's stamp; `None` when it is missing or its folder cannot be read.
-pub(crate) fn stamp(b: &saman::Blocking, file: &Path) -> Option<Stamp> {
-    let meta = eitri::fs::metadata(b, file).ok()?;
-    Some((meta.modified().ok()?, meta.len(), changed(&meta)))
+/// FILE's stamp.
+pub(crate) fn stamp(b: &saman::Blocking, file: &Path) -> std::io::Result<Stamp> {
+    let meta = eitri::fs::metadata(b, file)?;
+    Ok((meta.modified()?, meta.len(), changed(&meta)))
 }
 
 #[cfg(unix)]
-fn changed(meta: &std::fs::Metadata) -> (i64, i64) {
+fn changed(meta: &std::fs::Metadata) -> (u64, i64, i64) {
     use std::os::unix::fs::MetadataExt;
-    (meta.ctime(), meta.ctime_nsec())
+    (meta.ino(), meta.ctime(), meta.ctime_nsec())
 }
 
 #[cfg(not(unix))]
-fn changed(_: &std::fs::Metadata) -> (i64, i64) {
-    (0, 0)
+fn changed(_: &std::fs::Metadata) -> (u64, i64, i64) {
+    (0, 0, 0)
 }
 
-/// The hub's tick: at the first one, and whenever `CONFIG_DIR/personal-notes-allow.json` or
-/// `personal-notes-deny.json` moved ([`Stamp`]), reload the list into DENY (in force at once) and give it to APPLY:
-/// [`apply`], after what the hub ends first. The report when it changed something; a failure (a store not ready yet) is
-/// tried again at the next tick.
+/// The hub's tick: at the first one, and whenever another list came in force in DENY, gives the list to APPLY: [`apply`],
+/// after what the hub ends first. The list is in force before this and never waits for it. The report when it changed
+/// something; a failure (a store not ready yet) is tried again at the next tick.
 pub async fn tick<F: Future<Output = villa::Result<PrivacyReport>>>(
     watch: &mut Watch,
     deny: &SharedDeny,
-    home: &Path,
-    config_dir: &Path,
     apply: impl FnOnce(Arc<DenyList>) -> F,
 ) -> Option<PrivacyReport> {
-    let (allow, deny_file) = (config_dir.join(ALLOW_FILE), config_dir.join(DENY_FILE));
-    let now = saman::blocking::FS
-        .run("privacy-stamps", move |b| {
-            (stamp(b, &allow), stamp(b, &deny_file))
-        })
-        .await
-        .ok()?;
-    if watch.started && (watch.seen, watch.deny_seen) == now {
+    let looked = deny.look().await;
+    if watch.applied == Some(looked.generation()) {
         return None;
     }
-    let (h, c) = (home.to_path_buf(), config_dir.to_path_buf());
-    let list = Arc::new(
-        saman::spawn_blocking("deny-list-load", move |b| DenyList::load(b, &h, &c))
-            .await
-            .ok()?,
-    );
-    deny.set(list);
-    // the list in force, not the one just loaded: only it knows that a deny file went away
-    match apply(deny.now()).await {
+    let done = match looked.failed() {
+        // the look that still runs brings its list later, and that is an event
+        Some(why) => Err(why.to_owned()),
+        None => apply(looked.now()).await.map_err(|e| e.to_string()),
+    };
+    match done {
         Ok(r) => {
-            (watch.seen, watch.deny_seen) = now;
-            watch.started = true;
+            watch.applied = Some(looked.generation());
             watch.failed = None;
             r.notice.is_some().then_some(r)
         }
         Err(e) => {
-            let e = e.to_string();
             if watch.failed.as_deref() != Some(e.as_str()) {
                 tracing::warn!("the personal-notes opt-ins are not applied yet: {e}");
                 watch.failed = Some(e);

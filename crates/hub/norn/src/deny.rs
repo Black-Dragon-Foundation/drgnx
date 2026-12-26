@@ -2,7 +2,8 @@
 //! `HOME/org/board.org`, compared after `canonicalize`. A hard tier no opt-in lifts; a soft tier the user's per-file
 //! opt-ins (`<config>/personal-notes-allow.json`) lift. The user adds files, folders and globs to the hard tier in
 //! `<config>/personal-notes-deny.json` (question 5). Every door checks every path a record carries ([`paths_of`],
-//! [`DenyList::check_record`]). `load` is the only constructor, and nothing sets a list's contents.
+//! [`DenyList::check_record`]). `read` is the only constructor, and nothing sets a list's contents. The hub has one list, and
+//! a door gets it only from a look at the files ([`SharedDeny::look`]).
 //!
 //! Pure Rust over `std::fs` (no `/proc`): the same on Linux, macOS and Android.
 
@@ -19,14 +20,22 @@ use tokio::sync::watch;
 use crate::hidden;
 
 mod crossing;
+mod look;
 
-/// The hub's current list, the one that every door of the hub reads: replaced whole by a reload (Task 9b), read as a
-/// snapshot, and a change of it is an event ([`SharedDeny::changes`]). Whoever keeps a snapshot works by an old list from
-/// the next [`SharedDeny::set`] on. The search asks for a list that says all that the user keeps out
-/// ([`SharedDeny::search`]); the work graph takes the list as it is ([`SharedDeny::now`]).
+use look::Origin;
+#[cfg(any(test, feature = "test-hooks"))]
+pub use look::Step;
+pub use look::{After, AskHub, HubAnswer, LOOK_WITHIN, Looked};
+
+/// The owner of the list in force and of the stamps of the files that it was loaded from: the one of the hub, which every
+/// door of the hub asks. It gives no list by itself. A door makes a look for each question ([`SharedDeny::look`], where the
+/// rules of it are) and takes its list from the answer ([`Looked`]). A change of the list is an event
+/// ([`SharedDeny::changes`]). The search asks for a list that says all that the user keeps out ([`Looked::search`]); the
+/// work graph takes the list as it is ([`Looked::now`]).
 ///
-/// The process of the search has one too ([`SharedDeny::not_told`]). It reads none of the user's files: its list is what its
-/// hub told last ([`crossing`]), and it has none before the first word and after the end of its link.
+/// The process of the search has one too ([`SharedDeny::of_hub`]). It reads none of the user's files: its list is what its
+/// hub told last ([`crossing`]), it asks the hub for each look, and it has no list before the first word and after the end of
+/// its link.
 #[derive(Clone, Debug)]
 pub struct SharedDeny(Arc<Shared>);
 
@@ -36,6 +45,9 @@ struct Shared {
     /// The generation of what is held. It moves under the lock of `held`, so who reads a number and then what is held has
     /// that generation or a later one.
     generation: watch::Sender<u64>,
+    origin: Origin,
+    turns: Mutex<look::Turns>,
+    done: watch::Sender<look::Done>,
 }
 
 /// What [`SharedDeny`] holds. In the hub it is always `Told`: there the user's files say it.
@@ -56,6 +68,8 @@ pub enum NoList {
     Broken(Broken),
     /// The process of the search has none from its hub, or none any more.
     NotTold,
+    /// The look at the user's files gave no answer, for this reason, so nobody knows whether the last list is still right.
+    NoLook(String),
 }
 
 impl NoList {
@@ -63,7 +77,7 @@ impl NoList {
     pub fn mark(&self) -> &str {
         match self {
             NoList::Broken(broken) => broken.mark(),
-            NoList::NotTold => "",
+            NoList::NotTold | NoList::NoLook(_) => "",
         }
     }
 }
@@ -73,6 +87,12 @@ impl std::fmt::Display for NoList {
         match self {
             NoList::Broken(broken) => broken.fmt(f),
             NoList::NotTold => f.write_str("the hub has not said which files the user keeps out"),
+            NoList::NoLook(why) => {
+                write!(
+                    f,
+                    "it is not known now which files the user keeps out ({why})"
+                )
+            }
         }
     }
 }
@@ -161,6 +181,16 @@ impl InForce {
         }
     }
 
+    /// [`Looked::door`].
+    fn door(&self) -> Arc<DenyList> {
+        self.search().unwrap_or_else(|broken| {
+            Arc::new(DenyList {
+                closed: true,
+                ..self.now.with(broken)
+            })
+        })
+    }
+
     /// The problem of a list whose file is not there, when a file was there: an editor may be writing it again, and nobody
     /// knows what it keeps out then. None when there was no file, or an empty list. A file that stays away has one problem.
     fn gone(&self) -> Option<Broken> {
@@ -218,81 +248,18 @@ impl InForce {
 }
 
 impl SharedDeny {
-    pub fn new(list: impl Into<Arc<DenyList>>) -> SharedDeny {
-        SharedDeny::holding(Held::Told(InForce::of(list.into())))
-    }
-
-    /// The one of the search's process: no list until its hub tells one ([`SharedDeny::told`]).
-    pub fn not_told() -> SharedDeny {
-        SharedDeny::holding(Held::NotTold)
-    }
-
-    fn holding(held: Held) -> SharedDeny {
+    fn holding(held: Held, origin: Origin) -> SharedDeny {
+        let (turns, done) = look::turns();
         SharedDeny(Arc::new(Shared {
             held: Mutex::new(held),
             generation: watch::Sender::new(0),
+            origin,
+            turns,
+            done,
         }))
     }
 
-    /// The list of HOME and CONFIG_DIR as it is now ([`DenyList::load`]), shared from here on.
-    pub fn load(b: &saman::Blocking, home: &Path, config_dir: &Path) -> SharedDeny {
-        SharedDeny::new(DenyList::load(b, home, config_dir))
-    }
-
-    /// The list in force, as much of it as could be read ([`DenyList::load`]). With no list, one that denies every path.
-    pub fn now(&self) -> Arc<DenyList> {
-        match &*saman::lock(&self.0.held) {
-            Held::Told(held) => held.now.clone(),
-            Held::NotTold | Held::Over(_) => Arc::new(DenyList::unknown()),
-        }
-    }
-
-    /// The list in force, for a door that must know all that the user keeps out: an error while the user's file has a
-    /// problem that the user does not bypass, and while nobody told the list. Two reads give the same `Arc` when no list
-    /// came between them.
-    pub fn search(&self) -> Result<Arc<DenyList>, NoList> {
-        match &*saman::lock(&self.0.held) {
-            Held::Told(held) => held.search().map_err(NoList::Broken),
-            Held::NotTold | Held::Over(_) => Err(NoList::NotTold),
-        }
-    }
-
-    /// The list for a door of the work graph: what comes in with a path, and what leaves. While the user's file has a
-    /// problem that the user does not bypass, it denies every path ([`DenyList::closed`]). A record with no path goes on.
-    pub fn door(&self) -> Arc<DenyList> {
-        match &*saman::lock(&self.0.held) {
-            Held::Told(held) => held.search().unwrap_or_else(|broken| {
-                Arc::new(DenyList {
-                    closed: true,
-                    ..held.now.with(broken)
-                })
-            }),
-            Held::NotTold | Held::Over(_) => Arc::new(DenyList::unknown()),
-        }
-    }
-
-    /// The list that a text may get a vector under: the one in force, when it says all that the user keeps out. None while
-    /// the user's file has a problem, bypassed or not, and while nobody told the list: a text that is sent to a provider
-    /// cannot be taken back.
-    pub fn vectors(&self) -> Option<Arc<DenyList>> {
-        match &*saman::lock(&self.0.held) {
-            Held::Told(held) => held.now.broken.is_none().then(|| held.now.clone()),
-            Held::NotTold | Held::Over(_) => None,
-        }
-    }
-
-    /// The list for work that runs on while the user's file has a problem, or after the link's end, until it is stopped: the
-    /// last whole one. Such work takes out of an index what its list denies, so a list that denies every path would empty it.
-    pub fn last_whole(&self) -> Arc<DenyList> {
-        match &*saman::lock(&self.0.held) {
-            Held::Told(held) | Held::Over(Some(held)) => {
-                let whole = || held.whole.as_ref().unwrap_or(&held.now).clone();
-                held.search().unwrap_or_else(|_| whole())
-            }
-            Held::NotTold | Held::Over(None) => Arc::new(DenyList::unknown()),
-        }
-    }
-
+    /// What the last look found, for a status. It gives no list and no answer about a file.
     pub fn state(&self) -> DenyState {
         match &*saman::lock(&self.0.held) {
             Held::Told(held) => held.state(),
@@ -328,9 +295,9 @@ impl SharedDeny {
         self.change(|held| held.bypass.take().is_some());
     }
 
-    /// LIST is in force from now on, and every follower hears of it; a list that says the same as the one in force
-    /// changes nothing. A list whose file went away since the last one is [`Broken`] ([`InForce::gone`]).
-    pub fn set(&self, mut list: Arc<DenyList>) {
+    /// LIST, which a look loaded, is in force from now on, and every follower hears of it; a list that says the same as the
+    /// one in force changes nothing. A list whose file went away since the last one is [`Broken`] ([`InForce::gone`]).
+    fn put(&self, mut list: Arc<DenyList>) {
         self.change(|held| {
             if list.missing
                 && let Some(broken) = held.gone()
@@ -372,10 +339,19 @@ impl SharedDeny {
 
     /// The hub's word VALUE is in force from now on, with its generation. An error, and nothing changes, when VALUE is not
     /// whole: a part of a list would open what the rest keeps out. After [`SharedDeny::over`] no word counts.
+    ///
+    /// The hub tells a list on its own and as the answer of a look, so one word can overtake another: an older list never
+    /// takes the place of a newer one, and the same one told again changes nothing.
     pub fn told(&self, value: Value) -> villa::Result<()> {
         let (generation, in_force) = crossing::read(value)?;
         let mut held = saman::lock(&self.0.held);
-        if !matches!(*held, Held::Over(_)) {
+        let has = *self.0.generation.borrow();
+        let old = match &*held {
+            Held::NotTold => false,
+            Held::Told(now) => generation < has || generation == has && now.now.same(&in_force.now),
+            Held::Over(_) => true,
+        };
+        if !old {
             *held = Held::Told(in_force);
             self.0.generation.send_replace(generation);
         }
@@ -549,8 +525,18 @@ pub struct DenyList {
     fault: Option<String>,
     /// The user lets the search go on past `broken`, with this much of the list ([`SharedDeny::bypass`]).
     bypassed: Option<Holds>,
-    /// Every path is denied: the list of a door while `broken` stands ([`SharedDeny::door`]).
+    /// Every path is denied: the list of a door while `broken` stands ([`Looked::door`]).
     closed: bool,
+}
+
+/// [`DenyList::report`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// How many files the user opted in.
+    pub opted_in: usize,
+    pub warnings: Vec<String>,
+    /// [`DenyList::waits`].
+    pub waits: Option<String>,
 }
 
 /// The folders where Claude Code, Codex and Gemini CLI keep every past session, the user's own words: Claude's
@@ -583,15 +569,15 @@ impl DenyList {
     /// The list for HOME, with the user's hard entries from `CONFIG_DIR/personal-notes-deny.json` and the opt-ins of
     /// `CONFIG_DIR/personal-notes-allow.json`.
     /// - Missing files mean none; a deny file that went away while the hub runs is a problem for the search
-    ///   ([`SharedDeny::set`]).
+    ///   ([`SharedDeny::put`]).
     /// - The opt-in file: unreadable, malformed or group/other-writable means none, with a warning; an entry that is
     ///   not an existing regular file under the denied root is ignored, with a warning; an entry in the hard tier is
     ///   kept (it opens nothing) with a warning.
     /// - The deny file: unreadable or malformed means the built-ins only; group/other-writable still applies its
     ///   entries; a bad entry is ignored. Each of these warns and also drops every opt-in (fail closed: what the user
     ///   meant to keep out is not known). A file or an entry that cannot be read makes the list [`Broken`] too, which
-    ///   stops the search ([`SharedDeny::search`]).
-    pub fn load(b: &saman::Blocking, home: &Path, config_dir: &Path) -> DenyList {
+    ///   stops the search ([`Looked::search`]).
+    fn read(b: &saman::Blocking, home: &Path, config_dir: &Path) -> DenyList {
         let literal = home.join("org");
         let org = resolve(b, &literal).unwrap_or(literal);
         let mut list = DenyList {
@@ -621,6 +607,23 @@ impl DenyList {
         list
     }
 
+    /// A list of its own, for a test. The product has one list, and a door gets it from [`SharedDeny::look`].
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn load(b: &saman::Blocking, home: &Path, config_dir: &Path) -> DenyList {
+        DenyList::read(b, home, config_dir)
+    }
+
+    /// What `drgnx doctor` says of the two files as they are now, in its own process: it reads no file of the user under the
+    /// list, so it gets none.
+    pub fn report(b: &saman::Blocking, home: &Path, config_dir: &Path) -> Report {
+        let list = DenyList::read(b, home, config_dir);
+        Report {
+            opted_in: list.opt_ins.len(),
+            waits: list.waits(),
+            warnings: list.warnings,
+        }
+    }
+
     /// Why this list deletes no record ([`crate::privacy::apply`]), in words for the user that name no path; none when the
     /// two files are right, so what they keep out is what the user decided. An entry of the opt-in file that opens nothing
     /// is no fault of the file.
@@ -631,7 +634,7 @@ impl DenyList {
         })
     }
 
-    /// Why this list denies every path, in words for the user that name no path: only the list of [`SharedDeny::door`]
+    /// Why this list denies every path, in words for the user that name no path: only the list of [`Looked::door`]
     /// while the user's file has a problem.
     pub fn closed(&self) -> Option<String> {
         let broken = self.broken.as_ref().filter(|_| self.closed)?;
@@ -785,9 +788,9 @@ impl DenyList {
         self.broken.as_ref().zip(self.bypassed)
     }
 
-    /// The list of a process that has none: every path is denied, and no record goes.
-    fn unknown() -> DenyList {
-        let why = NoList::NotTold.to_string();
+    /// The list while there is none, for the reason WHY: every path is denied, and no record goes.
+    fn unknown(why: &NoList) -> DenyList {
+        let why = why.to_string();
         DenyList {
             org: PathBuf::new(),
             board: PathBuf::new(),
@@ -1381,7 +1384,7 @@ fn read_json(b: &saman::Blocking, path: &Path) -> Config {
     // a file whose bytes are not read is known by its stamp
     let unread = |why: String| Config::Bad {
         why,
-        as_read: format!("{:?}", crate::privacy::stamp(b, path)).into_bytes(),
+        as_read: format!("{:?}", crate::privacy::stamp(b, path).ok()).into_bytes(),
     };
     let failed = |e: std::io::Error| unread(format!("cannot be read ({e})"));
     // Checked before opening, so a FIFO in its place never blocks the hub.
@@ -2043,15 +2046,21 @@ mod tests {
             let h = Home::new(b);
             h.file(b, "a/x.md");
             let shared = SharedDeny::new(h.load(b));
-            let (first, changes) = (shared.now(), shared.changes());
+            let (first, changes) = (shared.held().now(), shared.changes());
             shared.set(Arc::new(h.load(b)));
             assert!(!changes.has_changed().unwrap());
-            assert!(Arc::ptr_eq(&first, &shared.now()));
+            assert!(Arc::ptr_eq(&first, &shared.held().now()));
 
             h.deny(b, json!([{"kind": "file", "path": "~/a/x.md"}]));
             shared.set(Arc::new(h.load(b)));
             assert!(changes.has_changed().unwrap());
-            assert!(shared.now().refusal(b, &h.path("$HOME/a/x.md")).is_some());
+            assert!(
+                shared
+                    .held()
+                    .now()
+                    .refusal(b, &h.path("$HOME/a/x.md"))
+                    .is_some()
+            );
         })
         .unwrap();
     }
@@ -2064,11 +2073,11 @@ mod tests {
             let h = Home::new(b);
             h.file(b, "a/x.md");
             let shared = SharedDeny::new(h.load(b));
-            assert!(shared.search().is_ok(), "no file");
+            assert!(shared.held().search().is_ok(), "no file");
             let entry = json!({"kind": "file", "path": "~/a/x.md"});
             h.deny(b, json!([entry, {"kind": "file", "path": "~/gone/y.md"}]));
             shared.set(Arc::new(h.load(b)));
-            let whole = shared.search().unwrap();
+            let whole = shared.held().search().unwrap();
             let named = h.path("$HOME/a/x.md");
             assert!(whole.refusal(b, &named).is_some());
 
@@ -2083,16 +2092,19 @@ mod tests {
             ] {
                 h.config_file(b, DENY_FILE, text, 0o600);
                 shared.set(Arc::new(h.load(b)));
-                let e = shared.search().unwrap_err().to_string();
+                let e = shared.held().search().unwrap_err().to_string();
                 assert!(e.starts_with(DENY_FILE) && e.contains(says), "{e}");
                 assert!(!e.contains("x.md"), "{e}");
-                assert!(Arc::ptr_eq(&shared.last_whole(), &whole), "{text}");
+                assert!(
+                    Arc::ptr_eq(&shared.held().after().last_whole(), &whole),
+                    "{text}"
+                );
             }
 
             let text = json!({"version": 1, "entries": [entry]}).to_string();
             h.config_file(b, DENY_FILE, &text, 0o666);
             shared.set(Arc::new(h.load(b)));
-            assert!(shared.search().unwrap().refusal(b, &named).is_some());
+            assert!(shared.held().search().unwrap().refusal(b, &named).is_some());
         })
         .unwrap();
     }
@@ -2114,12 +2126,12 @@ mod tests {
             h.deny(b, json!([]));
             shared.set(Arc::new(h.load(b)));
             away(&shared);
-            assert!(shared.search().is_ok(), "it kept nothing out");
+            assert!(shared.held().search().is_ok(), "it kept nothing out");
 
             h.deny(b, json!([{"kind": "file", "path": "~/a/x.md"}]));
             shared.set(Arc::new(h.load(b)));
             away(&shared);
-            let gone = shared.search().unwrap_err();
+            let gone = shared.held().search().unwrap_err();
             let e = gone.to_string();
             assert!(
                 e.contains("is gone, and it had 1 entry") && !e.contains("x.md"),
@@ -2133,24 +2145,24 @@ mod tests {
             let changes = shared.changes();
             shared.set(Arc::new(h.load(b)));
             assert!(!changes.has_changed().unwrap());
-            assert_eq!(shared.search().unwrap_err(), gone);
+            assert_eq!(shared.held().search().unwrap_err(), gone);
 
             // the bypass holds to the list that went
             assert!(shared.bypass(gone.mark()));
-            let list = shared.search().unwrap();
+            let list = shared.held().search().unwrap();
             assert_eq!(list.bypassed().unwrap().1, Holds::LastWhole);
             assert!(list.refusal(b, &named).is_some());
 
             h.deny(b, json!([]));
             shared.set(Arc::new(h.load(b)));
             assert_eq!(shared.state(), DenyState::InForce);
-            assert!(shared.search().unwrap().refusal(b, &named).is_none());
+            assert!(shared.held().search().unwrap().refusal(b, &named).is_none());
 
             // a file with a problem goes: what it kept out is not known either
             h.config_file(b, DENY_FILE, "{", 0o600);
             shared.set(Arc::new(h.load(b)));
             away(&shared);
-            let e = shared.search().unwrap_err().to_string();
+            let e = shared.held().search().unwrap_err().to_string();
             assert!(e.contains("is gone, and it had a problem before"), "{e}");
         })
         .unwrap();
@@ -2169,7 +2181,7 @@ mod tests {
             h.deny(b, json!([entry]));
             let shared = SharedDeny::new(h.load(b));
             let doors = |shared: &SharedDeny| {
-                let list = shared.door();
+                let list = shared.held().door();
                 (list.file(b, &x), list.file(b, &y), list.closed().is_some())
             };
             let right = (FileDoor::Denied, FileDoor::Open, false);
@@ -2188,12 +2200,12 @@ mod tests {
                     (FileDoor::Waits, FileDoor::Waits, true),
                     "away: {away}"
                 );
-                let said = shared.door().refusal(b, &y).unwrap();
+                let said = shared.held().door().refusal(b, &y).unwrap();
                 assert!(said.starts_with(DENY_FILE), "{said}");
                 assert!(!said.contains("y.md") && !said.contains("x.md"), "{said}");
 
-                assert!(shared.bypass(shared.search().unwrap_err().mark()));
-                let list = shared.door();
+                assert!(shared.bypass(shared.held().search().unwrap_err().mark()));
+                let list = shared.held().door();
                 assert!(list.closed().is_none() && list.refusal(b, &y).is_none());
                 assert!(list.refusal(b, &x).is_some(), "away: {away}");
 
@@ -2223,31 +2235,31 @@ mod tests {
             let broken = |shared: &SharedDeny, text: &str| {
                 h.config_file(b, DENY_FILE, text, 0o600);
                 shared.set(Arc::new(h.load(b)));
-                shared.search().unwrap_err().mark().to_string()
+                shared.held().search().unwrap_err().mark().to_string()
             };
 
             // no list without a problem yet: the built-ins
             let shared = SharedDeny::new(h.load(b));
             h.config_file(b, DENY_FILE, "{", 0o600);
             let none = SharedDeny::new(h.load(b));
-            assert!(none.bypass(none.search().unwrap_err().mark()));
-            let list = none.search().unwrap();
+            assert!(none.bypass(none.held().search().unwrap_err().mark()));
+            let list = none.held().search().unwrap();
             assert_eq!(list.bypassed().unwrap().1, Holds::BuiltIns);
             assert!(!denies(&list, "a/x.md") && denies(&list, "org/notes.org"));
 
             h.deny(b, json!([entry("x.md")]));
             shared.set(Arc::new(h.load(b)));
-            assert!(!denies(&shared.search().unwrap(), "org/reading.org"));
+            assert!(!denies(&shared.held().search().unwrap(), "org/reading.org"));
 
             // the file cannot be parsed: the last whole list, less the opt-ins
             let first = broken(&shared, "{");
             let changes = shared.changes();
             assert!(!shared.bypass("another") && !changes.has_changed().unwrap());
             assert!(shared.bypass(&first) && changes.has_changed().unwrap());
-            let list = shared.search().unwrap();
+            let list = shared.held().search().unwrap();
             assert_eq!(list.bypassed().unwrap().1, Holds::LastWhole);
             assert!(denies(&list, "a/x.md") && denies(&list, "org/reading.org"));
-            assert!(list.moved_under(&shared.now(), &h.path("$HOME/a")));
+            assert!(list.moved_under(&shared.held().now(), &h.path("$HOME/a")));
 
             // another file moved and the problem is the same one: it goes on
             h.allow(b, &[]);
@@ -2263,18 +2275,18 @@ mod tests {
                 DenyState::Stopped(_, Holds::GoodEntries)
             ));
             assert!(shared.bypass(&second));
-            let list = shared.search().unwrap();
+            let list = shared.held().search().unwrap();
             assert!(denies(&list, "a/x.md") && !denies(&list, "a/y.md"));
-            assert!(Arc::ptr_eq(&shared.last_whole(), &list));
+            assert!(Arc::ptr_eq(&shared.held().after().last_whole(), &list));
             shared.end_bypass();
-            assert!(shared.search().is_err());
+            assert!(shared.held().search().is_err());
 
             // the file is right: no bypass is left, and none can start
             assert!(shared.bypass(&second));
             h.deny(b, json!([entry("x.md"), entry("y.md")]));
             shared.set(Arc::new(h.load(b)));
             assert_eq!(shared.state(), DenyState::InForce);
-            assert!(denies(&shared.search().unwrap(), "a/y.md"));
+            assert!(denies(&shared.held().search().unwrap(), "a/y.md"));
             assert!(!shared.bypass(&second));
         })
         .unwrap();
@@ -2348,7 +2360,7 @@ mod tests {
         }
         shared.set(Arc::new(h.load(b)));
         if files.bypass
-            && let Err(why) = shared.search()
+            && let Err(why) = shared.held().search()
         {
             assert!(shared.bypass(why.mark()));
         }
@@ -2369,13 +2381,13 @@ mod tests {
                 process.told(hub.crossing()).unwrap();
 
                 assert_eq!(process.state(), hub.state());
-                assert_eq!(process.vectors().is_some(), hub.vectors().is_some());
+                assert_eq!(process.held().vectors().is_some(), hub.held().vectors().is_some());
                 assert_eq!(*process.changes().borrow(), *hub.changes().borrow());
-                assert_eq!(process.search().map_err(drop).err(), hub.search().map_err(drop).err());
+                assert_eq!(process.held().search().map_err(drop).err(), hub.held().search().map_err(drop).err());
                 for (here, there) in [
-                    (process.now(), hub.now()),
-                    (process.door(), hub.door()),
-                    (process.last_whole(), hub.last_whole()),
+                    (process.held().now(), hub.held().now()),
+                    (process.held().door(), hub.held().door()),
+                    (process.held().after().last_whole(), hub.held().after().last_whole()),
                 ] {
                     assert!(here.same(&there), "{here:?} is not {there:?}");
                     assert_eq!(here.bypassed(), there.bypassed());
@@ -2408,9 +2420,9 @@ mod tests {
             let hub = SharedDeny::new(h.load(b));
             let process = SharedDeny::not_told();
             process.told(hub.crossing()).unwrap();
-            let list = process.search().unwrap();
+            let list = process.held().search().unwrap();
             assert!(list.refusal(b, &real.join("x.md")).is_some());
-            assert_eq!(list.user_entries(), hub.now().user_entries());
+            assert_eq!(list.user_entries(), hub.held().now().user_entries());
         })
         .unwrap();
     }
@@ -2466,7 +2478,11 @@ mod tests {
                 let process = SharedDeny::not_told();
                 let e = process.told(value).expect_err(&at).to_string();
                 assert!(!e.contains("x.md") && !e.contains("home"), "{at}: {e}");
-                assert_eq!(process.search().unwrap_err(), NoList::NotTold, "{at}");
+                assert_eq!(
+                    process.held().search().unwrap_err(),
+                    NoList::NotTold,
+                    "{at}"
+                );
             }
             let mut more = whole;
             more["now"]["another"] = json!(1);
@@ -2529,28 +2545,45 @@ mod tests {
                         (list.refusal(b, &x).is_some(), list.refusal(b, &z).is_some())
                     };
                     let of = |n: Option<usize>| n.map_or((true, true), |n| (n == 0, n == 1));
-                    assert_eq!(process.search().ok().map(|l| denies(&l)), open.map(|n| of(Some(n))));
-                    assert_eq!(process.vectors().is_some(), open.is_some());
-                    assert_eq!(denies(&process.now()), of(open));
-                    assert_eq!(denies(&process.door()), of(open));
-                    assert_eq!(denies(&process.last_whole()), of(last), "work that runs on");
+                    assert_eq!(process.held().search().ok().map(|l| denies(&l)), open.map(|n| of(Some(n))));
+                    assert_eq!(process.held().vectors().is_some(), open.is_some());
+                    assert_eq!(denies(&process.held().now()), of(open));
+                    assert_eq!(denies(&process.held().door()), of(open));
+                    assert_eq!(denies(&process.held().after().last_whole()), of(last), "work that runs on");
                     assert_eq!(process.state() == DenyState::NotTold, open.is_none());
-                    assert!(!process.bypass("") && process.search().is_ok() == open.is_some());
+                    assert!(!process.bypass("") && process.held().search().is_ok() == open.is_some());
                 }
             })
             .unwrap();
         }
     }
 
-    /// `load` is the only constructor and nothing changes a list: no public field, no `&mut self` method, no other
-    /// function that answers a list, no trait that builds one. The list of another process ([`crossing`]) is made only by
-    /// [`SharedDeny::told`], which gives none away.
+    /// `read` is the only constructor, `load` is the one of the tests, and nothing changes a list: no public field, no
+    /// `&mut self` method, no other function that answers a list, no trait that builds one. The list of another process
+    /// ([`crossing`]) is made only by [`SharedDeny::told`], which gives none away. And [`SharedDeny`] gives nobody a list: only
+    /// the answer of a look does ([`Looked`], and [`After`] for the work that it let begin).
     #[test]
     fn no_api_lifts_it() {
         let src = include_str!("deny/crossing.rs");
         assert!(!src.contains("pub fn") && !src.contains("pub(crate)"));
         let src = include_str!("deny.rs");
         let code = &src[..src.find("#[cfg(test)]").unwrap()];
+        let for_tests = "#[cfg(any(test, feature = \"test-hooks\"))]";
+        for (file, code) in [
+            ("deny.rs", code),
+            ("deny/look.rs", include_str!("deny/look.rs")),
+        ] {
+            for (at, _) in code.match_indices("impl SharedDeny {") {
+                let imp = &code[at..at + code[at..].find("\n}\n").unwrap()];
+                for (at, _) in imp.match_indices("fn ") {
+                    let sig = &imp[at..at + imp[at..].find('{').unwrap()];
+                    let gives = sig.split("->").nth(1).unwrap_or_default();
+                    assert!(!gives.contains("DenyList"), "{file}: {sig}");
+                }
+            }
+        }
+        let loads = code.find("    pub fn load(b").unwrap();
+        assert!(code[..loads].trim_end().ends_with(for_tests));
         let start = code.find("pub struct DenyList {").unwrap();
         let body = &code[start + "pub struct DenyList {".len()..];
         let fields = &body[..body.find('}').unwrap()];

@@ -1,7 +1,9 @@
 //! The search as a process of its own: what it does with the lines that its hub sends (docs/develop/hub.md, "Services").
 //!
 //! - **It starts at the first settings.** With them it opens `search.db` and the parsers, and has its search ready. The next
-//!   lines are the deny-list and the proxies. Before the list it answers no question ([`norn::deny::SharedDeny::not_told`]).
+//!   lines are the deny-list and the proxies. Before the list it answers no question ([`norn::deny::SharedDeny::of_hub`]).
+//! - **It asks its hub for each look at the deny-list** ([`DENY_LOOK`]). What the hub told before a question does not count:
+//!   the user can have saved the file since. A hub that gives no answer in time is a refusal.
 //! - **What the hub tells is in force when [`Process::event`] returns,** so each later line meets it. A value that does not
 //!   read is an error there, and the caller ends the link: this process would go on with what the user has changed.
 //! - **It has a bus of its own.** The hub's stores that it follows ([`needs::FOLLOWS`]) come in from the link, and each store
@@ -30,6 +32,27 @@ use straumr::{Change, Delta, Resync};
 
 /// The hub's deny-list, as [`SharedDeny::crossing`] gives it: a call before the first question, then an event for each change.
 pub const DENY: &str = "index/deny";
+
+/// The call of this process to the hub for a look at the user's files, by the generation of the list that it has (null: none).
+/// The answer is [`SharedDeny::for_process`]'s.
+pub const DENY_LOOK: &str = "index/deny-look";
+
+/// The hub's answer to [`DENY_LOOK`] with PARAMS: DENY is its own list.
+pub async fn answer_look(deny: SharedDeny, params: Value) -> Result<Value, Error> {
+    let has = serde_json::from_value::<Option<u64>>(params)
+        .map_err(|e| Error::new(ErrorCode::InvalidParams, format!("`{DENY_LOOK}`: {e}")))?;
+    let list = deny.for_process(has).await;
+    list.map_err(|e| Error::new(ErrorCode::Unavailable, e.message()))
+}
+
+/// The deny-list of this process, whose looks go over WIRE.
+fn asks_hub(wire: Arc<dyn Wire>) -> SharedDeny {
+    SharedDeny::of_hub(Box::new(move |has| {
+        let reply = wire.call(DENY_LOOK, serde_json::json!(has));
+        let down = |e: Error| villa::Error::unavailable(e.message);
+        Box::pin(async move { reply.map_err(down)?.await.map_err(down) })
+    }))
+}
 
 /// The settings of this process: the last ones that the hub sent.
 #[derive(Default)]
@@ -86,9 +109,9 @@ impl Process {
         let hub = Hub::new(&tree);
         Arc::new(Process {
             env,
+            deny: asks_hub(wire.clone()),
             wire,
             reads: Arc::default(),
-            deny: SharedDeny::not_told(),
             index: Arc::new(Here(hub.clone())),
             hub,
             settings,

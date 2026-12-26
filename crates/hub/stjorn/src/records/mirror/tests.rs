@@ -1090,7 +1090,7 @@ async fn applied(
 ) -> norn::privacy::PrivacyReport {
     in_force(b, f, allow, entries);
     let writer = f.db.graph_writer().unwrap();
-    apply_privacy(f.mirrors.lane(), &f.db, writer, f.deny.now())
+    apply_privacy(f.mirrors.lane(), &f.db, writer, f.deny.held().now())
         .await
         .unwrap()
 }
@@ -1915,7 +1915,7 @@ fn a_swap_file_of_an_ended_mirror_is_kept_and_told() {
                 let told = said.iter().filter(|s| s.contains("a text of 1 of your"));
                 assert_eq!(told.count(), 1, "denied: {is_denied}: {said:?}");
                 let kept = norn::hidden::save(&p, 1);
-                let is_open = f.deny.now().file(b, &kept) == FileDoor::Open;
+                let is_open = f.deny.held().now().file(b, &kept) == FileDoor::Open;
                 assert_eq!(is_open, !is_denied);
             }
         })
@@ -2258,7 +2258,7 @@ fn an_adoption_of_a_denied_file_is_refused_unread() {
                     Some(text) => f.deny_file(b, text),
                     None => assert_eq!(privacy(b, &f, &[], &[&p]).await, 0),
                 }
-                let why = f.deny.door().refusal(b, &p).unwrap();
+                let why = f.deny.held().door().refusal(b, &p).unwrap();
                 let one = std::slice::from_ref(&p);
                 let r = crate::records::adopt::adopt(
                     f.mirrors.lane(),
@@ -2577,4 +2577,27 @@ fn a_plan_mirror_lists_its_rulings_at_its_end() {
         assert_eq!(again.matches("## Rulings").count(), 1, "{again}");
         assert!(again.contains("y, fixed"), "{again}");
     })
+}
+
+/// Pattern D. The user saves the deny file and nothing tells the hub: the next move of the mirror neither reads nor writes
+/// the file.
+#[test]
+fn a_save_of_the_deny_file_is_in_force_at_the_next_move_of_a_mirror() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            let was = text(&p).await;
+            assert_eq!(f.mirrors.lane().refusal(&p).await.unwrap(), None);
+            let list = json!({"version": 1, "entries": [{"kind": "file", "path": p}]});
+            let file = f._dir.path().join("config").join(norn::deny::DENY_FILE);
+            eitri::replace_file(b, &file, list.to_string().as_bytes()).unwrap();
+            assert!(f.mirrors.lane().refusal(&p).await.unwrap().is_some());
+            set_status(&f, &p, "1", "parked").await;
+            // it may say why it did not
+            let moved = records_changed(f.mirrors.lane(), &f.db, &p).await;
+            assert_eq!(text(&p).await, was, "{moved:?}");
+        })
+    })
+    .unwrap();
 }

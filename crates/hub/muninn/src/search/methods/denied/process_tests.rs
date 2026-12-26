@@ -4,9 +4,9 @@
 //! test-pattern: plain (A): the real search under a list that the test tells it, as the link does.
 
 use super::super::engine::tests::repo;
-use super::super::kit_tests::{FakeHost, rig, rig_under};
+use super::super::kit_tests::{FakeHost, env_of, rig, rig_under};
 use super::super::{Hub, w};
-use super::deny_status;
+use super::{deny_status, refuse_denied};
 use crate::host::ProjectMove;
 use crate::index::{EmbedAsk, EmbedTexts, Here, Index as _, LocalModel, LocalModels};
 use crate::search::project::{Project, ProjectSpec};
@@ -298,5 +298,49 @@ fn a_provider_is_asked_only_while_the_list_is_known() {
         assert_eq!(asked("broken").await, (false, false, 1, known.clone()));
         deny.over();
         assert_eq!(asked("after").await, (false, false, 1, known));
+    });
+}
+
+/// Pattern D. The user saves the deny file and nothing tells the hub: the next question of each kind has the list of that
+/// save, and so has the next text on its way to a provider.
+#[test]
+fn a_save_of_the_deny_file_is_in_force_at_the_next_question() {
+    run(async |b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, host, _runtime, _kept) = rig(dir.path()).await;
+        let root = repo(b, dir.path());
+        let search = Here(hub.clone());
+        let word = dir.path().file_name().unwrap().to_str().unwrap();
+        assert_eq!(hits(&search, &root, word).await.unwrap(), ["a.txt"]);
+        let config = paths::config_dir(&env_of(dir.path()));
+        eitri::fs::create_dir_all(b, &config).unwrap();
+        let save = |text: &str| {
+            eitri::replace_file(b, &config.join(DENY_FILE), text.as_bytes()).unwrap();
+        };
+        let deny = hub.dirs().unwrap().deny.clone();
+        let at = root.join("a.txt");
+
+        save(&denies(&at));
+        assert_eq!(hits(&search, &root, word).await.unwrap(), [""; 0]);
+        let e = refuse_denied(&deny, at.clone(), "path").await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotAllowed, "{e:?}");
+        save(&denies(&root.join("other.txt")));
+        assert_eq!(refuse_denied(&deny, at.clone(), "path").await, Ok(None));
+        assert_eq!(hits(&search, &root, word).await.unwrap(), ["a.txt"]);
+
+        let provider = Arc::new(Counts {
+            ident: Identity::new(builtin_record(&TEST_TINY, EMBED_TEXT_VERSION), "counts"),
+            lookups: AtomicUsize::new(0),
+            texts: Mutex::default(),
+        });
+        let source = ByTheList::new(provider.clone(), deny.clone());
+        let item = (KeyKind::Chunk, [0; 32], "a text".to_owned());
+        save("{");
+        assert!(source.embed(&[item], true).await.is_err());
+        assert!(saman::lock(&provider.texts).is_empty());
+        let e = hits(&search, &root, word).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotAllowed, "{e:?}");
+        hub.close_projects().await;
+        host.end().await;
     });
 }

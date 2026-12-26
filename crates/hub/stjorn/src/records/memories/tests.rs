@@ -284,9 +284,14 @@ fn a_research_with_a_denied_file_is_not_attached_again() {
             let entries = json!([{"kind": "file", "path": p}]);
             f.deny_file(b, &json!({"version": 1, "entries": entries}).to_string());
             let writer = f.db.graph_writer().unwrap();
-            super::super::mirror::apply_privacy(f.mirrors.lane(), &f.db, writer, f.deny.now())
-                .await
-                .unwrap();
+            super::super::mirror::apply_privacy(
+                f.mirrors.lane(),
+                &f.db,
+                writer,
+                f.deny.held().now(),
+            )
+            .await
+            .unwrap();
             assert_eq!(count(&f, "research").await, "1", "the record itself stays");
             assert_eq!(render_all(f.mirrors.lane(), &f.db).await.unwrap(), 0);
             let live = super::super::mirror::live(&f.db).await.unwrap();

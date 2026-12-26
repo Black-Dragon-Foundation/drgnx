@@ -52,6 +52,9 @@ pub(crate) struct FakeHost {
     pub sent: Mutex<Vec<String>>,
     /// The rounds that the search made to the host.
     pub rounds: Mutex<Rounds>,
+    /// Whether the look at the deny-list came; each question on its way waits for it. Another task sends the look, so a
+    /// test that counts the rounds sets the order here.
+    pub look_came: tokio::sync::watch::Sender<bool>,
     /// How long the answer about a sandboxed job takes, on the test's clock.
     pub touched_after: Mutex<std::time::Duration>,
     /// The owner of the settings' turns.
@@ -66,10 +69,10 @@ pub(crate) struct Rounds {
 }
 
 /// One question on its way.
-struct Asked<'a>(&'a Mutex<Rounds>);
+pub(crate) struct Asked<'a>(&'a Mutex<Rounds>);
 
 impl<'a> Asked<'a> {
-    fn new(rounds: &'a Mutex<Rounds>) -> Asked<'a> {
+    pub fn new(rounds: &'a Mutex<Rounds>) -> Asked<'a> {
         let mut now = saman::lock(rounds);
         now.count += usize::from(now.on_their_way == 0);
         now.on_their_way += 1;
@@ -85,12 +88,14 @@ impl Drop for Asked<'_> {
 
 impl FakeHost {
     /// ANSWER as the answer to one question. It takes a few turns, so the questions that go out together overlap.
-    fn round<'a, T: Send + 'a>(
+    pub fn round<'a, T: Send + 'a>(
         &'a self,
         answer: impl Future<Output = T> + Send + 'a,
     ) -> Boxed<'a, T> {
         Box::pin(async move {
             let _asked = Asked::new(&self.rounds);
+            let mut look = self.look_came.subscribe();
+            annall::done(look.wait_for(|came| *came).await, "the look came");
             for _ in 0..8 {
                 tokio::task::yield_now().await;
             }
@@ -336,6 +341,7 @@ pub(crate) async fn host_in(dir: &Path) -> (Arc<FakeHost>, urdr::Store, urdr::Ha
         asked_providers: Mutex::default(),
         sent: Mutex::default(),
         rounds: Mutex::default(),
+        look_came: tokio::sync::watch::Sender::new(true),
         touched_after: Mutex::default(),
         tree,
     });

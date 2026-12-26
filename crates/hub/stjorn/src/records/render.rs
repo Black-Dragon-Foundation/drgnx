@@ -36,7 +36,7 @@ pub async fn render_decision(
     // the repository is looked for and the file read on a blocking class: no worker waits for the disk
     let (files, list, paths, root_dir) = (
         super::mirror::Files::of(lane),
-        lane.list()?,
+        lane.list().await?,
         e.data["paths"].as_str().map(str::to_owned),
         root.to_path_buf(),
     );

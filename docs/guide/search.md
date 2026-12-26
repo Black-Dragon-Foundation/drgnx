@@ -189,9 +189,11 @@ a file that is a secret is never in an agent's answer (see "What the index holds
 deny-list (`personal-notes-deny.json`) is never in any answer.
 
 **A file that you add to the deny-list later** goes from the answers at once, with no restart, also when its project is
-open. The hub closes each open project that the change touches and opens it again: the file's rows leave the index, its
-changed lines leave the change history, and its vectors are deleted, unless a file that is allowed has the same text. A
-question that comes meanwhile waits for the project. Reading such a file through `code op=read` is refused. A commit that
+open: the hub looks at your list for each question, so the first question after your save has it. If the hub cannot look at
+the list in 5 seconds (a disk that hangs), it shows no file, and the error says why; ask again. The hub closes each open
+project that the change touches and opens it again: the file's rows leave the index, its changed lines leave the change
+history, and its vectors are deleted, unless a file that is allowed has the same text. A question that comes meanwhile
+waits for the project. Reading such a file through `code op=read` is refused. A commit that
 changed the file still names it in its list of files, as it does for a file that was on the list from the start. Two
 things stay: a vector pack that you exported earlier, and the index of a project that is not open (the next open cleans
 it before the first answer). When the list names the folder of a whole project, or a folder above it, the project's index

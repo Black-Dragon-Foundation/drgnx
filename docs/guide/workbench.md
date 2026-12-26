@@ -182,8 +182,8 @@ Without one, the first `change` is refused with the command to run, not the comm
 
 - A path under `.git` (in any case form), the agents' own configuration (`.claude`, `.codex`, `.gemini`, `.envrc`,
   `mise.toml`), a secret file, and a link that leads to one of these or out of the worktree are refused.
-- A file on your deny list is refused, with the words of a denied `code` read. `commit` asks again, so a list that you
-  change after the edit stops it.
+- A file on your deny list is refused, with the words of a denied `code` read. `commit` looks at your list again, so a
+  list that you save before the commit stops it.
 - `commit` asks the permissions matrix for the agent: `code.edit`, `code.ci-config` when a file is a CI or build file
   (`.github/`, `Makefile*`, `build.rs`, `*.sh`, a cargo configuration `.cargo/config.toml` or `.cargo/config` at any
   depth, a toolchain file `rust-toolchain.toml` or `rust-toolchain` at any depth, the job pack `.drgnx/jobs.toml` or a

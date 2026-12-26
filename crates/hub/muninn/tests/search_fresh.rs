@@ -322,7 +322,7 @@ async fn open_at(
     let ((home, state), (power_root, permits)) = (dirs, power);
     let deny = SharedDeny::load(b, home, &home.join(".config/drgnx"));
     // the user bypasses the problem of a list that has one
-    if let Err(broken) = deny.search() {
+    if let Err(broken) = deny.held().search() {
         assert!(deny.bypass(broken.mark()));
     }
     let p = Project::open(ProjectSpec {

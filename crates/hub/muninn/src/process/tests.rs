@@ -24,6 +24,7 @@ struct HubEnd {
     host: Arc<dyn Host>,
     bus: straumr::Bus,
     said: Lines,
+    deny: SharedDeny,
 }
 
 /// The names of the lines that the process sent, in their order.
@@ -37,6 +38,9 @@ impl Wire for HubEnd {
             self.bus
                 .register(said.store, &said.instance_id, said.version);
             return Ok(Box::pin(std::future::ready(Ok(json!(true)))));
+        }
+        if method == DENY_LOOK {
+            return Ok(Box::pin(answer_look(self.deny.clone(), params)));
         }
         let answer = answer_host(self.host.clone(), method, params);
         Ok(answer.unwrap_or_else(|| panic!("the hub takes no `{method}`")))
@@ -74,10 +78,12 @@ impl Rig {
         let (host, _runtime, _) = host_in(dir).await;
         let bus = straumr::Bus::new(straumr::Limits::default());
         let said = Lines::default();
+        let deny = SharedDeny::load(b, &dir.join("home"), &dir.join("config"));
         let wire = HubEnd {
             host: host.clone(),
             bus: bus.clone(),
             said: said.clone(),
+            deny: deny.clone(),
         };
         Rig {
             process: Process::new(env, Arc::new(wire)),
@@ -85,7 +91,7 @@ impl Rig {
             bus,
             said,
             folder,
-            deny: SharedDeny::load(b, &dir.join("home"), &dir.join("config")),
+            deny,
             _runtime,
         }
     }
@@ -97,6 +103,7 @@ impl Rig {
             host: self.host.clone(),
             bus: self.bus.clone(),
             said: self.said.clone(),
+            deny: self.deny.clone(),
         };
         self.process = Process::new(env_of(dir), Arc::new(wire));
     }
@@ -336,6 +343,28 @@ fn after_the_end_of_the_link_the_search_answers_nothing() {
         let late = r.open(&root).await.unwrap_err();
         assert_eq!(late.code, ErrorCode::Unavailable, "{late:?}");
         assert!(r.process.ended.is_cancelled(), "nobody waits for the hub");
+        r.process.prepare_stop().await;
+        r.host.end().await;
+    });
+}
+
+/// Catches: a process that answers under the list that its hub told last, when the user has saved the file since.
+#[test]
+fn the_process_asks_its_hub_for_the_list_of_now() {
+    run(async |b, dir| {
+        let r = Rig::new(b, dir).await;
+        r.starts().await;
+        let root = repo(b, dir);
+        r.open(&root).await.unwrap();
+        let config = dir.join("config");
+        eitri::fs::create_dir_all(b, &config).unwrap();
+        let folder = eitri::fs::canonicalize(b, &root).unwrap();
+        let list = json!({"version": 1, "entries": [{"kind": "folder", "path": folder}]});
+        let file = config.join(norn::deny::DENY_FILE);
+        eitri::replace_file(b, &file, list.to_string().as_bytes()).unwrap();
+        // nothing tells the hub, and the hub tells the process nothing
+        let refused = r.open(&root).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::NotAllowed, "{refused:?}");
         r.process.prepare_stop().await;
         r.host.end().await;
     });

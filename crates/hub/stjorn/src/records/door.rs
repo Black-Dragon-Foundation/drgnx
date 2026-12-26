@@ -40,7 +40,11 @@ pub(super) async fn if_moved(
     deny: &SharedDeny,
     was: &Arc<DenyList>,
 ) -> Result<(), Error> {
-    let now = deny.now();
+    let looked = deny.look().await;
+    if let Some(why) = looked.failed() {
+        return Err(err(format!("deny-list: {why}")));
+    }
+    let now = looked.now();
     if Arc::ptr_eq(&now, was) {
         return Ok(());
     }

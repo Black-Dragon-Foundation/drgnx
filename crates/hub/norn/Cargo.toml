@@ -42,6 +42,7 @@ inventory.workspace = true  # work.db's `Schema` in urdr's registry
 tempfile = { workspace = true, optional = true }  # `test-hooks`: `scope::testkit`'s temp folder
 
 [dev-dependencies]
+stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }  # `Manual`: the wait for a look ends on a clock a test moves
 hlaup = { path = "../hlaup", version = "0.1.0" }  # stand-in scripts written and run, never busy (ETXTBSY)
 # `test-hooks`: `urdr::graph::Tx::for_test`, so the policy's tests write through the primitives without a writer
 urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks", "test-support"] }

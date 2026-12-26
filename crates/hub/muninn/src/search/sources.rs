@@ -156,7 +156,7 @@ impl Source for Guarded {
 const NO_LIST: &str = "no text is sent now: it is not known which files the user keeps out";
 
 /// A source behind the user's deny-list: nothing goes to it while no list says all that the user keeps out
-/// ([`norn::deny::SharedDeny::vectors`]). The hub ends the projects then, and what they still ask on their way to it ends
+/// ([`norn::deny::Looked::vectors`]). The hub ends the projects then, and what they still ask on their way to it ends
 /// here.
 pub struct ByTheList {
     source: Arc<dyn Source>,
@@ -168,10 +168,10 @@ impl ByTheList {
         ByTheList { source, deny }
     }
 
-    /// The answer in the place of the source's; none when it may be asked.
-    fn refused<'a, T: Send + 'a>(&self) -> Option<BoxFuture<'a, Result<T, EmbedError>>> {
-        let none = self.deny.vectors().is_none();
-        none.then(|| Box::pin(async { Err(EmbedError(NO_LIST.into())) }) as _)
+    /// Whether the source may be asked now: a look for each question to it.
+    async fn may_ask(&self) -> Result<(), EmbedError> {
+        let list = self.deny.look().await.vectors();
+        list.map(drop).ok_or_else(|| EmbedError(NO_LIST.into()))
     }
 }
 
@@ -196,16 +196,20 @@ impl Source for ByTheList {
         kind: KeyKind,
         keys: &'a [[u8; 32]],
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
-        self.refused()
-            .unwrap_or_else(|| self.source.lookup(kind, keys))
+        Box::pin(async move {
+            self.may_ask().await?;
+            self.source.lookup(kind, keys).await
+        })
     }
     fn embed<'a>(
         &'a self,
         items: &'a [Item],
         overriding: bool,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        self.refused()
-            .unwrap_or_else(|| self.source.embed(items, overriding))
+        Box::pin(async move {
+            self.may_ask().await?;
+            self.source.embed(items, overriding).await
+        })
     }
     fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {
         self.source.probe()

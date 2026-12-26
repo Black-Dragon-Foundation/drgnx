@@ -1,8 +1,9 @@
 //! The deny-list at the hub's search: the one door of its answers, and the projects that follow the list.
 //!
-//! - **The door** ([`Hub::steady`]). A question is asked under the list that is in force, and its answer goes out only when
-//!   the same list is in force at its end: a question that the list moved under is asked again. A project is opened under
-//!   the list too ([`Hub::open_project`]), so an answer is never of rows that the list took out.
+//! - **The door** ([`Hub::steady`]). A question has one look at the user's files, which begins with it, and its answer goes out
+//!   only when the list of that look was in force from its begin to its end: a question that the list moved under is asked
+//!   again. A project is opened under the list too ([`Hub::open_project`]), so an answer is never of rows that the list took
+//!   out.
 //! - **The projects** ([`Hub::follow_deny`]). A change of the list closes and opens again each open project that it touches
 //!   (the open takes out what the list names now); a project that it does not touch stays open. The same task follows the
 //!   settings: a project whose own rules moved opens again on the same way.
@@ -20,14 +21,14 @@ use super::opens::{close_all, not_opened};
 use super::{Hub, Open, error};
 use crate::host::{Host, Reopen};
 use crate::search::project::project_id;
-use norn::deny::{Broken, DenyList, DenyState, Holds, NoList, RootVerdict, SharedDeny};
+use norn::deny::{Broken, DenyList, DenyState, Holds, Looked, NoList, RootVerdict, SharedDeny};
 use runstav::methods::search as w;
 use runstav::paths;
 use runstav::service::{Service, ServiceState};
 use runstav::wire::{Error, ErrorCode};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::watch;
+use tokio::sync::{OnceCell, watch};
 
 /// How often a question is asked while the list moves under it.
 const ASKS: usize = 3;
@@ -66,20 +67,28 @@ fn notice(list: &DenyList) -> Option<String> {
     ))
 }
 
-/// ASK's answer under one list, and that list: NOW gives the list in force, before and after each try. A list that moves at
-/// every try is an error, never an answer of the list before.
-async fn steady<T, L, F>(
-    now: impl Fn() -> Result<Arc<L>, Error>,
-    ask: impl Fn() -> F,
+tokio::task_local! {
+    /// The look of the question that runs now: whatever it asks on its way has the same one.
+    static LOOK: Arc<OnceCell<Looked>>;
+}
+
+/// The answer to a question under one list, and that list. BEGIN starts one try: its look, and the question. They run at the
+/// same time, and with no list the question ends there. The look gives the list, and whether it was in force already when the
+/// try began: else a part of the question can have run under the list before. STILL says at the end whether it is in force
+/// yet. A list that moves at every try is an error, never an answer of the list before.
+async fn steady<T, L, N, F>(
+    begin: impl Fn() -> (N, F),
+    still: impl Fn(&Arc<L>) -> bool,
 ) -> Result<(T, Arc<L>), Error>
 where
+    N: Future<Output = Result<(Arc<L>, bool), Error>>,
     F: Future<Output = Result<T, Error>>,
 {
     for _ in 0..ASKS {
-        let list = now()?;
+        let (look, asked) = begin();
         // an error is asked again too: a project that the list closed under the question answers one
-        let answer = ask().await;
-        if Arc::ptr_eq(&list, &now()?) {
+        let ((list, from_the_begin), answer) = tokio::try_join!(look, async { Ok(asked.await) })?;
+        if from_the_begin && still(&list) {
             return answer.map(|a| (a, list));
         }
     }
@@ -96,6 +105,13 @@ pub(super) fn no_list(why: &NoList) -> Error {
         NoList::Broken(why) => stopped(why),
         // the call did nothing, so the client may send it again
         NoList::NotTold => Error::unavailable(Service::Index, ServiceState::Starting, false, None),
+        NoList::NoLook(why) => error(
+            ErrorCode::Unavailable,
+            format!(
+                "it is not known which files you keep out now, so no file is shown ({why}). Ask again"
+            ),
+            None,
+        ),
     }
 }
 
@@ -135,7 +151,14 @@ fn wire_state(state: &DenyState) -> Option<w::DenyListStatus> {
 /// `search/bypass-deny`: starts or ends the user's bypass of a problem of DENY, and says what is so then. A mark of a problem
 /// that the file no longer has starts nothing, and the answer is the problem of now. The hub answers it, which has the
 /// user's file: the user can do it while the search has no process.
-pub fn bypass_deny(deny: &SharedDeny, p: &w::BypassDenyParams) -> Result<w::DenyListStatus, Error> {
+pub async fn bypass_deny(
+    deny: &SharedDeny,
+    p: &w::BypassDenyParams,
+) -> Result<w::DenyListStatus, Error> {
+    // the problem of now is what the user's mark is compared with
+    if let Err(why @ NoList::NoLook(_)) = deny.look().await.search() {
+        return Err(no_list(&why));
+    }
     match (&p.accept, p.off == Some(true)) {
         (Some(_), true) => {
             return Err(error(
@@ -155,7 +178,7 @@ pub fn bypass_deny(deny: &SharedDeny, p: &w::BypassDenyParams) -> Result<w::Deny
     wire_state(&deny.state()).ok_or_else(|| no_list(&NoList::NotTold))
 }
 
-/// `status.deny_list` of DENY: none while the user's file is right.
+/// `status.deny_list` of DENY, as the last look saw it: none while the user's file is right.
 pub fn deny_status(deny: &SharedDeny) -> Option<w::DenyListStatus> {
     wire_state(&deny.state()).filter(|s| s.state != w::DenyListState::InForce)
 }
@@ -167,7 +190,7 @@ pub async fn refuse_denied(
     path: PathBuf,
     field: &str,
 ) -> Result<Option<String>, Error> {
-    let list = deny.search().map_err(|why| no_list(&why))?;
+    let list = deny.look().await.search().map_err(|why| no_list(&why))?;
     let notice = notice(&list);
     let why = crate::clock::blocking(move |b| list.refusal(b, &path))
         .await
@@ -183,17 +206,47 @@ pub async fn refuse_denied(
 }
 
 impl Hub {
-    /// The deny-list in force; an error while the user's file has a problem, and in a process that has none.
-    pub(super) fn deny(&self) -> Result<Arc<DenyList>, Error> {
-        self.dirs()?.deny.search().map_err(|why| no_list(&why))
+    /// The deny-list in force, by a look; an error while the user's file has a problem, in a process that has no list, and
+    /// when the look gave no answer.
+    pub(super) async fn deny(&self) -> Result<Arc<DenyList>, Error> {
+        self.looked().await?.search().map_err(|why| no_list(&why))
+    }
+
+    /// The look of the question that runs now ([`Hub::steady`]); a look of its own outside a question.
+    pub(super) async fn looked(&self) -> Result<Looked, Error> {
+        let deny = &self.dirs()?.deny;
+        Ok(match LOOK.try_with(Arc::clone) {
+            Ok(look) => look.get_or_init(|| deny.look()).await.clone(),
+            Err(_) => deny.look().await,
+        })
+    }
+
+    /// ASK under one look, and the list of that look.
+    async fn under_a_look<T, F>(&self, ask: impl Fn() -> F) -> Result<(T, Arc<DenyList>), Error>
+    where
+        F: Future<Output = Result<T, Error>>,
+    {
+        let deny = &self.dirs()?.deny;
+        let changes = deny.changes();
+        let begin = || {
+            let look = Arc::new(OnceCell::new());
+            let before = *changes.borrow();
+            let list = async move {
+                let looked = self.looked().await?;
+                let list = looked.search().map_err(|why| no_list(&why))?;
+                Ok((list, looked.generation() == before))
+            };
+            (LOOK.scope(look.clone(), list), LOOK.scope(look, ask()))
+        };
+        steady(begin, |list| deny.still(list)).await
     }
 
     /// Whether a list was told at all: an error for each question in a process that has none. A list with a problem is told: its
     /// questions have their own answer.
     pub(crate) fn may_answer(&self) -> Result<(), Error> {
-        match self.dirs()?.deny.search() {
-            Err(why @ NoList::NotTold) => Err(no_list(&why)),
-            Err(NoList::Broken(_)) | Ok(_) => Ok(()),
+        match self.dirs()?.deny.state() {
+            DenyState::NotTold => Err(no_list(&NoList::NotTold)),
+            DenyState::InForce | DenyState::Stopped(..) | DenyState::Bypassed(..) => Ok(()),
         }
     }
 
@@ -222,7 +275,7 @@ impl Hub {
     where
         F: Future<Output = Result<T, Error>>,
     {
-        Ok(steady(|| self.deny(), ask).await?.0)
+        Ok(self.under_a_look(ask).await?.0)
     }
 
     /// [`Hub::steady`] for an answer that shows files: during a bypass it says so.
@@ -231,7 +284,7 @@ impl Hub {
         T: Told,
         F: Future<Output = Result<T, Error>>,
     {
-        let (mut answer, list) = steady(|| self.deny(), ask).await?;
+        let (mut answer, list) = self.under_a_look(ask).await?;
         if let Some(notice) = notice(&list) {
             answer.tell(notice);
         }
@@ -308,7 +361,12 @@ impl Hub {
                 // those of the paths that the list allows
                 hub.meaning.retain(|_, _| false);
                 hub.held.clear();
-                if hub.deny().is_err() {
+                // of the change itself, with no look: a disk that is slow now must not end each project
+                let stopped = || {
+                    let state = hub.dirs().map(|dirs| dirs.deny.state());
+                    !matches!(state, Ok(DenyState::InForce | DenyState::Bypassed(..)))
+                };
+                if stopped() {
                     let why = Some(Reopen::DenyListMoved);
                     ended.extend(close_all(&hub.projects, Some(host), why).await);
                     followed.send_replace(generation);
@@ -320,7 +378,9 @@ impl Hub {
                 for (id, root) in projects {
                     // a root that the list refuses now is closed, and the error is the next question's
                     let open = hub.project(&*host, &root).await;
-                    if open.is_err() && hub.deny().is_err() {
+                    let no_look = |e: &Error| e.code == ErrorCode::Unavailable;
+                    if open.as_ref().is_err_and(|e| no_look(e) || stopped()) {
+                        // the next change tells it: the list is right again, or a look has an answer again
                         ended.push((id, root));
                         continue;
                     }
@@ -356,7 +416,7 @@ impl Hub {
     /// Deletes the index of each project whose root the user's list refuses, open or not. Only the list without a problem says
     /// it. An index that could not be deleted is tried again at the next change of the list and at the next start.
     pub(super) async fn delete_refused(&self, host: &dyn Host) {
-        let (Ok(dirs), Ok(list)) = (self.dirs(), self.deny()) else {
+        let (Ok(dirs), Ok(list)) = (self.dirs(), self.deny().await) else {
             return;
         };
         if list.bypassed().is_some() {
@@ -443,15 +503,16 @@ mod tests {
         let list = RefCell::new(Arc::new(0));
         let asks = Cell::new(0);
         let answer = saman::block_on_current(steady(
-            || Ok(list.borrow().clone()),
             || {
+                let look = std::future::ready(Ok((list.borrow().clone(), true)));
                 asks.set(asks.get() + 1);
                 let under = **list.borrow();
                 if asks.get() <= moves {
                     *list.borrow_mut() = Arc::new(asks.get());
                 }
-                async move { Ok(under) }
+                (look, std::future::ready(Ok(under)))
             },
+            |under| Arc::ptr_eq(under, &list.borrow()),
         ));
         (answer.map(|(under, _)| under), asks.get())
     }
@@ -467,5 +528,25 @@ mod tests {
         let e = answer.unwrap_err();
         assert!(e.message.contains("deny-list changed"), "{}", e.message);
         assert_eq!(asks, ASKS);
+    }
+
+    /// Pattern D. The look of a question brings another list, while the question has already read under the one before. Catches:
+    /// a door that asks only at the end, where the new list is in force and nothing says that the answer is older.
+    #[test]
+    fn an_answer_that_began_before_its_look_brought_another_list_is_asked_again() {
+        let list = RefCell::new(Arc::new("before"));
+        let answer = saman::block_on_current(steady(
+            || {
+                let read = **list.borrow();
+                let look = async {
+                    let was = list.replace(Arc::new("saved"));
+                    Ok((list.borrow().clone(), *was == "saved"))
+                };
+                (look, std::future::ready(Ok(read)))
+            },
+            // the list says the same from now on
+            |_| true,
+        ));
+        assert_eq!(answer.unwrap().0, "saved");
     }
 }

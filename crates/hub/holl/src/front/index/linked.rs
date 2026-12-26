@@ -70,17 +70,19 @@ impl Wire for ToSearch {
     }
 }
 
-/// What serves the calls and the events of the search's process in the hub of FRONT.
-pub(crate) fn hub_side(front: &Arc<Front>) -> Arc<dyn Handler> {
+/// What serves the calls and the events of the search's process in the hub of FRONT, whose deny-list is DENY.
+pub(crate) fn hub_side(front: &Arc<Front>, deny: SharedDeny) -> Arc<dyn Handler> {
     Arc::new(HubSide {
         front: Arc::downgrade(front),
         far: front.search.far.clone(),
+        deny,
     })
 }
 
 struct HubSide {
     front: Weak<Front>,
     far: Arc<FarIndex>,
+    deny: SharedDeny,
 }
 
 impl Handler for HubSide {
@@ -92,7 +94,9 @@ impl Handler for HubSide {
         params: Value,
         _: Option<LinkCaller>,
     ) -> Boxed<'static, Result<Served, Error>> {
-        let reply = if FarIndex::answers(&method) {
+        let reply: Option<Reply> = if method == process::DENY_LOOK {
+            Some(Box::pin(process::answer_look(self.deny.clone(), params)))
+        } else if FarIndex::answers(&method) {
             self.far.answer(&method, params)
         } else {
             let host = self.front.upgrade().map(|front| front as Arc<dyn Host>);
@@ -146,14 +150,15 @@ pub(crate) const NEEDS: Needs = Needs {
     secrets: needs::SECRETS,
 };
 
-/// BASE as the service of the search of FRONT. DENY goes to it before each question, so it comes right after the settings.
+/// BASE as the service of the search of FRONT. DENY goes to it before its first question and at each change, so it comes right
+/// after the settings; the process asks for a look by itself.
 pub(crate) fn service(front: &Arc<Front>, deny: SharedDeny, mut base: Spec) -> Spec {
+    base.hub = hub_side(front, deny.clone());
     let feed = Feed {
         moved: deny.changes(),
         data: Arc::new(move || deny.crossing()),
     };
     base.feeds.insert(1, (process::DENY, feed));
-    base.hub = hub_side(front);
     base
 }
 

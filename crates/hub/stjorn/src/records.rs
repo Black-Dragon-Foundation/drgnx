@@ -970,7 +970,8 @@ impl Mirrors {
     /// read, the plan's tasks' `ledger` data is read from the ledger again.  How many graph changes it made.  A file
     /// that DENY keeps out is not read, and changes nothing here: only [`norn::privacy::apply`] removes its records.
     pub async fn sync(&self, db: &CoordDb, path: &Path, deny: &SharedDeny) -> Result<u64, Error> {
-        let (was, list) = (deny.now(), deny.door());
+        let looked = deny.look().await;
+        let (was, list) = (looked.now(), looked.door());
         if file_door(&list, path).await? != FileDoor::Open {
             return Ok(0);
         }
@@ -2117,7 +2118,8 @@ pub async fn import_core(
     ears: Ears<'_>,
 ) -> Result<ImportReport, Error> {
     let Ears { emit, deny: shared } = ears;
-    let (was, deny) = (shared.now(), shared.door());
+    let looked = shared.look().await;
+    let (was, deny) = (looked.now(), looked.door());
     if let Some(why) = deny.closed() {
         return Err(refuse(why));
     }
@@ -2437,7 +2439,7 @@ pub async fn import(f: &dyn Host, _: &Caller, p: ImportParams) -> Result<ImportR
     let hub = hub_dir(f)?;
     let deny = deny_of(f)?;
     // before the root's `records.adopt` is set, which [`import_core`]'s own refusal would come after
-    if let Some(why) = deny.door().closed() {
+    if let Some(why) = deny.look().await.door().closed() {
         return Err(refuse(why));
     }
     let emit = |e: ViewEvent| {
@@ -2475,7 +2477,8 @@ pub async fn adopt_files(
 ) -> Result<runstav::methods::records::AdoptReport, Error> {
     use runstav::methods::records::{AdoptProblem, AdoptReport as Report};
     let shared = deny_of(f)?;
-    let (was, deny) = (shared.now(), shared.door());
+    let looked = shared.look().await;
+    let (was, deny) = (looked.now(), looked.door());
     let why = deny
         .closed()
         .unwrap_or_else(|| PERSONAL_NOTES_REFUSAL.into());

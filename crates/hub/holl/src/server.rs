@@ -961,6 +961,12 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     for notice in crate::doctor::store_notices(&crate::doctor::store_outcomes()) {
         front.broadcast("notice", notice);
     }
+    if let (Some(g), Some(d)) = (front.tools.graph(), front.dirs.get()) {
+        long.spawn(
+            "server:watch-deny-list",
+            watch_deny_list(g.deny.clone(), d.config.clone()),
+        );
+    }
     long.spawn(
         "server:watch-schema",
         watch_schema(
@@ -1580,10 +1586,9 @@ async fn open_store(
     }
     // the list reads the personal-notes entries: on a blocking thread
     let at_home = home.clone();
-    let list = crate::clock::blocking(move |b| norn::deny::DenyList::load(b, &at_home, &config))
+    let deny = crate::clock::blocking(move |b| norn::deny::SharedDeny::load(b, &at_home, &config))
         .await
         .map_err(|e| e.to_string())?;
-    let deny = norn::deny::SharedDeny::new(list);
     let graph = verk::GraphStore {
         writer: handle.clone(),
         pool: urdr::graph::ReadPool::on(Arc::clone(lane)),
@@ -1603,8 +1608,23 @@ async fn note_store_marks(front: &Front) {
     }
 }
 
-/// work.db's schema, when its folder or the config folder changed (the OS's word, [`crate::dirwatch`]; a folder that is
-/// not there yet is heard of when it is made), and once at the start: read-only while it is newer than this hub's.
+/// The user's deny list follows its files with no question asked: a look at the start and at each word of the config folder
+/// (the OS's word, [`crate::dirwatch`]). A task of its own, so nothing that waits for a store holds it. No door waits for it:
+/// each one makes its own look. A list that it brings in force is an event ([`norn::deny::SharedDeny::changes`]).
+async fn watch_deny_list(deny: norn::deny::SharedDeny, config: PathBuf) {
+    let mut folder = crate::dirwatch::FolderWatch::new(config);
+    loop {
+        // the watch before the look, so a save between the two is a word
+        folder.aim().await;
+        if let Some(why) = deny.look().await.failed() {
+            tracing::warn!("the personal-notes files are not read: {why}");
+        }
+        folder.changed().await;
+    }
+}
+
+/// work.db's schema, when its folder changed (the OS's word, [`crate::dirwatch`]; a folder that is not there yet is heard of
+/// when it is made) or another deny list came in force, and once at the start: read-only while it is newer than this hub's.
 /// A read that fails keeps the last state.  The writer looks at the file too (opened when it is there, again when it was replaced), and says whether it has a new version
 /// ([`urdr::graph::WriterHandle::moved`]): only then the readers of the graph are woken, and the `events` broadcaster
 /// sends what another process wrote meanwhile.  The nightly copy waits for its own time
@@ -1619,17 +1639,18 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
         .graph_writer()
         .and_then(|w| w.path().parent().map(Path::to_path_buf))
         .map(crate::dirwatch::FolderWatch::new);
-    let mut conf = front
-        .dirs
-        .get()
-        .map(|d| crate::dirwatch::FolderWatch::new(d.config.clone()));
+    let mut listed = front.tools.graph().map(|g| g.deny.changes());
     // the first look is the start's, and tells the readers
     let mut graph_changed = true;
     loop {
-        // the watches before the look. A folder that is not there or cannot be watched ends nothing: the nightly copy waits
+        // the watch before the look. A folder that is not there or cannot be watched ends nothing: the nightly copy waits
         // for its time, not for a folder
-        for w in [&mut files, &mut conf].into_iter().flatten() {
+        if let Some(w) = &mut files {
             w.aim().await;
+        }
+        // before the list is asked for: one that comes from now on is a word
+        if let Some(listed) = &mut listed {
+            listed.mark_unchanged();
         }
         // the graph writer first: a store that is not open runs its opening rule again (a replaced file is opened again by
         // the store itself, at the start of its next group)
@@ -1644,14 +1665,13 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
             Err(e) => tracing::warn!("cannot read work.db's schema: {e}"),
         }
         note_store_marks(&front).await;
-        // the personal-notes opt-ins: applied when their file changed (norn::privacy, Task 9b)
-        if let (Some(g), Some(d)) = (front.tools.graph(), front.dirs.get())
-            && let Some(r) =
-                norn::privacy::tick(&mut privacy, &g.deny, &d.home, &d.config, |list| {
-                    let (lane, db) = (front.core.records.lane(), &front.writer.db);
-                    stjorn::records::mirror::apply_privacy(lane, db, &g.writer, list)
-                })
-                .await
+        // the records follow the list in force (norn::privacy). It was in force before this, and never waits for the store
+        if let Some(g) = front.tools.graph()
+            && let Some(r) = norn::privacy::tick(&mut privacy, &g.deny, |list| {
+                let (lane, db) = (front.core.records.lane(), &front.writer.db);
+                stjorn::records::mirror::apply_privacy(lane, db, &g.writer, list)
+            })
+            .await
         {
             tracing::info!(
                 added = r.added.len(),
@@ -1684,8 +1704,8 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
         }
         tokio::select! {
             () = told(&mut files) => graph_changed = true,
-            // a config file moved (the opt-ins): no row of the graph changed, so no reader of it looks again
-            () = told(&mut conf) => graph_changed = false,
+            // no row of the graph changed, so no reader of it looks again
+            () = another(&mut listed) => graph_changed = false,
             () = copied.notified() => graph_changed = false,
             () = until(wait) => graph_changed = false,
         }
@@ -1698,6 +1718,16 @@ async fn told(w: &mut Option<crate::dirwatch::FolderWatch>) {
         Some(w) => w.changed().await,
         None => std::future::pending().await,
     }
+}
+
+/// Waits for another list of LISTED (for ever when the hub has none).
+async fn another(listed: &mut Option<tokio::sync::watch::Receiver<u64>>) {
+    if let Some(listed) = listed
+        && listed.changed().await.is_ok()
+    {
+        return;
+    }
+    std::future::pending().await
 }
 
 /// Wait SECS (for ever when none): the one wait of the nightly copy's schedule.

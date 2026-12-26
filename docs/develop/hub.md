@@ -164,7 +164,8 @@ reads the two traits and refuses any other call.
   and answers its questions with the front.
 - **The lines that come first** are the settings, the user's deny list (`index/deny`) and the secrets, in this order. The
   search opens `search.db` when it has the settings, and answers nothing before it has the deny list. A later line of
-  these that it cannot read ends the process: it would go on with what the user has changed.
+  these that it cannot read ends the process: it would go on with what the user has changed. For each question the search
+  asks the hub for a look at the user's deny file (`index/deny-look`; [store.md](store.md), "The look at the files").
 - **The projects.** The hub's list says which projects are open ([Open projects](#open-projects)). A task of the hub
   (`linked::follow`) has each new process open the projects of the list. When the search is down, each project is closed
   with that reason, and it opens again after `services/restart`.

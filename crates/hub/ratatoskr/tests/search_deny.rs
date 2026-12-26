@@ -609,3 +609,33 @@ fn a_bypass_keeps_what_it_can_of_the_list_and_ends_with_the_problem() {
     })
     .unwrap();
 }
+
+/// Pattern C. The user saves the list, and the next question has it: nobody asks the hub to read it, and nothing waits. That
+/// holds also while the store of the records is held and the change before it is being applied there: the list in force
+/// never waits for a store.
+#[test]
+fn a_saved_list_is_in_force_for_the_next_question_while_the_store_is_held() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root);
+        let (hub, c) = ready(b, &root);
+        let mut asks = Asks::new(c);
+        asks.indexed(&proj, "quokka_dig");
+        assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), EVERY);
+        let (burrow, nest) = (proj.join("den/burrow.rs"), proj.join("den/nest.rs"));
+
+        // another process holds the write lock of `work.db` from here on
+        let held = urdr::open_fixture(&root.dir.path().join("d/work.db")).unwrap();
+        held.execute_batch("begin immediate").unwrap();
+        deny(b, &root, "file", &burrow);
+        assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), NONE);
+        deny(b, &root, "file", &nest);
+        assert_eq!(asks.shown_by(&proj, "den/nest.rs", "wombat_rest"), NONE);
+        held.execute_batch("rollback").unwrap();
+        drop(held);
+        asks.indexed(&proj, "quokka_dig");
+        assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), EVERY);
+        hub.end(b);
+    })
+    .unwrap();
+}

@@ -188,7 +188,7 @@ impl Search {
 
     /// `search/bypass-deny`: the answer comes when the open projects have followed what the user said.
     async fn bypass_deny(&self, p: &BypassDenyParams) -> Result<DenyListStatus, Error> {
-        let is = methods::bypass_deny(&self.doors()?.deny, p)?;
+        let is = methods::bypass_deny(&self.doors()?.deny, p).await?;
         self.deny_followed().await;
         Ok(is)
     }

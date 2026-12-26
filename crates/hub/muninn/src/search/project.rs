@@ -70,7 +70,7 @@ use hrafn::{
     CodeStore, Config, Found, Git, GitCli, Lag, Refresh, StoreError, VectorCache, WatchEvent,
 };
 use hrafn_embed::fingerprint::Identity;
-use norn::deny::{DenyList, RootVerdict, SharedDeny, Verdict};
+use norn::deny::{After, DenyList, RootVerdict, SharedDeny, Verdict};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::os::fd::AsFd;
@@ -450,8 +450,8 @@ struct Inner {
     /// The fingerprints (hex) whose cache was told the store's live key set, each with the store's version then
     /// (a write since, a worktree's rows too, makes it a miss and the set is told again).
     held: Mutex<HashMap<String, urdr::Version>>,
-    /// The hub's deny-list, read at each check.
-    deny: SharedDeny,
+    /// The hub's deny-list since the look that let the project open, read at each check.
+    deny: After,
     config: Config,
     /// Tier 2's sources: the spec's embedders, and what [`Project::add_sources`] added.
     sources: Mutex<Vec<Arc<dyn Source>>>,
@@ -727,7 +727,8 @@ impl Project {
     /// Opens (creating) the project's store; refuses a root the deny-list refuses, before anything is listed.
     pub async fn open(spec: ProjectSpec) -> Result<Project, ProjectError> {
         // one list for the whole open; the hub opens the project again when the list moves
-        let list = spec.deny.search().map_err(ProjectError::NoDenyList)?;
+        let looked = spec.deny.look().await;
+        let list = looked.search().map_err(ProjectError::NoDenyList)?;
         let refused = async |root: PathBuf| {
             let list = list.clone();
             match saman::blocking::FS
@@ -813,7 +814,7 @@ impl Project {
                 store,
                 caches: spec.caches,
                 held: Mutex::new(HashMap::new()),
-                deny: spec.deny,
+                deny: looked.after(),
                 config: spec.config,
                 sources: Mutex::new(
                     spec.embedders

@@ -170,6 +170,8 @@ struct OpenWith {
     names_engine: bool,
     /// The user asks for the project's index ([`ProjectMove::Opens`](crate::host::ProjectMove::Opens)).
     by_name: bool,
+    /// The user's deny-list since the look of who asks for the project.
+    deny: norn::deny::After,
 }
 
 /// The servers of the gateway that can embed, in its order, or why it cannot say them.
@@ -928,12 +930,14 @@ impl Hub {
         let caches = dirs.caches.clone();
         caches.set_cap(reads::CACHE_CAP.get(&*host.reads()).map_err(internal)?);
         // the gateway has one question for all of it: its servers, and its `vectors` providers with their stamp
-        let (found, names, had, touched) = tokio::join!(
+        let (looked, found, names, had, touched) = tokio::join!(
+            parts::part("deny-list", self.looked()),
             parts::part("folder", project_id(host, root)),
             parts::part("settings", host.settings_of(root)),
             parts::part("providers", Self::providers(host)),
             parts::part("sandbox-record", host.is_touched(root)),
         );
+        let deny = looked?.after();
         let (real, id) = found.map_err(|e| {
             error(
                 ErrorCode::InvalidParams,
@@ -1008,6 +1012,7 @@ impl Hub {
                 remotes,
                 names_engine,
                 by_name,
+                deny,
             },
         );
         let held = slot.clone();
@@ -1054,6 +1059,7 @@ impl Hub {
             remotes,
             names_engine,
             by_name,
+            deny,
         } = given;
         let dirs = self.dirs()?;
         // read in the turn, so a question that waited for its turn never opens the project under older settings again
@@ -1063,7 +1069,7 @@ impl Hub {
             .get(&*host.reads())
             .map_err(internal)?;
         // read before the open reads it: a list that comes between the two opens the project once more, never the reverse
-        let deny = self.deny()?;
+        let deny = deny.search().map_err(|why| denied::no_list(&why))?;
         let stays = match open.as_ref() {
             Some(o) => o.said == said && !denied::touched(o, &deny).await,
             None => false,
@@ -1888,7 +1894,7 @@ impl Hub {
         check_rel(&a.path, "path")?;
         let (main, said) = OfProject::at(host, Path::new(a.root.as_str())).await?;
         let (base, config) = (said.base.unwrap_or(main), said.config);
-        let (root, path, deny) = (base.clone(), a.path.clone(), self.deny()?);
+        let (root, path, deny) = (base.clone(), a.path.clone(), self.deny().await?);
         let d = crate::clock::blocking(move |b| {
             let allow = |b: &saman::Blocking, p: &str| {
                 deny.check(b, &root.join(p)) == norn::deny::Verdict::Allowed
@@ -2583,7 +2589,7 @@ async fn rules_of_names(
 /// files on the deny-list. A project whose search is off still has its names: they come from the disk, not from the index.
 /// The view path's fields (`view`, `exclude`, `ignore`) are refused: no compiled view takes rows.
 async fn files(hub: &Hub, host: &dyn Host, p: w::FilesParams) -> Result<w::FilesAnswer, Error> {
-    let deny = hub.deny()?;
+    let deny = hub.deny().await?;
     let refused = |path: &str| {
         Err(error(
             ErrorCode::InvalidParams,

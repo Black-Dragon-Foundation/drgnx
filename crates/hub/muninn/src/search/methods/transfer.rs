@@ -28,7 +28,7 @@ impl Hub {
             ));
         }
         let root = PathBuf::from(p.root.as_str());
-        let list = self.deny()?;
+        let list = self.deny().await?;
         if list.bypassed().is_some() {
             return Err(error(
                 ErrorCode::NotAllowed,
@@ -76,7 +76,9 @@ impl Hub {
         )
         .await
         .map_err(pack_error)?;
-        if !Arc::ptr_eq(&list, &self.deny()?) {
+        // a look of its own: the pack stays on the disk, and a long history is in it
+        let now = self.deny().await;
+        if !now.is_ok_and(|now| Arc::ptr_eq(&list, &now)) {
             // the pack may hold vectors of a file that is denied now: it goes, and the door asks for another one
             let pack = done.path.clone();
             clock::blocking(move |b| eitri::fs::remove_file(b, pack))
