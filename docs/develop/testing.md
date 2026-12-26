@@ -161,7 +161,8 @@ The world (`model/world.rs`) is one `TestQueue` over a temporary `jobs.db` and t
 on its own fake. Each link has two FIFO queues. The ops (`model/ops.rs`) are the user's submit and stop, the network's
 deliver, cut and dial, a `serve`'s run or refusal of a waiting call, a restart of a `serve` or of the hub, the user's
 pause, resume and restart on a runner, a machine that refuses freezes or thaws, the end or the death of a running attempt,
-and a clock move.
+a clock move, a runner that is away for longer than its grace and comes back (`Away`), and the delivery of all that waits
+(`Settle`).
 Each op is valid in every state, so a shrink may delete any op. After each op the world comes to rest: the owner ends its batches and what each process
 sent waits in its queue, and nothing crosses the network. Then the invariants are checked (`model/inv.rs`): I1, every
 job that waits has a reason; I3, a stop is accepted from every live phase; I4, a second restart at once, of a `serve` or
@@ -172,8 +173,9 @@ every call, delivers every frame and passes every running attempt, and it moves 
 largest protocol bound plus a grace. Then I3 also says that each stopped job ended with no unit of it up, I2 that each
 runner is in rotation or out of it with a reason, and I6 that no job's processes still stand frozen. After each op, I7
 says that no detached job waits for an attempt that nothing will end: the attempt protocol holds it open, or its log is
-being read. I8 says that no runner has an attempt of a job while it was told to stop another one of that job and did not
-say that it ended. Three entries, 8 cases each: `model_jobs_and_links` (the network and the calls), `model_restarts` and
+being read. I8 says that no runner has two live attempts of one job. It counts them from the records of the runners
+themselves, never from what the hub believes; only an attempt whose wait had reached its limit when the next offer went out is
+not counted. Three entries, 8 cases each: `model_jobs_and_links` (the network and the calls), `model_restarts` and
 `model_control` (weighted toward restarts and toward the user's control). `model_runs_a_job_to_its_end` proves that the
 world runs jobs at all.
 
