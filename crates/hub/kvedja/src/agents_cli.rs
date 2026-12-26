@@ -419,6 +419,10 @@ fn hook_call(
         event,
         HookEvent::PreBash | HookEvent::PostBash | HookEvent::PreMonitor
     );
+    if shell_event && cmd.is_empty() {
+        return 0;
+    }
+    let project = project.map_or_else(|| project_of(env, kind, &cwd), Path::to_path_buf);
     match handle(b, env, event, kind, &project, &input) {
         Ok(d) => {
             entry.rule = d.rule;

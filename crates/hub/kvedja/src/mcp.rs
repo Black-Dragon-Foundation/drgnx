@@ -1376,6 +1376,7 @@ struct UsagesArgs {
     cursor: Option<String>,
     #[serde(default)]
     base: Option<bool>,
+    #[serde(default)]
     include: Option<Vec<String>>,
     #[serde(default)]
     exclude: Option<Vec<String>>,
@@ -1409,6 +1410,7 @@ fn decode_usages(args: &Value) -> Result<UsagesArgs, ArgsError> {
         a.include = Some(path_globs(p));
     }
     worktree_ok(&a.worktree)?;
+    Ok(a)
 }
 
 struct FindUsages;
