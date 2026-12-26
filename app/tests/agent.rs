@@ -3,7 +3,7 @@
 //! test-pattern: the `App` is driven with records and agent commands; the answers are JSON read field by field.
 
 use drgnx::chrome::Mode;
-use drgnx::frame::{App, Changed};
+use drgnx::frame::App;
 use mynd::Grants;
 use serde_json::json;
 use skel::event::{ConfigureEv, FrameDoneEv, Record, ShellEvent};

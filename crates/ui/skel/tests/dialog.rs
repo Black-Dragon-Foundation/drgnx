@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use skel::dialog::{Answer, Ask, NO_PORTAL, portal};
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 
 const OBJECT: &str = "/org/freedesktop/portal/desktop";
 
@@ -33,7 +33,7 @@ impl Mock {
         method: &str,
         conn: &zbus::Connection,
         parent: &str,
-        options: HashMap<String, OwnedValue>,
+        options: HashMap<String, OwnedVariant>,
     ) -> OwnedObjectPath {
         let token: String = options["handle_token"]
             .try_clone()
@@ -49,8 +49,8 @@ impl Mock {
         saman::lock(&self.calls).push((method.to_owned(), parent.to_owned(), named));
         let path = format!("{OBJECT}/request/p2p/{token}");
         if let Reply::Now(code) = self.reply {
-            let results: HashMap<&str, Value<'_>> =
-                HashMap::from([("uris", Value::from(vec![self.uri]))]);
+            let results: HashMap<&str, Variant<'_>> =
+                HashMap::from([("uris", Variant::from(vec![self.uri]))]);
             conn.emit_signal(
                 None::<()>,
                 ObjectPath::try_from(path.as_str()).unwrap(),
@@ -65,10 +65,10 @@ impl Mock {
     }
 }
 
-fn show(v: &OwnedValue) -> String {
+fn show(v: &OwnedVariant) -> String {
     match &**v {
-        Value::Bool(b) => b.to_string(),
-        Value::Str(s) => s.to_string(),
+        Variant::Bool(b) => b.to_string(),
+        Variant::Str(s) => s.to_string(),
         other => format!("{other:?}"),
     }
 }
@@ -85,7 +85,7 @@ impl Mock {
         #[zbus(connection)] conn: &zbus::Connection,
         parent: &str,
         _title: &str,
-        options: HashMap<String, OwnedValue>,
+        options: HashMap<String, OwnedVariant>,
     ) -> OwnedObjectPath {
         self.take("OpenFile", conn, parent, options).await
     }
@@ -95,7 +95,7 @@ impl Mock {
         #[zbus(connection)] conn: &zbus::Connection,
         parent: &str,
         _title: &str,
-        options: HashMap<String, OwnedValue>,
+        options: HashMap<String, OwnedVariant>,
     ) -> OwnedObjectPath {
         self.take("SaveFile", conn, parent, options).await
     }

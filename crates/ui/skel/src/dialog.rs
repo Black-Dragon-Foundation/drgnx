@@ -74,7 +74,7 @@ pub mod portal {
     use std::task::Poll;
 
     use zbus::export::futures_core::Stream;
-    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+    use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
     use super::{Answer, Ask, NO_PORTAL};
 
@@ -142,22 +142,22 @@ pub mod portal {
         let mut request = zbus::Proxy::new(conn, BUS, expected.clone(), REQUEST).await?;
         let mut answers = request.receive_signal("Response").await?;
 
-        let mut options: HashMap<&str, Value<'_>> = HashMap::new();
-        options.insert("handle_token", Value::from(token.as_str()));
-        options.insert("modal", Value::from(true));
+        let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
+        options.insert("handle_token", Variant::from(token.as_str()));
+        options.insert("modal", Variant::from(true));
         let (method, title) = match &ask {
             Ask::Folder => {
-                options.insert("directory", Value::from(true));
+                options.insert("directory", Variant::from(true));
                 ("OpenFile", "Open a folder")
             }
             Ask::File => ("OpenFile", "Open a file"),
             Ask::NewFile { name, folder } => {
-                options.insert("current_name", Value::from(name.as_str()));
+                options.insert("current_name", Variant::from(name.as_str()));
                 if let Some(folder) = folder {
                     // a byte string that ends in a zero, as the portal asks
                     let mut bytes = folder.as_os_str().as_bytes().to_vec();
                     bytes.push(0);
-                    options.insert("current_folder", Value::from(bytes));
+                    options.insert("current_folder", Variant::from(bytes));
                 }
                 ("SaveFile", "New file")
             }
@@ -203,14 +203,15 @@ pub mod portal {
             }
             End::Gone | End::Answer(None) => Answer::Unavailable(NO_PORTAL.to_owned()),
             End::Answer(Some(m)) => {
-                let (code, results): (u32, HashMap<String, OwnedValue>) = m.body().deserialize()?;
+                let (code, results): (u32, HashMap<String, OwnedVariant>) =
+                    m.body().deserialize()?;
                 answer(code, &results)
             }
         })
     }
 
     /// What a `Response` with CODE and RESULTS says.
-    fn answer(code: u32, results: &HashMap<String, OwnedValue>) -> Answer {
+    fn answer(code: u32, results: &HashMap<String, OwnedVariant>) -> Answer {
         match code {
             0 => results
                 .get("uris")

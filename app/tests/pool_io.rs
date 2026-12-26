@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use drgnx::frame::{App, Changed};
+use drgnx::frame::App;
 use drgnx::settings::Files;
 use tidindi::Level;
 

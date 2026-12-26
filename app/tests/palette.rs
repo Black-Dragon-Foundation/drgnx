@@ -252,7 +252,7 @@ fn every_command_of_the_palette_is_one_the_editor_runs(b) {
         key(&mut app, b, W, named(Named::Enter));
         let said = app.notices().window(0, 200).entries;
         assert!(
-            !said.iter().any(|n| n.text.contains("cannot do this yet")),
+            !said.iter().any(|n| n.notice.text.contains("cannot do this yet")),
             "`{id}` is in the palette and nothing runs it"
         );
         // a pick or a palette that the command left ends
@@ -341,7 +341,7 @@ fn a_chooser_that_does_not_answer_is_one_notice_that_says_what_to_do(b) {
     app.poll_hub(b).unwrap();
     assert_eq!(app.notices().len(), before + 1);
     let said = app.notices().window(0, 10).entries;
-    assert!(said.iter().any(|n| n.text.contains("drgnx PATH")), "{said:?}");
+    assert!(said.iter().any(|n| n.notice.text.contains("drgnx PATH")), "{said:?}");
     (app, rt)
 }
 }

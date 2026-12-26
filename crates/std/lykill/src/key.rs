@@ -189,7 +189,8 @@ pub fn shown_chord(chord: &[KeyEvent]) -> String {
                 (k.sup, "Super"),
             ]
             .into_iter()
-            .filter_map(|(on, m)| on.then(|| m.to_owned()))
+            .filter(|(on, _)| *on)
+            .map(|(_, m)| m.to_owned())
             .collect();
             let modified = !parts.is_empty();
             parts.push(match k.key {

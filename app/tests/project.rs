@@ -1,7 +1,7 @@
 //! Opening a project or a file (`drgnx::project`) and the recent list.
 //! test-pattern: real files in a temp folder, real links; the hub link is a socket nobody listens on.
 
-use drgnx::frame::{App, Changed};
+use drgnx::frame::App;
 use drgnx::project::{Project, Recent};
 use drgnx::settings::Files;
 use serde_json::json;
