@@ -390,8 +390,8 @@ impl Emit<'_> {
                         id: name.item(4),
                         rect: r,
                         radius,
-                        width: hairline(s) * 2,
                         width: hairline(s),
+                        argb: t.colour(own_ring).to_argb(),
                     });
                 }
             }
