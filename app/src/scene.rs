@@ -24,7 +24,7 @@ use std::process::ExitCode;
 /// start page of a hub that answers, with recent projects and what indexing runs on. An `explorer` scene is a project
 /// with its Explorer (folders, a long name, change marks, an empty folder) and the index in the state of the name. A
 /// `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 30] = [
+pub const SCENES: [(&str, &str); 32] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),

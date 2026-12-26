@@ -7,7 +7,7 @@ use drgnx::link::Msg;
 use drgnx::settings::Files;
 use erindi::stub::Stub;
 use serde_json::{Value, json};
-use skel::event::{Record, ShellEvent};
+use skel::event::{PointerEv, Record, ShellEvent};
 
 use crate::common;
 use std::os::fd::AsFd;
@@ -802,6 +802,48 @@ fn the_words_of_a_file_with_no_text_view_are_in_the_middle_of_its_card(b) {
     // the centre card is from x 260 to 1036: its words are as wide as they are, in the middle of it
     assert!(words.w.0 < 400.0 && (middle(words).0 - 648.0).abs() < 4.0, "{words:?}");
     assert!((middle(words).1 - 460.0).abs() < 80.0, "{words:?}");
+    (stub, app, rt)
+}
+
+fn another_project_ends_the_watches_of_the_old_one(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["one.rs"]));
+    let other = dir.path().join("other");
+    eitri::fs::create_dir_all(b, &other).unwrap();
+    app.open_path(b, &other).unwrap();
+    let old = root.to_string_lossy().into_owned();
+    rt.block_on(take(&mut stub, "the end of the old root's watch", |r| {
+        r["method"] == "explorer/list"
+            && r["params"]["dir"] == old.as_str()
+            && r["params"]["watch"] == false
+    }));
+    (stub, app, rt)
+}
+
+fn a_row_that_a_click_does_nothing_on_has_no_hover_surface(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&["docs"], &["one.rs"]));
+    click_row(b, &mut app, "docs");
+    let docs = root.join("docs");
+    answered(b, &rt, &mut stub, &mut app, &docs, Some(tree(&[], &[])));
+    let over = |app: &mut App, at: (f32, f32)| {
+        let ev = PointerEv {
+            x: f64::from(at.0),
+            y: f64::from(at.1),
+            button: 0,
+            state: 0,
+        };
+        app.step(Record::new(ShellEvent::PointerMotion(ev), 1, 0))
+            .unwrap()
+    };
+    let file = common::middle(&mut app, 1, "one.rs");
+    assert_ne!(over(&mut app, file), Changed::Nothing, "a file's row shows the hover");
+    over(&mut app, (900.0, 500.0));
+    common::draw(&mut app, b, 1);
+    let note = common::middle(&mut app, 1, "This folder is empty.");
+    assert_eq!(over(&mut app, note), Changed::Nothing, "a note has no hover");
     (stub, app, rt)
 }
 }
