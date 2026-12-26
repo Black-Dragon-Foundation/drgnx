@@ -465,7 +465,8 @@ fn a_later_try_holds_no_write_while_a_question_holds_the_log() {
                 (runs, release) = next;
                 until("the next try", || async { h.checkpoints() == n }).await;
             }
-            assert_eq!(steps.load(Ordering::SeqCst), 3, "the tries of the cut");
+            // the first question kept the whole large commit from being copied, the next two only a small one
+            assert_eq!(steps.load(Ordering::SeqCst), 2, "the tries of the cut");
             assert!(log_size(dir.path()).await >= MIB);
             drop(release);
             runs.await.unwrap();
@@ -1014,6 +1015,7 @@ fn a_large_commit_before_the_note_of_a_scrub_is_cut() {
 /// for that last question.
 #[test]
 fn a_log_that_questions_held_in_turn_is_cut_when_the_last_one_ends() {
+    let log = annall::daily::capture_all();
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         // under the size that asks for a checkpoint of its own: only cuts are counted
@@ -1045,6 +1047,48 @@ fn a_log_that_questions_held_in_turn_is_cut_when_the_last_one_ends() {
                 || async { log_size(dir.path()).await == 0 },
             )
             .await;
+            shutdown(store).await;
+            // the hub's log tells how often that happens, and what it costs
+            let log = String::from_utf8_lossy(&saman::lock(&log)).into_owned();
+            let said: Vec<serde_json::Value> = log
+                .lines()
+                .filter(|l| l.contains("questions left no gap"))
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            assert_eq!(said.len(), 2, "the cut that failed, and its end: {said:?}");
+            for line in &said {
+                assert_eq!(line["fields"]["failed"], 1, "{line}");
+                assert!(line["fields"]["largest"].as_u64().unwrap() >= MIB, "{line}");
+            }
+        });
+    })
+    .unwrap();
+}
+
+/// Catches: a question kept 64 MiB from being copied and ended while the last step of the cut waited for it. That step then
+/// copied and flushed all of it with the writes held, and a write waited 335 ms. A try that finds much left ends there.
+#[test]
+fn a_try_that_finds_much_left_holds_no_write() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (before, steps, release) = held_steps();
+        // only counted
+        drop(release);
+        // under the size that asks for a checkpoint of its own: only cuts are counted
+        let (store, h) = open(b, dir.path(), 2 * MIB, Some(before));
+        saman::block_on_current(async {
+            write(&h, 0).await;
+            let (question, end) = asks(&h, "select count(*) from t", None).await;
+            write(&h, 3).await;
+            until("the first try", || async { h.checkpoints() == 1 }).await;
+            assert_eq!(steps.load(Ordering::SeqCst), 0);
+            drop(end);
+            question.await.unwrap();
+            until("the log is cut", || async {
+                log_size(dir.path()).await == 0
+            })
+            .await;
+            assert_eq!(steps.load(Ordering::SeqCst), 1);
             shutdown(store).await;
         });
     })
