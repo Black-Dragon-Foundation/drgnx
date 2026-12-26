@@ -32,6 +32,8 @@ tafl::model! {
         pub chord: String,
         /// The folder is gone: the row stays, and says so.
         pub missing: bool,
+        /// The first row whose folder is there: it has the focus when the page opens.
+        pub first: bool,
     }
 }
 
@@ -58,11 +60,11 @@ tafl::model! {
 impl mynd::Present for Recent {
     fn present(ui: &mut mynd::Ui, it: Obj<Self>) {
         use mot::Token as T;
-        // the first recent project has the focus when the page opens; one whose folder is gone is dimmed
+        // the first recent project that is there has the focus when the page opens; one whose folder is gone is dimmed
         const FIRST: u32 = 1;
         const GONE: u32 = 2;
         ui.switch(
-            move |r| (u32::from(it.index(r) == 0) * FIRST) | (u32::from(it.missing(r)) * GONE),
+            move |r| (u32::from(it.first(r)) * FIRST) | (u32::from(it.missing(r)) * GONE),
             move |ui, state| {
                 let mut row = ui.list_row(move |ui| {
                     ui.icon(|_| mynd::Icon("folder"))
@@ -130,6 +132,7 @@ pub fn gone(b: &saman::Blocking, roots: &[PathBuf]) -> Vec<bool> {
 
 /// The rows ROOTS and GONE make.
 fn rows_of(roots: &[PathBuf], gone: &[bool]) -> Vec<Recent> {
+    let first = (0..roots.len()).find(|i| !gone.get(*i).copied().unwrap_or(false));
     roots
         .iter()
         .enumerate()
@@ -149,6 +152,7 @@ fn rows_of(roots: &[PathBuf], gone: &[bool]) -> Vec<Recent> {
                 String::new()
             },
             missing: gone.get(i).copied().unwrap_or(false),
+            first: first == Some(i),
         })
         .collect()
 }
@@ -410,10 +414,14 @@ impl crate::frame::App {
             }
         }
         for i in self.welcome.take_forgets(&mut self.engine) {
+            // by folder, as the row names it: the file may have changed since the page read it
+            let Some(root) = self.welcome.roots().get(i).cloned() else {
+                continue;
+            };
             out = match self.open_command(
                 b,
                 "project.forget-recent",
-                serde_json::json!({ "index": i }),
+                serde_json::json!({ "path": root }),
             ) {
                 Ok(c) => c,
                 Err(e) => self.command_failed("project.forget-recent", &e),

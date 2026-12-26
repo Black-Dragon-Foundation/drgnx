@@ -488,13 +488,9 @@ impl App {
                 })?;
                 self.open_path(b, root)
             }
-            Open::Forget(i) => {
-                let list = self.recent.list(b)?;
-                let root = list.get(i).ok_or_else(|| {
-                    villa::Error::not_found(format!("There is no recent project at {i}."))
-                })?;
-                self.recent.forget(b, root)?;
-                self.welcome.forget(root);
+            Open::Forget(root) => {
+                self.recent.forget(b, &root)?;
+                self.welcome.forget(&root);
                 self.sync_chrome();
                 Ok(self.all_dirty())
             }

@@ -133,4 +133,20 @@ fn a_gone_folder_stays_listed_and_opening_the_start_action_asks_for_a_folder(b) 
     assert_eq!(app.take_file_intents(), vec![drgnx::explorer::Intent::OpenFolder]);
     (app, rt)
 }
+
+fn enter_opens_the_first_recent_project_that_is_there(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
+    // `two` is the newest and its folder is gone
+    let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[&two]);
+    crate::common::configure(&mut app, W, (1440, 900));
+    crate::common::draw(&mut app, b, W);
+    checked(b, &rt, &mut app);
+    crate::common::draw(&mut app, b, W);
+    let enter = lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
+    crate::common::key(&mut app, b, W, enter);
+    assert_eq!(app.project().expect("a project is open").root(), one);
+    (app, rt)
+}
 }

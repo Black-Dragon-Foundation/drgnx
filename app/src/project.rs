@@ -181,21 +181,11 @@ bod::command! {
 bod::command! {
     id: "project.forget-recent",
     title: "Forget a recent project",
-    doc: "Take the recent project at INDEX (0 is the newest) out of the list. The folder is not touched; the project opens again from `project.open` and is then the newest.",
-    args: bod::ArgSpec {
-        args: vec![bod::Arg {
-            name: "index".into(),
-            kind: bod::ArgKind::Number,
-            required: true,
-            doc: "The place in the list of recent projects, 0 first.".into(),
-        }],
-    },
+    doc: "Take the recent project PATH out of the list. The folder is not touched; the project opens again from `project.open` and is then the newest.",
+    args: bod::ArgSpec::of(&[("path", "The project's folder.")]),
     exposure: bod::Exposure::KeyOnly,
     handler: |_cx, args| {
-        let index = args["index"].as_u64().ok_or_else(|| {
-            villa::Error::invalid("project.forget-recent needs an `index`, a whole number.")
-        })?;
-        action("forget", "index", json!(index))
+        action("forget", "path", Value::String(path_arg(&args, "project.forget-recent")?))
     },
 }
 
@@ -215,8 +205,8 @@ pub enum Open {
     Path(PathBuf),
     /// The recent project at an index.
     Recent(usize),
-    /// Take the recent project at an index out of the list.
-    Forget(usize),
+    /// Take a recent project out of the list. It is named by its folder: another editor may change the list between.
+    Forget(PathBuf),
 }
 
 impl Open {
@@ -232,11 +222,10 @@ impl Open {
                 .and_then(|i| usize::try_from(i).ok())
                 .map(Open::Recent)
                 .ok_or_else(|| villa::Error::invalid("An open action names no index.")),
-            Some("forget") => v["index"]
-                .as_u64()
-                .and_then(|i| usize::try_from(i).ok())
-                .map(Open::Forget)
-                .ok_or_else(|| villa::Error::invalid("A forget action names no index.")),
+            Some("forget") => v["path"]
+                .as_str()
+                .map(|p| Open::Forget(PathBuf::from(p)))
+                .ok_or_else(|| villa::Error::invalid("A forget action names no path.")),
             _ => Err(villa::Error::invalid("An open action names no kind.")),
         }
     }
