@@ -38,6 +38,8 @@ pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
 fn start(app: &mut App, name: &str) {
     let roots =
         ["aurora", "harbour-tools", "old-notes"].map(|n| PathBuf::from("/projects").join(n));
+    app.welcome
+        .set_recent(roots.to_vec(), vec![false, false, true]);
     let embedder = match name {
         "start-ready" => EmbedderStatus {
             state: EmbedderState::Running,
