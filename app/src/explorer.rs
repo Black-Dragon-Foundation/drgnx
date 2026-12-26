@@ -415,6 +415,8 @@ pub enum Want {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Told {
     pub dir: PathBuf,
+    /// The number of the request this answers ([`Explorer::number`]).
+    pub ask: u64,
     pub result: Result<(Vec<Item>, u32), String>,
 }
 
@@ -460,6 +462,10 @@ pub struct Explorer {
     kept: VecDeque<PathBuf>,
     listed: BTreeMap<PathBuf, Listed>,
     wants: Vec<Want>,
+    /// The number of the last listing asked for each folder, and the last number given: an older answer is not the
+    /// folder's state any more.
+    asked: BTreeMap<PathBuf, u64>,
+    asks: u64,
     outbox: Rc<RefCell<Vec<Raised>>>,
     list: List<File>,
     shown: Formula<Shown>,
@@ -522,6 +528,8 @@ impl Explorer {
             kept: VecDeque::new(),
             listed: BTreeMap::new(),
             wants: Vec::new(),
+            asked: BTreeMap::new(),
+            asks: 0,
             outbox: Rc::default(),
             list,
             shown,
@@ -685,11 +693,33 @@ impl Explorer {
         }
     }
 
-    /// The hub's answer for DIR. An answer for a folder that is no longer listed (it was dropped meanwhile) is dropped.
+    /// The number of the request W makes, the newest of its folder; 0 for one with no answer.
+    pub(crate) fn number(&mut self, w: &Want) -> u64 {
+        let Want::List(dir) = w else {
+            return 0;
+        };
+        self.asks += 1;
+        self.asked.insert(dir.clone(), self.asks);
+        self.asks
+    }
+
+    /// An answer of the hub. One that a newer request has passed is dropped.
+    pub(crate) fn answered(&mut self, t: &Told) {
+        if self.asked.get(&t.dir) == Some(&t.ask) {
+            self.listed(t.dir.clone(), t.result.clone());
+        }
+    }
+
+    /// The hub's answer for DIR. An answer for a folder that is no longer listed (it was dropped meanwhile) is
+    /// dropped, and a listing that fails leaves the rows of the last one that did not.
     pub fn listed(&mut self, dir: PathBuf, result: Result<(Vec<Item>, u32), String>) {
         if let Some(slot) = self.listed.get_mut(&dir) {
             *slot = match result {
                 Ok((entries, total)) => Listed::Ready { entries, total },
+                Err(why) if matches!(slot, Listed::Ready { .. }) => {
+                    tracing::warn!("{} was not listed again: {why}", dir.display());
+                    return;
+                }
                 Err(why) => Listed::Failed(why),
             };
         }
@@ -1037,8 +1067,8 @@ fn items(a: &ListAnswer) -> Vec<Item> {
 
 /// Ask the hub for WANTS: each listing's answer is posted to the UI thread ([`Msg::Listed`]); the end of a watch says
 /// nothing but a failure. ROOT is the repository the marks are read in.
-pub fn fetch(link: &Link, root: &Path, all: &BTreeSet<PathBuf>, wants: Vec<Want>) {
-    for want in wants {
+pub fn fetch(link: &Link, root: &Path, all: &BTreeSet<PathBuf>, wants: Vec<(Want, u64)>) {
+    for (want, ask) in wants {
         let (dir, watch) = match want {
             Want::List(d) => (d, true),
             Want::Unwatch(d) => (d, false),
@@ -1066,6 +1096,7 @@ pub fn fetch(link: &Link, root: &Path, all: &BTreeSet<PathBuf>, wants: Vec<Want>
                 if watch {
                     link.tell(Msg::Listed(Box::new(Told {
                         dir,
+                        ask,
                         result: result
                             .map(|a| (items(&a), a.total))
                             .map_err(|e| e.to_string()),
@@ -1135,7 +1166,7 @@ impl App {
             return false;
         };
         match m {
-            Msg::Listed(t) => x.listed(t.dir.clone(), t.result.clone()),
+            Msg::Listed(t) => x.answered(t),
             Msg::Folders(dirs) => x.changed(dirs),
             Msg::FoldersResync => x.resync(),
             _ => return false,
@@ -1149,7 +1180,14 @@ impl App {
             return false;
         };
         if let Some(link) = self.link.as_ref() {
-            let wants = x.take_wants();
+            let wants: Vec<(Want, u64)> = x
+                .take_wants()
+                .into_iter()
+                .map(|w| {
+                    let ask = x.number(&w);
+                    (w, ask)
+                })
+                .collect();
             if !wants.is_empty() {
                 fetch(link, x.root(), x.all(), wants);
             }

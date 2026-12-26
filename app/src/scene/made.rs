@@ -137,11 +137,12 @@ fn explorer(app: &mut App, name: &str) {
         } else if name != "explorer-listing" {
             for (dir, entries) in folders {
                 x.open_folder(dir.clone());
+                if name == "explorer-refused" && dir.ends_with("docs") {
+                    x.listed(dir, Err("permission denied".to_owned()));
+                    continue;
+                }
                 let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
                 x.listed(dir, Ok((entries, total)));
-            }
-            if name == "explorer-refused" {
-                x.listed(root.join("docs"), Err("permission denied".to_owned()));
             }
         }
         if name == "explorer-filter" {

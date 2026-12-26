@@ -413,6 +413,26 @@ fn the_root_is_listed_with_a_watch_and_a_change_lists_it_again(b) {
     (stub, app, rt)
 }
 
+fn a_listing_that_fails_leaves_the_rows_of_the_last_one(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = Wire::start(&rt);
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    stub.answer("explorer/list", listing(&["a.rs"]));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    assert!(app.open_path(b, &root).unwrap().redraws());
+    rt.block_on(list_and_follow(&mut stub));
+    rt.block_on(told(b, &mut app, is_listed));
+    stub.answer("explorer/list", json!({"nonsense": true}));
+    stub.push(&json!({"event": "bus/change", "data": {
+        "store": "explorer", "instance_id": "i1", "version": 1,
+        "delta": {"kind": "folders", "dirs": [root.to_string_lossy()]}}}));
+    rt.block_on(told(b, &mut app, is_listed));
+    assert_eq!(lines(&mut app), ["  a.rs"]);
+    (stub, app, rt)
+}
 fn the_head_says_when_the_hub_is_away_and_when_it_is_back(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
