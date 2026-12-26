@@ -17,6 +17,8 @@ const MIN_FAN: usize = FAN / 2;
 pub(crate) const PAGE: usize = 2048;
 /// A page with less text than this, beside another page, joins it.
 const MIN_PAGE: usize = PAGE / 2;
+/// The most text of a page that is loaded: the rest is room to grow.
+const LOAD: usize = PAGE - PAGE / 16;
 /// The smallest allocation of a page. The sizes are this one, doubled up to [`PAGE`].
 const SMALL_PAGE: usize = 256;
 /// A piece of the mapped file that is smaller than this is copied into a page.
@@ -98,11 +100,11 @@ fn page_item(text: &[u8]) -> Item {
     }
 }
 
-/// `text` in parts of near equal size, no more than [`PAGE`] bytes each, cut between chars.
-fn cut(mut text: &[u8]) -> Vec<&[u8]> {
+/// `text` in parts of near equal size, no more than `max` bytes each, cut between chars.
+fn cut(mut text: &[u8], max: usize) -> Vec<&[u8]> {
     let mut out = Vec::new();
     while !text.is_empty() {
-        let even = text.len().div_ceil(text.len().div_ceil(PAGE));
+        let even = text.len().div_ceil(text.len().div_ceil(max));
         let mut at = even;
         while at < text.len() && !is_lead(text[at]) && even - at < 3 {
             at -= 1;
@@ -118,10 +120,21 @@ fn cut(mut text: &[u8]) -> Vec<&[u8]> {
     out
 }
 
-/// Typed text as pages.
+/// Text that is loaded, or typed into an empty tree, as pages. Pages of a long text keep room to grow, so that the
+/// first edit does not cut them. One thread makes all the pages: glibc gives a freed block back only to the arena that
+/// made it, and the pages of many worker threads are then lost to the thread that edits.
 pub(crate) fn pages(text: &[u8]) -> Vec<Item> {
     use rayon::prelude::*;
-    cut(text).into_par_iter().map(page_item).collect()
+    let parts = cut(text, if text.len() <= PAGE { PAGE } else { LOAD });
+    let sums: Vec<Sum> = parts.par_iter().map(|p| Sum::of(p)).collect();
+    parts
+        .into_iter()
+        .zip(sums)
+        .map(|(part, sum)| Item {
+            sum,
+            entry: Entry::Page(page(part)),
+        })
+        .collect()
 }
 
 /// A node: the sums of its children in three flat arrays, and the children. All leaves have one depth.
@@ -407,7 +420,7 @@ impl Node {
                     let sum = Sum::of(entry.bytes(len, orig));
                     items.push(Item { sum, entry });
                 }
-                Part::Text(t) => items.extend(cut(&t).into_iter().map(page_item)),
+                Part::Text(t) => items.extend(cut(&t, PAGE).into_iter().map(page_item)),
             }
         }
         self.replace_entries(lo..hi, items);

@@ -13,7 +13,9 @@ of a mapped file (through `eitri`). It runs on the UI thread, so nothing in it w
   copy of the text costs one counter. An entry of a leaf is a byte range of the mapped file (no RAM for text that no
   edit touched) or a page of typed text. Pages have fixed sizes (256, 512, 1,024 or 2,048 bytes), so freed pages are
   used again. An edit changes a page in place; if a copy holds the page, only the page and its path are copied. A full
-  page gives text to a neighbour page before it becomes more pages. An entry never splits a UTF-8 sequence. Each node
+  page gives text to a neighbour page before it becomes more pages. A long text that is loaded fills each page to 15/16,
+  so the first edits cut no page. One thread makes these pages: glibc gives a freed block back only to the arena that made
+  it, and the thread that edits cannot use the arenas of worker threads. An entry never splits a UTF-8 sequence. Each node
   holds the bytes, chars and newlines of its children in three flat arrays.
 - **Huge files:** `Buffer::open_mapped(path)` maps the file read-only (`memmap2`, opened through `eitri`) and keeps the
   map as the base. The first 1,000 edits to a 64 MiB file copy under 1 MiB of it. A truncation under the map (SIGBUS) or
