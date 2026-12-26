@@ -439,3 +439,36 @@ fn an_empty_state_stands_at_the_start_edge_with_the_looks_room() {
     assert_eq!(text(&all, "title").rect.x.0, size::EMPTY_SIDE);
     assert_eq!(text(&all, "why").rect.x.0, size::EMPTY_SIDE);
 }
+
+#[test]
+fn a_hovered_button_has_a_ring_that_shows_in_dark_and_high_contrast() {
+    for theme in ["dark", "high-contrast"] {
+        for icon in [false, true] {
+            saman::entry(|b| {
+                let (_sb, mut e) = engine();
+                let mut w = win(theme);
+                let mut docs = Documents::new();
+                docs.register("one", move |ui, _| {
+                    let mut x = if icon {
+                        ui.icon_button(mynd::Icon("x"), "Close", "a.run")
+                    } else {
+                        ui.command_button("a.run")
+                    };
+                    x.shows(State::Hover);
+                    Ok(())
+                });
+                let i = docs
+                    .open(&mut e, "one", Args::new(), at(400.0, 100.0))
+                    .expect("open");
+                let prims = content_prims(&frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]));
+                let strong = w.theme.colour(mot::Token::BorderStrong).to_argb();
+                let (_, rings) = surfaces(&prims);
+                assert!(
+                    rings.iter().any(|(argb, _)| *argb == strong),
+                    "{theme}, icon {icon}: {rings:?}"
+                );
+            })
+            .unwrap();
+        }
+    }
+}

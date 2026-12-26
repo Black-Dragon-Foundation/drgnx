@@ -378,3 +378,28 @@ fn the_watch_of_a_connection_follows_its_steps_and_ends_with_them() {
         assert_eq!(dirs.conns(), 0, "{seq:?}");
     }
 }
+
+#[test]
+fn a_folder_made_again_is_watched_again() {
+    let dir = made(&[], &["d"]);
+    let d = dir.path().join("d");
+    let (tell, got) = told();
+    let dirs = Dirs::telling(tell);
+    watch(&dirs, 1, &d, true);
+    saman::entry(|b| {
+        eitri::fs::remove_dir(b, &d)?;
+        eitri::fs::create_dir_all(b, &d)
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(next(&got, 10), d, "the folder's end is told");
+    // the listing after it asks for the watch again
+    watch(&dirs, 1, &d, true);
+    put(&d.join("new"));
+    assert_eq!(
+        next(&got, 5),
+        d,
+        "a change in the folder made again is told"
+    );
+    dirs.gone(1);
+}

@@ -26,6 +26,8 @@ pub enum Msg {
     Folders(Vec<String>),
     /// The bus store `explorer` could not say what changed: every listed folder is listed again.
     FoldersResync,
+    /// The hub ranked the files of quick open (`app::quick`).
+    Files(Box<crate::quick::Told>),
     /// The hub's status was read once the link was ready (`app::embedder`): the embedder it names, none when it names none.
     Embedder(Box<Option<runstav::methods::hub::EmbedderStatus>>),
     /// The recent folders were looked at (`App::check_recent`): each, and whether it is gone.

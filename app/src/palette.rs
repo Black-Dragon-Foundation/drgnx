@@ -179,6 +179,8 @@ pub struct Models {
     ran: Vec<String>,
     /// The window the palette is open in.
     pub(crate) at: Option<u64>,
+    /// The rows looked at or copied to keep the lists (a test counts the work, not the time).
+    work: u64,
     /// The command waiting for the file the user picks, and the window it was chosen in.
     pub(crate) picking: Option<(String, u64)>,
 }
@@ -225,6 +227,7 @@ impl Models {
             chosen: Rc::default(),
             ran: Vec::new(),
             at: None,
+            work: 0,
             picking: None,
         }
     }
@@ -285,6 +288,7 @@ impl Models {
             .map(|(o, c)| (number(&c.id), o, c))
             .collect();
         let list = self.commands;
+        let mut looked = 0;
         e.write(Origin::Model, |w| {
             let held: Vec<(u64, Obj<Command>)> = have.iter().map(|(n, o, _)| (*n, *o)).collect();
             let mut wanted = Vec::with_capacity(want.len());
@@ -297,6 +301,7 @@ impl Models {
                     chord: r.chord.clone(),
                     place: place(at),
                 };
+                looked += held.len() as u64;
                 match held.iter().find(|(h, _)| *h == n) {
                     Some((_, o)) => {
                         o.update(w, |m| *m = row);
@@ -307,6 +312,7 @@ impl Models {
             }
             crate::models::order(w, list, &held, &wanted);
         });
+        self.work += looked;
     }
 
     /// The files quick open lists are FILES (paths), in the order given.
@@ -318,6 +324,7 @@ impl Models {
             .map(|(o, f)| (number(&f.path), o))
             .collect();
         let list = self.files;
+        let mut looked = 0;
         e.write(Origin::Model, |w| {
             let mut wanted = Vec::with_capacity(files.len());
             for (at, p) in files.iter().enumerate() {
@@ -333,6 +340,7 @@ impl Models {
                     path,
                     place: place(at),
                 };
+                looked += have.len() as u64;
                 match have.iter().find(|(h, _)| *h == n) {
                     Some((_, o)) => {
                         o.update(w, |m| *m = row);
@@ -343,6 +351,7 @@ impl Models {
             }
             crate::models::order(w, list, &have, &wanted);
         });
+        self.work += looked;
     }
 
     /// The commands listed now, in order: id and title.
@@ -360,10 +369,11 @@ impl Models {
     }
 
     /// The rows the user chose since the last call: a command's id, or a file's path, each with which it is.
-    pub fn take_chosen(&self, e: &mut Engine) -> Vec<Chosen> {
+    pub fn take_chosen(&mut self, e: &mut Engine) -> Vec<Chosen> {
         let asked = std::mem::take(&mut *self.chosen.borrow_mut());
         let commands = e.pull(self.shown_commands);
         let files = e.pull(self.shown_files);
+        self.work += (commands.len() + files.len()) as u64;
         asked
             .into_iter()
             .filter_map(|a| {
@@ -511,11 +521,18 @@ impl App {
             .collect();
         self.palette
             .set_commands(&mut self.engine, Mode::Commands, rows);
+        self.all_dirty();
     }
 
     /// Quick open lists FILES in place of the Explorer's (the Explorer's listing needs the hub).
     pub fn palette_set_files(&mut self, files: Vec<PathBuf>) {
         self.palette.set_files(&mut self.engine, &files);
+        self.all_dirty();
+    }
+
+    /// The rows of the palette that were looked at or copied since the editor started (a test counts them).
+    pub fn palette_work(&self) -> u64 {
+        self.palette.work
     }
 
     /// The type of the argument a command is waiting for (the files light), while a pick is on.

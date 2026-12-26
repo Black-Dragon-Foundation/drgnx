@@ -7,12 +7,14 @@
 //! hub), the commands from the registry or `App::palette_set_commands`.
 
 use crate::common::{click, key, type_keys};
-use drgnx::frame::{App, Changed};
+use drgnx::frame::{App, Changed, WindowAct};
 use drgnx::palette::Mode;
 use drgnx::project::Recent;
 use drgnx::settings::Files;
 use lykill::{KeyCode, KeyEvent, Named};
+use skel::event::{PointerEv, Record, ShellEvent};
 use std::path::Path;
+use std::path::PathBuf;
 
 const W: u64 = 1;
 
@@ -47,10 +49,6 @@ fn app_in(b: &saman::Blocking, rt: &saman::Executor, dir: &Path) -> App {
     app
 }
 
-fn frame(b: &saman::Blocking, app: &mut App) {
-    app.scene_frame(b, W, &mot::Theme::builtin()[0]).unwrap();
-}
-
 fn ctrl_shift(c: char) -> KeyEvent {
     KeyEvent {
         key: KeyCode::Char(c),
@@ -65,21 +63,116 @@ fn named(n: Named) -> KeyEvent {
     KeyEvent::plain(KeyCode::Named(n))
 }
 
-/// Type TEXT into the palette's field, one key at a time, with a frame between (the field is focused by a frame).
-fn type_text(b: &saman::Blocking, app: &mut App, text: &str) {
-    for c in text.chars() {
-        app.key(b, W, KeyEvent::ch(c));
-    }
-    frame(b, app);
+tests! {
+fn a_new_palette_and_a_new_query_start_at_the_first_row(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    let rows = |app: &mut App| {
+        app.palette_set_commands(
+            [("window.maximise", "Row aa"), ("window.minimise", "Row ab"), ("window.close", "Row ac")]
+                .map(|(id, title)| (id.to_owned(), title.to_owned(), String::new()))
+                .to_vec(),
+        );
+        crate::common::draw(app, b, W);
+    };
+    // the first row by its title: the one that maximises
+    let first = [(W, WindowAct::Maximise(true))];
+    key(&mut app, b, W, named(Named::F(1)));
+    rows(&mut app);
+    key(&mut app, b, W, named(Named::Down));
+    key(&mut app, b, W, named(Named::Down));
+    key(&mut app, b, W, named(Named::Escape));
+    key(&mut app, b, W, named(Named::F(1)));
+    rows(&mut app);
+    crate::common::acts();
+    key(&mut app, b, W, named(Named::Enter));
+    assert_eq!(crate::common::acts(), first, "a new palette");
+    key(&mut app, b, W, named(Named::F(1)));
+    rows(&mut app);
+    key(&mut app, b, W, named(Named::Down));
+    type_keys(&mut app, b, W, "a");
+    key(&mut app, b, W, named(Named::Enter));
+    assert_eq!(crate::common::acts(), first, "a new query");
+    (app, rt)
 }
 
-tests! {
+fn typing_in_the_palette_looks_at_each_row_once_and_copies_none(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    key(&mut app, b, W, named(Named::F(1)));
+    let files: Vec<PathBuf> = (0..500).map(|i| PathBuf::from(format!("/p/f{i:04}"))).collect();
+    app.palette_set_files(files.clone());
+    let at = app.palette_work();
+    app.palette_set_files(files);
+    assert!(app.palette_work() - at <= 500, "each row is looked up once: {}", app.palette_work() - at);
+    crate::common::draw(&mut app, b, W);
+    let at = app.palette_work();
+    type_keys(&mut app, b, W, "f00");
+    assert_eq!(app.palette_work() - at, 0, "a key copies no rows");
+    (app, rt)
+}
+
+fn a_press_on_one_button_and_a_release_on_another_run_nothing(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    crate::common::acts();
+    let button = |x: f64, state: u32| PointerEv {
+        x,
+        y: 19.0,
+        button: 0x110,
+        state,
+    };
+    for (kind, x, state) in [(0, 1359.0, 1), (1, 1419.0, 1), (2, 1419.0, 0)] {
+        let ev = button(x, state);
+        let event = if kind == 1 {
+            ShellEvent::PointerMotion(ev)
+        } else {
+            ShellEvent::Button(ev)
+        };
+        app.step(Record::new(event, W, 0)).expect("the step");
+    }
+    crate::common::turn(&mut app, b, W);
+    assert_eq!(crate::common::acts(), []);
+    (app, rt)
+}
+
+fn the_wheel_scrolls_the_palettes_list_with_pixels_and_with_steps(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    for (dy, v120) in [(120.0, 0), (0.0, 240)] {
+        key(&mut app, b, W, named(Named::F(1)));
+        app.palette_set_commands(
+            (0..60)
+                .map(|i| (format!("x.{i}"), format!("Row {i:02}"), String::new()))
+                .collect(),
+        );
+        crate::common::draw(&mut app, b, W);
+        let y = |app: &mut App| {
+            app.palette_boxes(W)
+                .iter()
+                .find(|x| x.text == "Row 05")
+                .map(|x| x.rect.y.0)
+        };
+        let before = y(&mut app).expect("the sixth row is built");
+        let at = (720.0, before);
+        crate::common::wheel(&mut app, b, W, at, dy, v120);
+        let after = y(&mut app);
+        assert!(after.is_none_or(|a| a < before - 20.0), "{dy} {v120}: {before} then {after:?}");
+        key(&mut app, b, W, named(Named::Escape));
+    }
+    (app, rt)
+}
+
 fn with_nothing_typed_recent_first_then_by_name(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(b, &rt, dir.path());
-    app.key(b, W, ctrl_shift('p'));
-    frame(b, &mut app);
+    key(&mut app, b, W, ctrl_shift('p'));
+    crate::common::draw(&mut app, b, W);
     assert_eq!(app.palette_mode(W), Some(Mode::Commands));
     let titles = |app: &mut App| -> Vec<String> { app.palette_rows().into_iter().map(|r| r.1).collect() };
     // nothing ran yet: by name, as the registry has them (no case, no accent: the order of a menu)
@@ -94,12 +187,12 @@ fn with_nothing_typed_recent_first_then_by_name(b) {
         .into_iter()
         .find(|r| r.0 == "zoom.pane-reset")
         .expect("the zoom command is in the palette");
-    type_text(b, &mut app, &title.to_lowercase());
-    assert!(app.key(b, W, named(Named::Enter)).redraws());
+    type_keys(&mut app, b, W, &title.to_lowercase());
+    key(&mut app, b, W, named(Named::Enter));
     assert_eq!(app.palette_mode(W), None, "the palette stays open after a command ran");
     // the next time it is the first row, and the rest keep their order by name
-    app.key(b, W, ctrl_shift('p'));
-    frame(b, &mut app);
+    key(&mut app, b, W, ctrl_shift('p'));
+    crate::common::draw(&mut app, b, W);
     let rows = app.palette_rows();
     assert_eq!(rows[0].0, id);
     let rest: Vec<String> = rows[1..].iter().map(|r| r.1.clone()).collect();
@@ -114,10 +207,10 @@ fn the_palette_is_there_after_the_chrome_is_made_again(b) {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(b, &rt, dir.path());
     app.start_chrome(b, drgnx::chrome::Mode::Shipped).unwrap();
-    frame(b, &mut app);
-    app.key(b, W, ctrl_shift('p'));
-    frame(b, &mut app);
-    type_text(b, &mut app, "zoom");
+    crate::common::draw(&mut app, b, W);
+    key(&mut app, b, W, ctrl_shift('p'));
+    crate::common::draw(&mut app, b, W);
+    type_keys(&mut app, b, W, "zoom");
     let text = app.palette_text(W);
     assert!(text.contains("Zoom"), "the palette shows no command: {text:?}");
     (app, rt)
@@ -132,21 +225,21 @@ fn quick_open_is_the_palettes_files_mode(b) {
         eitri::replace_file(b, &root.join(f), b"x").unwrap();
     }
     let mut app = app_in(b, &rt, &root);
-    app.key(b, W, KeyEvent::ctrl('p'));
+    key(&mut app, b, W, KeyEvent::ctrl('p'));
     assert_eq!(app.palette_mode(W), Some(Mode::Files));
     app.palette_set_files(vec![root.join("src/main.rs"), root.join("README.md")]);
-    frame(b, &mut app);
+    crate::common::draw(&mut app, b, W);
     let text = app.palette_text(W);
     assert!(text.contains("main.rs") && text.contains("README.md"), "{text}");
     // a query keeps the files whose name has its letters, in order
-    type_text(b, &mut app, "read");
+    type_keys(&mut app, b, W, "read");
     let text = app.palette_text(W);
     assert!(text.contains("README.md") && !text.contains("main.rs"), "{text}");
-    // Enter opens the file: its folder is the project
-    app.key(b, W, named(Named::Enter));
-    app.run_start(b).unwrap();
+    // Enter opens the file in a tab; no project is made of its folder
+    key(&mut app, b, W, named(Named::Enter));
     assert_eq!(app.palette_mode(W), None);
-    assert_eq!(app.project().unwrap().root(), root);
+    assert!(app.window_text(W).contains("README.md"), "{}", app.window_text(W));
+    assert!(app.project().is_none());
     (app, rt)
 }
 
@@ -161,22 +254,22 @@ fn a_command_asking_for_a_file_with_none_to_click_starts_no_pick(b) {
     key(&mut app, b, W, named(Named::Enter));
     assert_eq!(app.palette_mode(W), None);
     assert_eq!(app.picking(), None);
-    assert_eq!(app.take_chooser().map(|r| r.ask), Some(skel::dialog::Ask::File));
+    assert_eq!(crate::common::chooser().map(|r| r.ask), Some(skel::dialog::Ask::File));
     (app, rt)
 }
 fn the_palette_filters_10k_commands_natively(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(b, &rt, dir.path());
-    app.key(b, W, ctrl_shift('p'));
+    key(&mut app, b, W, ctrl_shift('p'));
     app.palette_set_commands(
         (0..10_000)
             .map(|i| (format!("test.cmd-{i}"), format!("Command {i:05}"), String::new()))
             .collect(),
     );
-    frame(b, &mut app);
+    crate::common::draw(&mut app, b, W);
     assert_eq!(app.palette_rows().len(), 10_000);
-    type_text(b, &mut app, "command 09999");
+    type_keys(&mut app, b, W, "command 09999");
     let text = app.palette_text(W);
     assert!(text.contains("Command 09999"), "{text}");
     assert!(!text.contains("Command 00001"), "{text}");
@@ -187,12 +280,12 @@ fn escape_closes_the_palette_and_a_second_open_toggles_nothing_twice(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(b, &rt, dir.path());
-    app.key(b, W, named(Named::F(1)));
+    key(&mut app, b, W, named(Named::F(1)));
     assert_eq!(app.palette_mode(W), Some(Mode::Commands));
     // the same key again: still one palette
-    app.key(b, W, named(Named::F(1)));
+    key(&mut app, b, W, named(Named::F(1)));
     assert_eq!(app.palette_mode(W), Some(Mode::Commands));
-    assert!(app.key(b, W, named(Named::Escape)).redraws());
+    key(&mut app, b, W, named(Named::Escape));
     assert_eq!(app.palette_mode(W), None);
     (app, rt)
 }
@@ -201,7 +294,7 @@ fn the_start_pages_all_commands_row_opens_the_palette(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(b, &rt, dir.path());
-    assert!(app.press(W, "palette.open", None).redraws());
+    crate::common::press(&mut app, b, W, "palette.open", None);
     assert_eq!(app.palette_mode(W), Some(Mode::Commands));
     (app, rt)
 }
@@ -210,10 +303,9 @@ fn digits_typed_in_the_palette_are_text_not_recent_project_keys(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(b, &rt, dir.path());
-    app.key(b, W, ctrl_shift('p'));
-    frame(b, &mut app);
-    type_text(b, &mut app, "1");
-    assert_eq!(app.run_start(b).unwrap(), Changed::Nothing);
+    key(&mut app, b, W, ctrl_shift('p'));
+    crate::common::draw(&mut app, b, W);
+    type_keys(&mut app, b, W, "1");
     assert!(app.project().is_none());
     (app, rt)
 }
@@ -254,18 +346,96 @@ fn every_command_of_the_palette_is_one_the_editor_runs(b) {
     key(&mut app, b, W, named(Named::F(1)));
     let rows = app.palette_rows();
     key(&mut app, b, W, named(Named::Escape));
+    // all that a command of the palette can change with no project: what the desktop was asked, a notice, a pick, the
+    // palette, or a block of the window
+    let seen = |app: &mut App| {
+        format!(
+            "{:?} {} {:?} {:?} {:?}",
+            app.window_boxes(W),
+            app.notices().len(),
+            app.picking(),
+            app.palette_mode(W),
+            app.project().map(|p| p.root().to_path_buf()),
+        )
+    };
+    let mut nothing = Vec::new();
     for (id, title) in rows {
+        // closing the only window ends the editor: it has a test of its own
+        // a window on no display has no zoom (`tests/displays.rs` proves the zoom)
+        if id == "window.close" || id.starts_with("zoom.window-") {
+            continue;
+        }
+        key(&mut app, b, W, named(Named::F(1)));
+        type_keys(&mut app, b, W, &title.to_lowercase());
+        crate::common::acts();
+        while crate::common::chooser().is_some() {}
+        app.palette_close(W);
+        let before = seen(&mut app);
         key(&mut app, b, W, named(Named::F(1)));
         type_keys(&mut app, b, W, &title.to_lowercase());
         key(&mut app, b, W, named(Named::Enter));
+        let acted = !crate::common::acts().is_empty();
+        let asked = crate::common::chooser();
+        let changed = acted || asked.is_some() || seen(&mut app) != before;
+        // a reset of what is as it shipped changes nothing
+        if !changed && !id.ends_with("reset") {
+            nothing.push(id.clone());
+        }
         let said = app.notices().window(0, 200).entries;
         assert!(
             !said.iter().any(|n| n.notice.text.contains("cannot do this yet")),
             "`{id}` is in the palette and nothing runs it"
         );
+        if let Some(r) = asked {
+            r.answer(skel::dialog::Answer::Cancelled);
+            app.poll_hub(b).unwrap();
+        }
         // a pick or a palette that the command left ends
         key(&mut app, b, W, named(Named::Escape));
     }
+    assert!(nothing.is_empty(), "these commands did nothing: {nothing:?}");
+    (app, rt)
+}
+
+fn the_windows_commands_of_the_palette_are_done_in_their_own_turn(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    for (title, act) in [
+        ("minimise the window", WindowAct::Minimise),
+        ("maximise the window", WindowAct::Maximise(true)),
+        ("close the window", WindowAct::Close),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_in(b, &rt, dir.path());
+        crate::common::acts();
+        key(&mut app, b, W, named(Named::F(1)));
+        type_keys(&mut app, b, W, title);
+        key(&mut app, b, W, named(Named::Enter));
+        assert_eq!(crate::common::acts(), [(W, act)], "{title}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    ((), dir, rt)
+}
+
+fn tab_and_enter_on_a_window_button_is_done_in_its_own_turn(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    crate::common::acts();
+    let mut done = Vec::new();
+    // the title row's buttons are among the first stops of Tab; Enter on the search box opens the palette
+    for n in 1..12 {
+        for _ in 0..n {
+            key(&mut app, b, W, named(Named::Tab));
+        }
+        key(&mut app, b, W, named(Named::Enter));
+        done = crate::common::acts();
+        if !done.is_empty() {
+            break;
+        }
+        while crate::common::chooser().is_some() {}
+        key(&mut app, b, W, named(Named::Escape));
+    }
+    assert!(matches!(done.as_slice(), [(W, WindowAct::Minimise | WindowAct::Maximise(_) | WindowAct::Close)]), "{done:?}");
     (app, rt)
 }
 
@@ -296,7 +466,7 @@ fn a_click_outside_the_palette_closes_it_and_runs_nothing_below(b) {
     let got = click(&mut app, b, W, (1419.0, 19.0));
     assert_eq!(app.palette_mode(W), None);
     assert_ne!(got, Changed::Shell);
-    assert!(app.take_shell_acts().is_empty());
+    assert!(crate::common::acts().is_empty());
     // the next click runs it
     assert_eq!(click(&mut app, b, W, (1419.0, 19.0)), Changed::Shell);
     (app, rt)
@@ -326,11 +496,11 @@ fn open_folder_asks_the_desktops_chooser_once_and_opens_what_it_answers(b) {
     };
     ask(&mut app);
     // the run loop takes the request after each turn, so the second ask comes after it was taken
-    let request = app.take_chooser().expect("the chooser is asked");
+    let request = crate::common::chooser().expect("the chooser is asked");
     assert_eq!(request.ask, skel::dialog::Ask::Folder);
     ask(&mut app);
     // the second ask came while the first one was open: no second dialog
-    assert!(app.take_chooser().is_none());
+    assert!(crate::common::chooser().is_none());
     request.answer(skel::dialog::Answer::Chosen(target.clone()));
     app.poll_hub(b).unwrap();
     assert_eq!(app.project().unwrap().root(), target);
@@ -345,7 +515,7 @@ fn a_chooser_that_does_not_answer_is_one_notice_that_says_what_to_do(b) {
     type_keys(&mut app, b, W, "open folder");
     key(&mut app, b, W, named(Named::Enter));
     let before = app.notices().len();
-    let request = app.take_chooser().expect("the chooser is asked");
+    let request = crate::common::chooser().expect("the chooser is asked");
     request.answer(skel::dialog::Answer::Unavailable(
         skel::dialog::NO_PORTAL.to_owned(),
     ));

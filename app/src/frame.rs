@@ -672,6 +672,7 @@ impl App {
                         shown = true;
                     }
                 }
+                Msg::Files(_) => {}
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
                     shown |= self.explorer_told(m);
                 }

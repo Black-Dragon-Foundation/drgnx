@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use bod::CommandId;
-use common::{File, Folder, at, engine, file, files, folder, frame, win};
+use common::{File, Folder, at, content_prims, engine, file, files, folder, frame, win};
 use kvardi::Lp;
 use lykill::{KeyCode, KeyEvent, Keymap, Named};
 use mynd::{
@@ -580,7 +580,7 @@ fn marks(
     fill: u32,
     ring: u32,
 ) -> (Vec<glitnir::geom::Rect>, Vec<glitnir::geom::Rect>) {
-    let prims = common::content_prims(commits);
+    let prims = content_prims(commits);
     let quads = prims
         .iter()
         .filter_map(|p| match p {
@@ -816,6 +816,100 @@ fn a_focused_press_row_has_the_focus_ring_and_enter_names_its_command() {
             docs.focus_press(1).map(|(id, _)| id.to_string()),
             Some("x.other".to_string())
         );
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_arrow_from_a_row_that_has_the_focus_moves_the_lists_one_selection() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let mut docs = Documents::new();
+        docs.present::<File>();
+        let ids = lists(&mut docs, false);
+        let i = docs
+            .open(&mut e, "lists", Args::new().with_list(l), at(400.0, 400.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let list = ids.borrow()[0];
+        // Tab stands on the third row
+        let row = docs
+            .item_block(list, objs[2].key())
+            .expect("the row is built");
+        let stop = docs.find(row, "show").first().copied().unwrap_or(row);
+        assert!(
+            docs.set_focus(1, row) || docs.set_focus(1, stop),
+            "no row takes the focus"
+        );
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        assert_eq!(docs.selection(&mut e, list), Some(objs[3].key()));
+        assert_eq!(
+            docs.focused(1),
+            Some(list),
+            "one current row: the list has the focus"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_first_down_moves_on_from_the_row_that_is_drawn_as_selected() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let mut docs = Documents::new();
+        docs.present::<File>();
+        let ids = lists(&mut docs, false);
+        let i = docs
+            .open(&mut e, "lists", Args::new().with_list(l), at(400.0, 400.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let list = ids.borrow()[0];
+        assert!(docs.set_focus(1, list));
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        assert_eq!(docs.selection(&mut e, list), Some(objs[1].key()));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_focused_plain_field_has_a_caret_and_a_ring() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let field = Rc::new(Cell::new(None::<BlockId>));
+        let out = field.clone();
+        docs.register("one", move |ui, _| {
+            let q = ui.state("q", "abc".to_owned());
+            out.set(Some(ui.input(q).plain().id()));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        let focus = w.theme.colour(mot::Token::Focus).to_argb();
+        let marks_of = |c: &[glitnir::prim::Prim]| {
+            let carets = c
+                .iter()
+                .filter(|p| {
+                    matches!(p, glitnir::prim::Prim::Quad { rect, .. } if rect.w <= 2 && rect.h >= 10)
+                })
+                .count();
+            let rings = c
+                .iter()
+                .filter(|p| matches!(p, glitnir::prim::Prim::Ring { argb, .. } if *argb == focus))
+                .count();
+            (carets, rings)
+        };
+        let before = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        assert_eq!(marks_of(&before), (0, 0), "no focus, no caret");
+        assert!(docs.set_focus(1, field.get().expect("the field")));
+        let after = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        assert_eq!(marks_of(&after), (1, 1), "{after:?}");
     })
     .unwrap();
 }

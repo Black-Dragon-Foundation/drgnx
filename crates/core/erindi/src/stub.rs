@@ -168,6 +168,11 @@ impl Stub {
         }
     }
 
+    /// From now on METHOD gets no answer of the stub's own: the caller answers each request with [`Stub::push`].
+    pub fn hold(&self, method: &str) {
+        saman::lock(&self.canned).insert(method.to_owned(), Value::Null);
+    }
+
     /// From now on METHOD is answered with RESULT.
     pub fn answer(&self, method: &str, result: Value) {
         saman::lock(&self.canned).insert(method.to_owned(), result);
@@ -306,7 +311,8 @@ fn answer(s: &Serve, v: &Value, hub_nonce: &str) -> Option<(Option<&'static [u8]
     }
     saman::delivered(s.seen.send(v.clone()), "stub: seen");
     if let Some(result) = saman::lock(&s.canned).get(method) {
-        return Some((None, json!({"id": id, "result": result})));
+        // a held method (`Stub::hold`)
+        return (!result.is_null()).then(|| (None, json!({"id": id, "result": result})));
     }
     match method {
         "hang" => None,

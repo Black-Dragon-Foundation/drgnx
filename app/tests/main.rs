@@ -24,6 +24,7 @@ mod no_c_abi;
 mod palette;
 mod pool_io;
 mod project;
+mod quick;
 mod raster;
 mod render;
 mod scene;

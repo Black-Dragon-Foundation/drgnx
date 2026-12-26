@@ -11,6 +11,7 @@ use crate::frame::{App, Changed, ROOT, WindowAct};
 use crate::raster::{Composed, Raster, Scenes};
 use crate::settings::Files;
 use crate::trace::{Trace, trace};
+use crate::turn::Desktop;
 use glitnir::geom::Rect;
 use glitnir::layer::LayerKind;
 use kvardi::Px;
@@ -102,24 +103,19 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
         let mut idle_said = false;
         loop {
             while let Some(rec) = shell.next_event() {
-                match app.step(rec)? {
-                    Changed::Quit => return Ok(ExitCode::SUCCESS),
-                    Changed::Shell => {
-                        if shell_acts(&mut shell, &mut app) == Changed::Quit {
-                            return Ok(ExitCode::SUCCESS);
-                        }
-                    }
-                    Changed::Nothing | Changed::Redraw(_) => {}
+                if app.step(rec)? == Changed::Quit {
+                    return Ok(ExitCode::SUCCESS);
                 }
             }
             // what the hub link posted, and a setting that changed (`ui.zoom`), show with the next frame
             app.poll_hub(b)?;
-            // the keys of the step, then what a key or a click asked: the palette's choice, a recent project to open
-            app.run_keys(b)?;
-            app.run_palette(b);
-            app.run_start(b)?;
-            if let Some(request) = app.take_chooser() {
-                start_chooser(&mut shell, &pool, request);
+            // the keys of the step, then what a key or a click asked, of the app and of the desktop
+            let mut desk = ShellDesk {
+                shell: &mut shell,
+                pool: &pool,
+            };
+            if app.turn(b, &mut desk)? == Changed::Quit {
+                return Ok(ExitCode::SUCCESS);
             }
             if let Some(m) = app.take_cost_model() {
                 raster.set_cost_model(m);
@@ -178,23 +174,22 @@ fn start_chooser(shell: &mut Native, pool: &saman::Executor, request: crate::cho
     );
 }
 
-/// Do what the clicks on the window's buttons asked of the shell. [`Changed::Quit`] when the last window closed.
-fn shell_acts(shell: &mut Native, app: &mut App) -> Changed {
-    let mut out = Changed::Nothing;
-    for (id, act) in app.take_shell_acts() {
-        let done = match &act {
-            WindowAct::Close => {
-                let r = shell.backend().window_destroy(id);
-                if app.window_closed(id) == Changed::Quit {
-                    out = Changed::Quit;
-                }
-                r
-            }
-            WindowAct::Minimise => shell.backend().minimize(id),
-            WindowAct::Maximise(on) => shell.backend().set_maximized(id, *on),
+/// The desktop of the run loop: the shell, and the pool that the file chooser runs on.
+struct ShellDesk<'a> {
+    shell: &'a mut Native,
+    pool: &'a saman::Executor,
+}
+
+impl Desktop for ShellDesk<'_> {
+    fn act(&mut self, window: u64, act: &WindowAct) -> villa::Result<()> {
+        let backend = self.shell.backend();
+        let done = match act {
+            WindowAct::Close => backend.window_destroy(window),
+            WindowAct::Minimise => backend.minimize(window),
+            WindowAct::Maximise(on) => backend.set_maximized(window, *on),
             WindowAct::Copy(text) => {
                 let bytes = text.as_bytes();
-                shell.backend().selection_own(
+                backend.selection_own(
                     skel::api::NHSHELL_SEL_CLIPBOARD,
                     &[
                         ("text/plain;charset=utf-8", bytes),
@@ -204,11 +199,12 @@ fn shell_acts(shell: &mut Native, app: &mut App) -> Changed {
                 )
             }
         };
-        if let Err(e) = done {
-            tracing::warn!("the window {id} could not do {act:?}: {e:?}");
-        }
+        done.map_err(|e| skel::shell::error(e, "do what the window asked"))
     }
-    out
+
+    fn choose(&mut self, request: crate::chooser::Request) {
+        start_chooser(self.shell, self.pool, request);
+    }
 }
 
 /// The hub link's options: `drgnx ensure` is the `drgnx` beside this binary, when there is one and NO_ENSURE is not

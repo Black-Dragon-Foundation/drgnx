@@ -4,7 +4,7 @@
 //! test-pattern: the `App` is made on a hub that is not there (as in `start.rs`), the first frame is `App::scene_frame`
 //! (it places the blocks, so Tab and the autofocus have a layout), and a key is `App::key`, the step's own function.
 
-use drgnx::frame::{App, Changed};
+use drgnx::frame::App;
 use drgnx::project::Recent;
 use drgnx::settings::Files;
 use lykill::{KeyCode, KeyEvent, Named};
@@ -46,7 +46,8 @@ fn app_with(b: &saman::Blocking, rt: &saman::Executor, dir: &Path, roots: &[&Pat
     let hub = erindi::Hub::open_at(dir.join("none.sock"), erindi::Opts::default(), &pool);
     let mut app = App::open(b, &files, hub, pool).unwrap();
     app.add_window(W, (1440, 900), 120);
-    app.scene_frame(b, W, &mot::Theme::builtin()[0]).unwrap();
+    crate::common::configure(&mut app, W, (1440, 900));
+    assert!(crate::common::draw(&mut app, b, W), "the first frame");
     app
 }
 
@@ -62,12 +63,10 @@ fn the_digits_open_the_start_pages_recent_rows(b) {
     let mut app = app_with(b, &rt, dir.path(), &[&one, &two]);
     // the page lists `two` (key 1) and `one` (key 2)
     assert_eq!(app.start_rows().len(), 2);
-    app.key(b, W, KeyEvent::ch('2'));
-    assert!(app.run_start(b).unwrap().redraws());
+    crate::common::key(&mut app, b, W, KeyEvent::ch('2'));
     assert_eq!(app.project().unwrap().root(), one);
     // with a project open the page is gone, and a digit opens nothing
-    app.key(b, W, KeyEvent::ch('1'));
-    assert_eq!(app.run_start(b).unwrap(), Changed::Nothing);
+    crate::common::key(&mut app, b, W, KeyEvent::ch('1'));
     assert_eq!(app.project().unwrap().root(), one);
     (app, rt)
 }
@@ -77,8 +76,7 @@ fn a_digit_past_the_last_row_opens_nothing(b) {
     let dir = tempfile::tempdir().unwrap();
     let one = folder(b, dir.path(), "one");
     let mut app = app_with(b, &rt, dir.path(), &[&one]);
-    app.key(b, W, KeyEvent::ch('5'));
-    assert_eq!(app.run_start(b).unwrap(), Changed::Nothing);
+    crate::common::key(&mut app, b, W, KeyEvent::ch('5'));
     assert!(app.project().is_none());
     (app, rt)
 }
@@ -87,8 +85,8 @@ fn the_chord_ctrl_o_asks_for_a_folder(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_with(b, &rt, dir.path(), &[]);
-    app.key(b, W, KeyEvent::ctrl('o'));
-    assert_eq!(app.take_chooser().map(|r| r.ask), Some(skel::dialog::Ask::Folder));
+    crate::common::key(&mut app, b, W, KeyEvent::ctrl('o'));
+    assert_eq!(crate::common::chooser().map(|r| r.ask), Some(skel::dialog::Ask::Folder));
     (app, rt)
 }
 
@@ -97,8 +95,8 @@ fn enter_runs_the_row_that_has_the_focus_and_the_first_action_has_it_at_the_firs
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_with(b, &rt, dir.path(), &[]);
     // no Tab: the page's first action took the focus when the page was first drawn
-    app.key(b, W, enter());
-    assert_eq!(app.take_chooser().map(|r| r.ask), Some(skel::dialog::Ask::Folder));
+    crate::common::key(&mut app, b, W, enter());
+    assert_eq!(crate::common::chooser().map(|r| r.ask), Some(skel::dialog::Ask::Folder));
     (app, rt)
 }
 
@@ -106,8 +104,9 @@ fn a_key_that_nothing_takes_changes_nothing(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_with(b, &rt, dir.path(), &[]);
-    assert_eq!(app.key(b, W, KeyEvent::ch('x')), Changed::Nothing);
-    assert!(app.take_file_intents().is_empty());
+    crate::common::key(&mut app, b, W, KeyEvent::ch('x'));
+    assert!(crate::common::chooser().is_none() && crate::common::acts().is_empty());
+    assert!(app.project().is_none() && app.notices().window(0, 1).entries.is_empty());
     (app, rt)
 }
 }

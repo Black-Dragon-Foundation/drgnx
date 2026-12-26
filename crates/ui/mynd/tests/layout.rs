@@ -534,3 +534,20 @@ fn the_measure_cache_keys_on_version_width_and_scale() {
     })
     .unwrap();
 }
+
+#[test]
+fn a_column_with_centre_puts_its_blocks_in_the_middle() {
+    let at = rects(|ui| {
+        ui.column(|ui| {
+            ui.label("a").height(Lp(20.0)).width(Lp(100.0));
+            ui.label("b").height(Lp(20.0)).width(Lp(60.0));
+        })
+        .width(Lp(400.0))
+        .height(Lp(100.0))
+        .centre();
+    });
+    assert_eq!(
+        (at["a"].x, at["a"].y, at["b"].x, at["b"].y),
+        (Lp(150.0), Lp(30.0), Lp(170.0), Lp(50.0))
+    );
+}
