@@ -2435,6 +2435,10 @@ mod pressure_tests {
             let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
             let h = h.on_owner();
             saman::block_on_current(async {
+                // the sync thread cuts a large log that it finds at its start. Its first answer comes after that look, so
+                // the file below is not what it finds there
+                assert!(h.checkpoint_truncate().await.unwrap());
+                let ran = h.checkpoints();
                 // one small write makes the WAL file; its length is then set past `wal_hard` and `journal_size_limit`
                 h.write(|c| Ok(c.execute("insert into t values (0)", [])?))
                     .await
@@ -2458,7 +2462,7 @@ mod pressure_tests {
                 h.read(|_| Ok(())).await.unwrap();
                 let reading = h.pressure();
                 assert_eq!(reading.pressure, Pressure::Normal, "{reading:?}");
-                assert_eq!(h.checkpoints(), 0, "a small write asks for no checkpoint");
+                assert_eq!(h.checkpoints(), ran, "a small write asks for no checkpoint");
                 saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
                     .await
                     .unwrap();
@@ -2467,7 +2471,8 @@ mod pressure_tests {
         .unwrap();
     }
 
-    /// Frames that wait for a checkpoint past the limit still raise `checkpoint-behind`.
+    /// Frames that wait for a checkpoint past the limit raise `checkpoint-behind`. The commit that brings them asks for a cut
+    /// of the log too, which would copy them back at once, so the sync thread stands still until the reading is seen.
     #[test]
     fn pending_frames_past_the_limit_raise_checkpoint_behind() {
         saman::entry(|b| {
@@ -2478,10 +2483,18 @@ mod pressure_tests {
                 wal_hard: 2 << 20,
                 ..Limits::DEFAULT
             };
-            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let released = std::sync::Mutex::new(released);
+            let before: Before = Arc::new(move |_at| {
+                // a dropped sender lets it go for good, also when the test fails
+                if saman::entry(|b| saman::recv(b, &saman::lock(&released))).is_err() {
+                    tracing::debug!("the test's hold has no token");
+                }
+            });
+            let (store, h) = Store::spawn_tuned(b, spec(dir.path()), limits, Some(before)).unwrap();
             let h = h.on_owner();
-            saman::block_on_current(async {
-                // 3 MiB: past the hard limit and under `WAL_SOFT`, so no checkpoint runs
+            saman::block_on_current(async move {
+                // 3 MiB: past the hard limit
                 h.write(|c| Ok(c.execute("insert into t values (zeroblob(3145728))", [])?))
                     .await
                     .unwrap();
@@ -2495,7 +2508,7 @@ mod pressure_tests {
                     )
                 })
                 .await;
-                assert_eq!(h.checkpoints(), 0);
+                drop(release);
                 saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
                     .await
                     .unwrap();
