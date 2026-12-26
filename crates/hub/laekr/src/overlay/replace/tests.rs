@@ -280,6 +280,23 @@ fn a_place_with_the_hash_of_the_shown_line_is_taken() {
     assert_eq!(got["p@1/b.rs"], "n();\r\n");
 }
 
+/// A handle whose place is in doubt is answered with the handle of the other place and with its lines.
+#[test]
+fn a_place_that_is_not_certain_is_named_with_its_lines() {
+    let was = "a\nb\nc\nX\nd\ne\nf\n";
+    let now = format!("top\n{was}X\n");
+    let h = Handle::in_file("a.rs", None, was, 4, 4);
+    let e = refused(
+        &[("a.rs", now.as_str())],
+        json!({"handles": [h.fmt()], "old": "X", "new": "n"}),
+    );
+    assert!(e.contains("H:a.rs:5-5@"), "{e}");
+    assert!(
+        e.lines().any(|l| l.ends_with('X') && l.contains('5')),
+        "{e}"
+    );
+}
+
 /// The lines moved after the search and the same word stands at the named line: the hash does not agree.
 #[test]
 fn a_place_whose_line_moved_is_refused_and_says_search_again() {
