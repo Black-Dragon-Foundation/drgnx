@@ -25,7 +25,7 @@
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && test \"$(cat src/a.rs)\" = \"$(printf 'new_name();\\n// old_name stays here\\nnew_name();')\" && test \"$(sed -n 2p src/c.rs)\" = 'trace(1);'"], "expect_code": 0}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "read", "args": {"path": "src/b.rs"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": {"$text": ["new_name"]}}]}}, "within_ms": 20000}
-{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"path": "src/b.rs", "lines": "1-1", "new": "new_name(2);\n"}]}}}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:src/b.rs:1-1@209cd8a18278", "new": "new_name(2);\n"}]}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 8, "result": {"content": [{"type": "text", "text": {"$text": ["1. in "]}}]}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "replace", "args": {"old": "new_name", "new": "last_name", "handles": ["src/b.rs:1"]}}}}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 9, "result": {"content": [{"type": "text", "text": {"$text": ["you read other text at line 1", "read it again, or give a handle"]}}]}}, "within_ms": 20000}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 9, "result": {"content": [{"type": "text", "text": {"$text": ["src/b.rs:1", "a place with no hash", "Nothing is changed"]}}]}}, "within_ms": 20000}

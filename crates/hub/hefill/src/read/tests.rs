@@ -71,7 +71,7 @@ fn a_read_under_a_shared_key_answers_the_text_every_time() {
     let edited = file.replace("    let v7 = 7;\n", "    let v7 = 70;\n");
     let after = shared(&edited);
     assert_eq!(after.lines().count(), 41, "{after}");
-    assert!(after.contains("9:     let v7 = 70;"), "{after}");
+    assert!(after.contains("10:     let v7 = 70;"), "{after}");
 }
 
 #[test]

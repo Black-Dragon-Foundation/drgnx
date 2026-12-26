@@ -278,8 +278,12 @@ fn live(
                 }
             })
         }
+        // a token names files of the overlay only
         OverlayEvent::Checked { token, at, paths }
-            if !paths.is_empty() && !paths.iter().any(|p| diverged.contains(p)) =>
+            if !paths.is_empty()
+                && paths
+                    .iter()
+                    .all(|p| base.contains_key(p) && !diverged.contains(p)) =>
         {
             let mut tokens = tokens.clone();
             let check = Checked {

@@ -47,9 +47,10 @@ pub(crate) async fn one(f: &Fix, sql: &str, args: Vec<String>) -> String {
     let sql = sql.to_owned();
     f.db.read(move |c| {
         let v: Option<String> = match args.as_slice() {
+            [] => c.query_row(&sql, [], |r| r.get::<_, Option<String>>(0)),
             [a] => c.query_row(&sql, [a], |r| r.get::<_, Option<String>>(0)),
             [a, b] => c.query_row(&sql, [a, b], |r| r.get::<_, Option<String>>(0)),
-            _ => panic!("one or two arguments"),
+            _ => panic!("at most two arguments"),
         }
         .ok()
         .flatten();
