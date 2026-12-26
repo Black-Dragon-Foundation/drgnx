@@ -489,6 +489,11 @@ fn typing_filters_the_rows_the_hub_listed(b) {
     common::key(&mut app, b, 1, press(lykill::Named::Escape));
     assert_eq!(lines(&mut app), ["  gateway.rs", "  frame.rs"]);
     assert!(!app.explorer_head().unwrap().filtering);
+    // a filter with no match says so
+    app.run_id(b, 1, "explorer.filter", serde_json::Value::Null);
+    common::turn(&mut app, b, 1);
+    common::type_keys(&mut app, b, 1, "zz");
+    assert_eq!(lines(&mut app), ["  No file matches."]);
     (stub, app, rt)
 }
 

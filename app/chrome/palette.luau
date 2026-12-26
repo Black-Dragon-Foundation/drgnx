@@ -16,13 +16,18 @@ ui.doc("palette", function(ui, p)
       end)
       -- the field has no box of its own: a line parts it from the list
       ui.row({ width = "fill", height = 1, fill = "border" }, function() end)
+      -- LIST's rows, and a line of words when nothing matches
+      local function listed(list)
+        ui.list(list, function(ui, it) ui.show(it) end, { group = "palette", max_rows = 9 })
+        ui.when(function() return #list == 0 end, function(ui)
+          ui.row({ pad = { x = 6, y = 4 } }, function(ui) ui.text("No match", { colour = "muted" }) end)
+        end)
+      end
       ui.when(function() return p.mode == "commands" end, function(ui)
-        ui.list(ui.match(ui.field(p, "commands"), "title", function() return q.query end, "place"),
-                function(ui, c) ui.show(c) end, { group = "palette", max_rows = 9 })
+        listed(ui.match(ui.field(p, "commands"), "title", function() return q.query end, "place"))
       end)
       ui.when(function() return p.mode == "files" end, function(ui)
-        ui.list(ui.match(ui.field(p, "files"), "name", function() return q.query end, "place"),
-                function(ui, f) ui.show(f) end, { group = "palette", max_rows = 9 })
+        listed(ui.match(ui.field(p, "files"), "name", function() return q.query end, "place"))
       end)
     end)
   end)

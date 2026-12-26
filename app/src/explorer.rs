@@ -858,8 +858,21 @@ impl Explorer {
     /// The rows the project shows now, in order.
     pub fn plan(&self, e: &Engine) -> Vec<File> {
         let mut out = Vec::new();
-        self.walk(&self.query(e), &self.root, 0, &mut out);
-        out
+        let q = self.query(e);
+        self.walk(&q, &self.root, 0, &mut out);
+        if out.is_empty() && self.narrowed(&q) {
+            let text = if q.is_empty() {
+                "No changed files."
+            } else {
+                "No file matches."
+            };
+            out.push(File::row(
+                "note",
+                &self.root.join("#none"),
+                text.to_owned(),
+                0,
+            ));
+        }
     }
 
     /// Whether a filter or the "Changed" chip narrows the rows.
