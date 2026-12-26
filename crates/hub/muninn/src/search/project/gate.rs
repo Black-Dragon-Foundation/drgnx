@@ -193,6 +193,7 @@ impl Project {
             view: hrafn::View::Base,
             worktree: None,
             root: self.inner.base.clone(),
+            checkout: self.inner.base.clone(),
             state: None,
             fresh,
         })

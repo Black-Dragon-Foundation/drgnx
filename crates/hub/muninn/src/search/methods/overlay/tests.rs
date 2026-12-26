@@ -85,6 +85,8 @@ fn a_question_gets_the_unsaved_text_of_its_own_checkout_also_while_its_index_is_
             let main = eitri::fs::canonicalize(b, repo(b, dir.path())).unwrap();
             git(b, &main, &["worktree", "add", "-q", "-b", "wt", "../wt"]);
             let tree = eitri::fs::canonicalize(b, main.join("../wt")).unwrap();
+            // a file of the main checkout alone
+            eitri::fs::write(b, main.join("c.txt"), "same_zulu\n").unwrap();
             // the index of the main checkout is ready
             asked(&hub, &host, &main).await;
             let project = hub.project(&*host, &main).await.unwrap();
@@ -109,13 +111,17 @@ fn a_question_gets_the_unsaved_text_of_its_own_checkout_also_while_its_index_is_
             };
             let text = |s: &str| std::sync::Arc::<[u8]>::from(s.as_bytes());
             *saman::lock(&host.editor) = Ok(EditorTexts {
-                texts: vec![("a.txt".into(), text("typed_zulu\n"))],
+                texts: vec![
+                    ("a.txt".into(), text("typed_zulu\n")),
+                    ("c.txt".into(), text("same_zulu\n")),
+                ],
                 unplaced: Vec::new(),
             });
             *saman::lock(&host.overlay) = vec![(
                 "b.txt".into(),
                 hrafn::aside::Body::Text(text("agent_zulu\n")),
             )];
+            let mut wrong = Vec::new();
             for state in ["not opened", "held", "ready"] {
                 match state {
                     "held" => hold.reached(1).await,
@@ -129,21 +135,38 @@ fn a_question_gets_the_unsaved_text_of_its_own_checkout_also_while_its_index_is_
                 for (held, other) in [(&main, &tree), (&tree, &main)] {
                     *saman::lock(&host.held_in) = Some(held.clone());
                     for (at, own) in [(held, true), (other, false)] {
-                        let what = format!("{state}: held in {held:?}, asked about {at:?}");
-                        let want = |all: &[&'static str]| if own { all.to_vec() } else { vec![] };
-                        assert_eq!(found(at, None).await, want(&["typed_zulu"]), "{what}");
-                        assert_eq!(
-                            found(at, Some("s1")).await,
-                            want(&["typed_zulu", "agent_zulu"]),
-                            "{what}"
-                        );
+                        let all: [(_, &[&str]); 2] = [
+                            (None, &["typed_zulu"]),
+                            (Some("s1"), &["typed_zulu", "agent_zulu"]),
+                        ];
+                        for (session, texts) in all {
+                            let got = found(at, session).await;
+                            if got != if own { texts } else { &[] } {
+                                wrong.push(format!(
+                                    "{state}: held in {held:?}, {session:?} asked about {at:?}: {got:?}"
+                                ));
+                            }
+                        }
                     }
                 }
+                // unsaved is what the file of the same checkout does not have, whatever another checkout has there
+                *saman::lock(&host.held_in) = Some(tree.clone());
+                let q = json!({"root": tree, "text": "same_zulu", "mode": "text", "scope": "all"});
+                let q = serde_json::from_value(q).unwrap();
+                let same = hub.query(&*host, &q).await.unwrap().exact;
+                let sources: Vec<_> = same.iter().map(|hit| hit.source).collect();
+                if sources != [Some(w::TextSource::Unsaved)] {
+                    wrong.push(format!("{state}: a file of another checkout: {same:?}"));
+                }
                 let (answer, _) = asked(&hub, &host, &tree).await;
-                assert_eq!(answer.view.state == "seeding", state != "ready", "{state}");
+                if (answer.view.state == "seeding") != (state != "ready") {
+                    wrong.push(format!("{state}: {}", answer.view.state));
+                }
             }
             hub.close_projects().await;
             host.end().await;
+            // after the end: a hold that nobody lets go keeps the project from its end
+            assert_eq!(wrong, Vec::<String>::new());
         })
     })
     .unwrap();

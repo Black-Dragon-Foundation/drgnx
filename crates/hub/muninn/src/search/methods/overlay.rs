@@ -132,7 +132,7 @@ impl Hub {
         }
         let owner = Owner {
             session: session.unwrap_or_default().to_owned(),
-            worktree: of.root.clone(),
+            worktree: of.checkout.clone(),
         };
         let engine = engine.filter(|e| cache.is_some_and(|c| c.fp_hex() == e.identity().fp.hex()));
         let set = self.parsers().current();
@@ -238,7 +238,8 @@ impl Hub {
         of: &mut ViewOf,
         session: Option<&str>,
     ) -> Result<Asides, Error> {
-        let root = &of.root;
+        // not the view's root: that is the main checkout while the tree is seeding
+        let root = &of.checkout;
         let overlay = async {
             let Some(key) = session else {
                 return Ok(Vec::new());
@@ -268,7 +269,7 @@ impl Hub {
             Some(_) => hrafn::files::Caller::Agent,
             None => hrafn::files::Caller::User,
         };
-        let (root, allow) = (of.root.clone(), p.allow_under(&of.root));
+        let (root, allow) = (root.clone(), p.allow_under(root));
         crate::clock::blocking(move |b| Asides::of(b, &root, caller, overlay, unsaved, &*allow))
             .await
             .map_err(internal)

@@ -227,13 +227,14 @@ fn the_vectors_of_a_worktree_are_its_own_also_while_its_index_is_made() {
         project.set_gate_wait(Duration::ZERO);
         let hold = project.hold_tree_job();
         let (answer, hit) = rig.ranked_in(&tree).await;
-        assert_eq!(answer.view.state, "seeding");
-        assert_eq!(hit.source, Some(w::TextSource::Overlay), "{hit:?}");
         let owners = rig.hub.meaning.owners();
-        let of: Vec<_> = owners.iter().map(|o| o.worktree.as_path()).collect();
-        assert_eq!(of, [tree.as_path()]);
         hold.let_go();
         rig.end().await;
+        // after the end: a hold that nobody lets go keeps the project from its end
+        assert_eq!(answer.view.state, "seeding");
+        assert_eq!(hit.source, Some(w::TextSource::Overlay), "{hit:?}");
+        let of: Vec<_> = owners.iter().map(|o| o.worktree.as_path()).collect();
+        assert_eq!(of, [tree.as_path()]);
     });
 }
 

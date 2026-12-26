@@ -195,7 +195,9 @@ place of worktree KEY`, and no line carries a handle: a change through one would
 
 **The editor's unsaved text and the answer.** A query asks the host for the texts that the editor holds and has not saved
 (`muninn::host::Host::unsaved_texts`; see [hub.md](hub.md), "Texts that are not on disk"). A read that fails, or that does
-not end in a second (`EDITOR_WAIT`), never fails the query: the saved text answers, and the lag `editor-unread`
+not end in a second (`EDITOR_WAIT`), never fails the query. The texts are always the ones of the checkout that is asked about
+(`ViewOf::checkout`), and so is a session's overlay: while the index of a worktree is made, the main checkout's files answer
+for it, but never the unsaved text of the main checkout. After a failed read, the saved text answers, and the lag `editor-unread`
 (`LagWhy::EditorUnread`) says so. The answer does not repeat the error, because the error names a file, which the deny-list
 can keep out; the hub's log has it. A document that has unsaved text and no file that the hub knows cannot be shown:
 `view.unplaced` is the number of them. It is no lag, because the journal of a file that is gone stays, and each answer of
