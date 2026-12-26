@@ -624,9 +624,14 @@ fn render_marked(a: &w::QueryAnswer, hashes: &Hashes, line_hashes: bool) -> Stri
     if !a.exact.is_empty() && !a.hits.is_empty() {
         out.push('\n');
     }
+    let mut in_docs = false;
     for h in &a.hits {
+        if h.docs && !in_docs {
+            out.push_str("docs:\n");
+            in_docs = true;
+        }
         out.push_str(&format!(
-            "{}:{}-{}{}  [{}]{}{}{}\n",
+            "{}:{}-{}{}  [{}]{}{}{}{}\n",
             h.path,
             h.line_start,
             h.line_end,
@@ -636,6 +641,7 @@ fn render_marked(a: &w::QueryAnswer, hashes: &Hashes, line_hashes: bool) -> Stri
             h.routes.join(", "),
             if h.reanchored { "  (moved)" } else { "" },
             source_mark(h.source),
+            if h.docs { "  [docs]" } else { "" },
             handle_tail(
                 hashes,
                 &h.path,
@@ -644,7 +650,8 @@ fn render_marked(a: &w::QueryAnswer, hashes: &Hashes, line_hashes: bool) -> Stri
                 h.line_end
             )
         ));
-        for line in h.preview.lines().take(4) {
+        let shown = if h.docs { 2 } else { 4 };
+        for line in h.preview.lines().take(shown) {
             out.push_str("    ");
             out.push_str(line);
             out.push('\n');
@@ -676,6 +683,7 @@ impl Tool<SearchCtx> for Search {
         "Search this project's code with a question or a name: keyword, symbol, path and vector results, ranked together. \
          The answer ends with its view line (the commits it was read at, and `exact`, or what lags with the paths) and the \
          vectors' line. \
+         With no `scope` the answer is the code, then up to 3 docs marked [docs]. \
          `scope: history` asks the project's commits instead (as the `commits` tool). Pass your worktree when you work \
          in one."
     }
@@ -685,7 +693,7 @@ impl Tool<SearchCtx> for Search {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "a question, or the name of a function, macro or variable"},
-                "scope": {"type": "string", "enum": ["code", "tests", "docs", "all", "history"], "description": "which files; code by default (tests rank below it); history: the commits"},
+                "scope": {"type": "string", "enum": ["code", "tests", "docs", "all", "history"], "description": "which files; by default code (tests rank below it), then up to 3 docs marked [docs]; history: the commits"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "how many ranked results; 10 by default (exact hits are all listed)"},
                 "mode": {"type": "string", "enum": ["auto", "text", "regex", "name", "pattern", "meaning"], "description": "auto (default): every exact hit first, then ranked results; text or regex: every match, complete; name: definitions then the name's exact hits; pattern: a structural pattern ($A metavariables) in `lang`; meaning: ranked only"},
                 "case": {"type": "string", "enum": ["smart", "sensitive", "insensitive"], "description": "exact modes: smart by default (any case unless the query has an upper-case letter)"},
@@ -730,7 +738,8 @@ impl Tool<SearchCtx> for Search {
             let params = json!({
                 "root": root,
                 "text": a.query,
-                "scope": a.scope.and_then(ToolScope::files),
+                // no scope: code, then a few docs (`history` is answered above)
+                "scope": a.scope.map_or(Some(w::Scope::Auto), ToolScope::files),
                 "k": a.k,
                 "mode": a.mode,
                 "case": a.case,

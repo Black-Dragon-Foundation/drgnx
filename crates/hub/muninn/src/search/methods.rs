@@ -313,6 +313,7 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
                 preview: h.preview.clone(),
                 routes: h.routes.iter().map(|r| (*r).to_string()).collect(),
                 reanchored: h.reanchored,
+                docs: h.docs,
                 source: None,
             })
             .collect(),
@@ -462,6 +463,7 @@ fn scope_of(s: Option<w::Scope>) -> Scope {
         Some(w::Scope::Tests) => Scope::Tests,
         Some(w::Scope::Docs) => Scope::Docs,
         Some(w::Scope::All) => Scope::All,
+        Some(w::Scope::Auto) => Scope::Auto,
         Some(w::Scope::Code) | None => Scope::Code,
     }
 }
@@ -1283,11 +1285,13 @@ impl Hub {
             wide.k = Some(100);
             let (mut o, unranked) = self.ranked(host, servers, &wide, &p, &of, &asides).await?;
             o.hits.retain(|h| narrow.allows(&h.path));
-            o.hits.truncate(q.k.unwrap_or(10).clamp(1, 100) as usize);
             (o, unranked)
         } else {
             self.ranked(host, servers, q, &p, &of, &asides).await?
         };
+        // after the files in scope are cut, so that `auto` shows the docs of those files
+        let shown = q.k.unwrap_or(10).clamp(1, 100) as usize;
+        out.hits = hrafn::query::mix(out.hits, shown, |h| h.docs);
         // the stored chunks of an aside's path are in no list: a hit of one is of its overlay text
         for h in &mut out.hits {
             h.source = asides.get(&h.path).map(|a| overlay::wire_source(a.source));

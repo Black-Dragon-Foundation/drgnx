@@ -238,6 +238,7 @@ fn hit(path: &str, symbol: &str) -> Hit {
         preview: String::new(),
         routes: vec!["keyword"],
         reanchored: false,
+        docs: false,
     }
 }
 

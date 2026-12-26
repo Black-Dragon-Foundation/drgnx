@@ -793,6 +793,39 @@ fn the_status_has_the_history_line() {
     assert!(!of(Value::Null).contains("history"));
 }
 
+/// The docs hits of an answer stand under one `docs:` line, each marked and with 2 preview lines, so they add at most
+/// 10 lines to an answer that is full of code.
+#[test]
+fn the_docs_group_is_marked_and_short() {
+    let hit = |path: &str, docs: bool| {
+        json!({"path": path, "line_start": 1, "line_end": 4, "score": 1.0, "preview": "one\ntwo\nthree\nfour",
+               "routes": ["keyword"], "reanchored": false, "docs": docs})
+    };
+    let of = |hits: Vec<Value>| {
+        let a: w::QueryAnswer = serde_json::from_value(json!({
+            "hits": hits, "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+            "lag_line": "vectors: none", "view": view(), "epoch": 1, "complete": true
+        }))
+        .unwrap();
+        render_at(&a, &Hashes::new())
+    };
+    let code = vec![hit("src/a.rs", false), hit("src/b.rs", false)];
+    let mut both = code.clone();
+    both.extend([
+        hit("docs/a.md", true),
+        hit("docs/b.md", true),
+        hit("docs/c.md", true),
+    ]);
+    let (code, both) = (of(code), of(both));
+    assert_eq!(both.matches("\ndocs:\n").count(), 1, "{both}");
+    assert_eq!(both.matches("[docs]").count(), 3, "{both}");
+    assert!(
+        both.contains("docs/a.md:1-4  [keyword]  [docs]\n    one\n    two\ndocs/b.md"),
+        "{both}"
+    );
+    assert_eq!(both.lines().count(), code.lines().count() + 10, "{both}");
+}
+
 /// B1. `index_status` and `why` take `worktree` as every question tool does (its shape is checked here; whether the
 /// project has that worktree is `view_root`'s question, asked of git).
 #[test]

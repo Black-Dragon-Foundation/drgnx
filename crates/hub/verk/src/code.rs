@@ -22,7 +22,7 @@ pub const OPS: [&str; 15] = [
 /// What the tool says about itself (a deferred-tool search matches it, and an agent reads it first): each op with its main
 /// arguments, then the rules of use.
 const DESCRIPTION: &str = "Search this project's code, docs and plans from its index, instead of grep, find or reading whole files. {op, args}:
-- search: query, mode (text, regex, name, pattern), scope, path, limit; exact matches first
+- search: query, mode (text, regex, name, pattern), scope, path, limit; exact matches first, then code and a few [docs]
 - files: query (a file name's words)
 - symbols: name or names, match, kind, path: where it is defined
 - outline: path: a file's definitions or headings, with lines

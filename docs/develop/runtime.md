@@ -2318,8 +2318,11 @@ hub's clock) without one, and started again, once, when it dies inside a request
   by a primary-key probe of the cache's `chunk_vec` or `path_vec`, `VEC_SQL` and `PATH_VEC_SQL`). A test or generated
   file keeps half
   its score. Hits in files changed since indexing are looked for again by their first line, else their symbol (20 files,
-  50 ms). The scope (`code`, which holds tests below it, `tests`, `docs`, `all`) filters by file class. Every answer has
-  the lag line.
+  50 ms). The scope (`code`, which holds tests below it, `tests`, `docs`, `all`) filters by file class. `auto`, the
+  agents' `search` with no scope, ranks the lists once and cuts two groups out of them, code (as `code`, byte for
+  byte) and docs; `hrafn::query::mix` keeps the first k code hits, then 3 docs, or as many as fill k. A path, glob or
+  git scope cuts each group of the top 100 before `mix`; the reranker orders the code group only. Every answer has the
+  lag line.
   A query reads indexes and small tables, never the `chunk` table (its rows hold their text): the lag's counts run on
   `chunk_embed`, name prefixes on `symbol_name_nc` (`like` ignores case, so the index has the same collation), path
   tokens on `file`, and the vector scan reads the cache's `chunk_vec` alone, looking a key's chunks up only for a

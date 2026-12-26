@@ -1544,3 +1544,129 @@ fn a_question_after_a_write_never_takes_what_an_older_one_kept() {
         }
     });
 }
+
+/// A store of 12 code files with `zulualpha`, 4 of them with `yankeebeta` too, and 12 docs with both and `xraygamma`.
+async fn groups() -> (
+    tempfile::TempDir,
+    CodeStore,
+    HashMap<&'static str, &'static str>,
+) {
+    let mut files: Vec<(&'static str, &'static str, Class)> = Vec::new();
+    for i in 0..12 {
+        let beta = if i < 4 { " yankeebeta" } else { "" };
+        files.push((
+            format!("core/c{i:02}.el").leak(),
+            format!("(defun c{i:02}-run ()\n  \"Run the zulualpha{beta} step {i}.\"\n  {i})\n")
+                .leak(),
+            Class::Code,
+        ));
+        files.push((
+            format!("docs/d{i:02}.md").leak(),
+            format!("# Note {i}\n\nThe zulualpha, the yankeebeta and the xraygamma of note {i}.\n")
+                .leak(),
+            Class::Docs,
+        ));
+    }
+    indexed_with(&files).await
+}
+
+/// The code hits of `Auto` are those of `Code`: same files, lines, scores and order. The docs take no place of theirs.
+#[test]
+fn the_code_hits_of_auto_are_those_of_code() {
+    saman::block_on_current(async {
+        let (_d, store, texts) = indexed().await;
+        let now = unchanged(texts);
+        let mut docs = 0;
+        for text in [
+            "timer",
+            "timer fires",
+            "drgnx-timer-fire",
+            "drgnx-with-timer",
+            "drgnx-timer-table",
+            "drgnx-hub-call",
+            "drgnx-ai-embed",
+            "when is the timer due",
+            "send a method to the hub",
+            "embed texts",
+            "live timers table",
+            "run the timer",
+            "fires when due",
+            "provider of the embed role",
+            "macros",
+            "tests",
+            "the function runs it",
+            "params and answer",
+            "body with a timer",
+            "due",
+        ] {
+            let code = search(&store, &q(text, Scope::Code), hrafn::View::Base, None, &now)
+                .await
+                .unwrap();
+            let auto = search(&store, &q(text, Scope::Auto), hrafn::View::Base, None, &now)
+                .await
+                .unwrap();
+            let rows = |hits: &[hrafn::query::Hit]| -> Vec<(String, u32, u32, f64)> {
+                hits.iter()
+                    .filter(|h| !h.docs)
+                    .map(|h| (h.path.clone(), h.line_start, h.line_end, h.score))
+                    .collect()
+            };
+            assert_eq!(rows(&auto.hits), rows(&code.hits), "{text}");
+            docs += auto.hits.iter().filter(|h| h.docs).count();
+        }
+        assert!(docs > 0, "no question had a docs hit");
+    });
+}
+
+/// Three docs hits after code that fills the limit; more when the code does not fill it.
+#[test]
+fn auto_adds_three_docs_or_fills_the_limit() {
+    saman::block_on_current(async {
+        let (_d, store, texts) = groups().await;
+        let now = unchanged(texts);
+        for (text, k, code, docs) in [
+            ("zulualpha", 10, 10, 3),
+            ("yankeebeta", 10, 4, 6),
+            ("xraygamma", 10, 0, 10),
+            ("zulualpha", 1, 1, 1),
+        ] {
+            let mut ask = q(text, Scope::Auto);
+            ask.k = k;
+            let a = search(&store, &ask, hrafn::View::Base, None, &now)
+                .await
+                .unwrap();
+            let marked: Vec<bool> = a.hits.iter().map(|h| h.docs).collect();
+            let want: Vec<bool> = (0..code + docs).map(|i| i >= code).collect();
+            assert_eq!(marked, want, "{text} {k}: {:?}", a.hits);
+            assert!(
+                a.hits.iter().all(|h| h.path.starts_with("docs/") == h.docs),
+                "{:?}",
+                a.hits
+            );
+        }
+    });
+}
+
+/// A scope that the caller names answers with one group, and no hit is marked.
+#[test]
+fn an_explicit_scope_gives_the_same_bytes_as_before() {
+    saman::block_on_current(async {
+        let (_d, store, texts) = groups().await;
+        let now = unchanged(texts);
+        for scope in [Scope::Code, Scope::Tests, Scope::Docs, Scope::All] {
+            let a = search(
+                &store,
+                &q("zulualpha", scope),
+                hrafn::View::Base,
+                None,
+                &now,
+            )
+            .await
+            .unwrap();
+            assert!(
+                a.hits.len() <= 10 && a.hits.iter().all(|h| !h.docs),
+                "{scope:?}"
+            );
+        }
+    });
+}

@@ -52,6 +52,15 @@ gives the text to no embedding provider and to no reranker, so a ranked answer n
 - `the editor has 2 unsaved texts with no known file (a new file, or one that is gone)`: the search cannot show them. Save
   a new file, and the search has it. The text of a file that you deleted stays in the editor's history, and does no harm.
 
+## Code first, then a few docs
+
+With no `scope`, `search` answers in two groups. The first is the code, tests below it: the same hits in the same order
+as `scope: code`. The second, under the line `docs:`, holds up to 3 documents, each marked `[docs]` with two lines of
+preview; when the code does not fill the `limit`, more docs fill the rest. So a note that explains the thing is in
+sight and takes no place from the code. A `path`, `include` or `git_scope` cuts both groups first. An explicit `scope`
+(`code`, `tests`, `docs`, `all`) answers that one list alone. On the command line it is `--scope auto` of
+`drgnx search query`.
+
 ## Narrowing a search: globs and git scopes
 
 `search` takes `include` and `exclude`, lists of up to 20 globs. A glob without a `/` matches at any depth (`*.rs`), one

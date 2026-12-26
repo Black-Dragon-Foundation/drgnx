@@ -88,7 +88,9 @@ pub async fn search_reranked(
     now: &crate::query::NowText,
     rr: Option<&dyn Reranker>,
 ) -> Result<Answer, crate::StoreError> {
-    search_reranked_with(store, q, view, qvec, now, Default::default(), rr).await
+    let mut a = search_reranked_with(store, q, view, qvec, now, Default::default(), rr).await?;
+    a.hits = crate::query::mix(a.hits, q.k.max(1) as usize, |h| h.docs);
+    Ok(a)
 }
 
 /// [`search_reranked`] over the store and EXTRA ([`crate::query::search_with`]).
@@ -108,12 +110,16 @@ pub async fn search_reranked_with(
     let mut wide = q.clone();
     wide.k = q.k.max(TOP as u32);
     let mut a = crate::query::search_with(store, &wide, view, qvec, now, extra).await?;
+    // the reranker orders the code group only: the docs of `Auto` stay as they are
+    let (docs, code): (Vec<_>, Vec<_>) = a.hits.drain(..).partition(|h| h.docs);
+    a.hits = code;
     if let Err(e) = apply(&mut a, &q.text, rr, TOP).await {
         a.say(crate::query::VectorsWhy::Rerank(
             crate::query::RerankWhy::Failed(e.to_string()),
         ));
     }
     a.hits.truncate(k);
+    a.hits.extend(docs.into_iter().take(k));
     Ok(a)
 }
 

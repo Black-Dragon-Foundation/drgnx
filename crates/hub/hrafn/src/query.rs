@@ -55,6 +55,22 @@ pub enum Scope {
     Tests,
     Docs,
     All,
+    /// The hits of [`Scope::Code`], then a few of [`Scope::Docs`] ([`mix`]).
+    Auto,
+}
+
+/// How many docs hits an answer of [`Scope::Auto`] has at least, when its limit allows as many.
+pub const DOCS_SHOWN: usize = 3;
+
+/// The answer of [`Scope::Auto`] out of its two groups, the hits for which IS_DOCS holds and the others, each in its
+/// order: the first K others, then [`DOCS_SHOWN`] docs, or as many as fill K when the others do not (never more than K
+/// docs). A list with no docs hit is cut to K.
+pub fn mix<T>(hits: Vec<T>, k: usize, is_docs: impl Fn(&T) -> bool) -> Vec<T> {
+    let (docs, mut out): (Vec<T>, Vec<T>) = hits.into_iter().partition(is_docs);
+    out.truncate(k);
+    let shown = DOCS_SHOWN.min(k).max(k - out.len());
+    out.extend(docs.into_iter().take(shown));
+    out
 }
 
 impl Scope {
@@ -64,6 +80,7 @@ impl Scope {
             "tests" => Some(Scope::Tests),
             "docs" => Some(Scope::Docs),
             "all" => Some(Scope::All),
+            "auto" => Some(Scope::Auto),
             _ => None,
         }
     }
@@ -74,12 +91,13 @@ impl Scope {
             Scope::Tests => "tests",
             Scope::Docs => "docs",
             Scope::All => "all",
+            Scope::Auto => "auto",
         }
     }
 
     pub(crate) fn admits(self, class: &str) -> bool {
         match self {
-            Scope::Code => class == "code" || class == "test",
+            Scope::Code | Scope::Auto => class == "code" || class == "test",
             Scope::Tests => class == "test",
             Scope::Docs => class == "docs",
             Scope::All => true,
@@ -89,7 +107,7 @@ impl Scope {
     /// The task words of the query instruction a server's model is given for this scope (Qwen's code-task wording).
     pub fn instruction(self) -> &'static str {
         match self {
-            Scope::Code | Scope::All => {
+            Scope::Code | Scope::All | Scope::Auto => {
                 "Given a question about a codebase, retrieve the code that answers it"
             }
             Scope::Tests => "Given a question about a codebase, retrieve the tests that cover it",
@@ -129,6 +147,8 @@ pub struct Hit {
     pub routes: Vec<&'static str>,
     /// Its lines were found again in the file as it is now.
     pub reanchored: bool,
+    /// One of the docs hits of an answer of [`Scope::Auto`].
+    pub docs: bool,
 }
 
 /// What a part that took no part in an answer, or took part in a lesser form, is: a typed kind, never free text alone.
@@ -1193,10 +1213,13 @@ pub async fn search(
     qvec: Option<(&crate::cache::VectorCache, &[f32])>,
     now: &NowText,
 ) -> Result<Answer, StoreError> {
-    search_with(store, q, view, qvec, now, Arc::default()).await
+    let mut a = search_with(store, q, view, qvec, now, Arc::default()).await?;
+    a.hits = mix(a.hits, q.k.max(1) as usize, |h| h.docs);
+    Ok(a)
 }
 
-/// [`search`] over the store and EXTRA: the hidden paths' stored chunks are in no list, and the memory chunks rank by
+/// [`search`], with the two groups of [`Scope::Auto`] not yet cut together ([`mix`]: the caller narrows them first),
+/// over the store and EXTRA: the hidden paths' stored chunks are in no list, and the memory chunks rank by
 /// their vectors. A memory chunk's lines are of the text it was made from, so they are not looked for again.
 pub async fn search_with(
     store: &CodeStore,
@@ -1279,8 +1302,6 @@ pub async fn search_with(
                     metas.insert(*id, m);
                 }
             }
-            order.retain(|(id, ..)| metas.get(id).is_some_and(|m| scope.admits(&m.class)));
-            rest.retain(|(id, ..)| metas.get(id).is_some_and(|m| scope.admits(&m.class)));
             for (id, s, _) in &mut rest {
                 if metas
                     .get(id)
@@ -1289,62 +1310,74 @@ pub async fn search_with(
                     *s *= DEMOTE;
                 }
             }
-            // the chunks that hold the identifier as written: after the definitions, code before tests and generated
-            // files, each in the keyword ranking's order
-            if let Some((literal, fold, ids)) = &l.exact {
-                let mut exact: Vec<i64> = Vec::new();
-                for id in ids {
-                    if l.pinned.contains(id) || exact.contains(id) {
-                        continue;
-                    }
-                    if !metas.contains_key(id)
-                        && let Some(m) = meta(c, *id, view)?
-                    {
-                        metas.insert(*id, m);
-                    }
-                    if metas.get(id).is_some_and(|m| {
-                        let b = body(&m.embed_text);
-                        scope.admits(&m.class)
-                            && if *fold {
-                                b.to_lowercase().contains(literal.as_str())
-                            } else {
-                                b.contains(literal.as_str())
-                            }
-                    }) {
-                        exact.push(*id);
-                    }
-                }
-                exact.sort_by_key(|id| {
-                    let m = &metas[id];
-                    m.class == "test" || m.generated
-                });
-                rest.retain(|(id, ..)| !exact.contains(id));
-                for id in exact {
-                    routes.entry(id).or_default().insert(0, "exact");
-                    order.push((id, score.get(&id).copied().unwrap_or(0.0) + 0.5, true));
-                }
-            }
-            rest.sort_by(|a, b| {
-                b.1.total_cmp(&a.1).then_with(|| {
-                    let (ma, mb) = (&metas[&a.0], &metas[&b.0]);
-                    (&ma.path, ma.line_start).cmp(&(&mb.path, mb.line_start))
-                })
-            });
+            // the lists are read once; `Auto` cuts two groups out of them, so the docs take no place of a code hit
+            let groups = match scope {
+                Scope::Auto => vec![(Scope::Code, false), (Scope::Docs, true)],
+                one => vec![(one, false)],
+            };
             let mut hits = Vec::new();
             let mut texts = Vec::new();
-            for (id, s, _) in order.into_iter().chain(rest).take(k) {
-                let m = &metas[&id];
-                hits.push(Hit {
-                    path: m.path.clone(),
-                    line_start: m.line_start,
-                    line_end: m.line_end,
-                    symbol: m.symbol.clone(),
-                    score: s,
-                    preview: preview(&m.embed_text),
-                    routes: routes.remove(&id).unwrap_or_default(),
-                    reanchored: false,
+            for (scope, docs) in groups {
+                let (mut order, mut rest) = (order.clone(), rest.clone());
+                let mut routes = routes.clone();
+                order.retain(|(id, ..)| metas.get(id).is_some_and(|m| scope.admits(&m.class)));
+                rest.retain(|(id, ..)| metas.get(id).is_some_and(|m| scope.admits(&m.class)));
+                // the chunks that hold the identifier as written: after the definitions, code before tests and generated
+                // files, each in the keyword ranking's order
+                if let Some((literal, fold, ids)) = &l.exact {
+                    let mut exact: Vec<i64> = Vec::new();
+                    for id in ids {
+                        if l.pinned.contains(id) || exact.contains(id) {
+                            continue;
+                        }
+                        if !metas.contains_key(id)
+                            && let Some(m) = meta(c, *id, view)?
+                        {
+                            metas.insert(*id, m);
+                        }
+                        if metas.get(id).is_some_and(|m| {
+                            let b = body(&m.embed_text);
+                            scope.admits(&m.class)
+                                && if *fold {
+                                    b.to_lowercase().contains(literal.as_str())
+                                } else {
+                                    b.contains(literal.as_str())
+                                }
+                        }) {
+                            exact.push(*id);
+                        }
+                    }
+                    exact.sort_by_key(|id| {
+                        let m = &metas[id];
+                        m.class == "test" || m.generated
+                    });
+                    rest.retain(|(id, ..)| !exact.contains(id));
+                    for id in exact {
+                        routes.entry(id).or_default().insert(0, "exact");
+                        order.push((id, score.get(&id).copied().unwrap_or(0.0) + 0.5, true));
+                    }
+                }
+                rest.sort_by(|a, b| {
+                    b.1.total_cmp(&a.1).then_with(|| {
+                        let (ma, mb) = (&metas[&a.0], &metas[&b.0]);
+                        (&ma.path, ma.line_start).cmp(&(&mb.path, mb.line_start))
+                    })
                 });
-                texts.push(m.embed_text.clone());
+                for (id, s, _) in order.into_iter().chain(rest).take(k) {
+                    let m = &metas[&id];
+                    hits.push(Hit {
+                        path: m.path.clone(),
+                        line_start: m.line_start,
+                        line_end: m.line_end,
+                        symbol: m.symbol.clone(),
+                        score: s,
+                        preview: preview(&m.embed_text),
+                        routes: routes.remove(&id).unwrap_or_default(),
+                        reanchored: false,
+                        docs,
+                    });
+                    texts.push(m.embed_text.clone());
+                }
             }
             Ok((hits, texts))
         })

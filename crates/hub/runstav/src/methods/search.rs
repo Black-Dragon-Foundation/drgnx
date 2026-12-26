@@ -19,6 +19,8 @@ pub enum Scope {
     Tests,
     Docs,
     All,
+    /// The hits of `code`, then a few of `docs`, marked.
+    Auto,
 }
 
 /// How a query reads its text (Hrafn one-engine design §3, "The planner").
@@ -301,6 +303,9 @@ pub struct Hit {
     pub routes: Vec<String>,
     /// Its lines were found again in the file as it is now.
     pub reanchored: bool,
+    /// One of the docs hits of an `auto` answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub docs: bool,
     /// Where its text is from, when it is not the disk's: the lines are those of that text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<TextSource>,

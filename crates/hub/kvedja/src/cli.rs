@@ -54,7 +54,7 @@ pub const USAGE: &str = "usage: drgnx [FILE...]   (open the editor)\n\
     \x20      drgnx plugins install PATH [--replace] | list [--json] | remove NAME   (plugins; approve them in drgnx)\n\
     \x20      drgnx services restart NAME   (start a process of the hub again)\n\
     \x20      drgnx search index ROOT [--rebuild] [--now]   (build or rebuild a project's code index)\n\
-    \x20      drgnx search query ROOT QUESTION... [-k N] [--scope code|tests|docs|all] [--json]\n\
+    \x20      drgnx search query ROOT QUESTION... [-k N] [--scope code|tests|docs|all|auto] [--json]\n\
     \x20      drgnx search download MODEL [--consent-bytes N]   (without N: lists every file, the total and the command; with N: consent, and start it)\n\
     \x20      drgnx search model import MODEL FROM   (install a model from a folder on this machine: the air-gapped install)\n\
     \x20      drgnx search list [--json] | status [ROOT] [--json] | pause|resume|stop ROOT|--all | delete ROOT [--yes]\n\
