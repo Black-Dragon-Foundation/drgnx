@@ -101,6 +101,11 @@ impl BlockRef<'_> {
         let l = l.to_string();
         self.mods(|m| m.label = Some(l))
     }
+    /// What the block is to its host, which reads it with [`crate::Documents::tag`] and never from what the block shows.
+    pub fn tag(&mut self, t: &str) -> &mut Self {
+        let t = t.to_string();
+        self.mods(|m| m.tag = Some(t))
+    }
     pub fn gap(&mut self, g: Lp) -> &mut Self {
         self.mods(|m| m.gap = Some(g))
     }

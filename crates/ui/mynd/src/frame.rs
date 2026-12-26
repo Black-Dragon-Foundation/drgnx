@@ -255,6 +255,11 @@ impl Documents {
         self.lay.placed.get(&b).copied()
     }
 
+    /// What the document said block B is to its host ([`crate::BlockRef::tag`]).
+    pub fn tag(&self, b: BlockId) -> Option<&str> {
+        self.tree.get(b)?.mods.tag.as_deref()
+    }
+
     /// Every block under ROOT that the last frame placed, in document order, with its parent and its text: for a test of
     /// the geometry and for a scene's facts.
     pub fn boxes(&self, root: BlockId) -> Vec<BoxFact> {

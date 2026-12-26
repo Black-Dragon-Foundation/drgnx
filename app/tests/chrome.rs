@@ -455,6 +455,38 @@ fn a_tab_drag_drops_over_the_documents_hit() {
     .unwrap();
 }
 
+/// A dock that shows a view (the Explorer) is resized by its divider, as one that shows only its header.
+#[test]
+fn the_dock_with_a_view_in_it_is_resized_by_its_divider() {
+    saman::entry(|b| {
+        let mut app = shown(b, (1440, 900));
+        let _dir = open_project(b, &mut app);
+        next_frame(b, &mut app);
+        let left = app.cards(W)[0];
+        let y = f64::from(left.y.0 + left.h.0 / 2.0);
+        let x = f64::from(left.x.0 + left.w.0 + 3.0);
+        // the pointer goes down on the divider, moves 60 px to the right and comes up
+        let pointer = |x: f64, state: u32| skel::event::PointerEv {
+            x,
+            y,
+            button: 0x110,
+            state,
+        };
+        let down = skel::event::NHSHELL_BUTTON_PRESSED;
+        for ev in [
+            ShellEvent::PointerMotion(pointer(x, 0)),
+            ShellEvent::Button(pointer(x, down)),
+            ShellEvent::PointerMotion(pointer(x + 60.0, down)),
+            ShellEvent::Button(pointer(x + 60.0, 0)),
+        ] {
+            app.step(Record::new(ev, W, 0)).unwrap();
+        }
+        next_frame(b, &mut app);
+        let now = app.cards(W)[0];
+        assert!(now.w.0 > left.w.0 + 40.0, "{} then {}", left.w.0, now.w.0);
+    })
+    .unwrap();
+}
 /// A layout saved as text comes back through the one writer (an intent): the groups are the ones that were saved.
 #[test]
 fn a_persisted_layout_restores_through_the_one_writer() {

@@ -220,6 +220,9 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
             "group" => {
                 b.group(&s()?);
             }
+            "tag" => {
+                b.tag(&s()?);
+            }
             "focused" => {
                 if truthy(&v) {
                     b.focused();

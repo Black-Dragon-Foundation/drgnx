@@ -52,9 +52,9 @@ local function centre(ui, s, axis, v)
 end
 
 -- A dock's card: its header, then the view it shows (BODY: the name of a document, "" for none, read when the key changes;
--- the document host is `ui.embed`).
-local function dock(ui, header, width, focused, body, view)
-  local opts = { level = "raised", width = width, height = "fill" }
+-- the document host is `ui.embed`). SIDE says which region the card is, for the drag of its divider.
+local function dock(ui, side, header, width, focused, body, view)
+  local opts = { level = "raised", width = width, height = "fill", tag = side }
   if focused then opts.ring = "accent" end
   ui.card(opts, function(ui)
     if body then
@@ -87,7 +87,7 @@ ui.doc("window", function(ui, v)
       -- with no project (the start page) a dock with no view of its own is not shown: never a blank card
       ui.switch(function() return v.left and not (v.welcome and v.left_view == "") and v.left_width or 0 end, function(ui, w)
         if tonumber(w) > 0 then
-          dock(ui, ui.field(v, "left_header"), tonumber(w), ui.field(v, "left_focus"), function() return v.left_view .. "|" .. v.left_gen end)
+          dock(ui, "left", ui.field(v, "left_header"), tonumber(w), ui.field(v, "left_focus"), function() return v.left_view .. "|" .. v.left_gen end)
         end
       end)
       ui.switch(function() return v.tree_gen end, function(ui)
@@ -98,8 +98,8 @@ ui.doc("window", function(ui, v)
       end)
       ui.switch(function() return v.right and not v.welcome and (v.right_folded and 44 or v.right_width) or 0 end, function(ui, w)
         -- an unfolded Agent card says what there is, never a blank card
-        if tonumber(w) > 44 then dock(ui, ui.field(v, "right_header"), tonumber(w), ui.field(v, "right_focus"), nil, "agents")
-        elseif tonumber(w) > 0 then dock(ui, ui.field(v, "right_header"), tonumber(w), ui.field(v, "right_focus")) end
+        if tonumber(w) > 44 then dock(ui, "right", ui.field(v, "right_header"), tonumber(w), ui.field(v, "right_focus"), nil, "agents")
+        elseif tonumber(w) > 0 then dock(ui, "right", ui.field(v, "right_header"), tonumber(w), ui.field(v, "right_focus")) end
       end)
     end)
     ui.show(ui.field(v, "status"))

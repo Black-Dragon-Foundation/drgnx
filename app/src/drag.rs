@@ -87,7 +87,7 @@ impl App {
         Over { group, tab, zone }
     }
 
-    /// Where the cards of window OS are, in pointer px (the left and right docks by their header's object).
+    /// Where the cards of window OS are, in pointer px: a dock's card says which region it is (its tag).
     fn card_rects(&mut self, os: u64) -> Cards {
         let k = self.pointer_per_lp(os);
         let size = self.windows.get(&os).map_or((0, 0), |w| w.size);
@@ -102,24 +102,20 @@ impl App {
             return out;
         };
         let snap = self.workbench.snapshot(&mut self.engine);
-        let (left, right) = (
-            self.chrome.left().obj().erase(),
-            self.chrome.right().obj().erase(),
-        );
         let px = |v: Lp| (v.0 * k).round() as i32;
         for card in docs.find(root, "card") {
             let Some(p) = docs.placed(card) else { continue };
-            let Some(shown) = docs.children(card).into_iter().find_map(|c| docs.object(c)) else {
-                continue;
-            };
-            let id = if let Some(g) = shown.downcast::<Group>().and_then(|g| snap.group_id(g)) {
-                CardId::Group(GroupId(g))
-            } else if shown == left {
-                CardId::Region(Region::Left)
-            } else if shown == right {
-                CardId::Region(Region::Right)
-            } else {
-                continue;
+            let group = docs
+                .children(card)
+                .into_iter()
+                .find_map(|c| docs.object(c))
+                .and_then(|o| o.downcast::<Group>())
+                .and_then(|g| snap.group_id(g));
+            let id = match (docs.tag(card), group) {
+                (Some("left"), _) => CardId::Region(Region::Left),
+                (Some("right"), _) => CardId::Region(Region::Right),
+                (_, Some(g)) => CardId::Group(GroupId(g)),
+                _ => continue,
             };
             out.cards.push(Card {
                 key: id,

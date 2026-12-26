@@ -284,6 +284,8 @@ pub(crate) struct Mods {
     pub glyph: Option<f32>,
     /// A click on the block (or on what it holds) runs this command on this object, as a button does.
     pub press: Option<(bod::CommandId, Option<AnyObj>)>,
+    /// What the block is to its host ([`crate::Documents::tag`]): not what it shows.
+    pub tag: Option<String>,
 }
 
 /// One block.
