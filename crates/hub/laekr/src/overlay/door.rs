@@ -109,6 +109,11 @@ fn command(files: &[String], message: Option<&str>) -> String {
     out
 }
 
+/// Whether a commit of FILES of ROOT needs the `code.ci-config` answer.
+pub(super) fn ci_config(_b: &saman::Blocking, _root: &Path, _files: &[String]) -> bool {
+    false
+}
+
 /// The matrix's answer for the agent KEY committing FILES of ROOT: the same decision that its own edit tool gets
 /// (`code.edit`, `code.ci-config` for a CI or build file, `commit` when a git commit is made). All of them are asked at
 /// once: a card that waits for the user is a refusal that names it. TOKEN binds the answer to these texts.

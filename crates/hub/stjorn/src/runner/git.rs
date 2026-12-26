@@ -210,6 +210,7 @@ pub fn is_ci_or_build(p: &str) -> bool {
         || base.starts_with("Makefile")
         || base == "build.rs"
         || base.ends_with(".sh")
+        || vordr::jobs::holds_commands(p)
 }
 
 impl HubGit {

@@ -238,6 +238,54 @@ fn ci_workflow_change_is_a_card() {
     })
 }
 
+/// The files that hold the commands of the runners are CI or build files: the job pack and the project's presets.
+#[test]
+fn the_files_that_hold_the_runners_commands_are_ci_or_build() {
+    for p in [
+        vordr::jobs::FILE,
+        ".drgnx/presets/mine.toml",
+        ".drgnx/presets",
+        ".drgnx",
+    ] {
+        assert!(super::is_ci_or_build(p), "{p}");
+    }
+    for p in [
+        ".drgnx/notes.md",
+        ".drgnx/presets/deep/mine.toml",
+        "sub/.drgnx/jobs.toml",
+        "jobs.toml",
+    ] {
+        assert!(!super::is_ci_or_build(p), "{p}");
+    }
+}
+
+/// A tip that adds a preset of the runners asks the user at its merge.
+#[test]
+fn a_preset_of_the_runners_is_a_card_at_the_merge() {
+    saman::block_on_current(async move {
+        let e = env().await;
+        let dbdir = tempfile::tempdir().unwrap();
+        let db = store_at(dbdir.path().join("work.db")).await;
+        let (h, p) = shared(
+            &e,
+            TreeMode::Worktree,
+            Policy {
+                ci: Some((db.clone(), MatrixGate::default())),
+                ..Policy::default()
+            },
+            None,
+        );
+        let t = h
+            .task_worktree(&e.repo, "r1", "t1", &base(&e).await)
+            .await
+            .unwrap();
+        commit(&e, &t, ".drgnx/presets/mine.toml", "run = [\"x\"]\n").await;
+        accept_all(&h, &e, &t, &p.marks).await;
+        let g = h.merge_gate(&e.repo, &t).await.unwrap();
+        assert!(matches!(g, Gate::Ask(_)), "{g:?}");
+    })
+}
+
 /// A tip that edits the gates' policy (`test/affected.toml`, `test/frozen.toml`, `test/flaky.toml`) can't certify itself:
 /// its merge asks the user (`code.ci-config`), and the policy the gates read is the base's, whatever the tip says.
 #[test]
