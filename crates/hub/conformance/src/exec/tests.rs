@@ -80,7 +80,7 @@ fn a_retry_that_the_bound_cuts_says_why_it_tried_again() {
     saman::entry(|b| {
         let e = cut_row(
             b,
-            "{\"do\": \"run\", \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"test -e x && exec sleep 60; touch x; exit 3\"], \
+            "{\"do\": \"run\", \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"test -e x && exec tail -f /dev/null; touch x; exit 3\"], \
              \"retry_ms\": 60000, \"expect_code\": 0}",
         );
         assert!(
