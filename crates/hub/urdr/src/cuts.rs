@@ -45,7 +45,8 @@ struct Holder {
 
 impl Holder {
     /// The next try found R. Whether the holder is a reader outside this process.
-    fn is_outside(&mut self, r: &Report) -> bool {
+    fn is_outside(&mut self, tried: &Tried) -> bool {
+        let r = &tried.report;
         // fewer frames: the log began again, and nobody held it then
         let last = self.last.replace(r.log).filter(|last| *last <= r.log);
         // a read that began after the last try is on a state that has all frames of that try. With no commit since, all of
@@ -79,6 +80,14 @@ pub(crate) struct After {
     pub again: bool,
     /// The background work goes on from here, and the log is not cut.
     pub gave_up: bool,
+}
+
+/// What a try of the cut found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Tried {
+    pub report: Report,
+    /// A read or a write of this process ran during its last step, so it can be what kept the log from being cut.
+    pub ours: bool,
 }
 
 /// The state of the cut of one log.
@@ -125,10 +134,10 @@ impl Cuts {
         matches!(saman::lock(&self.state).cut, Cut::Holds { .. })
     }
 
-    /// A try of the cut ended with REPORT (none: an error of the disk or of SQLite). The log had SIZE bytes before it.
-    pub(crate) fn after(&self, size: u64, report: Option<&Report>) -> After {
+    /// A try of the cut ended with TRIED (none: an error of the disk or of SQLite). The log had SIZE bytes before it.
+    pub(crate) fn after(&self, size: u64, tried: Option<&Tried>) -> After {
         let mut s = saman::lock(&self.state);
-        let Some(r) = report else {
+        let Some(t) = tried else {
             // no event tells that a disk is well again
             *s = State {
                 tried: size,
@@ -140,14 +149,14 @@ impl Cuts {
             };
         };
         // a cut log has no frame
-        if r.log == 0 {
+        if t.report.log == 0 {
             *s = State::default();
             return After {
                 again: false,
                 gave_up: false,
             };
         }
-        let outside = s.holder.is_outside(r);
+        let outside = s.holder.is_outside(t);
         if let Cut::Holds { waits } = s.cut {
             if let Some(waits) = waits.checked_sub(1) {
                 s.cut = Cut::Holds { waits };
@@ -184,18 +193,25 @@ mod tests {
 
     const LIMIT: u64 = 64;
 
-    fn held(log: i64, done: i64) -> Report {
-        Report {
-            busy: true,
-            log,
-            done,
+    /// A try that did not cut the log, while nothing of this process ran.
+    fn held(log: i64, done: i64) -> Tried {
+        Tried {
+            report: Report {
+                busy: true,
+                log,
+                done,
+            },
+            ours: false,
         }
     }
 
-    const CUT: Report = Report {
-        busy: false,
-        log: 0,
-        done: 0,
+    const CUT: Tried = Tried {
+        report: Report {
+            busy: false,
+            log: 0,
+            done: 0,
+        },
+        ours: false,
     };
 
     /// CUTS after the tries of one cut that a reader outside held at 10 frames, with a log of SIZE bytes.
@@ -296,6 +312,28 @@ mod tests {
         );
         // the log began again
         assert_eq!(found(&[(50, 10), (20, 10), (20, 10)]), [false; 3]);
+    }
+
+    /// A try fails too when a write of this process runs, or a question that began after the copy. The numbers of the log
+    /// then stand still as with a reader outside, so what the store knows of its own work decides, not the numbers.
+    #[test]
+    fn work_of_this_process_during_a_try_is_no_holder_outside() {
+        let cuts = Cuts::new(LIMIT);
+        assert!(cuts.ask(64));
+        let ours = Tried {
+            ours: true,
+            ..held(20, 20)
+        };
+        for n in 1..=10 {
+            assert!(cuts.after(64, Some(&ours)).again, "try {n}");
+        }
+        // frames that a read of an older state keeps: no work of this process is on such a state any more
+        let old = Tried {
+            ours: true,
+            ..held(30, 10)
+        };
+        assert!(cuts.after(64, Some(&old)).again);
+        assert!(!cuts.after(64, Some(&old)).again);
     }
 
     /// An error of the disk ends the cut: nobody can say when the disk is well again, so the growth of the log asks.

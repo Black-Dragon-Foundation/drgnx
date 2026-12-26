@@ -13,7 +13,7 @@
 //! The last step of a cut holds the store's writes, so it waits only a moment ([`CUT_HOLD`]). When a question holds the log
 //! for longer, the cut is tried again as soon as the reads that ran have ended ([`crate::running`]).
 
-use crate::cuts::Cuts;
+use crate::cuts::{Cuts, Tried};
 use crate::{Connection, Error, Result};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -137,7 +137,11 @@ pub(crate) fn flush(conn: &Connection) -> rusqlite::Result<()> {
 /// no commit comes: it copies and flushes the small rest, and waits at most [`CUT_HOLD`] for the reads that began before all
 /// was copied. A read that begins after that uses the database file alone and holds nothing, so questions that overlap
 /// without an end do not stop a cut.
-fn cut(conn: &Connection, hold: &dyn Fn(At)) -> rusqlite::Result<Report> {
+fn cut(
+    conn: &Connection,
+    reads: &crate::running::Reads,
+    hold: &dyn Fn(At),
+) -> rusqlite::Result<Tried> {
     let mut copied = checkpoint(conn, Kind::Passive)?;
     for _ in 1..CUT_COPIES {
         if copied.done == copied.log {
@@ -148,10 +152,14 @@ fn cut(conn: &Connection, hold: &dyn Fn(At)) -> rusqlite::Result<Report> {
     // last, so that what the copies wrote is on the disk before the writes are held; an error ends the cut
     flush(conn)?;
     conn.busy_timeout(CUT_HOLD)?;
+    let quiet = reads.none_since();
     hold(At::Holds);
     let ran = checkpoint(conn, Kind::Truncate);
     conn.busy_timeout(crate::open::BUSY)?;
-    ran
+    Ok(Tried {
+        report: ran?,
+        ours: quiet.is_none() || reads.none_since() != quiet,
+    })
 }
 
 /// A checkpoint asked of the sync thread on TX, unless one is asked and not run yet (PENDING): never waited for.
@@ -242,10 +250,11 @@ impl Syncer {
                     }
                     Msg::Cut => {
                         let before = size();
-                        let ran = cut(&conn, &hold);
+                        let tried = cut(&conn, &reads, &hold);
                         hold(At::Ran);
                         // before the report: the store that it wakes finds the cut ended
-                        let after = state.after(before, ran.as_ref().ok());
+                        let after = state.after(before, tried.as_ref().ok());
+                        let ran = tried.map(|t| t.report);
                         if after.gave_up {
                             failed = failed.saturating_add(1);
                             if failed == 2 {
@@ -361,6 +370,7 @@ impl Syncer {
 mod tests {
     use super::{Kind, checkpoint, cut, flush};
     use crate::Connection;
+    use crate::running::Reads;
 
     /// The flush on SQLite's own handle, with commits going on at another connection: it answers, the other
     /// connection goes on, and the file opens again whole, with all rows.
@@ -417,7 +427,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         assert!(flush(&conn).is_err());
         assert!(
-            cut(&conn, &|_| {}).is_err(),
+            cut(&conn, &Reads::default(), &|_| {}).is_err(),
             "a cut flushes, and its error ends it"
         );
     }
@@ -445,9 +455,10 @@ mod tests {
             let conn = crate::open::open_maintenance(&path).unwrap();
             let left = checkpoint(&conn, Kind::Passive).unwrap();
             assert!(left.done < left.log && !left.busy, "{left:?}");
-            assert!(cut(&conn, &|_| {}).unwrap().busy);
+            let reads = Reads::default();
+            assert!(cut(&conn, &reads, &|_| {}).unwrap().report.busy);
             drop(old);
-            assert_eq!(cut(&conn, &|_| {}).unwrap().log, 0);
+            assert_eq!(cut(&conn, &reads, &|_| {}).unwrap().report.log, 0);
         })
         .unwrap();
     }
