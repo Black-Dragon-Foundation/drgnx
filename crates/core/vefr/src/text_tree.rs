@@ -844,6 +844,20 @@ mod tests {
     }
 
     #[test]
+    fn loaded_pages_take_small_inserts_without_a_split() {
+        let mut model = lines(20_000);
+        let mut tree = Tree::from_items(pages(&model));
+        let loaded = tree.iter_from(0).count();
+        for k in (1..20).rev() {
+            let at = floor(&model, k * model.len() / 20);
+            tree.replace(at..at, &[b'x'; 32], None);
+            model.splice(at..at, [b'x'; 32]);
+        }
+        assert_eq!(text(&tree, None), model);
+        assert_eq!(tree.iter_from(0).count(), loaded, "an insert cut a page");
+    }
+
+    #[test]
     fn pages_stay_full_under_random_typing() {
         let mut model = lines(20_000);
         let mut tree = Tree::from_items(pages(&model));
