@@ -42,6 +42,7 @@ fn cut_row(b: &saman::Blocking, bound_s: u64, steps: &str, up: PathBuf) -> Strin
     hub::row_ends_when(move || saman::entry(|b| eitri::fs::metadata(b, &up).is_ok()).unwrap());
     let e = r.scenario(b, &s).unwrap_err();
     r.end(b);
+    drop(r);
     assert!(perf.is_empty(), "a measure cut short records nothing");
     e
 }
