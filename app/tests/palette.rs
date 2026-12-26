@@ -313,13 +313,16 @@ fn open_folder_asks_the_desktops_chooser_once_and_opens_what_it_answers(b) {
     eitri::fs::create_dir_all(b, &target).unwrap();
     let target = eitri::fs::canonicalize(b, target).unwrap();
     let mut app = app_in(b, &rt, dir.path());
-    for _ in 0..2 {
-        key(&mut app, b, W, named(Named::F(1)));
-        type_keys(&mut app, b, W, "open folder");
-        key(&mut app, b, W, named(Named::Enter));
-    }
+    let ask = |app: &mut App| {
+        key(app, b, W, named(Named::F(1)));
+        type_keys(app, b, W, "open folder");
+        key(app, b, W, named(Named::Enter));
+    };
+    ask(&mut app);
+    // the run loop takes the request after each turn, so the second ask comes after it was taken
     let request = app.take_chooser().expect("the chooser is asked");
     assert_eq!(request.ask, skel::dialog::Ask::Folder);
+    ask(&mut app);
     // the second ask came while the first one was open: no second dialog
     assert!(app.take_chooser().is_none());
     request.answer(skel::dialog::Answer::Chosen(target.clone()));
