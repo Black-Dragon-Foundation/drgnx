@@ -207,8 +207,12 @@ pub(super) fn dry(
     Ok(Some(words.collect()))
 }
 
-/// The image of a container job whose `start` names IMAGE, or the refusal of a job that has none.
-pub(super) fn image(image: Option<&str>, _own: &podman::ImageRef) -> villa::Result<String> {
+/// The image of a container job: the image artifact that is its toolchain (OWN names one by its id), else the image that
+/// its `start` names, or the refusal of a job that has none.
+pub(super) fn image(image: Option<&str>, own: &podman::ImageRef) -> villa::Result<String> {
+    if let podman::ImageRef::Id { id, .. } = own {
+        return Ok(id.clone());
+    }
     image
         .map(str::to_string)
         .ok_or_else(|| villa::Error::invalid("a runner job is a container job: it needs an image"))
