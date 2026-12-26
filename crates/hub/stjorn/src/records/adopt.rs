@@ -233,8 +233,17 @@ impl Run<'_> {
                     return Ok(());
                 }
             };
-            if let Some(why) = taken(&seen, claimed).or_else(|| structure::kept_out(&seen)) {
+            if let Some(why) = taken(&seen, claimed) {
                 report.problems.push(whole(path, why));
+                return Ok(());
+            }
+            if let Some(why) = structure::kept_out(&seen) {
+                // the write's own refusal says more, as for a forgotten memory: it is asked first and keeps nothing
+                let own = super::memories::adopt_file(lane, db, root, path, row_kind, &text, false);
+                report.problems.push(match own.await {
+                    Ok(_) => whole(path, why),
+                    Err(e) => left_out(path, e)?,
+                });
                 return Ok(());
             }
             let not_kept = super::memories::not_kept(row_kind, &text);

@@ -576,10 +576,21 @@ fn a_record_newer_than_the_plan_file_is_not_overwritten() {
         let f = fixed().await;
         let p = imported(&f).await;
         backdate(&p).await;
-        set_status(&f, &p, "2", "done").await;
+        // a title, which the run writes; a task's status is its writer's and no run writes it
+        set_field(
+            &f,
+            &p,
+            "2",
+            Changes {
+                title: Some(Some("renamed".to_owned())),
+                ..Default::default()
+            },
+        )
+        .await;
         let id = task_id(&f, &p, "2").await;
         left_alone(&f, &p, SMALL, &id, "newer").await;
-        assert_eq!(status(&f, &p, "2").await, "done");
+        let title = one(&f, "select title from entity where id = ?1", vec![id]).await;
+        assert_eq!(title, "renamed");
     })
 }
 

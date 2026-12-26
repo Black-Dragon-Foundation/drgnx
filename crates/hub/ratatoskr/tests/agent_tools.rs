@@ -352,7 +352,8 @@ fn an_agent_finds_changes_and_commits_five_places_in_five_calls() {
         let plain = plain(&files);
         let figures = format!("ours {ours:?}; plain {plain:?}");
         assert_eq!((ours.calls, plain.calls), (5, 9), "{figures}");
-        assert!(ours.answered < 2000, "{figures}");
+        // each place that an answer shows carries its handle with the window of its lines
+        assert!(ours.answered < 2300, "{figures}");
         assert!(
             (ours.sent + ours.answered) * 2 < plain.sent + plain.answered,
             "{figures}"
@@ -441,7 +442,8 @@ fn a_replace_renames_five_places_in_four_calls_and_leaves_the_decoy() {
             })
             .collect();
         for (place, shown) in wanted.iter().zip(&shown) {
-            assert_eq!(shown.len(), place.len() + 7, "{shown}");
+            // `@`, the hash of the line, and the window: `.`, its size, `.` and 16 characters
+            assert_eq!(shown.len(), place.len() + 26, "{shown}");
         }
         let replaced = agent.ask(
             b,
@@ -498,8 +500,8 @@ fn a_replace_renames_five_places_in_four_calls_and_leaves_the_decoy() {
 
         let figures = format!("ours {ours:?}; sed {sed:?}");
         assert_eq!((ours.calls, sed.calls), (4, 5), "{figures}");
-        // measured: ours 422 bytes sent and 1205 answered, of which the line hashes are 35 and 42 (7 for each place and
-        // each hit); sed 277 sent and 1922 answered. The shell changed the comment too, and only its diff showed it.
+        // ours carries a handle of 26 characters for each place and each hit; the shell changed the comment too, and only
+        // its diff showed it
         assert!(ours.answered < sed.answered, "{figures}");
         assert!(
             ours.sent + ours.answered < sed.sent + sed.answered,

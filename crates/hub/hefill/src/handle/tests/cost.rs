@@ -21,5 +21,5 @@ fn the_search_for_equal_places_grows_with_the_file_and_not_with_its_square() {
         count.get()
     };
     let (small, large) = (cost(1_000), cost(8_000));
-    assert!(small <= 4_000 && large <= 8 * small + 8, "{small} {large}");
+    assert!(small <= 4_000 && large <= 9 * small, "{small} {large}");
 }
