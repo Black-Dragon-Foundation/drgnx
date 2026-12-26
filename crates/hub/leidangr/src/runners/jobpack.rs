@@ -15,6 +15,8 @@ use forseti::{ArtifactKey, Canon, KeyInputs, Role};
 use hofr::ManifestEntry;
 use vordr::jobs::{self, JobPack};
 
+use super::netid;
+
 /// Where the texts of a pack are read from: the frozen tree, the base commit and the overlay folder.
 pub trait Source {
     /// `.drgnx/jobs.toml` of the frozen tree (the author's), or none when the tree has none.
@@ -26,6 +28,9 @@ pub trait Source {
     /// The project's own presets, `(name, text)` for every `.drgnx/presets/NAME.toml`: the frozen tree's for an author,
     /// the base commit's for a gate (as the pack itself is read), sorted by name.
     fn presets(&self, role: Role) -> villa::Result<Vec<(String, String)>>;
+    /// The files of the base commit, for the base's identity of a networked entry ([`netid::NoFiles`] for a source that
+    /// reads no commit).
+    fn base_files(&self) -> &dyn netid::Files;
 }
 
 /// The pack a job of ROLE runs under, and the names of the entries that came from the overlay.
@@ -33,19 +38,9 @@ pub trait Source {
 pub struct Found {
     pub pack: JobPack,
     pub from_overlay: BTreeSet<String>,
-    /// An author's pack: the base commit's [`net_hash`] of each entry that has `hosts`, by name; a gate's is empty (its
-    /// pack is the base's). An author's networked entry that the base has not, or has changed, waits for the user.
+    /// The identity ([`netid::net_hash`]) that each entry with `hosts` has in the base commit's pack over the base commit's
+    /// files, by name. A networked entry that the base has not, or that is another one in the branch, waits for the user.
     pub base_net: BTreeMap<String, String>,
-}
-
-/// The identity of a networked entry NAME of PACK: the full SHA-256 (64 hex digits) of its resolved form (command or
-/// steps, `env`, toolchain, `hosts`, and the rest of what it says). None for an entry with no `hosts`.
-pub fn net_hash(pack: &JobPack, name: &str) -> Option<String> {
-    if pack.entry(name)?.hosts.is_empty() {
-        return None;
-    }
-    let canon = pack.resolve(name).ok()?;
-    Some(super::unitcache::entry_hash(&canon))
 }
 
 /// The pack for ROLE from SRC: none when the repo has no pack file (and no overlay).
@@ -88,17 +83,6 @@ pub fn discover(b: &saman::Blocking, role: Role, src: &dyn Source) -> villa::Res
     let Some(mut found) = found else {
         return Ok(None);
     };
-    // an author's networked entries are compared with the base's: a base that cannot be read has none, so an author's
-    // networked entry then waits for the user (it fails closed)
-    if role == Role::Author
-        && let Some(gate) = discover(b, Role::Gate, src).ok().flatten()
-    {
-        for e in found.pack.stages.iter().chain(&found.pack.artifacts) {
-            if let Some(h) = net_hash(&gate.pack, &e.name) {
-                found.base_net.insert(e.name.clone(), h);
-            }
-        }
-    }
     for (name, text) in src.presets(role)? {
         let file = format!(".drgnx/presets/{name}.toml");
         let preset =
@@ -106,6 +90,23 @@ pub fn discover(b: &saman::Blocking, role: Role, src: &dyn Source) -> villa::Res
         found.pack.notes.extend(preset.notes.iter().cloned());
         found.pack.presets.push(preset);
     }
+    // each networked entry is compared with the base's, over the base's files: the base's pack is a gate's own. A base that
+    // cannot be read has none, so an author's networked entry then waits for the user (it fails closed)
+    found.base_net = match role {
+        Role::Gate => {
+            let entries = found.pack.stages.iter().chain(&found.pack.artifacts);
+            entries
+                .filter_map(|e| {
+                    let id = netid::net_hash(b, &found.pack, &e.name, src.base_files())?;
+                    Some((e.name.clone(), id))
+                })
+                .collect()
+        }
+        Role::Author => {
+            let gate = discover(b, Role::Gate, src).ok().flatten();
+            gate.map(|g| g.base_net).unwrap_or_default()
+        }
+    };
     for n in &found.pack.notes {
         tracing::warn!("the project file: {n}");
     }
@@ -553,6 +554,9 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
         fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
             Ok(vec![])
         }
+        fn base_files(&self) -> &dyn netid::Files {
+            &netid::NoFiles
+        }
     }
 
     /// A source whose presets are given: the tree's (an author's) and the base's (a gate's).
@@ -577,6 +581,9 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
                 Role::Author => self.tree.clone(),
                 Role::Gate => self.base.clone(),
             })
+        }
+        fn base_files(&self) -> &dyn netid::Files {
+            self.pack.base_files()
         }
     }
 

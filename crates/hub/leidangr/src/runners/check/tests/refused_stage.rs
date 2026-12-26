@@ -23,6 +23,9 @@ impl Source for Files {
     fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
         Ok(self.presets.clone())
     }
+    fn base_files(&self) -> &dyn crate::runners::netid::Files {
+        &NoFiles
+    }
 }
 
 /// The words of the refusal of a check of WORD over FILES, by ROLE; none: the check is planned.

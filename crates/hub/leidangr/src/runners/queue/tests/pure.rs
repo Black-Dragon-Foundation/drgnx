@@ -1647,7 +1647,7 @@ fn a_finished_checks_stages_name_their_log_and_their_end() {
 
 /// A job of stage `lint` of project `drgnx` that declares HOSTS; its identity is `hash` (64 hex digits of C), the base's
 /// is `base`.
-fn networked(hosts: &[&str], c: char, base: Option<char>) -> Submit {
+pub(super) fn networked(hosts: &[&str], c: char, base: Option<char>) -> Submit {
     let mut s = job("x1", Priority::P3, 64);
     s.spec.project = ProjectId::from("drgnx");
     s.spec.name = "lint".into();

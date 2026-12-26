@@ -37,6 +37,7 @@ mod log_copy;
 mod lost_rows;
 mod machine_block;
 mod model;
+mod net_scripts;
 mod net_view;
 mod never_hold;
 mod old_protocol;
@@ -63,9 +64,9 @@ mod short_listing;
 mod sizing;
 mod stage_image;
 mod state_hold;
-mod unread_job;
 mod unit_jobs;
 use unit_jobs::*;
+mod unread_job;
 mod writer;
 
 use super::super::transport::{Channel, Channels, LinkError, Login, Transport};

@@ -2,6 +2,7 @@
 //! ([`forseti::AllowNeed`]) with the command that adds it.
 
 use super::*;
+use crate::runners::netid;
 
 /// What PROJECT's CLASS list in ALLOW lacks: VALUE, said by TEXT, and that the list cannot be read when it is so.
 fn need(
@@ -27,16 +28,16 @@ pub fn host_value(spec: &JobSpec) -> String {
 }
 
 /// What a project's `net` allow-list holds for the networked entry of SPEC when the entry is new or changed from the
-/// base's: `NAME@HASH`, the name of the stage (or of the artifact, for a fetch build) and the full SHA-256 (64 hex
-/// digits) of the entry as it is now ([`forseti::Derived::net_hash`]), so a changed entry is not the one the user
-/// allowed.
+/// base's: `NAME@HASH` ([`netid::value`] of [`forseti::Derived::net_hash`]), so neither a changed entry nor a changed script
+/// of it is the one the user allowed.
 pub fn net_value(spec: &JobSpec) -> String {
-    let name = spec
-        .derived
-        .build
-        .as_ref()
-        .map_or(spec.name.as_str(), |b| b.name.as_str());
-    super::super::allow::entry_value(name, &spec.derived.net_hash)
+    netid::value(entry_of(spec), &spec.derived.net_hash)
+}
+
+/// The name of the pack's entry that SPEC runs: its stage, or its artifact for a build.
+fn entry_of(spec: &JobSpec) -> &str {
+    let build = spec.derived.build.as_ref();
+    build.map_or(spec.name.as_str(), |b| b.name.as_str())
 }
 
 /// The entries (one each) for what a networked job's project has not allowed: each host of the job that no entry of
@@ -64,11 +65,14 @@ fn net_wait(allow: &super::super::allow::Allow, spec: &JobSpec) -> Vec<forseti::
     if !d.net_hash.is_empty() && d.net_base.as_deref() != Some(d.net_hash.as_str()) {
         let value = net_value(spec);
         if !allow.allowed(project, "net", &value) {
+            let name = entry_of(spec);
+            let last = allow.entry_allowed(project, name);
             needs.push(need(
                 &value,
                 format!(
-                    "its entry `{}` is new or changed from the base's: `ratatoskr jobs allow {project} net {value}`",
-                    spec.derived.build.as_ref().map_or(spec.name.as_str(), |b| b.name.as_str())
+                    "its entry `{name}` {}; it reaches {}: `ratatoskr jobs allow {project} net {value}`",
+                    netid::says(&d.net_hash, d.net_base.as_deref(), last),
+                    d.hosts.join(", "),
                 ),
             ));
         }

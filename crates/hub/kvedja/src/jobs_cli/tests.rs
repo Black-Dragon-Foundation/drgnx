@@ -1773,6 +1773,9 @@ fn pack_show_marks_overlay_replacements() {
             fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
                 Ok(vec![])
             }
+            fn base_files(&self) -> &dyn leidangr::runners::netid::Files {
+                &leidangr::runners::netid::NoFiles
+            }
         }
         let overlay = r#"jobs = 1
 project = "hello"
