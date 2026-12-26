@@ -4,8 +4,8 @@
 //! (`sleipnir::serve::Hand`), the control plane's work meter (`saman::plane::spend`) and the wall-clock jump
 //! (`stund::Manual::jump_wall`). The world (`world.rs`), the ops (`ops.rs`) and the invariants (`inv.rs`: I1 reasons, I2
 //! runners at the end, I3 stops, I4 a second restart of a `serve` or of the hub changes nothing, I5 the strict control
-//! plane, I6 no job left frozen, I7 no detached job that nothing will end, I8 no attempt beside one of the same job that
-//! its runner was told to stop); each case is a fresh world, random ops, then the calm suffix.
+//! plane, I6 no job left frozen, I7 no detached job that nothing will end, I8 no two attempts of a job that live on one
+//! runner); each case is a fresh world, random ops, then the calm suffix.
 //! test-pattern: [D] model: real queue owner and real `serve`s on the fake platform, the network, the calls and the clock
 //! driven by the test (no sleeps, no threads of its own); `proptest` over the op lists.
 
@@ -33,13 +33,13 @@ fn run(ops: &[Op]) -> Vec<String> {
             o.apply(b, &mut w);
             inv::reasons(&w);
             inv::detached_are_held(&w);
-            inv::one_attempt_there(&w);
+            inv::one_attempt_there(b, &w);
         }
         w.trace.push("calm".into());
         w.calm(b, CALM_S);
         inv::reasons(&w);
         inv::detached_are_held(&w);
-        inv::one_attempt_there(&w);
+        inv::one_attempt_there(b, &w);
         inv::stopped(&w);
         inv::runners_end(&w);
         inv::none_frozen(&w);
@@ -88,6 +88,26 @@ fn model_runs_a_job_to_its_end() {
         "job x0 did not run to its end:\n{}",
         trace.join("\n")
     );
+}
+
+// [D] model: a runner is away for longer than its grace while it runs a job, and it is the only machine: when it comes back,
+// its own records never hold two attempts of the job that live, and the job runs again there after the first one ended
+#[test]
+fn case_a_runner_that_was_away_ends_the_old_attempt_before_it_gets_the_next() {
+    let trace = run(&[
+        Op::Cut(1),
+        Op::Submit { mem: 512 },
+        Op::Settle,
+        Op::Away(0),
+        Op::Settle,
+    ]);
+    for want in ["r1 <- cancel", "unit x0.2 passes"] {
+        assert!(
+            trace.iter().any(|l| l.contains(want)),
+            "{want} is not in the trace:\n{}",
+            trace.join("\n")
+        );
+    }
 }
 
 // [D] model (prevention D, the determinism check): one op list run twice gives the same trace, frame by frame, so a

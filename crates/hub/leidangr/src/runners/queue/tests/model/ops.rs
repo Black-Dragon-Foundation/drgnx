@@ -40,7 +40,14 @@ pub enum Op {
     UnitDies { r: usize, nth: usize },
     /// The user starts the Nth job submitted again on runner R, which can be the runner that has it now.
     Again { n: usize, r: usize },
+    /// Runner R is away for longer than its grace: its link is cut, the time passes, its link is dialled. Its units run on.
+    Away(usize),
+    /// The network and the calls go on until nothing moves: no clock move and no end of a unit.
+    Settle,
 }
+
+/// How long [`Op::Away`] takes, seconds: more than the grace of the world's runners (600 s).
+const AWAY_S: u64 = 610;
 
 /// One op, weighted toward the network and the calls (they make the orders a live system can take).
 pub fn op() -> impl Strategy<Value = Op> {
@@ -54,6 +61,8 @@ pub fn op() -> impl Strategy<Value = Op> {
         1 => (0usize..2, 0usize..3).prop_map(|(r, nth)| Op::RefuseCall { r, nth }),
         1 => (1u64..60).prop_map(Op::Advance),
         1 => (0usize..2).prop_map(Op::ServeRestart),
+        1 => (0usize..2).prop_map(Op::Away),
+        1 => Just(Op::Settle),
     ]
 }
 
@@ -68,6 +77,7 @@ pub fn restart_op() -> impl Strategy<Value = Op> {
         3 => (0usize..2).prop_map(Op::ServeRestart),
         2 => Just(Op::HubRestart),
         1 => (0usize..2).prop_map(Op::Cut),
+        1 => (0usize..2).prop_map(Op::Away),
         1 => unit_op(),
     ]
 }
@@ -130,6 +140,14 @@ impl Op {
                 w.cut(b, r);
                 w.rest();
             }
+            Op::Away(r) => {
+                w.cut(b, r);
+                w.rest();
+                w.advance(b, AWAY_S);
+                w.dial(b, r, false);
+                w.rest();
+            }
+            Op::Settle => w.drain(b),
             Op::Dial(r) => {
                 if w.runners[r].wire.is_none() {
                     w.dial(b, r, false);

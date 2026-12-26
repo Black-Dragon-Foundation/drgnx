@@ -178,6 +178,52 @@ fn a_restart_of_the_hub_waits_only_for_what_is_left() {
     }
 }
 
+// [D] a job with no rows went back to the queue when r1's grace ended, and r1 comes back with the attempt still running: it
+// is told to stop it, and it waits for that end before it gets the job again. Another machine takes the job at once
+#[test]
+fn a_runner_that_comes_back_after_its_grace_ends_the_old_attempt_first() {
+    const BACK: u64 = 720;
+    for other in [false, true] {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let (q, _rx) = test_queue(b, dir.path(), None, true);
+                let (_heard, _answer) = up_heard(&q, "r1", &[], 100);
+                q.submit_on_owner(job("x1", Priority::P3, 64), 100);
+                let first = runs_on(&q, "r1", 100);
+                lost(&q, "r1", 110);
+                q.tick(710);
+                q.settle(b);
+                let (mut heard, _answer) = up_heard(&q, "r1", &[&first], BACK);
+                let _r2 = other.then(|| up_heard(&q, "r2", &[], BACK));
+                let at = open(&q, BACK + 1);
+                if other {
+                    assert_eq!(at, Some((2, "r2".into())));
+                    return;
+                }
+                assert_eq!(at, None, "beside attempt 1");
+                assert_eq!(
+                    waits_for_r1(&q),
+                    Some(WaitReason::LastAttempt {
+                        attempt: 1,
+                        until: BACK + LAST_ATTEMPT_WAIT_S
+                    })
+                );
+                let sent = told(b, &q, "r1", &mut heard, 1).await;
+                assert!(sent.contains(&"cancel".to_string()), "{sent:?}");
+                let f = Frame::Finished {
+                    r: first,
+                    result: json!({ "verdict": "Cancelled" }),
+                };
+                frame(&q, "r1", f, BACK + 5);
+                settle_room(&q, "r1", 8000, BACK + 6);
+                assert_eq!(open(&q, BACK + 6), Some((2, "r1".into())));
+            })
+        })
+        .unwrap();
+    }
+}
+
 // [D] what the runner still sends of the stopped attempt's log goes to that attempt's own file: the next attempt's log
 // begins with its own bytes
 #[test]

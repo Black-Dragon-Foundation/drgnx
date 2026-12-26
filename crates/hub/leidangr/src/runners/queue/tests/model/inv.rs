@@ -67,22 +67,24 @@ pub fn stopped(w: &World) {
     }
 }
 
-/// I8 (after every step): no runner has an attempt of a job while it was told to stop another one of it and has not said
-/// that it ended.
-pub fn one_attempt_there(w: &World) {
-    let two = w.q.core(|st| -> Vec<String> {
-        st.attempts
-            .attempts()
-            .filter(|(_, a)| a.state.open())
-            .filter(|((job, _), a)| st.attempts.stopping_on(job, &a.runner).is_some())
-            .map(|((job, n), a)| format!("{job}.{n} on {}", a.runner))
-            .collect()
-    });
-    assert!(
-        two.is_empty(),
-        "I8: beside an attempt that was told to stop: {two:?}\n{}",
-        w.trace.join("\n")
-    );
+/// I8 (after every step): no runner has two attempts of a job that have not ended, by the runner's own records. The one
+/// exception: the hub offered the next one after its whole wait for the end of the stopped one ([`World::let_go`]).
+pub fn one_attempt_there(b: &saman::Blocking, w: &World) {
+    for (i, r) in w.runners.iter().enumerate() {
+        for (job, ns) in w.live(b, i) {
+            let newest = ns.last().copied();
+            let beside: Vec<u32> = ns
+                .into_iter()
+                .filter(|n| Some(*n) != newest && !w.let_go.contains(&(r.name, job.clone(), *n)))
+                .collect();
+            assert!(
+                beside.is_empty(),
+                "I8: {} has the attempts {beside:?} of {job} beside {newest:?}\n{}",
+                r.name,
+                w.trace.join("\n")
+            );
+        }
+    }
 }
 
 /// I2 (at the end of the calm suffix, every runner dialled and the network drained): each runner is in rotation, or out

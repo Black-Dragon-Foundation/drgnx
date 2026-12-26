@@ -667,6 +667,59 @@ fn a_returned_file_whose_link_was_lost_in_the_middle_is_whole_after_the_next_lin
     .unwrap();
 }
 
+// [D] tmpfs: a piece that the old link sent is still in the hub's queue when the runner's new link is up: the new link gets
+// no credit for it, and the piece does not spoil the file that the new link sends from its start
+#[test]
+fn a_returned_piece_of_a_replaced_link_gives_the_new_link_no_credit() {
+    use sha2::Digest;
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let _tree = patching(&q, b, dir.path());
+            let r = current(&q, "w1");
+            admitted(&q, "r1", &r, 256, 101);
+            sync_done(&q, "r1", &r, 101);
+            started(&q, "r1", &r, 101);
+            let whole: Vec<u8> = (0..200u32).map(|i| i as u8).collect();
+            let sha256 = Sha256(sha2::Sha256::digest(&whole).into());
+            let send = |link: u64, from: usize, len: usize| {
+                let frame = Frame::Returned {
+                    r: r.clone(),
+                    what: "outputs".into(),
+                    offset: from as u64,
+                    total: whole.len() as u64,
+                    sha256,
+                    left: vec![],
+                    kept: false,
+                    bytes: whole[from..from + len].to_vec(),
+                };
+                let runner = "r1".to_string();
+                q.on_link(
+                    LinkEvent::Frame {
+                        runner,
+                        link,
+                        frame,
+                    },
+                    107,
+                );
+            };
+            let old = link_of(&q, "r1");
+            lost(&q, "r1", 104);
+            let (mut lines, _answer) = super::late_cancel::up_heard(&q, "r1", &[&r], 106);
+            let new = link_of(&q, "r1");
+            assert_ne!(old, new);
+            send(new, 0, 100);
+            send(old, 0, 70);
+            send(new, 100, 100);
+            assert_eq!(credit(&q, &mut lines, 9001).await, [100, 100]);
+            let file = super::super::returned_file(&dir.path().join("w1"), "outputs", "");
+            assert_eq!(eitri::fs::read(b, file).ok(), Some(whole));
+        })
+    })
+    .unwrap();
+}
+
 // [D] tmpfs: an attempt that its runner shed goes back to the queue, so nothing it returned is written in the worktree. The
 // next attempt's patch then meets the files it was made from, and all of it is applied.
 #[test]

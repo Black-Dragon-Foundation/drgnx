@@ -149,6 +149,161 @@ fn a_read_that_does_not_end_holds_no_job() {
     .unwrap();
 }
 
+/// The text of FILE in x1's folder.
+fn text(b: &saman::Blocking, dir: &std::path::Path, file: &str) -> Option<String> {
+    eitri::fs::read_to_string(b, dir.join("x1").join(file)).ok()
+}
+
+/// The queue over the store in DIR as a hub that starts again at NOW has it, with the end that its links tell.
+async fn started_again(
+    b: &saman::Blocking,
+    dir: &std::path::Path,
+    now: u64,
+) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
+    let (q, rx) = test_queue_unrestored(b, dir, None, true);
+    q.sync_clock(now);
+    let alive = ["xbusy".to_string()].into_iter().collect();
+    q.restore_owned(Kept::default(), alive)
+        .await
+        .expect("the restore");
+    q.settle(b);
+    (q, rx)
+}
+
+// [D] the read of attempt 1's log does not end in its time, so the work that puts that log aside waits behind it: no byte
+// of attempt 2 comes into attempt 1's log. The job waits in the queue with its reason, and starts when the log is aside
+#[test]
+fn the_next_attempt_never_writes_into_the_log_that_is_not_aside_yet() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            lost_with(b, &q, true, "ok 1 - t1\n");
+            let (_h2, _a2) = up_heard(&q, "r2", &[], GRACE - 5);
+            let open = |q: &Queue| {
+                q.core(|st| {
+                    st.attempts
+                        .current("x1")
+                        .is_some_and(|(n, a)| n == 2 && a.state.open())
+                })
+            };
+            let go = hold_files(&q);
+            pass(&q, GRACE);
+            pass(&q, GRACE + READ_WAIT_S);
+            pass(&q, GRACE + READ_WAIT_S + 1);
+            let (early, waits) = (open(&q), phase(&q));
+            if early {
+                logs(b, &q, "r2", &current(&q, "x1"), "second\n");
+            }
+            go.send(()).unwrap();
+            q.settle(b);
+            if !early {
+                q.tick(GRACE + READ_WAIT_S + 2);
+                assert!(open(&q), "after the log is aside: {:?}", phase(&q));
+                logs(b, &q, "r2", &current(&q, "x1"), "second\n");
+            }
+            let logs = ["log.1", "log"].map(|f| text(b, dir.path(), f));
+            assert_eq!(
+                logs.each_ref().map(Option::as_deref),
+                [Some("ok 1 - t1\n"), Some("second\n")]
+            );
+            let Phase::Ready {
+                why: jb::Why::Machines(each),
+                ..
+            } = &waits
+            else {
+                panic!("x1 while the log is not aside: {waits:?}");
+            };
+            let said: Vec<String> = each.iter().map(|r| wait_text(&r.reason)).collect();
+            assert!(
+                said.iter()
+                    .any(|w| w.contains("the log of its last attempt")),
+                "{said:?}"
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] the hub was killed between the write that sent the job back and the file work that puts the log aside: the next hub
+// does that work before it gives the job out
+#[test]
+fn a_restart_puts_the_log_aside_that_the_last_hub_did_not() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            {
+                let (q, _rx) = test_queue(b, dir.path(), None, true);
+                lost_with(b, &q, true, "ok 1 - t1\n");
+                q.tick(GRACE);
+                q.settle(b);
+                assert!(phase(&q).queued(), "{:?}", phase(&q));
+                assert!(q.end(b).is_some(), "the queue gave its file's end");
+            }
+            let at = dir.path().join("x1");
+            eitri::fs::rename(b, at.join("log.1"), at.join("log")).unwrap();
+            let (q, _rx) = started_again(b, dir.path(), GRACE + 1).await;
+            let (_h2, _a2) = up_heard(&q, "r2", &[], GRACE + 2);
+            let second = runs_on(&q, "r2", GRACE + 3);
+            assert_eq!(second.attempt, 2);
+            logs(b, &q, "r2", &second, "second\n");
+            let logs = ["log.1", "log"].map(|f| text(b, dir.path(), f));
+            assert_eq!(
+                logs.each_ref().map(Option::as_deref),
+                [Some("ok 1 - t1\n"), Some("second\n")]
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] the hub stopped after a stop of the user that came while the log was read: the store has the job stopping and its
+// attempt `requeued`. The next hub never gives the job out again: it ends cancelled when the wait of the stop is over, and
+// a runner that still has the attempt is told to stop it
+#[test]
+fn a_restart_after_a_stop_while_the_log_is_read_ends_the_job_cancelled() {
+    for listed in [true, false] {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let first = {
+                    let (q, _rx) = test_queue(b, dir.path(), None, true);
+                    let first = lost_with(b, &q, true, "ok 1 - t1\n");
+                    let stopped = q.stop_on_owner("x1", "you", GRACE - 1);
+                    assert!(stopped.is_ok(), "{stopped:?}");
+                    q.settle(b);
+                    assert!(q.end(b).is_some(), "the queue gave its file's end");
+                    first
+                };
+                {
+                    let c = urdr::open_scratch(&dir.path().join("jobs.db")).unwrap();
+                    let changed = c.execute(
+                        "update attempt set body = json_set(body, '$.state', json_object('state', 'requeued')) \
+                         where job = 'x1'",
+                        [],
+                    );
+                    assert_eq!(changed.unwrap(), 1, "the attempt's row");
+                }
+                let (q, _rx) = started_again(b, dir.path(), GRACE + 1).await;
+                let holds: Vec<&JobRef> = listed.then_some(&first).into_iter().collect();
+                let (mut heard, _answer) = up_heard(&q, "r1", &holds, GRACE + 2);
+                let stops: Vec<Value> =
+                    super::disk_pins::frames_heard(&q, "r1", &mut heard, 1, "cancel").await;
+                assert_eq!(stops.len(), usize::from(listed), "{stops:?}");
+                q.tick(GRACE + jb::STOP_WAIT_S + 2);
+                q.settle(b);
+                let end = kept_phase(&q).await;
+                assert!(
+                    end.ended()
+                        .is_some_and(|e| e.verdict == forseti::Verdict::Cancelled),
+                    "listed {listed}: {end:?}"
+                );
+            })
+        })
+        .unwrap();
+    }
+}
+
 // [D] a stop of the user while the log is read: the job ends cancelled and is not given out again
 #[test]
 fn a_stop_while_the_log_is_read_holds() {

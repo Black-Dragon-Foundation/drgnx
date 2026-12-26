@@ -117,7 +117,13 @@ fn the_scripts_of_a_stage_are_the_files_that_its_command_runs() {
 #[test]
 fn a_dot_before_an_option_is_a_folder_and_not_the_shells_source() {
     saman::entry(|b| {
-        let rows: [(&str, &[&str]); 13] = [
+        let rows: [(&str, &[&str]); 17] = [
+            // the folder list stands in the option's own word
+            (". -psub x.sh", &["x.sh"]),
+            // a word that is no file of the tree stands before the option: nobody can tell what it is, so the rule asks
+            (". $LIB -x x.sh", &["x.sh"]),
+            ("source lib/none.sh -x x.sh", &["x.sh"]),
+            ("find . -type f -name a.lock", &[]),
             (". x.sh", &["x.sh"]),
             ("source x.sh", &["x.sh"]),
             (". -- x.sh", &["x.sh"]),

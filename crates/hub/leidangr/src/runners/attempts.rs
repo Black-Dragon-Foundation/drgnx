@@ -1308,6 +1308,43 @@ mod tests {
         }
     }
 
+    // [D] pure: an attempt ended for its silence on a link that is up: its runner may run it still, so it is told to stop it,
+    // and the job waits for that end there
+    #[test]
+    fn an_attempt_ended_for_its_silence_is_stopped_on_its_runner() {
+        let mut c = boxed_running(true);
+        c.step(701, Event::Tick);
+        let at = 701 + ASK_WAIT_S;
+        let out = c.step(at, Event::Tick);
+        let stop = Effect::SendCancel {
+            runner: A.into(),
+            r: r1(),
+        };
+        assert!(out.contains(&stop), "{out:?}");
+        assert_eq!(
+            c.stopping_on("j1", A),
+            Some((1, at + LAST_ATTEMPT_WAIT_S)),
+            "{out:?}"
+        );
+    }
+
+    // [D] pure: the limit of the wait has passed, and then the runner lists the attempt: it lives, the hub stops it again, and
+    // the wait starts again. While it waits, one more stop does not move the limit
+    #[test]
+    fn a_stopped_attempt_that_is_listed_after_the_limit_is_waited_for_again() {
+        let mut c = Core::default();
+        placed(&mut c, 1, N1, 100);
+        let job = "j1".into();
+        c.step(150, Event::Move { job, reason: MOVED });
+        let over = 150 + LAST_ATTEMPT_WAIT_S;
+        assert_eq!(c.stops_over(over), ["j1"]);
+        c.stop_sent(&r1(), over + 5);
+        let again = Some((1, over + 5 + LAST_ATTEMPT_WAIT_S));
+        assert_eq!(c.stopping_on("j1", A), again);
+        c.stop_sent(&r1(), over + 9);
+        assert_eq!(c.stopping_on("j1", A), again, "the same limit");
+    }
+
     // [D] pure (audit D4): a cancel is owed to the attempt it was sent to: the job's next attempt is not cancelled by it
     #[test]
     fn a_cancel_belongs_to_its_attempt() {
@@ -1405,7 +1442,7 @@ mod tests {
         // no word after the wait: ended, with its reason, back to the queue
         assert_eq!(c.step(701 + ASK_WAIT_S - 1, Event::Tick), []);
         let e = c.step(701 + ASK_WAIT_S, Event::Tick);
-        assert_eq!(e, [requeue_for(EndWhy::NoWordPastWallMax)]);
+        assert_eq!(e[0], requeue_for(EndWhy::NoWordPastWallMax));
         let a = c.attempt("j1", 1).expect("attempt 1");
         assert_eq!(a.state, AttemptState::Requeued);
         assert_eq!(a.why, Some(EndWhy::NoWordPastWallMax));

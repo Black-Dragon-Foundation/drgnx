@@ -7,6 +7,7 @@
 //! comes to rest (each process takes what the op gave it, nothing crosses the network) and the invariants are checked.
 
 use super::super::*;
+use crate::runners::attempts::StopSent;
 use hofr::FrameReader;
 use sleipnir::serve::platform::fake::{Calls, Fake, Shared, Up};
 use sleipnir::serve::{Config, Hand, HandEvent, attempts};
@@ -78,6 +79,9 @@ pub struct World {
     pub at: u64,
     /// The jobs the user submitted, in order, and whether the user stopped each.
     pub jobs: Vec<(String, bool)>,
+    /// The attempts that a runner may still have beside the job's next one (runner, job, attempt): when the hub offered the
+    /// next one there, its whole wait for the end of the stopped one had passed with no word.
+    pub let_go: BTreeSet<(&'static str, String, u32)>,
     pub trace: Vec<String>,
 }
 
@@ -93,6 +97,7 @@ impl World {
             clock,
             at: 0,
             jobs: vec![],
+            let_go: BTreeSet::new(),
             trace: vec![],
             dir,
         };
@@ -276,6 +281,28 @@ impl World {
             }
         }
         v.reverse();
+        v
+    }
+
+    /// The attempts that runner I holds and that have not ended, by its own records: the numbers of each job's.
+    pub fn live(&self, b: &saman::Blocking, i: usize) -> BTreeMap<String, BTreeSet<u32>> {
+        use forseti::attempt::Phase as P;
+        let mut v: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+        let Ok(dirs) = eitri::fs::read_dir(b, self.runners[i].root.join("root").join("jobs"))
+        else {
+            return v;
+        };
+        for d in dirs.flatten() {
+            let Ok(meta) = attempts::read_meta(b, &d.path()) else {
+                continue;
+            };
+            if matches!(
+                meta.record.phase,
+                P::Admitted { .. } | P::Started { .. } | P::Held { .. } | P::Cancelling { .. }
+            ) {
+                v.entry(meta.r.job).or_default().insert(meta.r.attempt);
+            }
+        }
         v
     }
 
@@ -491,6 +518,15 @@ impl World {
         for r in &mut self.runners {
             if let Some(wire) = r.wire.as_mut() {
                 while let Ok(f) = wire.try_recv() {
+                    if let Frame::Job { r: offer, .. } = &f {
+                        let job = offer.job.clone();
+                        let of = self.q.core(move |st| st.attempts.of(&job));
+                        let over = of
+                            .iter()
+                            .filter(|(_, a)| a.runner == r.name && a.stop == Some(StopSent::Over));
+                        self.let_go
+                            .extend(over.map(|(n, _)| (r.name, offer.job.clone(), *n)));
+                    }
                     r.to_runner.push_back(f);
                 }
             }
