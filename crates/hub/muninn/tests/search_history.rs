@@ -337,7 +337,7 @@ fn ignored_files_have_no_hunk_vectors() {
             let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
             h.sync(&f, T0, None).await.unwrap();
             let texts = lacking(&h, &caches).await.join("\n");
-            assert!(texts.contains("visibleword"), "{texts}");
+            assert!(texts.contains("add the files"), "{texts}");
             for word in ["ignoredword", "noembedword", "lockword"] {
                 assert!(!texts.contains(word), "{word} was to be embedded: {texts}");
             }
@@ -394,7 +394,7 @@ fn a_secret_inside_a_file_keeps_the_history_to_its_name() {
             let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
             h.sync(&f, T0, None).await.unwrap();
             let texts = lacking(&h, &caches).await.join("\n");
-            assert!(texts.contains("plainword"), "{texts}");
+            assert!(texts.contains("add three files"), "{texts}");
             for word in ["pemword", "tokenword", "changedword", "fillerline"] {
                 assert!(!texts.contains(word), "{word} was to be embedded: {texts}");
                 let got = h.commits(&query(word), None).await.unwrap();
@@ -1703,13 +1703,15 @@ fn a_diff_vector_that_exists_stays_and_still_ranks() {
                 diff.iter().map(|k| (*k, vector.clone())).collect();
             cache.put(KeyKind::Chunk, dims as u32, &rows).await.unwrap();
             h.hold(&cache, T0 * 1000).await.unwrap();
+            // a diff vector ranks a commit whose hunk the words find
             let q = CommitsQuery {
-                query: Some("zzz".into()),
+                query: Some("alpha".into()),
                 k: 10,
                 ..CommitsQuery::default()
             };
             let before = h.commits(&q, Some((&cache, &vector))).await.unwrap();
-            assert_eq!(before[0].sha, first, "the diff vector finds its commit");
+            assert_eq!(before[0].sha, first);
+            assert!(before[0].routes.contains(&"vector"), "{before:?}");
             h.sync(&f, T0, None).await.unwrap();
             let src = Gated::new(SourceKind::Embed, &id);
             fill_history(&h, &mut chain_of(&id, &src), &mut Cursor::default(), &cache).await;
@@ -1728,6 +1730,7 @@ fn a_diff_vector_that_exists_stays_and_still_ranks() {
             assert!(none.iter().all(|x| !x), "no other diff piece has a vector");
             let after = h.commits(&q, Some((&cache, &vector))).await.unwrap();
             assert_eq!(after[0].sha, first, "the same order");
+            assert!(after[0].routes.contains(&"vector"), "{after:?}");
         })
     })
     .unwrap()

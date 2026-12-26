@@ -529,15 +529,8 @@ mod tests {
              create table vc.path_vec(key blob primary key);",
         )
         .unwrap();
-        let text = "x".repeat(bytes);
-        for i in 0..20 {
-            c.execute(
-                "insert into chunk(start, end, line_start, line_end, key, embed_text, parse)
-                 values (0, 0, 0, 0, ?1, ?2, 'p')",
-                rusqlite::params![key(i).as_slice(), text],
-            )
-            .unwrap();
-        }
+        let keys: Vec<[u8; 32]> = (0..20).map(key).collect();
+        crate::snapshot::seed_chunks(&c, &keys, &"x".repeat(bytes)).unwrap();
         let steps = Arc::new(AtomicU64::new(0));
         let seen = Arc::clone(&steps);
         c.progress_handler(

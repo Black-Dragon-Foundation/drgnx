@@ -1372,6 +1372,20 @@ fn sync_keys_of(c: &Connection, paths: &[String]) -> urdr::Result<()> {
     Ok(())
 }
 
+/// One chunk row for each key of KEYS with the embed text TEXT, for a test of a read over the corpus: its rows are
+/// written here, by their owner.
+#[cfg(test)]
+pub(crate) fn seed_chunks(c: &Connection, keys: &[[u8; 32]], text: &str) -> rusqlite::Result<()> {
+    for key in keys {
+        c.execute(
+            "insert into chunk(start, end, line_start, line_end, key, embed_text, parse)
+             values (0, 0, 0, 0, ?1, ?2, 'p')",
+            params![key.as_slice(), text],
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod lane_tests {
     //! test-pattern: pure (no store, no clock): which lane a batch is written on.
