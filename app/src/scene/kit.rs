@@ -82,12 +82,13 @@ fn right(ui: &mut Ui) {
             ui.icon_button(mynd::Icon("file-plus"), "New file", "file.new");
             ui.icon_button(mynd::Icon("ellipsis"), "More", "explorer.toggle-changed");
         });
-        ui.section_title("Buttons: default, primary, disabled, hover");
+        ui.section_title("Buttons: default, primary, disabled, hover, focus");
         ui.row(|ui| {
             ui.command_button("file.new");
             ui.command_button("file.new").primary();
             ui.command_button("file.new").disabled();
             ui.command_button("file.new").shows(State::Hover);
+            ui.command_button("file.new").shows(State::Focus);
         })
         .gap(kvardi::Lp(size::S2));
         ui.section_title("Key hint");

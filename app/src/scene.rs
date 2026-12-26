@@ -24,7 +24,7 @@ use std::process::ExitCode;
 /// start page of a hub that answers, with recent projects and what indexing runs on. An `explorer` scene is a project
 /// with its Explorer (folders, a long name, change marks, an empty folder) and the index in the state of the name. A
 /// `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 15] = [
+pub const SCENES: [(&str, &str); 26] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -32,9 +32,20 @@ pub const SCENES: [(&str, &str); 15] = [
     ("palette-light", "light"),
     ("palette-hc", "high-contrast"),
     ("start-ready", "dark"),
+    ("start-light", "light"),
+    ("start-hc", "high-contrast"),
+    ("start-long", "dark"),
     ("start-waiting", "dark"),
     ("start-no-gpu", "dark"),
     ("explorer-ready", "dark"),
+    ("explorer-light", "light"),
+    ("explorer-hc", "high-contrast"),
+    ("explorer-selected", "dark"),
+    ("explorer-empty", "dark"),
+    ("explorer-focus", "dark"),
+    ("explorer-listing", "dark"),
+    ("explorer-filter", "dark"),
+    ("explorer-away", "dark"),
     ("explorer-at-work", "dark"),
     ("explorer-paused", "dark"),
     ("kit-dark", "dark"),
@@ -214,6 +225,27 @@ pub fn render(
             app.key(b, WINDOW, lykill::KeyEvent::ch(c));
         }
     }
+    // a selected row or a focused button: the first frame places the blocks, then the focus goes where the scene says
+    if name == "explorer-selected" || name == "explorer-focus" {
+        app.scene_frame(b, WINDOW, &theme)?;
+        let kind = if name == "explorer-selected" {
+            "list"
+        } else {
+            "button"
+        };
+        let blocks = app.window_boxes(WINDOW);
+        let at = blocks
+            .iter()
+            .find(|x| x.kind == kind && x.rect.y.0 > 38.0 + mynd::kit::size::HEAD)
+            .ok_or_else(|| villa::Error::internal("The scene has no block to focus."))?;
+        app.docs.documents().set_focus(WINDOW, at.id);
+        if kind == "list" {
+            for _ in 0..4 {
+                let down = lykill::KeyCode::Named(lykill::Named::Down);
+                app.key(b, WINDOW, lykill::KeyEvent::plain(down));
+            }
+        }
+    }
     let commits = app.scene_frame(b, WINDOW, &theme)?;
     let layers: Vec<&Committed> = commits.iter().filter_map(|c| c.scene.as_deref()).collect();
     let mut backing = Backing::new(size.0, size.1);
@@ -222,8 +254,8 @@ pub fn render(
     let rects = app.cards(WINDOW);
     let card_name = |i: usize| match (rects.len(), i) {
         (3, 0) => "explorer".to_owned(),
-        (3, 1) => "editor".to_owned(),
-        (3, 2) => "agent".to_owned(),
+        (3, 1) | (2, 0) => "editor".to_owned(),
+        (3, 2) | (2, 1) => "agent".to_owned(),
         (_, i) => format!("card-{i}"),
     };
     let facts = json!({

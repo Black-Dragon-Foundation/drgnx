@@ -50,16 +50,21 @@ fn every_scene_renders_at_s1_and_s2() {
                     assert!(cards.is_empty(), "{facts}");
                     continue;
                 }
-                assert_eq!(cards.len(), 3, "{facts}");
+                // with no project there is no Explorer card (the views spec)
+                let shown = if name.starts_with("explorer") { 3 } else { 2 };
+                assert_eq!(cards.len(), shown, "{facts}");
                 // the cards sit in a row below the title row, a gap apart
                 let m = i64::from(m);
                 let g = 6 * m;
                 let at = |i: usize, k: &str| cards[i][k].as_i64().unwrap();
                 assert_eq!(at(0, "x"), g);
-                assert_eq!(at(0, "w"), 248 * m);
-                assert_eq!(at(1, "x"), at(0, "x") + at(0, "w") + g);
-                assert_eq!(at(2, "x"), at(1, "x") + at(1, "w") + g);
-                assert_eq!(at(2, "x") + at(2, "w") + g, 1440 * m);
+                if shown == 3 {
+                    assert_eq!(at(0, "w"), 248 * m);
+                }
+                for i in 1..shown {
+                    assert_eq!(at(i, "x"), at(i - 1, "x") + at(i - 1, "w") + g);
+                }
+                assert_eq!(at(shown - 1, "x") + at(shown - 1, "w") + g, 1440 * m);
                 assert_eq!(at(0, "y"), 38 * m, "below the title row");
                 assert_eq!(at(0, "y") + at(0, "h"), (900 - 24) * m);
             }
@@ -81,6 +86,12 @@ fn a_start_or_explorer_scene_shows_its_state() {
             ("explorer-paused", "index paused"),
             ("explorer-ready", "main.rs"),
             ("explorer-ready", "docs"),
+            ("explorer-empty", "This folder is empty"),
+            ("explorer-empty", "New file"),
+            ("explorer-listing", "Listing"),
+            ("explorer-filter", "rs"),
+            ("explorer-away", "Hub away"),
+            ("start-long", "Folder not found"),
         ] {
             let text = render(b, name, 1, None).unwrap().facts["text"].to_string();
             assert!(text.contains(shown), "{name} does not say {shown}: {text}");
@@ -129,11 +140,22 @@ fn the_command_line_knows_scene_and_refuses_the_rest() {
 }
 
 /// The made-up scenes: what they show is set by hand.
-const MADE: [&str; 6] = [
+const MADE: [&str; 17] = [
     "start-ready",
+    "start-light",
+    "start-hc",
+    "start-long",
     "start-waiting",
     "start-no-gpu",
     "explorer-ready",
+    "explorer-light",
+    "explorer-hc",
+    "explorer-selected",
+    "explorer-empty",
+    "explorer-focus",
+    "explorer-listing",
+    "explorer-filter",
+    "explorer-away",
     "explorer-at-work",
     "explorer-paused",
 ];
@@ -305,40 +327,57 @@ fn near(what: &str, got: f64, want: f64) {
     );
 }
 
+/// Card N of scene NAME, as (x, y, w, h) in logical px.
+fn card(b: &saman::Blocking, name: &str, n: usize) -> (f64, f64, f64, f64) {
+    let facts = render(b, name, 1, None).unwrap().facts;
+    let c = &facts["cards"][n];
+    let v = |k: &str| c[k].as_f64().expect(k);
+    (v("x"), v("y"), v("w"), v("h"))
+}
+
 #[test]
 fn the_explorer_rows_and_head_have_the_mockups_sizes() {
     saman::entry(|b| {
         let all = boxes(b, "explorer-ready");
         let m = |item: &str, i: usize, key: &str| mockup("explorer", item, i, key);
+        let card = card(b, "explorer-ready", 0);
         let folder = row_of(&all, text(&all, "src"));
-        let at = |i: usize| all[i].x - all[folder].x;
+        let file = row_of(&all, text(&all, "lib.rs"));
+        // the rows stand inside the card, so that a selection touches no edge
+        for (what, row) in [("folder", folder), ("file", file)] {
+            near(
+                &format!("{what} row x"),
+                all[row].x - card.0,
+                m("row", 0, "x"),
+            );
+            near(&format!("{what} row width"), all[row].w, m("row", 0, "w"));
+            near(&format!("{what} row height"), all[row].h, m("row", 0, "h"));
+        }
+        // the columns, from the card's edge: a file one folder deep has no chevron column
         let parts = leaves(&all, folder);
         let (chevron, icon, name) = (parts[0], parts[1], parts[2]);
-        near("row height", all[folder].h, m("row", 0, "h"));
-        near(
-            "chevron x",
-            at(chevron),
-            m("chevron", 0, "x") - m("row", 0, "x"),
-        );
+        near("chevron x", all[chevron].x - card.0, m("chevron", 0, "x"));
         near("chevron width", all[chevron].w, m("chevron", 0, "w"));
-        near("icon x", at(icon), m("icon", 0, "x") - m("row", 0, "x"));
-        near("icon width", all[icon].w, m("icon", 0, "w"));
-        near("name x", at(name), m("name", 0, "x") - m("row", 0, "x"));
-        let (lib, main) = (
-            row_of(&all, text(&all, "lib.rs")),
-            row_of(&all, text(&all, "main.rs")),
-        );
+        near("folder icon x", all[icon].x - card.0, m("icon", 0, "x"));
+        near("folder icon width", all[icon].w, m("icon", 0, "w"));
+        near("folder name x", all[name].x - card.0, m("name", 0, "x"));
+        let parts = leaves(&all, file);
+        near("file icon x", all[parts[0]].x - card.0, m("icon", 1, "x"));
+        near("file name x", all[parts[1]].x - card.0, m("name", 1, "x"));
+        let main = row_of(&all, text(&all, "main.rs"));
         near(
             "row step",
-            all[main].y - all[lib].y,
+            all[main].y - all[file].y,
             m("row", 1, "y") - m("row", 0, "y"),
         );
-        // a file one folder deep starts one step to the right
-        near(
-            "indent",
-            all[text(&all, "lib.rs")].x - all[text(&all, "src")].x,
-            m("row", 1, "pad_left") - m("row", 0, "pad_left"),
-        );
+        // a mark is a 12 px column at the row's end
+        let mark = leaves(&all, main)
+            .into_iter()
+            .find(|&i| all[i].text == "M")
+            .expect("main.rs is modified");
+        let column = all[mark].parent.expect("the mark's column");
+        near("mark width", all[column].w, m("end", 0, "w"));
+        near("mark x", all[column].x - card.0, m("end", 0, "x"));
     })
     .unwrap();
 }
@@ -352,6 +391,12 @@ fn the_start_page_column_has_the_mockups_sizes() {
         let parts = leaves(&all, first);
         near("row height", all[first].h, m("row", 0, "h"));
         near("row width", all[first].w, m("row", 0, "w"));
+        let card = card(b, "start-ready", 0);
+        near(
+            "row x from the card",
+            all[first].x - card.0,
+            m("row", 0, "x"),
+        );
         near(
             "icon x",
             all[parts[0]].x - all[first].x,

@@ -34,14 +34,25 @@ pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
     Ok(())
 }
 
-/// The start page: three recent projects, one of them gone, and the embedder of NAME.
+/// The start page: three recent projects, one of them gone, and the embedder of NAME. `start-long` has a project whose
+/// path does not fit.
 fn start(app: &mut App, name: &str) {
-    let roots =
-        ["aurora", "harbour-tools", "old-notes"].map(|n| PathBuf::from("/projects").join(n));
+    let long =
+        "/projects/a-group-with-a-long-name/and-another-one-under-it/the-project-itself/aurora";
+    let first = if name == "start-long" {
+        PathBuf::from(long)
+    } else {
+        PathBuf::from("/projects").join("aurora")
+    };
+    let roots = [
+        first,
+        PathBuf::from("/projects").join("harbour-tools"),
+        PathBuf::from("/projects").join("old-notes"),
+    ];
     app.welcome
         .set_recent(roots.to_vec(), vec![false, false, true]);
     let embedder = match name {
-        "start-ready" => EmbedderStatus {
+        "start-ready" | "start-light" | "start-hc" | "start-long" => EmbedderStatus {
             state: EmbedderState::Running,
             device: Some(Device {
                 kind: "gpu".into(),
@@ -76,10 +87,22 @@ fn item(name: &str, folder: bool, git: &str) -> Item {
 }
 
 /// A project with its Explorer, and its index in the state of NAME.
+/// A project with its Explorer, and its index in the state of NAME. `explorer-empty` and `explorer-focus` have an empty
+/// folder, `explorer-listing` waits for its first listing, `explorer-filter` filters by `rs`, `explorer-away` has a hub
+/// that gave up.
 fn explorer(app: &mut App, name: &str) {
     let root = PathBuf::from(ROOT);
     app.project = Some(Project::unread(root.clone()));
+    if name == "explorer-away" {
+        app.hub_state.set(
+            &mut app.engine,
+            erindi::State::GaveUp {
+                why: erindi::DialFailure::NoSocket,
+            },
+        );
+    }
     app.open_explorer();
+    let empty = matches!(name, "explorer-empty" | "explorer-focus");
     let folders = [
         (
             root.clone(),
@@ -106,10 +129,17 @@ fn explorer(app: &mut App, name: &str) {
         ),
     ];
     if let Some(x) = app.explorer.as_mut() {
-        for (dir, entries) in folders {
-            x.open_folder(dir.clone());
-            let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
-            x.listed(dir, Ok((entries, total)));
+        if empty {
+            x.listed(root.clone(), Ok((Vec::new(), 0)));
+        } else if name != "explorer-listing" {
+            for (dir, entries) in folders {
+                x.open_folder(dir.clone());
+                let total = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+                x.listed(dir, Ok((entries, total)));
+            }
+        }
+        if name == "explorer-filter" {
+            x.set_filter("rs");
         }
         x.sync(&mut app.engine);
     }
