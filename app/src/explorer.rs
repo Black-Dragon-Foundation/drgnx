@@ -27,7 +27,7 @@ use kvardi::Lp;
 use runstav::methods::explorer::{ListAnswer, Mark};
 use serde_json::json;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -762,17 +762,34 @@ impl Explorer {
     /// The hub's answer for DIR. An answer for a folder that is no longer listed (it was dropped meanwhile) is
     /// dropped, and a listing that fails leaves the rows of the last one that did not.
     pub fn listed(&mut self, dir: PathBuf, result: Result<(Vec<Item>, u32), String>) {
-        // a folder that this listing shows and the last one did not came back: its own listing is of the folder that was
+        // a folder that this listing shows and the last one did not came back: what is listed of it, and below it, is of
+        // the folder that was
         if let (Some(Listed::Ready { entries: old, .. }), Ok((new, _))) =
             (self.listed.get(&dir), &result)
         {
+            let were: HashSet<&str> = old
+                .iter()
+                .filter(|o| o.folder)
+                .map(|o| o.name.as_str())
+                .collect();
             let back: Vec<PathBuf> = new
                 .iter()
-                .filter(|n| n.folder && !old.iter().any(|o| o.folder && o.name == n.name))
-                .map(|n| dir.join(&n.name))
-                .filter(|d| self.listed.contains_key(d))
+                .filter(|n| n.folder)
+                .map(|n| (dir.join(&n.name), n))
+                .filter(|(d, n)| self.listed.contains_key(d) && !were.contains(n.name.as_str()))
+                .map(|(d, _)| d)
                 .collect();
-            for d in back {
+            let below: Vec<PathBuf> = back
+                .iter()
+                .flat_map(|d| {
+                    self.listed
+                        .range::<Path, _>(d.as_path()..)
+                        .map(|(k, _)| k)
+                        .take_while(move |k| k.starts_with(d))
+                })
+                .cloned()
+                .collect();
+            for d in below {
                 self.want_list(d);
             }
         }
@@ -1234,6 +1251,8 @@ impl App {
     /// root, and followed on the bus.
     pub(crate) fn open_explorer(&mut self) {
         self._explorer_watch = None;
+        // what quick open was told is of the project that was
+        self.quick.forget();
         if let Some(mut old) = self.explorer.take() {
             if let Some(link) = self.link.as_ref() {
                 let wants = old.unwatch_all();
@@ -1314,10 +1333,16 @@ impl App {
     /// Take what the file commands wrote in the documents, whatever ran them (a click, or a key on a row): a folder
     /// opens or closes here, and what else they ask of the app waits in [`App::take_file_intents`].
     pub(crate) fn explorer_take_raised(&mut self) -> Changed {
-        if let Some(x) = self.explorer.as_mut() {
-            let got = x.pump(&mut self.engine);
-            self.file_intents.extend(got);
-        }
+        // a key that ran no file command builds no row
+        let Some(x) = self
+            .explorer
+            .as_mut()
+            .filter(|x| !x.outbox.borrow().is_empty())
+        else {
+            return Changed::Nothing;
+        };
+        let got = x.pump(&mut self.engine);
+        self.file_intents.extend(got);
         if self.explorer_step() {
             self.all_dirty()
         } else {

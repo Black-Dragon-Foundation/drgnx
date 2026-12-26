@@ -186,7 +186,6 @@ pub struct Models {
     /// The window the palette is open in.
     pub(crate) at: Option<u64>,
     /// The text in the field, as last seen.
-    pub(crate) typed: String,
     /// The rows looked at or copied to keep the lists (a test counts the work, not the time).
     work: u64,
     /// The command waiting for the file the user picks, and the window it was chosen in.
@@ -237,7 +236,6 @@ impl Models {
             chosen: Rc::default(),
             ran: Vec::new(),
             at: None,
-            typed: String::new(),
             work: 0,
             picking: None,
         }
@@ -464,7 +462,9 @@ impl App {
             }
         }
         // a new card, or another list in it, starts with no text and no selection
-        self.palette.typed.clear();
+        if self.palette.at == Some(os) {
+            self.palette_clear_field(os);
+        }
         self.quick.new_card();
         self.docs.documents().forget_selection("palette");
         if self.palette.at != Some(os) {
@@ -515,33 +515,46 @@ impl App {
             .collect()
     }
 
-    /// The field's text changed, in window OS's palette: the first row is the one Enter runs again, and quick open looks
-    /// for the new text.
-    pub(crate) fn palette_typed(&mut self, os: u64) {
-        if self.palette.at != Some(os) {
+    /// What the field of the open palette says: the one copy of the typed text (empty when no palette is open).
+    pub(crate) fn palette_query(&mut self) -> String {
+        let Some(root) = self.palette.at.and_then(|os| self.docs.palette_root(os)) else {
+            return String::new();
+        };
+        let docs = self.docs.documents();
+        let Some(root) = docs.root(root) else {
+            return String::new();
+        };
+        docs.input_text(&self.engine, root).unwrap_or_default()
+    }
+
+    /// The field of window OS's palette says nothing again.
+    fn palette_clear_field(&mut self, os: u64) {
+        let Some(instance) = self.docs.palette_root(os) else {
+            return;
+        };
+        let docs = self.docs.documents();
+        if let Some(root) = docs.root(instance) {
+            docs.set_input_text(&mut self.engine, root, "");
+        }
+    }
+
+    /// A key may have changed the field's text (it was BEFORE): the first row is the one Enter runs again, and quick open
+    /// looks for the new text.
+    pub(crate) fn palette_typed(&mut self, before: &str) {
+        if self.palette.at.is_none() || self.palette_query() == before {
             return;
         }
-        let text = self
-            .docs
-            .palette_root(os)
-            .and_then(|i| {
-                let docs = self.docs.documents();
-                let root = docs.root(i)?;
-                docs.input_text(&self.engine, root)
-            })
-            .unwrap_or_default();
-        if text != self.palette.typed {
-            self.palette.typed = text;
-            self.quick.enter = false;
-            self.docs.documents().forget_selection("palette");
-            self.quick_sync();
-        }
+        self.quick.enter = false;
+        self.docs.documents().forget_selection("palette");
+        self.quick_sync();
     }
 
     /// Enter in window OS's quick open for a text the rows do not answer yet: it waits for the answer. Whether it did.
     pub(crate) fn quick_waits(&mut self, os: u64) -> bool {
-        let waits =
-            self.palette_mode(os) == Some(Mode::Files) && !self.quick.fresh(&self.palette.typed);
+        let query = self.palette_query();
+        let root = self.project.as_ref().map(|p| p.root());
+        let fresh = self.quick.fresh(root, &query);
+        let waits = self.palette_mode(os) == Some(Mode::Files) && !fresh;
         self.quick.enter = waits;
         waits
     }

@@ -115,6 +115,13 @@ fn listing(
     } = ask;
     let on = watch == Some(true);
     dirs.set(b, conn, dir.clone(), on)?;
+    // the end of a watch is all that was asked (a project that is left): no folder is read, no git runs
+    if watch == Some(false) {
+        return Ok(ListAnswer {
+            entries: Vec::new(),
+            total: 0,
+        });
+    }
     let read = read_window(b, &dir, &exclude, offset, limit).map(|mut answer| {
         if let Some(repo) = repo {
             // the marks decorate the answer; git's complaint is not this listing's to tell

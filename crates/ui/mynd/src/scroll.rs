@@ -83,6 +83,20 @@ impl Documents {
             })
     }
 
+    /// The first field of document instance ROOT's blocks says TEXT from now (the app clears it).
+    pub fn set_input_text(&mut self, e: &mut Engine, root: BlockId, text: &str) {
+        let state = self.tree.subtree(root).into_iter().find_map(|b| {
+            match self.tree.get(b).map(|n| &n.kind) {
+                Some(Kind::Input { state }) => Some(*state),
+                _ => None,
+            }
+        });
+        if let Some(state) = state {
+            let text = text.to_owned();
+            e.write(tafl::Origin::Model, |w| state.set(w, text));
+        }
+    }
+
     /// Move the list under AT in window WINDOW by BY; whether it moved (the next frame places its rows).
     pub fn wheel(&mut self, e: &mut Engine, window: u64, at: (Lp, Lp), by: Wheel) -> bool {
         let Some(hit) = self.hit(window, at) else {
@@ -103,10 +117,10 @@ impl Documents {
             return false;
         };
         let len = list.len_now(e);
-        let (Some(placed), Some(heights)) = (self.placed(b), self.lay.heights.get(&b)) else {
+        let Some(heights) = self.lay.heights.get(&b) else {
             return false;
         };
-        let (view, est) = (placed.rect.h.0, heights.estimate().0.max(1.0));
+        let est = heights.estimate().0.max(1.0);
         let h = |i: usize| {
             list.key_now(e, i)
                 .map_or(est, |k| heights.get(k).0)
@@ -123,28 +137,14 @@ impl Documents {
             Wheel::Rows(n) => n * est,
         };
         let (mut a, mut off) = (was.0, was.1 - dy);
-        // the anchor is the row that stands at the top
-        let settle = |a: &mut usize, off: &mut f32| {
-            while *off > 0.0 && *a > 0 {
-                *a -= 1;
-                *off -= h(*a);
-            }
-            while *a + 1 < len && *off <= -h(*a) {
-                *off += h(*a);
-                *a += 1;
-            }
-        };
-        settle(&mut a, &mut off);
-        // the end: the rows from the anchor down fill the list
-        let mut rest = off;
-        let mut i = a;
-        while i < len && rest < view {
-            rest += h(i);
-            i += 1;
+        // the anchor is the row that stands at the top; the layout limits it at the list's two ends
+        while off > 0.0 && a > 0 {
+            a -= 1;
+            off -= h(a);
         }
-        if rest < view {
-            off += view - rest;
-            settle(&mut a, &mut off);
+        while a + 1 < len && off <= -h(a) {
+            off += h(a);
+            a += 1;
         }
         if a == 0 {
             off = off.min(0.0);

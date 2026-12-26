@@ -36,8 +36,10 @@ the last one. Enter before the answer of the typed text waits for it; `Esc` or a
 Enter opens the file in a tab. The project, the open folders and the Explorer's filter stay as they are.
 
 Without a hub, the card lists only the files that the Explorer holds (the folders you opened), filtered by name, and says
-so. With no project open, it says that. A file that the hub's deny list hides does not show in the hub's answers; the
-Explorer's list, and so the list without a hub, shows its name.
+so. With no project open, it says that.
+
+Quick open does not list names that start with a dot, names that look like secrets, and files on the hub's deny list. The
+Explorer's list, and so the list without a hub, shows their names.
 
 ## Keys on the start page
 

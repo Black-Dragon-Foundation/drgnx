@@ -879,6 +879,12 @@ impl App {
                 }
                 true
             }
+            // the wheel says no place of its own: it is where the pointer came in until it moves
+            ShellEvent::PointerEnter(p) => {
+                self.pointer.insert(ev.window, (p.x as f32, p.y as f32));
+                let got = self.pointer_move(ev.window, (p.x as f32, p.y as f32));
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
             ShellEvent::PointerMotion(p) => {
                 self.pointer.insert(ev.window, (p.x as f32, p.y as f32));
                 let got = self.pointer_move(ev.window, (p.x as f32, p.y as f32));
@@ -957,10 +963,9 @@ impl App {
         })
     }
 
-    /// The block under AT (window px) in window OS.
+    /// The block that a click at AT (window px) in window OS acts on.
     fn block_at(&self, os: u64, at: (f32, f32)) -> Option<mynd::BlockId> {
-        let hit = self.docs.docs().hit(os, self.lp_at(os, at))?;
-        hit.blocks.first().copied()
+        self.docs.docs().acts_at(os, self.lp_at(os, at))
     }
 
     /// The wheel turned over window OS: the list under the pointer moves. A wheel's notch is three rows.

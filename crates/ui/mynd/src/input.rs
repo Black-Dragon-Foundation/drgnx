@@ -149,13 +149,35 @@ impl Documents {
                 let Some(b) = press.filter(|p| p.button == button).and_then(|p| p.block) else {
                     return Handled::No;
                 };
-                if self.hit(window, at).map(|h| h.blocks[0]) != Some(b) {
+                if self.acts_at(window, at) != self.acting(&self.hit_of(b).blocks) {
                     return Handled::No;
                 }
                 self.click(e, window, b, button, at);
                 Handled::Yes
             }
         }
+    }
+
+    /// The block a click at AT in window WINDOW acts on: the innermost button, block with a `press`, row or presented
+    /// object there, else the innermost block. A press and a release on one such block are a click, wherever in it.
+    pub fn acts_at(&self, window: u64, at: (Lp, Lp)) -> Option<BlockId> {
+        self.acting(&self.hit(window, at)?.blocks)
+    }
+
+    /// [`Documents::acts_at`] among BLOCKS, innermost first.
+    fn acting(&self, blocks: &[BlockId]) -> Option<BlockId> {
+        blocks
+            .iter()
+            .copied()
+            .find(|x| {
+                self.tree.get(*x).is_some_and(|n| {
+                    matches!(
+                        n.kind,
+                        Kind::Button { .. } | Kind::Item { .. } | Kind::Show { .. }
+                    ) || n.mods.press.is_some()
+                })
+            })
+            .or_else(|| blocks.first().copied())
     }
 
     /// A click of BUTTON on block B in window WINDOW, at AT. On a canvas, the shape under AT that presents an object

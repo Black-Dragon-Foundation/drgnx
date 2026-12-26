@@ -846,8 +846,8 @@ impl<'a> Pass<'a> {
             None => heights.total(len).0,
         });
         self.lay.heights.insert(b, heights);
-        let anchor = self.lay.anchors.get(&b).copied();
-        let (a, off) = anchor
+        let mut anchor = self.lay.anchors.get(&b).copied();
+        let (mut a, mut off) = anchor
             .and_then(|x| list.index_now(self.e, x.key).map(|i| (i, x.offset.0)))
             .unwrap_or((0, 0.0));
         // the rows built are the view's rows and one screen of overscan above (`Ui::list`'s formula)
@@ -869,6 +869,33 @@ impl<'a> Pass<'a> {
             };
             inside + est * (hi - lo - bhi.saturating_sub(blo).min(hi - lo)) as f32
         };
+        // the one limit of a list's position, whatever moved it (a key, a filter, a resize, the wheel): no room is left
+        // above the first row, nor below the last while rows stand above the view. A list that was given no height is
+        // only measured: its position stays.
+        if len > 0 && (c.h.is_some() || n.mods.max_rows.is_some()) {
+            let was = (a, off);
+            let under = height - (off + sum(a, len));
+            if under > 0.0 {
+                off += under;
+            }
+            while off > 0.0 && a > 0 {
+                a -= 1;
+                off -= h_of(a).max(1.0);
+            }
+            if a == 0 {
+                off = off.min(0.0);
+            }
+            if (a, off) != was
+                && let Some(key) = list.key_now(self.e, a)
+            {
+                let held = Anchor {
+                    key,
+                    offset: Lp(off),
+                };
+                self.lay.anchors.insert(b, held);
+                anchor = Some(held);
+            }
+        }
         let want = if len == 0 {
             (0, 0)
         } else {

@@ -202,16 +202,64 @@ impl Documents {
             return false;
         };
         self.select(b, key);
-        if to < first || to >= first + count {
-            self.scroll_to(
-                b,
-                Anchor {
-                    key,
-                    offset: kvardi::Lp(0.0),
-                },
-            );
-        }
+        self.reveal(e, b, to);
         true
+    }
+
+    /// Row I of list block B is one the user sees, whole: a row above the view comes to the top edge, a row below it
+    /// to the bottom edge.
+    fn reveal(&mut self, e: &mut Engine, b: BlockId, i: usize) {
+        let Some(Kind::Each { list, view, .. }) = self.tree.get(b).map(|n| &n.kind) else {
+            return;
+        };
+        let (list, view) = (*list, *view);
+        let Some(key) = list.key_now(e, i) else {
+            return;
+        };
+        let offset = match (self.placed(b), self.lay.heights.get(&b)) {
+            (Some(placed), Some(heights)) => {
+                let est = heights.estimate().0.max(1.0);
+                let h = |i: usize| {
+                    list.key_now(e, i)
+                        .map_or(est, |k| heights.get(k).0)
+                        .max(1.0)
+                };
+                let (a, off) = self
+                    .lay
+                    .anchors
+                    .get(&b)
+                    .and_then(|x| list.index_now(e, x.key).map(|a| (a, x.offset.0)))
+                    .unwrap_or((0, 0.0));
+                let top = if i >= a {
+                    off + (a..i).map(h).sum::<f32>()
+                } else {
+                    off - (i..a).map(h).sum::<f32>()
+                };
+                let room = placed.rect.h.0;
+                if top < 0.0 {
+                    0.0
+                } else if top + h(i) > room {
+                    (room - h(i)).max(0.0)
+                } else {
+                    return;
+                }
+            }
+            // not laid out yet: the rows it will build say what is in view
+            _ => {
+                let (first, count) = e.peek(view);
+                if i >= first && i < first + count {
+                    return;
+                }
+                0.0
+            }
+        };
+        self.scroll_to(
+            b,
+            Anchor {
+                key,
+                offset: kvardi::Lp(offset),
+            },
+        );
     }
 
     /// The name of B's selection: its group, or the list itself.
@@ -242,22 +290,10 @@ impl Documents {
         let Some(Kind::Each { list, .. }) = self.tree.get(l).map(|n| &n.kind) else {
             return;
         };
-        let view = match self.tree.get(l).map(|n| &n.kind) {
-            Some(Kind::Each { view, .. }) => Some(e.peek(*view)),
-            _ => None,
-        };
         if let Some(k) = list.key_now(e, i) {
             self.select(l, k);
             // a selected row is one the user sees
-            if view.is_some_and(|(first, count)| i < first || i >= first + count) {
-                self.scroll_to(
-                    l,
-                    Anchor {
-                        key: k,
-                        offset: kvardi::Lp(0.0),
-                    },
-                );
-            }
+            self.reveal(e, l, i);
         }
     }
 

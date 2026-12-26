@@ -74,10 +74,11 @@ impl App {
         }
         // 2. the documents: Tab, a list's keys, a field's keys, Enter on a field of a list's group
         let typed_before = self.explorer_query();
+        let palette_before = self.palette_query();
         let handled = self.docs.documents().key(b, &mut self.engine, os, ev);
         if handled == Handled::Yes {
             self.explorer_filtered(os, &typed_before);
-            self.palette_typed(os);
+            self.palette_typed(&palette_before);
             // what a row's command wrote (the palette's choice, a file's intent) is done now, as the run loop does after
             // a step
             let out = self.all_dirty();
@@ -119,7 +120,7 @@ impl App {
                 .documents()
                 .text_input(b, &mut self.engine, os, TextEv::Commit(t));
             self.explorer_filtered(os, &typed_before);
-            self.palette_typed(os);
+            self.palette_typed(&palette_before);
             return self.all_dirty();
         }
         Changed::Nothing

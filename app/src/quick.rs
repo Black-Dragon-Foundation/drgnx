@@ -2,10 +2,11 @@
 //! no hub the card lists the files that the Explorer holds. [`Quick`] is the one owner of what was asked and what was
 //! answered; the frame thread never waits for the hub.
 //!
-//! One request runs at a time: while it runs, only the newest text waits. An answer counts only for the card and the text
-//! it was asked for. Enter on a text with no answer yet waits for that answer.
+//! One request runs at a time: while it runs, only the newest text waits. An answer counts only for the card, the
+//! project and the text it was asked for ([`Quick::current`] says it). Enter on a text with no answer yet waits for that
+//! answer; the hub going away ends the wait.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use runstav::methods::search::FilesAnswer;
 use serde_json::{Value, json};
@@ -23,8 +24,8 @@ pub struct Told {
     pub result: Result<Vec<String>, String>,
 }
 
-/// The request that runs.
-struct Running {
+/// What one request was made for.
+struct Asked {
     ask: u64,
     card: u64,
     root: PathBuf,
@@ -37,9 +38,9 @@ pub(crate) struct Quick {
     asks: u64,
     /// The card open now: each open and close is another one.
     card: u64,
-    running: Option<Running>,
-    /// The last answer of this card, and the text it is for.
-    answer: Option<(String, Result<Vec<String>, String>)>,
+    running: Option<Asked>,
+    /// The last answer, and what it was asked for.
+    answer: Option<(Asked, Result<Vec<String>, String>)>,
     /// The rows are the files that the Explorer holds, with this line under them.
     held: Option<String>,
     /// Enter was pressed for a text that has no answer yet.
@@ -50,6 +51,11 @@ impl Quick {
     /// A card opened or closed: what was answered and what was waited for ends with the old one.
     pub(crate) fn new_card(&mut self) {
         self.card += 1;
+        self.forget();
+    }
+
+    /// What was answered and what was waited for is no longer so: another card or project, or no hub.
+    pub(crate) fn forget(&mut self) {
         self.answer = None;
         self.held = None;
         self.enter = false;
@@ -60,9 +66,17 @@ impl Quick {
         self.held = None;
     }
 
-    /// The rows are those of the text QUERY, or of no hub at all.
-    pub(crate) fn fresh(&self, query: &str) -> bool {
-        self.held.is_some() || self.answer.as_ref().is_some_and(|(q, _)| q == query)
+    /// The answer for the card open now, the project ROOT and the text QUERY, when it is the one held.
+    fn current(&self, root: &Path, query: &str) -> Option<&Result<Vec<String>, String>> {
+        self.answer
+            .as_ref()
+            .filter(|(a, _)| a.card == self.card && a.root == root && a.query == query)
+            .map(|(_, result)| result)
+    }
+
+    /// The rows are those of the text QUERY in the project ROOT, or of no hub at all.
+    pub(crate) fn fresh(&self, root: Option<&Path>, query: &str) -> bool {
+        self.held.is_some() || root.is_some_and(|r| self.current(r, query).is_some())
     }
 }
 
@@ -86,9 +100,9 @@ impl App {
             );
             return;
         };
-        let query = self.palette.typed.clone();
-        match self.quick.answer.clone() {
-            Some((q, Ok(files))) if q == query => {
+        let query = self.palette_query();
+        match self.quick.current(&root, &query).cloned() {
+            Some(Ok(files)) => {
                 self.quick.held = None;
                 let note = if files.len() >= MOST {
                     format!("The first {MOST} files. Type more to narrow the list.")
@@ -102,7 +116,7 @@ impl App {
                     .set_files(&mut self.engine, Some(&root), &paths, false, note);
                 self.dirty(os);
             }
-            Some((q, Err(why))) if q == query => {
+            Some(Err(why)) => {
                 self.quick_held(format!("The hub could not list the files: {why}"));
             }
             _ => {
@@ -111,7 +125,7 @@ impl App {
                 }
                 self.quick.asks += 1;
                 let ask = self.quick.asks;
-                self.quick.running = Some(Running {
+                self.quick.running = Some(Asked {
                     ask,
                     card: self.quick.card,
                     root: root.clone(),
@@ -155,7 +169,8 @@ impl App {
         self.dirty(os);
     }
 
-    /// The hub's link changed: a request of a link that is down has no answer.
+    /// The hub's link changed: a request of a link that is down has no answer, and nothing it said before is kept (an
+    /// error is of that link).
     pub(crate) fn quick_hub(&mut self) {
         if !self
             .link
@@ -163,6 +178,7 @@ impl App {
             .is_some_and(|l| l.hub().state().is_ready())
         {
             self.quick.running = None;
+            self.quick.forget();
         }
         self.quick.held = None;
         self.quick_sync();
@@ -173,23 +189,25 @@ impl App {
         let Some(asked) = self.quick.running.take_if(|r| r.ask == told.ask) else {
             return Changed::Nothing;
         };
-        let project = self.project.as_ref().map(|p| p.root().to_path_buf());
-        if asked.card == self.quick.card
-            && asked.query == self.palette.typed
-            && project.as_ref() == Some(&asked.root)
-        {
-            self.quick.answer = Some((asked.query, told.result.clone()));
-        }
+        self.quick.answer = Some((asked, told.result.clone()));
         self.quick_sync();
-        let waited = self.quick.enter && self.quick.answer.is_some();
-        let Some(os) = self.palette.at.filter(|_| waited) else {
+        let Some(os) = self.palette.at.filter(|_| self.quick.enter) else {
             return Changed::Nothing;
         };
-        self.quick.enter = false;
-        let first = match &self.quick.answer {
-            Some((_, Ok(files))) => files.first().map(|f| asked.root.join(f)),
-            _ => None,
+        // the answer for what is typed now, in this card and this project: no other runs
+        let query = self.palette_query();
+        let Some(root) = self.project.as_ref().map(|p| p.root().to_path_buf()) else {
+            return Changed::Nothing;
         };
+        let Some(result) = self.quick.current(&root, &query) else {
+            return Changed::Nothing;
+        };
+        let first = result
+            .as_ref()
+            .ok()
+            .and_then(|files| files.first())
+            .map(|f| root.join(f));
+        self.quick.enter = false;
         let Some(path) = first else {
             return Changed::Nothing;
         };

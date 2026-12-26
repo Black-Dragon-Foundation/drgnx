@@ -28,8 +28,12 @@ impl App {
             if act == WindowAct::Close && self.window_closed(window) == Changed::Quit {
                 out = Changed::Quit;
             }
-            if let Err(e) = done {
-                tracing::warn!("the window {window} could not do {act:?}: {e}");
+            match done {
+                Err(e) if matches!(act, WindowAct::Copy(_)) => {
+                    out = self.command_failed("file.copy-path", &e);
+                }
+                Err(e) => tracing::warn!("the window {window} could not do {act:?}: {e}"),
+                Ok(()) => {}
             }
         }
         if let Some(request) = self.take_chooser() {
