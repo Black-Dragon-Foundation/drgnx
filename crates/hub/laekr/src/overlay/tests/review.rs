@@ -193,7 +193,8 @@ fn a_write_that_panics_names_the_files_and_leaves_no_commit() {
             Refusal::Unsure { files, .. } => assert_eq!(files, &["a.rs", "b.rs"]),
             other => panic!("{other:?}"),
         }
-        assert_eq!(svc.overlay_state(&s).await.unwrap().word(), "open");
+        // the check's token stands, as after every commit that did not write
+        assert_eq!(svc.overlay_state(&s).await.unwrap().word(), "checked");
     });
 }
 

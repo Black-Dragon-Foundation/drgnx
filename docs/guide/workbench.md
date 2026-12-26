@@ -47,6 +47,8 @@ file. A change takes a handle as follows:
   in the file, takes the change.
 - Known limit: the shown lines were changed or removed, and a full copy of them with three lines on each side stands as
   the only one elsewhere. The change goes into the copy. The answer says so and shows the lines, so check the place.
+- Known limit: equal lines, or a copy of the block, put in or taken out before the shown place can leave the handle's
+  numbers with the same text around them. No reading of the text can tell, and the change goes to the numbers.
 - In every other case the change is refused with the text that is at those numbers now.
 - When 64 lines on each side do not make the window unique (long runs of equal lines, as in a lock file or a log), the
   handle ends in `.0` and no change takes it: name a longer range.

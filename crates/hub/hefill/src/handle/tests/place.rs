@@ -36,24 +36,18 @@ fn changed(now: &str, h: &Handle, new: &str) -> (String, bool) {
     (after, matches!(out, Outcome::In { .. }))
 }
 
-/// Two blocks end with the same line. Lines added above put the other block's `}` at the number of the shown one: the
-/// change is refused with the handle of the shown place, which then takes it.
+/// Two blocks end with the same line. Lines added above put the other block's `}` at the number of the shown one, and
+/// the shown window stands lower: in doubt, and nothing is written.
 #[test]
-fn lines_added_above_a_repeated_line_are_refused_with_the_shown_place() {
+fn lines_added_above_a_repeated_line_are_in_doubt() {
     let was = "fn a() {\n    x();\n    }\nfn b() {\n    y();\n    }\n";
     let h = shown(was, 6, 6);
     let now = "fn z() {\n    w();\n    }\nfn a() {\n    x();\n    }\nfn b() {\n    y();\n    }\n";
     let (same, out) = outcome(now, &h, "    } // b\n");
     assert_eq!(same, now);
-    let Outcome::Refused {
-        current: Some(there),
-        ..
-    } = out
-    else {
-        panic!("{out:?}");
-    };
-    assert_eq!((there.start, there.end), (9, 9));
-    let (after, went) = changed(now, &there, "    } // b\n");
+    assert!(matches!(out, Outcome::Refused { .. }), "{out:?}");
+    // a read of the shown place as it is now takes the change there
+    let (after, went) = changed(now, &shown(now, 9, 9), "    } // b\n");
     assert!(went && after.ends_with("    y();\n    } // b\n"), "{after}");
 }
 
@@ -245,9 +239,11 @@ fn window(lines: &[Line], at: usize, len: usize, k: usize) -> (Vec<u8>, Vec<u8>)
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2_000))]
 
-    /// Whatever happened to the file, a change that goes in replaces the lines that were shown. The one exception: the
-    /// shown lines are no longer there (changed or removed), and their text is at the same number, or a copy of the whole
-    /// window stands elsewhere and the text is nowhere else.
+    /// Whatever happened to the file, a change that goes in replaces the lines that were shown. Two cases besides:
+    /// - the shown lines are no longer there (changed or removed), and their text is at the same number, or a copy of
+    ///   the whole window stands elsewhere and the text is nowhere else;
+    /// - the shown numbers still read as they were shown, window and all (equal lines or a copy of the block came or
+    ///   went before them): no text tells which of the lines was shown.
     #[test]
     fn a_change_goes_to_the_shown_lines_or_nowhere(
         was in prop::collection::vec(0u8..5, 1..20),
@@ -269,14 +265,17 @@ proptest! {
         prop_assert_eq!(texts(&now[to..to + len]), texts(&was[at..at + len]));
         let ids = |l: &[Line]| l.iter().map(|l| l.0).collect::<Vec<_>>();
         let shown_ids = ids(&was[at..at + len]);
+        let k: usize = h.hash.split('.').nth(1).unwrap().parse().unwrap();
+        let copied = window(&now, to, len, k) == window(&was, at, len, k);
         let intact = now.windows(len).position(|w| ids(w) == shown_ids);
         if let Some(there) = intact {
-            prop_assert_eq!(to, there, "{:?} -> {:?}, {} lines at {}", was, now, len, at);
+            prop_assert!(
+                to == there || (to == at && copied),
+                "{:?} -> {:?}, {} lines at {} to {}", was, now, len, at, to
+            );
             return Ok(());
         }
         let alone = now.windows(len).filter(|w| texts(w) == texts(&was[at..at + len])).count() == 1;
-        let k: usize = h.hash.split('.').nth(1).unwrap().parse().unwrap();
-        let copied = window(&now, to, len, k) == window(&was, at, len, k);
         prop_assert!(
             (to == at && (alone || copied)) || (to != at && alone && copied && k >= 3),
             "{:?} -> {:?}, {} lines at {} to {}", was, now, len, at, to
