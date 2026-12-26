@@ -716,11 +716,17 @@ pub fn take_back(
                 if n == 1 { "" } else { "s" }
             )),
             Err((files, why)) => {
-                lines.push(format!(
+                let kept = format!(
                     "{} (kept in {})",
                     review_card(&back.runner, files),
                     returned_file(dir, "patch", "").display()
-                ));
+                );
+                // the check's result says it too, from this file (`Queue::not_here`)
+                annall::done(
+                    eitri::fs::write(b, returned_file(dir, "patch", ".review"), &kept),
+                    "the kept patch's word for its check",
+                );
+                lines.push(kept);
                 lines.extend(why.into_iter().map(|w| format!("  not applied: {w}")));
             }
         }

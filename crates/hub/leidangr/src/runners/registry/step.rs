@@ -8,7 +8,7 @@ use super::{RegError, Registry, failed};
 use crate::runners::link::{Closed, SERVE_END, Session, sessions_ended, wall_ms};
 use hofr::{Frame, FrameWriter};
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// The longest name of a step in a message, in characters.
 const STEP_CHARS: usize = 60;
@@ -97,6 +97,30 @@ fn with_words(e: RegError, more: &str) -> RegError {
     match e {
         RegError::Refused(s) => RegError::Refused(format!("{s} ({more})")),
         RegError::Failed(s) => RegError::Failed(format!("{s} ({more})")),
+    }
+}
+
+/// The most of a session's standard error that [`last_words`] reads.
+const WORDS: u64 = 64 << 10;
+
+/// What a session whose program has ended said last on its standard error ERR, as the end of a sentence (`: …`); empty when
+/// it said nothing. It reads to the stream's end, so the caller bounds it.
+pub(super) async fn last_words(err: &mut Option<Reader>) -> String {
+    let mut text = vec![];
+    if let Some(err) = err
+        && let Err(e) = err.take(WORDS).read_to_end(&mut text).await
+    {
+        tracing::debug!("runners: a session's standard error: {e}");
+    }
+    let text = String::from_utf8_lossy(&text);
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    match &lines[lines.len().saturating_sub(3)..] {
+        [] => String::new(),
+        last => format!(": {}", last.join("; ")),
     }
 }
 

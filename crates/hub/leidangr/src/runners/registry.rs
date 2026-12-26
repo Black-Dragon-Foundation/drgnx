@@ -755,7 +755,7 @@ impl Registry {
             bulk_in,
             bulk_out,
         } = channels;
-        let (mut tx, rx) = (control.tx, control.rx);
+        let (mut tx, rx, mut err) = (control.tx, control.rx, control.err);
         let mut w = FrameWriter::new(Vec::new());
         for f in [
             Frame::Hello {
@@ -766,12 +766,15 @@ impl Registry {
         ] {
             w.write(&f).map_err(|e| failed(e.to_string()))?;
         }
-        tx.write_all(&w.into_inner())
-            .await
-            .map_err(|e| failed(format!("{}: {e}", cfg.name)))?;
-        tx.flush()
-            .await
-            .map_err(|e| failed(format!("{}: {e}", cfg.name)))?;
+        let hello = w.into_inner();
+        let sent = match tx.write_all(&hello).await {
+            Ok(()) => tx.flush().await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = sent {
+            // a serve that has ended takes nothing: what it said of its end is read below
+            tracing::debug!("runners: {}: its serve took no hello: {e}", cfg.name);
+        }
         let mut rx = BufReader::new(rx);
         let name = cfg.name.clone();
         let read = async {
@@ -791,10 +794,15 @@ impl Registry {
                         features,
                         ..
                     })) => result = Some((facts, missing, limits, features)),
-                    Ok(Some(_)) => {}
+                    // it does not start: why is its own word, with a `bye` or on its standard error
+                    Ok(Some(Frame::Bye { why })) => return Err(failed(format!("{name}: {why}"))),
                     Ok(None) => {
-                        return Err(failed(format!("{name}: serve ended before it answered")));
+                        let said = step::last_words(&mut err).await;
+                        return Err(failed(format!(
+                            "{name}: serve ended before it answered{said}"
+                        )));
                     }
+                    Ok(Some(_)) => {}
                     Err(e) => return Err(failed(format!("{name}: {e}"))),
                 }
             }

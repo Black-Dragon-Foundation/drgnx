@@ -1400,14 +1400,14 @@ struct Piece<'a> {
 
 /// The file of the job folder DIR that holds what its attempt returned of WHAT (`patch`, `outputs`), with EXT
 /// (`""`: the whole, checked; `.part`: while it comes; `.left`: what the runner left out, a `path: why` a line;
-/// `.kept`: its size, when it stayed on the runner for a fetch).
+/// `.kept`: its size, when it stayed on the runner for a fetch; `.review`: the line of a patch that was not applied).
 pub fn returned_file(dir: &std::path::Path, what: &str, ext: &str) -> PathBuf {
     dir.join(format!("returned.{what}{ext}"))
 }
 
 /// Every [`returned_file`] of WHAT in DIR goes.
 fn forget_returned(b: &saman::Blocking, dir: &std::path::Path, what: &str) {
-    for ext in ["", ".part", ".left", ".kept"] {
+    for ext in ["", ".part", ".left", ".kept", ".review"] {
         let file = returned_file(dir, what, ext);
         annall::done(eitri::fs::remove_file(b, file), "std::fs::remove_file");
     }

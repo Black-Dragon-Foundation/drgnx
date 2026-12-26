@@ -51,12 +51,15 @@ use crate::supervise::ENSURE_TIMEOUT;
 const CALL: Duration = Duration::from_secs(60);
 /// How long the live view waits for a jobs service that starts again: each of its waits ends before that.
 const COMES_BACK: Duration = Duration::from_secs(120);
-/// How long `add` may take: the bundle's copy, the pulls and the bench.
+/// How long `add`, `upgrade` and `check` may take: the bundle's copy, the pulls, the host's checks and the bench.
 const ADD: Duration = Duration::from_secs(3600);
 
 /// How long the call METHOD that a `runner` command makes may take.
 fn within(method: &str) -> Duration {
-    if method == "runners/add" { ADD } else { CALL }
+    match method {
+        "runners/add" | "runners/upgrade" | "runners/check" => ADD,
+        _ => CALL,
+    }
 }
 
 /// The width the list is wrapped to.

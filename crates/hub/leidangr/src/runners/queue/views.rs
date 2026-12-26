@@ -190,20 +190,20 @@ impl Queue {
         eitri::fs::present(b, &dir).then(|| dir.display().to_string())
     }
 
-    /// What job JOB of stage STAGE returned that was over its limit and so did not come to the hub, a line each: a stage
-    /// that passed says in its result that its files are not here.
-    fn stayed_on_runner(&self, b: &saman::Blocking, stage: &str, job: &str) -> Vec<String> {
+    /// What job JOB of stage STAGE returned that is not where the user looks for it, a line each: what was over its limit and
+    /// so did not come to the hub, and a patch that waits for a review. A stage that passed says it in its result.
+    fn not_here(&self, b: &saman::Blocking, stage: &str, job: &str) -> Vec<String> {
         let dir = self.exec_root.join(job);
-        ["patch", "outputs"]
-            .into_iter()
-            .filter_map(|what| {
-                let size = eitri::fs::read_to_string(b, super::returned_file(&dir, what, ".kept")).ok()?;
-                Some(format!(
-                    "{stage}: its {what} ({} bytes) did not come back: over the limit, it stayed on the runner",
-                    size.trim()
-                ))
-            })
-            .collect()
+        let read =
+            |what, ext| eitri::fs::read_to_string(b, super::returned_file(&dir, what, ext)).ok();
+        let stayed = ["patch", "outputs"].into_iter().filter_map(|what| {
+            Some(format!(
+                "{stage}: its {what} ({} bytes) did not come back: over the limit, it stayed on the runner",
+                read(what, ".kept")?.trim()
+            ))
+        });
+        let review = read("patch", ".review").map(|line| format!("{stage}: {line}"));
+        stayed.chain(review).collect()
     }
 
     /// The job in flight with IDENTITY under ROLE: a job with that identity joins it. Its own priority goes up to RAISE
@@ -291,7 +291,7 @@ impl Queue {
         let (rec, state, ends, warnings, phase_rows) = found?;
         let warned = |stage: &str, job: &str| {
             let mut lines = warnings.get(job).cloned().unwrap_or_default();
-            lines.extend(self.stayed_on_runner(b, stage, job));
+            lines.extend(self.not_here(b, stage, job));
             lines
         };
         let timed = |job: &str| phase_rows.get(job).cloned().unwrap_or_default();
