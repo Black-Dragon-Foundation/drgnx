@@ -288,6 +288,8 @@ fn a_restart_after_a_stop_while_the_log_is_read_ends_the_job_cancelled() {
                 let (q, _rx) = started_again(b, dir.path(), GRACE + 1).await;
                 let holds: Vec<&JobRef> = listed.then_some(&first).into_iter().collect();
                 let (mut heard, _answer) = up_heard(&q, "r1", &holds, GRACE + 2);
+                // the frame waits for the store's writer, and the mark that the read ends at does not
+                q.settle(b);
                 let stops: Vec<Value> =
                     super::disk_pins::frames_heard(&q, "r1", &mut heard, 1, "cancel").await;
                 assert_eq!(stops.len(), usize::from(listed), "{stops:?}");
