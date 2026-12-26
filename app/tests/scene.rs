@@ -158,7 +158,7 @@ fn the_command_line_knows_scene_and_refuses_the_rest() {
 }
 
 /// The made-up scenes: what they show is set by hand.
-const MADE: [&str; 17] = [
+const MADE: [&str; 19] = [
     "start-ready",
     "start-light",
     "start-hc",
