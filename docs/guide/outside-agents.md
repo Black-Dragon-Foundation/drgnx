@@ -324,7 +324,7 @@ hub's own method, so the checks are the hub's. `--json` prints the answer as JSO
 
 ```sh
 drgnx card list --open                 # what waits for you: questions, access requests, changes
-drgnx card settle 12 yes               # answer card 12 (the choices are the card's own)
+drgnx card settle 12 allow             # answer card 12 (the choices are the card's own)
 drgnx decision accept 3                # accept decision 3, which an agent only proposed: it becomes current
 drgnx message send agent:s-3 "go on"   # write to an agent as yourself
 drgnx message reply 41 "use the new API"   # answer a question message: it goes to the asker
@@ -359,7 +359,9 @@ drgnx graph settings only-user-closes on          # "only I close my tasks" (no 
   A revoke or an expiry takes effect on the agent's next write. While "only I close my tasks" is on, `status.done`
   grants do nothing (the agent proposes the close, as before). Outside agents read their own grants.
 - A card settles once; settling one that is not open says so and exits 1. An agent's change card (it wants to write a
-  record that is not its own) is answered here too.
+  record that is not its own, or a file that a rule guards) is answered here too: only `allow` lets the change through,
+  and every other word, `yes` also, refuses it. After `allow` the agent makes the same call again, within the card's
+  time.
 - A task that comes from a plan file (imported or scanned) changes only through `plan status`, which writes the file's
   ticks as well; `task status` tells you which file it comes from.
 - A task changed by someone since `task status` read it is refused with a conflict: run it again.
