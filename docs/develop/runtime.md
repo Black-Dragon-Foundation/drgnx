@@ -1678,17 +1678,21 @@ kind, path glob and scope, code before docs before tests. `symbols::outline(stor
 definitions in order with their nesting depth. Both read the index only, through the view's visibility, so an excluded
 file is never in an answer; a file the view does not hold is `NotIndexed`.
 
-**The reference graph** (`graph.rs`) is Aider's repo map, by name. Its nodes are a view's files; an edge runs from a file
-to each file that defines a name it references (`ref` joined with `symbol` on the name, both through the view), one
-per name, weighted `sqrt(n)` × 10 for a name the request gives, × 10 for a compound name (snake, kebab or camel case)
-of 8 characters or more, × 0.1 for a `_`-private name and × 0.1 for a name defined in more than 5 files; a file's
-references to its own names are dropped. PageRank runs with damping 0.85 until the L1 change is under 1e-6 (at most
-100 iterations); the teleport and the dangling files' mass go by the personalisation vector, uniform or the focus
-files. Scope `code` masks tests and docs out of the walk. The graph and its unpersonalised ranks are kept in the memo
-until the store changes, within 64 MB (by an estimate of each graph's size; the least recently used view's graph goes
-first, and the one just built stays even alone over it); it is built in one pass over `file`, `symbol` and `ref`.
+**The reference graph** (`graph.rs`) is Aider's repo map, by name. Its nodes are a view's files. A file passes its rank
+to each other file that defines a name it references (`ref` joined with `symbol` on the name, both through the view),
+weighted `sqrt(n)` × 10 for a name the request gives, × 10 for a compound name (snake, kebab or camel case) of 8
+characters or more, × 0.1 for a `_`-private name and × 0.1 for a name defined in more than 5 files; a file's own names
+pass nothing to itself. The graph is file → name → file: a file holds its names with their weights, and a name holds its
+defining files, so a name that `u` files use and `d` files define costs `u + d` entries, not `u × d`. PageRank runs with
+damping 0.85 until the L1 change is under 1e-6 (at most 100 iterations); the teleport and the dangling files' mass go by
+the personalisation vector, uniform or the focus files. Two ranks are compared as whole numbers of 1e-12 steps, then by
+path. Scope `code` masks tests and docs out of the walk. The graph and its unpersonalised ranks are kept in the memo
+until the store changes: each commit frees them (`urdr::Handle::on_commit`). They stay within 16 MiB (by an estimate of
+each graph's size; the least recently used view's graph goes first). A graph larger than that is for the question that
+built it and is not kept, so a repository of that size builds it for each question. It is built in one pass over `file`,
+`symbol` and `ref`.
 
-`map::repo_map(store, view, MapAsk)` ranks definitions `(file, name)` by splitting each file's rank over its edges
+`map::repo_map(store, view, MapAsk)` ranks definitions `(file, name)` by splitting each file's rank over its references
 (a name the request gives × 10), leaves the focus files out, groups the rest by file in rank order and renders each
 definition's signature with its line (`  12│ fn …`), nested members indented and `⋮` between rows that are not
 neighbours in the file. It keeps the most definitions whose text fits the budget, by binary search on the estimate

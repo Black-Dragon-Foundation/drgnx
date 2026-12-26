@@ -289,7 +289,7 @@ const OUTLINE_P95: Duration = Duration::from_millis(10);
 const USAGES_P95: Duration = Duration::from_millis(50);
 const MAP_COLD: Duration = Duration::from_millis(1_000);
 const MAP_WARM_P95: Duration = Duration::from_millis(150);
-const GRAPH_CACHE_BYTES: usize = 64 << 20;
+const GRAPH_CACHE_BYTES: usize = 16 << 20;
 
 /// Times of F over ROUNDS calls (after one warming call), sorted.
 async fn timed<F, Fut>(rounds: usize, mut f: F) -> Vec<Duration>

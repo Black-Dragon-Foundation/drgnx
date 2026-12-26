@@ -479,6 +479,8 @@ pub struct Handle {
     open: u64,
     /// How many times the file changed since the store opened ([`Handle::version`]).
     version: Arc<std::sync::atomic::AtomicU64>,
+    /// Who the store's thread tells of each change ([`Handle::on_commit`]).
+    commits: crate::serve::Commits,
     /// The reads of the read lane that run now ([`Handle::held_readers`]).
     held: Arc<crate::readers::Log>,
     /// What the store's own thread says of its work ([`Handle::own_pressure`]): the thread is its one writer.
@@ -769,6 +771,8 @@ impl Store {
             wake: writes.on_acks.clone(),
         };
         let version = Arc::new(AtomicU64::new(0));
+        let open = OPENS.fetch_add(1, Ordering::Relaxed);
+        let commits = crate::serve::Commits::default();
         let serve = Serve::new(crate::serve::Parts {
             spec,
             writes,
@@ -784,6 +788,8 @@ impl Store {
             running: running.clone(),
             reads: disks.reads().clone(),
             version: version.clone(),
+            open,
+            commits: commits.clone(),
             lease,
         });
         // the stop's own place in the queue, taken now: a full queue cannot refuse it, and it is sent once
@@ -822,8 +828,9 @@ impl Store {
             reads,
             pooled: true,
             checkpoints,
-            open: OPENS.fetch_add(1, Ordering::Relaxed),
+            open,
             version,
+            commits,
             held,
             own,
             pressure,
@@ -1306,7 +1313,9 @@ impl Handle {
 
     /// F on the store thread after each change of the file, with the version that counts it, before the writes of that
     /// change are answered. F is short: the store takes nothing while it runs.
-    pub fn on_commit(&self, _f: Arc<dyn Fn(Version) + Send + Sync>) {}
+    pub fn on_commit(&self, f: Arc<dyn Fn(Version) + Send + Sync>) {
+        saman::lock(&self.commits).push(f);
+    }
 
     /// A `TRUNCATE` checkpoint, run by the store's sync thread on its own connection: it copies the whole log back and
     /// cuts it to nothing (the scrub after an excision). Answers whether it did; a reader that holds the log keeps it
