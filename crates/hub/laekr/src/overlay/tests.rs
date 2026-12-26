@@ -11,6 +11,11 @@ use spor::overlay::text_hash;
 use std::path::Path;
 use std::sync::Arc;
 
+/// A door that lets every file through.
+async fn allow(_: Vec<String>) -> Result<(), String> {
+    Ok(())
+}
+
 const A: &str = "one\ntwo\nthree\nfour\nfive\n";
 
 fn run<F: std::future::Future>(f: F) -> F::Output {
@@ -208,7 +213,7 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
         // the user saves the file between check and commit
         disk(&root, "a.rs", "fn a() {}\n\nfn b_by_the_user() {}\n").await;
         let refused = svc
-            .overlay_commit(&s, v.token.clone(), None, Default::default())
+            .overlay_commit(&s, v.token.clone(), None, Default::default(), allow)
             .await
             .unwrap()
             .unwrap_err();
@@ -240,7 +245,7 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
             .await
             .unwrap();
         let done = svc
-            .overlay_commit(&s, v.token, None, Default::default())
+            .overlay_commit(&s, v.token, None, Default::default(), allow)
             .await
             .unwrap()
             .unwrap();
@@ -280,7 +285,13 @@ fn a_git_commit_that_fails_after_the_write_names_the_files_as_not_committed() {
             .await
             .unwrap();
         let refused = svc
-            .overlay_commit(&s, v.token, Some("message".to_owned()), Default::default())
+            .overlay_commit(
+                &s,
+                v.token,
+                Some("message".to_owned()),
+                Default::default(),
+                allow,
+            )
             .await
             .unwrap()
             .unwrap_err();
@@ -405,7 +416,10 @@ fn unsaved_text_is_named_by_check_and_stops_commit_with_the_overlay_kept() {
             .await
             .unwrap();
         assert_eq!(v.unsaved, ["a.rs"]);
-        let out = svc.overlay_commit(&s, v.token, None, typed).await.unwrap();
+        let out = svc
+            .overlay_commit(&s, v.token, None, typed, allow)
+            .await
+            .unwrap();
         assert!(matches!(out, Err(Refusal::Unsaved { .. })), "{out:?}");
         assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(A));
         assert_eq!(svc.overlay_files(&s).await.unwrap().len(), 1);
@@ -450,7 +464,7 @@ fn a_change_during_a_commit_is_refused_and_a_restart_opens_the_overlay() {
             .to_string();
         assert!(e.contains("a commit of this overlay is running"), "{e}");
         let again = svc
-            .overlay_commit(&s, v.token, None, Default::default())
+            .overlay_commit(&s, v.token, None, Default::default(), allow)
             .await
             .unwrap();
         assert_eq!(again, Err(Refusal::Running));
@@ -474,7 +488,7 @@ async fn check_of(svc: &Service, s: &Seat, paths: &[&str]) -> Verdict {
 }
 
 async fn commit_of(svc: &Service, s: &Seat, token: &str) -> Result<Committed, Refusal> {
-    svc.overlay_commit(s, token.to_owned(), None, Default::default())
+    svc.overlay_commit(s, token.to_owned(), None, Default::default(), allow)
         .await
         .unwrap()
 }
@@ -562,7 +576,10 @@ fn a_commit_of_a_part_that_writes_nothing_leaves_the_overlay_open() {
             texts: vec![("a.rs".to_owned(), Arc::from(&b"typed\n"[..]))],
             unplaced: Vec::new(),
         };
-        let out = svc.overlay_commit(&s, v.token, None, typed).await.unwrap();
+        let out = svc
+            .overlay_commit(&s, v.token, None, typed, allow)
+            .await
+            .unwrap();
         assert!(matches!(out, Err(Refusal::Unsaved { .. })), "{out:?}");
         assert_eq!(svc.overlay_state(&s).await.unwrap().word(), "open");
         assert_eq!(held(&svc, &s).await, ["a.rs", "b.rs"]);
@@ -710,3 +727,5 @@ async fn needs_card(root: &Path, files: Vec<String>) -> bool {
         .await
         .unwrap()
 }
+
+mod review;

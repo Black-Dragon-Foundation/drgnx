@@ -2,10 +2,9 @@
 //! caller's session in the folder it works in. The tools (`verk::change`, `verk::tx`) check the call's shape and ask the hub
 //! ([`verk::Hub::workbench`]); the hub's CLI and its methods call the same function.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hefill::apply::{Change, Target};
+use hefill::apply::{Change, Outcome, Target};
 use runstav::methods::workbench::{
     HoldsAnswer, HoldsParams, ImportSpec, WorkbenchAnswer, WorkbenchParams,
 };
@@ -234,10 +233,12 @@ async fn discard(svc: &Service, seat: &Seat, args: &Value) -> villa::Result<Work
     let only = paths_of(args)?;
     let part = only.is_some();
     let gone = svc.overlay_discard(seat, only).await?;
-    Ok(ok(if part {
+    Ok(ok(if gone.is_empty() {
+        "nothing to discard: the overlay is empty".to_owned()
+    } else if part {
         format!("discarded from the overlay: {}", gone.join(", "))
     } else {
-        "overlay discarded".to_owned()
+        format!("overlay discarded: {}", gone.join(", "))
     }))
 }
 
@@ -427,22 +428,10 @@ async fn patch(
     {
         return Ok(refused(why));
     }
-    // the texts the patch's context is found in: the overlay's, else the disk's
-    let mut texts: BTreeMap<String, String> = BTreeMap::new();
-    for c in svc.overlay_files(seat).await? {
-        if let Some(t) = c.after {
-            texts.insert(c.path, t);
-        }
-    }
-    for path in hefill::apply::patch_paths(text) {
-        if !texts.contains_key(&path)
-            && let Ok(t) = muninn::workbench::file_text(&seat.root, &path).await
-        {
-            texts.insert(path, t);
-        }
-    }
-    let changes = hefill::apply::patch_to_changes(&texts, text)?;
-    outcomes(f, svc, seat, changes).await
+    let paths: Vec<String> = hefill::apply::patch_paths(text).into_iter().collect();
+    let unsaved = f.editor_unsaved(&seat.root).await?;
+    let (out, changes) = svc.overlay_patch(seat, text.to_owned(), paths).await?;
+    Ok(answer(&changes, out, &unsaved))
 }
 
 async fn outcomes(
@@ -460,14 +449,35 @@ async fn outcomes(
         return Ok(refused(why));
     }
     let unsaved = f.editor_unsaved(&seat.root).await?;
-    let mut out = svc.overlay_edit(seat, changes.clone()).await?;
-    hefill::apply::name_unsaved(&changes, &mut out, &unsaved.texts);
+    let out = svc.overlay_edit(seat, changes.clone()).await?;
+    Ok(answer(&changes, out, &unsaved))
+}
+
+/// The answer to CHANGES with their outcomes OUT: all of them went in, or the call is refused and none did.
+fn answer(
+    changes: &[Change],
+    mut out: Vec<Outcome>,
+    unsaved: &muninn::host::EditorTexts,
+) -> WorkbenchAnswer {
+    hefill::apply::name_unsaved(changes, &mut out, &unsaved.texts);
+    let none = out.iter().any(|o| matches!(o, Outcome::Refused { .. }));
     let lines: Vec<String> = out
         .iter()
         .enumerate()
-        .map(|(i, o)| format!("{}. {}", i + 1, o.line()))
+        .map(|(i, o)| match o {
+            // its handle would be of lines that were not written
+            Outcome::In { .. } if none => format!("{}. not made", i + 1),
+            _ => format!("{}. {}", i + 1, o.line()),
+        })
         .collect();
-    Ok(ok(lines.join("\n")))
+    let lines = lines.join("\n");
+    if none {
+        refused(format!(
+            "nothing of this call is written: correct the refused changes and send the whole call again\n{lines}"
+        ))
+    } else {
+        ok(lines)
+    }
 }
 
 /// The files of a commit as an edit of the session's agent: the Work cockpit shows them and their lane gets its `touched`
@@ -516,7 +526,12 @@ async fn commit(
     // the files that this commit writes are the ones the token's check saw
     let files = match svc.overlay_token_files(seat, token).await? {
         Ok(files) => files,
-        Err(why) => return Ok(not_committed(why)),
+        Err(why) => {
+            return Ok(not_committed(
+                why,
+                !svc.overlay_files(seat).await?.is_empty(),
+            ));
+        }
     };
     if let Some(mut said) = paths_of(args)? {
         said.sort();
@@ -535,7 +550,10 @@ async fn commit(
     let unsaved = f.editor_unsaved(&seat.root).await?;
     if by == By::Agent {
         if let Err(why) = svc.overlay_ready(seat, token, &unsaved).await? {
-            return Ok(not_committed(why));
+            return Ok(not_committed(
+                why,
+                !svc.overlay_files(seat).await?.is_empty(),
+            ));
         }
         if let Err(why) =
             super::door::commit(f, &seat.key, &seat.root, &files, message.as_deref(), token).await
@@ -545,7 +563,9 @@ async fn commit(
     }
     Ok(
         match svc
-            .overlay_commit(seat, token.to_owned(), message, unsaved)
+            .overlay_commit(seat, token.to_owned(), message, unsaved, |files| {
+                super::door::paths(f, &seat.root, files)
+            })
             .await?
         {
             Ok(done) => {
@@ -568,16 +588,22 @@ async fn commit(
                     files.join(", ")
                 ))
             }
-            Err(why) => not_committed(why),
+            Err(why) => not_committed(why, !svc.overlay_files(seat).await?.is_empty()),
         },
     )
 }
 
 /// The answer to a commit that wrote nothing, or not all.
-fn not_committed(why: Refusal) -> WorkbenchAnswer {
-    refused(format!(
-        "nothing is committed: {why}. Your overlay is kept; use tx rebase (disk changed) or tx check (changed since the check)."
-    ))
+fn not_committed(why: Refusal, kept: bool) -> WorkbenchAnswer {
+    refused(if let Refusal::Denied(why) = &why {
+        format!("nothing is written: {why}. Your overlay is kept.")
+    } else if kept {
+        format!(
+            "nothing is committed: {why}. Your overlay is kept; use tx rebase (disk changed) or tx check (changed since the check)."
+        )
+    } else {
+        format!("nothing is committed: {why}. The overlay is empty.")
+    })
 }
 
 /// [`super::door::paths`] of the files that the overlay of SEAT holds, or of the ones of ONLY among them.

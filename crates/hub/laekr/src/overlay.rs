@@ -22,6 +22,7 @@ pub mod replace;
 pub mod serve;
 pub mod signature;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -213,6 +214,9 @@ struct DiskView<'a> {
     b: &'a saman::Blocking,
     root: &'a Path,
     texts: &'a BTreeMap<String, Option<String>>,
+    /// The disk's text of each file that the call has read: a call reads a file once, so that what it planned over is
+    /// what it changes.
+    read: RefCell<BTreeMap<String, Option<String>>>,
 }
 
 /// [`DiskView`] with only the files that the caller was let to read.
@@ -270,12 +274,28 @@ impl ResolveView for DiskView<'_> {
         if outside(path) {
             return Ok(None);
         }
+        if let Some(t) = self.read.borrow().get(path) {
+            return Ok(t.clone());
+        }
         // a file that is not text has no text here
-        Ok(eitri::read_string(self.b, &self.root.join(path), FILE_MAX).ok())
+        let text = eitri::read_string(self.b, &self.root.join(path), FILE_MAX).ok();
+        self.read.borrow_mut().insert(path.to_owned(), text.clone());
+        Ok(text)
     }
 }
 
-/// The edit of SEAT's overlay, on the store's thread.
+/// The first change of OUT that was refused, as the refusal of an op that makes its changes itself.
+fn made(out: &[Outcome]) -> villa::Result<()> {
+    match out.iter().find(|o| matches!(o, Outcome::Refused { .. })) {
+        None => Ok(()),
+        Some(o) => Err(villa::Error::conflict(format!(
+            "{}. Nothing is changed",
+            o.line()
+        ))),
+    }
+}
+
+/// The edit of SEAT's overlay, on the store's thread: all the changes of the call, or none when one of them is refused.
 fn edit_in<T>(
     b: &saman::Blocking,
     st: &mut Store,
@@ -308,6 +328,9 @@ fn edit_in<T>(
     let mut texts = before.clone();
     let (changes, extra) = changes_of(&texts)?;
     let out = hefill::apply::apply(&mut texts, &changes, &|_| None);
+    if out.iter().any(|o| matches!(o, Outcome::Refused { .. })) {
+        return Ok((out, extra));
+    }
     let cause = Cause {
         session: Some(seat.key.clone()),
         turn: Some(now.to_string()),
@@ -480,6 +503,35 @@ impl Service {
         .await?
     }
 
+    /// `change patch` over the overlay of SEAT: the hunks are placed in the texts that the edit changes. PATHS are the
+    /// files that the patch names. The changes that the hunks made come back with their outcomes.
+    pub(crate) async fn overlay_patch(
+        &self,
+        seat: &Seat,
+        patch: String,
+        paths: Vec<String>,
+    ) -> villa::Result<(Vec<Outcome>, Vec<Change>)> {
+        let mut disk: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for path in paths {
+            if outside(&path) || disk.contains_key(&path) {
+                continue;
+            }
+            // a file that is not text has no text for a hunk to be placed in
+            if let Ok(text) = read_text(&seat.root.join(&path)).await {
+                disk.insert(path, text);
+            }
+        }
+        let (seat, now) = (seat.clone(), now_ms());
+        self.call(move |b, st| {
+            let place = |texts: &BTreeMap<String, String>| {
+                let changes = hefill::apply::patch_to_changes(texts, &patch)?;
+                Ok((changes.clone(), changes))
+            };
+            edit_in(b, st, &seat, place, &disk, now)
+        })
+        .await?
+    }
+
     /// `change replace` over the overlay of SEAT: the matcher runs over the texts that the call finds, and the changes go
     /// in as one edit, or none does. SEEN is what the session was sent by its reads.
     pub(crate) async fn overlay_replace(
@@ -508,7 +560,7 @@ impl Service {
         }
         replace.places.retain(|p| !unreadable.contains(&p.path));
         let (seat, now) = (seat.clone(), now_ms());
-        let (_, replaced) = self
+        let (out, replaced) = self
             .call(move |b, st| {
                 edit_in(
                     b,
@@ -520,6 +572,7 @@ impl Service {
                 )
             })
             .await??;
+        made(&out)?;
         Ok(replaced)
     }
 
@@ -533,6 +586,7 @@ impl Service {
                 b,
                 root: &root,
                 texts: &texts,
+                read: RefCell::default(),
             };
             let mut files = view.files()?;
             files.retain(|path| door::real_path(b, &root, path).is_ok());
@@ -559,6 +613,7 @@ impl Service {
                     b,
                     root: &seat.root,
                     texts: &texts,
+                    read: RefCell::default(),
                 },
                 files: files.into_iter().collect(),
             };
@@ -581,7 +636,7 @@ impl Service {
             for path in done.files.keys() {
                 disk.insert(path.clone(), view.text(path)?);
             }
-            edit_in(b, st, &seat, |_| Ok((changes, ())), &disk, now)?;
+            made(&edit_in(b, st, &seat, |_| Ok((changes, ())), &disk, now)?.0)?;
             Ok(done)
         })
         .await?
@@ -605,6 +660,7 @@ impl Service {
                     b,
                     root: &seat.root,
                     texts: &texts,
+                    read: RefCell::default(),
                 },
                 files: files.into_iter().collect(),
             };
@@ -613,7 +669,7 @@ impl Service {
             for path in &done.files {
                 disk.insert(path.clone(), view.text(path)?);
             }
-            edit_in(b, st, &seat, |_| Ok((changes, ())), &disk, now)?;
+            made(&edit_in(b, st, &seat, |_| Ok((changes, ())), &disk, now)?.0)?;
             Ok(done)
         })
         .await?
@@ -637,6 +693,7 @@ impl Service {
                     b,
                     root: &seat.root,
                     texts: &texts,
+                    read: RefCell::default(),
                 },
                 files: files.into_iter().collect(),
             };
@@ -651,7 +708,7 @@ impl Service {
             for path in &done.files {
                 disk.insert(path.clone(), view.text(path)?);
             }
-            edit_in(b, st, &seat, |_| Ok((changes, ())), &disk, now)?;
+            made(&edit_in(b, st, &seat, |_| Ok((changes, ())), &disk, now)?.0)?;
             Ok(done)
         })
         .await?
@@ -676,6 +733,7 @@ impl Service {
                     b,
                     root: &seat.root,
                     texts: &texts,
+                    read: RefCell::default(),
                 },
                 files: files.into_iter().collect(),
             };
@@ -706,7 +764,7 @@ impl Service {
                 .into_iter()
                 .map(|(path, text)| (path, Some(text)))
                 .collect();
-            edit_in(b, st, &seat, |_| Ok((changes, ())), &disk, now)?;
+            made(&edit_in(b, st, &seat, |_| Ok((changes, ())), &disk, now)?.0)?;
             Ok(done)
         })
         .await?
@@ -793,6 +851,9 @@ impl Service {
             only.as_deref(),
         )?;
         files.retain(|c| paths.contains(&c.path));
+        if files.is_empty() {
+            return Ok(Verdict::default());
+        }
         let root = seat.root.clone();
         let seen = files.clone();
         let verdict = crate::clock::blocking(move |b| {
@@ -801,6 +862,7 @@ impl Service {
                 b,
                 root: &root,
                 texts: &texts,
+                read: RefCell::default(),
             };
             let mut verdict = check(b, &set, &view, &seen, &commands)?;
             verdict.unsaved =
@@ -879,12 +941,13 @@ impl Service {
     /// `commit` of the files of TOKEN in the overlay of SEAT (and a git commit of them when MESSAGE is given); the other
     /// files stay in the overlay. A refusal leaves the overlay as it was, except that a disk that differs makes it
     /// `Diverged`.
-    pub async fn overlay_commit(
+    pub async fn overlay_commit<D: Future<Output = Result<(), String>>>(
         &self,
         seat: &Seat,
         token: String,
         message: Option<String>,
         unsaved: muninn::host::EditorTexts,
+        door: impl FnOnce(Vec<String>) -> D,
     ) -> villa::Result<Result<Committed, Refusal>> {
         // one step of the store's writer: no change of this session goes in between the check of the token, the texts
         // that are written and the state that says so
@@ -901,6 +964,13 @@ impl Service {
             Ok(x) => x,
             Err(refusal) => return Ok(Err(refusal)),
         };
+        // the door is asked here, after every wait and after a card of the user: the deny list may have changed since the
+        // first question. Nothing that waits lies between its answer and the write
+        if let Err(why) = door(files.iter().map(|c| c.path.clone()).collect()).await {
+            self.commit_event(stream, OverlayEvent::CommitFailed)
+                .await?;
+            return Ok(Err(Refusal::Denied(why)));
+        }
         let (texts, root) = (texts_of(&files), seat.root.clone());
         let done = crate::clock::blocking(move |b| {
             write_all(
@@ -940,8 +1010,10 @@ impl Service {
             Some(message) => {
                 let (root, paths, message) =
                     (seat.root.clone(), written.files.clone(), message.clone());
+                // a step that panicked is git's failure too: the files are on the disk, and the state must say so
                 crate::clock::blocking(move |b| git_commit(b, &root, &paths, &message))
-                    .await?
+                    .await
+                    .and_then(|done| done)
                     .map(Some)
             }
             None => Ok(None),
@@ -981,14 +1053,8 @@ impl Service {
 
     /// `rebase`: the overlay's changes applied again on the disk's text now.
     pub async fn overlay_rebase(&self, seat: &Seat) -> villa::Result<Rebased> {
-        let files = self.overlay_files(seat).await?;
-        let mut now_disk: BTreeMap<String, Option<String>> = BTreeMap::new();
-        for c in &files {
-            now_disk.insert(c.path.clone(), read_text(&seat.root.join(&c.path)).await?);
-        }
         let (seat, now) = (seat.clone(), now_ms());
-        self.call(move |b, st| rebase_in(b, st, &seat, &files, &now_disk, now))
-            .await?
+        self.call(move |b, st| rebase_in(b, st, &seat, now)).await?
     }
 
     /// The session KEY ended: each of its overlays that is not over, which stays.
@@ -1045,15 +1111,9 @@ impl Service {
     }
 }
 
-/// The rebase of SEAT's overlay, on the store's thread. FILES are the overlay's files as they were, NOW_DISK the disk's text now.
-fn rebase_in(
-    b: &saman::Blocking,
-    st: &mut Store,
-    seat: &Seat,
-    files: &[Changed],
-    now_disk: &BTreeMap<String, Option<String>>,
-    now: u64,
-) -> villa::Result<Rebased> {
+/// The rebase of SEAT's overlay, on the store's thread: the overlay's files and the disk's texts are read in the step that
+/// merges them.
+fn rebase_in(b: &saman::Blocking, st: &mut Store, seat: &Seat, now: u64) -> villa::Result<Rebased> {
     let Some(s) = find(st, seat)? else {
         return Ok(Rebased {
             conflicts: Vec::new(),
@@ -1079,8 +1139,12 @@ fn rebase_in(
     )?;
     let disk_writer = bru::outside_writer(st, DISK_BASE)?;
     let mut conflicts = Vec::new();
-    for c in files {
-        let disk = now_disk.get(&c.path).cloned().flatten();
+    for c in &files_in(b, st, seat)? {
+        let disk = match eitri::read_string(b, &seat.root.join(&c.path), FILE_MAX) {
+            Ok(t) => Some(t),
+            Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
         let hash = disk.as_deref().map_or_else(|| ABSENT.to_owned(), text_hash);
         if base.get(&c.path) == Some(&hash) {
             continue;

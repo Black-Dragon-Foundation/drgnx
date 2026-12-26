@@ -101,6 +101,9 @@ pub enum Refusal {
     },
     /// A commit of this overlay is running.
     Running,
+    /// A file is one that the hub never writes for an agent, or is on the deny list: nothing was written. The words name
+    /// it.
+    Denied(String),
     /// These files are written and read back, and git did not take the commit: they are on the disk, not committed, and the
     /// overlay is over.
     GitFailed { files: Vec<String>, why: String },
@@ -127,6 +130,7 @@ impl fmt::Display for Refusal {
                 }
             ),
             Refusal::Running => f.write_str("a commit of this overlay is running"),
+            Refusal::Denied(why) => f.write_str(why),
             Refusal::GitFailed { files, why } => write!(
                 f,
                 "written to the disk and not committed ({}): git did not make the commit: {why}",

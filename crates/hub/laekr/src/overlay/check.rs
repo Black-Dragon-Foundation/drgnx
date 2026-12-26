@@ -14,6 +14,8 @@ use hrafn::resolve::ResolveView;
 
 /// The most bytes of the verdict's text.
 pub const VERDICT_MAX: usize = 2048;
+/// The most bytes of the list of the checked files; a longer list is its count.
+const NAMES_MAX: usize = 1_000;
 
 /// One file the overlay changed: its text on the disk when the overlay first touched it, and its text in the overlay (none:
 /// the overlay deletes it; the text before of a new file is none).
@@ -76,8 +78,10 @@ fn run_command(
 }
 
 /// What a check found.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Verdict {
+    /// The files that the check saw. None: the overlay is empty, and there is no token.
+    pub files: Vec<String>,
     /// `spor::overlay::overlay_hash` of the texts that the check saw.
     pub token: String,
     pub problems: Vec<Problem>,
@@ -127,7 +131,14 @@ impl Verdict {
                 self.unsaved.join(", ")
             ));
         }
-        let mut out = format!("token: {}\n{notes}", self.token);
+        if self.files.is_empty() {
+            return "nothing to check: the overlay is empty\n".to_owned();
+        }
+        let mut names = self.files.join(", ");
+        if names.len() > NAMES_MAX {
+            names = format!("{} files", self.files.len());
+        }
+        let mut out = format!("token: {}\nchecked: {names}\n{notes}", self.token);
         if self.problems.is_empty() {
             out.push_str("no problems\n");
         }
@@ -266,6 +277,7 @@ pub fn check(
     .map(|(part, _)| part)
     .collect();
     Ok(Verdict {
+        files: changed.iter().map(|c| c.path.clone()).collect(),
         token: spor::overlay::overlay_hash(&texts_of(changed)),
         problems,
         no_parser,
