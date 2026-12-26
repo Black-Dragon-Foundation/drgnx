@@ -7498,7 +7498,9 @@ stage gets the same over the worktree, so a run never changes the tree whose key
 
 - **Writes stay in the attempt.** They never reach the frozen tree, another stage or the cache keys: a job's identity
   is still the tree's hash and the command. The layer is removed when the attempt is judged (job-exec on a runner,
-  `exec::finish` here); `writes_tree` (a private copy written in place, its changes returned) is unchanged.
+  `exec::finish` here); `writes_tree` (a private copy written in place, its changes returned) is unchanged. A runner
+  whose file system mounts no overlay gives the attempt a private copy in place of the layer (sleipnir.md, "A stage's own
+  layer").
 - **Declared outputs** (the preset's `[outputs.*]`: `target`, `node_modules`, `build`) ride in `Derived::outputs`
   (`check::plan_stage`, from the stage's preset; `outputs-pool = false` sets `unpooled`). A runner gives each one a
   folder (over the result that the job starts from, sleipnir.md "The results of builds") and mounts it inside the layer at its path under the stage's folder

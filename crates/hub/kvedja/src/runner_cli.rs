@@ -994,6 +994,13 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
                 out.push('\n');
             }
         }
+        if cold_note(r).is_some() {
+            let text = "each job copies the whole tree: this file system neither clones files nor mounts an overlay";
+            for l in wrap(text, 2) {
+                out.push_str(&l);
+                out.push('\n');
+            }
+        }
         if let Some(by) = r["paused_by"].as_str() {
             let text = format!(
                 "paused by {by}: no new job (drgnx runner resume {})",
@@ -1842,6 +1849,8 @@ fn reclaim_answer(b: &saman::Blocking, env: &Env, asked: &Value, a: &Value) -> i
 }
 
 #[cfg(test)]
+mod cold_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2419,19 +2428,6 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
             !none.contains("present") && !none.contains("away"),
             "{none}"
         );
-    }
-
-    // [D] pure: `runner add` says a probed Linux runner builds cold when its pool file system neither clones nor overlays,
-    // and says nothing of one that does either, of a Mac (it clones) or of one not probed yet
-    #[test]
-    fn add_says_a_runner_with_neither_clone_nor_overlay_builds_cold() {
-        let r = |f: &[&str]| json!({"name": "box", "features": f});
-        let note = cold_note(&r(&["podman", "kvm"])).expect("a note");
-        assert!(note.contains("build cold"), "{note}");
-        assert!(cold_note(&r(&["podman", "fs-clone"])).is_none());
-        assert!(cold_note(&r(&["podman", "fs-overlay"])).is_none());
-        assert!(cold_note(&r(&["host-jobs", "fs-clone"])).is_none());
-        assert!(cold_note(&r(&[])).is_none(), "not probed yet");
     }
 
     // [D] pure (runners batch 2): a runner still on an older bundle than the hub's says so and why, with the way to try

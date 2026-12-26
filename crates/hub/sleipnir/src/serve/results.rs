@@ -169,22 +169,22 @@ impl Ctx {
         store
     }
 
-    /// The outputs of the attempt in DIR: a mountpoint in SRC for each one that the tool reaches through a mount, and a start
-    /// for each one, all or none. TREE: the files of SRC. A job that names a build's result gets that one, or it goes back
-    /// to the hub with the reason and nothing of it stays here. A build that gets no start for a file error builds in
+    /// The outputs of the attempt in DIR: a mountpoint in SRC for each one when the job writes SRC itself (OWN_TREE), and a
+    /// start for each one, all or none. TREE: the files of SRC. A job that names a build's result gets that one, or it goes
+    /// back to the hub with the reason and nothing of it stays here. A build that gets no start for a file error builds in
     /// folders of its own.
     pub(super) fn start_results(
         &self,
         b: &saman::Blocking,
         dir: &Path,
         meta: &Meta,
-        src: &Path,
+        (src, own_tree): (&Path, bool),
         tree: Vec<(String, String)>,
     ) -> Result<Option<Starts>, WaitReason> {
         let derived = &meta.spec.derived;
-        // a stage in its own layer gets its mountpoints there (the runtime makes them in the layer); only a private
-        // copy, mounted as it is, needs them in the source
-        if meta.spec.writes_tree {
+        // a stage in its own layer gets its mountpoints there (the runtime makes them in the layer); only a source that
+        // the job writes itself, mounted as it is, needs them in it
+        if own_tree {
             for d in &derived.outputs {
                 let at = forseti::outputs::contract(&meta.spec.cwd, d).inside;
                 note(

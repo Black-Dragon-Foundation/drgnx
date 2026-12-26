@@ -131,6 +131,8 @@ pub struct Calls {
     pub containers: Vec<Vec<String>>,
     /// How many times the image store's `df` was asked for.
     pub podman_dfs: usize,
+    /// Whether the fake's file system mounts no overlay.
+    pub no_layers: bool,
     /// The folder of each launched attempt, in order.
     pub dirs: Vec<PathBuf>,
     /// Whether the fake machine runs on battery (its `on_ac` is then false).
@@ -395,6 +397,9 @@ impl Platform for Fake {
             linger: true,
             ..Facts::default()
         })
+    }
+    fn tree_layers(&self, _b: &saman::Blocking) -> bool {
+        !saman::lock(&self.calls).no_layers
     }
     fn survives_link(&self, _b: &saman::Blocking) -> bool {
         true

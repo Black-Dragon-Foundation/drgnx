@@ -95,19 +95,21 @@ pub(super) enum What {
         keys: Option<KeyMounts>,
         overlay: Option<Overlay>,
     },
-    /// A command beside the job: no features, no network, no keys, and a layer of its own for what it writes in the tree.
-    Beside { overlay: Overlay },
+    /// A command beside the job: no features, no network, no keys, and a layer of its own for what it writes in the tree
+    /// (none: it writes the attempt's own tree, which the job then finds).
+    Beside { overlay: Option<Overlay> },
 }
 
-/// The container that runs RUN for REQ's attempt as WHAT.
+/// The container that runs RUN for REQ's attempt as WHAT. With no layer it writes the source itself, which is then the
+/// attempt's own.
 pub(super) fn request(req: &LaunchReq, run: &Run, what: What) -> ContainerReq {
     let spec = &req.meta.spec;
-    let (features, net, keys, overlay, writes_tree) = match what {
+    let (features, net, keys, overlay) = match what {
         What::Job { net, keys, overlay } => {
             let features = spec.features.iter().filter_map(|f| Feature::parse(f));
-            (features.collect(), net, keys, overlay, spec.writes_tree)
+            (features.collect(), net, keys, overlay)
         }
-        What::Beside { overlay } => (vec![], false, None, Some(overlay), false),
+        What::Beside { overlay } => (vec![], false, None, overlay),
     };
     ContainerReq {
         features,
@@ -119,7 +121,7 @@ pub(super) fn request(req: &LaunchReq, run: &Run, what: What) -> ContainerReq {
         net,
         keys,
         runner: Some(RunnerMounts {
-            writes_tree,
+            writes_tree: overlay.is_none(),
             overlay,
             outputs: run.outputs.clone(),
             caches: run.caches.clone(),
@@ -182,7 +184,9 @@ pub(super) fn dry(
     let mut caps = super::linux::job_caps(req.guard_mib, its, req.pins.clone());
     let what = match beside {
         Some(_) => What::Beside {
-            overlay: jord::linux::overlay::at(&req.dir, "units"),
+            overlay: req
+                .layers
+                .then(|| jord::linux::overlay::at(&req.dir, "units")),
         },
         None => {
             let keys = (!spec.keys.is_empty()).then(|| KeyMounts {
@@ -197,7 +201,7 @@ pub(super) fn dry(
                     sidecar: names.sidecar,
                 });
             }
-            let overlay = (!spec.writes_tree).then(|| jord::linux::overlay::at(&req.dir, "tree"));
+            let overlay = (!req.own_tree()).then(|| jord::linux::overlay::at(&req.dir, "tree"));
             What::Job { net, keys, overlay }
         }
     };

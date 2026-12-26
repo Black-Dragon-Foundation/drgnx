@@ -67,8 +67,13 @@ impl LinuxPlatform {
                 let image = container::image(req.image.as_deref(), &r.image)?;
                 super::image_here(b, Path::new("podman"), &meta.spec, &image, &self.name)?;
                 let caps = super::job_caps(req.guard_mib, image, req.pins.clone());
-                // the command writes its tree as the stage does (`cargo metadata` may make a lock): its own layer
-                let units_layer = jord::linux::overlay::make(b, dir, "units")?;
+                // the command writes its tree as the stage does (`cargo metadata` may make a lock): its own layer, or the
+                // attempt's own copy where no layer mounts
+                let units_layer = if req.layers {
+                    Some(jord::linux::overlay::make(b, dir, "units")?)
+                } else {
+                    None
+                };
                 let overlay = units_layer.clone();
                 let creq = container::request(req, r, container::What::Beside { overlay });
                 let name = podman::name_of(&ra.name_prefix, &run_id)
@@ -95,7 +100,9 @@ impl LinuxPlatform {
                 ) {
                     annall::eline!("sleipnir serve: the units container {name}: {e}");
                 }
-                jord::linux::overlay::remove(b, &units_layer);
+                if let Some(layer) = &units_layer {
+                    jord::linux::overlay::remove(b, layer);
+                }
                 out
             }
         }

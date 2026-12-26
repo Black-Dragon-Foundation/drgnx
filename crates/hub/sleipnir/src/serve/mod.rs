@@ -390,6 +390,8 @@ struct Prepared {
     dir: PathBuf,
     meta: Meta,
     src: villa::Result<PathBuf>,
+    /// [`platform::LaunchReq::layers`].
+    layers: bool,
     image: Option<String>,
     /// What the runner itself sets for the job.
     env: Vec<jord::ownvar::OwnVar>,

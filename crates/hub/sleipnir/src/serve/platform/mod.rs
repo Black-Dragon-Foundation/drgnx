@@ -179,6 +179,9 @@ pub struct LaunchReq {
     pub dir: PathBuf,
     pub meta: Meta,
     pub src: PathBuf,
+    /// The file system mounts the layer that a job writes its tree in ([`Platform::tree_layers`]). False: `src` is the
+    /// attempt's own, and its containers write it.
+    pub layers: bool,
     pub image: Option<String>,
     /// What the runner itself sets for the job ([`jord::ownvar`]): never a name that a frame brought.
     pub env: Vec<OwnVar>,
@@ -199,6 +202,13 @@ pub struct LaunchReq {
     pub role: forseti::MachineRole,
     /// The view of the job's test processes: the folder of its table, mounted read-only with the wrapper.
     pub view: Option<ViewMount>,
+}
+
+impl LaunchReq {
+    /// Whether the job writes `src` itself, mounted as it is: it gives its changes back, or no layer mounts.
+    pub fn own_tree(&self) -> bool {
+        self.meta.spec.writes_tree || !self.layers
+    }
 }
 
 /// The view table of an attempt, written before its run ([`jord::viewtable::write_table`]).
@@ -301,6 +311,11 @@ pub trait Platform: Send + Sync {
     fn contract(&self, b: &saman::Blocking) -> Result<Facts, Vec<Missing>>;
     /// Whether attempts outlive the link (Linux: linger).
     fn survives_link(&self, b: &saman::Blocking) -> bool;
+    /// Whether the file system of the runner folder mounts the layer that a container job writes its tree in. False: the
+    /// job writes a copy of the tree, its own.
+    fn tree_layers(&self, _b: &saman::Blocking) -> bool {
+        true
+    }
     /// What the job runner can't do here (none: it can), what it could not find out in time (podman's `info` that took
     /// longer than its bound: not known, so no refusal), and the features it gives jobs.
     fn job_runner(&self, b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>);
