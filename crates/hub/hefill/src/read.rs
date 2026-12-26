@@ -185,13 +185,7 @@ pub fn through(
 
 /// The handle of the whole range of T, as FILE holds it now.
 pub fn handle_of(t: &Target, file: &str) -> Handle {
-    Handle::of(
-        &t.path,
-        t.symbol.as_deref(),
-        &crate::ledger::lines(file, t.start, t.end),
-        t.start,
-        t.end,
-    )
+    Handle::in_file(&t.path, t.symbol.as_deref(), file, t.start, t.end)
 }
 
 #[cfg(test)]

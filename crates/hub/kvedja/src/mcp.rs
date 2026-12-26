@@ -566,8 +566,9 @@ pub fn render_at(a: &w::QueryAnswer, hashes: &Hashes) -> String {
     render_marked(a, hashes, false)
 }
 
-/// [`render_at`]; with LINE_HASHES, each exact line carries the hash of its text (`path:line@hash: text`), which `change
-/// replace` takes as the proof that the line is still the one shown.
+/// [`render_at`]; with LINE_HASHES, each exact line carries the hash of its text, and the window of its place where
+/// HASHES has the line (`path:line@hash: text`), which `change replace` takes as the proof that the line is the one
+/// shown.
 fn render_marked(a: &w::QueryAnswer, hashes: &Hashes, line_hashes: bool) -> String {
     let mut out = if a.hits.is_empty() && a.exact.is_empty() {
         nothing(&a.view, "no results")
@@ -576,7 +577,11 @@ fn render_marked(a: &w::QueryAnswer, hashes: &Hashes, line_hashes: bool) -> Stri
     };
     for e in a.exact.iter().take(EXACT_SHOWN) {
         let hash = if line_hashes {
-            format!("@{}", hefill::handle::line_hash(&e.text))
+            let window = hashes
+                .get(&(e.path.clone(), e.line, e.line))
+                .and_then(|proof| proof.split_once('.'))
+                .map_or_else(String::new, |(_, window)| format!(".{window}"));
+            format!("@{}{window}", hefill::handle::line_hash(&e.text))
         } else {
             String::new()
         };
@@ -733,6 +738,13 @@ impl Tool<SearchCtx> for Search {
                         .hits
                         .iter()
                         .map(|h| (h.path.clone(), h.line_start, h.line_end))
+                        .chain(
+                            answer
+                                .exact
+                                .iter()
+                                .take(EXACT_SHOWN)
+                                .map(|e| (e.path.clone(), e.line, e.line)),
+                        )
                         .collect();
                     let hashes = hashes_for(ctx, &answer.view, &root, ranges).await;
                     ToolResult::Ok {

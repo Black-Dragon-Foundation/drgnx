@@ -4,14 +4,17 @@
 //! The changes of one call go in the order given, and every one of them is judged against the texts as the call found them:
 //! its handle (or its lines) names lines of those texts. A later change needs no new read, because the lines of an earlier
 //! change in the same call move it (this module knows them). A change whose range an earlier change of the call removed,
-//! replaced or cut is refused (`RangeRemovedBy`); the rest go in.
+//! replaced or cut is refused (`RangeRemovedBy`).
+//!
+//! A handle names the place that was shown ([`crate::handle::find`]): its text can have moved, and then a change of the
+//! whole handle follows it and says so, and a change of a part is refused.
 //!
 //! The request has no field for the old text: the hash of a handle is the proof that the agent saw the lines.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::handle::{Handle, hash_of};
+use crate::handle::{Found as Place, Handle, MAX_K, find, hash_of};
 use crate::ledger::{diff, numbered};
 
 /// What a change is about.
@@ -62,6 +65,12 @@ pub enum RefuseWhy {
     NoHash,
     /// The lines are not of the handle's range, which is these two lines.
     OutsideHandle(u32, u32),
+    /// The text stands in more than one place, so none is known to be the one that was shown.
+    Several,
+    /// The handle says that its text repeats too often to name a place.
+    Repeats,
+    /// The handle's text moved to these two lines, and the change names a part of it by number.
+    PartMoved(u32, u32),
 }
 
 /// Names the refusal of a handle that is of UNSAVED text: of the outcomes of CHANGES that say the hash differs, those whose
@@ -88,7 +97,7 @@ pub fn name_unsaved(changes: &[Change], out: &mut [Outcome], unsaved: &[(String,
         let lines = split(&String::from_utf8_lossy(typed));
         let range = (h.start as usize).checked_sub(1).map(|s| s..h.end as usize);
         if let Some(these) = range.and_then(|r| lines.get(r))
-            && hash_of(&these.concat()) == h.hash
+            && hash_of(&these.concat()) == h.text_hash()
         {
             *why = RefuseWhy::Unsaved;
         }
@@ -98,8 +107,12 @@ pub fn name_unsaved(changes: &[Change], out: &mut [Outcome], unsaved: &[(String,
 /// What became of one change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// The change went in; HANDLE names its new lines as the call leaves them (a deletion names an empty range at its place).
-    In { handle: Handle },
+    /// The change went in; HANDLE names its new lines as the call leaves them (a deletion names an empty range at its
+    /// place). MOVED says that the text of the place was not at the handle's numbers: those, and where it was.
+    In {
+        handle: Handle,
+        moved: Option<Moved>,
+    },
     /// The change did not go in. CURRENT is the handle of the lines now (for a stale handle), DIFF what changed since the
     /// text the agent was sent (when the hub still has it); for a place with no hash, the lines as they are.
     Refused {
@@ -107,6 +120,13 @@ pub enum Outcome {
         current: Option<Handle>,
         diff: Option<String>,
     },
+}
+
+/// The lines of a handle and the lines where its text was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moved {
+    pub was: (u32, u32),
+    pub now: (u32, u32),
 }
 
 impl RefuseWhy {
@@ -124,6 +144,13 @@ impl RefuseWhy {
                 "no hash: give the handle, with `lines` or `after` for a part of it".to_owned()
             }
             RefuseWhy::OutsideHandle(a, b) => format!("outside the handle's range {a}-{b}"),
+            RefuseWhy::Several => "this text stands in more than one place".to_owned(),
+            RefuseWhy::Repeats => format!(
+                "these lines repeat, also with {MAX_K} lines on each side: name a longer range"
+            ),
+            RefuseWhy::PartMoved(a, b) => format!(
+                "the text of the handle is at lines {a}-{b} now: name the part by the numbers of that place"
+            ),
         }
     }
 }
@@ -132,7 +159,21 @@ impl Outcome {
     /// The one line (or the line and the diff) that tells the agent what became of the change.
     pub fn line(&self) -> String {
         match self {
-            Outcome::In { handle } => format!("in {}", handle.fmt()),
+            Outcome::In {
+                handle,
+                moved: None,
+            } => format!("in {}", handle.fmt()),
+            Outcome::In {
+                handle,
+                moved: Some(Moved { was, now }),
+            } => format!(
+                "in {} (moved: lines {}-{} are now {}-{})",
+                handle.fmt(),
+                was.0,
+                was.1,
+                now.0,
+                now.1
+            ),
             Outcome::Refused { why, current, diff } => {
                 let mut s = format!("refused ({})", why.words());
                 if let Some(h) = current {
@@ -185,6 +226,8 @@ struct Edit {
     new: Vec<String>,
     /// The range of the handle that proved the place, when the place is a part of it: the outcome names that range.
     held: Option<(usize, usize)>,
+    /// Where the handle's text was, when it was not at the handle's numbers.
+    moved: Option<Moved>,
 }
 
 /// A file as the call found it, and the changes accepted so far.
@@ -206,32 +249,57 @@ fn meets(s: usize, e: usize, prev: &Edit) -> bool {
     }
 }
 
-/// The lines `start..end` of LINES that H names, when they are still what its hash says; else the refusal of the change.
+/// The lines `start..end` of LINES that are the place H was shown for, and where that is when the text moved; else the
+/// refusal of the change.
 fn held_by(
     lines: &[String],
     path: &str,
     h: &Handle,
     seen: &dyn Fn(&Handle) -> Option<String>,
-) -> Result<(usize, usize), Outcome> {
-    if h.end as usize > lines.len() || h.start == 0 {
+) -> Result<(usize, usize, Option<Moved>), Outcome> {
+    if h.start == 0 {
         return Err(refused(RefuseWhy::PastEnd));
     }
-    let (s, e) = (h.start as usize - 1, h.end as usize);
-    let current: String = lines[s..e].concat();
-    if hash_of(&current) != h.hash {
-        return Err(Outcome::Refused {
-            why: RefuseWhy::HashDiffers,
-            current: Some(Handle::of(
-                path,
-                h.symbol.as_deref(),
-                &current,
-                h.start,
-                h.end,
-            )),
-            diff: seen(h).map(|old| diff(&old, &current, h.start)),
-        });
+    let views: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let why = match find(&views, h.start, h.end, &h.hash) {
+        Place::At(at) => {
+            let len = (h.end - h.start) as usize + 1;
+            let (s, last) = (at as usize - 1, at + (h.end - h.start));
+            let moved = (at != h.start).then_some(Moved {
+                was: (h.start, h.end),
+                now: (at, last),
+            });
+            return Ok((s, s + len, moved));
+        }
+        Place::Gone if h.end as usize > lines.len() => return Err(refused(RefuseWhy::PastEnd)),
+        Place::Gone => RefuseWhy::HashDiffers,
+        Place::Several => RefuseWhy::Several,
+        Place::Repeats => RefuseWhy::Repeats,
+    };
+    let last = (h.end as usize).min(lines.len()) as u32;
+    let current = (h.start <= last)
+        .then(|| Handle::in_file(path, h.symbol.as_deref(), &lines.concat(), h.start, last));
+    let diff = current.as_ref().and_then(|_| {
+        let now = lines[h.start as usize - 1..last as usize].concat();
+        seen(h).map(|old| diff(&old, &now, h.start))
+    });
+    Err(Outcome::Refused { why, current, diff })
+}
+
+/// The refusal of a part of H whose text is at MOVED's lines now: the handle of that place, to name the part again.
+fn part_moved(lines: &[String], path: &str, h: &Handle, moved: Moved) -> Outcome {
+    let (start, end) = moved.now;
+    Outcome::Refused {
+        why: RefuseWhy::PartMoved(start, end),
+        current: Some(Handle::in_file(
+            path,
+            h.symbol.as_deref(),
+            &lines.concat(),
+            start,
+            end,
+        )),
+        diff: None,
     }
-    Ok((s, e))
 }
 
 /// Where the line boundary AT of the file as the call found it is after EDITS, which are in the file's order: the start
@@ -299,9 +367,13 @@ pub fn apply(
         };
         let n = file.lines.len();
         let mut held = None;
+        let mut moved = None;
         let (s, e) = match &ch.at {
             Target::Handle(h) => match held_by(&file.lines, path, h, seen) {
-                Ok(range) => range,
+                Ok((s, e, to)) => {
+                    moved = to;
+                    (s, e)
+                }
                 Err(refusal) => {
                     out[i] = Some(refusal);
                     continue;
@@ -312,12 +384,16 @@ pub fn apply(
                 start,
                 end,
             } => match held_by(&file.lines, path, h, seen) {
-                Ok(range) => {
+                Ok((_, _, Some(to))) => {
+                    out[i] = Some(part_moved(&file.lines, path, h, to));
+                    continue;
+                }
+                Ok((s, e, None)) => {
                     if *start < h.start || *end > h.end || end < start {
                         out[i] = Some(refused(RefuseWhy::OutsideHandle(h.start, h.end)));
                         continue;
                     }
-                    held = Some(range);
+                    held = Some((s, e));
                     (*start as usize - 1, *end as usize)
                 }
                 Err(refusal) => {
@@ -326,12 +402,16 @@ pub fn apply(
                 }
             },
             Target::WithinAfter { held: h, after } => match held_by(&file.lines, path, h, seen) {
-                Ok(range) => {
+                Ok((_, _, Some(to))) => {
+                    out[i] = Some(part_moved(&file.lines, path, h, to));
+                    continue;
+                }
+                Ok((s, e, None)) => {
                     if *after < h.start || *after > h.end {
                         out[i] = Some(refused(RefuseWhy::OutsideHandle(h.start, h.end)));
                         continue;
                     }
-                    held = Some(range);
+                    held = Some((s, e));
                     (*after as usize, *after as usize)
                 }
                 Err(refusal) => {
@@ -347,7 +427,13 @@ pub fn apply(
                 let current = file.lines[*start as usize - 1..*end as usize].concat();
                 out[i] = Some(Outcome::Refused {
                     why: RefuseWhy::NoHash,
-                    current: Some(Handle::of(path, None, &current, *start, *end)),
+                    current: Some(Handle::in_file(
+                        path,
+                        None,
+                        &file.lines.concat(),
+                        *start,
+                        *end,
+                    )),
                     diff: Some(numbered(&current, *start)),
                 });
                 continue;
@@ -387,6 +473,7 @@ pub fn apply(
             end: e,
             new,
             held,
+            moved,
         });
     }
     for (path, mut file) in files {
@@ -398,6 +485,8 @@ pub fn apply(
         let mut cursor = 0;
         // of each edit: its lines of the file as it was (start, end) and of the result (from, to)
         let mut placed: Vec<(usize, usize, usize, usize)> = Vec::new();
+        // of each edit: its change and the lines of its new text, for the handle that the whole result gives
+        let mut placed_as: Vec<(usize, u32, u32, Option<Moved>)> = Vec::new();
         for edit in &file.edits {
             result.extend_from_slice(&file.lines[cursor.min(edit.start)..edit.start]);
             // lines put after a last line with no line end do not join it
@@ -414,29 +503,35 @@ pub fn apply(
             result.extend(edit.new.iter().cloned());
             placed.push((edit.start, edit.end, from, result.len()));
             cursor = cursor.max(edit.end);
-            out[edit.change] = Some(Outcome::In {
-                handle: Handle::of(&path, None, &edit.new.concat(), first, last),
-            });
+            placed_as.push((edit.change, first, last, edit.moved));
         }
         result.extend_from_slice(&file.lines[cursor.min(file.lines.len())..]);
+        let whole = result.concat();
+        for (change, first, last, moved) in placed_as {
+            out[change] = Some(Outcome::In {
+                handle: Handle::in_file(&path, None, &whole, first, last),
+                moved,
+            });
+        }
         // a part of a handle's range answers with the whole range, which the next change can name
         for edit in &file.edits {
             let Some((s, e)) = edit.held else {
                 continue;
             };
             let (from, to) = (moved(&placed, s, false), moved(&placed, e, true));
-            let text = result[from..to].concat();
             out[edit.change] = Some(Outcome::In {
-                handle: Handle::of(&path, None, &text, from as u32 + 1, to as u32),
+                handle: Handle::in_file(&path, None, &whole, from as u32 + 1, to as u32),
+                moved: None,
             });
         }
-        texts.insert(path, result.concat());
+        texts.insert(path, whole);
     }
     for (path, (i, new)) in created {
         let lines = new_lines(&new);
         let text: String = lines.concat();
         out[i] = Some(Outcome::In {
-            handle: Handle::of(&path, None, &text, 1, lines.len() as u32),
+            handle: Handle::in_file(&path, None, &text, 1, lines.len() as u32),
+            moved: None,
         });
         texts.insert(path, text);
     }

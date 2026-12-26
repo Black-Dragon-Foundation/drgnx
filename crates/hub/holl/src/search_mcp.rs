@@ -163,13 +163,10 @@ mod tests {
         ];
         let got = rt.block_on(hub.hashes(dir.path(), None, ranges));
         assert_eq!(got.len(), 2, "{got:?}");
-        assert_eq!(
-            got[&("a.rs".to_owned(), 2, 3)],
-            hefill::handle::hash_of("two\nthree\n")
-        );
-        assert_eq!(
-            got[&("a.rs".to_owned(), 1, 1)],
-            hefill::handle::hash_of("one\n")
-        );
+        let proof = |start, end| {
+            hefill::handle::Handle::in_file("a.rs", None, "one\ntwo\nthree\n", start, end).hash
+        };
+        assert_eq!(got[&("a.rs".to_owned(), 2, 3)], proof(2, 3));
+        assert_eq!(got[&("a.rs".to_owned(), 1, 1)], proof(1, 1));
     }
 }

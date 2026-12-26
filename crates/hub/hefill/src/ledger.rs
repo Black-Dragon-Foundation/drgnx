@@ -94,7 +94,7 @@ pub fn judge(
         .map(|s| {
             s.text.is_none()
                 && crate::handle::hash_of(&lines(file, s.handle.start, s.handle.end))
-                    == s.handle.hash
+                    == s.handle.text_hash()
         })
         .collect();
     let verdict = |n: u32| -> Verdict {

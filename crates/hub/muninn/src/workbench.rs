@@ -8,8 +8,8 @@ use std::path::Path;
 /// The largest file a read opens.
 const READ_MAX: u64 = 2_000_000;
 
-/// The hash of the lines of each of RANGES under ROOT: a file that OVERLAY holds is read there (deleted: none), any other
-/// from the disk, once for all its ranges. A file that cannot be read has no hash, so its range has no handle.
+/// The proof of the lines of each of RANGES under ROOT ([`hefill::handle::Handle::in_file`]): a file that OVERLAY holds
+/// is read there (deleted: none), any other from the disk, once for all its ranges. A file that cannot be read has no hash, so its range has no handle.
 pub async fn hashes_of(
     root: &Path,
     overlay: &[(String, Body)],
@@ -30,8 +30,8 @@ pub async fn hashes_of(
         let Some(text) = files.get(&path) else {
             continue;
         };
-        let lines = hefill::ledger::lines(text, start, end);
-        out.insert((path, start, end), hefill::handle::hash_of(&lines));
+        let handle = hefill::handle::Handle::in_file(&path, None, text, start, end);
+        out.insert((path, start, end), handle.hash);
     }
     out
 }

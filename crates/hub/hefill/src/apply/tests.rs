@@ -12,7 +12,7 @@ fn file(n: u32) -> String {
 
 /// The handle of lines START to END of TEXT, as an agent that read them has it.
 fn h(text: &str, start: u32, end: u32) -> Handle {
-    Handle::of("a.rs", None, &lines(text, start, end), start, end)
+    Handle::in_file("a.rs", None, text, start, end)
 }
 
 fn texts(text: &str) -> BTreeMap<String, String> {
@@ -46,18 +46,12 @@ fn three_changes_in_one_file_are_one_call_and_move_the_later_handles() {
         t["a.rs"],
         "line 1\ntwo\nmore\nthree\nline 4\nfive\nfive b\nline 6\nline 7\neight\nline 10\n"
     );
-    let at = |start: u32, end: u32, new: &str| Outcome::In {
-        handle: Handle::of("a.rs", None, new, start, end),
+    let at = |start: u32, end: u32| Outcome::In {
+        handle: h(&t["a.rs"], start, end),
+        moved: None,
     };
     // the handles name the lines as the call leaves them
-    assert_eq!(
-        out,
-        vec![
-            at(2, 4, "two\nmore\nthree\n"),
-            at(6, 7, "five\nfive b\n"),
-            at(10, 10, "eight\n"),
-        ]
-    );
+    assert_eq!(out, vec![at(2, 4), at(6, 7), at(10, 10),]);
 }
 
 #[test]
@@ -268,6 +262,7 @@ fn an_outcome_is_one_line_and_a_refusal_names_the_current_handle() {
     let f = file(3);
     let ok = Outcome::In {
         handle: h(&f, 1, 2),
+        moved: None,
     };
     assert_eq!(ok.line(), format!("in {}", h(&f, 1, 2).fmt()));
     let refused = Outcome::Refused {
@@ -438,6 +433,7 @@ fn asked(changes: serde_json::Value) -> Vec<Change> {
 fn covering(text: &str, start: u32, end: u32) -> Outcome {
     Outcome::In {
         handle: h(text, start, end),
+        moved: None,
     }
 }
 
