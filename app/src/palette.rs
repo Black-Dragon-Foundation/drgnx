@@ -185,7 +185,6 @@ pub struct Models {
     ran: Vec<String>,
     /// The window the palette is open in.
     pub(crate) at: Option<u64>,
-    /// The text in the field, as last seen.
     /// The rows looked at or copied to keep the lists (a test counts the work, not the time).
     work: u64,
     /// The command waiting for the file the user picks, and the window it was chosen in.

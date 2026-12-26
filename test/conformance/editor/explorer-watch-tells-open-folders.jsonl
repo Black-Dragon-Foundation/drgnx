@@ -1,4 +1,4 @@
-{"scenario": "editor/explorer-watch-tells-open-folders", "requires": ["v1"], "doc": "explorer/list with watch true makes the hub publish one change of the bus store `explorer` each time the folder changes (a name made or removed), naming the folder as the call gave it, once for a burst. A change in a folder nobody watches publishes nothing, and a folder listed again with watch false (or left out) publishes nothing after."}
+{"scenario": "editor/explorer-watch-tells-open-folders", "requires": ["v1"], "doc": "explorer/list with watch true makes the hub publish one change of the bus store `explorer` each time the folder changes (a name made or removed), naming the folder as the call gave it, once for a burst. A change in a folder nobody watches publishes nothing, and a folder listed again with watch false (or left out) publishes nothing after. watch false only ends the watch: nothing is listed, and the total of 0 does not say that the folder is empty."}
 {"do": "root"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "e", "hub": "h"}
@@ -20,3 +20,7 @@
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "echo x > $ROOT/w/open/c.txt"], "expect_code": 0}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "echo x > $ROOT/w/shut/d.txt"], "expect_code": 0}
 {"do": "expect_next", "conn": "e", "json": {"event": "bus/change", "data": {"store": "explorer", "instance_id": "$instance", "version": "$number", "delta": {"kind": "folders", "dirs": ["$ROOT/w/shut"]}}}, "within_ms": 10000, "label": "barrier"}
+{"do": "send", "conn": "e", "json": {"id": 5, "method": "explorer/list", "params": {"dir": "$ROOT/w/shut", "watch": false}}}
+{"do": "expect", "conn": "e", "json": {"id": 5, "result": {"entries": [], "total": 0}}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo x > $ROOT/w/shut/e.txt"], "expect_code": 0}
+{"do": "expect_silent", "conn": "e", "for_ms": 600}

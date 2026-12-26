@@ -1362,7 +1362,7 @@ impl App {
         }
     }
 
-    /// The Explorer's rows now.
+    /// How many rows the Explorer built since it was made (a test counts the work, not the time).
     pub fn explorer_work(&self) -> u64 {
         self.explorer.as_ref().map_or(0, |x| x.work.get())
     }

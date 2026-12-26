@@ -3811,6 +3811,9 @@ row: the editor owns the open folders, the order it shows and its compact folder
   thread and one watch per folder exactly while it watches a folder: the last one taken off, or the connection's end,
   ends them. A watch that lost events tells every watched folder. The hub keeps nothing across its restart; the editor
   lists its open folders again when it connects.
+- **Ending a watch.** `watch: false` ends the watch of `dir` and does nothing else: the folder is not read, git does not
+  run, and the answer is `{entries: [], total: 0}`. That `total` does not say that the folder is empty. A client that
+  wants the entries and no watch leaves `watch` out.
 
 ### The Explorer's listing as a tree (`explorer/subscribe`)
 

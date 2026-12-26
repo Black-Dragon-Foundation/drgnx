@@ -21,7 +21,8 @@ pub const LIMIT_DEFAULT: u32 = 5_000;
 /// that repository (a folder: the strongest mark of what is inside it). With WATCH true the hub also publishes one
 /// change of the bus store `explorer` (`Delta::Folders`, which names DIR) each time DIR changes (a name made, removed
 /// or renamed in it); with WATCH false or left out, an earlier watch of DIR by this connection ends. The watches of a
-/// connection end with it.
+/// connection end with it. WATCH false asks for that end alone: the folder is not read and the answer has no entries,
+/// so its TOTAL of 0 does not say that the folder is empty.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListParams {
