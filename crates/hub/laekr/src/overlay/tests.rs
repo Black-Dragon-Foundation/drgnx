@@ -468,6 +468,10 @@ fn a_change_during_a_commit_is_refused_and_a_restart_opens_the_overlay() {
             .await
             .unwrap();
         assert_eq!(again, Err(Refusal::Running));
+        for only in [None, Some(vec!["a.rs".to_owned()])] {
+            let e = svc.overlay_discard(&s, only).await.unwrap_err().to_string();
+            assert!(e.contains("a commit of this overlay is running"), "{e}");
+        }
         crate::clock::blocking(move |b| svc.stop(b)).await.unwrap();
         let svc = service(d.path()).await;
         assert_eq!(svc.overlay_state(&s).await.unwrap().word(), "open");

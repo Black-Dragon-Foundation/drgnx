@@ -79,6 +79,22 @@ fn a_file_with_no_grammar_is_checked_by_lines_and_named_in_the_verdict() {
     assert!(t.contains("no parser: data.jsonl"), "{t}");
 }
 
+/// Too many names to list are a count, and the verdict says which op names them.
+#[test]
+fn a_long_list_of_files_is_a_count_and_says_where_the_names_are() {
+    let files: Vec<Changed> = (0..60)
+        .map(|i| {
+            let path = format!("data/a_rather_long_file_name_{i}.jsonl");
+            changed(&path, Some("{}\n"), Some("{\"a\":1}\n"))
+        })
+        .collect();
+    let t = run(&files).text();
+    assert!(
+        t.contains("checked: 60 files (`tx status` names them)"),
+        "{t}"
+    );
+}
+
 /// The token is the overlay's hash of the texts that the check saw, a deleted file as no text.
 #[test]
 fn the_token_is_the_overlay_hash() {

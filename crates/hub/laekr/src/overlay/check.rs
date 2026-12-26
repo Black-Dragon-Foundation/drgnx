@@ -136,7 +136,7 @@ impl Verdict {
         }
         let mut names = self.files.join(", ");
         if names.len() > NAMES_MAX {
-            names = format!("{} files", self.files.len());
+            names = format!("{} files (`tx status` names them)", self.files.len());
         }
         let mut out = format!("token: {}\nchecked: {names}\n{notes}", self.token);
         if self.problems.is_empty() {

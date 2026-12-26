@@ -32,14 +32,21 @@ Every hit of a `code` answer (`search`, `symbols`, `outline`, `usages`) ends wit
 `code op=read args={handle}` reads that range.
 
 **A handle names the place that was shown, not a text at a line number.** The window is the range with K lines on each
-side of it (fewer at the start and end of the file): at least one, and as many as make it stand in one place of the file.
-A change takes a handle as follows:
+side of it (fewer at the start and end of the file): at least three, and as many as make it stand in one place of the
+file. A change takes a handle as follows:
 
-- The window stands in exactly one place: the change goes there. When that is not at the handle's numbers, the answer
-  says `moved: lines A-B are now C-D`. A change of a part (`lines`, `after`) is refused then, with the handle of the
-  place now, and so is a `def` of `rename`, `signature` or `move`: their numbers can be old.
+- The window stands at the handle's numbers: the change goes there. When the window also stands somewhere else, and the
+  text is at the numbers, the place is in doubt and the change is refused.
+- The window stands in exactly one other place, and the text stands nowhere else: the change follows it. The first line
+  of the answer says `moved: lines A-B are now C-D`, and the answer shows the new place with its lines after the change.
+  A handle with fewer than three lines on a side is not followed: the change is refused with the handle of the place
+  now. A change of a part (`lines`, `after`) is refused after a move, with the handle of the place now, and so is a
+  `def` of `rename`, `signature` or `move`: their numbers can be old.
 - The window is not there, because a line beside the range changed: the change goes in only when the text is at the
-  handle's numbers and nowhere else in the file.
+  handle's numbers and nowhere else in the file. So text that was removed and written again at the same numbers, once
+  in the file, takes the change.
+- Known limit: the shown lines were changed or removed, and a full copy of them with three lines on each side stands as
+  the only one elsewhere. The change goes into the copy. The answer says so and shows the lines, so check the place.
 - In every other case the change is refused with the text that is at those numbers now.
 - When 64 lines on each side do not make the window unique (long runs of equal lines, as in a lock file or a log), the
   handle ends in `.0` and no change takes it: name a longer range.
@@ -196,7 +203,10 @@ that drgnx runs): commit or discard first.
   merges it or `tx discard` drops it: to make the change again on the disk's new text, discard the file first. A
   `diverged` overlay still commits a token of files that the disk did not change.
 - **`tx discard`** ends the overlay and drops its texts; with `paths`, only those files leave it. **`tx status`** names
-  its state and its files. A name in `paths` that the overlay does not hold is refused.
+  its state and its files. A name in `paths` that the overlay does not hold is refused. While a commit of the overlay
+  runs, a discard is refused. When the commit's end cannot be recorded, the answer names the files that were or can be
+  written: compare them with the disk, then use `tx check` or `tx discard`. A list of files over 1,000 bytes in
+  `tx check` is a count; `tx status` names them.
 
 **All agents of one session share one overlay** (a session and its subagents have one key). Each agent passes `paths`
 with its own files to `tx check` and `tx discard`. `paths` separates files, not agents: when two agents changed one

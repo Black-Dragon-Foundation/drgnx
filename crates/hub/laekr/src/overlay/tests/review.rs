@@ -124,6 +124,199 @@ fn the_door_is_asked_again_before_the_write() {
     });
 }
 
+/// An added file never goes over a file that is there: one of the overlay or one of the disk, by patch or by edit.
+#[test]
+fn an_added_file_does_not_go_over_one_that_is_there() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", A).await;
+        disk(&root, "b.rs", A).await;
+        let s = seat(&svc, &root, ONE).await;
+        svc.overlay_edit(&s, vec![line("a.rs", 1, "ONE\n")])
+            .await
+            .unwrap();
+        for path in ["a.rs", "b.rs"] {
+            let patch = format!("*** Begin Patch\n*** Add File: {path}\n+new\n*** End Patch\n");
+            let patch = hefill::apply::Patch::read(&patch).unwrap();
+            let (out, _) = svc.overlay_patch(&s, patch).await.unwrap();
+            assert!(matches!(out[0], Outcome::Refused { .. }), "{path}: {out:?}");
+            let add = Change {
+                at: Target::NewFile { path: path.into() },
+                new: "new\n".into(),
+            };
+            let out = svc.overlay_edit(&s, vec![add]).await.unwrap();
+            assert!(matches!(out[0], Outcome::Refused { .. }), "{path}: {out:?}");
+        }
+        assert_eq!(held(&svc, &s).await, ["a.rs"]);
+        let kept = svc.overlay_files(&s).await.unwrap().remove(0);
+        assert_eq!(kept.after.as_deref(), Some("ONE\ntwo\nthree\nfour\nfive\n"));
+    });
+}
+
+/// The stream of the overlay of S.
+async fn stream_of(svc: &Service, s: &Seat) -> StreamId {
+    let at = s.clone();
+    svc.call(move |_, st| find(st, &at))
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("the overlay")
+}
+
+/// A disk whose write panics.
+struct Breaks;
+
+impl commit::Files for Breaks {
+    fn read(&self, b: &saman::Blocking, root: &Path, path: &str) -> villa::Result<Option<Vec<u8>>> {
+        commit::Disk.read(b, root, path)
+    }
+
+    fn write(&self, _: &saman::Blocking, _: &Path, _: &str, _: Option<&[u8]>) -> villa::Result<()> {
+        panic!("the disk breaks")
+    }
+}
+
+/// After a panic in the write the answer names the files that can be written, and the overlay is not left in a commit.
+#[test]
+fn a_write_that_panics_names_the_files_and_leaves_no_commit() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let mut svc = service(d.path()).await;
+        svc.disk = Arc::new(Breaks);
+        let root = d.path().join("w");
+        let s = two_changed(&svc, &root).await;
+        let token = check_all(&svc, &s).await.token;
+        let refused = commit_of(&svc, &s, &token).await.unwrap_err();
+        match &refused {
+            Refusal::Unsure { files, .. } => assert_eq!(files, &["a.rs", "b.rs"]),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(svc.overlay_state(&s).await.unwrap().word(), "open");
+    });
+}
+
+/// The files are written and the store refuses the end of the commit: the answer says that they are written.
+#[test]
+fn a_store_that_does_not_take_the_end_names_the_written_files() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        let s = two_changed(&svc, &root).await;
+        let token = check_all(&svc, &s).await.token;
+        let stream = stream_of(&svc, &s).await;
+        let refused = svc
+            .overlay_commit(&s, token, None, Default::default(), |_| async {
+                // the commit is ended under it: the store takes no second end
+                svc.end_commit(stream, OverlayEvent::CommitFailed).await;
+                Ok(())
+            })
+            .await
+            .unwrap()
+            .unwrap_err();
+        match &refused {
+            Refusal::NotRecorded { files, .. } => assert_eq!(files, &["a.rs", "b.rs"]),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(CHANGED));
+    });
+}
+
+/// A commit whose call is dropped leaves the state in a commit that no one runs: the next call ends it, and not before.
+#[test]
+fn a_dropped_commit_is_ended_by_the_next_call() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        let s = two_changed(&svc, &root).await;
+        let token = check_all(&svc, &s).await.token;
+        let (at_door, reached) = tokio::sync::oneshot::channel::<()>();
+        let commit = svc.overlay_commit(&s, token, None, Default::default(), |_| async {
+            svc.overlay_settle(&s).await.unwrap();
+            assert_eq!(svc.overlay_state(&s).await.unwrap().word(), "committing");
+            at_door.send(()).unwrap();
+            std::future::pending::<Result<(), String>>().await
+        });
+        tokio::select! {
+            _ = commit => panic!("the door has not answered"),
+            r = reached => r.unwrap(),
+        }
+        assert_eq!(svc.overlay_state(&s).await.unwrap().word(), "committing");
+        svc.overlay_settle(&s).await.unwrap();
+        assert_eq!(svc.overlay_state(&s).await.unwrap().word(), "open");
+    });
+}
+
+/// One key that two agents use: their handles are of what each read, which can be old.
+#[derive(Clone, Debug)]
+enum Shared {
+    Read(usize),
+    Edit(usize, prop::sample::Index),
+}
+
+fn shared() -> impl Strategy<Value = Shared> {
+    prop_oneof![
+        (0..2usize).prop_map(Shared::Read),
+        (0..2usize, any::<prop::sample::Index>()).prop_map(|(a, i)| Shared::Edit(a, i)),
+    ]
+}
+
+/// Runs STEPS: an edit by an old handle is refused, or it adds its line after a line with the text that was shown; no
+/// added line is ever lost.
+async fn shared_overlay(steps: Vec<Shared>) {
+    let d = tempfile::tempdir().unwrap();
+    let svc = service(d.path()).await;
+    let root = d.path().join("w");
+    let start = "    }\n\n    }\n\n    }\n";
+    disk(&root, "a.rs", start).await;
+    let s = seat(&svc, &root, ONE).await;
+    let mut seen = [start.to_owned(), start.to_owned()];
+    for (n, step) in steps.iter().enumerate() {
+        match step {
+            Shared::Read(a) => seen[*a] = view_of(&svc, &s).await,
+            Shared::Edit(a, at) => {
+                let shown: Vec<&str> = seen[*a].split_inclusive('\n').collect();
+                let at = at.index(shown.len()) as u32 + 1;
+                let target = hefill::read::Target {
+                    path: "a.rs".to_owned(),
+                    symbol: None,
+                    start: at,
+                    end: at,
+                };
+                let was = shown[at as usize - 1];
+                let marker = format!("added {n}\n");
+                let change = Change {
+                    at: Target::Handle(hefill::read::handle_of(&target, &seen[*a])),
+                    new: format!("{was}{marker}"),
+                };
+                let before = view_of(&svc, &s).await;
+                let out = svc.overlay_edit(&s, vec![change]).await.unwrap();
+                let after = view_of(&svc, &s).await;
+                if matches!(out[0], Outcome::In { .. }) {
+                    let mut lines: Vec<&str> = after.split_inclusive('\n').collect();
+                    let put = lines.iter().position(|l| *l == marker).unwrap();
+                    assert_eq!(lines[put - 1], was, "{n}: {after:?}");
+                    lines.remove(put);
+                    assert_eq!(lines.concat(), before, "{n}: something else changed");
+                } else {
+                    assert_eq!(after, before, "{n}");
+                }
+            }
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+    #[test]
+    fn two_agents_of_one_key_with_old_handles_lose_no_line(steps in prop::collection::vec(shared(), 1..14)) {
+        run(shared_overlay(steps));
+    }
+}
+
 /// What one of two agents, or the user, does next.
 #[derive(Clone, Debug)]
 enum Step {

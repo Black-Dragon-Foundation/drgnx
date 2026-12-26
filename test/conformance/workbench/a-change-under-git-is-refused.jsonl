@@ -20,4 +20,6 @@
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["linked/hooks/pre-commit", "never writes"]}}]}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "patch", "args": {"patch": "*** Begin Patch\n*** Update File: .git/config\n@@\n-[core]\n+[core] x\n*** End Patch\n"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": [".git/config", "never writes"]}}]}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "patch", "args": {"patch": "*** Begin Patch\n*** Add File: .git/x\n+x\n*** End Patch\n"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "result": {"content": [{"type": "text", "text": {"$text": [".git/x", "never writes"]}}]}}, "within_ms": 20000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && test ! -e .git/hooks/pre-commit"], "expect_code": 0}
