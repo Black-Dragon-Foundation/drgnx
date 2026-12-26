@@ -269,7 +269,7 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, dim: bool) {
                         .width(Lp(16.0))
                         .height(Lp(9.0))
                         .fill(T::Hover)
-                        .round(T::RChip);
+                        .round(T::RBtn);
                     for w in [92u32, 120, 74] {
                         ui.when(
                             move |r| f.get(r).bar == w,
@@ -278,7 +278,7 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, dim: bool) {
                                     .width(Lp(w as f32))
                                     .height(Lp(9.0))
                                     .fill(T::Hover)
-                                    .round(T::RChip);
+                                    .round(T::RBtn);
                             },
                         );
                     }
