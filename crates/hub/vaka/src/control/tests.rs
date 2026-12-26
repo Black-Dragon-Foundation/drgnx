@@ -790,7 +790,7 @@ fn a_busy_owner_does_not_hold_the_control_thread() {
         let _held = published.memory.owner("slow test owner", move || {
             entered.send(()).ok()?;
             // the test sends, or drops the sender when it fails
-            saman::lock(&released).recv().ok()?;
+            saman::recv_held(&saman::lock(&released)).ok()?;
             Some(7)
         });
         let at = ctl.clone();
@@ -798,15 +798,13 @@ fn a_busy_owner_does_not_hold_the_control_thread() {
             client::ask(b, &at, "memory", Duration::from_secs(30))
         })
         .unwrap();
-        inside
-            .recv_timeout(Duration::from_secs(10))
-            .expect("`memory` asks the owner");
+        saman::recv_timeout(b, &inside, Duration::from_secs(10)).expect("`memory` asks the owner");
         let began = stund::real::instant();
         client::ask(b, &ctl, "ping", Duration::from_secs(5)).unwrap();
         let took = began.elapsed();
         assert!(took < Duration::from_millis(100), "{took:?}");
         release.send(()).unwrap();
-        let answer = asker.join().unwrap().unwrap();
+        let answer = saman::join(b, asker).unwrap().unwrap();
         assert_eq!(answer["pid"], std::process::id(), "{answer}");
         assert!(
             answer["owners"].as_array().is_some_and(|all| all

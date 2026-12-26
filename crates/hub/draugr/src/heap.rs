@@ -164,6 +164,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     const MIB: u64 = 1 << 20;
 
     #[test]

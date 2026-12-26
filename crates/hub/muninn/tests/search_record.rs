@@ -420,9 +420,9 @@ fn an_edit_between_the_open_and_the_watch_is_in_the_first_answer() {
 /// A save while a worktree joins the watch, after the seed of another query has read the file, is not lost: no event tells of
 /// it, so the seed is too old for the watch.
 ///
-/// The first query is one that waits for the join: the store's writer is held until that query has found no row of the tree
-/// (it asks the main checkout for its proof only after that look). A query that finds the row does not wait, can answer
-/// before the save, and is right to.
+/// The first query is one that waits for the join: the tree's row is written only after that query has found none (it asks
+/// the main checkout for its proof only after that look). A query that finds the row does not wait, can answer before the
+/// save, and is right to.
 #[test]
 fn a_save_while_a_worktree_joins_the_watch_is_not_lost() {
     saman::entry(|b| {
@@ -430,16 +430,7 @@ fn a_save_while_a_worktree_joins_the_watch_is_not_lost() {
             let fx = Arc::new(Fx::new(b, true).await);
             let (came, let_go) = fx.w.hold_join();
             let asked = fx.w.main_asked();
-            let (write_on, held) = channel::<()>();
-            fx.p()
-                .store()
-                .handle()
-                .post(move |_| {
-                    // a sender that is gone lets the writer go too
-                    drop(held.recv());
-                    Ok(())
-                })
-                .unwrap();
+            let row = fx.p().hold_open();
             // the first query waits for the watch of the worktree
             let joins = {
                 let fx = fx.clone();
@@ -448,7 +439,7 @@ fn a_save_while_a_worktree_joins_the_watch_is_not_lost() {
             clock::blocking(move |b| saman::recv(b, &asked).unwrap())
                 .await
                 .unwrap();
-            write_on.send(()).unwrap();
+            row.let_go();
             clock::blocking(move |b| saman::recv(b, &came).unwrap())
                 .await
                 .unwrap();
