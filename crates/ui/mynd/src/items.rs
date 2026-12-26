@@ -283,7 +283,7 @@ impl Emit<'_> {
                 fill: t.colour(fill).to_argb(),
             });
         }
-        // every ring lies over every surface of the block: a surface drawn later would cover it
+        // a block's ring lies over its state surface: a surface drawn later would cover it (a button draws its own ring)
         if let Some(ring) = n.mods.ring.filter(|_| own) {
             self.push(Prim::Ring {
                 id: name.item(4),

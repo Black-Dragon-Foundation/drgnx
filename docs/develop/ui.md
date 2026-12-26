@@ -72,7 +72,7 @@ one does not, and the hover ends when the pointer leaves or a key is pressed); a
 surface, quieter while its list has no focus (`sel-quiet`, a faded tint of the selection, for rows and text only);
 `.disabled()` draws what the block holds in the disabled colour and a click runs nothing; `.dim()` draws it at 55 % and
 it still works. A button has a surface (`control`, as a chip has) and a ring, a focused one the focus ring; an icon
-button has no surface until the pointer is over it. A ring lies over every surface of its block. `.shows(State::..)`
+button has no surface until the pointer is over it. A row's ring lies over its state surface. `.shows(State::..)`
 draws a state for a picture of the kit. The scenes `kit-dark`, `kit-light` and `kit-hc` show each part in each state.
 
 `app/tests/look.json` holds the numbers of named parts of the approved mockups, and `app/tests/scene.rs` compares the
