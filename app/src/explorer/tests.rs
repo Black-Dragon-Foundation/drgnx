@@ -276,8 +276,8 @@ fn typing_filters_the_rows_and_opens_the_folders_that_hold_a_match() {
     // docs closes again: its listing is kept
     let docs = f.row("docs");
     f.run("file.preview", &[docs.erase()]);
-    assert_eq!(f.x.counts(), (6, 6));
-    f.x.set_filter("gate");
+    assert_eq!(f.x.counts(&f.e), (6, 6));
+    f.x.set_filter(&mut f.e, "gate");
     f.x.sync(&mut f.e);
     // a folder that holds a match shows open, one that holds none leaves; a file that does not match leaves
     assert_eq!(
@@ -290,11 +290,11 @@ fn typing_filters_the_rows_and_opens_the_folders_that_hold_a_match() {
             "  gate.md"
         ]
     );
-    assert_eq!(f.x.counts(), (3, 6));
-    let head = f.x.head_now_value();
+    assert_eq!(f.x.counts(&f.e), (3, 6));
+    let head = f.x.head_now_value(&f.e);
     assert_eq!((head.found, head.of, head.filtering), (3, 6, true));
     // Esc is the empty text: every row is back, and docs is closed again
-    f.x.set_filter("");
+    f.x.set_filter(&mut f.e, "");
     f.x.sync(&mut f.e);
     assert_eq!(
         f.lines(),
@@ -307,7 +307,7 @@ fn typing_filters_the_rows_and_opens_the_folders_that_hold_a_match() {
             "  README.md"
         ]
     );
-    assert!(!f.x.head_now_value().filtering);
+    assert!(!f.x.head_now_value(&f.e).filtering);
 }
 
 #[test]
@@ -326,11 +326,11 @@ fn the_changed_chip_shows_only_changed_files_and_their_folders() {
     f.x.toggle_changed();
     f.x.sync(&mut f.e);
     assert_eq!(f.lines(), ["> d  A", "  m.rs  M"]);
-    assert!(f.x.head_now_value().changed_on);
+    assert!(f.x.head_now_value(&f.e).changed_on);
     f.x.toggle_changed();
     f.x.sync(&mut f.e);
     assert_eq!(f.lines().len(), 5);
-    assert!(!f.x.head_now_value().changed_on);
+    assert!(!f.x.head_now_value(&f.e).changed_on);
 }
 
 #[test]
@@ -367,15 +367,15 @@ fn the_first_listing_is_skeleton_bars_and_the_head_says_so() {
         rows.iter().map(|r| r.bar).collect::<Vec<_>>(),
         [92, 120, 74]
     );
-    assert!(x.head_now_value().listing);
+    assert!(x.head_now_value(&e).listing);
     let f = Fix::new(&[("a", false)]);
-    assert!(!f.x.head_now_value().listing);
+    assert!(!f.x.head_now_value(&f.e).listing);
 }
 
 #[test]
 fn the_head_follows_the_hub() {
     let mut f = Fix::new(&[("a", false)]);
-    assert_eq!(f.x.head_now_value().away, "");
+    assert_eq!(f.x.head_now_value(&f.e).away, "");
     f.x.set_away("Hub not connected: no hub is running.");
     assert!(f.x.sync(&mut f.e), "a new head is a change to draw");
     assert_eq!(

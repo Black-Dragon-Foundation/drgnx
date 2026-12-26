@@ -34,7 +34,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 use straumr::Delivery;
-use tafl::{AnyObj, Engine, Formula, InstanceKey, List, Obj, Origin, Stage};
+use tafl::{AnyObj, Engine, Formula, InstanceKey, List, Obj, Origin, Stage, State};
 
 /// How many closed folders stay listed (and watched) beyond the ones shown.
 pub const KEPT: usize = 64;
@@ -441,8 +441,9 @@ pub struct Explorer {
     /// The head of the card: what the chips, the filter field and the hub-away note show.
     head: Obj<Head>,
     head_now: Formula<Head>,
-    /// The text typed to filter, whether the field shows, and the "Changed" chip.
-    filter: String,
+    /// The filter field's text (the field edits it: it is the one copy), whether the field shows, and the "Changed"
+    /// chip.
+    query: State<String>,
     filtering: bool,
     changed_only: bool,
     /// The folders the user asked to see whole, past the first window.
@@ -477,22 +478,21 @@ impl Explorer {
                 away: String::new(),
                 changed_on: false,
                 filtering: false,
-                filter: String::new(),
                 found: 0,
                 of: 0,
             })
         });
         let head_now = e.formula(slab, Stage::Formula, move |r| head.get(r));
+        let query = e.durable(slab, String::new());
         let mut me = Explorer {
             head,
             head_now,
-            filter: String::new(),
+            query,
             filtering: false,
             changed_only: false,
             all: BTreeSet::new(),
             away: String::new(),
             root: root.clone(),
-            open: BTreeSet::from([root.clone()]),
             kept: VecDeque::new(),
             listed: BTreeMap::new(),
             wants: Vec::new(),
@@ -530,15 +530,16 @@ impl Explorer {
         self.head
     }
 
-    /// The text of the filter field, and whether the field shows.
-    pub fn filter(&self) -> (&str, bool) {
-        (&self.filter, self.filtering)
+    /// The text in the filter field now.
+    pub fn query(&self, e: &Engine) -> String {
+        e.peek(self.query)
     }
 
-    /// The user types QUERY to filter (Esc is the empty text, which also ends the field). The field shows while it holds
-    /// text or was started ([`Explorer::start_filter`]).
-    pub fn set_filter(&mut self, query: &str) {
-        self.filter = query.to_owned();
+    /// The filter is QUERY from now on; the empty text ends it, and its field goes.
+    pub fn set_filter(&mut self, e: &mut Engine, query: &str) {
+        let text = query.to_owned();
+        let cell = self.query;
+        e.write(Origin::User, |w| cell.set(w, text));
         self.filtering = !query.is_empty();
     }
 
@@ -576,13 +577,14 @@ impl Explorer {
 
     /// The files that pass the filter and the chip, and the files there are: of the folders listed, no more (the hub lists
     /// the folders that are open or kept, never the whole tree).
-    pub fn counts(&self) -> (u32, u32) {
+    pub fn counts(&self, e: &Engine) -> (u32, u32) {
+        let q = self.query(e);
         let (mut found, mut of) = (0u32, 0u32);
         for l in self.listed.values() {
             if let Listed::Ready { entries, .. } = l {
                 for it in entries.iter().filter(|it| !it.folder) {
                     of += 1;
-                    found += u32::from(self.passes(it));
+                    found += u32::from(self.passes(&q, it));
                 }
             }
         }
@@ -623,15 +625,16 @@ impl Explorer {
         docs.present::<Head>();
         // the document holds this Explorer's objects, so a dock or a pane shows it with `ui.embed("explorer")` and no
         // arguments (a later Explorer installs again, and `Documents::rebuild` builds the hosts again)
-        let (head, rows) = (self.head, self.list);
+        let (head, rows, query) = (self.head, self.list, self.query);
         docs.register("explorer", move |ui, _| {
             ui.column(move |ui| {
-                ui.show(head);
+                crate::views::head(ui, head, query);
                 // the rows stand 6 px inside the card (the look's `.tree`), so a selection touches no edge
                 ui.column(move |ui| {
                     ui.list(rows, |ui, f| {
                         ui.show(f);
-                    });
+                    })
+                    .group("explorer");
                 })
                 .pad(mynd::Pad {
                     left: mynd::kit::size::TREE_PAD,
@@ -797,24 +800,24 @@ impl Explorer {
     }
 
     /// The rows the project shows now, in order.
-    pub fn plan(&self) -> Vec<File> {
+    pub fn plan(&self, e: &Engine) -> Vec<File> {
         let mut out = Vec::new();
-        self.walk(&self.root, 0, &mut out);
+        self.walk(&self.query(e), &self.root, 0, &mut out);
         out
     }
 
     /// Whether a filter or the "Changed" chip narrows the rows.
-    fn narrowed(&self) -> bool {
-        !self.filter.is_empty() || self.changed_only
+    fn narrowed(&self, q: &str) -> bool {
+        !q.is_empty() || self.changed_only
     }
 
-    /// Whether the entry IT passes the filter and the chip.
-    fn passes(&self, it: &Item) -> bool {
-        crate::views::matches(&self.filter, &it.name)
+    /// Whether the entry IT passes the filter Q and the chip.
+    fn passes(&self, q: &str, it: &Item) -> bool {
+        crate::views::matches(q, &it.name)
             && (!self.changed_only || (!it.git.is_empty() && it.git != "ignored"))
     }
 
-    fn walk(&self, dir: &Path, depth: u32, out: &mut Vec<File>) {
+    fn walk(&self, q: &str, dir: &Path, depth: u32, out: &mut Vec<File>) {
         let note = |text: String| {
             let mut n = File::row("note", &dir.join("#note"), text, depth);
             n.path = format!("{}#note", dir.to_string_lossy());
@@ -849,7 +852,7 @@ impl Explorer {
                 out.push(n);
             }
             Some(Listed::Ready { entries, total }) => {
-                if entries.is_empty() && !self.narrowed() {
+                if entries.is_empty() && !self.narrowed(q) {
                     if dir == self.root {
                         // the project's own folder: the card with its two actions
                         let text = "Make the first file here, or open another folder.";
@@ -866,15 +869,15 @@ impl Explorer {
                 for it in entries {
                     let path = dir.join(&it.name);
                     if it.folder {
-                        self.folder_row(path, it, depth, out);
-                    } else if self.passes(it) {
+                        self.folder_row(q, path, it, depth, out);
+                    } else if self.passes(q, it) {
                         let mut f = File::row("file", &path, it.name.clone(), depth);
                         f.git.clone_from(&it.git);
                         out.push(f);
                     }
                 }
                 let shown = u32::try_from(entries.len()).unwrap_or(u32::MAX);
-                if *total > shown && !self.narrowed() {
+                if *total > shown && !self.narrowed(q) {
                     let whole = self.all.contains(dir);
                     let left = total - shown;
                     let text = if whole {
@@ -895,7 +898,7 @@ impl Explorer {
 
     /// A folder's row: an open folder whose only entry is a folder shares its row with it (`src/app`), as far as the
     /// chain goes; the row stands for the last folder.
-    fn folder_row(&self, path: PathBuf, it: &Item, depth: u32, out: &mut Vec<File>) {
+    fn folder_row(&self, q: &str, path: PathBuf, it: &Item, depth: u32, out: &mut Vec<File>) {
         let (mut node, mut label, mut git) = (path, it.name.clone(), it.git.clone());
         while self.open.contains(&node)
             && let Some(Listed::Ready { entries, .. }) = self.listed.get(&node)
@@ -908,13 +911,13 @@ impl Explorer {
         }
         // while the rows are narrowed, a folder whose listing is here opens to show what it holds that passes
         let listed = matches!(self.listed.get(&node), Some(Listed::Ready { .. }));
-        let open = self.open.contains(&node) || (self.narrowed() && listed);
+        let open = self.open.contains(&node) || (self.narrowed(q) && listed);
         let mut kids = Vec::new();
         if open {
-            self.walk(&node, depth + 1, &mut kids);
+            self.walk(q, &node, depth + 1, &mut kids);
         }
-        let own = self.passes(it);
-        if self.narrowed() && !own && kids.is_empty() {
+        let own = self.passes(q, it);
+        if self.narrowed(q) && !own && kids.is_empty() {
             return;
         }
         let mut f = File::row("folder", &node, label, depth);
@@ -926,12 +929,12 @@ impl Explorer {
 
     /// The one writer of the list: it holds [`Explorer::plan`] after this. True when it changed.
     pub fn sync(&self, e: &mut Engine) -> bool {
-        let head = self.head_now_value();
+        let head = self.head_now_value(e);
         let head_changed = e.pull(self.head_now) != head;
         if head_changed {
             e.write(Origin::Model, |w| self.head.update(w, |m| *m = head));
         }
-        let want = self.plan();
+        let want = self.plan(e);
         let have = e.pull(self.shown);
         if have.iter().map(|(_, f)| f).eq(want.iter()) {
             return head_changed;
@@ -954,8 +957,8 @@ impl Explorer {
     }
 
     /// What the head holds now: the project's name, the chips, the filter and its count, the hub-away note.
-    fn head_now_value(&self) -> Head {
-        let (found, of) = self.counts();
+    fn head_now_value(&self, e: &Engine) -> Head {
+        let (found, of) = self.counts(e);
         Head {
             title: self
                 .root
@@ -965,8 +968,7 @@ impl Explorer {
             listing: matches!(self.listed.get(&self.root), None | Some(Listed::Loading)),
             away: self.away.clone(),
             changed_on: self.changed_only,
-            filtering: self.filtering || !self.filter.is_empty(),
-            filter: self.filter.clone(),
+            filtering: self.filtering || !self.query(e).is_empty(),
             found,
             of,
         }
@@ -1113,12 +1115,14 @@ impl App {
 
     /// Ask the hub for what the Explorer wants, and bring its rows to its state. True when the rows changed.
     fn explorer_step(&mut self) -> bool {
-        let (Some(x), Some(link)) = (self.explorer.as_mut(), self.link.as_ref()) else {
+        let Some(x) = self.explorer.as_mut() else {
             return false;
         };
-        let wants = x.take_wants();
-        if !wants.is_empty() {
-            fetch(link, x.root(), x.all(), wants);
+        if let Some(link) = self.link.as_ref() {
+            let wants = x.take_wants();
+            if !wants.is_empty() {
+                fetch(link, x.root(), x.all(), wants);
+            }
         }
         x.sync(&mut self.engine)
     }
@@ -1181,13 +1185,43 @@ impl App {
         self.explorer.as_ref().map(|x| self.engine.pull(x.head_now))
     }
 
-    /// The user types QUERY to filter the Explorer (Esc is the empty text). The key routing is the focus's; this is what it
-    /// calls.
-    pub fn explorer_filter(&mut self, query: &str) -> Changed {
-        if let Some(x) = self.explorer.as_mut() {
-            x.set_filter(query);
+    /// The text of the Explorer's filter field, or nothing with no Explorer.
+    pub(crate) fn explorer_query(&self) -> String {
+        self.explorer
+            .as_ref()
+            .map(|x| x.query(&self.engine))
+            .unwrap_or_default()
+    }
+
+    /// The filter field holds another text than BEFORE: the rows follow it, and the first file that passes is the
+    /// selected one (Enter shows it).
+    pub(crate) fn explorer_filtered(&mut self, os: u64, before: &str) -> Changed {
+        if self.explorer_query() == before {
+            return Changed::Nothing;
         }
-        self.explorer_redraw()
+        let changed = self.explorer_redraw();
+        let Some(x) = self.explorer.as_ref() else {
+            return changed;
+        };
+        let first = x.plan(&self.engine).iter().position(|f| f.kind == "file");
+        if let Some(i) = first {
+            self.docs.documents().select_nth(&mut self.engine, os, i);
+        }
+        changed
+    }
+
+    /// Esc in window OS ends the filter, when one shows: the text goes and the field with it. Whether one did.
+    pub(crate) fn explorer_end_filter(&mut self, os: u64) -> bool {
+        let Some(x) = self.explorer.as_mut() else {
+            return false;
+        };
+        if !self.engine.pull(x.head_now).filtering {
+            return false;
+        }
+        x.set_filter(&mut self.engine, "");
+        self.docs.documents().clear_focus(os);
+        self.explorer_redraw();
+        true
     }
 
     /// The Explorer's rows and head hold what its state holds: a redraw when they changed.
@@ -1211,7 +1245,7 @@ impl App {
 
     /// A click on a part of the Explorer: the command ID of a row (a click, a menu) or of its head and cards, with the
     /// object ARG it was on. What is not the Explorer's is nothing.
-    pub(crate) fn explorer_press(&mut self, id: &str, arg: Option<AnyObj>) -> Changed {
+    pub(crate) fn explorer_press(&mut self, os: u64, id: &str, arg: Option<AnyObj>) -> Changed {
         let Some(x) = self.explorer.as_mut() else {
             return Changed::Nothing;
         };
@@ -1226,7 +1260,11 @@ impl App {
                 }
             }
             "explorer.toggle-changed" => x.toggle_changed(),
-            "explorer.filter" => x.start_filter(),
+            "explorer.filter" => {
+                x.start_filter();
+                // the field takes the focus when it is built (`autofocus`)
+                self.docs.documents().clear_focus(os);
+            }
             "explorer.collapse-all" => x.collapse_all(),
             "file.new" => {
                 let dir = match row {

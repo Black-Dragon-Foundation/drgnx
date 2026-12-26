@@ -217,6 +217,19 @@ impl Documents {
         list.index_now(e, k).map(|_| k)
     }
 
+    /// Select item I of the list that window WINDOW's focused field drives, when there is one.
+    pub fn select_nth(&mut self, e: &mut Engine, window: u64, i: usize) {
+        let Some(l) = self.focused(window).and_then(|f| self.group_list(f)) else {
+            return;
+        };
+        let Some(Kind::Each { list, .. }) = self.tree.get(l).map(|n| &n.kind) else {
+            return;
+        };
+        if let Some(k) = list.key_now(e, i) {
+            self.select(l, k);
+        }
+    }
+
     /// Select the item with key K in list block B (and in every list of its group).
     pub fn select(&mut self, b: BlockId, k: Key) {
         let name = self.selection_name(b);

@@ -419,14 +419,26 @@ fn typing_filters_the_rows_the_hub_listed(b) {
     stub.answer("explorer/list", listing(&["gateway.rs", "frame.rs"]));
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     app.open_path(b, &root).unwrap();
+    common::configure(&mut app, 1, (1440, 900));
+    common::draw(&mut app, b, 1);
     rt.block_on(told(b, &mut app, is_listed));
+    common::draw(&mut app, b, 1);
     assert_eq!(lines(&mut app), ["  gateway.rs", "  frame.rs"]);
-    assert!(app.explorer_filter("gate").redraws());
-    assert_eq!(lines(&mut app), ["  gateway.rs"]);
+    // the filter command, then the user types in the field it opens
+    app.run_id(b, 1, "explorer.filter", serde_json::Value::Null);
+    common::turn(&mut app, b, 1);
+    common::type_keys(&mut app, b, 1, "fr");
+    assert_eq!(lines(&mut app), ["  frame.rs"]);
     let head = app.explorer_head().unwrap();
-    assert_eq!((head.found, head.of, head.filter.as_str()), (1, 2, "gate"));
-    assert!(app.explorer_filter("").redraws());
+    assert_eq!((head.found, head.of, head.filtering), (1, 2, true));
+    let press = |n| lykill::KeyEvent::plain(lykill::KeyCode::Named(n));
+    // Enter shows the first match
+    common::key(&mut app, b, 1, press(lykill::Named::Enter));
+    assert!(app.window_text(1).contains("The text view is not built yet."));
+    // Esc ends the filter: every row is back and the field goes
+    common::key(&mut app, b, 1, press(lykill::Named::Escape));
     assert_eq!(lines(&mut app), ["  gateway.rs", "  frame.rs"]);
+    assert!(!app.explorer_head().unwrap().filtering);
     (stub, app, rt)
 }
 

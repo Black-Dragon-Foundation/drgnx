@@ -31,6 +31,10 @@ built yet.
 **Files.** A click on a file in the Explorer shows it in the preview tab. There is no text view yet: the tab shows the
 file's name and says so.
 
+**Filter.** The filter button of the Explorer (or `explorer.filter`) opens a field over the rows. The rows follow what
+you type, the first file that matches is selected, and `Enter` shows it. `Up` and `Down` move the selection. `Esc` ends
+the filter.
+
 ## The recent list
 
 The editor keeps the recent projects in `recent.toml` in its state folder (`schema = 1`, one `[[project]]` row with a

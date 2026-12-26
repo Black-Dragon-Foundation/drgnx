@@ -231,7 +231,7 @@ impl Ui<'_> {
         b.pad(Pad {
             left: size::S2,
             top: 0.0,
-            right: size::S1,
+            right: size::S2,
             bottom: 0.0,
         })
         .gap(Lp(size::TREE_GAP))

@@ -464,7 +464,7 @@ impl App {
             "file.open-folder" if self.project.is_none() => self.welcome_press(id, arg),
             "file.new" if self.project.is_none() => self.choose(os, Purpose::NewFile, None),
             // the Explorer's rows, head and cards
-            _ => self.explorer_press(id, arg),
+            _ => self.explorer_press(os, id, arg),
         }
     }
 

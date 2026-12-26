@@ -7,7 +7,48 @@
 //! [`away_text`] of the hub link's state, and the count is the owner's.
 
 use kvardi::Lp;
-use tafl::Obj;
+use tafl::{Obj, State};
+
+/// The head of a view: HEAD's title row, then its filter field (QUERY is the field's text, and the list of the group
+/// `explorer` is the one it drives) and the hub-away note.
+pub fn head(ui: &mut mynd::Ui, h: Obj<Head>, query: State<String>) {
+    use mot::Token as T;
+    use mynd::Pad;
+    use mynd::kit::{Tone, size};
+    ui.show(h);
+    ui.when(
+        move |r| h.get(r).filtering,
+        move |ui| {
+            ui.column(move |ui| {
+                ui.field_box(move |ui| {
+                    ui.icon(|_| mynd::Icon("filter"))
+                        .width(Lp(size::CHEVRON))
+                        .colour(T::Subtle);
+                    ui.input(query)
+                        .label("Filter")
+                        .group("explorer")
+                        .autofocus()
+                        .width(mynd::Size::Fill(1.0));
+                    ui.text(move |r| {
+                        let h = h.get(r);
+                        count_line(h.found, h.of)
+                    })
+                    .style(mynd::Style::Small);
+                });
+            })
+            .pad(Pad::xy(size::S2, 0.0));
+        },
+    );
+    ui.when(
+        move |r| !h.get(r).away.is_empty(),
+        move |ui| {
+            ui.column(move |ui| {
+                ui.notice("unplug", Tone::Warn, move |r| h.get(r).away);
+            })
+            .pad(Pad::xy(size::TREE_PAD, size::S1));
+        },
+    );
+}
 
 tafl::model! {
     /// The head of a view: the card's title row and the notes under it.
@@ -21,9 +62,8 @@ tafl::model! {
         /// The "Changed" chip is on.
         pub changed_on: bool,
         /// The filter field shows (the user started it, or it holds text).
+        /// The filter field shows (the user started it, or it holds text).
         pub filtering: bool,
-        /// The text typed in the filter field.
-        pub filter: String,
         /// How many rows match, of how many there are.
         pub found: u32,
         pub of: u32,
@@ -54,69 +94,36 @@ fn thousands(n: u32) -> String {
 }
 
 impl mynd::Present for Head {
-    /// The title row (name, chips, "Listing…", the buttons), the filter field and the hub-away note.
+    /// The title row: name, chips, "Listing…" and the buttons. The field and the note under it are [`head`]'s.
     fn present(ui: &mut mynd::Ui, h: Obj<Self>) {
-        use mot::Token as T;
-        use mynd::Pad;
-        use mynd::kit::{Tone, size};
-        ui.column(move |ui| {
-            ui.pane_head(move |ui| {
-                ui.text(move |r| h.get(r).title).style(mynd::Style::Strong);
-                ui.when(
-                    move |r| h.get(r).changed_on,
-                    move |ui| {
-                        ui.chip(None, None, "Changed");
-                    },
-                );
-                ui.when(
-                    move |r| !h.get(r).away.is_empty(),
-                    move |ui| {
-                        ui.chip(Some(Tone::Warn), Some("unplug"), "Hub away");
-                    },
-                );
-                ui.spacer();
-                ui.when(
-                    move |r| h.get(r).listing,
-                    move |ui| {
-                        ui.label("Listing\u{2026}").style(mynd::Style::Small);
-                    },
-                );
-                ui.icon_button(mynd::Icon("file-plus"), "New file", "file.new");
-                ui.icon_button(mynd::Icon("filter"), "Filter", "explorer.filter");
-                ui.icon_button(
-                    mynd::Icon("ellipsis"),
-                    "Changed files only",
-                    "explorer.toggle-changed",
-                );
-            });
+        use mynd::kit::Tone;
+        ui.pane_head(move |ui| {
+            ui.text(move |r| h.get(r).title).style(mynd::Style::Strong);
             ui.when(
-                move |r| h.get(r).filtering,
+                move |r| h.get(r).changed_on,
                 move |ui| {
-                    ui.column(move |ui| {
-                        ui.field_box(move |ui| {
-                            ui.icon(|_| mynd::Icon("filter"))
-                                .width(Lp(size::CHEVRON))
-                                .colour(T::Subtle);
-                            ui.text(move |r| h.get(r).filter);
-                            ui.spacer();
-                            ui.text(move |r| {
-                                let h = h.get(r);
-                                count_line(h.found, h.of)
-                            })
-                            .style(mynd::Style::Small);
-                        });
-                    })
-                    .pad(Pad::xy(size::S2, 0.0));
+                    ui.chip(None, None, "Changed");
                 },
             );
             ui.when(
                 move |r| !h.get(r).away.is_empty(),
                 move |ui| {
-                    ui.column(move |ui| {
-                        ui.notice("unplug", Tone::Warn, move |r| h.get(r).away);
-                    })
-                    .pad(Pad::xy(size::TREE_PAD, size::S1));
+                    ui.chip(Some(Tone::Warn), Some("unplug"), "Hub away");
                 },
+            );
+            ui.spacer();
+            ui.when(
+                move |r| h.get(r).listing,
+                move |ui| {
+                    ui.label("Listing\u{2026}").style(mynd::Style::Small);
+                },
+            );
+            ui.icon_button(mynd::Icon("file-plus"), "New file", "file.new");
+            ui.icon_button(mynd::Icon("filter"), "Filter", "explorer.filter");
+            ui.icon_button(
+                mynd::Icon("ellipsis"),
+                "Changed files only",
+                "explorer.toggle-changed",
             );
         });
     }

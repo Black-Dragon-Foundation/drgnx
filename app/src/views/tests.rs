@@ -58,9 +58,14 @@ fn the_head_says_what_is_on_and_what_is_away() {
     );
     let mut docs = mynd::Documents::new();
     docs.present::<Head>();
-    docs.register("head", |ui, a| {
+    let slab = e.slab(tafl::InstanceKey {
+        doc: "head-query".into(),
+        path: Arc::from(&[][..]),
+    });
+    let query = e.durable(slab, "gate".to_owned());
+    docs.register("head", move |ui, a| {
         let h = a.obj::<Head>(0)?;
-        ui.show(h);
+        ui.column(move |ui| super::head(ui, h, query));
         Ok(())
     });
     let head = Head {
@@ -69,7 +74,6 @@ fn the_head_says_what_is_on_and_what_is_away() {
         away: "Hub not connected: no hub is running.".into(),
         changed_on: true,
         filtering: true,
-        filter: "gate".into(),
         found: 5,
         of: 9412,
     };

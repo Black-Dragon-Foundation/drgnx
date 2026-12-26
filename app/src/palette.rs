@@ -471,7 +471,7 @@ impl App {
         self.explorer
             .as_ref()
             .map(|x| {
-                x.plan()
+                x.plan(&self.engine)
                     .into_iter()
                     .filter(|f| f.kind == "file")
                     .map(|f| PathBuf::from(f.path))
