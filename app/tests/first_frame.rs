@@ -375,10 +375,16 @@ mod live_frame_path {
                 for c in all {
                     let (x, y, cw, ch) = (n(c, "x"), n(c, "y"), n(c, "w"), n(c, "h"));
                     // a card's lower part holds nothing but its surface
+                    // the editor card of an open project is the editor's surface, the docks are panels
+                    let surface = if c["name"] == "editor" {
+                        dark.colour(Token::Editor).to_argb()
+                    } else {
+                        panel
+                    };
                     assert_eq!(
                         at(x + cw / 2, y + ch - 24),
-                        panel,
-                        "s{m}: card {}'s surface is not the panel colour",
+                        surface,
+                        "s{m}: card {}'s lower part is not its surface",
                         c["name"]
                     );
                     // the corner is rounded (radius 10 lp): its outermost pixel is not the card's

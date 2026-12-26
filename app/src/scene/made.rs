@@ -93,13 +93,11 @@ fn item(name: &str, folder: bool, git: &str) -> Item {
 fn explorer(app: &mut App, name: &str) {
     let root = PathBuf::from(ROOT);
     app.project = Some(Project::unread(root.clone()));
-    if name == "explorer-away" {
-        app.hub_state.set(
-            &mut app.engine,
-            erindi::State::GaveUp {
-                why: erindi::DialFailure::NoSocket,
-            },
-        );
+    let away = (name == "explorer-away").then(|| erindi::State::GaveUp {
+        why: erindi::DialFailure::NoSocket,
+    });
+    if let Some(state) = &away {
+        app.hub_state.set(&mut app.engine, state.clone());
     }
     app.open_explorer();
     let empty = matches!(name, "explorer-empty" | "explorer-focus");
@@ -140,6 +138,10 @@ fn explorer(app: &mut App, name: &str) {
         }
         if name == "explorer-filter" {
             x.set_filter("rs");
+        }
+        // the Explorer reads the link for this, and a scene's app has none: put in here, as the link would
+        if let Some(state) = &away {
+            x.set_away(&crate::views::away_text(state));
         }
         x.sync(&mut app.engine);
     }
