@@ -24,6 +24,11 @@ impl Root {
     pub fn stalled(&self, b: &saman::Blocking) -> Option<String> {
         hub::stalled_in(b, &self.stall_file())
     }
+
+    /// The logs of the hubs of this root and of their services.
+    pub fn logs(&self, b: &saman::Blocking) -> String {
+        hub::logs_of(b, self.dir.path())
+    }
 }
 
 /// The evidence quotes a hub's log, its stack dumps and its last stall, and of every other file only the name and the

@@ -101,6 +101,17 @@ impl Root {
     }
 }
 
+/// The text of every `.jsonl` log under the state folder of the root at ROOT: the hub's and its services'.
+pub(super) fn logs_of(b: &saman::Blocking, root: &Path) -> String {
+    let mut files = Vec::new();
+    files_under(b, &root.join("s"), 6, &mut files);
+    files
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "jsonl"))
+        .filter_map(|f| eitri::fs::read_to_string(b, f).ok())
+        .collect()
+}
+
 /// The first line of the stall file FILE that says a stall (it holds `stalled:`; the others are details).
 pub fn stalled_in(b: &saman::Blocking, file: &Path) -> Option<String> {
     eitri::fs::read_to_string(b, file)
@@ -116,7 +127,8 @@ pub struct Hub {
     pub(super) ended: std::sync::mpsc::Receiver<ExitStatus>,
     pub(super) stderr: PathBuf,
     pub(super) status: Option<ExitStatus>,
-    /// The root's stall file: the hub's end fails the test when it holds a stall.
+    /// The folder of the hub's root: its state folder is in it.
+    root: PathBuf,
     pub(super) stalls: PathBuf,
     pub(super) stalls_expected: bool,
     /// [`Hub::end`] ran: the drop has nothing left to do.
@@ -281,6 +293,7 @@ impl Hub {
             ended,
             stderr,
             status: None,
+            root: root.dir.path().to_path_buf(),
             stalls: root.stall_file(),
             stalls_expected: false,
             done: false,
@@ -365,12 +378,17 @@ impl Hub {
 
 impl Drop for Hub {
     /// A hub not ended ([`Hub::end`]): no process is left behind, and a test that did not fail already fails for it.
-    /// No wait and no read here: the end does those.
+    /// A test that fails while it holds the hub (an answer that is missing or later than its limit, any assertion) first
+    /// gets the hub's evidence in its output ([`hung_evidence`]): the root and the process go with the test. No wait
+    /// here: the end does those.
     fn drop(&mut self) {
         if self.done {
             return;
         }
-        if self.exited().is_none() {
+        if std::thread::panicking() {
+            saman::unwinding(|b| {
+                hung_evidence(b, &self.root, &self.stderr, &self.stalls, self.pid)
+            });
             unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
         }
         if !std::thread::panicking() {
