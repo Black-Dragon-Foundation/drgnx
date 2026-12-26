@@ -198,7 +198,8 @@ fn the_next_attempt_never_writes_into_the_log_that_is_not_aside_yet() {
             go.send(()).unwrap();
             q.settle(b);
             if !early {
-                q.tick(GRACE + READ_WAIT_S + 2);
+                // no clock and no runner drives this pass: the end of the file work asked for it
+                q.settle_owner(true);
                 assert!(open(&q), "after the log is aside: {:?}", phase(&q));
                 logs(b, &q, "r2", &current(&q, "x1"), "second\n");
             }

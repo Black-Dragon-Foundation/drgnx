@@ -117,12 +117,9 @@ fn the_scripts_of_a_stage_are_the_files_that_its_command_runs() {
 #[test]
 fn a_dot_before_an_option_is_a_folder_and_not_the_shells_source() {
     saman::entry(|b| {
-        let rows: [(&str, &[&str]); 17] = [
+        let rows: [(&str, &[&str]); 15] = [
             // the folder list stands in the option's own word
             (". -psub x.sh", &["x.sh"]),
-            // a word that is no file of the tree stands before the option: nobody can tell what it is, so the rule asks
-            (". $LIB -x x.sh", &["x.sh"]),
-            ("source lib/none.sh -x x.sh", &["x.sh"]),
             ("find . -type f -name a.lock", &[]),
             (". x.sh", &["x.sh"]),
             ("source x.sh", &["x.sh"]),
@@ -147,6 +144,19 @@ fn a_dot_before_an_option_is_a_folder_and_not_the_shells_source() {
         for (text, want) in rows {
             let run = format!("run = [\"sh\", \"-c\", \"{text}\"]");
             assert_eq!(scripts(b, "stage", &run), want, "{text}");
+        }
+    })
+    .unwrap();
+}
+
+// [D] pure: a word that is no file of the tree stands between the shell's `.` and an option: nobody can tell what the `.` reads,
+// so the file after the option counts as a script
+#[test]
+fn an_unknown_word_between_a_dot_and_an_option_leaves_the_doubt() {
+    saman::entry(|b| {
+        for text in [". $LIB -x x.sh", "source lib/none.sh -x x.sh"] {
+            let run = format!("run = [\"sh\", \"-c\", \"{text}\"]");
+            assert_eq!(scripts(b, "stage", &run), ["x.sh"], "{text}");
         }
     })
     .unwrap();
