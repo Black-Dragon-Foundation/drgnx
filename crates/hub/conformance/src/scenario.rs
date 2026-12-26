@@ -62,9 +62,9 @@ pub struct Scenario {
     /// `"pending": REASON`: a known red until REASON's task lands (a failure counts as expected, a pass fails the run
     /// so the mark goes).
     pub pending: Option<String>,
-    /// `"bound_s": N`: the whole row's time, `DEFAULT_BOUND_S` without it.  Past it the row fails at its next step
-    /// (or `measure` repeat) with what it had done, so one slow row does not hold up the run; a step that still waits
-    /// at the bound ends the run with the row's named FAIL ([`crate::watchdog`]).
+    /// `"bound_s": N`: the whole row's time, `DEFAULT_BOUND_S` without it.  Its steps have [`waits_s`] of it; then the
+    /// row fails with what it had done, so one slow row does not hold up the run.  A step that still waits at the whole
+    /// bound ends the run with the row's named FAIL ([`crate::watchdog`]).
     pub bound_s: u64,
     /// `"on_failure": [{"conn": NAME, "json": REQUEST}, …]`: what a failure asks the hub, its answers in the failure
     /// (a row whose red comes only on another machine names what the next run must show).

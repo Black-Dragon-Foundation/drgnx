@@ -666,6 +666,14 @@ pub fn row_waits_until(end: stund::real::Instant) {
     ROW_END.with(|e| e.set(Some(end)));
 }
 
+/// Whether the time of the row that this thread runs is over. The one clock of a row: its waits end by it, and it says
+/// whether another step or repeat starts.
+pub fn row_is_over() -> bool {
+    ROW_END
+        .with(std::cell::Cell::get)
+        .is_some_and(|end| stund::real::instant() >= end)
+}
+
 /// How many windows of a hub's disk time a wait does not charge. Past them the disk time is charged: a thread of the hub
 /// that stays in `D` (c51-all2: a 30 s wait ran 3 min, until the stage's guard stopped the shard) ends the wait with a
 /// failure that names the disk, never a hang.

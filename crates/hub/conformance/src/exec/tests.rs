@@ -1,5 +1,5 @@
 use super::*;
-use std::io::Write as _;
+use std::io::{BufRead as _, Write as _};
 
 #[test]
 fn a_row_past_its_bound_fails_alone_with_what_it_had_done() {
@@ -117,6 +117,43 @@ fn a_poll_that_the_bound_cuts_has_its_last_reply() {
             e.contains("bound of 2 s ran out") && e.contains("\"result\":\"old\""),
             "{e}"
         );
+    })
+    .unwrap();
+}
+
+/// A row that the bound cut still asks its `on_failure` questions and waits for the answers: the last part of the bound is
+/// for them.
+#[test]
+fn a_row_that_the_bound_cut_still_gets_its_answers() {
+    saman::entry(|b| {
+        let s = crate::scenario::parse(
+            "{\"scenario\": \"t/asks\", \"bound_s\": 2, \
+              \"on_failure\": [{\"conn\": \"c\", \"json\": {\"id\": 90, \"method\": \"status\"}}]}\n\
+             {\"do\": \"expect\", \"conn\": \"c\", \"json\": {\"id\": 1}, \"within_ms\": 1900}\n",
+        )
+        .unwrap();
+        let (cfg, mut perf) = (no_hub(), Vec::new());
+        let mut r = Runner::new(&cfg, &s, &mut perf);
+        hub::row_waits_until(stund::real::instant() + Duration::from_millis(300));
+        let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        r.conns.insert("c".into(), Conn::from_stream(ours).unwrap());
+        let peer = saman::spawn_thread("test:peer", move |_b| {
+            let mut line = String::new();
+            std::io::BufReader::new(theirs.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            // the answer takes the peer a moment
+            stund::sleep_blocking(Duration::from_millis(100));
+            theirs
+                .write_all(b"{\"id\": 90, \"result\": \"it hangs\"}\n")
+                .unwrap();
+            line
+        })
+        .unwrap();
+        let e = r.scenario(b, &s).unwrap_err();
+        r.end(b);
+        assert!(peer.join().unwrap().contains("\"id\":90"));
+        assert!(e.contains("status answered: {\"id\":90"), "{e}");
     })
     .unwrap();
 }
