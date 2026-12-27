@@ -372,6 +372,10 @@ fn explorer(app: &mut App, name: &str) {
         }
         x.sync(&mut app.engine);
     }
+    if name == "explorer-filter" || name.starts_with("explorer-composing") {
+        // as the filter's command does
+        app.docs.documents().focus_field(super::WINDOW, "explorer");
+    }
     let state = match name {
         "explorer-at-work" => IndexState::Running,
         "explorer-paused" => IndexState::Paused {

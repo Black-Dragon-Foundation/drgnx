@@ -15,6 +15,7 @@ use crate::view::ViewIn;
 
 use crate::block::{BlockId, InstanceId, Kind};
 use crate::host::Documents;
+use crate::input::Wanted;
 use crate::items::Emit;
 use crate::layout::pass::{MAX_PASSES, Pass, Root};
 use crate::layout::{Anchor, Hit, Placed};
@@ -111,16 +112,26 @@ impl Documents {
         // entry: it is nowhere until a click or a key moves it
         let over = self.inp.overlay.contains_key(&window);
         // the view a command sent the keys to ([`Documents::focus_view`]), once its block is there; not under an overlay
-        if !over && let Some(view) = self.inp.wanted.get(&window).and_then(|v| v.get()) {
+        if !over && let Some(wanted) = self.inp.wanted.get(&window) {
+            let is = |b: BlockId| {
+                let Some(n) = self.tree.get(b) else {
+                    return false;
+                };
+                match wanted {
+                    Wanted::View(view) => view.get().is_some_and(|view| {
+                        matches!(&n.kind, Kind::View(v)
+                            if matches!(v.src, crate::view::Source::View(o) if o.key() == view.key()))
+                    }),
+                    Wanted::Field(group) => {
+                        matches!(n.kind, Kind::Input { .. })
+                            && n.mods.group.as_deref() == Some(group.as_str())
+                    }
+                }
+            };
             let built = mine
                 .iter()
                 .flat_map(|r| self.tree.subtree(r.block))
-                .find(|b| {
-                    matches!(
-                        self.tree.get(*b).map(|n| &n.kind),
-                        Some(Kind::View(v)) if matches!(v.src, crate::view::Source::View(o) if o.key() == view.key())
-                    ) && self.focusable(*b)
-                });
+                .find(|b| is(*b) && self.focusable(*b));
             if let Some(b) = built {
                 self.choose_block(window, b);
             }
@@ -138,6 +149,10 @@ impl Documents {
                 .focus
                 .insert(window, crate::input::Focus { block, given });
         }
+        match self.inp.focus.get(&window) {
+            Some(f) if f.given => self.inp.drawn.insert(window, f.block),
+            _ => self.inp.drawn.remove(&window),
+        };
         let focus = self.focused(window);
         // the selected row of each list: its block, and whether the list has the focus (the list itself, or a field of its
         // group: the palette's field keeps the focus while Up and Down move the list's selection)

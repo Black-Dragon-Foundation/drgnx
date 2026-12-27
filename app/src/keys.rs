@@ -255,6 +255,10 @@ impl App {
                 return self.all_dirty();
             }
         }
+        // Enter acts only on what was on the screen: not on a given focus that no shown frame has where it is now
+        if plain && ev.key == KeyCode::Named(Named::Enter) && self.docs.docs().focus_unseen(os) {
+            return Changed::Nothing;
+        }
         // a key that would change the text of a view only says why it does not
         if (typed(&ev).is_some()
             || plain

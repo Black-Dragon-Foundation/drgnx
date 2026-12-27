@@ -221,7 +221,12 @@ pub fn press(
 
 /// The user presses EV in window ID, and the turn runs. The key waits for the turn as `App::step` makes it wait (the
 /// shell's raw key is read by lykill only).
+/// The user sees the screen before he presses, so the frames that are due are shown first (a test of a key that comes
+/// sooner queues it and runs the turn).
 pub fn key(app: &mut App, b: &saman::Blocking, id: u64, ev: KeyEvent) -> Changed {
+    if !app.frame_in_flight(id) {
+        draw(app, b, id);
+    }
     app.queue_key(id, ev);
     turn(app, b, id)
 }

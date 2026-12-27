@@ -9,7 +9,7 @@
 //! block, "Waiting for PATH" with "Try again" and "Cancel" while the file is read, or the reason why there is no text.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -843,17 +843,20 @@ impl App {
         self.release(t.path);
     }
 
-    /// The file PATH is let go when no tab shows it. A read that still runs for it is dropped when it answers.
+    /// The one rule of a file's text and its read: they live together, while a tab of an open window shows the file.
+    /// When none does, both go: the reads are ended, the text is closed and the note of a change is dropped, so that no
+    /// file stays with its first part, or with a text from before a change, and no read for the rest. The next tab that
+    /// shows PATH reads it again.
     fn release(&mut self, path: Option<PathBuf>) {
         let Some(path) = path else {
             return;
         };
-        if self
+        let shown = self
             .panes
             .tabs
             .values()
-            .any(|o| o.path.as_ref() == Some(&path))
-        {
+            .any(|t| t.path.as_ref() == Some(&path) && self.windows.contains_key(&t.os));
+        if shown {
             return;
         }
         let Some(file) = self.panes.files.remove(&path) else {
@@ -862,6 +865,20 @@ impl App {
         for read in &file.reads {
             read.stop.cancel();
             self.asks.abandon(read.look);
+        }
+        // the tabs of closed windows lose their view of the text that goes
+        let left: Vec<_> = self
+            .panes
+            .tabs
+            .values()
+            .filter(|t| t.path.as_ref() == Some(&path))
+            .map(|t| (t.model, t.view.clone()))
+            .collect();
+        for (model, view) in left {
+            if let Some(v) = view.take() {
+                self.docs.documents().close_view(v);
+            }
+            self.clear_place(model);
         }
         let doc = match file.shows {
             Shows::Text(doc) => self.docs.documents().close_text(doc),
@@ -1102,38 +1119,19 @@ impl App {
         true
     }
 
-    /// The reads that no open window waits for are abandoned (a window closed; its tabs stay in the workbench), and a
-    /// file that no open window shows and that was never read is let go, so that a new tab reads it.
+    /// A window closed (its tabs stay in the workbench): the reads that its tabs waited for are abandoned, and the files
+    /// that it showed are let go unless another open window shows them ([`App::release`]).
     pub(crate) fn abandon_closed_reads(&mut self) {
         let (windows, tabs) = (&self.windows, &self.panes.tabs);
-        let closed: BTreeSet<u64> = tabs
+        let closed: BTreeMap<u64, Option<PathBuf>> = tabs
             .iter()
             .filter(|(_, t)| !windows.contains_key(&t.os))
-            .map(|(id, _)| *id)
+            .map(|(id, t)| (*id, t.path.clone()))
             .collect();
-        let shown: BTreeSet<PathBuf> = tabs
-            .iter()
-            .filter(|(id, _)| !closed.contains(id))
-            .filter_map(|(_, t)| t.path.clone())
-            .collect();
-        self.abandon_reads(|r| r.tab.is_some_and(|t| closed.contains(&t)));
-        let mut gone = Vec::new();
-        let asks = &mut self.asks;
-        self.panes.files.retain(|path, file| {
-            if shown.contains(path) {
-                return true;
-            }
-            for read in file.reads.drain(..) {
-                read.stop.cancel();
-                asks.abandon(read.look);
-            }
-            let keep = !matches!(file.shows, Shows::Nothing);
-            if !keep {
-                gone.push(std::mem::take(&mut file.watches));
-            }
-            keep
-        });
-        (self.panes.closer)(Box::new(gone));
+        self.abandon_reads(|r| r.tab.is_some_and(|t| closed.contains_key(&t)));
+        for path in closed.into_values() {
+            self.release(path);
+        }
     }
 
     fn spawn_read(&mut self, path: PathBuf, look: u64) {

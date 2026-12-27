@@ -17,6 +17,8 @@ struct Flight {
     look: u64,
     command: String,
     wanted: Wanted,
+    /// Where the window's keys were at the ask: the answer moves them only from there.
+    keys: mynd::KeysMark,
 }
 
 bod::command! {
@@ -80,12 +82,14 @@ impl App {
         self.end_open(window);
         let (look, now) = self.asks.ask();
         self.opens.quiet.insert(window, commits);
+        let keys = self.docs.docs().keys_mark(window);
         self.opens.flights.insert(
             window,
             Flight {
                 look,
                 command: command.to_owned(),
                 wanted,
+                keys,
             },
         );
         if now {
@@ -161,12 +165,14 @@ impl App {
 
     /// Window WINDOW waits for WANTED and no answer comes: a made scene ([`crate::scene`]).
     pub(crate) fn hold_made_open(&mut self, window: u64, wanted: Wanted) {
+        let keys = self.docs.docs().keys_mark(window);
         self.opens.flights.insert(
             window,
             Flight {
                 look: 0,
                 command: "project.open".into(),
                 wanted,
+                keys,
             },
         );
     }
@@ -179,12 +185,14 @@ impl App {
         }
         let (look, _) = self.asks.ask();
         let command = "project.open".into();
+        let keys = self.docs.docs().keys_mark(window);
         self.opens.flights.insert(
             window,
             Flight {
                 look,
                 command,
                 wanted,
+                keys,
             },
         );
         self.say_held();
@@ -236,10 +244,15 @@ impl App {
         self.opens.quiet.remove(&window);
         match project {
             Ok(project) => {
+                // asked before the project opens: what it closes takes no focus of the user with it
+                let stayed = self.docs.docs().keys_stayed(window, &f.keys);
                 let changed = self.opened(project.clone());
-                // the window that asked: to the text of its current tab, or with none to what takes the focus
-                let tab = self.current_tab(window);
-                self.keys_to(window, tab);
+                // the window that asked: to the text of its current tab, or with none to what takes the focus; a user
+                // who went elsewhere in the meantime stays there
+                if stayed {
+                    let tab = self.current_tab(window);
+                    self.keys_to(window, tab);
+                }
                 changed
             }
             Err(e) => {

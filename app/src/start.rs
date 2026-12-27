@@ -420,19 +420,21 @@ impl Welcome {
 }
 
 impl crate::frame::App {
-    /// Look at the recent folders on the work pool: which are gone comes back as [`Msg::Gone`]. A look at a folder of a
-    /// mount that hangs may never return, so the looks have a queue of their own.
+    /// Look at the recent folders on a thread of the look's own: which are gone comes back as [`Msg::Gone`]. A look at a
+    /// folder of a mount that hangs may never return, so nothing waits for that thread, not even the app's end.
     pub(crate) fn check_recent(&mut self) {
         let roots = self.welcome.roots().to_vec();
         if roots.is_empty() {
             return;
         }
         let post = self.post.clone();
-        self.looks.run("app:recent-folders", move |b| {
+        let started = saman::spawn_thread("app:recent-folders", move |b| {
             let gone = gone(b, &roots);
             post.send(Msg::Gone(roots.into_iter().zip(gone).collect()));
-            Ok(())
         });
+        if let Err(e) = started {
+            tracing::warn!("the recent folders were not looked at: {e}");
+        }
     }
     /// The start page's model, to read.
     pub fn start_state(&mut self) -> Start {

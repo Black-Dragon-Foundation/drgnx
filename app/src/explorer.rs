@@ -990,9 +990,9 @@ impl Explorer {
 
     /// The words that stand where the rows would be, when the filter or the chip leaves none. They are no row: no key
     /// and no click goes to them.
-    fn none_line(&self, e: &Engine) -> String {
+    fn none_line(&self, e: &Engine, rows: &[File]) -> String {
         let q = self.query(e);
-        if !self.narrowed(&q) || !self.plan(e).is_empty() {
+        if !self.narrowed(&q) || !rows.is_empty() {
             String::new()
         } else if q.is_empty() {
             "No changed files.".to_owned()
@@ -1129,12 +1129,13 @@ impl Explorer {
 
     /// The one writer of the list: it holds [`Explorer::plan`] after this. True when it changed.
     pub fn sync(&self, e: &mut Engine) -> bool {
-        let head = self.head_now_value(e);
+        // one walk of the tree for the rows and for what the head says of them
+        let want = self.plan(e);
+        let head = self.head_of(e, &want);
         let head_changed = e.pull(self.head_now) != head;
         if head_changed {
             e.write(Origin::Model, |w| self.head.update(w, |m| *m = head));
         }
-        let want = self.plan(e);
         self.work.set(self.work.get() + want.len() as u64);
         let have = e.pull(self.shown);
         if have.iter().map(|(_, f)| f).eq(want.iter()) {
@@ -1160,7 +1161,13 @@ impl Explorer {
     }
 
     /// What the head holds now: the project's name, the chips, the filter and its count, the hub-away note.
+    #[cfg(test)]
     fn head_now_value(&self, e: &Engine) -> Head {
+        self.head_of(e, &self.plan(e))
+    }
+
+    /// What the head holds now, with ROWS as the list's rows ([`Explorer::plan`]).
+    fn head_of(&self, e: &Engine, rows: &[File]) -> Head {
         let (found, of) = self.counts(e);
         Head {
             title: self
@@ -1174,7 +1181,7 @@ impl Explorer {
             filtering: self.filtering || !self.query(e).is_empty(),
             found,
             of,
-            none: self.none_line(e),
+            none: self.none_line(e, rows),
         }
     }
 
@@ -1635,8 +1642,11 @@ impl App {
             "explorer.toggle-changed" => x.toggle_changed(),
             "explorer.filter" => {
                 x.start_filter();
-                // the field takes the focus when it is built (`autofocus`)
-                self.docs.documents().clear_focus(os);
+                // the field of this window takes the keys when it is built; another window keeps its own
+                self.docs.documents().focus_field(os, "explorer");
+                self.explorer_redraw();
+                // a filter that was open already changes no row: the frame that moves the keys is asked for all the same
+                return self.all_dirty();
             }
             "explorer.collapse-all" => x.collapse_all(),
             "file.new" => {

@@ -306,6 +306,11 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
 
   A given focus stays while an `autofocus` block still puts it on its block (a page can have more than one that asks: a
   row that waits, and the first recent row); when none does, it goes where the topmost document's first one puts it.
+  When the part that holds it is built again (`switch`, `when`), it looks first for a block that asks inside the new
+  part, and only then in the whole window: after an open fails, the keys are on the row that asked, not on the first one.
+  **Enter acts on a given focus only when the user saw it there:** `Documents::shown` (the app calls it on `FrameDone`)
+  records the block of the frame on the screen, and `Documents::focus_unseen` says that the focus moved since. The app
+  then does nothing for Enter; a frame that moved the focus damages one pixel when nothing else changed. No timer.
   `autofocus` puts it on the first block inside it that does something with Enter (a press or a text field), and on the
   `ui.show` block itself only when nothing inside it does.
 - **A chosen focus and a branch** (`switch`, `when`) that builds another arm while the focus is in it: it goes to (1) the
@@ -314,15 +319,19 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   it shows, so two texts are never the same block; else (2) where an `autofocus` block of the new arm puts it, as a given
   focus; else (3) nowhere. It is never "the first with a press" or "the only one", so an Enter that was meant for one
   thing never does another. A block that left a list (`each`) gives the focus to nothing too. A chosen focus that was
-  lost this way stays nowhere until a click or Tab: a later `autofocus` block does not take it. A closed document is not
+  lost this way stays nowhere until a click or Tab: a later `autofocus` block does not take it, and an overlay that opens
+  and closes leaves it so. A closed document is not
   built again: its window's focus goes with it, and `autofocus` takes it again.
 - **A command that takes the focused part away says where the focus goes** (`Documents::focus_view`: the text of a view,
-  at the frame in which it is built; `App::keys_to`), in its own window only. Close of a tab (the strip's button, "Cancel"
+  at the frame in which it is built; `App::keys_to`; `Documents::focus_field`: the field of a group, as the Explorer's
+  filter does), in its own window only. Close of a tab (the strip's button, "Cancel"
   of a file that is still read): when the tab had the focus, the text of the tab that is current then in the active
   group; with no tab, the window has no focus and `autofocus` takes it. Split: the text in the new active group. A drop of
-  a tab or a split resize, and the markup beside (`ui.show-markup`): a text that had the focus keeps it. An open that
+  a tab or a split resize, and the markup beside (`ui.show-markup`): a text that had the focus keeps it; when a dropped
+  tab covers it, the tab that is current in its group takes the keys. An open that
   the user asks for (quick open, the answer of "New file", an Explorer open, a recent row) gives the keys to the text of
-  the tab it opens; a preview gives nothing. A tab or part
+  the tab it opens; a preview gives nothing. The answer of an open moves the keys only when they are where they were at
+  the ask, or nowhere that the user put them (`Documents::keys_mark`, `keys_stayed`). A tab or part
   that goes by no command of the user moves nothing: the focus is nowhere, and Tab starts at the active group's text.
   There is no command yet that closes a group or hides a dock.
 - **Keys** (`Documents::key`). Tab first, then the focused list (Down, Up, Home, End, Page Down, Page Up move the
@@ -557,7 +566,7 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   look of its own (above). `app::open` owns the requests: a window waits for one at most, a newer request ends the
   older one, and the answer of a look that nobody waits for changes nothing and tells nothing. `project.forget-recent` and the write of the recent list are jobs of `App::io`, one at a time, and each tells
   what the file holds, so the start page follows the file. A pressed row of the page is its folder from the press on.
-  The looks at the recent folders have a queue of their own, `App::looks`. A new file is made by `App::io`, so on a
+  Each look at the recent folders has a thread of its own, which nothing waits for. A new file is made by `App::io`, so on a
   mount that hangs it holds the jobs behind it. Only the start of the editor, before its first window, reads on the UI
   thread (`App::open_now`).
 - **A window's words are its own.** `Chrome` has a title row, a status bar and a breadcrumb for each window, so the

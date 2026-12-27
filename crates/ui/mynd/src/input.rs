@@ -71,9 +71,13 @@ pub(crate) const DRAG_THRESHOLD: f32 = 4.0;
 pub(crate) struct Input {
     /// Each window's focus. An entry whose block is gone is a focus that is nowhere.
     pub focus: HashMap<u64, Focus>,
-    /// The view each window's focus goes to when its block is built ([`Documents::focus_view`]). Any other move of the
-    /// focus ends the wait.
-    pub wanted: HashMap<u64, Rc<Cell<Option<Obj<ViewModel>>>>>,
+    /// What each window's focus goes to when its block is built ([`Documents::focus_view`]). Any other move of the focus
+    /// ends the wait.
+    pub wanted: HashMap<u64, Wanted>,
+    /// The block with a given focus in each window's frame that was built last, and in the frame that is on the screen
+    /// ([`Documents::shown`]).
+    pub drawn: HashMap<u64, BlockId>,
+    pub seen: HashMap<u64, BlockId>,
     pub keymap: lykill::Keymap,
     pub press: Option<Press>,
     pub drag: Option<Drag>,
@@ -106,6 +110,31 @@ pub(crate) struct Focus {
     pub block: BlockId,
     /// `autofocus` put it there, and it follows `autofocus`; else the user chose it.
     pub given: bool,
+}
+
+/// What a window's focus waits for.
+#[derive(Clone)]
+pub(crate) enum Wanted {
+    /// The block of the view that the cell holds (empty until the view is made).
+    View(Rc<Cell<Option<Obj<ViewModel>>>>),
+    /// The field of the group.
+    Field(String),
+}
+
+impl Wanted {
+    pub(crate) fn is(&self, other: &Wanted) -> bool {
+        match (self, other) {
+            (Wanted::View(a), Wanted::View(b)) => Rc::ptr_eq(a, b),
+            (Wanted::Field(a), Wanted::Field(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// Where a window's keys were, by the user ([`Documents::keys_mark`]).
+pub struct KeysMark {
+    pub(crate) chosen: Option<crate::focus::Same>,
+    pub(crate) wanted: Option<Wanted>,
 }
 
 /// A press not yet released.

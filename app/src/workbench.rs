@@ -345,9 +345,23 @@ impl App {
         let done = self.intent(os, f)?;
         // always: the old blocks are still there, so what has the focus now says nothing of the new ones
         if let Some((tab, _)) = held {
-            self.keys_to(os, Some(tab));
+            // a drop can cover the text: the keys go to what its group shows now
+            let to = self.covering(os, tab).unwrap_or(tab);
+            self.keys_to(os, Some(to));
         }
         Ok(done)
+    }
+
+    /// The current tab of the group of window OS that holds tab TAB.
+    fn covering(&mut self, os: u64, tab: TabId) -> Option<TabId> {
+        let w = self.wins.get(&os).copied()?;
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let draft = snap.read();
+        let group = draft
+            .groups(w)
+            .into_iter()
+            .find(|g| draft.tabs_of(*g).contains(&tab))?;
+        draft.group(group)?.active
     }
 
     /// The chrome's view models and each window's view hold what the stores hold now. It runs in the step that changes a

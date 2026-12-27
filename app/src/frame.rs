@@ -128,8 +128,6 @@ pub struct App {
     pub(crate) recent: Arc<Recent>,
     /// The UI thread's file IO: jobs on the engine's work pool, never a wait here.
     pub(crate) io: Background,
-    /// The looks at the recent folders, a queue of their own: one may never end ([`App::check_recent`]).
-    pub(crate) looks: Background,
     /// The sending end of the inbox, for the jobs the app starts itself.
     pub(crate) post: Post<Msg>,
     /// The render plan's cost model, once read or calibrated: [`App::take_cost_model`] hands it on.
@@ -321,7 +319,6 @@ impl App {
         // the engine's work pool: the UI thread's own jobs (a file save, a filter) go here, never on the UI thread
         let pool = Arc::new(saman::Executor::new(1)?);
         let io = Background::new(pool.clone(), notices.clone());
-        let looks = Background::new(pool.clone(), notices.clone());
         let clock = Arc::new(crate::displays::UiClock(pool.handle()));
         let mut engine = Engine::new(pool, clock);
         let held = index::Held::new(&mut engine);
@@ -414,7 +411,6 @@ impl App {
             project: None,
             recent: Arc::new(recent),
             io,
-            looks,
             post,
             model: None,
             active_drag: None,
@@ -1083,6 +1079,7 @@ impl App {
                 }
                 let shown = w.commits;
                 let dirty = w.dirty;
+                self.docs.documents().shown(ev.window);
                 self.say_waits(ev.window, shown) || dirty
             }
             ShellEvent::Close => {
@@ -1189,8 +1186,9 @@ impl App {
                 return None;
             }
         };
-        // the compositor says when a frame was shown only for a frame with damage
-        if waited
+        // the compositor says when a frame was shown only for a frame with damage, and Enter waits for the frame that
+        // shows a given focus on its new block
+        if (waited || self.docs.docs().focus_unseen(id))
             && commits.iter().all(|c| c.damage.is_empty())
             && let Some(content) = commits.iter_mut().find(|c| c.kind == LayerKind::Content)
         {

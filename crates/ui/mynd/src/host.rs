@@ -382,14 +382,14 @@ impl Documents {
                 stack.extend(n.children.iter().rev().copied());
             }
         }
-        for (window, b, same) in had_focus {
-            self.refocus(window, b, &same);
+        for (window, b, same, given) in had_focus {
+            self.refocus(window, b, &same, given);
         }
         built
     }
 
     /// The windows whose focus is under branch block B, when B is about to build another arm.
-    fn focus_under(&self, e: &mut Engine, b: BlockId) -> Vec<(u64, BlockId, Same)> {
+    fn focus_under(&self, e: &mut Engine, b: BlockId) -> Vec<(u64, BlockId, Same, bool)> {
         let Some(Kind::Branch { key, shown, .. }) = self.tree.get(b).map(|n| &n.kind) else {
             return Vec::new();
         };
@@ -400,9 +400,8 @@ impl Documents {
         self.inp
             .focus
             .iter()
-            // a given focus follows `autofocus` at the frame: only a chosen one goes to the same block
-            .filter(|(_, f)| !f.given && under.contains(&f.block))
-            .filter_map(|(&window, f)| Some((window, b, self.sameness(f.block)?)))
+            .filter(|(_, f)| under.contains(&f.block))
+            .filter_map(|(&window, f)| Some((window, b, self.sameness(f.block)?, f.given)))
             .collect()
     }
 
