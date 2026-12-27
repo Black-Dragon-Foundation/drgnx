@@ -292,7 +292,7 @@ fn delegated_cells_round_trip_through_the_store() {
 fn a_digest_has_no_card_of_a_kept_out_task() {
     let c = graph_stub();
     c.execute_batch(
-        "insert into tx (id, at, actor, class, reason) values (1, 1.0, 'hub', 'system', 'fixture');
+        "insert into tx (id, at, actor, class, tool) values (1, 1.0, 'hub', 'system', 'fixture');
          insert into card (task, kind, title, state, tx) values ('J#1', 'agent', 'CANARY title', 'open', 1);
          insert into card (task, kind, title, state, tx) values ('J#2', 'agent', 'open title', 'open', 1);",
     )

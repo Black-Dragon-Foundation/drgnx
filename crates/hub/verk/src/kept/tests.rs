@@ -179,6 +179,8 @@ fn a_write_and_the_inbox_hold_nothing_of_a_denied_file() {
             .await
             .unwrap();
         let tools = crate::tools();
+        // each case is its own rule: every failure is said, so that one does not hide the next
+        let mut wrong = Vec::new();
         for (tool, args, says) in [
             (
                 "send_message",
@@ -210,9 +212,11 @@ fn a_write_and_the_inbox_hold_nothing_of_a_denied_file() {
                 }
                 ToolResult::Err(fail) => fail.to_string(),
             };
-            assert!(!text.contains(CANARY), "{tool} {args}: {text}");
-            assert!(text.contains(says), "{tool} {args}: {text}");
+            if text.contains(CANARY) || !text.contains(says) {
+                wrong.push(format!("{tool} {args}: {text}"));
+            }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     })
 }
 
