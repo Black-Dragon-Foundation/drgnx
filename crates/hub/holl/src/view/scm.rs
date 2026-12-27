@@ -620,12 +620,13 @@ pub async fn discard(f: &Front, p: Paths) -> Result<bool, Error> {
     let root = repo_root(p.root.as_str())?;
     user_git(
         f,
-        root,
+        root.clone(),
         with_paths(&["restore", "--worktree"], &p.paths),
         None,
         LOCAL,
     )
     .await?;
+    laekr::streams::merged::restored(f, &root, &p.paths).await;
     Ok(true)
 }
 

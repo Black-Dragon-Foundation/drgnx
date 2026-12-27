@@ -18,6 +18,7 @@ use std::path::{Component, Path};
 
 pub use ingest::{
     By, Ingested, git_writer, ingest_commit, ingest_dir, ingest_files, outside_writer,
+    take_disk_dir, take_disk_files,
 };
 pub use materialise::{Written, materialise};
 pub use mirror::{Pushed, mirror, push_mirror};

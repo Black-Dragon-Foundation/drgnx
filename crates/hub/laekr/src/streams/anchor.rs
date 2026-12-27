@@ -18,11 +18,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use skra::{DocId, Event, EventId, Mark, MarkWhat, Op, StreamId, Version, content_hash};
-use spor::{CHANGED_OUTSIDE, Cause, Crash, JournalBase, OnDisk, Store, TakeFrom};
+use spor::{CHANGED_OUTSIDE, Cause, Crash, JournalBase, OnDisk, Store};
 
 use super::RefusalsFn;
 use super::door::tool_writer;
-use super::edit::{By, Onto, whole_text_events};
+use super::edit::{By, Onto, take_at};
 use super::sessions::DISK_BASE;
 
 /// A file above this size is not read for an anchor.
@@ -164,28 +164,9 @@ fn disk_take(
     // the writer names the project's folder, so the text is known as that of a file there
     let w = tool_writer(st, DISK_BASE, project)?;
     let onto = Some(Onto { at, doc });
-    let evs = whole_text_events(b, st, s, By(w, None), rel, Some(text), onto)?;
-    if !evs.is_empty() {
-        st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
-    }
-    let version = match evs.iter().rev().find(|e| is_text(&e.op)) {
-        Some(last) => Version::of(vec![last.id]),
-        None => {
-            let v = match at {
-                Some(v) => v.clone(),
-                None => st.stream_version(b, s)?,
-            };
-            Version::of(st.doc_at_any(b, s, doc, &v)?.parents)
-        }
-    };
-    st.put_on_disk(
-        s,
-        doc,
-        &OnDisk {
-            hash: content_hash(text.as_bytes()),
-            version: version.clone(),
-        },
-    )?;
+    let by = By(w, None);
+    let (version, _) = take_at(b, st, s, rel, Some(text), by, onto, &Cause::default())?;
+    let version = version.ok_or_else(|| villa::Error::internal("a taken file has no version"))?;
     st.crash_point(Crash::AfterDiskTake)?;
     Ok(version)
 }

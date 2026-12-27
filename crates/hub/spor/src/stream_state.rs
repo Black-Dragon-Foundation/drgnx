@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use urdr::outbox::Delivery;
 use urdr::{Connection, Transaction};
 
+use crate::anchor_rows::OnDisk;
 use crate::db;
 use crate::revert::{RevertCmd, RevertEvent, RevertState, read_row, revert_next, state_to_json};
 use crate::types::RepoBranch;
@@ -24,6 +25,8 @@ pub(crate) const STORE: &str = straumr::STREAMS;
 /// What a take wrote to the segment, for the transaction that makes it count.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TakeWrite {
+    /// The versions of documents whose text is on disk, written with the batch.
+    pub disk: Vec<(DocId, OnDisk)>,
     /// The seal of the batch (`count` events from `first`); none when the batch had no new event.
     pub seal: Option<Seal>,
     pub cause: Cause,
@@ -323,6 +326,19 @@ fn require_open(c: &Connection, id: StreamId) -> villa::Result<StreamState> {
 
 fn write_take(tx: &Transaction<'_>, s: StreamId, tw: &TakeWrite) -> villa::Result<()> {
     let sid = s.0 as i64;
+    for (doc, row) in &tw.disk {
+        tx.execute(
+            "insert into on_disk(stream, doc, n, hash, version) values (?1, ?2, \
+             (select coalesce(max(n), 0) + 1 from on_disk where stream = ?1 and doc = ?2), ?3, ?4)",
+            (
+                sid,
+                doc.0 as i64,
+                row.hash,
+                version_json(&row.version).to_string(),
+            ),
+        )
+        .map_err(db)?;
+    }
     for w in &tw.editors {
         crate::writers::register_editor(tx, *w)?;
     }

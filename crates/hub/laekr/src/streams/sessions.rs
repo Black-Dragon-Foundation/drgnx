@@ -18,7 +18,7 @@ use spor::{Cause, RepoBranch, TakeFrom};
 
 use super::Service;
 use super::door::tool_writer;
-use super::edit::{Agent, By, agent_writer, whole_text_events};
+use super::edit::{Agent, By, agent_writer, take_disk, whole_text_events};
 use crate::git_actions::run::{As, LOCAL, git};
 
 /// The outside writer of the text the disk held before a session's first write to a file: the base, which blame leaves out
@@ -281,10 +281,16 @@ impl TreeHistory for InTree {
                     };
                     if let Some(base) = base.filter(|b| !b.is_empty()) {
                         let disk = tool_writer(st, DISK_BASE, &root)?;
-                        let evs =
-                            whole_text_events(b, st, s, By(disk, None), &p, Some(&base), None)?;
-                        if !evs.is_empty() {
-                            st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
+                        if before {
+                            let text = Some(base.as_str());
+                            take_disk(b, st, s, &p, text, By(disk, None), &Cause::default())?;
+                        } else {
+                            // the head's text is the base only: it is not what is on disk
+                            let evs =
+                                whole_text_events(b, st, s, By(disk, None), &p, Some(&base), None)?;
+                            if !evs.is_empty() {
+                                st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
+                            }
                         }
                     }
                     if before {
@@ -293,13 +299,7 @@ impl TreeHistory for InTree {
                 }
                 rest.push(p);
             }
-            let seen = st.stream_version(b, s)?;
-            let by = bru::By {
-                writer: w,
-                seen: &seen,
-                cause: &cause,
-            };
-            bru::ingest_dir(b, st, s, &root, &rest, by)?;
+            bru::take_disk_dir(b, st, s, &root, &rest, w, &cause)?;
             Ok(())
         })?
     }
@@ -412,18 +412,26 @@ impl TreeHistory for InTree {
         // sees the one without the other. Only the rename waits here; the bytes are on the disk already
         let done = self.svc.call_sync(b2, move |b, st| -> villa::Result<()> {
             let s = st.stream_for(b, task, &branch)?;
-            // a file the stream does not have yet but the disk has: its text is the base the agent's write changes, so
-            // the unchanged lines are no one's and the change is a change
-            if !st.paths(b, s)?.contains_key(&rel) {
-                let base = eitri::fs::open(b, &root).ok().and_then(|dir| {
-                    eitri::read_regular(b, dir.as_fd(), &rel, 64 << 20)
-                        .ok()
-                        .and_then(|b| String::from_utf8(b).ok())
-                });
-                if let Some(base) = base.filter(|b| !b.is_empty() && *b != text) {
-                    let disk = tool_writer(st, DISK_BASE, &root)?;
-                    let evs = whole_text_events(b, st, s, By(disk, None), &rel, Some(&base), None)?;
-                    st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
+            // the file as it is comes first, as the disk's: an outside change before this write is not the agent's, and
+            // the agent's change is then of the text that it had on disk.  A file that the stream and the disk do not
+            // have, or an empty one, has no such text
+            let was = eitri::fs::open(b, &root).ok().and_then(|dir| {
+                eitri::read_regular(b, dir.as_fd(), &rel, 64 << 20)
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok())
+            });
+            if let Some(was) = was
+                && was != text
+                && (!was.is_empty() || st.paths(b, s)?.contains_key(&rel))
+            {
+                let disk = tool_writer(st, DISK_BASE, &root)?;
+                let cause = Cause::default();
+                match take_disk(b, st, s, &rel, Some(&was), By(disk, None), &cause) {
+                    // a file held as bytes: the claim takes it
+                    Err(e) if e.kind() == villa::Kind::Refused => {}
+                    other => {
+                        other?;
+                    }
                 }
             }
             let w = agent_writer(st, &who)?;
@@ -431,10 +439,7 @@ impl TreeHistory for InTree {
             if !landing.land(b) {
                 return Ok(());
             }
-            let evs = whole_text_events(b, st, s, By(w, task), &rel, Some(&text), None)?;
-            if !evs.is_empty() {
-                st.take(b, s, &evs, &cause, TakeFrom::Tool)?;
-            }
+            take_disk(b, st, s, &rel, Some(&text), By(w, task), &cause)?;
             Ok(())
         })?;
         match done {

@@ -441,6 +441,40 @@ case!(no_text_for_the_hash_keeps_the_events_out, b, {
     assert_eq!(kept, [one, two], "each with its full text");
 });
 
+case!(a_claim_keeps_typing_that_is_in_no_file, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "1");
+    p.intake().await;
+    p.session("A\nv0\n", true).await.unwrap();
+    let got = p.read().await;
+    assert!(
+        matches!(&got, Ok(Some(t)) if t.contains('A') && t.contains('1')),
+        "{got:?}"
+    );
+});
+
+case!(
+    an_outside_change_before_an_agents_write_is_not_the_agents,
+    b,
+    {
+        let mut p = proj("v0\n", b).await;
+        p.open(b, 7);
+        p.intake().await;
+        p.write(b, "v0\nX\n");
+        p.session("v0\nX\nA\n", false).await.unwrap();
+        let inserted = |events: &[Event], c: char| {
+            events
+                .iter()
+                .any(|e| matches!(&e.op, Op::Insert { text, .. } if text.contains(c)))
+        };
+        let disk = p.disk_events().await;
+        assert!(inserted(&disk, 'X'), "{disk:?}");
+        assert!(!inserted(&disk, 'A'), "{disk:?}");
+        assert_eq!(p.read().await, Ok(Some("v0\nX\nA\n".to_owned())));
+    }
+);
+
 case!(the_next_save_ends_the_mark, b, {
     let (mut p, _, _) = typed_on_a_text_the_hub_never_saw(b).await;
     let got = p.read().await;
@@ -1082,22 +1116,7 @@ impl Model {
     /// A session writes the file and tells the hub: at the write, or (`claim`) later.
     async fn session(&mut self, b: &saman::Blocking, n: &mut Numbers, claim: bool) {
         let text = format!("{}{}", self.p.disk(b), n.piece());
-        let (svc, dir, t) = (self.p.svc.clone(), self.p.dir.clone(), text.clone());
-        let told = crate::clock::blocking(move |b| {
-            let tree = Sessions::new(svc, Arc::new(|_| false))
-                .of_tree(b, &dir)
-                .expect("a checkout the editor opened");
-            eitri::fs::write(b, dir.join("a.txt"), &t).unwrap();
-            if claim {
-                let named = ["a.txt".to_string()];
-                tree.claim(b, &named, false, "a1", Cause::default(), 0.0)
-            } else {
-                let landed = Landing::landed();
-                tree.on_agent_write(b, "a.txt", t.as_bytes(), "a1", Cause::default(), &landed)
-            }
-        })
-        .await
-        .unwrap();
+        let told = self.p.session(&text, claim).await;
         self.stale_others(None);
         if told.is_ok() {
             self.conflict |= !self.unsaved.is_empty();
@@ -1300,6 +1319,31 @@ impl Proj {
         };
         p.write(b, "");
         p
+    }
+
+    /// A session makes `a.txt` be `text`: by a shell command that the step's claim takes, or by its write tool, whose
+    /// rename lands as the editor's sessions land it.
+    async fn session(&self, text: &str, claim: bool) -> villa::Result<()> {
+        let (svc, dir, t) = (self.svc.clone(), self.dir.clone(), text.to_owned());
+        crate::clock::blocking(move |b| {
+            let tree = Sessions::new(svc, Arc::new(|_| false))
+                .of_tree(b, &dir)
+                .expect("a checkout the editor opened");
+            let file = dir.join("a.txt");
+            if claim {
+                eitri::fs::write(b, file, &t).unwrap();
+                let named = ["a.txt".to_string()];
+                tree.claim(b, &named, false, "a1", Cause::default(), 0.0)
+            } else {
+                let bytes = t.clone().into_bytes();
+                let landing = Landing::new(move |b| {
+                    eitri::fs::write(b, file, &bytes).map_err(|e| villa::Error::io(e.to_string()))
+                });
+                tree.on_agent_write(b, "a.txt", t.as_bytes(), "a1", Cause::default(), &landing)
+            }
+        })
+        .await
+        .unwrap()
     }
 
     async fn has(&self, path: &'static str) -> bool {
