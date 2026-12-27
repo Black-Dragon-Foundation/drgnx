@@ -147,6 +147,49 @@ fn save_writes_the_file_and_the_save_point_together() {
     .unwrap();
 }
 
+#[test]
+fn a_save_cut_off_before_its_save_point_is_no_change_outside() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let path = file(b, &sb, "a.txt", "hello");
+        let id = {
+            let mut d = Document::open_file(b, &path, false)
+                .expect("open")
+                .with_journal_root(root.clone());
+            d.edit(b, ME, ins(5, " world")).expect("typing");
+            d.sync_journal(b).expect("sync");
+            d.id
+        };
+        // the save wrote its intent and the file, and the process ended
+        let events = journal_events(b, &root, id);
+        let last = events.last().expect("the typed event").id;
+        let j = Journal::open(b, &root, id).expect("the journal opens");
+        j.saving(
+            id,
+            Some(last),
+            skra::content_hash(b"hello world"),
+            vec![(ME, last.seq + 1)],
+        )
+        .expect("the intent")
+        .sync(b)
+        .expect("sync");
+        drop(j);
+        eitri::fs::write(b, &path, "hello world").expect("the file");
+        for start in 1..=2 {
+            let d = Document::restore(b, &root, id, Some(&path)).expect("replays");
+            assert_eq!(text(&d), "hello world", "start {start}");
+            assert!(
+                !matches!(d.state(), DocState::Conflicted { .. }),
+                "start {start}: {:?}",
+                d.state()
+            );
+            d.sync_journal(b).expect("sync");
+        }
+    })
+    .unwrap();
+}
+
 /// DOC is `Conflicted` by a change outside, with FILE the text its file has.
 #[track_caller]
 fn assert_conflicted(doc: &Document, file: &str) {
