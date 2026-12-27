@@ -111,7 +111,7 @@ changed entry as drift.
 | `post-edit` | after an Edit or Write | reports the file (`records/edited`) |
 | `stop` | when the agent stops | asks the agents `agents.hook-stop-decisions` names, once after each of the user's messages, to record what the user decided |
 | `session-end` | when the session ends | releases the session's claims (`records/release`) and ends the hook session's link to the agent (see [the workbench](workbench.md)) |
-| `session-start` | when the session starts | joins the hook session to the agent's bridge (`agents/hook-session`), and prints the memory brief into the agent's context (see [memory](memory.md)) |
+| `session-start` | when the session starts | joins the hook session to the agent's bridge (`agents/hook-session`), has the hub open the search project of its folder (with no wait), and prints the memory brief into the agent's context (see [memory](memory.md)) |
 | `prompt` | when the user sends a prompt | prints what memory recalls for it |
 | `pre-compact` | before the agent compacts | records the transcript's end as the next recap's boundary |
 | `pre-mcp` | before a call of a drgnx tool | counts the call for `hook stats`; it judges nothing and asks the hub nothing |
@@ -122,6 +122,12 @@ reach the file: its server is attached, its project is bound, and the file is in
 refusal then names the `worktree` and the path. With no, or a hub that does not know the
 question, the command runs and the log says `unanswerable`. For a search or a read, the
 search itself judges: the project is open, its pass has ended, and the grammar of the language is installed.
+
+A search or an edit is refused only for a file that the open index has (`search/why` with `held`). After a start of the
+hub no project is open. The `session-start` hook has the hub open the project of its folder: only a project that has an
+index which you did not stop. A paused project opens too, and the pause still holds its vectors. Until a project is
+open, its files are read and edited natively. Until the view of a worktree is ready, a file that only the worktree has
+is read and edited natively too.
 
 The hook waits 100 milliseconds for that answer. A later answer does not count: the command runs (`allow-late`), and the
 next calls of the session ask nothing and run, until the hub's late answer is ready. A new or compacted session, and a
@@ -156,7 +162,7 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 
 | The command | Refused as | The refusal names |
 |---|---|---|
-| a name or an exact string grepped over code (`grep -rn 'create_dir_all' crates`) | `deny-name` | `code op=usages` and `code op=symbols` for a name, `code op=search` for a string; a count or a file list (`grep -c`, `-l`) is allowed |
+| a name or an exact string grepped over code (`grep -rn 'create_dir_all' crates`) | `deny-name` | `code op=usages` and `code op=symbols` for a name, `code op=search` for a string; a count or a file list (`grep -c`, `-l`) is allowed. Code is a repository inside the project, or the project's own folder when the hub serves no repository inside it (then only Markdown keeps its grep) |
 | a definition by grep (`grep 'fn dial'`, `'struct A\|struct B'`) | `deny-def` | `code op=symbols args={name: "dial", match: "exact"}`, or `args={names: ["A","B"]}` |
 | a body through grep context (`-A`, `-B`, `-C`) | `deny-body` | `code op=symbols` or `code op=outline`, then a Read with offset and limit |
 | a regex search over the project's files | `deny-regex` | `code op=search` with a question |

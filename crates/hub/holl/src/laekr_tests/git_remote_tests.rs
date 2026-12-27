@@ -27,6 +27,9 @@ fn a_remote_command_tells_its_editor_how_it_ended() {
         let f = Arc::new(front(dir.path()).await);
         let host: Arc<dyn Host> = f.clone();
         f.core.git.bind(Arc::downgrade(&host));
+        // no login shell of the machine is read in a test
+        f.shell_env
+            .replace(vec![("SHELL".to_owned(), "/nonexistent/sh".to_owned())]);
         let out = Arc::new(crate::conn::Outbox::new(7));
         f.editors.subscribe(7, out.clone());
         let mut caller = crate::runner::user();

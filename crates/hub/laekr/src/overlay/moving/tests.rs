@@ -243,3 +243,65 @@ fn the_place_of_an_unproven_use_of_a_worktree_ends_in_its_tag() {
     let ends = |l: &str| l.starts_with(&place) && l.contains("~0123456789ab: ");
     assert!(why.lines().any(ends), "{place}: {why}");
 }
+
+/// Clippy refuses an item after an inline test module (`items_after_test_module`), so the item goes before it.
+#[test]
+fn a_moved_item_goes_before_the_inline_test_module() {
+    let tests = "/// Rows.\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn row() {}\n}\n";
+    let b = format!("pub fn other() {{}}\n\n{tests}");
+    let (got, _) = run(
+        &[
+            ("src/a.rs", "pub fn helper() {}\n"),
+            ("src/b.rs", b.as_str()),
+        ],
+        json!({"def": "src/a.rs:1", "to": "src/b.rs"}),
+    )
+    .unwrap();
+    assert_eq!(
+        got["src/b.rs"],
+        format!("pub fn other() {{}}\n\npub fn helper() {{}}\n\n{tests}")
+    );
+}
+
+/// A test module under `cfg(all(test, …))` is one too.
+#[test]
+fn a_moved_item_goes_before_a_test_module_of_one_platform() {
+    let tests = "#[cfg(all(test, unix))]\nmod tests {\n    #[test]\n    fn row() {}\n}\n";
+    let b = format!("pub fn other() {{}}\n\n{tests}");
+    let (got, _) = run(
+        &[
+            ("src/a.rs", "pub fn helper() {}\n"),
+            ("src/b.rs", b.as_str()),
+        ],
+        json!({"def": "src/a.rs:1", "to": "src/b.rs"}),
+    )
+    .unwrap();
+    assert_eq!(
+        got["src/b.rs"],
+        format!("pub fn other() {{}}\n\npub fn helper() {{}}\n\n{tests}")
+    );
+}
+
+/// The condition is read from the attribute, not from its words: `test` under `all` or `any` marks a test module, under
+/// `not` it does not.
+#[test]
+fn a_test_module_is_known_by_its_condition() {
+    for (cfg, is_tests) in [
+        ("all(unix, test)", true),
+        ("any(test, feature = \"x\")", true),
+        ("not(test)", false),
+    ] {
+        let module = format!("#[cfg({cfg})]\nmod m {{\n    fn f() {{}}\n}}\n");
+        let b = format!("pub fn other() {{}}\n\n{module}");
+        let (got, _) = run(
+            &[
+                ("src/a.rs", "pub fn helper() {}\n"),
+                ("src/b.rs", b.as_str()),
+            ],
+            json!({"def": "src/a.rs:1", "to": "src/b.rs"}),
+        )
+        .unwrap();
+        let before = got["src/b.rs"].find("fn helper") < got["src/b.rs"].find("mod m");
+        assert_eq!(before, is_tests, "{cfg}: {}", got["src/b.rs"]);
+    }
+}

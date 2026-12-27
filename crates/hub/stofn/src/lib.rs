@@ -22,3 +22,4 @@ pub mod shape;
 pub mod shell_env;
 pub mod socket;
 pub mod unpack;
+pub mod user_env;

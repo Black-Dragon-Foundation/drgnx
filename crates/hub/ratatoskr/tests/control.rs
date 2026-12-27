@@ -197,8 +197,18 @@ impl Bridge {
 
     /// The bridge of an outside agent that works in the folder DIR.
     pub(crate) fn start_in(b2: &saman::Blocking, root: &Root, dir: &std::path::Path) -> Bridge {
+        Bridge::start_as(b2, root, dir, "test")
+    }
+
+    /// The bridge of an agent of KIND.
+    pub(crate) fn start_as(
+        b2: &saman::Blocking,
+        root: &Root,
+        dir: &std::path::Path,
+        kind: &str,
+    ) -> Bridge {
         let mut child = Command::new(BIN)
-            .args(["mcp-bridge", "--outside", "--kind", "test"])
+            .args(["mcp-bridge", "--outside", "--kind", kind])
             .env_clear()
             .envs(root.vars())
             .current_dir(dir)

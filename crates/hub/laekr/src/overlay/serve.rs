@@ -645,11 +645,16 @@ async fn commit(
             return Ok(refused(format!("nothing is written: {why}")));
         }
     }
+    let git_commit = message.map(|m| (m, f.shell_env().clone()));
     Ok(
         match svc
-            .overlay_commit(seat, token.to_owned(), message, unsaved, |files| {
-                super::door::paths(f, &seat.root, files)
-            })
+            .overlay_commit(
+                seat,
+                token.to_owned(),
+                git_commit,
+                f.editor_unsaved(&seat.root),
+                |files| super::door::paths(f, &seat.root, files),
+            )
             .await?
         {
             Ok(done) => {
@@ -659,6 +664,7 @@ async fn commit(
                     GitDone::NotAsked => String::new(),
                     other => format!("; {other}"),
                 };
+                let notice = done.notice.map(|n| format!(". {n}")).unwrap_or_default();
                 let stayed = if done.stayed.is_empty() {
                     String::new()
                 } else {
@@ -668,7 +674,7 @@ async fn commit(
                     )
                 };
                 ok(format!(
-                    "committed {} files: {}{git}{stayed}",
+                    "committed {} files: {}{git}{stayed}{notice}",
                     done.files.len(),
                     done.files.join(", ")
                 ))

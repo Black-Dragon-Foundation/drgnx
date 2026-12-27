@@ -366,6 +366,21 @@ fn put_exact(
     out.moved = ex.moved;
 }
 
+/// The answer of `search/why` with `held`: no rule was read, so it names the built-in default.
+fn held_answer(held: bool) -> w::WhyAnswer {
+    use w::{WhyLayer, WhyList, WhyVerdict};
+    w::WhyAnswer {
+        verdict: match held {
+            true => WhyVerdict::Index,
+            false => WhyVerdict::Ignored,
+        },
+        layer: WhyLayer::Builtin,
+        list: WhyList::Default,
+        rule: (!held).then(|| "the open index does not hold it".to_owned()),
+        notice: None,
+    }
+}
+
 /// A path or glob an agent names: relative to the root and inside it (no leading `/`, no `..` part), 1 to 500
 /// characters.
 fn check_rel(p: &str, field: &str) -> Result<(), Error> {
@@ -1899,6 +1914,12 @@ impl Hub {
     /// `.drgnx/search.toml` as it is now and the project's user layer. Asks nothing of the index.
     async fn why(&self, host: &dyn Host, a: w::WhyParams) -> Result<w::WhyAnswer, Error> {
         check_rel(&a.path, "path")?;
+        if a.held == Some(true) {
+            let held = self
+                .holds(host, Path::new(a.root.as_str()), &a.path)
+                .await?;
+            return Ok(held_answer(held));
+        }
         let (main, said) = OfProject::at(host, Path::new(a.root.as_str())).await?;
         let (base, config) = (said.base.unwrap_or(main), said.config);
         let (root, path, deny) = (base.clone(), a.path.clone(), self.deny().await?);
@@ -2323,13 +2344,13 @@ impl Hub {
     }
 
     /// Every root with a store in this state, as `search/list` shows it.
-    pub(crate) async fn list(&self) -> Result<w::ListAnswer, Error> {
+    pub(crate) async fn list(&self, counts: bool) -> Result<w::ListAnswer, Error> {
         let dirs = self.dirs()?;
         let state = paths::state_dir(&dirs.env);
         let ids = dirs.caches.stores_async().await.map_err(internal)?;
         let mut roots = Vec::new();
         for id in ids {
-            if let Some(r) = self.root_info(&state, &id, self.opened(&id)).await {
+            if let Some(r) = self.root_info(&state, &id, self.opened(&id), counts).await {
                 roots.push(r);
             }
         }
@@ -2342,10 +2363,14 @@ impl Hub {
         state: &Path,
         id: &str,
         open: Option<Arc<Project>>,
+        counts: bool,
     ) -> Option<w::RootInfo> {
         let path = hrafn::CodeStore::path_of(state, id);
         let mut bytes = 0u64;
-        for f in super::manage::store_files(state, id) {
+        for f in super::manage::store_files(state, id)
+            .into_iter()
+            .filter(|_| counts)
+        {
             bytes += eitri::fs::metadata_async(f).await.map_or(0, |m| m.len());
         }
         let p2 = path.clone();
@@ -2353,7 +2378,10 @@ impl Hub {
             let c = urdr::open_probe(&p2).ok()?;
             let root = urdr::meta(&c, super::project::META_BASE_ROOT).ok()??;
             let user = urdr::meta(&c, super::manage::META_STATE).ok().flatten();
-            let counts = hrafn::class_counts(&c).unwrap_or_default();
+            let counts = match counts {
+                true => hrafn::class_counts(&c).unwrap_or_default(),
+                false => Vec::new(),
+            };
             let files: u64 = counts.iter().map(|(_, f, _)| f).sum();
             let chunks: u64 = counts.iter().map(|(_, _, n)| n).sum();
             Some((root, user, files, chunks))
@@ -2872,7 +2900,7 @@ pub(crate) async fn answer(
             hub.typing().await;
             Ok(json!({}))
         }),
-        Params::SearchList(_) => arm!(hub.list().await.map(|a| json!(a))),
+        Params::SearchList(p) => arm!(hub.list(p.counts != Some(false)).await.map(|a| json!(a))),
         Params::SearchPause(p) => arm!(hub.manage(host, "pause", p).await.map(|a| json!(a))),
         Params::SearchExtraGpus(p) => arm!(hub.extra_gpus(host, p).await.map(|a| json!(a))),
         Params::SearchResume(p) => arm!(hub.manage(host, "resume", p).await.map(|a| json!(a))),

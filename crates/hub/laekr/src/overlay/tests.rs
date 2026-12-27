@@ -214,7 +214,13 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
         // the user saves the file between check and commit
         disk(&root, "a.rs", "fn a() {}\n\nfn b_by_the_user() {}\n").await;
         let refused = svc
-            .overlay_commit(&s, v.token.clone(), None, Default::default(), allow)
+            .overlay_commit(
+                &s,
+                v.token.clone(),
+                None,
+                answered(Default::default()),
+                allow,
+            )
             .await
             .unwrap()
             .unwrap_err();
@@ -246,7 +252,7 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
             .await
             .unwrap();
         let done = svc
-            .overlay_commit(&s, v.token, None, Default::default(), allow)
+            .overlay_commit(&s, v.token, None, answered(Default::default()), allow)
             .await
             .unwrap()
             .unwrap();
@@ -289,8 +295,8 @@ fn a_git_commit_that_fails_after_the_write_names_the_files_as_not_committed() {
             .overlay_commit(
                 &s,
                 v.token,
-                Some("message".to_owned()),
-                Default::default(),
+                Some(("message".to_owned(), plain_login(d.path()).await)),
+                answered(Default::default()),
                 allow,
             )
             .await
@@ -419,7 +425,7 @@ fn unsaved_text_is_named_by_check_and_stops_commit_with_the_overlay_kept() {
             .unwrap();
         assert_eq!(v.unsaved, ["a.rs"]);
         let out = svc
-            .overlay_commit(&s, v.token, None, typed, allow)
+            .overlay_commit(&s, v.token, None, answered(typed), allow)
             .await
             .unwrap();
         assert!(matches!(out, Err(Refusal::Unsaved { .. })), "{out:?}");
@@ -466,7 +472,7 @@ fn a_change_during_a_commit_is_refused_and_a_restart_opens_the_overlay() {
             .to_string();
         assert!(e.contains("a commit of this overlay is running"), "{e}");
         let again = svc
-            .overlay_commit(&s, v.token, None, Default::default(), allow)
+            .overlay_commit(&s, v.token, None, answered(Default::default()), allow)
             .await
             .unwrap();
         assert_eq!(again, Err(Refusal::Running));
@@ -494,9 +500,15 @@ async fn check_of(svc: &Service, s: &Seat, paths: &[&str]) -> Verdict {
 }
 
 async fn commit_of(svc: &Service, s: &Seat, token: &str) -> Result<Committed, Refusal> {
-    svc.overlay_commit(s, token.to_owned(), None, Default::default(), allow)
-        .await
-        .unwrap()
+    svc.overlay_commit(
+        s,
+        token.to_owned(),
+        None,
+        answered(Default::default()),
+        allow,
+    )
+    .await
+    .unwrap()
 }
 
 async fn held(svc: &Service, s: &Seat) -> Vec<String> {
@@ -584,7 +596,7 @@ fn a_commit_of_a_part_that_writes_nothing_leaves_the_overlay_open() {
             unknown: Vec::new(),
         };
         let out = svc
-            .overlay_commit(&s, v.token, None, typed, allow)
+            .overlay_commit(&s, v.token, None, answered(typed), allow)
             .await
             .unwrap();
         assert!(matches!(out, Err(Refusal::Unsaved { .. })), "{out:?}");
@@ -737,3 +749,174 @@ async fn needs_card(root: &Path, files: Vec<String>) -> bool {
 
 mod review;
 mod states;
+
+/// A shell environment with no login shell to read: git runs with the test's own environment.
+fn no_login() -> stofn::shell_env::ShellEnv {
+    let shell = stofn::shell_env::ShellEnv::default();
+    shell.replace(vec![("SHELL".to_owned(), "/nonexistent/sh".to_owned())]);
+    shell
+}
+
+/// The unsaved texts of the editor, as the hub answers for them.
+fn answered(
+    texts: muninn::host::EditorTexts,
+) -> std::future::Ready<villa::Result<muninn::host::EditorTexts>> {
+    std::future::ready(Ok(texts))
+}
+
+/// A shell environment whose login shell is read and adds nothing: a script in DIR.
+async fn plain_login(dir: &Path) -> stofn::shell_env::ShellEnv {
+    login(dir, "exec /bin/sh -c \"$4\"").await
+}
+
+/// A shell environment whose `$SHELL` is a script of the lines BODY, in DIR.
+async fn login(dir: &Path, body: &str) -> stofn::shell_env::ShellEnv {
+    let body = format!("#!/bin/sh\n{body}\n");
+    let at = dir.join("login-shell");
+    let (script, path) = (at.clone(), at.to_string_lossy().into_owned());
+    crate::clock::blocking(move |b| {
+        use std::io::Write as _;
+        let mut f = eitri::create_exclusive(b, &script, 0o755).unwrap();
+        f.write_all(body.as_bytes()).unwrap();
+    })
+    .await
+    .unwrap();
+    let shell = stofn::shell_env::ShellEnv::default();
+    shell.replace(vec![("SHELL".to_owned(), path)]);
+    shell
+}
+
+/// A git commit needs the user's environment: when the login shell cannot be read, nothing is written at all.
+#[test]
+fn a_commit_with_a_message_writes_nothing_when_the_login_shell_is_not_read() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", "fn a() {}\n").await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        svc.overlay_edit(&s, vec![line("a.rs", 1, "fn a2() {}\n")])
+            .await
+            .unwrap();
+        let v = svc
+            .overlay_check(
+                &s,
+                set().await,
+                Commands::default(),
+                Default::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        let message = Some(("message".to_owned(), no_login()));
+        let refused = svc
+            .overlay_commit(&s, v.token, message, answered(Default::default()), allow)
+            .await
+            .unwrap()
+            .unwrap_err();
+        match &refused {
+            Refusal::Denied(why) => assert!(why.contains("login shell"), "{why}"),
+            other => panic!("not refused before the write: {other:?}"),
+        }
+        assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some("fn a() {}\n"));
+        assert_eq!(svc.overlay_files(&s).await.unwrap().len(), 1);
+    });
+}
+
+/// The editor's text is asked for after the login shell is read: what the user typed meanwhile stops the write.
+#[test]
+fn a_text_typed_while_the_shell_is_read_stops_the_write() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", A).await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        svc.overlay_edit(&s, vec![line("a.rs", 2, "TWO\n")])
+            .await
+            .unwrap();
+        let v = svc
+            .overlay_check(
+                &s,
+                set().await,
+                Commands::default(),
+                Default::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        let read = format!("echo >'{}'", d.path().join("read").display());
+        let body = format!("{read}\nexec /bin/sh -c \"$4\"");
+        let message = Some(("message".to_owned(), login(d.path(), &body).await));
+        let dir = d.path().to_owned();
+        let typed = async move {
+            let after_the_read = on_disk(&dir, "read").await.is_some();
+            let texts = after_the_read.then(|| ("a.rs".to_owned(), Arc::from(&b"typed\n"[..])));
+            Ok(muninn::host::EditorTexts {
+                texts: texts.into_iter().collect(),
+                unplaced: Vec::new(),
+                unknown: Vec::new(),
+            })
+        };
+        let out = svc
+            .overlay_commit(&s, v.token, message, typed, allow)
+            .await
+            .unwrap();
+        assert!(matches!(out, Err(Refusal::Unsaved { .. })), "{out:?}");
+        assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(A));
+    });
+}
+
+/// A shell that ends without saying its variables cannot be asked: the commit is made with the hub's own, and the
+/// answer says so.
+#[test]
+fn a_shell_that_cannot_be_asked_commits_and_says_so() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", "fn a() {}\n").await;
+        let at = root.clone();
+        crate::clock::blocking(move |b| {
+            for args in [
+                &["init", "-q"][..],
+                &["config", "user.name", "t"],
+                &["config", "user.email", "t@example.invalid"],
+                &["config", "commit.gpgsign", "false"],
+            ] {
+                let st = stofn::proc::Command::new("git")
+                    .arg("-C")
+                    .arg(&at)
+                    .args(args)
+                    .status(b)
+                    .unwrap();
+                assert!(st.success(), "git {args:?}");
+            }
+        })
+        .await
+        .unwrap();
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        svc.overlay_edit(&s, vec![line("a.rs", 1, "fn a2() {}\n")])
+            .await
+            .unwrap();
+        let v = svc
+            .overlay_check(
+                &s,
+                set().await,
+                Commands::default(),
+                Default::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        let message = Some(("message".to_owned(), login(d.path(), "exit 0").await));
+        let done = svc
+            .overlay_commit(&s, v.token, message, answered(Default::default()), allow)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(done.git, GitDone::Made(_)), "{done:?}");
+        let notice = done.notice.unwrap_or_default();
+        assert!(notice.contains("login shell"), "{notice}");
+    });
+}

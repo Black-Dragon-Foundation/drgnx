@@ -41,7 +41,7 @@ fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
     let r = repo(b, tmp.path(), "app");
     let none = run::git(b,
         &r,
-        As::User,
+        user(b),
         &["commit", "-q", "-F", "-"],
         Some(b"nothing"),
         Some(LOCAL),
@@ -55,7 +55,7 @@ fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
     );
     run::git(b,
         &r,
-        As::User,
+        user(b),
         &["commit", "-q", "-F", "-"],
         Some("subject\n\nbody".as_bytes()),
         Some(LOCAL),
@@ -147,7 +147,11 @@ fn commit_answers_the_sha_of_the_commit_it_made() {
             "root": r.to_string_lossy(), "message": "edit a", "all": true
         }))
         .unwrap();
-        let done = commit_quiet(&r, &p).await.unwrap();
+        let at = tmp.path().to_owned();
+        let shell = crate::clock::blocking(move |b| login(b, &at, "exec /bin/sh -c \"$4\""))
+            .await
+            .unwrap();
+        let done = commit_quiet(&shell, &r, &p).await.unwrap();
         let at = r.clone();
         let head = crate::clock::blocking(move |b| {
             run::git(
@@ -164,5 +168,89 @@ fn commit_answers_the_sha_of_the_commit_it_made() {
         .unwrap()
         .unwrap();
         assert_eq!(done.sha, String::from_utf8_lossy(&head).trim());
+    })
+}
+
+/// A shell environment with no login shell to read: git runs with the test's own environment.
+fn no_login() -> stofn::shell_env::ShellEnv {
+    let shell = stofn::shell_env::ShellEnv::default();
+    shell.replace(vec![("SHELL".to_owned(), "/nonexistent/sh".to_owned())]);
+    shell
+}
+
+fn user(b: &saman::Blocking) -> As {
+    As::User(stofn::user_env::UserEnv::read(b, &no_login(), None))
+}
+
+/// A shell environment whose `$SHELL` is a script of the lines BODY, in DIR.
+fn login(b: &saman::Blocking, dir: &Path, body: &str) -> stofn::shell_env::ShellEnv {
+    let at = dir.join("login-shell");
+    let mut f = eitri::create_exclusive(b, &at, 0o755).unwrap();
+    std::io::Write::write_all(&mut f, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
+    let shell = stofn::shell_env::ShellEnv::default();
+    shell.replace(vec![(
+        "SHELL".to_owned(),
+        at.to_string_lossy().into_owned(),
+    )]);
+    shell
+}
+
+/// A repository with one changed file, and a commit of every change.
+async fn changed(tmp: &Path) -> (PathBuf, Commit) {
+    let at = tmp.to_owned();
+    let r = crate::clock::blocking(move |b| {
+        let r = repo(b, &at, "app");
+        sh(b, &r, "printf 'edited\\n' > a.txt");
+        r
+    })
+    .await
+    .unwrap();
+    let p: Commit = serde_json::from_value(serde_json::json!({
+        "root": r.to_string_lossy(), "message": "edit a", "all": true
+    }))
+    .unwrap();
+    (r, p)
+}
+
+/// A shell that ends without saying its variables cannot be asked: the commit is made, and the answer says so.
+#[test]
+fn a_commit_of_a_shell_that_cannot_be_asked_says_so() {
+    saman::block_on_current(async move {
+        let tmp = tempfile::tempdir().unwrap();
+        let (r, p) = changed(tmp.path()).await;
+        let at = tmp.path().to_owned();
+        let shell = crate::clock::blocking(move |b| login(b, &at, "exit 0"))
+            .await
+            .unwrap();
+        let done = commit_quiet(&shell, &r, &p).await.unwrap();
+        let said = serde_json::to_value(&done).unwrap();
+        let notice = said["notice"].as_str().unwrap_or_default();
+        assert!(notice.contains("login shell"), "{said}");
+    })
+}
+
+/// A shell that does not start: nothing is staged and nothing is committed.
+#[test]
+fn a_commit_is_refused_before_anything_when_the_shell_does_not_start() {
+    saman::block_on_current(async move {
+        let tmp = tempfile::tempdir().unwrap();
+        let (r, p) = changed(tmp.path()).await;
+        let e = commit_quiet(&no_login(), &r, &p).await.unwrap_err();
+        assert!(e.message.contains("login shell"), "{}", e.message);
+        let staged = crate::clock::blocking(move |b| {
+            run::git(
+                b,
+                &r,
+                As::Reader,
+                &["diff", "--cached", "--name-only"],
+                None,
+                Some(LOCAL),
+                None,
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(String::from_utf8_lossy(&staged), "");
     })
 }

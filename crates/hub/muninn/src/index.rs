@@ -106,6 +106,9 @@ pub trait Index: Send + Sync {
     /// project is opened, no pass is started and none is waited for. After a "no", a project that has an index and is not
     /// open, or a worktree that is not, is opened in the background, so the same question has a "yes" later.
     fn can_answer(&self, q: CanAnswer) -> Boxed<'_, Result<(), String>>;
+    /// Whether the project whose main checkout is MAIN is one of the open projects, which reads no store. None: not
+    /// known (the search is not up, or does not know the question).
+    fn indexed<'a>(&'a self, main: &'a Path) -> Boxed<'a, Option<bool>>;
     /// Its part of the hub's `status`.
     fn state(&self) -> Boxed<'_, IndexState>;
     /// The project of CHECKOUT, opened if it is not open: its id.
@@ -219,6 +222,10 @@ impl Index for Here {
             let host = self.host().map_err(|e| e.message)?;
             self.0.can_answer(&*host, q).await
         })
+    }
+
+    fn indexed<'a>(&'a self, main: &'a Path) -> Boxed<'a, Option<bool>> {
+        Box::pin(async move { Some(self.0.open_of_main(main).is_some()) })
     }
 
     fn state(&self) -> Boxed<'_, IndexState> {

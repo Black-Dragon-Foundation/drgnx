@@ -206,6 +206,29 @@ struct Served {
     local: Option<PathBuf>,
 }
 
+/// Which `.git` entry a folder is under: where it is, its file, when it was made, and for a `.git` file when it was last
+/// changed (it can be written over to name another repository; a `.git` folder changes with each commit). A read of the
+/// file system, no process.
+type GitMark = (
+    PathBuf,
+    u64,
+    u64,
+    Option<std::time::SystemTime>,
+    Option<(i64, i64)>,
+);
+
+/// The [`GitMark`] of the folder AT; none outside a repository.
+fn git_mark(b: &saman::Blocking, at: &Path) -> Option<GitMark> {
+    use std::os::unix::fs::MetadataExt as _;
+    at.ancestors().find_map(|a| {
+        let entry = a.join(".git");
+        let meta = eitri::fs::symlink_metadata(b, &entry).ok()?;
+        let changed = meta.is_file().then(|| (meta.ctime(), meta.ctime_nsec()));
+        let made = meta.created().ok();
+        Some((entry, meta.dev(), meta.ino(), made, changed))
+    })
+}
+
 impl Served {
     /// The project file of the worktree.
     fn project_file(&self) -> PathBuf {
@@ -227,6 +250,8 @@ pub struct Settings {
     stamps: Mutex<Vec<Stamp>>,
     /// The projects the hub serves, by project id ([`Settings::serve`]).
     served: Mutex<BTreeMap<String, Served>>,
+    /// The project that identify gave for a folder, with the [`GitMark`] the folder had then.
+    identified: Mutex<BTreeMap<PathBuf, (Option<GitMark>, String)>>,
     /// Told when a project is served ([`Settings::served_moved`]).
     served_moved: tokio::sync::Notify,
     /// The overrides of trust keys waiting for the user ([`Settings::ask_overrides`]); never stored.
@@ -304,6 +329,7 @@ impl Settings {
             last_read: Mutex::new(load::LastRead::default()),
             stamps: Mutex::new(Vec::new()),
             served: Mutex::new(BTreeMap::new()),
+            identified: Mutex::new(BTreeMap::new()),
             served_moved: tokio::sync::Notify::new(),
             held: Mutex::new(HeldSet::default()),
             kept: Mutex::new(Kv::default()),
@@ -704,16 +730,39 @@ impl Settings {
 
     /// What is in effect now for no project: read again from the stack.
     /// The id of FOLDER's project, served when it was not (so its project files count). Blocking: runs git.
-    fn serve_folder(&self, b: &saman::Blocking, folder: &Path) -> villa::Result<String> {
-        let id = self
+    fn serve_folder(
+        &self,
+        b: &saman::Blocking,
+        folder: &Path,
+    ) -> villa::Result<norn::project::Identity> {
+        let who = self
             .identify(b, folder)
-            .map_err(|e| villa::Error::invalid(format!("{}: {e}", folder.display())))?
-            .id;
-        if !saman::lock(&self.served).contains_key(&id) {
+            .map_err(|e| villa::Error::invalid(format!("{}: {e}", folder.display())))?;
+        if !saman::lock(&self.served).contains_key(&who.id) {
             self.serve(b, folder)
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", folder.display())))?;
         }
-        Ok(id)
+        Ok(who)
+    }
+
+    /// [`Settings::serve_folder`], which identifies with git, only for a folder that was not identified before or that
+    /// now holds another repository: a setting is read on each tool call of an agent, inside the hook's limit.
+    fn folder_id(&self, b: &saman::Blocking, folder: &Path) -> villa::Result<String> {
+        let real = eitri::fs::canonicalize(b, folder).unwrap_or_else(|_| folder.to_path_buf());
+        let mark = git_mark(b, &real);
+        let known = saman::lock(&self.identified).get(&real).cloned();
+        if let Some((then, id)) = known
+            && then == mark
+            && saman::lock(&self.served).contains_key(&id)
+        {
+            return Ok(id);
+        }
+        let who = self.serve_folder(b, folder)?;
+        // an answer that git had no part in is a guess: the next read asks again
+        if who.git_error.is_none() {
+            saman::lock(&self.identified).insert(real, (mark, who.id.clone()));
+        }
+        Ok(who.id)
     }
 
     /// Setting KEY's value in effect for FOLDER's project (none: the user's levels only), where it comes from, and
@@ -730,7 +779,7 @@ impl Settings {
                 "There is no setting `{key}`."
             )));
         }
-        let id = folder.map(|f| self.serve_folder(b, f)).transpose()?;
+        let id = folder.map(|f| self.folder_id(b, f)).transpose()?;
         let scope = scope(id.as_deref());
         let snap = self.stack.snapshot();
         let value = snap.value_in(key, &scope)?;
@@ -869,7 +918,7 @@ impl Settings {
                         "{key} may not be set in a repository's file ({why}); set it at the project-local level, which is yours."
                     )));
                 }
-                let id = self.serve_folder(b, folder)?;
+                let id = self.serve_folder(b, folder)?.id;
                 let worktree = saman::lock(&self.served)
                     .get(&id)
                     .map(|s| s.worktree.clone())

@@ -131,6 +131,26 @@ the open. The parts below the hub read the list through the port `stjorn::host::
   with the reason, until the settings change, a question that waits for its answer asks for the project, or the hub starts
   again. The search itself refuses a repository without an index, an index that the user stopped, and a folder that the
   deny list refuses. A project that is open stays open until the hub stops or its index is deleted.
+- **A question before a tool call runs no git** (`agents/can-answer`; the hook waits 100 ms). The checkout of a path,
+  the main checkout of a worktree and whether the repository points back to it come from git's own files
+  (`muninn::search::checkout`), read at each question, so nothing is kept that could go stale. An open project is found
+  by its main checkout, with no identify. Whether a project inside the agent's folder is indexed comes from the open
+  projects (`Index::indexed`), with no store read; a search that cannot say it, and a checkout that the files do not show
+  (a `.git` that is a link, a `core.worktree`, a config with an include or one that is not UTF-8), give "no", and the
+  hook allows. Whoever writes a folder writes its `.git` file, so a checkout is known only when the git folder says
+  that the folder is its tree (it points back, or `core.worktree` names it). The `code`, `change` and `tx` tools ask
+  `git worktree list` where the files of a repository do not say; so `--separate-git-dir` and the like still work.
+- **Each other question of a hook is as cheap.** A hook asks several things before one tool call, each within 100 ms.
+  - `search/why {held: true}` reads the rows of the open index, in the view of the checkout it names (a worktree's
+    own once it is seeded, the base's until then): no rule, no git. A project that is not open holds nothing.
+  - `search/list {counts: false}` gives the roots and counts no store's rows or bytes.
+  - `settings/get` identifies a folder with git once. After that it compares the `.git` entry that the folder is under
+    (its file and its birth time) with the one of that time, so another repository in the folder is identified again.
+    Identify runs five git processes, one of them a walk of the history. An answer that git had no part in (`git_error`)
+    is not kept.
+  - `agents/hook-session` has the search open the project of the session's folder, as an unanswered
+    `Index::can_answer` does.
+  A ratatoskr test counts the git processes of a whole `pre-edit` call: none.
 - **A hold of a project whose opening never began** (the user's deny file is broken when the hub starts, and the sessions
   resume) makes its entry first: `Closed`, with the reason that the open failed. The project's id comes from its
   repository, not from its index. When the file is repaired and the project is asked for, the opening follows the held
@@ -3705,7 +3725,7 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
 `drgnx search list|status|pause|resume|stop|delete` are the terminal's clients.
 
 - `search/list {}` → `{roots: [{root, id, state, why?, open, files, chunks, bytes}]}`: every store under the state's
-  `code/`, open or not. `state` is `idle`, `running`, `paused` or `stopped`; `why` (`{name, text}`) says what a paused
+  `code/`, open or not. With `counts: false`, `files`, `chunks` and `bytes` are 0 and nothing is counted. `state` is `idle`, `running`, `paused` or `stopped`; `why` (`{name, text}`) says what a paused
   root waits for: `user`, `battery`, `load`, `disk-floor`, `engine` or `no-embedder` (no source, none that answers its probe,
   such as a built-in model not downloaded, or one that failed). `engine` is the case where the `embed` chain names the
   local engine and it waits (on battery with `search.battery-gpu` at `pause`, no usable GPU, not installed): its

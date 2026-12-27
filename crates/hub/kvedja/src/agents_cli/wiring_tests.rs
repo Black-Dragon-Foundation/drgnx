@@ -264,6 +264,11 @@ fn the_native_grep_asks_hrafn_before_it_refuses_and_a_glob_asks_nothing() {
         assert_eq!(why.len(), 1, "{:?}", hub.calls);
         assert_eq!(why[0]["path"], "src/held.rs");
         assert_eq!(why[0]["root"], code.to_str().unwrap());
+        // the cheap questions: from the open index, and no count of any store
+        assert_eq!(why[0]["held"], true, "{:?}", hub.calls);
+        let listed = hub.of("search/list");
+        assert_eq!(listed.len(), 1, "{:?}", hub.calls);
+        assert_eq!(listed[0]["counts"], false);
         // a file it does not hold: allowed, with the same one question
         let mut hub = serving(&s, &code);
         let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep("src/local.rs", "content")).unwrap();
@@ -898,6 +903,29 @@ fn an_edit_refusal_names_the_worktree_and_the_path_that_the_hub_gave() {
         let out = d.out.unwrap();
         assert!(
             out.contains(r#"\"worktree\":\"/w/tree\""#) && out.contains(r#"\"sub/held.rs\""#),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn an_edit_in_a_worktree_is_refused_with_the_worktree_to_pass() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let held = code.join("src/held.rs");
+        let worktree = code.to_str().unwrap().to_owned();
+        let mut hub = serving(&s, &code).answering(
+            "agents/can-answer",
+            json!({"answers": true, "worktree": worktree, "paths": ["src/held.rs"]}),
+        );
+        let d = run(b, &s, &mut hub, HookEvent::PreEdit, edit_of(&s, &held)).unwrap();
+        assert_eq!(d.rule, "deny-edit-file", "{:?}", d.fired);
+        let out = d.out.unwrap();
+        assert!(
+            out.contains("op=edit") && out.contains(&worktree) && out.contains("src/held.rs"),
             "{out}"
         );
     })

@@ -21,8 +21,12 @@ use stjorn::host::Host as _;
 
 use crate::front::Front;
 
-/// The checkout that holds AT: the git top level of the nearest folder that exists.
+/// The checkout that holds AT, for a call that goes on: git says it where its files do not show it (a `.git` that is a
+/// link, a `core.worktree`).
 async fn top_of(f: &Front, at: &Path) -> Option<PathBuf> {
+    if let Some(top) = known_top(at).await {
+        return Some(top);
+    }
     let mut dir = at.to_path_buf();
     loop {
         let asked = dir.clone();
@@ -38,6 +42,16 @@ async fn top_of(f: &Front, at: &Path) -> Option<PathBuf> {
     }
     let top = f.tools.git().get(&dir).await.top?;
     Some(real(Path::new(&top)).await)
+}
+
+/// The checkout that holds AT, from git's own files alone: a question before a tool call runs no git, and what the files
+/// do not show is not known, so the hook allows.
+async fn known_top(at: &Path) -> Option<PathBuf> {
+    let at = at.to_path_buf();
+    crate::clock::blocking(move |b| muninn::search::checkout::place(b, &at).map(|p| p.top))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// P with the links of the part that exists followed; P as it is where nothing can be resolved.
@@ -384,7 +398,13 @@ async fn bound(f: &Arc<Front>, sid: &str) -> Result<(), String> {
 
 /// The search context of an agent that works in HOME, to judge a `worktree` as `code` does.
 async fn context_of(f: &Arc<Front>, home: PathBuf) -> crate::search_mcp::SearchCtx {
-    let (root, _) = crate::search_mcp::code_root(home.clone()).await;
+    let at = home.clone();
+    let main =
+        crate::clock::blocking(move |b| muninn::search::checkout::place(b, &at).map(|p| p.main))
+            .await
+            .ok()
+            .flatten();
+    let root = main.unwrap_or_else(|| home.clone());
     crate::search_mcp::SearchCtx {
         root,
         home: Some(home),
@@ -455,12 +475,12 @@ pub(crate) async fn agent_call(
 }
 
 /// The checkout that PATHS (absolute) are all in, and each of them relative to it.
-async fn in_checkout(f: &Arc<Front>, paths: &[String]) -> Result<(PathBuf, Vec<String>), String> {
+async fn in_checkout(paths: &[String]) -> Result<(PathBuf, Vec<String>), String> {
     let mut root: Option<PathBuf> = None;
     let mut rels = Vec::new();
     for path in paths {
         let full = real(Path::new(path)).await;
-        let top = top_of(f, &full).await.ok_or("the file is in no checkout")?;
+        let top = known_top(&full).await.ok_or("the file is in no checkout")?;
         if root.as_ref().is_some_and(|r| *r != top) {
             return Err("the files are in two checkouts".to_owned());
         }
@@ -476,7 +496,7 @@ async fn in_checkout(f: &Arc<Front>, paths: &[String]) -> Result<(PathBuf, Vec<S
 /// Whether the `code` question of P has a complete answer now: the search judges it
 /// ([`muninn::index::Index::can_answer`]).
 async fn can_read(f: &Arc<Front>, op: Question, p: &CanAnswerParams) -> Result<CanAnswer, String> {
-    let (root, paths) = in_checkout(f, &p.paths).await?;
+    let (root, paths) = in_checkout(&p.paths).await?;
     // the checkout itself among the paths asks about the whole tree
     let asked = if paths.iter().any(String::is_empty) {
         Vec::new()
@@ -509,14 +529,16 @@ async fn can_edit(f: &Arc<Front>, p: &CanAnswerParams) -> Result<CanAnswer, Stri
     stjorn::outside::actor_for(&**f, &agent.id)
         .await
         .map_err(|e| e.message)?;
-    let home = top_of(f, &agent.home)
+    let home = known_top(&agent.home)
         .await
         .ok_or("the agent works in no checkout")?;
-    let (root, paths) = in_checkout(f, &p.paths).await?;
+    let (root, paths) = in_checkout(&p.paths).await?;
     let worktree = if root == home {
         None
     } else {
-        let ctx = context_of(f, agent.home.clone()).await;
+        let mut ctx = context_of(f, agent.home.clone()).await;
+        let hub = crate::search_mcp::HubBackend(Arc::downgrade(f));
+        ctx.backend = Arc::new(crate::search_mcp::OpenOnly(hub));
         let named = root.to_string_lossy().into_owned();
         crate::search_mcp::checkout_of_worktree(&ctx, &named)
             .await

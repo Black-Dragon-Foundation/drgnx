@@ -8,26 +8,71 @@
 
 use super::denied::refuses;
 use super::opens::Opening;
-use super::{Host, Hub, project_id};
+use super::{Error, Host, Hub, internal, project_id};
 use crate::index::CanAnswer;
+use crate::search::checkout;
 use crate::search::manage::{UserState, user_state_of};
+use crate::search::project::Project;
 use runstav::paths;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 impl Hub {
     /// Whether the question Q has a complete answer now; else why not, in words.
     pub(crate) async fn can_answer(&self, host: &dyn Host, q: CanAnswer) -> Result<(), String> {
-        let (root, id) = project_id(host, &q.root).await.map_err(|e| e.to_string())?;
-        let Some(project) = self.opened(&id) else {
-            return Err(match self.open_unasked(q, root, &id).await {
-                Ok(()) => "the index of this project is not open: it is being opened now".into(),
-                Err(why) => format!("the index of this project is not open: {why}"),
-            });
+        let project = match self.open_at(&q.root).await {
+            Some(project) => project,
+            None => {
+                let (root, id) = project_id(host, &q.root).await.map_err(|e| e.to_string())?;
+                let Some(project) = self.opened(&id) else {
+                    return Err(match self.open_unasked(q, root, &id).await {
+                        Ok(()) => {
+                            "the index of this project is not open: it is being opened now".into()
+                        }
+                        Err(why) => format!("the index of this project is not open: {why}"),
+                    });
+                };
+                project
+            }
         };
         project
             .can_answer(&q, host.is_touched(&q.root))
             .await
             .map_err(|e| e.to_string())?
+    }
+
+    /// The open project whose checkout, or worktree of it, ROOT is. The hub holds which projects are open, so this asks
+    /// git nothing; which project a folder is (`project_id`) is git's to say, and is asked only when none is open.
+    async fn open_at(&self, root: &Path) -> Option<Arc<Project>> {
+        let at = root.to_path_buf();
+        let main = crate::clock::blocking(move |b| checkout::place(b, &at).map(|p| p.main))
+            .await
+            .ok()??;
+        self.open_of_main(&main)
+    }
+
+    /// Whether the open index of ROOT's checkout has the file PATH (`search/why` with `held`), from its rows: no git
+    /// runs, and a project that is not open holds nothing.
+    pub(super) async fn holds(
+        &self,
+        host: &dyn Host,
+        root: &Path,
+        path: &str,
+    ) -> Result<bool, Error> {
+        let Some(project) = self.open_at(root).await else {
+            return Ok(false);
+        };
+        let found = project.holds(root, path, host.is_touched(root)).await;
+        found.map_err(|e| internal(e.to_string()))
+    }
+
+    /// The open project whose main checkout is MAIN, by its real path: from the open projects, no store is read.
+    pub(crate) fn open_of_main(&self, main: &Path) -> Option<Arc<Project>> {
+        self.projects
+            .all()
+            .iter()
+            .filter_map(|slot| slot.peek(|o| o.project.clone()))
+            .find(|p| p.root() == main)
     }
 
     /// Opens the project ID, whose main checkout is ROOT, in the background, for the questions after Q; the error says why
@@ -75,8 +120,6 @@ mod tests {
     use crate::host::{OpenFail, ProjectMove};
     use crate::index::AnswerOp;
     use crate::search::manage::set_closed;
-    use std::path::Path;
-    use std::sync::Arc;
     use std::time::Duration;
 
     /// F with a hub, its host, and the project of a repository that was open and is closed, as after a start of the hub.

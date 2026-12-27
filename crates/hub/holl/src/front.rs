@@ -1319,12 +1319,32 @@ impl Front {
                 )
             }
             // the git commands of source control (git_actions)
-            Params::GitStage(p) => arm!(laekr::git_actions::stage(p).await.map(|b| json!(b))),
-            Params::GitUnstage(p) => arm!(laekr::git_actions::unstage(p).await.map(|b| json!(b))),
-            Params::GitDiscard(p) => arm!(laekr::git_actions::discard(p).await.map(|b| json!(b))),
-            Params::GitCommit(p) => arm!(laekr::git_actions::commit(p).await.map(|r| json!(r))),
+            Params::GitStage(p) => arm!(
+                laekr::git_actions::stage(&self.shell_env, p)
+                    .await
+                    .map(|b| json!(b))
+            ),
+            Params::GitUnstage(p) => arm!(
+                laekr::git_actions::unstage(&self.shell_env, p)
+                    .await
+                    .map(|b| json!(b))
+            ),
+            Params::GitDiscard(p) => arm!(
+                laekr::git_actions::discard(&self.shell_env, p)
+                    .await
+                    .map(|b| json!(b))
+            ),
+            Params::GitCommit(p) => arm!(
+                laekr::git_actions::commit(&self.shell_env, p)
+                    .await
+                    .map(|r| json!(r))
+            ),
             Params::GitUndoCommit(p) => {
-                arm!(laekr::git_actions::undo_commit(p).await.map(|b| json!(b)))
+                arm!(
+                    laekr::git_actions::undo_commit(&self.shell_env, p)
+                        .await
+                        .map(|b| json!(b))
+                )
             }
             Params::GitRemote(p) => {
                 arm!(
@@ -1335,10 +1355,22 @@ impl Front {
             }
             Params::GitRemoteStop(p) => laekr::git_actions::remote_stop(self, p).map(|b| json!(b)),
             Params::GitBranches(p) => arm!(laekr::git_actions::branches(p).await.map(|r| json!(r))),
-            Params::GitCheckout(p) => arm!(laekr::git_actions::checkout(p).await.map(|b| json!(b))),
-            Params::GitStash(p) => arm!(laekr::git_actions::stash(p).await.map(|b| json!(b))),
+            Params::GitCheckout(p) => arm!(
+                laekr::git_actions::checkout(&self.shell_env, p)
+                    .await
+                    .map(|b| json!(b))
+            ),
+            Params::GitStash(p) => arm!(
+                laekr::git_actions::stash(&self.shell_env, p)
+                    .await
+                    .map(|b| json!(b))
+            ),
             Params::GitDeleteBranch(p) => {
-                arm!(laekr::git_actions::delete_branch(p).await.map(|b| json!(b)))
+                arm!(
+                    laekr::git_actions::delete_branch(&self.shell_env, p)
+                        .await
+                        .map(|b| json!(b))
+                )
             }
             // the agent core's (`agents/*`, `job/*`, `exec/*`, …)
             // the jobs service's rows: the dispatcher forwards them before it asks the front

@@ -105,10 +105,16 @@ fn the_door_is_asked_again_before_the_write() {
         let token = check_all(&svc, &s).await.token;
         let mut asked = Vec::new();
         let refused = svc
-            .overlay_commit(&s, token.clone(), None, Default::default(), |files| {
-                asked = files;
-                std::future::ready(Err("a.rs: on the deny list".to_owned()))
-            })
+            .overlay_commit(
+                &s,
+                token.clone(),
+                None,
+                answered(Default::default()),
+                |files| {
+                    asked = files;
+                    std::future::ready(Err("a.rs: on the deny list".to_owned()))
+                },
+            )
             .await
             .unwrap()
             .unwrap_err();
@@ -117,7 +123,7 @@ fn the_door_is_asked_again_before_the_write() {
         assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(A));
         assert_eq!(held(&svc, &s).await, ["a.rs"]);
         // the overlay is not left in a commit: the same token writes once the door lets it through
-        svc.overlay_commit(&s, token, None, Default::default(), allow)
+        svc.overlay_commit(&s, token, None, answered(Default::default()), allow)
             .await
             .unwrap()
             .unwrap();
@@ -209,7 +215,7 @@ fn a_store_that_does_not_take_the_end_names_the_written_files() {
         let token = check_all(&svc, &s).await.token;
         let db = d.path().join("streams").join("streams.db");
         let refused = svc
-            .overlay_commit(&s, token, None, Default::default(), |_| async {
+            .overlay_commit(&s, token, None, answered(Default::default()), |_| async {
                 // from here the store does not take the end of an overlay
                 crate::clock::blocking(move |_| {
                     urdr::open_fixture(&db)
@@ -245,7 +251,7 @@ fn a_dropped_commit_is_ended_by_the_next_call() {
         let s = two_changed(&svc, &root).await;
         let token = check_all(&svc, &s).await.token;
         let (at_door, reached) = tokio::sync::oneshot::channel::<()>();
-        let commit = svc.overlay_commit(&s, token, None, Default::default(), |_| async {
+        let commit = svc.overlay_commit(&s, token, None, answered(Default::default()), |_| async {
             svc.overlay_settle(&s).await.unwrap();
             assert_eq!(svc.overlay_state(&s).await.unwrap().word(), "committing");
             at_door.send(()).unwrap();
@@ -424,7 +430,13 @@ async fn never_lost(steps: Vec<Step>) {
                     .await;
                 if let Ok(v) = checked
                     && svc
-                        .overlay_commit(&seats[*a], v.token, None, Default::default(), allow)
+                        .overlay_commit(
+                            &seats[*a],
+                            v.token,
+                            None,
+                            answered(Default::default()),
+                            allow,
+                        )
                         .await
                         .unwrap()
                         .is_ok()
@@ -503,7 +515,7 @@ fn a_settle_behind_the_start_of_a_commit_ends_nothing() {
         let s = two_changed(&svc, &root).await;
         let token = check_of(&svc, &s, &["a.rs"]).await;
         let (edited, wait) = tokio::sync::oneshot::channel::<()>();
-        let commit = svc.overlay_commit(&s, token, None, Default::default(), |_| async {
+        let commit = svc.overlay_commit(&s, token, None, answered(Default::default()), |_| async {
             wait.await.unwrap();
             Ok(())
         });
@@ -544,7 +556,7 @@ fn a_file_that_changed_during_its_commit_stays_in_the_overlay() {
             let token = check_of(&svc, &s, only).await;
             let stream = stream_of(&svc, &s).await;
             let done = svc
-                .overlay_commit(&s, token, None, Default::default(), |_| async {
+                .overlay_commit(&s, token, None, answered(Default::default()), |_| async {
                     svc.call(move |_, st| st.overlay_event(stream, &OverlayEvent::Restart))
                         .await
                         .unwrap()
@@ -793,10 +805,11 @@ async fn told_lines_stay(runs: Vec<(Vec<Act>, Vec<Act>, End)>) {
         let token = saman::lock(&told).token.clone();
         if let Some(token) = token {
             let (ran, wait) = tokio::sync::oneshot::channel::<()>();
-            let commit = svc.overlay_commit(&s, token, None, Default::default(), |_| async {
-                wait.await.unwrap();
-                Ok(())
-            });
+            let commit =
+                svc.overlay_commit(&s, token, None, answered(Default::default()), |_| async {
+                    wait.await.unwrap();
+                    Ok(())
+                });
             let steps = async {
                 for step in &during {
                     take(&svc, &s, step, &told).await;
