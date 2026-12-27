@@ -54,6 +54,7 @@ impl State {
             causes: Default::default(),
             closed: Vec::new(),
             before: None,
+            before_mark: None,
             edits: Vec::new(),
             seq: 0,
             entries: Vec::new(),
@@ -243,6 +244,7 @@ impl State {
                 cost: u.cost,
                 context,
                 before: self.before.take(),
+                mark: self.before_mark.take(),
             });
         }
     }

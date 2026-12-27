@@ -491,6 +491,8 @@ impl Session {
     /// put it back in the queue since it began.  Each wait before the send has a limit, and at the limit the turn goes on
     /// or ends: a disk that gives no answer is no turn that runs for ever.
     pub(super) async fn turn(self: Arc<Self>, turn: u64, item: Queued) {
+        // the history's place before that tree: what comes after it is newer than every tree of the turn
+        let mark = self.history_mark().await;
         // the turn's first step holds the tree as it is before the agent hears of the turn: taken by the step writer
         // once that step is written, it could already hold the turn's first write.  The prompt is still the queue's
         // while git runs: a Stop, an exit or the hub's end takes the turn back at once
@@ -542,6 +544,7 @@ impl Session {
             if send {
                 // an older turn's tree is not this one's
                 st.before.take();
+                st.before_mark = mark;
                 match before {
                     Ok(tree) => st.before = tree,
                     Err(late) => tracing::warn!(

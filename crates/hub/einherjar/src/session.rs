@@ -226,6 +226,8 @@ struct State {
     closed: Vec<ClosedStep>,
     /// The tree taken before the running turn's prompt went: the next step that closes (the turn's first) carries it.
     before: Option<String>,
+    /// [`ClosedStep::mark`] of the running turn, not yet carried by its first step.
+    before_mark: Option<i64>,
     /// The checkpoints of the edit steps closed since the agent's last served write, which their step's writer may
     /// not have taken yet: the next write takes them first ([`crate::timeline::Snap::before_write`]).
     edits: Vec<crate::timeline::EditCell>,
@@ -380,6 +382,11 @@ pub struct ClosedStep {
     pub context: Option<i64>,
     /// On a turn's first step: the tree the worktree held before the prompt went to the agent, its checkpoint.
     pub before: Option<String>,
+    /// On a turn's first step: the history's place before that tree was taken ([`TreeHistory::mark`]), for the trees
+    /// of this turn's steps.
+    ///
+    /// [`TreeHistory::mark`]: crate::history::TreeHistory::mark
+    pub mark: Option<i64>,
     /// A tool step's call had ended when the step closed (completed or failed); none: the step was cut (a wait, the
     /// next call) while the call runs on, and its live presence entry still stands for it.
     pub call_end: Option<crate::work::presence::CallStatus>,
