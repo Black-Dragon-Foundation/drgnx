@@ -43,6 +43,11 @@ tafl::model! {
         pub opening_row: u64,
         /// What the window opens now that is no recent row, for the start page's "Open folder…" (empty: nothing).
         pub opening: String,
+        /// The recent row whose wait ended with the page still there (its place from 1; 0: none): the row that takes its
+        /// place takes the focus back.
+        pub back_row: u64,
+        /// The same for "Open folder…".
+        pub back_folder: bool,
         /// The rail of places (shown when the app declares two or more).
         pub rail: bool,
         pub left: bool,
@@ -260,7 +265,7 @@ impl Views {
         {
             return false;
         }
-        let value = |center: Obj<Slot>, tree_gen: u64| WindowView {
+        let value = |center: Obj<Slot>, tree_gen: u64, back: (u64, bool)| WindowView {
             tree_gen,
             title: objs.title,
             status: objs.status,
@@ -268,6 +273,8 @@ impl Views {
             welcome: spec.welcome,
             opening_row: spec.opening_row,
             opening: spec.opening.clone(),
+            back_row: back.0,
+            back_folder: back.1,
             left_header: objs.left,
             right_header: objs.right,
             rail: spec.rail,
@@ -289,13 +296,21 @@ impl Views {
                 // the tree is made again only when it differs; the other fields are patched in place
                 let old = e.pull(v.read);
                 let replaced = v.spec.tree != spec.tree;
+                let back_row = match (spec.opening_row, old.opening_row) {
+                    (0, 0) => old.back_row,
+                    (0, ended) => ended,
+                    _ => 0,
+                };
+                let back_folder =
+                    spec.opening.is_empty() && (!old.opening.is_empty() || old.back_folder);
+                let back = (back_row, back_folder);
                 let new = if replaced {
                     let gen_ = old.tree_gen + 1;
                     let (center, slab) = write_tree(e, wb, w, gen_, &spec.tree, crumbs);
                     let old_slab = std::mem::replace(&mut v.tree_slab, slab);
-                    (value(center, gen_), Some(old_slab))
+                    (value(center, gen_, back), Some(old_slab))
                 } else {
-                    (value(old.center, old.tree_gen), None)
+                    (value(old.center, old.tree_gen, back), None)
                 };
                 e.write(Origin::Model, |wr| v.obj.update(wr, |m| *m = new.0));
                 if let Some(old_slab) = new.1 {
@@ -309,7 +324,7 @@ impl Views {
                     doc: format!("window-view-{w}").into(),
                     path: Arc::from(&[][..]),
                 });
-                let obj = e.write(Origin::Model, |wr| wr.insert(value(center, 0)));
+                let obj = e.write(Origin::Model, |wr| wr.insert(value(center, 0, (0, false))));
                 let read = e.formula(slab, Stage::Formula, move |r| obj.get(r));
                 self.by_window.insert(
                     w,

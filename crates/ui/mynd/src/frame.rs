@@ -106,8 +106,9 @@ impl Documents {
         }
         // the placed children's positions, the canvases' shapes, and each view's focus, blink and decorations (a
         // formula whose reads did not change is not run)
-        // a block that asks for the focus (`autofocus`) takes it when the window has none: the topmost document's first one
-        if self.focused(window).is_none() {
+        // a block that asks for the focus (`autofocus`) takes it when the window has none: the topmost document's first one.
+        // A window whose focused block is gone keeps its entry: its focus is nowhere until a click or a key moves it
+        if !self.inp.focus.contains_key(&window) {
             let asking = mine
                 .iter()
                 .rev()

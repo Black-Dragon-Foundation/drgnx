@@ -293,8 +293,13 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   presentation of it; a primary click on one gives it.
 - **Focus** (`set_focus`, `focused`, `focus`). One focused block per window. Fields, buttons, lists and presentations
   with a default command take the focus. Tab and Shift+Tab walk them in document order, wrapping. A branch (`switch`,
-  `when`) that builds another arm while the focus is in it gives the focus to the new arm (its `autofocus` block, else
-  its first block with a `press`, else the first that can), so that the focus stays in the same place.
+  `when`) that builds another arm while the focus is in it gives the focus to (1) the one new block that is the same:
+  the same kind, the same press command and the same object (the press's argument, else the list item's); a block with
+  no press and no object is known by its `label`; else (2) the first `autofocus` block of the new arm (itself, or the
+  first block in it that takes the focus); else (3) nowhere. It is never "the first with a press" or "the only one",
+  so an Enter that was meant for one thing never does another. A block that left a list (`each`) gives the focus to
+  nothing too. A focus that was lost this way stays nowhere until a click or Tab: a later `autofocus` block does not
+  take it. A closed document is not built again: its window's focus goes with it, and `autofocus` takes it again.
 - **Keys** (`Documents::key`). Tab first, then the focused list (Down, Up, Home, End, Page Down, Page Up move the
   selection in the event, with no frame) or field (Backspace), then the keymap. `context_terms` gives the keymap's
   `when` the terms `focus` (the focus's object type) and `doc` (the document's name). A typed command runs with the
@@ -431,7 +436,7 @@ text of a focused field. A list key, Enter and the wheel first bring a
 filtered or sorted list up to date (`AnyList::pull`): they act on the rows of the text as it is now, also when no frame
 ran since it changed. The focus state is mynd's: a selected row of a list has a surface, and the focus ring when its list
 (or a field of its group) has the focus; a focused block with a `press` has the ring. A block with `autofocus` takes the
-focus of a window that has none.
+focus of a window that has none (not of one whose focused block is gone; see Focus).
 
 ## The window bench
 

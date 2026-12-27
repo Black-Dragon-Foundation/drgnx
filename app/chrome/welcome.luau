@@ -14,7 +14,7 @@ local function cancel(ui)
 end
 
 -- A recent project that this window opens now: its row says so, with "Cancel" where the key was. Enter on it cancels,
--- as the row offers; the focus stays on it (`mynd` moves the focus of a rebuilt arm to its new rows).
+-- as the row offers. The arms that take each other's place say `autofocus`, so the focus stays on the row that asked.
 local function waiting_row(ui, r)
   ui.list_row({ press = "open.cancel", width = "fill", label = ui.field(r, "name"), autofocus = true }, function(ui)
     ui.icon("folder", { colour = "subtle", width = 14 })
@@ -38,9 +38,16 @@ end
 -- the action's key from the keymap.
 local function starts(ui, s, v, first)
   -- a folder that is no recent row is opened now: "Open folder…" says which, with "Cancel" where the key was
-  ui.switch(function() return v and v.opening or "" end, function(ui, opening)
-    if opening == "" then
-      action(ui, "folder-open", "Open folder\u{2026}", "file.open-folder", function() return s.open_key end, first)
+  -- a folder name has no "/", so "/back" is none
+  local function said()
+    if not v then return "" end
+    if v.opening == "" and v.back_folder then return "/back" end
+    return v.opening
+  end
+  ui.switch(said, function(ui, opening)
+    if opening == "" or opening == "/back" then
+      action(ui, "folder-open", "Open folder\u{2026}", "file.open-folder", function() return s.open_key end,
+             first or opening == "/back")
     else
       ui.list_row({ press = "open.cancel", width = "fill", label = "Open folder\u{2026}", autofocus = true }, function(ui)
         ui.icon("folder-open", { colour = "subtle", width = 14 })
@@ -66,8 +73,18 @@ ui.doc("welcome", function(ui, s, v)
             ui.section("Recent")
             -- each row has a switch of its own, so that the other rows stay built (and keep the focus)
             ui.each(ui.field(s, "recent"), function(ui, r)
-              ui.switch(function() return (v and v.opening_row == r.index + 1) and "waiting" or "row" end, function(ui, state)
-                if state == "waiting" then waiting_row(ui, r) else ui.show(r) end
+              local function state()
+                if v and v.opening_row == r.index + 1 then return "waiting" end
+                return (v and v.back_row == r.index + 1) and "back" or "row"
+              end
+              ui.switch(state, function(ui, state)
+                if state == "waiting" then
+                  waiting_row(ui, r)
+                elseif state == "back" then
+                  ui.column({ width = "fill", autofocus = true }, function(ui) ui.show(r) end)
+                else
+                  ui.show(r)
+                end
               end)
             end)
           end)

@@ -2,6 +2,7 @@
 //! their blocks. A document function runs once per instance ([`Documents::open`]); [`Documents::sync`] builds and drops
 //! the children of `when`, `switch`, `each` and `list` as their formulas change, and the frame runs it.
 
+use crate::focus::Same;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -352,6 +353,11 @@ impl Documents {
             return;
         };
         self.end_overlay(i);
+        // the document is gone, not built again: its windows have no focus, and the next autofocus block takes it
+        let tree = &self.tree;
+        self.inp
+            .focus
+            .retain(|_, f| tree.get(*f).is_none_or(|n| n.key.instance != i));
         self.drop_blocks(e, x.root);
         e.drop_slab(x.slab);
     }
@@ -361,7 +367,7 @@ impl Documents {
     pub fn sync(&mut self, e: &mut Engine) -> usize {
         let mut built = 0;
         // the arms that are built again while the focus is in them: the focus goes to the new blocks, after the pass
-        let mut had_focus: Vec<(u64, BlockId)> = Vec::new();
+        let mut had_focus = Vec::new();
         let mut stack: Vec<BlockId> = self
             .instances
             .iter()
@@ -376,14 +382,14 @@ impl Documents {
                 stack.extend(n.children.iter().rev().copied());
             }
         }
-        for (window, b) in had_focus {
-            self.refocus(window, b);
+        for (window, b, same) in had_focus {
+            self.refocus(window, b, &same);
         }
         built
     }
 
     /// The windows whose focus is under branch block B, when B is about to build another arm.
-    fn focus_under(&self, e: &mut Engine, b: BlockId) -> Vec<(u64, BlockId)> {
+    fn focus_under(&self, e: &mut Engine, b: BlockId) -> Vec<(u64, BlockId, Same)> {
         let Some(Kind::Branch { key, shown, .. }) = self.tree.get(b).map(|n| &n.kind) else {
             return Vec::new();
         };
@@ -395,7 +401,7 @@ impl Documents {
             .focus
             .iter()
             .filter(|(_, f)| under.contains(f))
-            .map(|(&window, _)| (window, b))
+            .filter_map(|(&window, &f)| Some((window, b, self.sameness(f)?)))
             .collect()
     }
 
