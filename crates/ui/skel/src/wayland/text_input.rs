@@ -28,6 +28,12 @@ pub const SURROUNDING_MAX: usize = 4000;
 /// Texts handed out and not yet taken; the oldest go first.
 const TEXTS_MAX: usize = 256;
 
+/// Whether a `done` with SERIAL answers a state of the present field: SINCE is the number of commits at the field's
+/// `enable`, COMMITS the number now. The numbers wrap.
+pub fn serial_since(serial: u32, _since: u32, commits: u32) -> bool {
+    serial == commits
+}
+
 /// What the host asked for a window; re-sent whenever the window gets text-input focus.
 #[derive(Default)]
 struct WinState {

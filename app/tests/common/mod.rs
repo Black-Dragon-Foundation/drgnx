@@ -11,6 +11,7 @@ use skel::event::{
     ConfigureEv, FrameDoneEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent,
     TextEv,
 };
+use skel::ime::Cause;
 
 /// Window ID is configured to SIZE (logical px), as the compositor does at its first configure: it asks for a frame.
 pub fn configure(app: &mut App, id: u64, size: (i32, i32)) {
@@ -89,8 +90,8 @@ impl Desktop for Recording {
         ASKED.with_borrow_mut(|r| r.told.push(Told::On(window, on)));
     }
 
-    fn text_surrounding(&mut self, window: u64, text: &str) {
-        ASKED.with_borrow_mut(|r| r.told.push(Told::Text(window, text.to_owned())));
+    fn text_surrounding(&mut self, window: u64, text: &str, cause: Cause) {
+        ASKED.with_borrow_mut(|r| r.told.push(Told::Text(window, text.to_owned(), cause)));
     }
 
     fn text_cursor(&mut self, window: u64, rect: [i32; 4]) {
@@ -125,7 +126,7 @@ pub fn compose(app: &mut App, b: &saman::Blocking, id: u64, commit: bool, text: 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Told {
     On(u64, bool),
-    Text(u64, String),
+    Text(u64, String, Cause),
     Caret(u64, [i32; 4]),
 }
 

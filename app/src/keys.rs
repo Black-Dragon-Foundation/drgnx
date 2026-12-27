@@ -111,7 +111,7 @@ impl App {
                 caret: None,
             });
             if new || told.text != text {
-                desk.text_surrounding(os, &text);
+                desk.text_surrounding(os, &text, skel::ime::Cause::Other);
                 told.text = text;
             }
             if let Some(caret) = caret

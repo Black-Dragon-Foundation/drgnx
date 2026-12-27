@@ -227,7 +227,7 @@ impl Desktop for ShellDesk<'_> {
         }
     }
 
-    fn text_surrounding(&mut self, window: u64, text: &str) {
+    fn text_surrounding(&mut self, window: u64, text: &str, cause: skel::ime::Cause) {
         let end = text.chars().count();
         let around = skel::ime::Surrounding {
             text: text.to_owned(),
@@ -235,7 +235,11 @@ impl Desktop for ShellDesk<'_> {
             anchor: end,
         };
         // the text is what the user typed: the log gets the error only
-        if let Err(e) = self.shell.backend().text_input_surrounding(window, &around) {
+        let sent = self
+            .shell
+            .backend()
+            .text_input_surrounding(window, &around, cause);
+        if let Err(e) = sent {
             tracing::debug!("the window {window}'s input method got no text: {e:?}");
         }
     }

@@ -314,7 +314,8 @@ mod reader {
             s.text_input_cursor(w, 0, 0, 1, 1)
         }),
         ("text_input_surrounding", |s, w| {
-            s.text_input_surrounding(w, &skel::ime::Surrounding::from_bytes("abc", 1, 1))
+            let around = skel::ime::Surrounding::from_bytes("abc", 1, 1);
+            s.text_input_surrounding(w, &around, skel::ime::Cause::Other)
         }),
         ("text_len", |s, _| s.text_len(1).map(drop)),
         ("take_text", |s, _| s.take_text(1).map(drop)),

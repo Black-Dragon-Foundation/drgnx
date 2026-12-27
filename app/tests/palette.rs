@@ -333,6 +333,7 @@ fn an_input_methods_text_comes_into_the_palettes_field(b) {
 // which scale 2 does not change.
 fn an_input_method_is_told_the_text_and_the_caret_of_the_palettes_field(b) {
     use crate::common::Told;
+    use skel::ime::Cause;
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(b, &rt, dir.path());
@@ -340,7 +341,7 @@ fn an_input_method_is_told_the_text_and_the_caret_of_the_palettes_field(b) {
     key(&mut app, b, W, ctrl_shift('p'));
     crate::common::turn(&mut app, b, W);
     let told = crate::common::told();
-    let [Told::Text(W, empty), Told::Caret(W, first), Told::On(W, true)] = told.as_slice() else {
+    let [Told::Text(W, empty, Cause::Other), Told::Caret(W, first), Told::On(W, true)] = told.as_slice() else {
         panic!("{told:?}");
     };
     assert_eq!(empty, "");
@@ -351,7 +352,7 @@ fn an_input_method_is_told_the_text_and_the_caret_of_the_palettes_field(b) {
     crate::common::compose(&mut app, b, W, true, "b\u{e9}\u{597d}");
     crate::common::turn(&mut app, b, W);
     let told = crate::common::told();
-    assert!(told.contains(&Told::Text(W, "b\u{e9}\u{597d}".into())), "{told:?}");
+    assert!(told.contains(&Told::Text(W, "b\u{e9}\u{597d}".into(), Cause::InputMethod)), "{told:?}");
     let mut caret = first;
     for t in &told {
         if let Told::Caret(_, r) = t {
@@ -363,14 +364,24 @@ fn an_input_method_is_told_the_text_and_the_caret_of_the_palettes_field(b) {
     crate::common::delete_surrounding(&mut app, b, W, 3, 0);
     crate::common::turn(&mut app, b, W);
     let told = crate::common::told();
-    assert!(told.contains(&Told::Text(W, "b\u{e9}".into())), "{told:?}");
+    assert!(told.contains(&Told::Text(W, "b\u{e9}".into(), Cause::InputMethod)), "{told:?}");
     crate::common::delete_surrounding(&mut app, b, W, 2, 5);
     crate::common::turn(&mut app, b, W);
     let told = crate::common::told();
-    assert!(told.contains(&Told::Text(W, "b".into())), "{told:?}");
+    assert!(told.contains(&Told::Text(W, "b".into(), Cause::InputMethod)), "{told:?}");
     for t in &told {
         if let Told::Caret(_, r) = t {
             caret = *r;
+        }
+    }
+
+    type_keys(&mut app, b, W, "z");
+    let told = crate::common::told();
+    assert!(told.contains(&Told::Text(W, "bz".into(), Cause::Other)), "{told:?}");
+    crate::common::turn(&mut app, b, W);
+    for t in crate::common::told() {
+        if let Told::Caret(_, r) = t {
+            caret = r;
         }
     }
 

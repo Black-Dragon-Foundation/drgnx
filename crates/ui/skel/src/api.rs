@@ -447,6 +447,7 @@ pub trait ShellBackend {
         &mut self,
         window: WindowId,
         s: &crate::ime::Surrounding,
+        cause: crate::ime::Cause,
     ) -> ShellResult;
     /// The size of text `id` from a `PREEDIT` or `COMMIT_TEXT` record.
     fn text_len(&self, id: u32) -> ShellResult<usize>;

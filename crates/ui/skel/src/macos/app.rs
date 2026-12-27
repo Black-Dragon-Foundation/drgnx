@@ -1303,6 +1303,7 @@ impl ShellBackend for MacShell {
         &mut self,
         window: WindowId,
         s: &crate::ime::Surrounding,
+        _cause: crate::ime::Cause,
     ) -> ShellResult {
         self.win(window)?;
         super::ime::with(window, |p| {

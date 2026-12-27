@@ -7,9 +7,9 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fd::BorrowedFd;
 use skel::api::*;
 use skel::event::*;
-use skel::ime::Surrounding;
+use skel::ime::{Cause, Surrounding};
 use skel::wayland::WaylandShell;
-use skel::wayland::text_input::{SURROUNDING_MAX, truncate_surrounding};
+use skel::wayland::text_input::{SURROUNDING_MAX, serial_since, truncate_surrounding};
 use std::ffi::CString;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -260,6 +260,7 @@ mod text_input {
                 .text_input_surrounding(
                     surface,
                     &Surrounding::from_bytes(";ELC\x1f\0\0\0abc\0def", 9, 9),
+                    Cause::Other,
                 )
                 .unwrap();
             let log = rec.wait_log(b, "text_input.set_surrounding_text", 1);
@@ -280,7 +281,11 @@ mod text_input {
             let text = "é".repeat(2500);
             assert_eq!(text.len(), 5000);
             shell
-                .text_input_surrounding(surface, &Surrounding::from_bytes(&text, 2500, 2500))
+                .text_input_surrounding(
+                    surface,
+                    &Surrounding::from_bytes(&text, 2500, 2500),
+                    Cause::Other,
+                )
                 .unwrap();
             let log = rec.wait_log(b, "text_input.set_surrounding_text", 1);
             let from = log.find(r#""text":""#).expect("text") + 8;
@@ -328,6 +333,95 @@ mod text_input {
             assert_eq!(composed, [b"end".to_vec()]);
         })
         .unwrap();
+    }
+
+    /// The text field goes off and on: the input method is at the third commit, the first of the new field.
+    fn next_field(b: &saman::Blocking, rec: &Recorder, shell: &mut WaylandShell, surface: u64) {
+        shell.text_input_enable(surface, false).unwrap();
+        shell.text_input_enable(surface, true).unwrap();
+        rec.wait_log(b, "text_input.commit", 3);
+    }
+
+    /// The input method's answer crosses a new surrounding text on its way: it is applied, once.
+    #[test]
+    fn a_commit_that_crosses_a_new_text_arrives_once() {
+        saman::entry(|b| {
+            let (rec, mut shell, surface) = focused(b);
+            let around = Surrounding::from_bytes("abc", 3, 3);
+            shell
+                .text_input_surrounding(surface, &around, Cause::Other)
+                .unwrap();
+            rec.wait_log(b, "text_input.commit", 2);
+            rec.ok(b, r#"{"cmd":"text_input","commit":"x","behind":1}"#);
+            rec.ok(b, r#"{"cmd":"text_input","commit":"y"}"#);
+            assert_eq!(
+                records(&mut shell, 2),
+                [Rec::Commit("x".into()), Rec::Commit("y".into())]
+            );
+        })
+        .unwrap();
+    }
+
+    /// An answer from before the field changed, or from before the keyboard left, reaches no field.
+    #[test]
+    fn a_commit_from_before_the_field_changed_arrives_nowhere() {
+        saman::entry(|b| {
+            let (rec, mut shell, surface) = focused(b);
+            next_field(b, &rec, &mut shell, surface);
+            rec.ok(b, r#"{"cmd":"text_input","commit":"old","behind":1}"#);
+            rec.ok(b, r#"{"cmd":"text_input","commit":"older","behind":2}"#);
+            rec.ok(b, r#"{"cmd":"focus","surface":null}"#);
+            rec.ok(b, &format!(r#"{{"cmd":"focus","surface":{surface}}}"#));
+            rec.wait_log(b, "text_input.commit", 4);
+            rec.ok(b, r#"{"cmd":"text_input","commit":"left","behind":1}"#);
+            rec.ok(b, r#"{"cmd":"text_input","commit":"new"}"#);
+            assert_eq!(records(&mut shell, 1), [Rec::Commit("new".into())]);
+        })
+        .unwrap();
+    }
+
+    /// Nothing of a `done` that is dropped comes with the next one.
+    #[test]
+    fn a_dropped_done_leaves_no_part_behind() {
+        saman::entry(|b| {
+            let (rec, mut shell, surface) = focused(b);
+            next_field(b, &rec, &mut shell, surface);
+            rec.ok(
+                b,
+                r#"{"cmd":"text_input","commit":"old","delete":[2,0],"behind":1}"#,
+            );
+            rec.ok(b, r#"{"cmd":"text_input","preedit":"ab","cursor":[2,2]}"#);
+            assert_eq!(records(&mut shell, 1), [Rec::Preedit("ab".into(), 2, 2)]);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn the_change_cause_says_who_changed_the_text() {
+        saman::entry(|b| {
+            let (rec, mut shell, surface) = focused(b);
+            for (text, cause) in [("a", Cause::InputMethod), ("ab", Cause::Other)] {
+                let around = Surrounding::from_bytes(text, text.len(), text.len());
+                shell
+                    .text_input_surrounding(surface, &around, cause)
+                    .unwrap();
+            }
+            let log = rec.wait_log(b, "text_input.set_text_change_cause", 2);
+            let at = |needle: &str| log.find(needle);
+            let (input_method, other) = (at("InputMethod"), at("Other"));
+            assert!(input_method.is_some() && input_method < other, "{log}");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn serials_compare_across_the_wrap() {
+        assert!(serial_since(5, 3, 8));
+        assert!(!serial_since(2, 3, 8));
+        assert!(!serial_since(9, 3, 8));
+        assert!(serial_since(u32::MAX, u32::MAX - 1, 2));
+        assert!(serial_since(1, u32::MAX - 1, 2));
+        assert!(!serial_since(u32::MAX - 2, u32::MAX - 1, 2));
     }
 
     #[test]

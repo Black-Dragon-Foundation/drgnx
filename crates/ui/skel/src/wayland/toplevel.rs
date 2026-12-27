@@ -604,7 +604,12 @@ impl ShellBackend for WaylandShell {
         })
     }
 
-    fn text_input_surrounding(&mut self, w: WindowId, s: &crate::ime::Surrounding) -> ShellResult {
+    fn text_input_surrounding(
+        &mut self,
+        w: WindowId,
+        s: &crate::ime::Surrounding,
+        _cause: crate::ime::Cause,
+    ) -> ShellResult {
         self.live()?;
         // text-input-v3 counts bytes
         let (cursor, anchor) = s.byte_offsets();
