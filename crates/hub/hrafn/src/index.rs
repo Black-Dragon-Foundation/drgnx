@@ -702,7 +702,8 @@ async fn refresh_files(
         at: pass.at,
         mark: pass.mark,
     });
-    if rebuild && held.is_empty() {
+    // a held file stays dirty and is built by a later pass: it does not make every pass build all again
+    if rebuild {
         last.push(Change::PathKeys(None));
         for (k, v) in [
             (META_CHUNKER, CHUNKER_VERSION.to_string()),
