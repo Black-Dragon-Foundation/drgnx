@@ -1877,9 +1877,12 @@ the hold ended before the read.
 - **Gaps.** A read that came late makes a longer minute. When it is over 90 s, minutes were not measured: the hub's rule
   learns nothing from it.
 
-The minutes are in memory only, at most 360 for an attempt, and go into `result.disk_minutes` of the `finished` frame. No
-file of the runner has them, so the recording writes nothing to the disk that it measures. A `serve` that starts again
-starts empty: the minutes before are lost and come as one long gap, and the hub sees that they do not cover the run. Tests:
+While the job runs the minutes are in memory only, at most 360 for an attempt, so the recording writes nothing to the disk
+that it measures. At the end they go into `result.disk_minutes` of the `finished` frame, and the whole result is written to
+`result.json` once: a result that no `done` answered goes again unchanged after a restart of `serve` (tests:
+`a_result_that_goes_again_has_the_same_minutes`, `a_result_that_no_done_answered_goes_again_after_the_next_hello`). A `serve`
+that starts again while the job runs starts empty: the minutes before are lost and come as one long gap, and the hub sees that
+they do not cover the run. Tests:
 `a_minute_has_what_changed_in_it`, `a_pause_between_two_reads_marks_the_minute`, `the_look_has_each_jobs_count_or_says_that_there_is_none`.
 
 ### Presence (`serve::presence`, `linux::logind`)

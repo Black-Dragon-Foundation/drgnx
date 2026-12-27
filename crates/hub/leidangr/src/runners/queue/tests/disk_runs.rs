@@ -116,6 +116,30 @@ fn a_result_gives_the_row_its_facts() {
     });
 }
 
+// [D] a result that no `done` answered comes again: the attempt has one row with its minutes once. One that comes again
+// without them (its runner could not keep them) takes nothing away
+#[test]
+fn a_result_that_comes_again_counts_once() {
+    with_x1(&[], |q| async move {
+        starts(&q, "x1", 102);
+        let r = current(&q, "x1");
+        let whole = json!({
+            "verdict": "Pass", "wall_s": 20.0, "launched_at": 102, "io_mib": 1500, "written_mib": 400,
+            "disk_minutes": [[120, 18_000, 9_000, 1100, 400, 1600, 0, 0, 0]],
+        });
+        let bare = json!({"verdict": "Pass", "wall_s": 20.0, "io_mib": 1500, "written_mib": 400});
+        for (result, now) in [(whole.clone(), 130), (whole, 140), (bare, 150)] {
+            let r = r.clone();
+            frame(&q, "r1", Frame::Finished { r, result }, now);
+            let runs = runs(&q).await;
+            assert_eq!(runs.len(), 1);
+            assert_eq!((runs[0].started, runs[0].ended), (102, Some(122)));
+            assert_eq!(runs[0].io_mib, Some((1100, 400)));
+            assert_eq!(runs[0].minutes.as_ref().map(Vec::len), Some(1), "{now}");
+        }
+    });
+}
+
 // [D] a runner of an older version sends no minutes: the row has its times and says that the facts are missing
 #[test]
 fn a_result_of_an_older_runner_leaves_the_facts_missing() {
