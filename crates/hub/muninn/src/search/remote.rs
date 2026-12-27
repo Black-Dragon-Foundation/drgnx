@@ -232,6 +232,53 @@ impl RemoteVectors {
         Ok(answer)
     }
 
+    /// One `/v1/embed`: the vectors of ITEMS (all of KIND), in their order, counted in the ledger.
+    async fn embed_texts(
+        &self,
+        kind: KeyKind,
+        items: &[&Item],
+        dims: usize,
+        gate: &Gate,
+    ) -> Result<Vec<Vec<f32>>, Failed> {
+        let req = EmbedRequest {
+            fingerprint: self.fp_hex()?,
+            kind: WireKind::of(kind),
+            items: items
+                .iter()
+                .map(|(_, key, text)| EmbedItem {
+                    key: key_hex(key),
+                    text: text.clone(),
+                })
+                .collect(),
+        };
+        let a: EmbedAnswer = self
+            .call_as("POST", "/v1/embed", Some((to_value(&req), gate)))
+            .await?;
+        if let Some(l) = &self.spec.ledger {
+            let texts: Vec<&str> = items.iter().map(|(_, _, t)| t.as_str()).collect();
+            let model = saman::lock(&self.ident)
+                .as_ref()
+                .map(|i| i.record.model_id.clone());
+            l.record(crate::embed_serve::spend_row(
+                &self.spec.id,
+                SPEND_AGENT,
+                &model.unwrap_or_default(),
+                &texts,
+            ))
+            .await;
+        }
+        items
+            .iter()
+            .map(|(_, key, _)| {
+                a.vectors
+                    .get(&key_hex(key))
+                    .and_then(|w| quant_row(*key, w))
+                    .and_then(|r| dequantize(&r, dims))
+                    .ok_or_else(|| self.bad("no vector for a text it was sent").into())
+            })
+            .collect()
+    }
+
     /// Vectors for KIND's KEYS from the remote: a row for each it holds, in KEYS' order.
     async fn lookup_rows(
         &self,
@@ -528,45 +575,32 @@ impl Source for RemoteVectors {
                     }
                 }
                 for part in missing.chunks(self.max_batch().max(1)) {
-                    let req = EmbedRequest {
-                        fingerprint: self.fp_hex()?,
-                        kind: WireKind::of(kind),
-                        items: part
-                            .iter()
-                            .map(|&i| EmbedItem {
-                                key: key_hex(&items[i].1),
-                                text: items[i].2.clone(),
-                            })
-                            .collect(),
-                    };
-                    let a: EmbedAnswer = self
-                        .call_as("POST", "/v1/embed", Some((to_value(&req), gate)))
-                        .await?;
-                    if let Some(l) = &self.spec.ledger {
-                        let texts: Vec<&str> = part.iter().map(|&i| items[i].2.as_str()).collect();
-                        let model = saman::lock(&self.ident)
-                            .as_ref()
-                            .map(|i| i.record.model_id.clone());
-                        l.record(crate::embed_serve::spend_row(
-                            &self.spec.id,
-                            SPEND_AGENT,
-                            &model.unwrap_or_default(),
-                            &texts,
-                        ))
-                        .await;
-                    }
-                    for &i in part {
-                        let v = a
-                            .vectors
-                            .get(&key_hex(&items[i].1))
-                            .and_then(|w| quant_row(items[i].1, w))
-                            .and_then(|r| dequantize(&r, dims))
-                            .ok_or_else(|| self.bad("no vector for a text it was sent"))?;
+                    let texts: Vec<&Item> = part.iter().map(|&i| &items[i]).collect();
+                    let vectors = self.embed_texts(kind, &texts, dims, gate).await?;
+                    for (&i, v) in part.iter().zip(vectors) {
                         out[i] = Some(v);
                     }
                 }
             }
             Ok(out.into_iter().map(Option::unwrap_or_default).collect())
+        })
+    }
+
+    /// Straight to `/v1/embed`: a control text is new each time, so no lookup can hold it.
+    fn control<'a>(
+        &'a self,
+        item: &'a [Item],
+        _overriding: bool,
+        gate: &'a Gate,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        Box::pin(async move {
+            let items: Vec<&Item> = item.iter().collect();
+            let Some((kind, ..)) = item.first() else {
+                return Ok(Vec::new());
+            };
+            let dims = self.dims()?;
+            let got = self.embed_texts(*kind, &items, dims, gate).await;
+            got.map_err(|f| f.error)
         })
     }
 

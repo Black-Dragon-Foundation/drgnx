@@ -2363,7 +2363,7 @@ impl Faulty {
             happens();
         }
         let bad = items.iter().any(|(_, _, t)| t.contains("bad"));
-        let control = items.iter().all(|(_, _, t)| t == "control");
+        let control = items.iter().all(|(_, _, t)| t.starts_with("control "));
         let fails = match self.fault {
             Fault::AtBad => bad,
             Fault::AllReal => !control,
@@ -2492,6 +2492,35 @@ fn one_bad_text_of_32_costs_one_control_and_one_more_try() {
         assert!(ready);
         // the batch, 5 cuts in halves, the control and the bad text once more
         assert_eq!(requests.len(), 13, "{requests:?}");
+    });
+}
+
+/// A bad text in each half of the first cut: the control text says that the source is up, once, and each bad text is
+/// found. The work behind them goes on.
+#[test]
+fn a_bad_text_in_each_half_does_not_mark_the_source_down() {
+    saman::block_on_current(async {
+        let mut texts = words(32);
+        texts[5] = "bad text".into();
+        texts[20] = "worse bad text".into();
+        let (out, mut skipped, ready, requests) = faulty_fill(Fault::AtBad, &texts).await;
+        assert!(matches!(out, FillOutcome::Filled { n: 30, .. }), "{out:?}");
+        skipped.sort();
+        assert_eq!(skipped, ["bad text", "worse bad text"]);
+        assert!(ready, "{requests:?}");
+    });
+}
+
+/// A window of two, both bad: the control text answers, so each is its own failure.
+#[test]
+fn a_window_of_two_bad_texts_records_both() {
+    saman::block_on_current(async {
+        let texts = vec!["bad one".to_string(), "bad two".to_string()];
+        let (_, skipped, ready, requests) = faulty_fill(Fault::AtBad, &texts).await;
+        assert_eq!(skipped, texts, "{requests:?}");
+        assert!(ready, "the source is not down");
+        // the batch, its two halves, one control, and each once more
+        assert_eq!(requests, [2, 1, 1, 1, 1, 1]);
     });
 }
 

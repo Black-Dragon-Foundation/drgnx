@@ -33,7 +33,7 @@ use hrafn::{CodeStore, KeyKind, QuantRow, StoreError, VectorCache};
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
 use norn::deny::{DenyList, SharedDeny};
 use std::collections::HashSet;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use stund::Instant;
@@ -116,6 +116,16 @@ pub trait Source: Send + Sync {
         gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, Failed>> {
         Box::pin(async move { Ok(self.embed(items, overriding, gate).await?) })
+    }
+    /// The vector of ITEM, the chain's control text: a new one under its own key, so that a source that keeps vectors by
+    /// key has to embed it.
+    fn control<'a>(
+        &'a self,
+        item: &'a [Item],
+        overriding: bool,
+        gate: &'a Gate,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        self.embed(item, overriding, gate)
     }
     /// Asks it what its model is now.
     fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>>;
@@ -208,6 +218,17 @@ impl Source for Guarded {
             return Box::pin(async move { refused.await.map_err(Failed::certain) });
         }
         self.0.embed_marked(items, overriding, gate)
+    }
+    fn control<'a>(
+        &'a self,
+        item: &'a [Item],
+        overriding: bool,
+        gate: &'a Gate,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        if !self.may_send_text() {
+            return self.embed(item, overriding, gate);
+        }
+        self.0.control(item, overriding, gate)
     }
     fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {
         self.0.probe()
@@ -305,6 +326,10 @@ pub struct SourceChain {
     /// The keys a source refused alone since the last [`take_skipped`](Self::take_skipped), and why.
     skipped: Vec<(KeyKind, [u8; 32], SkipReason)>,
 }
+
+/// The most texts of one batch that are held against a source's model when it answered no text of the user's: the
+/// texts of a window of two, one bad one in each half.
+const BAD_WITH_NO_ANSWER: usize = 2;
 
 /// Why a source's failure on one text is: over the model's tokens when its error says so, else the text broke it.
 fn reason_of(why: &str) -> SkipReason {
@@ -414,15 +439,21 @@ impl SourceChain {
 
     /// Whether S answers a short fixed text now: it is up, and a failure can be a text's.
     async fn control_answers(&self, s: &Arc<dyn Source>) -> bool {
-        let control = [(KeyKind::Chunk, [0; 32], "control".to_owned())];
-        let answer = s.embed(&control, self.overriding, &self.gate()).await;
+        // no two alike: a server that has the text's vector answers it with no model running
+        static SENT: AtomicU64 = AtomicU64::new(0);
+        let n = SENT.fetch_add(1, Ordering::Relaxed);
+        let text = format!("control {} {n}", wall_ms());
+        let control = [(KeyKind::Chunk, hrafn::chunk_key(&text), text)];
+        let answer = s.control(&control, self.overriding, &self.gate()).await;
         answer.is_ok_and(|v| v.len() == 1)
     }
 
     /// BATCH to S, cut in halves while it fails (F6): one text a source breaks on is that text's failure, and the others
-    /// are filled by the same source. The source has failed (an error, the caller marks it down) when both halves of a
-    /// cut fail before it answered anything in this batch, unless each half's error says a text is over the model's
-    /// tokens (that is never the source's failure), and at once on a failure that is known to be no text's ([`Failed`]).
+    /// are filled by the same source. Both halves of a cut that fail before it answered anything in this batch can be a
+    /// bad text in each, or a source that is down: the control text says which. The source has failed (an error, the
+    /// caller marks it down) when it does not answer it, or when more than [`BAD_WITH_NO_ANSWER`] texts of the batch
+    /// fail alone and no text of the user is answered. A half that fails because a text is over the model's tokens is
+    /// never the source's failure; a failure that is known to be no text's ([`Failed`]) is the source's at once.
     ///
     /// A text is held against the model (poison) only on this proof, in this order: the source answers a control text,
     /// and the text, sent alone once more, fails again. The source may end at it then; its restart says whether it is
@@ -446,10 +477,16 @@ impl SourceChain {
         };
         let (mut good, mut bad) = (Vec::new(), Vec::new());
         let mut answered = false;
+        // the control text's answer, asked once for the batch
+        let mut control: Option<bool> = None;
         let mut pending: Vec<(usize, usize, String)> = vec![(0, batch.len(), first.clone())];
         while let Some((a, b, why)) = pending.pop() {
             if b - a == 1 {
                 bad.push((a, reason_of(&why)));
+                let broke = bad.iter().filter(|(_, why)| *why == SkipReason::Poison);
+                if !answered && broke.count() > BAD_WITH_NO_ANSWER {
+                    return Err(NoVectors::Source(first));
+                }
                 continue;
             }
             let mid = a + (b - a) / 2;
@@ -473,14 +510,22 @@ impl SourceChain {
             let texts = failed
                 .iter()
                 .all(|(_, _, w)| reason_of(w) == SkipReason::TooLong);
-            if failed.len() == 2 && !answered && !texts {
-                return Err(NoVectors::Source(first));
+            if failed.len() == 2 && !answered && !texts && control.is_none() {
+                let answers = self.control_answers(s).await;
+                self.still_may().await?;
+                if !answers {
+                    return Err(NoVectors::Source(first));
+                }
+                control = Some(answers);
             }
             pending.extend(failed);
         }
         let mut down = None;
         if bad.iter().any(|(_, why)| *why == SkipReason::Poison) {
-            let answers = self.control_answers(s).await;
+            let answers = match control {
+                Some(answers) => answers,
+                None => self.control_answers(s).await,
+            };
             self.still_may().await?;
             if answers {
                 let mut proved = Vec::new();

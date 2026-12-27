@@ -91,8 +91,18 @@ impl Spent {
 impl Machine {
     /// Serving on 127.0.0.1: PLAIN or TLS, NO_EMBED or not. The cache holds one chunk vector, under `chunk_key("held")`.
     async fn start(b: &saman::Blocking, plain: bool, no_embed: bool) -> Machine {
+        Machine::start_with(b, plain, no_embed, &[]).await
+    }
+
+    /// [`start`](Self::start) whose TEI has the mock's flags EXTRA.
+    async fn start_with(
+        b: &saman::Blocking,
+        plain: bool,
+        no_embed: bool,
+        extra: &[&str],
+    ) -> Machine {
         let dir = tempfile::tempdir().unwrap();
-        let tei_server = Server::start(b, dir.path());
+        let tei_server = Server::start_with(b, dir.path(), extra);
         let g = gate(
             b,
             dir.path(),
@@ -835,6 +845,41 @@ fn served_and_trusted_remote_embeds_count_as_spend() {
                 )]
             );
             assert_eq!(mine.rows()[0].input, 4, "16 bytes, four to a token");
+        })
+    })
+    .unwrap()
+}
+
+/// One text that the server's model refuses is that text's failure: the control text goes under its own key, so this
+/// server answers it and is not taken for down.
+#[test]
+fn one_refused_text_does_not_mark_the_served_remote_down() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let m = Machine::start_with(b, true, false, &["--refuse", "broken"]).await;
+            let remote = Arc::new(RemoteVectors::new(RemoteSpec {
+                id: "desk".into(),
+                url: m.running().url(),
+                token: Some(hulda::Secret::new(m.token.clone())),
+                trusted: true,
+                pins: Arc::new(MemPins::default()),
+                ledger: None,
+            }));
+            remote.probe().await.unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let cache = Caches::shared(state.path()).get(&m.id).await.unwrap();
+            let mut chain = SourceChain::new(m.id.fp, vec![remote as Arc<dyn Source>], sends());
+            let texts = items(&["a good text", "a broken text", "another good text"]);
+            let out = chain.fill(&cache, &texts, t0()).await;
+            assert!(
+                matches!(out, FillOutcome::Filled { n: 2, .. }),
+                "{out:?}: {:?}",
+                chain.status()
+            );
+            assert!(chain.ready(t0()), "{:?}", chain.status());
+            let skipped = chain.take_skipped();
+            assert_eq!(skipped.len(), 1, "{skipped:?}");
+            assert_eq!(skipped[0].1, hrafn::chunk_key("a broken text"));
         })
     })
     .unwrap()

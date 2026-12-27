@@ -59,6 +59,11 @@ impl Drop for Server {
 
 impl Server {
     pub(crate) fn start(b: &saman::Blocking, dir: &Path) -> Server {
+        Server::start_with(b, dir, &[])
+    }
+
+    /// [`start`](Self::start) with the mock's flags EXTRA.
+    pub(crate) fn start_with(b: &saman::Blocking, dir: &Path, extra: &[&str]) -> Server {
         let log = dir.join("embed.log");
         let model_file = dir.join("model.txt");
         eitri::fs::write(b, &model_file, "mock/embed-1\n").unwrap();
@@ -69,6 +74,7 @@ impl Server {
             .arg(&model_file)
             .arg("--parent")
             .arg(std::process::id().to_string())
+            .args(extra)
             .spawn(b, Io::Inherit, Io::Pipe, Io::Inherit)
             .unwrap();
         let mut line = String::new();
