@@ -309,7 +309,9 @@ mod reader {
             s.selection_read(NHSHELL_SEL_CLIPBOARD, "text/plain", 100)
                 .map(drop)
         }),
-        ("text_input_enable", |s, w| s.text_input_enable(w, true)),
+        ("text_input_enable", |s, w| {
+            s.text_input_enable(w, true).map(drop)
+        }),
         ("text_input_cursor", |s, w| {
             s.text_input_cursor(w, 0, 0, 1, 1)
         }),

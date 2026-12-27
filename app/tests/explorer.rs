@@ -747,6 +747,27 @@ fn an_input_methods_composition_does_not_follow_the_focus_to_another_field(b) {
     (stub, app, rt)
 }
 
+// Proves: a commit that the shell posted under the filter's field, and that is read after the focus went to the palette,
+// reaches no field. The palette's own commit arrives.
+fn a_commit_posted_before_the_focus_moved_reaches_no_other_field(b) {
+    use lykill::{KeyCode, KeyEvent, Named};
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &["gateway.rs", "frame.rs"]));
+    app.run_id(b, 1, "explorer.filter", serde_json::Value::Null);
+    common::turn(&mut app, b, 1);
+    common::turn(&mut app, b, 1);
+    let filters = common::field(1);
+    common::key(&mut app, b, 1, KeyEvent::plain(KeyCode::Named(Named::F(1))));
+    common::turn(&mut app, b, 1);
+    assert_ne!(common::field(1), filters, "the palette is another field");
+    common::compose_in(&mut app, b, (1, filters), true, "zz");
+    assert_eq!(app.palette_text(1), "", "the filter's commit reached the palette");
+    common::compose(&mut app, b, 1, true, "fr");
+    assert_eq!(app.palette_text(1), "fr");
+    (stub, app, rt)
+}
+
 fn a_folder_the_hub_cannot_read_shows_why_in_the_rows(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

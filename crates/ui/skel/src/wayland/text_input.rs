@@ -45,6 +45,8 @@ struct WinState {
     /// The rectangle the compositor holds (reset when focus is lost).
     sent_rect: Option<[i32; 4]>,
     surrounding: Option<(String, i32, i32)>,
+    /// How many times the host turned text input on: the number of its newest field.
+    enables: u32,
 }
 
 #[derive(Default)]
@@ -165,7 +167,8 @@ impl Inner {
         tev: TextEv,
     ) -> Record {
         let id = text.map_or(0, |t| self.store(t));
-        Record::new(kind(TextEv { id, ..tev }), window, 0)
+        let enable = self.wins.get(&window).map_or(0, |w| w.enables);
+        Record::new(kind(TextEv { id, enable, ..tev }), window, 0)
     }
 
     fn clear_preedit(&mut self, window: u64, out: &mut Vec<Record>) {
@@ -199,6 +202,9 @@ impl TextInput {
             return Ok(false);
         }
         w.enabled = on;
+        if on {
+            w.enables = w.enables.wrapping_add(1);
+        }
         if i.entered != Some(window) {
             return Ok(false);
         }
@@ -215,6 +221,11 @@ impl TextInput {
             i.commit();
         }
         Ok(true)
+    }
+
+    /// The number of window WINDOW's newest field (0: none yet).
+    pub fn enables(&self, window: u64) -> u32 {
+        lock(&self.inner).wins.get(&window).map_or(0, |w| w.enables)
     }
 
     /// The cursor rectangle (logical pixels in the window); sent only when it changed.

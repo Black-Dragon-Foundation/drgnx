@@ -59,6 +59,8 @@ struct Asked {
     named: u32,
     /// What the app told the input method, in order.
     told: Vec<Told>,
+    /// Each window's number of fields that were turned on, as the shell counts them.
+    fields: std::collections::BTreeMap<u64, u32>,
 }
 
 thread_local! {
@@ -87,8 +89,13 @@ impl Desktop for Recording {
         })
     }
 
-    fn text_input(&mut self, window: u64, on: bool) {
-        ASKED.with_borrow_mut(|r| r.told.push(Told::On(window, on)));
+    fn text_input(&mut self, window: u64, on: bool) -> u32 {
+        ASKED.with_borrow_mut(|r| {
+            r.told.push(Told::On(window, on));
+            let fields = r.fields.entry(window).or_default();
+            *fields += u32::from(on);
+            *fields
+        })
     }
 
     fn text_surrounding(&mut self, window: u64, text: &str, cause: Cause) {
@@ -103,6 +110,17 @@ impl Desktop for Recording {
 /// An input method's TEXT in window ID, a preedit or (COMMIT) a commit, in through `App::step` as the shell's record;
 /// then the turn.
 pub fn compose(app: &mut App, b: &saman::Blocking, id: u64, commit: bool, text: &str) {
+    compose_in(app, b, (id, field(id)), commit, text);
+}
+
+/// The number of window ID's newest field.
+pub fn field(id: u64) -> u32 {
+    ASKED.with_borrow(|r| r.fields.get(&id).copied().unwrap_or(0))
+}
+
+/// [`compose`] for window and field number AT: a record that the shell posted under that field.
+pub fn compose_in(app: &mut App, b: &saman::Blocking, at: (u64, u32), commit: bool, text: &str) {
+    let (id, enable) = at;
     let named = ASKED.with_borrow_mut(|r| {
         r.named += 1;
         r.composed.push((r.named, text.to_owned()));
@@ -111,6 +129,7 @@ pub fn compose(app: &mut App, b: &saman::Blocking, id: u64, commit: bool, text: 
     let ev = TextEv {
         id: named,
         len: u32::try_from(text.len()).expect("a short text"),
+        enable,
         ..TextEv::default()
     };
     let event = if commit {
@@ -153,6 +172,7 @@ pub fn delete_surrounding(app: &mut App, b: &saman::Blocking, id: u64, before: u
     let ev = TextEv {
         before,
         after,
+        enable: field(id),
         ..TextEv::default()
     };
     app.step(Record::new(ShellEvent::DeleteSurrounding(ev), id, 0))

@@ -342,6 +342,31 @@ mod text_input {
         rec.wait_log(b, "text_input.commit", 3);
     }
 
+    /// A record carries the number of its field: the number that the field's `enable` returned.
+    #[test]
+    fn a_record_carries_the_number_of_its_fields_enable() {
+        saman::entry(|b| {
+            let (rec, mut shell, surface) = focused(b);
+            assert_eq!(shell.text_input_enable(surface, true).unwrap(), 1);
+            assert_eq!(shell.text_input_enable(surface, false).unwrap(), 1);
+            assert_eq!(shell.text_input_enable(surface, true).unwrap(), 2);
+            rec.wait_log(b, "text_input.commit", 3);
+            rec.ok(b, r#"{"cmd":"text_input","commit":"x"}"#);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut numbers = Vec::new();
+            while numbers.is_empty() && Instant::now() < deadline {
+                readable_within(shell.wake_fd(), 100);
+                while let Some(ev) = shell.next_event().unwrap() {
+                    if let ShellEvent::CommitText(t) = ev.event {
+                        numbers.push(t.enable);
+                    }
+                }
+            }
+            assert_eq!(numbers, [2]);
+        })
+        .unwrap();
+    }
+
     /// The input method's answer crosses a new surrounding text on its way: it is applied, once.
     #[test]
     fn a_commit_that_crosses_a_new_text_arrives_once() {

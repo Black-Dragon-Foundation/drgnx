@@ -431,7 +431,9 @@ pub trait ShellBackend {
     fn drag_cancel(&mut self) -> ShellResult;
 
     /// Text input for `window` on or off; the state survives the window losing and regaining text-input focus.
-    fn text_input_enable(&mut self, window: WindowId, on: bool) -> ShellResult;
+    /// Returns the number of the window's newest field: it grows each time the host turns text input on, and the records
+    /// of that field carry it ([`crate::event::TextEv::enable`]).
+    fn text_input_enable(&mut self, window: WindowId, on: bool) -> ShellResult<u32>;
     /// The cursor rectangle in the window (logical pixels); sent to the input method only when it changed.
     fn text_input_cursor(
         &mut self,

@@ -224,10 +224,14 @@ impl Desktop for ShellDesk<'_> {
         String::from_utf8(text).ok()
     }
 
-    fn text_input(&mut self, window: u64, on: bool) {
-        if let Err(e) = self.shell.backend().text_input_enable(window, on) {
-            tracing::debug!("the window {window} has no input method: {e:?}");
-        }
+    fn text_input(&mut self, window: u64, on: bool) -> u32 {
+        self.shell
+            .backend()
+            .text_input_enable(window, on)
+            .unwrap_or_else(|e| {
+                tracing::debug!("the window {window} has no input method: {e:?}");
+                0
+            })
     }
 
     fn text_surrounding(&mut self, window: u64, text: &str, cause: skel::ime::Cause) {

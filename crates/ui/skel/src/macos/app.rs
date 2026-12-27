@@ -1278,8 +1278,9 @@ impl ShellBackend for MacShell {
         Ok(())
     }
 
-    fn text_input_enable(&mut self, window: WindowId, _on: bool) -> ShellResult {
-        self.win(window).map(drop)
+    fn text_input_enable(&mut self, window: WindowId, _on: bool) -> ShellResult<u32> {
+        // no field has a number here: the system's input context ends a composition with its field
+        self.win(window).map(|_| 0)
     }
 
     fn text_input_cursor(

@@ -14,7 +14,7 @@ pub trait Desktop {
     /// The text that the shell names ID (a preedit or a commit of an input method), taken once; none when it has none.
     fn text(&mut self, id: u32) -> Option<String>;
     /// Let an input method compose in window WINDOW (ON), or not.
-    fn text_input(&mut self, window: u64, on: bool);
+    fn text_input(&mut self, window: u64, on: bool) -> u32;
     /// The text of the field that has window WINDOW's text input, and who changed it; the cursor is at its end. It is
     /// never logged.
     fn text_surrounding(&mut self, window: u64, text: &str, cause: skel::ime::Cause);

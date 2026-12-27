@@ -592,9 +592,10 @@ impl ShellBackend for WaylandShell {
         self.abandon_impl()
     }
 
-    fn text_input_enable(&mut self, w: WindowId, on: bool) -> ShellResult {
+    fn text_input_enable(&mut self, w: WindowId, on: bool) -> ShellResult<u32> {
         self.live()?;
-        self.text_input_flush(self.main.surfaces.contains_key(&w), |t| t.enable(w, on))
+        self.text_input_flush(self.main.surfaces.contains_key(&w), |t| t.enable(w, on))?;
+        Ok(self.text_input.enables(w))
     }
 
     fn text_input_cursor(&mut self, w: WindowId, x: i32, y: i32, cw: i32, ch: i32) -> ShellResult {
