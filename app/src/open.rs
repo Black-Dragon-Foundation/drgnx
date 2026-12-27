@@ -252,7 +252,8 @@ impl App {
     /// Window WINDOW waits for its open no more (`open.cancel`).
     pub(crate) fn cancel_open(&mut self, window: u64) -> Changed {
         if self.opens.newest.remove(&window).is_none() {
-            return Changed::Nothing;
+            let nothing = villa::Error::not_found("This window opens nothing now.");
+            return self.command_failed_in(window, "open.cancel", &nothing);
         }
         self.opens.quiet.remove(&window);
         let was = self.opens.take_out(window);

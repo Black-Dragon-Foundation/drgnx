@@ -16,7 +16,7 @@ end
 -- A recent project that this window opens now: its row says so, with "Cancel" where the key was. Enter on it cancels,
 -- as the row offers; the focus stays on it (`mynd` moves the focus of a rebuilt arm to its new rows).
 local function waiting_row(ui, r)
-  ui.list_row({ press = "open.cancel", width = "fill", label = r.name, autofocus = true }, function(ui)
+  ui.list_row({ press = "open.cancel", width = "fill", label = ui.field(r, "name"), autofocus = true }, function(ui)
     ui.icon("folder", { colour = "subtle", width = 14 })
     ui.text(function() return r.name end, { style = "name" })
     ui.text("Opening\u{2026}", { style = "small", width = "fill" })
