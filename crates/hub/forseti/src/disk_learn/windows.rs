@@ -256,7 +256,9 @@ mod tests {
         let mut paused = vec![Full; 8];
         paused.push(Paused);
         paused.extend([Full; 8]);
-        assert_eq!(starts(&[job(1, &[of(&paused), calm])], 15, 15), 0);
+        let paused = [job(1, &[of(&paused), calm])];
+        assert_eq!(starts(&paused, 15, 15), 0);
+        assert_eq!(starts(&paused, 12, 15), 0, "eight before, eight after");
     }
 
     // [D] two jobs in the same minutes carry the machine's windows once; one that ended in a minute knows its first ones only;
