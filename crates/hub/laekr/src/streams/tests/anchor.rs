@@ -1563,9 +1563,6 @@ struct Model {
     /// Typed pieces that are in the text of this branch or of an earlier one: a journal's typing goes to the branch of
     /// its `Base`, and a `Base` that the hub reads after a switch is of the new branch.
     either: String,
-    /// The pieces that a window from before a switch typed after it: the event before them is in the other branch, so
-    /// the hub can hold them in the journal, to wait for it, in no stream and no row yet.
-    over_switch: String,
     /// Something was done in the project since the last check.
     touched: bool,
     /// A save that no intake has seen: a change from outside now can leave the hub unsure.
@@ -1616,7 +1613,6 @@ impl Model {
             fresh_branch: false,
             branch: 0,
             either: String::new(),
-            over_switch: String::new(),
             touched: true,
             pending: false,
             outside: String::new(),
@@ -1672,10 +1668,7 @@ impl Model {
         self.p.type_text(b, &mut r, &c);
         match r.branch == self.branch {
             true => self.unsaved.push_str(&c),
-            false => {
-                self.either.push_str(&c);
-                self.over_switch.push_str(&c);
-            }
+            false => self.either.push_str(&c),
         }
         self.runs[i] = r;
         self.typed.push_str(&c);
@@ -1889,10 +1882,10 @@ impl Model {
                 }
             }
         }
-        let mut events = Vec::new();
+        let mut trunks = Vec::new();
         for s in &self.trunks {
             let s = *s;
-            events.extend(
+            trunks.push(
                 self.p
                     .svc
                     .call(move |b, st| st.events(b, s, None, &Version::default()))
@@ -1904,64 +1897,97 @@ impl Model {
         let rows = self.p.rows().await;
         let quarantined = rows.iter().filter_map(|r| match &r.why {
             BadWhy::Unanchored { event } | BadWhy::Clash { event } => Some(event),
+            BadWhy::MissingParent { event, .. } => event.as_ref(),
             _ => None,
         });
-        let quarantined: Vec<&Event> = quarantined.collect();
-        // the disk can be the author of typing for a time, when a file that holds it is found before the typing is
-        // placed: the text that the save takes back again, and that of typing that found no place
-        let mut not_live = String::new();
-        for e in &events {
-            if let Op::Delete { text, .. } = &e.op {
-                not_live.push_str(text);
-            }
-        }
-        for e in &quarantined {
-            if let Op::Insert { text, .. } = &e.op {
-                not_live.push_str(text);
-            }
-        }
+        let waiting = self.waiting().await;
+        // each typed piece is in a stream, in a row, or waits in the journal
         let mut held = String::new();
-        for e in events.iter().chain(quarantined.iter().copied()) {
+        for e in trunks.iter().flatten().chain(quarantined).chain(&waiting) {
             if let Op::Insert { text, .. } | Op::Delete { text, .. } = &e.op {
                 held.push_str(text);
             }
         }
-        for e in &events {
-            let Op::Insert { text, .. } = &e.op else {
-                continue;
+        for events in &trunks {
+            // what the windows placed in this stream, what the disk put in, and what the disk or a save took out again
+            let (mut placed, mut disks, mut taken_back) =
+                (String::new(), String::new(), String::new());
+            for e in events {
+                let (Op::Insert { text, .. } | Op::Delete { text, .. }) = &e.op else {
+                    continue;
+                };
+                let insert = matches!(e.op, Op::Insert { .. });
+                let writer = e.id.writer;
+                let by = self
+                    .p
+                    .svc
+                    .call(move |_, st| st.writer_of(writer))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                // the hub's writer for what it finds on the disk is no agent: it is the author of what came from outside
+                let disk = crate::streams::sessions::is_disk_base(&by);
+                // the tool of the model's `Remade` acts writes what the file holds, whoever made that text: the new
+                // document is that tool's, as a file that git makes again is git's
+                let tool = by.name == "outside:test";
+                let agent =
+                    !disk && !tool && matches!(by.kind, WriterKind::Agent | WriterKind::Outside);
+                match insert {
+                    true if disk => disks.push_str(text),
+                    true if by.kind == WriterKind::Person => placed.push_str(text),
+                    false if disk || by.name.ends_with("save") => taken_back.push_str(text),
+                    _ => {}
+                }
+                let theirs =
+                    |c: char| c != '\n' && (self.typed.contains(c) || self.outside.contains(c));
+                if insert && agent && text.chars().any(theirs) {
+                    return Err(format!(
+                        "an agent is the author of {text:?}, which it did not make; writer {:?}; all events: {events:?}; rows: {rows:?}",
+                        by.name
+                    ));
+                }
+            }
+            // the disk is the author of typed text only until the window's own event of it is in the stream
+            let stays = |c: char| {
+                c != '\n' && self.typed.contains(c) && placed.contains(c) && !taken_back.contains(c)
             };
-            let writer = e.id.writer;
-            let by = self
-                .p
-                .svc
-                .call(move |_, st| st.writer_of(writer))
-                .await
-                .unwrap();
-            // the hub's writer for what it finds on the disk is no agent: it is the author of what came from outside
-            let disk = by
-                .as_ref()
-                .is_some_and(crate::streams::sessions::is_disk_base);
-            // the tool of the model's `Remade` acts writes what the file holds, whoever made that text: the new document
-            // is that tool's, as a file that git makes again is git's
-            let tool = by.as_ref().is_some_and(|w| w.name == "outside:test");
-            let name = by.as_ref().map(|w| w.name.clone()).unwrap_or_default();
-            let agent = !tool
-                && by.is_some_and(|w| matches!(w.kind, WriterKind::Agent | WriterKind::Outside));
-            let theirs = |c: char| {
-                let typed = self.typed.contains(c) && !(disk && not_live.contains(c));
-                c != '\n' && (typed || (!disk && self.outside.contains(c)))
-            };
-            if agent && text.chars().any(theirs) {
+            if let Some(c) = disks.chars().find(|c| stays(*c)) {
                 return Err(format!(
-                    "an agent is the author of {text:?}, which it did not make; writer {name:?} {writer:?}; all events: {events:?}; rows: {rows:?}"
+                    "the disk stays the author of {c:?}, which the window placed; all events: {events:?}; rows: {rows:?}"
                 ));
             }
         }
-        let gone = |c: char| !held.contains(c) && !self.over_switch.contains(c);
-        match self.typed.chars().find(|c| gone(*c)) {
-            Some(c) => Err(format!("the typed piece {c:?} is lost")),
+        match self.typed.chars().find(|c| !held.contains(*c)) {
+            Some(c) => Err(format!("the typed piece {c:?} is lost; rows: {rows:?}")),
             None => Ok(()),
         }
+    }
+
+    /// The events of the journal that the hub has not passed and that wait: a parent of each is not in the stream of the
+    /// `Base` before it.
+    async fn waiting(&self) -> Vec<Event> {
+        let (root, doc) = (self.p.root.clone(), self.p.doc());
+        self.p
+            .svc
+            .call(move |b, st| {
+                let from = st.journal_pos(&root, doc)?.unwrap_or_default();
+                let read = skra::Journal::read_checked(b, &root, doc, from)?;
+                let bases = st.journal_bases(&root, doc)?;
+                let mut out = Vec::new();
+                for (ev, at) in read.events.into_iter().zip(read.at) {
+                    let Some(base) = bases.iter().rev().find(|r| (r.segment, r.offset) < at) else {
+                        continue;
+                    };
+                    let has = st.events(b, base.stream, None, &Version::default())?;
+                    if ev.parents.0.iter().any(|p| !has.iter().any(|e| e.id == *p)) {
+                        out.push(ev);
+                    }
+                }
+                Ok::<_, villa::Error>(out)
+            })
+            .await
+            .unwrap()
+            .unwrap()
     }
 }
 
@@ -2165,6 +2191,15 @@ async fn model(steps: &[Step], b: &saman::Blocking) -> Result<(), String> {
             }
         }
     }
+    // what still waits for a parent comes out: a test sets the bound, so that it is in a row, with its text
+    for m in &mut both {
+        m.p.svc.set_hold(100, std::time::Duration::ZERO);
+        m.p.intake().await;
+        let left = m.waiting().await;
+        if !left.is_empty() {
+            return Err(format!("still waits at the end of {steps:?}: {left:?}"));
+        }
+    }
     // a mark has an end by a save
     for (i, m) in both.iter_mut().enumerate() {
         m.runs.clear();
@@ -2252,7 +2287,7 @@ case!(the_orders_that_failed_give_a_right_text, b, {
         &[On(0, Type(0)), On(0, Save(0)), On(0, RemadeSame)],
         // typing in a window from before the checkout went to another branch
         &[On(1, SessionWrite), On(0, Branch), On(0, Type(0))],
-        // and a later one, on typing that the other branch holds: it waits for that
+        // and a later one, on typing that the other branch holds: it waits in the journal for that
         &[
             On(0, SessionWrite),
             On(1, Type(0)),
