@@ -47,6 +47,26 @@ pub fn repos(b: &saman::Blocking, records: &Path) -> Option<Vec<PathBuf>> {
     Some(out)
 }
 
+/// The linked worktrees of the repository at REPO, as its `.git/worktrees` lists them, wherever they lie. None for a
+/// folder that is no main checkout.
+pub fn worktrees(b: &saman::Blocking, repo: &Path) -> Vec<PathBuf> {
+    let Ok(listed) = eitri::fs::read_dir(b, repo.join(".git/worktrees")) else {
+        return Vec::new();
+    };
+    listed
+        .flatten()
+        .filter_map(|entry| {
+            let text = eitri::fs::read_to_string(b, entry.path().join("gitdir")).ok()?;
+            // the path of the worktree's `.git` file, absolute or relative to this entry
+            entry
+                .path()
+                .join(text.trim())
+                .parent()
+                .map(Path::to_path_buf)
+        })
+        .collect()
+}
+
 /// Whether FOLDER, which the mirrors name, is certainly the records' folder, which holds the repositories REPOS: one
 /// with repositories directly below it, or one repository that lies in no other. Any other folder with mirrors (notes
 /// beside the org, a repository's own `docs/`) does not say which file a path of the whole org means.

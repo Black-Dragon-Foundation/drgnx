@@ -667,9 +667,12 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
 - **The judgement errs on the side of the list.** A path is asked as written and without each `:`, `@` or `#` suffix
   (`norn::checkout::forms`), for every record. A pattern is asked by its folder, and stays out when the list names
   anything below it (`checkout::pattern_folder`, `DenyList::names_below`). A path of the whole org also stays out when
-  an entry of the list, wherever it lies, ends as the path does (`DenyList::names_ending`): no walk of the disk finds
-  every nested repository and linked worktree. The mirrors' folder is taken as the records' folder only when it is
-  certain (`records_folder::certain`): a repository lies directly below it, or it is one that lies in no other.
+  an entry of the list at or below the records' folder ends as the path does (`DenyList::names_ending`): no walk of the
+  disk finds every nested repository. The linked worktrees of the repositories are read from their `.git/worktrees`
+  (`records_folder::worktrees`) and judged wherever they lie. Limit: a worktree that no repository directly below the
+  records' folder lists (one of a nested repository, or of a repository elsewhere) is judged only where the entry is
+  below that folder. The mirrors' folder is taken as the records' folder only when it is certain
+  (`records_folder::certain`): a repository lies directly below it, or it is one that lies in no other.
 - **Authority.** `rule` (the user's own words are in `source.words`), `fact`, or `observation`. A capture writes only
   observations, as candidates. A rule is rewritten, forgotten or replaced by the user or the hub only.
 - **Writes.** `write::memory::write` checks the name, the secrets (`runstav::secrets::looks_like_secret`) and the

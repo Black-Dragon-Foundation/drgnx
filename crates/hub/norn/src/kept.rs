@@ -11,7 +11,7 @@
 //! and `data.owned` (a task). A relative path lies under the main checkout of the record's own project, so a removed
 //! worktree changes nothing. A record of the hub itself (one for the whole org) has no project: its relative path lies
 //! below the records' folder, and it is judged under every file that it can mean there ([`crate::records_folder`]); it
-//! also stays out when the list names a file that ends as it does, wherever that lies, because not every checkout is
+//! also stays out when the list names, below that folder, a file that ends as it does, because not every checkout is
 //! found. A `~/…` path lies below HOME. A record whose path has no such place, or whose records' folder is not certain,
 //! is kept out, and the answer says that of it. A path is judged as written and without a line, commit or section
 //! suffix ([`crate::checkout::forms`]), a pattern by every file it can mean below its folder, and each under every name
@@ -524,8 +524,9 @@ fn under(path: &Path, root: Option<&str>, hub: bool) -> Tied {
     }
 }
 
-/// The records' folders, each with the repositories directly below it (none when the folder cannot be read) and
-/// whether it is certainly the records' folder.
+/// The records' folders, each with the checkouts below which a path of it is judged (the repositories directly below
+/// it and the linked worktrees of all of them; none when the folder cannot be read) and whether it is certainly the
+/// records' folder.
 type Folders = Vec<(PathBuf, Option<Vec<PathBuf>>, bool)>;
 
 /// The judgement of the ties of one call, on a blocking thread.
@@ -577,40 +578,23 @@ impl Judged {
     }
 
     /// REL, relative to the records' folder: denied when any file that it can mean is, or when the list names a file
-    /// that ends as REL does.
+    /// below a certain records' folder that ends as REL does.
     fn below(&mut self, b: &saman::Blocking, rel: &Path) -> Option<Why> {
-        let named = crate::checkout::forms(rel).iter().any(|form| {
-            match crate::checkout::pattern_folder(form) {
-                Some(prefix) => self.list.names_within(&prefix),
-                None => self.list.names_ending(form),
-            }
-        });
-        if named {
-            return Some(Why::Denied);
-        }
         let records = &self.records;
         let folders = self
             .folders
-            .get_or_insert_with(|| {
-                records
-                    .iter()
-                    .map(|r| {
-                        let repos = records_folder::repos(b, r);
-                        let certain = repos
-                            .as_deref()
-                            .is_some_and(|repos| records_folder::certain(b, r, repos));
-                        (r.clone(), repos, certain)
-                    })
-                    .collect()
-            })
+            .get_or_insert_with(|| records.iter().map(|r| listed(b, r)).collect())
             .clone();
         // no folder that certainly holds the records, or one that cannot be listed: what the path means is not known
         let known = folders.iter().any(|(_, _, certain)| *certain)
-            && folders.iter().all(|(_, repos, _)| repos.is_some());
+            && folders.iter().all(|(_, checkouts, _)| checkouts.is_some());
         let out = (!known).then_some(Why::NoPlace);
-        for (folder, repos, _) in &folders {
-            let repos = repos.as_deref().unwrap_or_default();
-            let Some(files) = records_folder::meanings(folder, repos, rel) else {
+        for (folder, checkouts, certain) in &folders {
+            if *certain && self.named(b, folder, rel) {
+                return Some(Why::Denied);
+            }
+            let checkouts = checkouts.as_deref().unwrap_or_default();
+            let Some(files) = records_folder::meanings(folder, checkouts, rel) else {
                 return Some(Why::NoPlace);
             };
             for (base, file) in files {
@@ -620,6 +604,17 @@ impl Judged {
             }
         }
         out
+    }
+
+    /// Whether the list names, at or below the records' folder FOLDER, a file that REL can end.
+    fn named(&self, b: &saman::Blocking, folder: &Path, rel: &Path) -> bool {
+        let folder = crate::deny::resolve(b, folder).unwrap_or_else(|| folder.to_owned());
+        crate::checkout::forms(rel)
+            .iter()
+            .any(|form| match crate::checkout::pattern_folder(form) {
+                Some(prefix) => self.list.names_within(&folder, &prefix),
+                None => self.list.names_ending(&folder, form),
+            })
     }
 
     /// Whether the list keeps the file PATH from agents, under any name it can mean: as written and without a suffix
@@ -643,6 +638,23 @@ impl Judged {
                         .is_some_and(|folder| denies(&folder, true))
             })
     }
+}
+
+/// The records' folder FOLDER as [`Folders`] holds it.
+fn listed(b: &saman::Blocking, folder: &Path) -> (PathBuf, Option<Vec<PathBuf>>, bool) {
+    let repos = records_folder::repos(b, folder);
+    let certain = repos
+        .as_deref()
+        .is_some_and(|repos| records_folder::certain(b, folder, repos));
+    let checkouts = repos.map(|mut all| {
+        let linked: Vec<PathBuf> = std::iter::once(folder)
+            .chain(all.iter().map(PathBuf::as_path))
+            .flat_map(|repo| records_folder::worktrees(b, repo))
+            .collect();
+        all.extend(linked);
+        all
+    });
+    (folder.to_owned(), checkouts, certain)
 }
 
 /// The judgement of one answer from DB, with LIST.

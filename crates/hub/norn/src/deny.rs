@@ -971,24 +971,27 @@ impl DenyList {
         denied("personal notes (under ~/org)", Tier::Soft)
     }
 
-    /// Whether a user entry, wherever it lies, names a file that ends with the relative path REL, or a folder that holds
-    /// such a file: the file of an org-wide record can lie in a nested repository, a linked worktree or a folder that no
-    /// mirror tells of, and no walk of the disk finds them all.
-    pub(crate) fn names_ending(&self, rel: &Path) -> bool {
-        let rel = fold(rel);
+    /// Whether a user entry at or below FOLDER, resolved, names a file that ends with the relative path REL, or a folder
+    /// that holds such a file: a file of an org-wide record can lie in a nested repository or a worktree below the records'
+    /// folder, and no walk of the disk finds them all. An entry elsewhere means no file of that folder.
+    pub(crate) fn names_ending(&self, folder: &Path, rel: &Path) -> bool {
+        let (folder, rel) = (fold(folder), fold(rel));
         let parts: Vec<Component<'_>> = rel.components().collect();
         if !parts.iter().all(|c| matches!(c, Component::Normal(_))) {
             return false;
         }
         self.user.iter().any(|entry| {
             let e = fold(&entry.path);
+            let Ok(below) = e.strip_prefix(&*folder) else {
+                return false;
+            };
             (1..=parts.len()).any(|k| {
                 let head: PathBuf = parts[..k - 1].iter().collect();
                 let last = parts[k - 1].as_os_str();
                 match entry.kind {
-                    EntryKind::File | EntryKind::Folder => e.ends_with(head.join(last)),
+                    EntryKind::File | EntryKind::Folder => below.ends_with(head.join(last)),
                     EntryKind::Glob => {
-                        let (Some(dir), Some(pattern)) = (e.parent(), e.file_name()) else {
+                        let (Some(dir), Some(pattern)) = (below.parent(), below.file_name()) else {
                             return false;
                         };
                         let pattern = pattern.to_string_lossy();
@@ -1002,14 +1005,18 @@ impl DenyList {
         })
     }
 
-    /// Whether a user entry, wherever it lies, names something at or below a folder of the relative path PREFIX.
-    pub(crate) fn names_within(&self, prefix: &Path) -> bool {
-        let prefix = fold(prefix);
+    /// Whether a user entry at or below FOLDER, resolved, names something at or below a folder of the relative path
+    /// PREFIX.
+    pub(crate) fn names_within(&self, folder: &Path, prefix: &Path) -> bool {
+        let (folder, prefix) = (fold(folder), fold(prefix));
         let parts: Vec<Component<'_>> = prefix.components().collect();
         !parts.is_empty()
             && self.user.iter().any(|entry| {
                 let e = fold(entry.zone());
-                let named: Vec<Component<'_>> = e.components().collect();
+                let Ok(below) = e.strip_prefix(&*folder) else {
+                    return false;
+                };
+                let named: Vec<Component<'_>> = below.components().collect();
                 named.windows(parts.len()).any(|w| w == parts)
             })
     }

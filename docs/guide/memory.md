@@ -106,8 +106,9 @@ The list is asked in the widest way that the path allows:
 - A line, a commit or a section after a name (`notes.md:12`, `notes.md@abc1234`, `notes.md#Results`) does not change
   which file is meant.
 - A pattern (`docs/**/*.md`) stays out when the list names anything below the folder before its first wildcard.
-- A record for the whole org also stays out when the list names a file or folder that ends as its path does, wherever
-  that is (a nested repository, a linked worktree).
+- A record for the whole org also stays out when the list names a file or folder below the folder of your records that
+  ends as its path does (in a nested repository, or a worktree). An entry elsewhere on your disk does not count. A linked
+  worktree of one of your repositories counts wherever it is.
 
 A record stays out when a file that it names has no such place: a path with `..`, a variable or another user's folder
 (`$X/…`, `~name/…`), or a record for the whole org while the folder of your records is not certain. That folder is known
