@@ -300,6 +300,41 @@ fn a_folder_that_is_removed_and_made_again_is_watched_again(b) {
     (stub, app, rt)
 }
 
+fn a_read_that_the_file_keeps_changing_under_ends_with_a_reason(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    for _ in 0..10 {
+        app.conflict_a_read(&file);
+    }
+    common::draw(&mut app, b, 1);
+    assert_eq!(app.pane_state(&file), Some("failed"));
+    assert!(
+        app.window_text(1).contains("The file changes too fast to be read."),
+        "{}",
+        app.window_text(1)
+    );
+    (stub, app, rt)
+}
+
+fn a_file_that_changes_all_the_time_is_read_a_few_times_only(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"0\n", false));
+    read_done(b, &rt, &mut app, &file);
+    let before = app.pane_reads();
+    for i in 1..=20 {
+        eitri::fs::write_in_place(b, &file, format!("{i}\n").as_bytes()).unwrap();
+        // each write is heard before the next one is made
+        rt.drive(stund::timeout(std::time::Duration::from_secs(10), woken(&app)))
+            .expect("the write was not heard");
+        app.poll_hub_told(b).unwrap();
+    }
+    assert!(app.pane_reads() - before <= 6, "{} reads", app.pane_reads() - before);
+    rows_are(b, &rt, &mut app, &["20"]);
+    (stub, app, rt)
+}
+
 }
 
 /// Turn the app until its window's rows are WANT.

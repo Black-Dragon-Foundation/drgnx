@@ -9,6 +9,8 @@
 //!   wait) before and after every read: the kernel queues the event inside the writer's `write(2)`, so a read that
 //!   starts after the write returns sees it. Elsewhere the file's length and
 //!   modification time are compared with the ones at open. The original is then stale and every read is a `Conflict`.
+//!   A view of a file that only reads ([`Original::open_growing`]) is not stale when the file is only longer: a log
+//!   grows all the time, and the bytes up to the length at open are shown.
 //! - **Save over its own mapping:** a save writes a temporary file and renames it; the mapping keeps the old inode.
 //!
 //! The file is opened through eitri (a link in the path is refused); the map is `memmap2`'s.
@@ -179,11 +181,20 @@ pub struct Original {
     watch: Watch,
     stale: AtomicBool,
     path: PathBuf,
-    /// Held for the stat comparison where there is no inotify.
-    _file: File,
+    /// For the file's length now, and for the stat comparison where there is no inotify.
+    file: File,
+    /// A longer file is not a changed one.
+    grows: bool,
 }
 
 impl Original {
+    /// [`Original::open`] for a view that only reads: what is added to the file later is accepted.
+    pub fn open_growing(b: &saman::Blocking, path: &Path) -> villa::Result<Original> {
+        let mut orig = Original::open(b, path)?;
+        orig.grows = true;
+        Ok(orig)
+    }
+
     /// Maps the regular file at the absolute path `path`.
     pub fn open(b: &saman::Blocking, path: &Path) -> villa::Result<Original> {
         install_guard()?;
@@ -225,7 +236,8 @@ impl Original {
             watch,
             stale: AtomicBool::new(false),
             path: path.into(),
-            _file: file,
+            file,
+            grows: false,
         })
     }
 
@@ -279,11 +291,20 @@ impl Original {
             }
             #[cfg(not(target_os = "linux"))]
             Watch::Stat { len, mtime } => self
-                ._file
+                .file
                 .metadata()
                 .map(|m| m.len() != *len || m.modified().ok() != *mtime)
                 .unwrap_or(true),
         };
+        if changed
+            && self.grows
+            && self
+                .file
+                .metadata()
+                .is_ok_and(|m| m.len() >= self.len as u64)
+        {
+            return false;
+        }
         if changed {
             self.stale.store(true, Ordering::Release);
         }

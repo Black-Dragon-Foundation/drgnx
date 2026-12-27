@@ -265,3 +265,37 @@ fn an_edit_near_the_screen_does_not_wait_for_the_index() {
     })
     .unwrap();
 }
+
+/// A view of a file that only reads accepts what is added to it; a shorter file is a changed one.
+#[test]
+fn a_view_of_a_file_that_grows_is_not_stale() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = sb.home().join("log");
+        eitri::fs::write(b, &path, "one\n").expect("write");
+        let view = Buffer::open_mapped_view(b, &path, &saman::Cancel::new()).expect("view");
+        let mut log = eitri::fs::append(b, &path, false).expect("open");
+        log.write_all(b"two\n").expect("append");
+        view.rope()
+            .check()
+            .expect("a longer file is not a changed one");
+        assert_eq!(text(&view), "one\n");
+        eitri::fs::write_in_place(b, &path, b"o").expect("cut");
+        assert!(view.rope().check().is_err(), "a shorter file");
+    })
+    .expect("entry");
+}
+
+/// A stopped indexing ends with an error.
+#[test]
+fn a_cancelled_indexing_ends() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = sb.home().join("big");
+        eitri::fs::write(b, &path, "line\n".repeat(100_000)).expect("write");
+        let stop = saman::Cancel::new();
+        stop.cancel();
+        assert!(Buffer::open_mapped_view(b, &path, &stop).is_err());
+    })
+    .expect("entry");
+}

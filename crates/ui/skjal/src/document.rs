@@ -347,8 +347,13 @@ impl Document {
 
     /// The document of the file `path`, read only and mapped from `real` (`path` with its links followed): for a file
     /// that is too large to read into memory.
-    pub fn view_file(b: &saman::Blocking, path: &Path, real: &Path) -> villa::Result<Document> {
-        let buffer = Buffer::open_mapped(b, real)?;
+    pub fn view_file(
+        b: &saman::Blocking,
+        path: &Path,
+        real: &Path,
+        stop: &saman::Cancel,
+    ) -> villa::Result<Document> {
+        let buffer = Buffer::open_mapped_view(b, real, stop)?;
         buffer.rope().check()?;
         Ok(Document::of_file(
             path,

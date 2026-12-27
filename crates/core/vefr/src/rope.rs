@@ -126,6 +126,11 @@ impl Rope {
 
     /// Indexes the rest of the original in parallel (rayon) and puts it after the indexed text and its edits.
     pub fn index_rest(&mut self) -> villa::Result<()> {
+        self.index_rest_until(&saman::Cancel::new())
+    }
+
+    /// [`Rope::index_rest`] that ends with an error soon after STOP is cancelled.
+    pub fn index_rest_until(&mut self, stop: &saman::Cancel) -> villa::Result<()> {
         use rayon::prelude::*;
         let Some(from) = self.pending.take() else {
             return Ok(());
@@ -143,17 +148,24 @@ impl Rope {
             ranges.push(s..e);
             s = e;
         }
-        let rest: Vec<Item> = ranges
+        let rest: Option<Vec<Item>> = ranges
             .into_par_iter()
             .map(|r| {
+                if stop.is_cancelled() {
+                    return None;
+                }
                 let item = Item {
                     sum: Sum::of(orig.slice_unchecked(r.clone())),
                     entry: Entry::Mapped(r.start as u64),
                 };
                 orig.release(r);
-                item
+                Some(item)
             })
             .collect();
+        let Some(rest) = rest else {
+            self.pending = Some(from);
+            return Err(villa::Error::unavailable("The indexing was stopped."));
+        };
         let mut items = self.tree.items();
         items.extend(rest);
         self.tree = Tree::from_items(items);
@@ -163,8 +175,13 @@ impl Rope {
 
     /// A whole mapped original, indexed (first paint + the rest).
     pub fn from_original(orig: Arc<Original>) -> villa::Result<Rope> {
+        Rope::from_original_until(orig, &saman::Cancel::new())
+    }
+
+    /// [`Rope::from_original`] that STOP ends.
+    pub fn from_original_until(orig: Arc<Original>, stop: &saman::Cancel) -> villa::Result<Rope> {
         let mut r = Rope::first_paint(orig, 0)?;
-        r.index_rest()?;
+        r.index_rest_until(stop)?;
         Ok(r)
     }
 

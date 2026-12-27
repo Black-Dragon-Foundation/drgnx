@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc;
+use std::time::Duration;
 
 use mynd::view::ViewModel;
 use skald::registry::Grammars;
@@ -38,6 +39,12 @@ const HUGE: u64 = 64 * 1024 * 1024;
 
 /// How much of a file is read at a time: a read stops between two parts when its tab is closed.
 const PART: usize = 1024 * 1024;
+
+/// The least time from the start of one read of a file to the start of the next.
+const GAP: Duration = Duration::from_millis(500);
+
+/// How many times a read is made again when the file changed under it and no watch said so.
+const TRIES: u8 = 3;
 
 /// How many lines the start of a huge file has.
 const HEAD_ROWS: u32 = 2_000;
@@ -69,6 +76,10 @@ struct File {
     watches: Vec<eitri::watch::Watch>,
     /// Ends the read that runs, when no tab shows the file any more.
     stop: saman::Cancel,
+    /// When the last read started (or will start).
+    read_at: Option<stund::Instant>,
+    /// The reads in a row that ended because the file changed under them.
+    tries: u8,
 }
 
 impl File {
@@ -80,6 +91,8 @@ impl File {
             gone: false,
             watches: Vec::new(),
             stop: saman::Cancel::new(),
+            read_at: None,
+            tries: 0,
         }
     }
 }
@@ -232,7 +245,7 @@ fn read_file(
     if first && let Ok(start) = skjal::Document::view_head(b, path, &real, HEAD_ROWS) {
         answer_head(start);
     }
-    skjal::Document::view_file(b, path, &real)
+    skjal::Document::view_file(b, path, &real, stop)
 }
 
 /// The watches that run CHANGED when the file at PATH changes, is made, moved over or removed. The folder is watched
@@ -629,8 +642,20 @@ impl App {
         file.again = false;
         let first = matches!(file.shows, Shows::Nothing);
         let (stop, huge) = (file.stop.clone(), self.panes.huge);
+        let wait = file
+            .read_at
+            .map_or(Duration::ZERO, |t| GAP.saturating_sub(t.elapsed()));
+        file.read_at = stund::Instant::now().checked_add(wait);
         let (tx, post, at) = (self.panes.tx.clone(), self.post.clone(), path.clone());
         let started = saman::spawn_thread("app:open-file", move |b| {
+            if !wait.is_zero() {
+                // a file that changes all the time (a log) is read once in a GAP. No event says that its writer is
+                // done, so this is a one-time wait, on the reading thread
+                stund::sleep_blocking(wait);
+                if stop.is_cancelled() {
+                    return;
+                }
+            }
             let tell = {
                 let (tx, post, at) = (tx.clone(), post.clone(), at.clone());
                 move || {
@@ -757,13 +782,16 @@ impl App {
         if !head {
             file.reading = None;
         }
-        let again = !head && std::mem::take(&mut file.again);
+        let mut again = !head && std::mem::take(&mut file.again);
         let (old, was_gone) = match file.shows {
             Shows::Text(id) => (Some(id), file.gone),
             _ => (None, false),
         };
         match doc {
             Ok(doc) => {
+                if let Some(file) = self.panes.files.get_mut(&path) {
+                    file.tries = 0;
+                }
                 let size = doc.buffer().len_bytes();
                 let docs = self.docs.documents();
                 let (id, cut) = match old {
@@ -791,8 +819,18 @@ impl App {
                     self.say_no_colours(&path, id);
                 }
             }
-            // the file changed under the read: its watch says so, and it is read again
-            Err(e) if e.kind() == villa::Kind::Conflict => {}
+            // the file changed under the read: when no watch said so, it is read again, a few times
+            Err(e) if e.kind() == villa::Kind::Conflict => {
+                if !again && !self.try_again(&path) {
+                    let why = "The file changes too fast to be read.".to_owned();
+                    match old {
+                        Some(_) => self.file_notice(&path, "failed", Some(why)),
+                        None => self.set_file(&path, Shows::Why(why), false),
+                    }
+                } else {
+                    again = true;
+                }
+            }
             Err(e) if old.is_some() && e.kind() == villa::Kind::NotFound => {
                 if !was_gone {
                     if let Some(file) = self.panes.files.get_mut(&path) {
@@ -814,6 +852,25 @@ impl App {
         if again {
             self.start_read(path);
         }
+    }
+
+    /// Whether the file PATH may be read once more after a read that it changed under.
+    fn try_again(&mut self, path: &Path) -> bool {
+        self.panes.files.get_mut(path).is_some_and(|f| {
+            f.tries += 1;
+            f.tries <= TRIES
+        })
+    }
+
+    /// The read of the file PATH that runs ends as one that the file changed under: for a test, which cannot time a
+    /// write into a read.
+    #[doc(hidden)]
+    pub fn conflict_a_read(&mut self, path: &Path) {
+        let Some(ticket) = self.panes.files.get(path).and_then(|f| f.reading) else {
+            return;
+        };
+        let changed = villa::Error::conflict("the file changed under the read");
+        self.take_file(path.to_path_buf(), ticket, Err(changed), false, Vec::new());
     }
 
     fn set_file(&mut self, path: &Path, shows: Shows, gone: bool) {
