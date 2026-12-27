@@ -520,7 +520,7 @@ impl Session {
                             .as_deref()
                             .is_some_and(|k| k.starts_with("message:"));
                         // a session that has a conversation keeps it: the text is dropped, and the card says so
-                        let told = self.locked().core().told();
+                        let told = self.locked().core().was_ever_told();
                         if !told
                             && !message
                             && item.origin == Origin::Hub

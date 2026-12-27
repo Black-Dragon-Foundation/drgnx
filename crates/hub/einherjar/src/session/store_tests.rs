@@ -217,14 +217,37 @@ fn a_row_keeps_that_its_agent_was_told() {
         let mut r = Row::new();
         for (rev, turn, told, read_back) in [
             (1, TurnMark::Idle, false, false),
-            (2, TurnMark::Idle, true, true),
-            (3, TurnMark::Unsent, true, true),
-            (4, TurnMark::Sent, false, true),
+            (2, TurnMark::Unsent, false, false),
+            (3, TurnMark::Idle, true, true),
+            (4, TurnMark::Unsent, true, true),
+            (5, TurnMark::Sent, false, true),
         ] {
             (r.rev, r.turn, r.told) = (rev, turn, told);
             assert!(store::write(&h, "s1", &r, None).await.unwrap());
             let row = store::read(&h, "s1").await.unwrap().expect("the row");
             assert_eq!((row.turn, row.told), (turn, read_back), "rev {rev}");
         }
+    })
+}
+
+/// The columns as the version before this one writes them for an idle session: it says nothing of what reached the
+/// agent, so the session counts as told and a held text does not end it.
+#[test]
+fn a_row_of_the_version_before_counts_as_told() {
+    saman::block_on_current(async move {
+        let (_d, _s, h) = crate::clock::blocking(db).await.unwrap();
+        session(&h, "s1").await;
+        h.write(|c| {
+            Ok(c.execute(
+                r#"update asession set life = '{"state":"live","epoch":1}', since = 1, turn = '"idle"',
+                   holds = '[]', queue = '{"items":[]}', relaunches = '[]', rev = 7 where sid = 's1'"#,
+                [],
+            )?)
+        })
+        .await
+        .unwrap();
+        let row = store::read(&h, "s1").await.unwrap().expect("the row");
+        assert_eq!(row.life, Life::Live { epoch: 1 });
+        assert!(row.told);
     })
 }

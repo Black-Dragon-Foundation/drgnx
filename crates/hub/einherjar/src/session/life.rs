@@ -342,7 +342,7 @@ pub struct Row {
     /// says, the same after a restart that keeps the state.
     pub since: Stamp,
     pub turn: TurnMark,
-    /// A prompt of the session reached an agent ([`TurnCore::told`]); it never goes back to false.
+    /// A prompt of the session reached an agent ([`TurnCore::was_ever_told`]); it never goes back to false.
     pub told: bool,
     pub holds: Holds,
     /// The waiting prompts, behind an unsent turn's ([`TurnCore::kept`]).
@@ -738,7 +738,7 @@ impl Row {
         if process(&self.life).is_some() {
             self.turn = core.mark();
         }
-        self.told |= core.told();
+        self.told |= core.was_ever_told();
         self.holds = core.holds();
         self.queue = core.kept();
     }
@@ -1234,7 +1234,7 @@ pub fn restart(row: &Row, now: Stamp) -> (Row, Vec<Effect>) {
 pub fn core_of(row: &Row) -> TurnCore {
     let mut core = TurnCore::restored(row.queue.clone(), row.holds.clone());
     if row.told {
-        core.was_told();
+        core.mark_told();
     }
     core
 }

@@ -273,11 +273,15 @@ pub async fn run(front: Arc<dyn Host>) {
     let mut list = front.tools().graph().map(|g| g.deny.changes());
     loop {
         pass(&front, &mut told).await;
+        // `changed` marks the list seen only when it answers, so a change waits while another arm runs; a list
+        // that is gone says no more
         let another_list = async {
-            match list.as_mut() {
-                Some(l) if l.changed().await.is_ok() => {}
-                _ => std::future::pending().await,
+            if let Some(l) = list.as_mut()
+                && l.changed().await.is_ok()
+            {
+                return;
             }
+            std::future::pending::<()>().await;
         };
         tokio::select! {
             () = front.writer().signals.deliver.notified() => {}
