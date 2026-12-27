@@ -111,7 +111,7 @@ async fn in_git(path: &Path) -> bool {
             && eitri::fs::is_dir(b, &path)
             && path
                 .ancestors()
-                .any(|up| eitri::fs::present(b, &up.join(".git")))
+                .any(|up| eitri::fs::present(b, up.join(".git")))
     })
     .await
     .unwrap_or(true)

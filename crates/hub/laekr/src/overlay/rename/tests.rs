@@ -312,7 +312,9 @@ fn the_places_of_the_unproven_uses_of_a_worktree_end_in_its_tag() {
     .unwrap_err()
     .to_string();
     for (n, line) in [(4, LINE_4), (5, LINE_5)] {
-        let place = format!("{}~0123456789ab", at("src/b.rs", n, line));
-        assert!(why.contains(&place), "{place}: {why}");
+        let place = format!("{}.", at("src/b.rs", n, line));
+        // the place goes on with the window around the line, and the tag is its end
+        let ends = |l: &str| l.starts_with(&place) && l.contains("~0123456789ab: ");
+        assert!(why.lines().any(ends), "{place}: {why}");
     }
 }

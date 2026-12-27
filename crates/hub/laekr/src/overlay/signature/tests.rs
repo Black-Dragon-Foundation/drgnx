@@ -131,8 +131,10 @@ fn the_place_of_an_unproven_use_of_a_worktree_ends_in_its_tag() {
         .unwrap_err()
         .to_string();
     let place = format!(
-        "src/a.rs:4@{}~0123456789ab",
+        "src/a.rs:4@{}.",
         hefill::handle::line_hash("    let f = helper;")
     );
-    assert!(why.contains(&place), "{place}: {why}");
+    // the place goes on with the window around the line, and the tag is its end
+    let ends = |l: &str| l.starts_with(&place) && l.contains("~0123456789ab: ");
+    assert!(why.lines().any(ends), "{place}: {why}");
 }

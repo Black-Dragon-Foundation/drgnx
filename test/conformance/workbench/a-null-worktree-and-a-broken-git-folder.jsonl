@@ -26,13 +26,13 @@
 {"do": "expect", "conn": "q", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "q", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "send", "conn": "q", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "read", "args": {"path": "src/a.rs"}}}}}
-{"do": "expect", "conn": "q", "json": {"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": {"$text": ["one", "two", "no handles", "not a git repository"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "expect", "conn": "q", "json": {"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": {"$text": ["one", "two", "no handles", "gitfile does not point to a valid repository"]}}], "isError": "$absent"}}, "within_ms": 20000}
 {"do": "send", "conn": "q", "json": {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "status", "args": {}}}}}
 {"do": "expect", "conn": "q", "json": {"jsonrpc": "2.0", "id": 8, "result": {"isError": "$absent"}}, "within_ms": 20000}
 {"do": "send", "conn": "q", "json": {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "index", "args": {}}}}}
 {"do": "expect", "conn": "q", "json": {"jsonrpc": "2.0", "id": 9, "result": {"isError": "$absent"}}, "within_ms": 20000}
 {"do": "send", "conn": "q", "json": {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "status", "args": {}}}}}
-{"do": "expect", "conn": "q", "json": {"jsonrpc": "2.0", "id": 10, "result": {"content": [{"type": "text", "text": {"$text": ["not a git repository"]}}], "isError": true}}, "within_ms": 20000}
+{"do": "expect", "conn": "q", "json": {"jsonrpc": "2.0", "id": 10, "result": {"content": [{"type": "text", "text": {"$text": ["gitfile does not point to a valid repository"]}}], "isError": true}}, "within_ms": 20000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "change/edit", "params": {"root": "$ROOT/p/.claude/worktrees/w", "session": "ext:test:1-user", "changes": [{"handle": "H:src/c.rs:1-1@a6328afc76e9", "new": "X\n"}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"text": {"$text": ["of the base checkout"]}, "refused": true}}, "within_ms": 20000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "change/edit", "params": {"root": "$ROOT/p/.claude/worktrees/w", "session": "ext:test:1-user", "changes": [{"path": "src/c.rs", "lines": "1-1", "new": "X\n"}]}}}
