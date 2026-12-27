@@ -400,7 +400,7 @@ fn a_folder_that_stops_being_a_repository_tells_its_folders() {
         let (top, id, _rx) = saman::lock(&made).pop().expect("the inner task");
         eitri::fs::remove_dir_all(b, inner.join(".git")).unwrap();
         assert!(!repos.read(b, &top, id), "the task ends");
-        assert_eq!(*saman::lock(&told), [inner.clone()]);
+        assert_eq!(*saman::lock(&told), std::slice::from_ref(&inner));
         repos.hold(1, &inner, innermost(b, &inner).as_ref());
     })
     .unwrap();
