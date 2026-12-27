@@ -88,6 +88,12 @@ fn an_agents_step_write_carries_its_cause_into_the_stream() {
                 StepClaim {
                     named: &["b.txt".to_string()],
                     plain_git: false,
+                    // what its edit tool said: without this or a tree the claim would be unsure
+                    reports: &[einherjar::history::Report {
+                        path: "b.txt".into(),
+                        edits: vec![(None, "two\n".into())],
+                        last: true,
+                    }],
                     sid: "a1",
                     cause: cause("4"),
                     end: 11.0,
@@ -202,6 +208,7 @@ fn an_ended_sessions_write_is_refused() {
                     StepClaim {
                         named: &["b.txt".to_string()],
                         plain_git: false,
+                        reports: &[],
                         sid: "a1",
                         cause: cause("2"),
                         end: 2.0,
@@ -285,6 +292,7 @@ fn a_late_claim_never_comes_between_a_writes_record_and_its_file() {
                             StepClaim {
                                 named: &named,
                                 plain_git: false,
+                                reports: &[],
                                 sid: "a1",
                                 cause: claimed("5"),
                                 end: 11.0,
@@ -305,6 +313,7 @@ fn a_late_claim_never_comes_between_a_writes_record_and_its_file() {
                     StepClaim {
                         named: &named,
                         plain_git: false,
+                        reports: &[],
                         sid: "a1",
                         cause: claimed(step),
                         end: 12.0,
@@ -376,6 +385,7 @@ fn a_claim_leaves_out_the_temporary_file_of_a_write() {
                 StepClaim {
                     named: &names,
                     plain_git: false,
+                    reports: &[],
                     sid: "a1",
                     cause: claimed("5"),
                     end: 11.0,

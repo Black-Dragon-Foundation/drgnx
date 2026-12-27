@@ -448,8 +448,29 @@ fn write_tree_in(
         .collect();
     add.extend(excludes(extra));
     let add: Vec<&str> = add.iter().map(String::as_str).collect();
-    git(b, repo, Some(worktree), Some(&index), &add)?;
+    if let Err(e) = git(b, repo, Some(worktree), Some(&index), &add) {
+        // a hub that stopped while git wrote the index leaves its lock, and with it this session never gets a tree again
+        if !drop_left_lock(b, &index.with_added_extension("lock")) {
+            return Err(e);
+        }
+        git(b, repo, Some(worktree), Some(&index), &add)?;
+    }
     git(b, repo, Some(worktree), Some(&index), &["write-tree"])
+}
+
+/// How old a lock of an index is before no git can be holding it.
+const LEFT_LOCK_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Removes LOCK when it is older than [`LEFT_LOCK_AFTER`]; whether it did.
+fn drop_left_lock(b: &saman::Blocking, lock: &Path) -> bool {
+    let left = eitri::fs::metadata(b, lock)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| {
+            crate::clock::wall()
+                .duration_since(at)
+                .is_ok_and(|age| age >= LEFT_LOCK_AFTER)
+        });
+    left && eitri::fs::remove_file(b, lock).is_ok()
 }
 
 /// WORKTREE's shadow repository under ROOT, made when it is missing: its path (a sent debug run's files go in).
@@ -1435,6 +1456,29 @@ mod tests {
 
     /// Pattern D: the tree taken before a write is held by a ref of its own until a step keeps it, then only the step's
     /// ref holds it; a finished session's held trees go with its refs at the cap.
+    #[test]
+    fn a_lock_that_a_stopped_hub_left_does_not_end_the_trees() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            eitri::fs::create_dir_all(b, &wt).unwrap();
+            eitri::fs::write(b, wt.join("a.txt"), "one").unwrap();
+            write_tree_before(b, &root, &wt, "s1").unwrap();
+            let lock = repo_of(&root, &wt).join("index-write-s1.lock");
+            eitri::fs::write(b, &lock, "").unwrap();
+            eitri::fs::write(b, wt.join("a.txt"), "two").unwrap();
+            // a young lock can be of a git that runs
+            assert!(write_tree_before(b, &root, &wt, "s1").is_err());
+            let aged = crate::proc::Command::new("touch")
+                .args(["-d", "2020-01-01"])
+                .arg(&lock)
+                .status(b)
+                .unwrap();
+            assert!(aged.success());
+            write_tree_before(b, &root, &wt, "s1").unwrap();
+        })
+    }
+
     #[test]
     fn write_tree_before_is_held_until_its_step_keeps_it() {
         saman::entry(|b| {

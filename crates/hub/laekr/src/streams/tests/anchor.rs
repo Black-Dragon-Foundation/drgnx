@@ -604,6 +604,8 @@ case!(a_save_that_is_not_the_hubs_text_sets_the_mark, b, {
 case!(a_claim_takes_the_journal_first, b, {
     let mut p = proj("v0\n", b).await;
     let mut r = p.open(b, 7);
+    // the hub has read the open file, and not yet the typing and its save
+    p.intake().await;
     p.type_text(b, &mut r, "1\n");
     p.save(b, &mut r);
     p.session("v0\n1\nA\n", true).await.unwrap();
@@ -704,6 +706,7 @@ async fn claimed_after_outside_change(p: &Proj, b: &saman::Blocking, before: boo
             StepClaim {
                 named: &named,
                 plain_git: false,
+                reports: &[],
                 sid: "a1",
                 cause,
                 end: 0.0,
@@ -766,6 +769,7 @@ case!(a_claim_after_the_stream_moved_is_unsure, b, {
         let step = StepClaim {
             named: &named,
             plain_git: false,
+            reports: &[],
             sid: "a1",
             cause,
             end: 0.0,
@@ -781,6 +785,50 @@ case!(a_claim_after_the_stream_moved_is_unsure, b, {
         .unwrap()
         .unwrap();
     assert!(kept[Path::new("a.txt")].unsure);
+});
+
+// with no tree, an edit tool's report that is the whole change makes the claim the agent's alone; one that is not, does
+// not
+case!(a_report_that_is_the_whole_change_needs_no_tree, b, {
+    for (now, unsure) in [("v1\nagent\n", false), ("v1\nagent\nmine\n", true)] {
+        let p = proj("v1\n", b).await;
+        p.tool_text("v1\n").await;
+        let (svc, dir) = (p.svc.clone(), p.dir.clone());
+        crate::clock::blocking(move |b| {
+            let tree = Sessions::new(svc, Arc::new(|_| false))
+                .of_tree(b, &dir)
+                .unwrap();
+            eitri::fs::write(b, dir.join("a.txt"), now).unwrap();
+            let named = ["a.txt".to_string()];
+            let report = einherjar::history::Report {
+                path: "a.txt".into(),
+                edits: vec![(Some("v1\n".into()), "v1\nagent\n".into())],
+                last: true,
+            };
+            let step = StepClaim {
+                named: &named,
+                reports: std::slice::from_ref(&report),
+                plain_git: false,
+                sid: "a1",
+                cause: Cause {
+                    session: Some("a1".into()),
+                    step: Some("3".into()),
+                    ..Cause::default()
+                },
+                end: 0.0,
+                start: None,
+            };
+            tree.claim(b, step).unwrap();
+        })
+        .await
+        .unwrap();
+        let svc = p.svc.clone();
+        let kept = crate::clock::blocking(move |b| crate::streams::revert::kept(b, &svc, "a1", 0))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept[Path::new("a.txt")].unsure, unsure, "{now:?}");
+    }
 });
 
 // with no tree from before the call, the claim says so, and keep mine does not decide alone
@@ -850,6 +898,7 @@ case!(
                 StepClaim {
                     named: &named,
                     plain_git: false,
+                    reports: &[],
                     sid: "a1",
                     cause: Cause::default(),
                     end: 0.0,
@@ -864,6 +913,7 @@ case!(
                 StepClaim {
                     named: &[],
                     plain_git: true,
+                    reports: &[],
                     sid: "a1",
                     cause: Cause::default(),
                     end: 0.0,
@@ -1805,9 +1855,13 @@ impl Model {
                 .call(move |_, st| st.writer_of(writer))
                 .await
                 .unwrap();
+            // the hub's writer for what it finds on the disk is no agent: it is the author of what came from outside
+            let disk = by
+                .as_ref()
+                .is_some_and(crate::streams::sessions::is_disk_base);
             let agent =
                 by.is_some_and(|w| matches!(w.kind, WriterKind::Agent | WriterKind::Outside));
-            let theirs = |c: char| self.typed.contains(c) || self.outside.contains(c);
+            let theirs = |c: char| self.typed.contains(c) || (!disk && self.outside.contains(c));
             if agent && text.chars().any(theirs) {
                 return Err(format!(
                     "an agent is the author of {text:?}, which it did not make"
@@ -1858,6 +1912,7 @@ impl Proj {
                     StepClaim {
                         named: &named,
                         plain_git: false,
+                        reports: &[],
                         sid: "a1",
                         cause: Cause::default(),
                         end: 0.0,
@@ -1905,6 +1960,7 @@ impl Proj {
                 StepClaim {
                     named: &named,
                     plain_git: false,
+                    reports: &[],
                     sid: "a1",
                     cause,
                     end: 0.0,
@@ -2059,3 +2115,61 @@ fn any_order_of_work_gives_a_right_text_or_none() {
         })
         .unwrap_or_else(|e| panic!("seed {seed:?}: {e}"));
 }
+
+// a shell call names no file, so what changed while it ran can be the user's too; a call that names one file is sure of
+// that file only
+case!(only_a_file_that_the_call_named_is_the_agents_alone, b, {
+    for names in [&[][..], &["a.txt"][..]] {
+        let p = proj("v1\n", b).await;
+        eitri::fs::write(b, p.dir.join("b.txt"), "b\n").unwrap();
+        eitri::fs::remove_dir_all(b, p.dir.join(".git")).unwrap();
+        git_in(b, &p.dir, &["init", "-q", "-b", "main"]);
+        git_in(b, &p.dir, &["add", "a.txt", "b.txt"]);
+        git_in(b, &p.dir, &["commit", "-q", "-m", "base"]);
+        let held = tempfile::tempdir().unwrap();
+        let (svc, dir, checkpoints) = (p.svc.clone(), p.dir.clone(), held.path().to_path_buf());
+        let named: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        crate::clock::blocking(move |b| {
+            let tree = Sessions::new(svc, Arc::new(|_| false))
+                .of_tree(b, &dir)
+                .unwrap();
+            let cause = Cause {
+                session: Some("a1".into()),
+                step: Some("3".into()),
+                ..Cause::default()
+            };
+            let start = Start {
+                mark: tree.mark(b, &cause).unwrap(),
+                tree: crate::snapshot::write_tree_before(b, &checkpoints, &dir, "a1").unwrap(),
+                checkpoints,
+                before_run: true,
+            };
+            // the call writes one file, and the user saves the other while it runs
+            eitri::fs::write(b, dir.join("a.txt"), "v2\n").unwrap();
+            eitri::fs::write(b, dir.join("b.txt"), "mine\n").unwrap();
+            let step = StepClaim {
+                named: &named,
+                reports: &[],
+                plain_git: true,
+                sid: "a1",
+                cause,
+                end: 0.0,
+                start: Some(&start),
+            };
+            tree.claim(b, step).unwrap();
+        })
+        .await
+        .unwrap();
+        let svc = p.svc.clone();
+        let kept = crate::clock::blocking(move |b| crate::streams::revert::kept(b, &svc, "a1", 0))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            kept[Path::new("a.txt")].unsure,
+            names.is_empty(),
+            "{names:?}"
+        );
+        assert!(kept[Path::new("b.txt")].unsure, "{names:?}");
+    }
+});

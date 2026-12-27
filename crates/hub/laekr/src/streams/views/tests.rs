@@ -427,6 +427,7 @@ fn a_hunk_revert_of_an_ignored_file_asks() {
             let step = einherjar::history::StepClaim {
                 named: &named,
                 plain_git: false,
+                reports: &[],
                 sid: "a3",
                 cause: of_a3("2"),
                 end: 0.0,

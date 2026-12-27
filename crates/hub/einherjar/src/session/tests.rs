@@ -480,6 +480,7 @@ fn a_steps_row_carries_the_sessions_machine() {
             before: None,
             call_end: None,
             diffs: Vec::new(),
+            earlier: Vec::new(),
             cell: None,
         };
         let (row, _, _) = step_row(&closed, &sink, &ctx);
@@ -557,6 +558,7 @@ fn closed_steps_reach_the_step_table_in_order_and_are_announced() {
                 before: None,
                 call_end: None,
                 diffs: Vec::new(),
+                earlier: Vec::new(),
                 cell: None,
             })
             .unwrap();
@@ -663,6 +665,7 @@ fn queued_steps_are_written_in_one_transaction() {
                 before: None,
                 call_end: None,
                 diffs: Vec::new(),
+                earlier: Vec::new(),
                 cell: None,
             })
             .unwrap();
@@ -745,6 +748,7 @@ fn the_step_event_carries_the_unit() {
                 before: None,
                 call_end: None,
                 diffs: Vec::new(),
+                earlier: Vec::new(),
                 cell: None,
             })
             .unwrap();
@@ -831,6 +835,7 @@ fn an_edit_step_whose_row_is_lost_closes_its_checkpoint() {
             context: None,
             call_end: None,
             diffs: Vec::new(),
+            earlier: Vec::new(),
             cell: Some(cell.clone()),
             before: None,
         })
@@ -936,6 +941,7 @@ async fn written_turn(dir: &Path) -> (crate::coord::Writer, Vec<norn::read::step
             before: None,
             call_end: None,
             diffs: Vec::new(),
+            earlier: Vec::new(),
             cell: None,
         })
         .unwrap();

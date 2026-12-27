@@ -79,8 +79,51 @@ pub trait EditHistory: Send + Sync {
     fn of_tree(&self, b: &saman::Blocking, root: &Path) -> Option<Arc<dyn TreeHistory>>;
 }
 
+/// An edit tool's report of one file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// From the session's folder.
+    pub path: String,
+    /// The old and the new text of each place it changed, in order; no old text: a new file.
+    pub edits: Vec<(Option<String>, String)>,
+    /// The report the call ended with: only that one is known to say whether the file was new.
+    pub last: bool,
+}
+
+impl Report {
+    /// Whether this report is the whole change of a file from `before` to `after` (none: no file).
+    pub fn explains(&self, before: Option<&str>, after: Option<&str>) -> bool {
+        let lines = |t: &str| t.replace("\r\n", "\n");
+        let edits = &self.edits;
+        let Some(after) = after else {
+            return matches!(edits.as_slice(), [(Some(old), new)]
+                if new.is_empty() && before.map(lines) == Some(lines(old)));
+        };
+        let mut text = before.map(lines);
+        for (old, new) in edits {
+            let new = lines(new);
+            text = Some(match (old.as_deref().map(lines), text) {
+                // a new file
+                (None, None) if self.last => new,
+                (Some(old), text)
+                    if old.is_empty() && text.as_deref().is_none_or(str::is_empty) =>
+                {
+                    new
+                }
+                (Some(old), Some(text)) if !old.is_empty() && text.matches(&old).count() == 1 => {
+                    text.replacen(&old, &new, 1)
+                }
+                _ => return false,
+            });
+        }
+        !edits.is_empty() && text == Some(lines(after))
+    }
+}
+
 /// A closed tool step, as [`TreeHistory::claim`] takes it.
 pub struct StepClaim<'a> {
+    /// What the call's tool said it wrote, a file at a time: a file may have several reports, each of one version.
+    pub reports: &'a [Report],
     /// The files that the call named, from the session's folder.
     pub named: &'a [String],
     /// Whether git's own list of changes may be read in this tree.
@@ -212,5 +255,39 @@ mod tests {
         starts.forget("c");
         let got = starts.take(Some("c")).expect("the tree after the step");
         assert_eq!((got.tree.as_str(), got.before_run), ("step", false));
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    fn report(edits: &[(Option<&str>, &str)], last: bool) -> Report {
+        Report {
+            path: "a".into(),
+            edits: edits
+                .iter()
+                .map(|(o, n)| (o.map(str::to_owned), (*n).to_owned()))
+                .collect(),
+            last,
+        }
+    }
+
+    #[test]
+    fn a_report_explains_the_whole_change_or_nothing() {
+        let two = report(&[(Some("a\n"), "A\n"), (Some("c"), "C")], true);
+        assert!(two.explains(Some("a\nb\nc\n"), Some("A\nb\nC\n")));
+        assert!(two.explains(Some("a\r\nb\r\nc\r\n"), Some("A\r\nb\r\nC\r\n")));
+        // the user changed another line
+        assert!(!two.explains(Some("a\nb\nc\n"), Some("A\nmine\nC\n")));
+        // the place is there twice
+        assert!(!report(&[(Some("a"), "b")], true).explains(Some("aa"), Some("ba")));
+        let new = report(&[(None, "x\n")], true);
+        assert!(new.explains(None, Some("x\n")));
+        assert!(!new.explains(Some("old\n"), Some("x\n")));
+        // an earlier report without the old text does not say that the file was new
+        assert!(!report(&[(None, "x\n")], false).explains(None, Some("x\n")));
+        assert!(report(&[(Some("x\n"), "")], true).explains(Some("x\n"), None));
+        assert!(!report(&[], true).explains(Some("x"), Some("x")));
     }
 }

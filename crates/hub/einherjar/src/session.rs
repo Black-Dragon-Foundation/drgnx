@@ -385,6 +385,9 @@ pub struct ClosedStep {
     pub call_end: Option<crate::work::presence::CallStatus>,
     /// A tool step's `diff` content items: where an edit's lines are found when the step is written.
     pub diffs: Diffs,
+    /// The diffs the call reported before `diffs`: an adapter can give the exact old and new text first and lines made
+    /// for the eye at the end.
+    pub earlier: Vec<Diffs>,
     /// On an edit step: its checkpoint, taken by the writer or before the agent's next write, whichever is first.
     pub cell: Option<crate::timeline::EditCell>,
 }
@@ -394,6 +397,8 @@ pub struct ClosedStep {
 struct ToolMeta {
     name: Option<String>,
     parent: Option<String>,
+    /// The diffs that later ones replaced.
+    earlier: Vec<Diffs>,
 }
 
 /// What a turn used (the last step carries it).
