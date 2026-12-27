@@ -123,9 +123,11 @@ fn compare_names_the_author_and_take_of_each_hunk() {
         let f = fx().await;
         f.two().await;
         let c = f
-            .on(|b, st| compare(b, st, "main", "fork"))
-            .await
-            .expect("both branches have a stream");
+            .on({
+                let root = f.main.clone();
+                move |b, st| compare(b, st, &root, "main", "fork")
+            })
+            .await;
         assert_eq!(c.files.len(), 1, "{c:?}");
         assert_eq!(c.files[0].path, "b.txt");
         let [h] = &c.files[0].hunks[..] else {
@@ -144,19 +146,24 @@ fn compare_names_the_author_and_take_of_each_hunk() {
         assert_eq!(h.step.as_deref(), Some("1"));
         assert!(h.record.is_some(), "{h:?}");
         let back = f
-            .on(|b, st| compare(b, st, "fork", "main"))
-            .await
-            .expect("both");
+            .on({
+                let root = f.main.clone();
+                move |b, st| compare(b, st, &root, "fork", "main")
+            })
+            .await;
         let h = &back.files[0].hunks[0];
         assert_eq!(h.theirs_text, "two\n");
         assert_eq!(h.author, Some(json!({"kind": "agent", "session": "s1"})));
         assert_eq!(h.step.as_deref(), Some("2"));
         // a branch with no stream is no branch to compare
-        assert!(
-            f.on(|b, st| compare(b, st, "main", "nowhere"))
-                .await
-                .is_none()
-        );
+        let root = f.main.clone();
+        let refused = f
+            .svc
+            .call(move |b, st| compare(b, st, &root, "main", "nowhere"))
+            .await
+            .unwrap()
+            .expect_err("no such branch");
+        assert!(refused.to_string().contains("no such branch"), "{refused}");
     })
 }
 
@@ -205,9 +212,11 @@ fn a_fork_starts_with_the_sources_texts_at_the_cut() {
         );
         // no take of the session wrote the seeds: the compare of a branch with its seed has no author to name
         let c = f
-            .on(|b, st| compare(b, st, "cut2", "main"))
-            .await
-            .expect("both");
+            .on({
+                let root = f.main.clone();
+                move |b, st| compare(b, st, &root, "cut2", "main")
+            })
+            .await;
         assert!(c.files.is_empty(), "{c:?}");
     })
 }
@@ -331,9 +340,11 @@ fn a_file_whose_text_is_not_known_is_named_by_the_branch_operations() {
         })
         .await;
         let c = f
-            .on(|b, st| compare(b, st, "main", "fork"))
-            .await
-            .expect("both branches have a stream");
+            .on({
+                let root = f.main.clone();
+                move |b, st| compare(b, st, &root, "main", "fork")
+            })
+            .await;
         assert_eq!(c.unknown, ["b.txt"]);
         let files: Vec<&str> = c.files.iter().map(|c| c.path.as_str()).collect();
         assert_eq!(files, ["a.txt"]);

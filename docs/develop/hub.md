@@ -2046,9 +2046,9 @@ budget chain; the forecast line the user saw is the editor's).
   repository the fork was made from, never git in the tree, then what is left with `remove_dir_all`, which follows no
   link), its history branch frozen. The branch is kept for compare and expires 90 days later as a frozen worktree does
   (`History::expire`); its git branch stays.
-- **`history/compare {a, b}`** (two branch names, from `Forked`): the hunks B has that A does not, per file, each
+- **`history/compare {worktree, a, b}`** (two branch names, from `Forked`, of the worktree's repository): the hunks B has that A does not, per file, each
   with who wrote B's text (the peer's author), the record and the session and step that record names
-  (`History::compare`), from whichever project's history holds both.
+  (`History::compare`). A branch that the repository has no history of is `no such branch`.
 - **`history/take {from, worktree, hunks}`**: whole hunks of branch FROM (a hunk's `theirs_start`/`theirs_end` from
   compare) into the worktree's branch as the user's new text, one `merge` record whose provenance is the source
   element ids (`History::take`; part of a hunk is refused and nothing changes), then the files written through

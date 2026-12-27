@@ -361,10 +361,11 @@ pub struct ForkDropParams {
     pub id: String,
 }
 
-/// Two history branches of one project (`Forked.branch`, `Forked.source_branch`).
+/// Two history branches (`Forked.branch`, `Forked.source_branch`) of the repository that the checkout WORKTREE is in.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CompareParams {
+    pub worktree: String,
     pub a: String,
     pub b: String,
     /// How many hunks at most, over all the files: 1 to [`HUNKS_MAX_LIMIT`]; [`HUNKS_DEFAULT_LIMIT`] when not given.
@@ -475,10 +476,12 @@ pub struct Blamed {
     pub remaining: Option<u64>,
 }
 
-/// `history/hunks`: what changed on the history branch BRANCH since record SINCE.
+/// `history/hunks`: what changed on the history branch BRANCH, of the repository that the checkout WORKTREE is in, since
+/// record SINCE.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BranchHunksParams {
+    pub worktree: String,
     pub branch: String,
     pub since: i64,
     /// How many hunks at most, over all the files: 1 to [`SPANS_MAX_LIMIT`]; [`SPANS_DEFAULT_LIMIT`] when not given.
