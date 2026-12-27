@@ -827,3 +827,84 @@ fn a_minor_finding_stays_a_note_and_starts_no_fix_round() {
         assert_eq!(got["stage"], "fix", "{got}");
     })
 }
+
+/// A task as `task_add` makes it: no stage and no kind. BODY is its text.
+async fn task_by_hand(coord: &Coord, id: &str, body: Option<&str>) {
+    let (id, body) = (id.to_owned(), body.map(str::to_owned));
+    coord
+        .db()
+        .write(hub_meta(), move |tx| {
+            entity::create(
+                tx,
+                EntityNew {
+                    id,
+                    kind: "task".into(),
+                    home: Home::found(None, "a fixture"),
+                    title: Some("made by hand".into()),
+                    status: Some("open".into()),
+                    body,
+                    priority: None,
+                    assignee: None,
+                    data: json!({}),
+                    origin: Origin::Recorded,
+                    source: None,
+                },
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+async fn has_no_stage(coord: &Coord, task: &str) -> bool {
+    let task = task.to_owned();
+    coord
+        .db()
+        .read(move |c| Ok(entity::by_id(c, &task)?.expect("the task").data["stage"].is_null()))
+        .await
+        .unwrap()
+}
+
+#[test]
+fn a_task_with_no_stage_is_answered_at_its_first_stage() {
+    saman::block_on_current(async {
+        let (_d, coord) = world().await;
+        task_by_hand(&coord, "task:hand", None).await;
+        task_by_hand(&coord, "task:bug", Some("**Kind:** bugfix")).await;
+        let imp = (coord.clone(), session("impl1"));
+        // a feature when nothing says another kind, else the kind that its text says
+        for (task, stage, skill) in [
+            ("task:hand", "plan", "drgnx-plan"),
+            ("task:bug", "debug", "drgnx-debug"),
+        ] {
+            let next = call(&imp, "work_next", json!({"task": task}))
+                .await
+                .unwrap();
+            assert_eq!(next["stage"], stage, "{next}");
+            assert_eq!(next["skill"], skill, "{next}");
+            assert_eq!(next["brief"]["title"], "made by hand", "{next}");
+            // a read starts nothing
+            assert!(has_no_stage(&coord, task).await, "{task}");
+        }
+    })
+}
+
+#[test]
+fn a_ruling_is_recorded_on_a_task_with_no_stage() {
+    saman::block_on_current(async {
+        let (_d, coord) = world().await;
+        task_by_hand(&coord, "task:hand", None).await;
+        let ctl = (coord.clone(), session("ctl"));
+        let ruled = call(
+            &ctl,
+            "ruling_add",
+            json!({"task": "task:hand", "what": "keep the old name", "why": "two callers use it",
+                   "cost_if_wrong": "one rename"}),
+        )
+        .await
+        .unwrap();
+        assert!(ruled["id"].is_string(), "{ruled}");
+        assert!(ruled["stage"].is_null(), "{ruled}");
+        assert!(has_no_stage(&coord, "task:hand").await);
+    })
+}
