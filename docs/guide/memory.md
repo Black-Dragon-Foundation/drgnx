@@ -72,7 +72,10 @@ Your deny list (`personal-notes-deny.json`) also holds for notes, memories, task
 a file on the list (its source file, a path in its id, its recorded path, or the file it was imported from) is not in
 any answer that goes to an agent, nor in the text that the hub puts into an agent's prompt. The answer says how many
 records it left out, and names none. While the list cannot be read, every record with such a tie is left out. Your own
-views do not change. The list cannot find a file that a note or a memory only quotes or names in its text.
+views do not change. The list cannot find a file that a note or a memory only quotes or names in its text. It also does not cover
+what carries no such tie: messages in an agent's inbox, transcript lines, the output of jobs, agents' work and review
+reports, comments and replies, rule procedures, the words that back an extension suggestion, the lists of merges and of
+flaky tests, and the sources that a finding lists.
 
 ## The hook
 

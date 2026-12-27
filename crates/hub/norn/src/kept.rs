@@ -6,12 +6,13 @@
 //! One [`KeptOut`] serves one answer: it counts the records it kept out, so that the answer can say how many are
 //! missing.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::deny::{DenyList, SharedDeny};
+use crate::deny::{DenyList, SharedDeny, Source, paths_of};
 use crate::store::{CoordDb, CoordError};
 
 /// The records an answer must not carry.
@@ -86,13 +87,24 @@ pub async fn kept_by(db: &CoordDb, list: Arc<DenyList>) -> Result<KeptOut, Coord
         .await?;
     let ids = saman::blocking::FS
         .run("records-kept-out", move |b| {
+            // many records share a file: each path is resolved once in this call, never kept past it
+            let mut seen: HashMap<PathBuf, bool> = HashMap::new();
+            let mut denied = |path: PathBuf| {
+                *seen
+                    .entry(path)
+                    .or_insert_with_key(|p| crate::privacy::path_denied(b, &list, p))
+            };
             tied.into_iter()
                 .filter(|(id, source, data)| {
                     let data: Value = serde_json::from_str(data).unwrap_or(Value::Null);
-                    crate::privacy::carries_denied(b, &list, source.as_deref(), id, &data)
-                        || named_paths(&data).any(|p| {
-                            crate::privacy::carries_denied(b, &list, None, id, &json!({"path": p}))
-                        })
+                    let source = source
+                        .as_deref()
+                        .and_then(Source::parse)
+                        .unwrap_or(Source::Recorded);
+                    paths_of(&source, id, &data)
+                        .into_iter()
+                        .chain(named_paths(&data).map(PathBuf::from))
+                        .any(|p| p.is_absolute() && denied(p))
                 })
                 .map(|(id, _, _)| id)
                 .collect()

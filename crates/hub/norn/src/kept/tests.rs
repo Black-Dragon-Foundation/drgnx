@@ -119,3 +119,57 @@ fn a_broken_list_keeps_out_every_record_with_a_tie() {
     })
     .unwrap();
 }
+
+/// The cost of one judgement: 5,000 records tied to 500 files. It is paid by every agent call that reads records. The
+/// budget is a first guess: the figure of a quiet desktop sets it.
+#[test]
+#[ignore = "timing: kept_by_5000_tied_records"]
+fn kept_by_5000_tied_records() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (fx, secret) = fx().await;
+            fx.deny(b, &secret);
+            let work = secret.parent().unwrap().to_path_buf();
+            let files: Vec<PathBuf> = (0..500).map(|i| work.join(format!("f{i}.md"))).collect();
+            for f in &files {
+                eitri::replace_file(b, f, b"x").unwrap();
+            }
+            fx.db
+                .write(TxMeta::new("user", Class::User, "t"), move |tx| {
+                    for i in 0..5000 {
+                        entity::create(
+                            tx,
+                            EntityNew {
+                                id: format!("note:n-{i}"),
+                                kind: "note".into(),
+                                home: Home::found(None, "a fixture"),
+                                title: None,
+                                status: None,
+                                body: None,
+                                priority: None,
+                                assignee: None,
+                                data: json!({"path": files[i % files.len()]}),
+                                origin: Origin::Recorded,
+                                source: None,
+                            },
+                        )?;
+                    }
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let list = fx.list(b);
+            let mut times = Vec::new();
+            for _ in 0..20 {
+                let t = stund::real::instant();
+                std::hint::black_box(kept_by(&fx.db, list.clone()).await.unwrap());
+                times.push(t.elapsed().as_micros());
+            }
+            times.sort_unstable();
+            let p95 = times[times.len() * 95 / 100];
+            annall::err_line(&format!("kept_by 5000 tied records: p95 {p95} us"));
+            assert!(p95 <= 200_000, "kept_by p95 {p95} us");
+        })
+    })
+    .unwrap();
+}

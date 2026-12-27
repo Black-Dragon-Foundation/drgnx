@@ -155,7 +155,12 @@ pub(crate) fn carries_denied(
     deny::paths_of(&source, id, data)
         .iter()
         .filter(|p| p.is_absolute())
-        .any(|p| matches!(deny.check(b, p), Verdict::Denied { .. }) && !deny.keeps(b, p))
+        .any(|p| path_denied(b, deny, p))
+}
+
+/// Whether DENY keeps the absolute PATH of a record out.
+pub(crate) fn path_denied(b: &saman::Blocking, deny: &DenyList, path: &Path) -> bool {
+    matches!(deny.check(b, path), Verdict::Denied { .. }) && !deny.keeps(b, path)
 }
 
 /// The applied state in C (none when never applied).
