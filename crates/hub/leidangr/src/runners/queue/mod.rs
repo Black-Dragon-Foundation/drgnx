@@ -44,6 +44,7 @@ use tokio::sync::mpsc;
 mod allowed;
 pub(crate) mod asks;
 mod core;
+mod disk_runs;
 mod failure;
 mod files;
 mod frames;

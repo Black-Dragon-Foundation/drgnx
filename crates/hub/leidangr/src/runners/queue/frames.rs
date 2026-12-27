@@ -1118,7 +1118,7 @@ impl Queue {
                 }
                 return;
             }
-            Frame::Started { r, .. } => {
+            Frame::Started { r, at, .. } => {
                 // a keyed job's keys go below, after `started` only, one frame each
                 let keyed = st.job(&r.job).is_some_and(|j| !j.place.keys.is_empty());
                 let current = st.attempts.frame_ok(runner, &r) == Some(false);
@@ -1135,6 +1135,9 @@ impl Queue {
                     },
                 );
                 self.apply(b, st, effects, now, out);
+                if current {
+                    Self::disk_run_started(st, runner, &r, at);
+                }
                 // the attempt runs: the store says so, so a restart reads `running`, never `offered`
                 self.sync_phase(b, st, &job, &BTreeMap::new(), now, out);
                 Self::put_attempts(st, &job);
@@ -1239,6 +1242,9 @@ impl Queue {
                         .attempt(&r.job, r.attempt)
                         .is_some_and(|a| !a.state.open());
                 steps.step("late looked up");
+                if st.attempts.frame_ok(runner, &r).is_some() {
+                    Self::disk_run_facts(st, &r, &result, now);
+                }
                 let effects = st.attempts.step(
                     now,
                     AEvent::Finished {
@@ -2536,6 +2542,7 @@ impl Queue {
             | Effect::Requeue { job, .. }
             | Effect::Lost { job } = &e
             {
+                Self::disk_run_ended(st, job, now);
                 was_on = st.on.remove(job);
                 // and keeps no live fact of it: its tests and its quiet clock end with this attempt
                 st.live.end(job);

@@ -310,7 +310,7 @@ a row that is still needed stays whatever the key says. A repository's settings 
 | `retention.req-days` | 7 | the kept outcomes of commands, for a replay (keep at least the clients' retry horizon) |
 | `jobs.ended-days` | 7 | an ended job and its history |
 | `retention.job-check-days` | 7 | ended checks (an open check never goes) |
-| `retention.disk-evictions-days` | 30 | the records of removals on a runner's disk |
+| `retention.disk-evictions-days` | 30 | the records of removals on a runner's disk, and of what each job did on it (`drgnx jobs disk`) |
 | `retention.disk-evictions-rows` | 50000 | the most of those records; the oldest go first |
 | `retention.graph-event-days` | 14 | the resource graph's events (the state just before the cut is kept) |
 | `retention.event-days` | 30 | events of the work log (questions, answers and decisions never go, and no event a live cursor has not read) |

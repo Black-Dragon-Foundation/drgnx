@@ -31,7 +31,7 @@ fn slots_read(job: &Submit, holder: &str) -> forseti::WaitReason {
 }
 
 /// Job ID of PROJECT: jobs of one project share a slot family here, jobs of two projects do not.
-fn of_project(id: &str, project: &str) -> Submit {
+pub(super) fn of_project(id: &str, project: &str) -> Submit {
     let mut s = job(id, Priority::P3, 64);
     s.spec.project = ProjectId::from(project);
     s.spec.timeout_s = 600;
@@ -54,7 +54,7 @@ fn offered(q: &Queue, now: u64) -> Option<String> {
 
 /// r1 admitted HOLDERS (each a job and its project) and started them if START; then it was offered x1 of project p1 and
 /// did not answer yet.
-fn offered_beside(q: &Arc<Queue>, holders: &[(&str, &str)], start: bool) -> Submit {
+pub(super) fn offered_beside(q: &Arc<Queue>, holders: &[(&str, &str)], start: bool) -> Submit {
     add(q, "r1", 600);
     hello(q, "r1", true, 100);
     ready(q, "r1", 8000, &[], &[], 100);

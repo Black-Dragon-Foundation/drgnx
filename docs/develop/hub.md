@@ -5985,6 +5985,23 @@ images its attempts ran in. Every candidate's estimate reads the job's history o
 and `rq_history` (oldest first) and `Queue::restore_kept` puts the rows back and learns again in the same order, so
 placement is what it was; with no history it is the static rule's.
 
+**The recording of the disk** (`queue::disk_runs`, table `rq_disk`, `jobs/disk`). One row for each attempt that started on
+a runner (no health check, no job here): its times, its priority, whether its key said at the start that it is a disk job,
+and the facts from its result. It decides nothing, and the queue keeps none of it in memory. `Frame::Started` makes the
+row, the result fills it (a late one too), and `Queue::apply` ends it when the attempt ends in any other way.
+
+- **Facts missing.** An attempt that is lost, killed with its runner, or run by an older runner has a row with its times
+  and `facts` 0. The report counts these rows, and a minute beside such a job teaches nothing. So is a run whose minutes do not
+  cover its time (its runner started again).
+- **Paused by hand.** The phase history marks the row (`by_hand`), also when the job was paused while it waited. The time
+  in the queue is in no figure.
+- **Versions.** `disk_minutes` is a key of the runner's `result`, which is an open JSON value. A new hub with an older
+  runner writes rows with facts missing; an older hub ignores the key of a newer runner. So the hub can be updated first.
+- **Bounds.** `retention.disk-evictions-days` and `retention.disk-evictions-rows` bound this table too.
+
+Tests: `queue::tests::disk_runs`, `disk_runs_retention_by_age_and_by_rows`,
+`a_jobs_db_at_18_opens_with_its_rows_and_an_empty_disk_recording`.
+
 **The head** (allocator design 5.3.7; it replaces the backfill reservation of jobq §5.6). At each tick the head (the
 first queued job of the highest effective priority) is the job that no pull gave a job to. It keeps its age
 (`Core::head_since`). When it has waited `head-wait` (three windows, `Deadline::HeadWait`), the hub chooses ONE runner

@@ -240,7 +240,10 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
 }
 
 /// Job ID's phase history on C, oldest first.
-pub(super) fn events_in(c: &urdr::Connection, id: &str) -> villa::Result<Vec<JobEvent>> {
+pub(in crate::runners) fn events_in(
+    c: &urdr::Connection,
+    id: &str,
+) -> villa::Result<Vec<JobEvent>> {
     let mut st = c
         .prepare("select at, phase from job_event where job = ?1 order by id")
         .map_err(db)?;
