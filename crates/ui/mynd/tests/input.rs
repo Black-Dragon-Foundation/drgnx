@@ -913,3 +913,104 @@ fn a_focused_plain_field_has_a_caret_and_a_ring() {
     })
     .unwrap();
 }
+
+/// Of COMMITS: the underlines (quads 1 px high in the text's colour) and the caret's left edge (a quad 1 px wide).
+fn underlines_and_caret(
+    commits: &[glitnir::layer::LayerCommit],
+    ink: u32,
+) -> (Vec<glitnir::geom::Rect>, Option<i32>) {
+    let mut lines = Vec::new();
+    let mut caret = None;
+    for p in content_prims(commits) {
+        if let glitnir::prim::Prim::Quad { rect, fill, .. } = p
+            && fill == ink
+        {
+            if rect.h == 1 && rect.w > 1 {
+                lines.push(rect);
+            } else if rect.w == 1 {
+                caret = Some(rect.x);
+            }
+        }
+    }
+    (lines, caret)
+}
+
+#[test]
+fn a_field_shows_the_composed_text_underlined_with_the_caret_after_it_in_its_own_window() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let fields = Rc::new(RefCell::new(Vec::new()));
+        let out = fields.clone();
+        let mut docs = Documents::new();
+        docs.register("field", move |ui, _| {
+            let q = ui.state("q", String::from("ab"));
+            out.borrow_mut().push(ui.input(q).label("Query").id());
+            Ok(())
+        });
+        let ink = w.theme.colour(mot::Token::Fg).to_argb();
+        let wide = |w: &mut common::Win, text: &str| {
+            w.cache
+                .get(
+                    b2,
+                    &w.fonts,
+                    stafr::Role::Ui,
+                    text,
+                    None,
+                    &common::scale(1.0),
+                )
+                .width()
+        };
+        let mut shown = Vec::new();
+        for window in [1, 2] {
+            let mut place = at(400.0, 100.0);
+            place.window = window;
+            let i = docs
+                .open(&mut e, "field", Args::new(), place)
+                .expect("open");
+            shown.push(i);
+        }
+        let draw = |docs: &mut Documents, e: &mut Engine, w: &mut common::Win, window: u64| {
+            docs.frame(
+                b2,
+                mynd::WindowFrame {
+                    engine: e,
+                    window,
+                    scale: common::scale(1.0),
+                    fonts: &w.fonts,
+                    cache: &mut w.cache,
+                    atlases: &mut w.atlases,
+                    theme: &w.theme,
+                },
+                &[shown[usize::try_from(window - 1).expect("a window")]],
+            )
+            .expect("the frame")
+        };
+        draw(&mut docs, &mut e, &mut w, 1);
+        draw(&mut docs, &mut e, &mut w, 2);
+        let block = fields.borrow()[0];
+        assert!(docs.set_focus(1, block), "the field takes no focus");
+        let plain = draw(&mut docs, &mut e, &mut w, 1);
+        let (lines, before) = underlines_and_caret(&plain, ink);
+        assert_eq!(lines, [], "an underline with no composed text");
+        let before = before.expect("the caret");
+
+        docs.text_input(b2, &mut e, 1, TextEv::Preedit("cd".into()));
+        let composed = draw(&mut docs, &mut e, &mut w, 1);
+        let (lines, caret) = underlines_and_caret(&composed, ink);
+        let under = wide(&mut w, "abcd") - wide(&mut w, "ab");
+        assert_eq!(
+            lines.iter().map(|r| (r.x, r.w)).collect::<Vec<_>>(),
+            [(before, under)],
+            "the underline is not under the composed text"
+        );
+        assert_eq!(caret, Some(before + under), "the caret is not after it");
+        let other = draw(&mut docs, &mut e, &mut w, 2);
+        assert_eq!(underlines_and_caret(&other, ink).0, [], "another window");
+
+        docs.text_input(b2, &mut e, 1, TextEv::Commit("cd".into()));
+        let done = draw(&mut docs, &mut e, &mut w, 1);
+        assert_eq!(underlines_and_caret(&done, ink).0, [], "after the commit");
+    })
+    .unwrap();
+}
