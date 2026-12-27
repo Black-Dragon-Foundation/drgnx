@@ -179,7 +179,12 @@ fn no_login() -> stofn::shell_env::ShellEnv {
 }
 
 fn user(b: &saman::Blocking) -> As {
-    As::User(stofn::user_env::UserEnv::read(b, &no_login(), None))
+    As::User(stofn::user_env::UserEnv::read(
+        b,
+        &no_login(),
+        Path::new("/"),
+        None,
+    ))
 }
 
 /// A shell environment whose `$SHELL` is a script of the lines BODY, in DIR.
@@ -219,13 +224,20 @@ fn a_commit_of_a_shell_that_cannot_be_asked_says_so() {
         let tmp = tempfile::tempdir().unwrap();
         let (r, p) = changed(tmp.path()).await;
         let at = tmp.path().to_owned();
-        let shell = crate::clock::blocking(move |b| login(b, &at, "exit 0"))
+        let asked = tmp.path().join("asked");
+        let body = format!("pwd >'{}'\nexit 0", asked.display());
+        let shell = crate::clock::blocking(move |b| login(b, &at, &body))
             .await
             .unwrap();
         let done = commit_quiet(&shell, &r, &p).await.unwrap();
         let said = serde_json::to_value(&done).unwrap();
         let notice = said["notice"].as_str().unwrap_or_default();
         assert!(notice.contains("login shell"), "{said}");
+        // the shell is asked in the repository: a folder can have variables of its own
+        let folder = crate::clock::blocking(move |b| eitri::fs::read_to_string(b, &asked).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(Path::new(folder.trim_end()), r);
     })
 }
 

@@ -1324,8 +1324,9 @@ impl Service {
         let mut notice = None;
         let user = match &message {
             Some((message, shell)) => {
-                let shell = shell.clone();
-                let read = crate::clock::blocking(move |b| UserEnv::read(b, &shell, None)).await;
+                let (shell, root) = (shell.clone(), seat.root.clone());
+                let read =
+                    crate::clock::blocking(move |b| UserEnv::read(b, &shell, &root, None)).await;
                 let env = read
                     .map_err(|e| e.to_string())
                     .and_then(|env| match env.refusal() {
