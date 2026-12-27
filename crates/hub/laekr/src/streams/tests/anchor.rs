@@ -891,6 +891,24 @@ case!(a_new_file_at_the_old_path_gets_no_open_typing, b, {
     assert_eq!(p.read().await, Ok(Some("new\n".to_owned())));
 });
 
+// a file that was removed and is made again with the text that it had: typing in it stands in a file that is there
+case!(a_file_made_again_with_the_same_text_is_a_file, b, {
+    let mut p = proj("v0\n", b).await;
+    let mut r = p.open(b, 7);
+    p.type_text(b, &mut r, "1\n");
+    p.save(b, &mut r);
+    p.intake().await;
+    p.tool("a.txt", None).await;
+    assert!(!p.has("a.txt").await, "the stream removed it");
+    p.write(b, "v0\n1\n");
+    let mut again = p.open(b, 8);
+    let two = p.type_text(b, &mut again, "2\n");
+    p.intake().await;
+    assert_eq!(p.doc_of(two.id).await, p.doc());
+    assert_eq!(p.read().await, Ok(Some("v0\n1\n2\n".to_owned())));
+    assert_eq!(p.rows().await, Vec::new());
+});
+
 case!(a_crash_after_the_choice_gives_the_same_document, b, {
     let mut p = proj("v0\n", b).await;
     let made = p.tool("a.txt", Some("v0\n")).await.unwrap();

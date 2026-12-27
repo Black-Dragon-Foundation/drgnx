@@ -290,7 +290,8 @@ pub(super) fn resolve(
     match read {
         Read::Text(file) if content_hash(file.as_bytes()) == hash => {
             row.anchor = Some(match rows.last() {
-                Some(r) if r.hash == hash => r.version.clone(),
+                // a file that the stream removed is made again by a take, also with the text that it had
+                Some(r) if r.hash == hash && now.is_some() => r.version.clone(),
                 // a change outside, also when an older version had this text
                 _ => disk_take(b, st, s, doc.id, &rel, file, last, doc.project)?,
             });
