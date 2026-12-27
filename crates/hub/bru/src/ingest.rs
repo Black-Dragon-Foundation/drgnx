@@ -222,10 +222,12 @@ fn apply(
     let mut held: Vec<(DocId, [u8; 32], Version)> = Vec::new();
     for (path, content) in files {
         // what the user typed there is in no file and not in the stream: no change of the file is put beside it
-        if disk
-            && let Some(doc) = docs.get(&path).copied()
-            && st.not_known(doc)?
-        {
+        let marked = disk
+            && match docs.get(&path).copied() {
+                Some(doc) => st.not_known(doc)?,
+                None => st.not_known_at(s, &path)?,
+            };
+        if marked {
             st.notice(
                 s,
                 &format!("not-taken:{}", path.display()),

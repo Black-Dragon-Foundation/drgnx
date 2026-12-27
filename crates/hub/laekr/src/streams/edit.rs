@@ -121,6 +121,10 @@ pub(crate) fn take_disk(
     cause: &Cause,
 ) -> villa::Result<u32> {
     let Some(doc) = st.paths(b, s)?.get(rel).copied() else {
+        // what the user typed in this new file is nowhere: no text of it is put in the stream beside that
+        if st.not_known_at(s, rel)? {
+            return Ok(0);
+        }
         let (_, added) = take_at(b, st, s, rel, text, by, None, cause)?;
         return Ok(added);
     };

@@ -330,16 +330,30 @@ impl Store {
         )
     }
 
+    /// Whether the text of the file at `rel`, which stream `s` has no document for, is not known.
+    pub fn not_known_at(&self, stream: StreamId, rel: &Path) -> villa::Result<bool> {
+        Ok(self.why_not_known_at(stream, rel)?.is_some())
+    }
+
     /// Why the text of the file at `rel`, which no document of the store has, is not known: a journal of it has a mark,
     /// or its newest `Base` waits for the deny list.
-    fn why_not_known_at(&self, rel: &Path) -> villa::Result<Option<String>> {
+    fn why_not_known_at(&self, stream: StreamId, rel: &Path) -> villa::Result<Option<String>> {
+        // a journal's rows name its stream: a file at this path in another repository is not this one
+        let parent = self.stream(stream)?.parent.unwrap_or(stream);
         self.first_why(
             "select why from unknown u where exists(\
-             select 1 from journal_base j where j.root = u.root and j.doc = u.doc and j.rel = ?1) \
-             union all select why from journal_base j where rel = ?1 and why like ?2 and not exists(\
+             select 1 from journal_base j where j.root = u.root and j.doc = u.doc and j.rel = ?1 \
+             and j.stream in (?3, ?4)) \
+             union all select why from journal_base j where rel = ?1 and why like ?2 and stream in (?3, ?4) \
+             and not exists(\
              select 1 from journal_base k where k.root = j.root and k.doc = j.doc \
              and (k.segment, k.offset) > (j.segment, j.offset))",
-            (rel.to_string_lossy().into_owned(), format!("{NO_LIST}%")),
+            (
+                rel.to_string_lossy().into_owned(),
+                format!("{NO_LIST}%"),
+                stream.0 as i64,
+                parent.0 as i64,
+            ),
         )
     }
 
@@ -395,7 +409,7 @@ impl Store {
             .get(&s)
             .and_then(|i| i.paths.get(path).copied())
         else {
-            return match self.why_not_known_at(path)? {
+            return match self.why_not_known_at(s, path)? {
                 Some(why) => Err(unknown_text(&path.display().to_string(), &why)),
                 None => Ok(None),
             };

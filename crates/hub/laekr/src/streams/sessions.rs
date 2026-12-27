@@ -269,7 +269,8 @@ impl TreeHistory for InTree {
             let w = agent_writer(st, &who)?;
             let mut rest = Vec::new();
             for (p, head, before) in bases {
-                if !st.paths(b, s)?.contains_key(&p) {
+                // a file with a mark gets no base either: the take below leaves it out and says so
+                if !st.paths(b, s)?.contains_key(&p) && !st.not_known_at(s, &p)? {
                     let base = if before {
                         eitri::fs::open(b, &root).ok().and_then(|dir| {
                             eitri::read_regular(b, dir.as_fd(), &p, 64 << 20)
