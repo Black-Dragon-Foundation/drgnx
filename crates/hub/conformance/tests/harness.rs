@@ -6,9 +6,12 @@ use runstav::paths;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::io::{BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, Ordering};
 use stofn::proc::Command;
 
 const CONFORMANCE: &str = env!("CARGO_BIN_EXE_domr");
@@ -24,6 +27,13 @@ fn hmac_hex(message: &str) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+
+/// Set by `t/deaf`: the scripted hub takes no further connection.
+static DEAF: AtomicBool = AtomicBool::new(false);
+/// Passed when the scripted hub's accept queue is full.
+static FULL: Barrier = Barrier::new(2);
+/// Never passed: the accept loop of a deaf hub waits here.
+static NEVER: Barrier = Barrier::new(2);
 
 /// Not a test: with RTSK_SCRIPTED_HUB set (by the wrapper script) this process is the scripted hub.
 #[test]
@@ -41,13 +51,22 @@ fn scripted_hub() {
         eitri::fs::write(b, socket.with_extension("cap"), CAP).unwrap();
         let listener = eitri::socket::listen_unix(b, &socket).unwrap();
         for stream in listener.incoming().flatten() {
-            saman::spawn_thread("scripted-hub", move |_b| serve(stream)).unwrap();
+            if DEAF.load(Ordering::SeqCst) {
+                // the queue then holds one connection, this one: the next connect waits, as to a hub that is stuck
+                // SAFETY: listen(2) on the listener's own descriptor only sets its backlog.
+                unsafe { libc::listen(listener.as_raw_fd(), 0) };
+                let _held = eitri::socket::connect_unix(b, &socket).unwrap();
+                FULL.wait();
+                NEVER.wait();
+            }
+            saman::spawn_thread("scripted-hub", move |b| serve(b, stream)).unwrap();
         }
     })
     .unwrap();
 }
 
-fn serve(stream: UnixStream) {
+fn serve(b: &saman::Blocking, stream: UnixStream) {
+    let here = stream.local_addr().unwrap();
     let mut out = stream.try_clone().unwrap();
     let mut send = move |v: Value| {
         annall::done(writeln!(out, "{v}"), "a line to the client");
@@ -61,6 +80,14 @@ fn serve(stream: UnixStream) {
         let id = req["id"].clone();
         match req["method"].as_str() {
             Some("ping") => send(json!({"id": id, "result": {"pid": std::process::id()}})),
+            // the hub stops taking connections; the answer comes once its accept queue is full
+            Some("t/deaf") => {
+                DEAF.store(true, Ordering::SeqCst);
+                // wakes the accept loop, which fills the queue
+                let _wake = eitri::socket::connect_unix(b, here.as_pathname().unwrap()).unwrap();
+                FULL.wait();
+                send(json!({"id": id, "result": true}));
+            }
             // one service that runs, as this process: a failed row's evidence names it
             Some("services/list") => send(json!({"id": id, "result": {"services": [
                 {"service": "runners", "state": "running", "pid": std::process::id()},
@@ -775,21 +802,27 @@ fn each_ask_for_a_dump_says_its_own_answer_alone() {
     .unwrap();
 }
 
-const LATE_ROW: &str = r#"{"scenario": "bad/late", "requires": ["v1"], "bound_s": 8, "doc": "a row that fails at the end of its time, with a hub that takes no new connection"}
+const DEAF_ROW: &str = r#"{"scenario": "bad/deaf", "requires": ["v1"], "bound_s": 30, "doc": "a row that fails while its hub takes no new connection"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
-{"do": "remove", "path": "$SOCKET"}
-{"do": "expect", "conn": "c", "json": {"id": 999}, "within_ms": 6000}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "t/deaf"}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": true}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "exit 0"], "expect_code": 1}
 "#;
 
-// the question for the services ends inside the row, so the failure is printed and the watchdog does not end the row
+// a connect into a full accept queue ends with the row's wait, so the failure is printed, with what comes after that
+// question
 #[test]
-fn a_row_that_fails_late_still_says_why() {
+fn a_row_whose_hub_takes_no_connection_still_says_why() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let (out, _kept) = fails(b, dir.path(), "late", LATE_ROW);
-        assert!(out.contains("FAIL bad/late: step 4 (expect)"), "{out}");
-        assert!(out.contains("its services are not known"), "{out}");
+        let (out, _kept) = fails(b, dir.path(), "deaf", DEAF_ROW);
+        assert!(out.contains("FAIL bad/deaf: step 5 (run)"), "{out}");
+        let Some((_, after)) = out.split_once("its services are not known: ") else {
+            panic!("nothing is said of the services: {out}");
+        };
+        assert!(after.starts_with("cannot connect to "), "{out}");
+        assert!(after.contains("the hub's dump: "), "{out}");
     })
     .unwrap();
 }
