@@ -393,6 +393,25 @@ fn an_open_is_said_after_the_first_frame_of_the_ask_is_shown(b) {
     (app, rt)
 }
 
+// Proves: a wait for a recent project holds its folder, not its place in the list, which another open changes.
+fn an_open_by_its_place_in_the_list_waits_for_the_folder_that_was_there(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
+    let three = folder(b, dir.path(), "three");
+    let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[]);
+    crate::common::configure(&mut app, W, (1440, 900));
+    // the list is ["two", "one"]: place 1 is "one"
+    app.open_command(W, "project.open-recent", serde_json::json!({ "index": 1 }))
+        .unwrap();
+    // another folder opens, and every place moves down by one
+    app.open_now(b, &three).unwrap();
+    assert!(says_opening(&mut app, b, W, "one"), "{:?}", words(&mut app, b, W));
+    crate::common::settle(&mut app, b);
+    assert_eq!(app.project().map(|p| p.root()), Some(one.as_path()));
+    (app, rt)
+}
+
 // Proves: the row that asked keeps the focus while it waits and after "Cancel": Enter on the waiting row cancels it,
 // and a second Enter asks the same row again, never the first one.
 fn enter_two_times_on_a_waiting_row_never_opens_another_row(b) {
