@@ -476,6 +476,17 @@ impl App {
             .map(|(id, _)| TabId(*id))
     }
 
+    /// The first tab that shows PATH: window OS's own when it has one.
+    fn tab_showing(&self, os: u64, path: &Path) -> villa::Result<TabId> {
+        let shows = |t: &&Tab| t.path.as_deref() == Some(path);
+        let tabs = &self.panes.tabs;
+        tabs.iter()
+            .find(|(_, t)| shows(t) && t.os == os)
+            .or_else(|| tabs.iter().find(|(_, t)| shows(t)))
+            .map(|(id, _)| TabId(*id))
+            .ok_or_else(|| villa::Error::not_found("No tab shows this file."))
+    }
+
     /// The tab that shows view VIEW.
     pub(crate) fn tab_of_view(&self, view: Obj<ViewModel>) -> Option<TabId> {
         self.panes
@@ -664,13 +675,7 @@ impl App {
     /// Closes the tab that shows PATH in window OS: for a test, which presses no tab.
     #[doc(hidden)]
     pub fn close_file_tab(&mut self, os: u64, path: &Path) -> villa::Result<()> {
-        let tab = self
-            .panes
-            .tabs
-            .iter()
-            .find(|(_, t)| t.path.as_deref() == Some(path))
-            .map(|(id, _)| TabId(*id))
-            .ok_or_else(|| villa::Error::not_found("No tab shows this file."))?;
+        let tab = self.tab_showing(os, path)?;
         self.close_tab(os, tab)
             .map_err(|r| villa::Error::refused(r.to_string()))
     }
@@ -688,13 +693,7 @@ impl App {
     /// file. For a test.
     #[doc(hidden)]
     pub fn split_file_tab(&mut self, os: u64, path: &Path) -> villa::Result<()> {
-        let tab = self
-            .panes
-            .tabs
-            .iter()
-            .find(|(_, t)| t.path.as_deref() == Some(path))
-            .map(|(id, _)| TabId(*id))
-            .ok_or_else(|| villa::Error::not_found("No tab shows this file."))?;
+        let tab = self.tab_showing(os, path)?;
         let group = self
             .workbench
             .snapshot(&mut self.engine)
