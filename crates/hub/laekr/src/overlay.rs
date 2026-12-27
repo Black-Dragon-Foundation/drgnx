@@ -777,6 +777,7 @@ impl Service {
                     base: &base,
                     unsaved: &unsaved.texts,
                     unplaced: &unsaved.unplaced,
+                    unknown: &unsaved.unknown,
                 },
             )
         })
@@ -826,6 +827,7 @@ impl Service {
                     base: &base,
                     unsaved: &unsaved.texts,
                     unplaced: &unsaved.unplaced,
+                    unknown: &unsaved.unknown,
                 },
             )
         })

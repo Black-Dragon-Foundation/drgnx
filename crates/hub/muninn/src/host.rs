@@ -36,6 +36,9 @@ pub struct EditorTexts {
     /// know yet, or the old journal of a file that is gone (nothing removes a journal). The id of a new file is
     /// `skra::doc_id_of` of its full path.
     pub unplaced: Vec<u64>,
+    /// The files whose text in the editor the hub does not know, each by its path below the root with why. They have no
+    /// entry in `texts`.
+    pub unknown: Vec<(String, String)>,
 }
 
 /// The files that the records' anchors name.

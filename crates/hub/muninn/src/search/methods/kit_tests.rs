@@ -245,13 +245,20 @@ impl Host for FakeHost {
         } else {
             Ok(EditorTexts::default())
         };
-        let said = said.map(|EditorTexts { texts, unplaced }| {
-            let texts = texts.into_iter().map(|(p, t)| (p, Body::Text(t)));
-            EditorHeld {
-                texts: self.sends(told(texts.collect(), &known)),
-                unplaced,
-            }
-        });
+        let said = said.map(
+            |EditorTexts {
+                 texts,
+                 unplaced,
+                 unknown,
+             }| {
+                let texts = texts.into_iter().map(|(p, t)| (p, Body::Text(t)));
+                EditorHeld {
+                    texts: self.sends(told(texts.collect(), &known)),
+                    unplaced,
+                    unknown,
+                }
+            },
+        );
         self.round(async move { said.map_err(villa::Error::invalid) })
     }
     fn file_anchors(&self) -> Boxed<'_, villa::Result<Option<Anchored>>> {

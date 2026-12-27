@@ -41,6 +41,7 @@ pub(super) struct Begun {
 pub(super) struct Told {
     texts: Vec<ToldText>,
     unplaced: Vec<u64>,
+    unknown: Vec<(String, String)>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -71,6 +72,7 @@ pub(super) fn told(host: Arc<dyn Host>, method: &'static str, params: serde_json
                 texts.map(|texts| EditorHeld {
                     texts,
                     unplaced: Vec::new(),
+                    unknown: Vec::new(),
                 })
             }
             None => host.unsaved_texts(&q.root.0, q.known).await,
@@ -111,6 +113,7 @@ fn cut(held: EditorHeld, begun: &[Begun]) -> Told {
     Told {
         texts: texts.collect(),
         unplaced: held.unplaced,
+        unknown: held.unknown,
     }
 }
 
@@ -130,6 +133,7 @@ pub(super) async fn gathered(
             return Ok(EditorHeld {
                 texts: texts.collect::<villa::Result<_>>()?,
                 unplaced: told.unplaced,
+                unknown: told.unknown,
             });
         }
         q.known = known.iter().chain(have.whole.keys()).copied().collect();

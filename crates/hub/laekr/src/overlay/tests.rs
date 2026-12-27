@@ -381,6 +381,7 @@ fn unsaved_text_is_named_by_check_and_stops_commit_with_the_overlay_kept() {
         let typed = muninn::host::EditorTexts {
             texts: vec![("a.rs".to_owned(), Arc::from(&b"typed\n"[..]))],
             unplaced: Vec::new(),
+            unknown: Vec::new(),
         };
         let v = svc
             .overlay_check(&s, set().await, Commands::default(), typed.clone())

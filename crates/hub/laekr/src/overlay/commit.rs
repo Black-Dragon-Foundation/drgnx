@@ -83,6 +83,8 @@ pub struct Request<'a> {
     pub unsaved: &'a [(String, Arc<[u8]>)],
     /// The journal ids of the editor's unsaved documents that have no path.
     pub unplaced: &'a [u64],
+    /// The files whose text in the editor the hub does not know, with why.
+    pub unknown: &'a [(String, String)],
 }
 
 /// Why a commit wrote nothing, or not all.
@@ -92,6 +94,8 @@ pub enum Refusal {
     StaleToken,
     /// The editor holds text of these files that is not saved: nothing was written.
     Unsaved { files: Vec<String> },
+    /// The hub does not know the editor's text of these files (each with why): nothing was written.
+    NotKnown { files: Vec<String> },
     /// The disk's text of these files is not the text the overlay was made on: nothing was written.
     DiskDiffers { files: Vec<String> },
     /// These FILES were not written, or do not read back as the overlay's text; WRITTEN were.
@@ -114,6 +118,11 @@ impl fmt::Display for Refusal {
                 f,
                 "the editor has unsaved text of {}: save or drop it",
                 files.join(", ")
+            ),
+            Refusal::NotKnown { files } => write!(
+                f,
+                "the editor's text of these files is not known: {}",
+                files.join("; ")
             ),
             Refusal::DiskDiffers { files } => write!(f, "the disk changed: {}", files.join(", ")),
             Refusal::NotWritten { files, written } => write!(

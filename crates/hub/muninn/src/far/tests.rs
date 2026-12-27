@@ -333,6 +333,7 @@ impl Host for Scripted {
         ready(self.script.or(EditorHeld {
             texts: told(held, &known),
             unplaced: self.script.ids.clone(),
+            unknown: Vec::new(),
         }))
     }
     fn file_anchors(&self) -> Boxed<'_, villa::Result<Option<Anchored>>> {

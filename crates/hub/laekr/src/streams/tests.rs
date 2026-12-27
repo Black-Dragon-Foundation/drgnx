@@ -1591,7 +1591,19 @@ fn a_text_that_the_editors_journal_contradicts_is_not_given_to_a_reader() {
                     "an agent's edit would be against a wrong text: {p}"
                 );
             }
-            assert!(svc.unsaved_texts(d.path()).await.is_err());
+            // the others answer, and the marked ones are named with why
+            let mut more = Editor::new(b, &root, w, 3, "c.txt", None);
+            more.type_text(b, "third");
+            let got = svc.unsaved_texts(d.path()).await.unwrap();
+            let names: Vec<&str> = got.texts.iter().map(|(p, _)| p.as_str()).collect();
+            assert_eq!(names, ["c.txt"]);
+            let marked: Vec<&str> = got.unknown.iter().map(|(p, _)| p.as_str()).collect();
+            assert_eq!(marked, ["a.txt", "b.txt"]);
+            assert!(
+                got.unknown.iter().all(|(_, why)| why.contains("changed")),
+                "{:?}",
+                got.unknown
+            );
         })
     })
     .unwrap();

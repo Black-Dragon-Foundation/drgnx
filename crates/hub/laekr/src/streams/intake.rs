@@ -509,6 +509,7 @@ impl Service {
             Ok(muninn::host::EditorTexts {
                 texts: out.into_iter().collect(),
                 unplaced,
+                unknown: Vec::new(),
             })
         })
         .await?

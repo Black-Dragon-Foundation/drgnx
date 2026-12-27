@@ -46,12 +46,27 @@ fn an_answer_says_what_it_could_not_read_of_the_editor() {
             *saman::lock(&host.editor) = Ok(EditorTexts {
                 texts: Vec::new(),
                 unplaced: vec![7, 9],
+                unknown: Vec::new(),
             });
             let (told, outline) = asked(&hub, &host, &root).await;
             assert_eq!((told.view.unplaced, told.complete), (2, true), "{told:?}");
             assert_eq!(whys(&told.view), Vec::<&str>::new());
             assert_eq!(outline.fresh.view.unplaced, 2);
             assert_eq!(whys(&outline.fresh.view).len(), parses);
+
+            *saman::lock(&host.editor) = Ok(EditorTexts {
+                texts: Vec::new(),
+                unplaced: Vec::new(),
+                unknown: vec![("a.txt".into(), "it changed outside".into())],
+            });
+            let (marked, outline) = asked(&hub, &host, &root).await;
+            assert_eq!(marked.exact, before.exact);
+            assert_eq!(whys(&marked.view), ["text-not-known"]);
+            assert_eq!(marked.view.lags[0].files, ["a.txt"]);
+            assert!(
+                whys(&outline.fresh.view).contains(&"text-not-known"),
+                "{outline:?}"
+            );
 
             *saman::lock(&host.editor) = Err("/r/kept-out.txt: a record is set aside".to_owned());
             let (unread, outline) = asked(&hub, &host, &root).await;
@@ -111,6 +126,7 @@ fn a_question_gets_the_unsaved_text_of_its_own_checkout_also_while_its_index_is_
             *saman::lock(&host.editor) = Ok(EditorTexts {
                 texts: vec![("a.txt".into(), text("typed_zulu\n"))],
                 unplaced: Vec::new(),
+                unknown: Vec::new(),
             });
             *saman::lock(&host.overlay) = vec![(
                 "b.txt".into(),
@@ -180,6 +196,7 @@ fn an_unsaved_text_is_compared_with_the_file_of_its_own_checkout() {
             *saman::lock(&host.editor) = Ok(EditorTexts {
                 texts: vec![("c.txt".into(), Arc::from(&b"same_zulu\n"[..]))],
                 unplaced: Vec::new(),
+                unknown: Vec::new(),
             });
             let q = json!({"root": tree, "text": "same_zulu", "mode": "text", "scope": "all"});
             let q = serde_json::from_value(q).unwrap();
