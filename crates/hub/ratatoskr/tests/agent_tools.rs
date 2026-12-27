@@ -718,6 +718,10 @@ fn a_session_start_opens_the_project_of_its_folder() {
         hub.end(b);
 
         let (hub, mut c) = start(b);
+        // of a project that is not open nothing is known: never "not held", on which a hook would let an edit pass
+        let params = json!({"root": proj, "path": "src/retry.rs", "held": true});
+        let why = call(&mut c, 2, "search/why", params);
+        assert_eq!(why["result"]["verdict"], "unknown", "{why}");
         let before = listed(&mut c, 1, json!({"counts": false}));
         assert!(before.iter().all(|r| r["open"] == false), "{before:?}");
         let input = json!({"session_id": "s-open", "source": "startup", "cwd": proj});

@@ -123,11 +123,11 @@ refusal then names the `worktree` and the path. With no, or a hub that does not 
 question, the command runs and the log says `unanswerable`. For a search or a read, the
 search itself judges: the project is open, its pass has ended, and the grammar of the language is installed.
 
-A search or an edit is refused only for a file that the open index has (`search/why` with `held`). After a start of the
-hub no project is open. The `session-start` hook has the hub open the project of its folder: only a project that has an
-index which you did not stop. A paused project opens too, and the pause still holds its vectors. Until a project is
-open, its files are read and edited natively. Until the view of a worktree is ready, a file that only the worktree has
-is read and edited natively too.
+A search or an edit of a file that the open index does not have is not refused (`search/why` with `held`). After a
+start of the hub no project is open. The `session-start` hook has the hub open the project of its folder: only a project
+that has an index which you did not stop. A paused project opens too, and the pause still holds its vectors. Until a
+project is open, or the view of a worktree is ready, the hub does not know what the index has. An edit is then refused
+when `change` and `tx commit` reach the file, and a search or a read runs, because the search cannot answer it yet.
 
 The hook waits 100 milliseconds for that answer. A later answer does not count: the command runs (`allow-late`), and the
 next calls of the session ask nothing and run, until the hub's late answer is ready. A new or compacted session, and a
@@ -179,7 +179,7 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 
 - **Files Hrafn does not hold.** Before the hook refuses a search of a file, it asks the hub (`search/why`) whether the
   index holds the file. A file that git ignores, that holds a secret or that is binary is not held: the search is allowed
-  (a local note, a build log). A folder counts as held, and a hub that answers with something else leaves the refusal in place. A hub that fails the question
+  (a local note, a build log). This needs an open index: without it, the rules of `agents/can-answer` alone decide. A folder counts as held, and a hub that answers with something else leaves the refusal in place. A hub that fails the question
   allows the search (there is no Hrafn to call instead).
 - **Allowed:** names and exact strings in docs, kb and plans, and a count or a file list over code. A command over files
   no root covers is allowed too: only the project's folder and the repositories the hub serves (with their git

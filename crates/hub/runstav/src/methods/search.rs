@@ -1848,8 +1848,9 @@ pub struct WhyParams {
     pub root: AbsPath,
     /// Relative to ROOT, inside it.
     pub path: String,
-    /// Only whether the open index of ROOT's project has the file, read from its rows: `index` when it has, else
-    /// `ignored` (a project that is not open has none). No rule is read and no git runs: what a hook asks.
+    /// Only whether the open index of ROOT's project has the file, read from its rows: `index` when it has, `ignored`
+    /// when it has not, `unknown` when the project or its view of the worktree is not ready. No rule is read and no git
+    /// runs: what a hook asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<bool>,
 }
@@ -1861,6 +1862,8 @@ pub enum WhyVerdict {
     Index,
     NoEmbed,
     Ignored,
+    /// With `held` only: the project is not open, or its view of the worktree is not ready, so nothing is known.
+    Unknown,
 }
 
 /// The layer that decided.
