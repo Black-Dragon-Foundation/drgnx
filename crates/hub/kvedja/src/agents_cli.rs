@@ -716,6 +716,13 @@ fn by_edit_hook(
         let (_, refusal, why) = index_edit(owed, c, kind, cx, &edit);
         if refusal.is_some() && why.is_none() {
             cx.edit_free = false;
+            // a hub that names no path: the words are about this file, not about the command's first
+            if cx.writes.is_none() {
+                cx.writes = cx.root_of(file).and_then(|s| {
+                    let rel = Path::new(file).strip_prefix(&s.root).ok()?;
+                    Some((None, rel.display().to_string()))
+                });
+            }
             break;
         }
     }

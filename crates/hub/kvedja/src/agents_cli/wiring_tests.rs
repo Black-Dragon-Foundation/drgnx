@@ -1080,7 +1080,8 @@ fn a_shell_write_of_several_files_is_judged_by_each_guarded_one() {
         let s = sandbox(b);
         let code = repository(b, &s);
         let (local, held) = (code.join("src/local.rs"), code.join("src/held.rs"));
-        let outside = s.dir.path().join("scratch.txt");
+        // above the project's folder, which is served: no rule guards it
+        let outside = s.dir.path().with_extension("scratch.txt");
         for first in [&local, &outside] {
             let cmd = format!("sed -i s/needle/x/ {} {}", first.display(), held.display());
             let (got, out) = refused_write(b, &s, &mut serving(&s, &code), &cmd);
