@@ -102,7 +102,9 @@ fn a_question_asks_the_hub_in_two_rounds_at_most() {
                 // on its way before the others go on, so they and the look are one round
                 let _look = Asked::new(&host.rounds);
                 host.look_came.send_replace(true);
-                host.round(hubs.for_process(has)).await
+                let mut question = host.question_came.subscribe();
+                annall::done(question.wait_for(|came| *came).await, "a question came");
+                hubs.for_process(has).await
             })
         }));
         let (hub, host, _runtime, _kept) = rig_under(dir.path(), deny).await;
@@ -137,6 +139,7 @@ fn a_question_asks_the_hub_in_two_rounds_at_most() {
                 let p = (row.decode)(&params).unwrap().0;
                 saman::lock(&host.rounds).count = 0;
                 host.look_came.send_replace(!warm);
+                host.question_came.send_replace(false);
                 let answer = super::answer(&hub, &*host, p);
                 let answer = stund::within(std::time::Duration::from_secs(30), answer)
                     .await

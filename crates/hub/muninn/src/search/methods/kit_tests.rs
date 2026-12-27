@@ -55,6 +55,9 @@ pub(crate) struct FakeHost {
     /// Whether the look at the deny-list came; each question on its way waits for it. Another task sends the look, so a
     /// test that counts the rounds sets the order here.
     pub look_came: tokio::sync::watch::Sender<bool>,
+    /// Whether a question came since a test set this to false. The look can end before the question is on its way, so a test
+    /// that counts the rounds lets the look wait for it.
+    pub question_came: tokio::sync::watch::Sender<bool>,
     /// How long the answer about a sandboxed job takes, on the test's clock.
     pub touched_after: Mutex<std::time::Duration>,
     /// The owner of the settings' turns.
@@ -94,6 +97,7 @@ impl FakeHost {
     ) -> Boxed<'a, T> {
         Box::pin(async move {
             let _asked = Asked::new(&self.rounds);
+            self.question_came.send_replace(true);
             let mut look = self.look_came.subscribe();
             annall::done(look.wait_for(|came| *came).await, "the look came");
             for _ in 0..8 {
@@ -342,6 +346,7 @@ pub(crate) async fn host_in(dir: &Path) -> (Arc<FakeHost>, urdr::Store, urdr::Ha
         sent: Mutex::default(),
         rounds: Mutex::default(),
         look_came: tokio::sync::watch::Sender::new(true),
+        question_came: tokio::sync::watch::Sender::new(true),
         touched_after: Mutex::default(),
         tree,
     });
