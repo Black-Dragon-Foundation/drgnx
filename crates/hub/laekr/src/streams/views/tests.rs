@@ -341,8 +341,10 @@ fn a_hunk_reverted_in_one_project_gives_no_text_of_another() {
     run(async {
         let f = fx().await;
         let root = beside(&f, "main").await;
-        let hunks = on(&f.svc, |b, st| {
-            let main = crate::streams::repo_branch_in(st, "main");
+        let there = root.clone();
+        let hunks = on(&f.svc, move |b, st| {
+            // each repository has its own trunk: the hunks are of the one beside
+            let main = crate::streams::sessions::repo_branch(b, &there, "main");
             hunks_of(b, st, &main, None, Some("a2"))
         })
         .await

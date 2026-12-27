@@ -8,7 +8,7 @@ use super::*;
 use crate::streams::Hooks;
 use crate::streams::Sessions;
 use crate::streams::door::tool_writer;
-use crate::streams::edit::{By, take_disk, whole_text_events};
+use crate::streams::edit::{By, agent_writer, take_disk, whole_text_events};
 use einherjar::history::{EditHistory, Landing, Start, StepClaim};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
@@ -875,10 +875,7 @@ case!(an_agent_edit_stays, b, {
     p.save(b, &mut r);
     p.intake().await;
     assert_eq!(p.read().await, Ok(Some("v0\n1".to_owned())));
-    p.svc
-        .edit_as(&ext(), edit_new(p.trunk, "a.txt", "v0\n1A"))
-        .await
-        .unwrap();
+    p.agent_text("v0\n1A").await;
     let mut r = p.open(b, 8);
     let two = p.type_text(b, &mut r, "2");
     p.intake().await;
@@ -1672,16 +1669,8 @@ impl Model {
             Act::AgentEdit => {
                 if let Ok(Some(seen)) = self.p.read().await {
                     let c = n.piece();
-                    let edit = edit_new(self.p.trunk, "a.txt", &format!("{seen}{c}"));
-                    let before = self.p.disk(b);
-                    if self.p.svc.edit_as(&ext(), edit).await.is_ok() {
-                        if self.p.disk(b) == before {
-                            self.agent.push_str(&c);
-                        } else {
-                            self.known = self.p.disk(b);
-                            self.stale_others(None);
-                        }
-                    }
+                    self.p.agent_text(&format!("{seen}{c}")).await;
+                    self.agent.push_str(&c);
                 }
             }
             Act::SessionWrite => self.session(b, n, false).await,
@@ -1864,6 +1853,21 @@ impl Proj {
             .call(move |b, st| st.paths(b, s).unwrap().contains_key(Path::new(path)))
             .await
             .unwrap()
+    }
+
+    /// An agent's change of the stream's `a.txt` to `text`, in no file: what a merge of its task's stream brings.
+    async fn agent_text(&self, text: &str) {
+        let (s, text) = (self.trunk, text.to_owned());
+        self.svc
+            .call(move |b, st| {
+                let w = agent_writer(st, &ext()).unwrap();
+                let (by, path) = (By(w, None), Path::new("a.txt"));
+                let evs = whole_text_events(b, st, s, by, path, Some(&text), None).unwrap();
+                st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)
+                    .unwrap();
+            })
+            .await
+            .unwrap();
     }
 
     /// A tool makes the stream's `a.txt` be `text`.

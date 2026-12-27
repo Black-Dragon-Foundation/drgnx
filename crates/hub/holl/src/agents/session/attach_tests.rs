@@ -24,11 +24,13 @@ pub(crate) struct Fx {
     pub front: std::sync::Arc<Front>,
     pub runtime: urdr::Handle,
     _store: urdr::Store,
+    /// Whether it has the graph store with the user's lists, as the server's front has.
+    lists: bool,
 }
 
 impl Fx {
     pub fn new(b: &saman::Blocking) -> Fx {
-        let fx = Fx::at(b, tempfile::tempdir().unwrap());
+        let fx = Fx::at(b, tempfile::tempdir().unwrap(), false);
         fx.write_settings(b, None);
         fx
     }
@@ -36,6 +38,19 @@ impl Fx {
     /// [`Fx::new`] from async code: one blocking hop.
     pub async fn open() -> Fx {
         let fx = crate::clock::blocking(Fx::new).await.unwrap();
+        fx.front.start_owners();
+        fx
+    }
+
+    /// [`Fx::open`] with the user's lists: a text that names files can be judged, so a session takes it.
+    pub async fn open_with_lists() -> Fx {
+        let fx = crate::clock::blocking(|b| {
+            let fx = Fx::at(b, tempfile::tempdir().unwrap(), true);
+            fx.write_settings(b, None);
+            fx
+        })
+        .await
+        .unwrap();
         fx.front.start_owners();
         fx
     }
@@ -50,13 +65,14 @@ impl Fx {
             front,
             runtime,
             _store: store,
+            lists,
         } = self;
         drop((front, runtime));
         // runtime.db's store ends, joined: its lease is free for the next hub's open
         crate::clock::blocking(move |_b| store.shutdown())
             .await
             .unwrap();
-        let fx = crate::clock::blocking(move |b| Fx::at(b, dir))
+        let fx = crate::clock::blocking(move |b| Fx::at(b, dir, lists))
             .await
             .unwrap();
         fx.front.start_owners();
@@ -66,19 +82,32 @@ impl Fx {
     }
 
     /// A hub on DIR (made as `new` makes it, or kept from a hub before it).
-    fn at(b: &saman::Blocking, dir: tempfile::TempDir) -> Fx {
+    fn at(b: &saman::Blocking, dir: tempfile::TempDir, lists: bool) -> Fx {
         // the graph writer makes work.db at the current schema
         let db = dir.path().join("work.db");
         let p = |s: &str| dir.path().join(s);
         for d in ["config", "work", "state", "home", "hub"] {
             eitri::fs::create_dir_all(b, p(d)).unwrap();
         }
-        let front = std::sync::Arc::new(Front::new(
-            runstav::proof::Cap::generate().unwrap(),
-            dir.path().join("hub-x.sock"),
-            crate::store::WorkDb::spawn(db.clone()).unwrap(),
-            norn::store::CoordDb::spawn(b, db),
-        ));
+        let cap = runstav::proof::Cap::generate().unwrap();
+        let sock = dir.path().join("hub-x.sock");
+        let coord = norn::store::CoordDb::spawn(b, db.clone());
+        let front = std::sync::Arc::new(if lists {
+            let graph = verk::GraphStore {
+                writer: coord.graph_writer().unwrap().clone(),
+                pool: urdr::graph::ReadPool::open(&db, 2),
+                deny: norn::deny::SharedDeny::load(b, &p("home"), &p("config")),
+            };
+            let tree = saman::tree::Tree::strict("test-front", saman::tree::Mode::InOrder);
+            // first in the tree: the writer ends last, joined
+            coord.register(&tree);
+            let work = crate::store::WorkDb::spawn(db).unwrap();
+            let bus = straumr::Bus::new(straumr::Limits::default());
+            Front::with_graph(cap, sock, work, coord, Some(graph), bus, tree)
+        } else {
+            let work = crate::store::WorkDb::spawn(db).unwrap();
+            Front::new(cap, sock, work, coord)
+        });
         front.tool_hub.bind(&front);
         let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();
         front.settings.open(p("config"), runtime.clone());
@@ -96,6 +125,7 @@ impl Fx {
             front,
             runtime,
             _store: store,
+            lists,
         }
     }
 
