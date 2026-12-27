@@ -727,6 +727,7 @@ impl App {
                     None => (docs.open_text(doc), false),
                 };
                 self.set_file(&path, Shows::Text(id), false);
+                self.file_notice(&path, "failed", None);
                 if was_gone {
                     self.file_notice(&path, "deleted", None);
                 }
@@ -748,17 +749,12 @@ impl App {
                     self.say_deleted(&path);
                 }
             }
-            Err(e) => {
-                if let Some(id) = old {
-                    self.docs.documents().close_text(id);
-                    for tab in self.tabs_of_file(&path) {
-                        if let Some(t) = self.panes.tabs.get(&tab) {
-                            t.view.set(None);
-                        }
-                    }
-                }
-                self.set_file(&path, Shows::Why(reason(&e)), false);
+            // a reload that fails keeps the text that shows
+            Err(e) if old.is_some() => {
+                let text = format!("{} The last text stays.", reason(&e));
+                self.file_notice(&path, "failed", Some(text));
             }
+            Err(e) => self.set_file(&path, Shows::Why(reason(&e)), false),
         }
         for tab in self.tabs_of_file(&path) {
             self.show_tab(tab);

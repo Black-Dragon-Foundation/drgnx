@@ -23,8 +23,9 @@ other file, and the tab of such a file closes as any other. Only the files of th
 goes to the UI thread through a channel, and `Msg::Pane` wakes it. An answer for a file that no tab shows now is
 dropped.
 
-The file is mapped and read only (`skjal::Document::view_file`). A file with a zero byte in its first 8 KiB is not
-text.
+The links of the path are followed on the reading thread; the tab keeps its path as its name. A file of at most 64 MB
+is read into memory (`skjal::Document::view_bytes`), so no file stays open for it. A larger one is mapped
+(`Document::view_file`). A file with a zero byte in its first 8 KiB is not text, and no more of it is read.
 
 ## Keys and the pointer
 
@@ -76,7 +77,8 @@ the line at its top, found again in the new text, and its cursor's line and colu
 | The file changes | the new text |
 | The file is cut short | the new text and one notice |
 | The file is deleted | the last text stays, and one notice; it is read again when the file comes back |
-| The file cannot be read, or is not text | an empty state with the reason |
+| A first read finds no text to show (no permission, not text) | an empty state with the reason |
+| A later read of a file that shows fails | the last text stays, and one notice says why |
 
 ## Huge files
 

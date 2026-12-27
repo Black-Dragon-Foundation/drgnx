@@ -267,6 +267,20 @@ fn the_65th_file_opens_as_the_first_one_does(b) {
     (stub, app, rt)
 }
 
+fn a_reload_that_fails_keeps_the_last_text(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"good\n", false));
+    read_done(b, &rt, &mut app, &file);
+    eitri::fs::write(b, &file, b"a\0b".as_slice()).unwrap();
+    said(b, &rt, &mut app, "This file is not text. The last text stays.");
+    assert_eq!(app.window_rows(1), ["good"]);
+    assert_eq!(app.pane_state(&file), Some("ready"));
+    eitri::fs::write(b, &file, "better\n").unwrap();
+    rows_are(b, &rt, &mut app, &["better"]);
+    (stub, app, rt)
+}
+
 }
 
 /// Turn the app until its window's rows are WANT.
