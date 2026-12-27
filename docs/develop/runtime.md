@@ -2184,7 +2184,10 @@ hub's clock) without one, and started again, once, when it dies inside a request
   pass over it): a text over the model's tokens (`engine::TOO_LONG`) never comes back for that fingerprint, one the
   source broke on comes back after 1 h, doubled after each next failure up to 24 h (`state::revive_keys`, when nothing
   else is missing). Both halves of a cut failing before the source answered anything is the source's failure: it is
-  marked down, as before.
+  marked down, as before. A text is recorded as the model's fault only after the source answers a short fixed text
+  (`control`) and the text, sent alone once more, fails again; at most one control text for a batch. A source that does
+  not answer it records nothing. A failure that the source knows to be no text's (`sources::Failed`: no connection, 401,
+  403, 429, no deny-list) is marked at once, with no cut and no control text. A message with no text gets no vector.
 - **Keep-warm (`search.engine.keep-warm`).** `always` (the default) starts no idle timer: the engine is started when the hub
   chooses it (`LocalEngine::warm`, a self-check job) and stays up until the hub stops, holding `vram_need_mib` of its
   context (about 1.9 GB for the 0.6B model at 8,192 tokens). The engine's label (`EnginePool::identity`) names what its
