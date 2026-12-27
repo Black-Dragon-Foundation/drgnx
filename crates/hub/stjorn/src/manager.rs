@@ -1506,7 +1506,9 @@ async fn agent_start(
             ..Default::default()
         };
         match crate::cleared::judged(f, facts, prompt).await {
-            Some(out) => annall::done(f.agents().prompt(&wsid, out, Origin::Hub), "manager"),
+            Some(out) => {
+                annall::done(f.agents().prompt(&wsid, out, Origin::Hub), "manager");
+            }
             None => crate::cleared::held_card(f, &wsid).await,
         }
     }
