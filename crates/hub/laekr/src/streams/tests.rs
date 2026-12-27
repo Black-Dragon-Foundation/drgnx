@@ -1196,3 +1196,55 @@ fn unsaved_text_of_a_document_without_a_path_is_told_by_its_id() {
     })
     .unwrap();
 }
+
+/// One agent writes a different file in each of two tasks' forks of one trunk, and both forks are merged: the trunk has
+/// both texts. Each fork numbered the agent's events from the trunk's top, so the second merge dropped them as events the
+/// trunk had.
+#[test]
+fn two_forks_of_one_writer_both_reach_the_trunk() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = service(d.path()).await;
+        svc.set_hooks(Hooks {
+            declared: Arc::new(|_| Some(vec!["src/*.rs".to_string()])),
+            note: Arc::new(|_| {}),
+            quarantined: Arc::new(|_| {}),
+        });
+        let trunk = trunk_of(&svc, d.path()).await;
+        let mut forks = Vec::new();
+        for task in [7, 8] {
+            let p =
+                serde_json::json!({ "from": trunk.0, "task": task, "req": format!("fork-{task}") });
+            let view = svc
+                .fork("user", serde_json::from_value(p).unwrap())
+                .await
+                .unwrap();
+            forks.push(StreamId(view.id));
+        }
+        svc.edit_as(&ext(), edit_new(forks[0], "src/a.rs", "fn a() {}\n"))
+            .await
+            .unwrap();
+        svc.edit_as(&ext(), edit_new(forks[1], "src/b.rs", "fn b() {}\n"))
+            .await
+            .unwrap();
+        for (n, fork) in forks.iter().enumerate() {
+            let p =
+                serde_json::json!({ "into": trunk.0, "from": fork.0, "req": format!("merge-{n}") });
+            svc.merge("user", serde_json::from_value(p).unwrap())
+                .await
+                .unwrap();
+        }
+        let (a, b) = svc
+            .call(move |b, st| -> villa::Result<_> {
+                Ok((
+                    st.text(b, trunk, Path::new("src/a.rs"))?,
+                    st.text(b, trunk, Path::new("src/b.rs"))?,
+                ))
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.as_deref(), Some("fn a() {}\n".as_bytes()));
+        assert_eq!(b.as_deref(), Some("fn b() {}\n".as_bytes()));
+    })
+}
