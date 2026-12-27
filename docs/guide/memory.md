@@ -30,6 +30,9 @@ An agent's memory is a fact. A rule needs your own words, and only you can forge
 on outside context ("as noted above", "it works") is refused: a memory must make sense alone. A secret in any field is
 refused.
 
+Past sessions (the transcripts of other command-line agents) are for you only. An agent cannot search or read them:
+`recall` with `tier=episodic` refuses it and says so. Notes and memories are the way to hand knowledge to an agent.
+
 ## Memories about code
 
 A memory can name the files that it is about, as anchors (`file:PATH` or `symbol:PATH#NAME`).

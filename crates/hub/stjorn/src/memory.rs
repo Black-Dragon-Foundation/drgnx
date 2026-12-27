@@ -289,7 +289,7 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
 }
 
 /// `memory/read`.
-pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows, Error> {
+pub async fn read(f: &dyn Host, c: &Caller, p: MemoryRead) -> Result<MemoryRows, Error> {
     let db = &f.writer().db;
     match p {
         MemoryRead::List {
@@ -359,7 +359,7 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
                 let answer = f
                     .tools()
                     .hub()
-                    .memory_op("recall-set", json!({"jsonl": file}), root.clone())
+                    .memory_op(c.class, "recall-set", json!({"jsonl": file}), root.clone())
                     .await
                     .map_err(refused)?;
                 out.recall_at_5 = serde_json::from_str::<Value>(&answer)
@@ -375,6 +375,7 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
         } => {
             text_of(
                 f,
+                c.class,
                 "brief",
                 json!({"task": task, "first_message": first_message}),
                 home,
@@ -390,6 +391,7 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
         } => {
             text_of(
                 f,
+                c.class,
                 "recall",
                 json!({"query": query, "task": task, "k": k.unwrap_or(5), "tier": tier}),
                 home,
@@ -405,6 +407,7 @@ pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows,
         } => {
             text_of(
                 f,
+                c.class,
                 "research-recall",
                 json!({"query": query, "k": k.unwrap_or(5), "grade": grade, "since": since}),
                 home,
@@ -447,11 +450,17 @@ fn paged(rows: Vec<Value>, info: PageInfo) -> MemoryRows {
 }
 
 /// The hub's answer to a recall-type read as text (and as the one row it parses to, when it is JSON).
-async fn text_of(f: &dyn Host, op: &str, args: Value, home: String) -> Result<MemoryRows, Error> {
+async fn text_of(
+    f: &dyn Host,
+    class: runstav::registry::Class,
+    op: &str,
+    args: Value,
+    home: String,
+) -> Result<MemoryRows, Error> {
     let answer = f
         .tools()
         .hub()
-        .memory_op(op, args, Some(PathBuf::from(home)))
+        .memory_op(class, op, args, Some(PathBuf::from(home)))
         .await
         .map_err(refused)?;
     Ok(MemoryRows {

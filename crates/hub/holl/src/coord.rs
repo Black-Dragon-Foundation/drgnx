@@ -480,6 +480,7 @@ impl Hub for ToolHub {
     /// The memory layer's reads that need Hrafn (`crate::memory`).
     fn memory_op(
         &self,
+        class: Class,
         op: &str,
         args: Value,
         home: Option<std::path::PathBuf>,
@@ -487,7 +488,7 @@ impl Hub for ToolHub {
         let op = op.to_owned();
         Box::pin(async move {
             let front = self.front().ok_or_else(starting)?;
-            crate::memory::op(&front, &op, args, home)
+            crate::memory::op(&front, class, &op, args, home)
                 .await
                 .map_err(Fail::from)
         })

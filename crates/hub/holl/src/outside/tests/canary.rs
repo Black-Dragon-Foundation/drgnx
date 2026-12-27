@@ -9,6 +9,7 @@ use norn::write::decisions::{Decide, decide};
 use norn::write::memory::{self as mem, Authority, MemType, MemoryFields, Scope as MemScope};
 use norn::write::research::{FindingFields, Grade, ReadHow, finding_add};
 use norn::write::work::{CommentNew, new_comment, new_reply};
+use runstav::registry::Class;
 use stjorn::records::mirror;
 use stjorn::records::worker::Worker;
 use urdr::graph::TxMeta;
@@ -556,7 +557,7 @@ async fn answers(w: &World, who: &Identity, ids: &Ids) -> Vec<(String, String)> 
             json!({"query": MARK, "task": ids.task}),
         ),
     ] {
-        let text = crate::memory::op(&w.f, op, args, Some(w.root.clone())).await;
+        let text = crate::memory::op(&w.f, Class::Agent, op, args, Some(w.root.clone())).await;
         out.push((name.into(), text.unwrap_or_else(|e| e.to_string())));
     }
     let digest = stjorn::manager::outside_digest(&*w.f, &sid).await;
@@ -616,4 +617,100 @@ fn no_read_and_no_prompt_text_of_an_agent_holds_a_record_of_a_denied_file() {
         })
     })
     .unwrap();
+}
+
+/// The past sessions are the user's alone: a mark in one reaches no read and no prompt text of an agent, the agent is
+/// told why, and the user's own search finds it.
+#[test]
+fn no_agent_reads_a_past_session() {
+    use runstav::methods::past::{PastProvider, PastRef, PastSearch};
+    const SID: &str = "5f0c1e2a-0000-4000-8000-0000000000cc";
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let home = w.dir.path().join("home");
+            annall::done(
+                w.f.dirs.set(crate::graph::StoreDirs {
+                    home: home.clone(),
+                    config: w.dir.path().join("config"),
+                    hub: w.dir.path().join("hub"),
+                }),
+                "canary",
+            );
+            let folder = home.join(".claude").join("projects").join("-org");
+            eitri::fs::create_dir_all_async(&folder).await.unwrap();
+            let cwd = w.root.to_str().unwrap();
+            eitri::fs::write_async(
+                &folder.join(format!("{SID}.jsonl")),
+                fylgja::past::fixture::claude_lines(SID, cwd, &format!("{MARK} apples")),
+            )
+            .await
+            .unwrap();
+            w.f.refresh_settings().await;
+            assert_eq!(crate::agents::past::scan_now(&*w.f).await.unwrap(), 1);
+            w.bind("claude", &w.root, "manager").await;
+            let a = w.attach(b, &w.root).await;
+
+            // the user's own search, by the editor and by recall
+            let query =
+                || -> PastSearch { serde_json::from_value(json!({"query": MARK})).unwrap() };
+            let found = crate::agents::past::search(&*w.f, &user(), query())
+                .await
+                .unwrap();
+            assert_eq!(found.hits.len(), 1);
+            let ask = json!({"query": MARK, "tier": "episodic"});
+            let own = crate::memory::op(&w.f, Class::User, "recall", ask, Some(w.root.clone()))
+                .await
+                .unwrap();
+            assert!(own.contains(MARK), "the user's recall: {own}");
+
+            // an agent: each method refuses it by itself
+            let agent = Caller {
+                class: Class::Agent,
+                ..user()
+            };
+            let why = "for the user only";
+            let search = crate::agents::past::search(&*w.f, &agent, query()).await;
+            let e = search.expect_err("an agent's search").message;
+            assert!(e.contains(why), "{e}");
+            let session = PastRef {
+                provider: PastProvider::Claude,
+                id: runstav::types::Bounded(SID.into()),
+            };
+            let opened = crate::agents::past::open(&*w.f, &agent, session).await;
+            let e = opened.expect_err("an agent's open").message;
+            assert!(e.contains(why), "{e}");
+            // the tool: a refusal in words, not an empty answer
+            let tools = verk::outside_tools_for_tier(verk::ToolTier::Full);
+            let recall = tools
+                .iter()
+                .find(|t| t.name() == "memory_recall")
+                .expect("the recall tool");
+            let ask = json!({"query": MARK, "tier": "episodic"});
+            match recall.call(&(w.f.mcp.coord(), a.who.clone()), ask).await {
+                mimir::ToolResult::Err(fail) => {
+                    let e = fail.to_string();
+                    assert!(e.contains(why) && !e.contains(MARK), "{e}");
+                }
+                _ => panic!("an agent's recall of past sessions was answered"),
+            }
+            assert!(
+                !recall.input_schema().to_string().contains("tier"),
+                "the tool does not offer the tier"
+            );
+            // and no text of a prompt has a line of them
+            let sid = a.who.id().expect("an outside identity").to_owned();
+            let mut texts = vec![
+                stjorn::manager::outside_digest(&*w.f, &sid)
+                    .await
+                    .unwrap_or_default(),
+            ];
+            for (op, args) in [("brief", json!({})), ("recall", json!({"query": MARK}))] {
+                let text =
+                    crate::memory::op(&w.f, Class::Agent, op, args, Some(w.root.clone())).await;
+                texts.push(text.unwrap());
+            }
+            assert!(texts.iter().all(|t| !t.contains("apples")), "{texts:?}");
+        })
+    });
 }

@@ -5,6 +5,7 @@
 
 use mimir::Fail;
 use mimir::{BoxFuture, Tool};
+use runstav::registry::Class;
 use serde_json::{Value, json};
 
 use super::guard::{CoordTool, guarded};
@@ -467,7 +468,8 @@ pub struct RecallArgs {
     task: Option<String>,
     /// How many answers (5 by default)
     limit: Option<u32>,
-    /// `records` (default) or `episodic` (old sessions; no authority)
+    /// Not offered: `records` is the one tier of an agent. It is read so that `episodic` gets its refusal in words.
+    #[schemars(skip)]
     tier: Option<String>,
 }
 
@@ -476,7 +478,7 @@ pub struct MemoryRecall;
 impl CoordTool for MemoryRecall {
     type Args = RecallArgs;
     const NAME: &'static str = "memory_recall";
-    const DESCRIPTION: &'static str = "Recall memories for a question: rules, facts and a task's dead ends, with their authority. Tier episodic asks old sessions (no authority).";
+    const DESCRIPTION: &'static str = "Recall memories for a question: rules, facts and a task's dead ends, with their authority.";
     fn run<'a>(
         &'a self,
         coord: &'a Coord,
@@ -488,7 +490,12 @@ impl CoordTool for MemoryRecall {
             let args = json!({"query": a.query, "task": a.task, "k": a.limit.unwrap_or(5), "tier": a.tier});
             coord
                 .hub()
-                .memory_op("recall", args, who.home().map(|h| h.to_path_buf()))
+                .memory_op(
+                    Class::Agent,
+                    "recall",
+                    args,
+                    who.home().map(|h| h.to_path_buf()),
+                )
                 .await
         })
     }
@@ -518,6 +525,7 @@ impl CoordTool for Why {
             coord
                 .hub()
                 .memory_op(
+                    Class::Agent,
                     "why",
                     json!({"id": a.id}),
                     who.home().map(|h| h.to_path_buf()),

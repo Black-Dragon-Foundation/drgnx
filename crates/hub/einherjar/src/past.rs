@@ -11,12 +11,13 @@ use runstav::methods::past::{
     PastHits, PastOpened, PastProvider, PastRef, PastResume, PastResumed, PastScanned, PastSearch,
     PastSession, PastStatus,
 };
+use runstav::registry::Class;
 use runstav::wire::Error;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use stofn::errors::{internal, invalid as err};
+use stofn::errors::{internal, invalid as err, refuse};
 
 // ---- the jail's grant for a resumed session: in `dromi`, with the jail that reads it
 
@@ -261,7 +262,22 @@ pub async fn follow(f: Arc<dyn Host>) {
     }
 }
 
-pub async fn search(f: &dyn Host, _: &Caller, p: PastSearch) -> Result<PastHits, Error> {
+/// What an agent is told when it asks for past sessions.
+pub const USERS_ONLY: &str = "past sessions are for the user only: an agent cannot search or read them. Use notes and \
+    memories (`memory op=recall` without a tier, `work op=note`)";
+
+/// The past sessions' text is the user's alone, and no list can judge a transcript: the reads refuse every other caller
+/// themselves, so that no new tool opens a way to them.
+fn users_only(c: &Caller) -> Result<(), Error> {
+    if c.class == Class::User {
+        Ok(())
+    } else {
+        Err(refuse(USERS_ONLY))
+    }
+}
+
+pub async fn search(f: &dyn Host, c: &Caller, p: PastSearch) -> Result<PastHits, Error> {
+    users_only(c)?;
     let scope = format!("agents/history/search|{}", p.query.0);
     let page = runstav::page::Page::resolve(
         p.limit,
@@ -297,7 +313,8 @@ async fn found(f: &dyn Host, p: PastProvider, id: String) -> Result<(PastSession
         .map_err(err)
 }
 
-pub async fn open(f: &dyn Host, _: &Caller, p: PastRef) -> Result<PastOpened, Error> {
+pub async fn open(f: &dyn Host, c: &Caller, p: PastRef) -> Result<PastOpened, Error> {
+    users_only(c)?;
     if !ready(f).await? {
         return Err(off());
     }

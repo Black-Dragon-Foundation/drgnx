@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use hattr::host::Boxed;
 use norn::kept::KeptOut;
+use runstav::registry::Class;
 use serde_json::{Value, json};
 use stjorn::host::Host as _;
 use stjorn::recall::{BriefQuery, RecallQuery, Search, Tier, brief, recall, research_recall};
@@ -21,6 +22,8 @@ const MEANING_FILL: usize = 16;
 /// Hrafn as recall's search.
 pub struct HrafnSearch {
     pub front: Arc<Front>,
+    /// Who asks: the past sessions' search refuses all but the user.
+    pub class: Class,
 }
 
 impl Search for HrafnSearch {
@@ -72,7 +75,7 @@ impl Search for HrafnSearch {
                 return Vec::new();
             };
             let caller = stofn::caller::Caller {
-                class: runstav::registry::Class::User,
+                class: self.class,
                 sid: None,
                 job: None,
                 conn_id: 0,
@@ -139,9 +142,10 @@ fn noted(mut value: Value, kept: &KeptOut) -> String {
     value.to_string()
 }
 
-/// OP asked for the caller working in HOME: the answer as text (JSON, or the brief's lines).
+/// OP asked for a caller of CLASS working in HOME: the answer as text (JSON, or the brief's lines).
 pub async fn op(
     front: &Arc<Front>,
+    class: Class,
     op: &str,
     args: Value,
     home: Option<PathBuf>,
@@ -153,6 +157,7 @@ pub async fn op(
     let root = memory_root(&live, None).ok();
     let search = HrafnSearch {
         front: front.clone(),
+        class,
     };
     let scope = crate::clock::blocking(move |b| scope_of(b, &home)).await?;
     // what comes from here goes into an agent's prompt or answer: the deny list is asked at the answer
@@ -171,6 +176,10 @@ pub async fn op(
         "recall" => {
             let tier = match args["tier"].as_str() {
                 None | Some("records") => Tier::Records,
+                // an empty answer would read as "nothing found": the refusal is said
+                Some("episodic") if class != Class::User => {
+                    return Err(villa::Error::refused(crate::agents::past::USERS_ONLY));
+                }
                 Some("episodic") => Tier::Episodic,
                 Some(t) => {
                     return Err(villa::Error::invalid(format!(

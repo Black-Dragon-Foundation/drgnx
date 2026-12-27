@@ -389,9 +389,10 @@ pub trait Hub: Send + Sync {
     }
 
     /// The memory layer's reads that need Hrafn (`memory_recall`, `research_recall`, `memory_brief`), asked as OP with
-    /// ARGS for the caller working in HOME: the answer's text, or the refusal's. The default (no hub): none.
+    /// ARGS for the caller of CLASS working in HOME: the answer's text, or the refusal's. The default (no hub): none.
     fn memory_op(
         &self,
+        _class: runstav::registry::Class,
         _op: &str,
         _args: serde_json::Value,
         _home: Option<PathBuf>,
