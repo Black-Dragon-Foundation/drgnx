@@ -459,6 +459,7 @@ impl Service {
             let known = st.paths(b, trunk)?;
             let mut out = BTreeMap::new();
             let mut unplaced = Vec::new();
+            let mut unknown = BTreeMap::new();
             for (journals, project, docs) in &unsaved {
                 for &doc in docs {
                     // a document's journal is named by the trunk's id of it, or by the id the editor gave the file
@@ -472,11 +473,25 @@ impl Service {
                         unplaced.push(doc.0);
                         continue;
                     }
+                    let records = st.quarantined(journals, doc)?;
+                    // one file, not the whole answer: its text is one that no editor or file has
+                    if records.iter().any(|r| r.why == BadWhy::Diverged) {
+                        for (rel, _) in &placed {
+                            if let Ok(below) = project.join(rel).strip_prefix(&checkout) {
+                                unknown.insert(
+                                    below.to_string_lossy().into_owned(),
+                                    "it changed outside the editor, and the hub has no record of that change"
+                                        .to_owned(),
+                                );
+                            }
+                        }
+                        continue;
+                    }
                     let why = if let Some((_, _, why)) =
                         failed.iter().find(|f| &f.0 == journals && f.1 == doc)
                     {
                         Some(why.clone())
-                    } else if !st.quarantined(journals, doc)?.is_empty() {
+                    } else if !records.is_empty() {
                         Some("a record of its journal is set aside".to_owned())
                     } else if saman::lock(&waits.seen)
                         .keys()
@@ -509,7 +524,7 @@ impl Service {
             Ok(muninn::host::EditorTexts {
                 texts: out.into_iter().collect(),
                 unplaced,
-                unknown: Vec::new(),
+                unknown: unknown.into_iter().collect(),
             })
         })
         .await?

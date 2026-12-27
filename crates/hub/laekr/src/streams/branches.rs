@@ -153,6 +153,7 @@ pub(crate) fn compare(
         });
     }
     Ok(Some(w::Compared {
+        unknown: Vec::new(),
         files,
         next: None,
         remaining: None,

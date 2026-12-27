@@ -39,7 +39,9 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
   made on the file. When the intake reads a journal that says so (a `Base` record that sets unsaved events aside, or one of
   another text than before it with an edit after it), it writes a quarantine row `diverged` first; from then on a read of
   that document's text (a reader of the store, `streams/text`, an agent's edit, the unsaved texts that search and commits
-  use) is an error that says why. Nothing ends this yet: the hub has no event for a change outside the editor.
+  use) is an error that says why. The unsaved texts of a checkout still give every other file and name that one with its
+  reason: a search answers for it from the saved text and says so (the lag `text-not-known`), and a commit is refused only
+  when it writes that file. Nothing ends this yet: the hub has no event for a change outside the editor.
 - **The journal is the one store of the text since the file** (spec 4.7.1). The document's journal handle is its one
   writer; the hub only reads it. A record is one of: `Event` (a local edit), `Applied` (an event from the bus that the
   buffer took: `apply_remote` writes it first, so a replay has every position against the text it was made on),

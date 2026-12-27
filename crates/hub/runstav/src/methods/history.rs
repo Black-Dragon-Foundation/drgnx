@@ -419,6 +419,10 @@ pub struct Compared {
     /// How many hunks follow this page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining: Option<u64>,
+    /// The files that are left out of this answer: the hub does not know the editor's text of them (they changed outside
+    /// the editor).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<String>,
 }
 
 /// `history/blame`: who wrote the characters START..END (0-based offsets in the document's LF text) of PATH in the
@@ -518,6 +522,10 @@ pub struct BranchHunks {
     /// How many hunks follow this page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining: Option<u64>,
+    /// The files that are left out of this answer: the hub does not know the editor's text of them (they changed outside
+    /// the editor).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<String>,
 }
 
 /// `git/blame`: PATH of the worktree at WORKTREE_ROOT, as the editor's tracked buffer holds it (else the file).

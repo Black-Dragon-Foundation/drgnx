@@ -174,7 +174,8 @@ pub struct QueryView {
 pub struct QueryViewLag {
     /// Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget`,
     /// `unreadable` (the `files` are there and cannot be read), `no-grammar` (the packs whose grammar is not built are
-    /// the `files`) or `editor-unread` (the unsaved text of the user's editor could not be read: the saved text answers).
+    /// the `files`), `editor-unread` (the unsaved text of the user's editor could not be read: the saved text answers) or
+    /// `text-not-known` (the editor's text of the `files` is not known to the hub: their saved text answers).
     pub why: String,
     /// The first paths it concerns (none where they are not known).
     pub files: Vec<String>,
@@ -238,7 +239,7 @@ impl QueryViewLag {
     fn not_known(&self) -> Option<String> {
         Some(match self.why.as_str() {
             // the saved text is all there
-            "editor-unread" => return None,
+            "editor-unread" | "text-not-known" => return None,
             "no-grammar" => format!(
                 "this hub has no grammar for {}, so it did not look for definitions and uses in their files; \
                  `drgnx packs install` builds the grammars",
@@ -270,6 +271,9 @@ impl QueryViewLag {
             "unreadable" => "these files cannot be read now, what the index has of them can be old",
             "editor-unread" => {
                 "the editor's unsaved text could not be read, the saved text answers"
+            }
+            "text-not-known" => {
+                "these files changed outside the editor and the hub does not know the editor's text of them, the saved text answers"
             }
             other => other,
         };

@@ -734,6 +734,16 @@ impl Service {
             let mut verdict = check(b, &set, &view, &seen, &commands)?;
             verdict.unsaved =
                 unsaved_over(b, &Disk, &root, &texts, &unsaved.texts, &unsaved.unplaced);
+            // a file whose text in the editor is not known may hold unsaved text too
+            verdict.unsaved.extend(
+                unsaved
+                    .unknown
+                    .iter()
+                    .filter(|(path, _)| texts.contains_key(path))
+                    .map(|(path, _)| path.clone()),
+            );
+            verdict.unsaved.sort();
+            verdict.unsaved.dedup();
             villa::Result::Ok(verdict)
         })
         .await??;

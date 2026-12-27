@@ -185,7 +185,17 @@ pub fn verify(b: &saman::Blocking, files: &dyn Files, req: &Request<'_>) -> Resu
     if spor::overlay::overlay_hash(req.texts) != req.token {
         return Err(Refusal::StaleToken);
     }
-    // 2) the editor's unsaved text of a file is the user's: it is not written over
+    // 2) the editor's unsaved text of a file is the user's: it is not written over, and a file whose text in the editor
+    // the hub does not know may hold some
+    let unknown: Vec<String> = req
+        .unknown
+        .iter()
+        .filter(|(path, _)| req.texts.contains_key(path))
+        .map(|(path, why)| format!("{path}: {why}"))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(Refusal::NotKnown { files: unknown });
+    }
     let held = unsaved_over(b, files, req.root, req.texts, req.unsaved, req.unplaced);
     if !held.is_empty() {
         return Err(Refusal::Unsaved { files: held });

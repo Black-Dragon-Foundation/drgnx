@@ -288,6 +288,7 @@ pub async fn compare(f: &dyn Host, c: &Caller, p: w::CompareParams) -> Result<w:
         .collect();
     let (rows, info) = runstav::page::page_offset(rows, &page, &scope)?;
     Ok(w::Compared {
+        unknown: whole.unknown,
         files: runstav::page::group_runs(rows)
             .into_iter()
             .map(|(path, hunks)| w::ComparedFile { path, hunks })

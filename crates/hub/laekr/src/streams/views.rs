@@ -363,6 +363,7 @@ pub async fn hunks(
         .collect();
     let (rows, info) = page_offset(rows, &page, &scope)?;
     Ok(w::BranchHunks {
+        unknown: Vec::new(),
         files: group_runs(rows)
             .into_iter()
             .map(|(path, hunks)| w::FileHunks { path, hunks })
