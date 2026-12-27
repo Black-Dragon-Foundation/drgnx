@@ -8,7 +8,7 @@ use spor::{Cause, Store, TakeFrom, WorktreeState, WriterKind, WriterSpec, WtEven
 
 use super::disk::{remove_file_in, remove_tree};
 use super::edit::{Agent, agent_writer, whole_text_events};
-use super::{Hooks, Service, paths};
+use super::{Hooks, Service, door, paths};
 
 /// Why a worktree is wanted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,8 +75,10 @@ pub(super) fn agent_of(st: &mut Store, s: StreamId) -> Option<Agent> {
     };
     writers.into_iter().find_map(|w| {
         let spec = st.writer_of(w)?;
-        matches!(spec.kind, WriterKind::Agent | WriterKind::Outside)
-            .then_some(Agent { sid: spec.name })
+        matches!(spec.kind, WriterKind::Agent | WriterKind::Outside).then(|| Agent {
+            root: door::folder_of(&spec),
+            sid: spec.name,
+        })
     })
 }
 

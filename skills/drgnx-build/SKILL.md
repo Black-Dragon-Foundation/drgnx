@@ -90,6 +90,7 @@ Never send work that you are not sure of as done.
 Do not fix code yourself as the controller. Your fix gets no review, and it fills your context.
 
 Two implementers run at the same time only on tasks of one wave with no owned path in common. The hub enforces this.
+One writing agent for each worktree: give each implementer that runs beside another its own worktree.
 Research subagents that only read can run at any time.
 
 ## The fix stage

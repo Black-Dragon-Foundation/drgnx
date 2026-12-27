@@ -59,3 +59,6 @@ fn a_text_that_is_no_handle_is_none() {
     // a well-formed text is a handle
     assert!(Handle::parse(&sample().fmt()).is_some());
 }
+
+mod cost;
+mod place;

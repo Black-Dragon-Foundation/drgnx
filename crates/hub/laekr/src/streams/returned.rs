@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use spor::{Cause, Store};
 
+use super::door::tool_writer;
 use super::edit::{Agent, agent_writer};
 
 /// The cause step of a returned patch's take.
@@ -32,7 +33,7 @@ pub fn record_returned(
         if old.is_empty() {
             continue;
         }
-        let disk = bru::outside_writer(st, super::sessions::DISK_BASE)?;
+        let disk = tool_writer(st, super::sessions::DISK_BASE, root)?;
         let seen = st.stream_version(b, s)?;
         let files = BTreeMap::from([(PathBuf::from(rel), Some(old))]);
         let by = bru::By {
@@ -47,9 +48,10 @@ pub fn record_returned(
             st,
             &Agent {
                 sid: sid.to_owned(),
+                root: Some(root.to_path_buf()),
             },
         )?,
-        None => bru::outside_writer(st, &format!("runner:{runner}"))?,
+        None => tool_writer(st, &format!("runner:{runner}"), root)?,
     };
     let files: BTreeMap<PathBuf, Option<Vec<u8>>> = writes
         .iter()

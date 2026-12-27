@@ -17,6 +17,7 @@ use std::path::Path;
 use skra::{DocId, Event, EventId, Mark, MarkWhat, Op, StreamId, Version, content_hash};
 use spor::{CHANGED_OUTSIDE, Cause, Crash, JournalBase, OnDisk, Store, TakeFrom};
 
+use super::door::tool_writer;
 use super::edit::{Onto, whole_text_events};
 use super::sessions::DISK_BASE;
 
@@ -92,6 +93,7 @@ fn on_disk(st: &mut Store, s: StreamId, branch: &str, doc: DocId) -> villa::Resu
 
 /// Takes `text`, the file's text, as a change of the disk writer on the version `at` (none: the newest); the version of
 /// the document after it.
+#[allow(clippy::too_many_arguments)]
 fn disk_take(
     b: &saman::Blocking,
     st: &mut Store,
@@ -100,8 +102,10 @@ fn disk_take(
     rel: &Path,
     text: &str,
     at: Option<&Version>,
+    project: &Path,
 ) -> villa::Result<Version> {
-    let w = bru::outside_writer(st, DISK_BASE)?;
+    // the writer names the project's folder, so the text is known as that of a file there
+    let w = tool_writer(st, DISK_BASE, project)?;
     let onto = Some(Onto { at, doc });
     let evs = whole_text_events(b, st, s, w, None, rel, Some(text), onto)?;
     if !evs.is_empty() {
@@ -246,7 +250,7 @@ pub(super) fn resolve(
             row.anchor = Some(match rows.last() {
                 Some(r) if r.hash == hash => r.version.clone(),
                 // a change outside, also when an older version had this text
-                _ => disk_take(b, st, s, doc.id, &rel, &file, last)?,
+                _ => disk_take(b, st, s, doc.id, &rel, &file, last, doc.project)?,
             });
         }
         Ok(file) => {
@@ -259,7 +263,8 @@ pub(super) fn resolve(
                     .filter(|t| content_hash(t.as_bytes()) == hash);
                 match before {
                     Some(text) => {
-                        row.anchor = Some(disk_take(b, st, s, doc.id, &rel, &text, last)?);
+                        row.anchor =
+                            Some(disk_take(b, st, s, doc.id, &rel, &text, last, doc.project)?);
                     }
                     None => row.why = Some(CHANGED_OUTSIDE.to_owned()),
                 }
@@ -337,7 +342,7 @@ pub(super) fn saved(
         return Ok(true);
     };
     let last = st.on_disk(s, doc.id)?.last().map(|r| r.version.clone());
-    let version = disk_take(b, st, s, doc.id, &rel, &text, last.as_ref())?;
+    let version = disk_take(b, st, s, doc.id, &rel, &text, last.as_ref(), doc.project)?;
     *row = JournalBase {
         segment: save.mark.segment,
         offset: save.mark.offset,

@@ -4,22 +4,23 @@
 //! test-pattern: plain (A): the real search under a list that the test tells it, as the link does.
 
 use super::super::engine::tests::repo;
-use super::super::kit_tests::{FakeHost, rig, rig_under};
+use super::super::kit_tests::{FakeHost, env_of, rig, rig_under};
 use super::super::{Hub, w};
-use super::deny_status;
+use super::{deny_status, refuse_denied};
 use crate::host::ProjectMove;
 use crate::index::{EmbedAsk, EmbedTexts, Here, Index as _, LocalModel, LocalModels};
+use crate::search::caches::Caches;
 use crate::search::project::{Project, ProjectSpec};
-use crate::search::sources::{ByTheList, Item, Source, SourceKind};
+use crate::search::sources::{FillOutcome, Item, Sends, Source, SourceChain, SourceKind};
 use crate::search::{EMBED_TEXT_VERSION, TEST_TINY};
-use hrafn::{KeyKind, QuantRow};
+use hrafn::{KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
-use norn::deny::{DENY_FILE, DenyList, SharedDeny};
+use norn::deny::{DENY_FILE, DenyList, SharedDeny, Step};
 use runstav::paths;
 use runstav::wire::{Error, ErrorCode};
 use serde_json::json;
-use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use urdr::graph::search::{BoxFuture, EmbedError};
@@ -226,8 +227,31 @@ fn who_changed_the_list_can_wait_until_the_projects_follow_it() {
 /// A provider that counts what it is asked.
 struct Counts {
     ident: Identity,
-    lookups: AtomicUsize,
     texts: Mutex<Vec<String>>,
+}
+
+impl Counts {
+    fn new() -> Arc<Counts> {
+        Arc::new(Counts {
+            ident: Identity::new(builtin_record(&TEST_TINY, EMBED_TEXT_VERSION), "counts"),
+            texts: Mutex::default(),
+        })
+    }
+
+    /// The chain with this provider alone, of a project whose rows hold to the list that DENY has now.
+    fn chain(self: &Arc<Self>, deny: &SharedDeny) -> SourceChain {
+        let sends = Arc::new(Sends::new(deny.clone(), deny.held().now()));
+        SourceChain::new(self.ident.fp, vec![self.clone() as Arc<dyn Source>], sends)
+    }
+
+    /// The cache of its vectors, in the state folder DIR.
+    async fn cache(&self, dir: &Path) -> Arc<VectorCache> {
+        self.cache_in(&Caches::new(dir)).await
+    }
+
+    async fn cache_in(&self, caches: &Arc<Caches>) -> Arc<VectorCache> {
+        caches.get(&self.ident).await.unwrap()
+    }
 }
 
 impl Source for Counts {
@@ -251,7 +275,6 @@ impl Source for Counts {
         _kind: KeyKind,
         keys: &'a [[u8; 32]],
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
-        self.lookups.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move { Ok(vec![None; keys.len()]) })
     }
     fn embed<'a>(
@@ -260,7 +283,7 @@ impl Source for Counts {
         _overriding: bool,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
         saman::lock(&self.texts).extend(items.iter().map(|(_, _, t)| t.clone()));
-        Box::pin(async move { Ok(vec![vec![0.5]; items.len()]) })
+        Box::pin(async move { Ok(vec![vec![0.5; TEST_TINY.dims]; items.len()]) })
     }
     fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {
         Box::pin(async { Ok(self.ident.clone()) })
@@ -273,30 +296,214 @@ fn a_provider_is_asked_only_while_the_list_is_known() {
         let dir = tempfile::tempdir().unwrap();
         let hubs = SharedDeny::new(list(b, dir.path(), &denies(&dir.path().join("other"))));
         let deny = SharedDeny::not_told();
-        let provider = Arc::new(Counts {
-            ident: Identity::new(builtin_record(&TEST_TINY, EMBED_TEXT_VERSION), "counts"),
-            lookups: AtomicUsize::new(0),
-            texts: Mutex::default(),
-        });
-        let source = ByTheList::new(provider.clone(), deny.clone());
-        // which of the two asks were answered now, and what the provider has got so far
-        let asked = async |text: &str| {
-            let item = (KeyKind::Chunk, [0; 32], text.to_owned());
-            let embedded = source.embed(&[item], true).await.is_ok();
-            let found = source.lookup(KeyKind::Chunk, &[[0; 32]]).await.is_ok();
-            let lookups = provider.lookups.load(Ordering::SeqCst);
+        deny.told(hubs.crossing()).unwrap();
+        let provider = Counts::new();
+        let mut chain = provider.chain(&deny);
+        let cache = provider.cache(dir.path()).await;
+        // whether the ask was answered, and what the provider has got so far
+        let mut asked = async |key: u8, text: &str| {
+            let item = (KeyKind::Chunk, [key; 32], text.to_owned());
+            let out = chain.fill(&cache, &[item], crate::clock::now()).await;
             let texts = saman::lock(&provider.texts).clone();
-            (embedded, found, lookups, texts)
+            (matches!(out, FillOutcome::Filled { .. }), texts)
         };
         let known = vec!["known".to_owned()];
 
-        assert_eq!(asked("before").await, (false, false, 0, Vec::new()));
-        deny.told(hubs.crossing()).unwrap();
-        assert_eq!(asked("known").await, (true, true, 1, known.clone()));
+        assert_eq!(asked(0, "known").await, (true, known.clone()));
         hubs.set(Arc::new(list(b, dir.path(), "{")));
         deny.told(hubs.crossing()).unwrap();
-        assert_eq!(asked("broken").await, (false, false, 1, known.clone()));
+        assert_eq!(asked(1, "broken").await, (false, known.clone()));
         deny.over();
-        assert_eq!(asked("after").await, (false, false, 1, known));
+        assert_eq!(asked(2, "after").await, (false, known));
     });
+}
+
+/// Pattern D. The user saves the deny file and nothing tells the hub: the next question of each kind has the list of that
+/// save, and so has the next text on its way to a provider.
+#[test]
+fn a_save_of_the_deny_file_is_in_force_at_the_next_question() {
+    run(async |b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, host, _runtime, _kept) = rig(dir.path()).await;
+        let root = repo(b, dir.path());
+        let search = Here(hub.clone());
+        let word = dir.path().file_name().unwrap().to_str().unwrap();
+        assert_eq!(hits(&search, &root, word).await.unwrap(), ["a.txt"]);
+        let config = paths::config_dir(&env_of(dir.path()));
+        eitri::fs::create_dir_all(b, &config).unwrap();
+        let save = |text: &str| {
+            eitri::replace_file(b, &config.join(DENY_FILE), text.as_bytes()).unwrap();
+        };
+        let deny = hub.dirs().unwrap().deny.clone();
+        let at = root.join("a.txt");
+
+        save(&denies(&at));
+        assert_eq!(hits(&search, &root, word).await.unwrap(), [""; 0]);
+        let e = refuse_denied(&deny, at.clone(), "path").await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotAllowed, "{e:?}");
+        save(&denies(&root.join("other.txt")));
+        assert_eq!(refuse_denied(&deny, at.clone(), "path").await, Ok(None));
+        assert_eq!(hits(&search, &root, word).await.unwrap(), ["a.txt"]);
+
+        let provider = Counts::new();
+        let mut chain = provider.chain(&deny);
+        let cache = provider.cache(dir.path()).await;
+        let item = (KeyKind::Chunk, [0; 32], "a text".to_owned());
+        save("{");
+        let out = chain.fill(&cache, &[item], crate::clock::now()).await;
+        assert_eq!(out, FillOutcome::ListMoved);
+        assert!(saman::lock(&provider.texts).is_empty());
+        let e = hits(&search, &root, word).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotAllowed, "{e:?}");
+        hub.close_projects().await;
+        host.end().await;
+    });
+}
+
+/// Pattern D. The list moves, and the disk gives no answer as an open project is to follow it: nobody can say what the new
+/// list takes out of it, so it ends. It opens again when there is an answer, with no question and no other change.
+#[test]
+fn a_project_that_cannot_follow_the_list_ends_until_there_is_an_answer() {
+    run(async |b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, host, _runtime, _kept) = rig(dir.path()).await;
+        let root = repo(b, dir.path());
+        Here(hub.clone()).open(&root).await.unwrap();
+        assert_eq!(opens(&host), 1);
+        let deny = hub.dirs().unwrap().deny.clone();
+        let (loaded, heals) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (after, healed) = (loaded.clone(), heals.clone());
+        deny.at_each_step(move |_, step| match step {
+            Step::Loaded => after.store(true, Ordering::SeqCst),
+            _ => assert!(
+                !after.load(Ordering::SeqCst) || healed.load(Ordering::SeqCst),
+                "the disk gives nothing"
+            ),
+        });
+        let config = paths::config_dir(&env_of(dir.path()));
+        eitri::fs::create_dir_all(b, &config).unwrap();
+        let entry = denies(&root.join("other.txt"));
+        eitri::replace_file(b, &config.join(DENY_FILE), entry.as_bytes()).unwrap();
+        deny.look().await;
+        assert!(loaded.load(Ordering::SeqCst), "the save was seen");
+        followed(&hub, &deny).await;
+        let last = saman::lock(&host.moves).last().cloned();
+        assert!(matches!(last, Some(ProjectMove::Closed { .. })), "{last:?}");
+
+        let mut moved = host.moved.subscribe();
+        heals.store(true, Ordering::SeqCst);
+        assert!(deny.look().await.failed().is_none());
+        let opened = async {
+            while opens(&host) < 2 {
+                moved.changed().await.unwrap();
+            }
+        };
+        stund::real::timeout(LIMIT, opened).await.expect("it opens");
+        hub.close_projects().await;
+        host.end().await;
+    });
+}
+
+/// Pattern D. The user saves the deny file after a pack was written and before the export has its answer: the pack does not
+/// stay. A list with a problem ends the export with an error; under another list the export runs again, and its one pack has
+/// no vector of the file that the list denies. A caller that goes away leaves no pack either.
+#[test]
+fn a_pack_stays_only_under_the_list_that_it_was_written_under() {
+    #[derive(Clone, Copy, Debug)]
+    enum Case {
+        Broken,
+        Denies,
+        Gone,
+    }
+    for case in [Case::Broken, Case::Denies, Case::Gone] {
+        run(async |b| {
+            let dir = tempfile::tempdir().unwrap();
+            let (hub, host, _runtime, _kept) = rig(dir.path()).await;
+            let root = repo(b, dir.path());
+            eitri::fs::write(b, root.join("b.txt"), "another text\n").unwrap();
+            let config = paths::config_dir(&env_of(dir.path()));
+            eitri::fs::create_dir_all(b, &config).unwrap();
+            let project = hub.project(&*host, &root).await.unwrap();
+            project.refresh_now().await.unwrap();
+            let cache = Counts::new().cache_in(project.caches()).await;
+            for (kind, key, _) in hrafn::missing(project.store(), &cache, 100).await.unwrap() {
+                let row = (key, vec![0.5; TEST_TINY.dims]);
+                let dims = TEST_TINY.dims as u32;
+                cache.put(kind, dims, &[row]).await.unwrap();
+            }
+            drop(project);
+            let folder = root.join(".drgnx/packs");
+            let packs = {
+                let folder = folder.clone();
+                move |b: &saman::Blocking| -> Vec<PathBuf> {
+                    let Ok(entries) = eitri::fs::read_dir(b, &folder) else {
+                        return Vec::new();
+                    };
+                    entries.map(|e| e.unwrap().path()).collect()
+                }
+            };
+            let export = async || {
+                let row = runstav::registry::find("search/export").unwrap();
+                let p = (row.decode)(&json!({"root": root})).unwrap().0;
+                let answer = super::super::answer(&hub, &*host, p).await;
+                answer.unwrap_or_else(|_| panic!("the search serves an export"))
+            };
+            let all = export().await.unwrap();
+            let [first] = packs(b).try_into().expect("one pack");
+            eitri::fs::remove_file(b, &first).unwrap();
+
+            let (came, comes) = tokio::sync::oneshot::channel();
+            let came = Mutex::new(Some(came));
+            let (go, goes) = std::sync::mpsc::channel::<()>();
+            let goes = Mutex::new(goes);
+            let text = match case {
+                Case::Denies => denies(&root.join("a.txt")),
+                Case::Broken | Case::Gone => "{".to_owned(),
+            };
+            let (at, written) = (config.join(DENY_FILE), packs.clone());
+            let deny = hub.dirs().unwrap().deny.clone();
+            // the look after the pack was written is the first one that finds a pack
+            deny.at_each_step(move |b, step| {
+                if step != Step::Stamps || written(b).is_empty() {
+                    return;
+                }
+                let Some(came) = saman::lock(&came).take() else {
+                    return;
+                };
+                eitri::replace_file(b, &at, text.as_bytes()).unwrap();
+                annall::done(came.send(()), "the export looks again");
+                if matches!(case, Case::Gone) {
+                    saman::recv_timeout(b, &saman::lock(&goes), LIMIT).unwrap();
+                }
+            });
+            match case {
+                Case::Broken => {
+                    let e = export().await.unwrap_err();
+                    assert_eq!(e.code, ErrorCode::NotAllowed, "{e:?}");
+                    assert_eq!(packs(b), Vec::<PathBuf>::new());
+                }
+                Case::Denies => {
+                    let one = export().await.unwrap();
+                    let path = PathBuf::from(one["path"].as_str().unwrap());
+                    assert_eq!(packs(b), [path]);
+                    let keys = |a: &serde_json::Value| a["keys"].as_u64().unwrap();
+                    assert!(keys(&one) < keys(&all), "{one} {all}");
+                }
+                Case::Gone => {
+                    tokio::select! {
+                        answer = export() => panic!("{answer:?}"),
+                        looks = comes => looks.unwrap(),
+                    }
+                    go.send(()).unwrap();
+                    let gone = async || packs(b).is_empty().then_some(());
+                    skuld::wait_until_async("the pack goes", LIMIT.as_secs(), gone).await;
+                }
+            }
+            hub.close_projects().await;
+            host.end().await;
+        });
+    }
 }

@@ -12,6 +12,10 @@
 //! (four chunks) of `export-chunk` frames wait in the queue ([`export_room`]), and the writer tells the loop each time it
 //! takes one, so the next chunk is read on that event and never on a beat.
 //!
+//! What the attempts give back has one credit for the link: at most [`RETURNED_WINDOW`] bytes of `returned` pieces are on
+//! their way, from this queue to the hub's own, which has no limit. The hub's `returned-taken` frame gives the bytes of a
+//! piece back when it took the piece, and the end goes on at that event.
+//!
 //! Two lanes keep the queue from filling with what only the latest of matters. A frame that is a level (`ready`: the
 //! machine as it is now) or a clock (`ping`) goes into [`Slots`], one slot for each kind: a newer one replaces an older
 //! one the writer did not write yet, and a `ping` is stamped when the writer writes it, not when it was asked for. Every
@@ -32,6 +36,10 @@ pub const FRAMES: usize = 1024;
 /// How many bytes of one attempt's log may be sent and not yet acknowledged by the hub's `logged` frame (HTTP/2's flow
 /// control window): four chunks of the largest size.
 pub const CREDIT_WINDOW: u64 = 4 << 20;
+
+/// How many bytes of `returned` pieces, of all the attempts of the link, may be sent and not yet taken by the hub (its
+/// `returned-taken` frame): what a hub whose queue is slow holds in memory for this runner.
+pub const RETURNED_WINDOW: u64 = 8 << 20;
 
 /// The kind of the frame that carries a copy's chunk to the hub.
 pub const EXPORT_CHUNK: &str = "export-chunk";

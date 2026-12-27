@@ -70,6 +70,7 @@ fn hit(path: &str) -> Hit {
         preview: String::new(),
         routes: vec!["vector"],
         reanchored: false,
+        docs: false,
     }
 }
 

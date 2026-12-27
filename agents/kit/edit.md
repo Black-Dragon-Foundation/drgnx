@@ -8,20 +8,30 @@ description: How to change files: drgnx's `change` tool for many places, your Re
 ## Several places or files: one `change` call
 
 A change goes into your overlay, not to the disk. `tx op=check` shows the problems on the changed lines and gives a
-token; `tx op=commit args={token}` writes the files. `tx op=discard` drops them.
+token; `tx op=commit args={token}` writes the files that the check saw. `tx op=discard` drops them.
+
+All agents of one session (you and your subagents) share one overlay. Pass `args={paths: [...]}` with your own files
+to `tx op=check` and `tx op=discard`: then your commit writes only those files, and you drop only their text. `paths`
+separates files, not agents: a file that another agent changed too carries its change. `check` and `discard` name the
+files that they cover.
 
 | You want | Use |
 |---|---|
-| edit ranges that `code` showed | `change op=edit args={changes: [{handle, new}]}`; no read between: every hit ends with its handle |
-| one replacement in a list of places | `change op=replace args={handles, old, new, word}` or `{handles, pattern, rewrite}`; a place is a handle, `path:line@hash` from a search, `path:12-40`, `path:all` or `crates/**/*.rs:all` |
-| rename a Rust definition and its uses | `change op=rename args={def: "path:line", to}` |
+| edit lines that `code` showed | `change op=edit args={changes: [{handle, lines: "A-B", new}]}`; `lines` is a part of the handle's range in the file's line numbers, and `{handle, new}` replaces it all. No read between: every hit ends with its handle |
+| new lines at a place | `{handle, after: N, new}` (N a line of the handle's range), `{path, after: 0, new}` at the start, or `{path, create: true, new}` |
+| one replacement in a list of places | `change op=replace args={handles, old, new, word}` or `{handles, pattern, rewrite}`; a place is a handle, `path:line@hash` from a search, `path:all` or `crates/**/*.rs:all` |
+| rename a Rust definition and its uses | `change op=rename args={def: "path:line@hash", to}` |
 | add, remove or move parameters, with every call | `change op=signature args={def, edits: [{add: {at, decl, value}}, {remove: {at}}, {move: {from, to}}]}` |
 | move an item to another file, with its imports and users | `change op=move args={def, to}` |
 | add, remove or prune `use` lines | `change op=imports args={add, remove, prune}` |
 
 - `rename`, `signature` and `move` change only what they prove. For each other use the call refuses and lists it: put it
   in `include` or `skip`. A line "not proven" in an answer is yours to check.
+- A call is made whole or not at all: when one change is refused, nothing of the call is written.
 - The answer shows what changed: do not read the files again to see it.
+- A place needs its handle (or `path:line@hash`): `path:line` and `path` with `lines` are refused, because another
+  agent of your session can have read the file after you. The refusal gives the handle and the text to call again with.
+- The answer of an `edit` gives a handle for the range you held: use it for the next change there.
 
 ## One place
 

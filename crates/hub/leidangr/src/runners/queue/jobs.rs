@@ -1,4 +1,3 @@
-use super::super::link;
 use super::*;
 
 /// One effect of one job, as the store's outbox holds it: what [`Queue::carry_one`] carries out.
@@ -180,7 +179,7 @@ impl Queue {
 
     /// Attempt ATTEMPT of job ID left its job (requeued, or the job ended): what the queue kept for it goes. The
     /// attempt protocol keeps a requeued attempt, whose late result is kept as that attempt's. A job that goes back to the
-    /// queue, for whatever reason, keeps this attempt's log apart ([`Queue::keep_log`]); a job that ended keeps its `log`.
+    /// queue, for whatever reason, keeps this attempt's log apart ([`super::log_aside`]); a job that ended keeps its `log`.
     fn forget(&self, b: &saman::Blocking, st: &mut Core, id: &str, attempt: u32) {
         let key = (id.to_string(), attempt);
         if let Some(bundle) = st.syncs.remove(&key).and_then(|s| s.bundle) {
@@ -193,27 +192,9 @@ impl Queue {
         self.keys.leases(|l| l.release(id));
         if st.job(id).is_some_and(|j| j.phase.queued()) {
             self.keep_log(st, id, attempt);
+            // what its runner still sends of it is a late attempt's log, never the start of the next attempt's
+            st.refresh_routes(id);
         }
-    }
-
-    /// Job ID's `log` is attempt ATTEMPT's, which ran its last: it becomes `log.<attempt>`, with its times, so the next
-    /// attempt's log starts empty. The file thread does it before it hands on what this turn gives the job layer (the next
-    /// start of the job here among it). An attempt that wrote nothing has no log, and a second call finds none.
-    fn keep_log(&self, st: &mut Core, id: &str, attempt: u32) {
-        let dir = self.exec_root.join(id);
-        let work = move |b: &saman::Blocking| {
-            let (log, kept) = (dir.join("log"), dir.join(format!("log.{attempt}")));
-            let times = (link::times_file(&log), link::times_file(&kept));
-            for (from, to) in [times, (log, kept)] {
-                match eitri::fs::rename(b, &from, &to) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        tracing::warn!("runners: {} is not kept: {e}", to.display());
-                    }
-                    _ => {}
-                }
-            }
-        };
-        Self::file_effect(st, "a requeued attempt's log kept", work, None);
     }
 
     /// The result the job layer is told of END, an end the store gave (a runner's verdict is told with its own
@@ -266,7 +247,8 @@ impl Queue {
             Ok(fx) => self.carry(b, st, fx, None, now, &mut out),
             Err(e) => tracing::warn!("runners: the job store's restart: {}", e.message()),
         }
-        self.requeue_unmade(b, st, now, &mut out);
+        self.end_unheld(b, st, now, &mut out);
+        self.logs_aside(st);
         self.rebuild_on(st, now);
         // the artifact copies' restart story follows their jobs' (spec §12)
         self.copies_restart(b, st, now);
@@ -283,34 +265,6 @@ impl Queue {
         }
         st.ask_place();
         out
-    }
-
-    /// A job still on a runner whose current attempt is `requeued`: the hub ended between that decision and the job's
-    /// requeue (a job that selects rows is requeued after the file thread has read the lost attempt's log). No event
-    /// moves such an attempt again, so the requeue is carried out here, and its rows are read from the log as before.
-    fn requeue_unmade(&self, b: &saman::Blocking, st: &mut Core, now: u64, out: &mut Vec<Outcome>) {
-        let unmade: Vec<(String, u32)> = st
-            .attempts
-            .attempts()
-            .filter(|(_, a)| a.state == attempts::AttemptState::Requeued)
-            .map(|(key, _)| key.clone())
-            .collect();
-        let effects = unmade
-            .into_iter()
-            .filter(|(job, n)| {
-                st.job(job).is_some_and(|j| {
-                    j.attempt == *n
-                        && j.phase.runner().is_some()
-                        && j.phase.ended().is_none()
-                        && !j.phase.queued()
-                })
-            })
-            .map(|(job, _)| Effect::Requeue {
-                job,
-                reason: attempts::RUNNER_LOST.to_string(),
-            })
-            .collect();
-        self.apply(b, st, effects, now, out);
     }
 
     /// The jobs on runners as backfill and the machine lines count them, read again from the store after a restart (F16): an
@@ -981,6 +935,7 @@ impl Queue {
         );
         let mut out = vec![];
         self.apply(b, st, effects, now, &mut out);
+        Self::put_attempts(st, id);
         st.ask_place();
         Ok(out)
     }

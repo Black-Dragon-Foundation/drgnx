@@ -12,6 +12,7 @@
 mod anchor;
 pub mod branches;
 mod disk;
+pub(crate) mod door;
 pub(crate) mod edit;
 mod intake;
 pub mod merged;
@@ -166,6 +167,10 @@ pub struct Service {
     watcher: Mutex<Option<watch::Watches>>,
     /// The thread that takes the watch's words (made with the watcher), joined by [`Service::stop`].
     watch_thread: Mutex<Option<JoinHandle<()>>>,
+    /// The overlays whose commit runs now ([`Service::overlay_settle`]).
+    pub(crate) running: crate::overlay::Commits,
+    /// The files of a worktree as a commit writes and reads them; a test puts one that fails.
+    pub(crate) disk: Arc<dyn crate::overlay::commit::Files + Send + Sync>,
 }
 
 impl Service {
@@ -201,6 +206,8 @@ impl Service {
             hooks: Mutex::new(Hooks::default()),
             watcher: Mutex::new(None),
             watch_thread: Mutex::new(None),
+            running: Default::default(),
+            disk: Arc::new(crate::overlay::commit::Disk),
         })
     }
 
@@ -331,9 +338,31 @@ impl Service {
         runstav::paths::journal_dir_in(&self.dir, root)
     }
 
+    /// The folder that has the journals of each project ([`runstav::paths::journal_dir_in`]).
+    fn journals(&self) -> PathBuf {
+        self.dir.join("journals")
+    }
+
+    /// Whether ROOT is in a worktree that the hub made from a stream's text ([`Service::worktree_path`]).
+    fn is_stream_worktree(&self, root: &Path) -> bool {
+        root.starts_with(self.dir.join("worktrees"))
+    }
+
     /// The branch the editor opened the project at `root` on.
     pub fn opened_branch(&self, root: &Path) -> Option<String> {
         saman::lock(&self.opened).get(root).cloned()
+    }
+
+    /// The projects that an editor opened, on any branch.
+    fn opened(&self) -> Vec<PathBuf> {
+        saman::lock(&self.opened).keys().cloned().collect()
+    }
+
+    /// The projects that an editor opened on `branch`.
+    pub(crate) fn opened_on(&self, branch: &str) -> Vec<PathBuf> {
+        let opened = saman::lock(&self.opened);
+        let on = opened.iter().filter(|(_, b)| b.as_str() == branch);
+        on.map(|(root, _)| root.clone()).collect()
     }
 
     /// The branch the checkout at `root` follows: the one the editor opened it on, else the one its `HEAD` names (read on

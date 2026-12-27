@@ -112,6 +112,89 @@ fn the_scripts_of_a_stage_are_the_files_that_its_command_runs() {
     .unwrap();
 }
 
+// [D] pure: the `.` and the `source` of a shell run the file that follows them, wherever they stand in a command; an option after
+// them that they do not take shows that the word is another command's argument (`find .`), and what follows it is data
+#[test]
+fn a_dot_before_an_option_is_a_folder_and_not_the_shells_source() {
+    saman::entry(|b| {
+        let rows: [(&str, &[&str]); 15] = [
+            // the folder list stands in the option's own word
+            (". -psub x.sh", &["x.sh"]),
+            ("find . -type f -name a.lock", &[]),
+            (". x.sh", &["x.sh"]),
+            ("source x.sh", &["x.sh"]),
+            (". -- x.sh", &["x.sh"]),
+            ("if . x.sh; then true; fi", &["x.sh"]),
+            ("if true; then . x.sh; fi", &["x.sh"]),
+            ("A=1 . x.sh", &["x.sh"]),
+            // a folder list of bash's own
+            (". -p sub up.sh; . -p . x.sh", &["x.sh"]),
+            // the variable can be empty: the rule asks
+            (". $flags x.sh", &["x.sh"]),
+            ("bash -x . x.sh", &["x.sh"]),
+            ("find . -mindepth 2 -name a.lock", &[]),
+            (
+                "for l in $(find . -name x.sh -not -path './t/*'); do echo $l; done",
+                &[],
+            ),
+            // the option does not hide what a later command runs
+            ("find . -name a.lock -exec sh x.sh +", &["x.sh"]),
+            ("find . -name a.lock; . x.sh", &["x.sh"]),
+        ];
+        for (text, want) in rows {
+            let run = format!("run = [\"sh\", \"-c\", \"{text}\"]");
+            assert_eq!(scripts(b, "stage", &run), want, "{text}");
+        }
+    })
+    .unwrap();
+}
+
+// [D] pure: a word that is no file of the tree stands between the shell's `.` and an option: nobody can tell what the `.` reads,
+// so the file after the option counts as a script
+#[test]
+fn an_unknown_word_between_a_dot_and_an_option_leaves_the_doubt() {
+    saman::entry(|b| {
+        for text in [". $LIB -x x.sh", "source lib/none.sh -x x.sh"] {
+            let run = format!("run = [\"sh\", \"-c\", \"{text}\"]");
+            assert_eq!(scripts(b, "stage", &run), ["x.sh"], "{text}");
+        }
+    })
+    .unwrap();
+}
+
+// [D] pure (real path: the shipped cargo preset): the resolving fetch looks for the lock files with `find . -name Cargo.lock` and
+// runs none of them, so a changed lock file keeps its identity, and the user's permission, as they are
+#[test]
+fn a_changed_lock_file_asks_nothing_for_the_shipped_resolving_fetch() {
+    saman::entry(|b| {
+        let text = format!(
+            "jobs = 1\nproject = \"p\"\n\n[toolchains.t]\nimage = \"registry.example/t@sha256:{}\"\n\n[[stage]]\nname = \"lock\"\n\
+             toolchain = \"t\"\npreset = \"cargo\"\ndeps = true\nwrites = [\"Cargo.lock\", \"**/Cargo.lock\"]\n\
+             run = [\"cargo\", \"update\"]\n",
+            "0".repeat(64)
+        );
+        let pack = vordr::jobs::load(&text, "jobs.toml").unwrap_or_else(|e| panic!("{e:?}"));
+        let id = |lock: &str| {
+            let files = ["Cargo.lock", "Cargo.toml", "sub/Cargo.lock", "sub/Cargo.toml"];
+            let tree = Tree1 {
+                files: files
+                    .iter()
+                    .map(|p| TreeFile::new(p.to_string(), PLAIN, format!("{lock}-{p}")))
+                    .collect(),
+                texts: files
+                    .iter()
+                    .map(|p| (p.to_string(), format!("# {lock}")))
+                    .collect(),
+            };
+            net_hash(b, &pack, "deps-cargo-resolve", &tree).expect("a networked entry")
+        };
+        let base = id("old");
+        assert_eq!(base.split('+').count(), 1, "it runs no script: {base}");
+        assert_eq!(id("new"), base);
+    })
+    .unwrap();
+}
+
 // [D] pure: a fetch gets its pins only: a script among them counts by its mode, or by its first line when it is named without a
 // glob; a file that the pins do not name is no script of it
 #[test]

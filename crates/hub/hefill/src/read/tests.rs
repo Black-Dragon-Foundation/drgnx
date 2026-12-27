@@ -46,7 +46,32 @@ fn whole(path: &str, start: u32, end: u32) -> Target {
 }
 
 fn ask(c: &urdr::Connection, t: &Target, file: &str, fresh: bool, limit: Option<u32>) -> String {
-    through(c, "k", t, file, fresh, limit, MAX).unwrap_or_else(|e| panic!("{e:?}"))
+    let asked = Asked {
+        fresh,
+        whole: false,
+    };
+    through(c, "k", t, file, asked, limit, MAX).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// A key that more than one agent asks under (a session and its subagents): every line each time, never "unchanged" and
+/// never a diff against text that another agent was sent.
+#[test]
+fn a_read_under_a_shared_key_answers_the_text_every_time() {
+    let (_d, c) = db();
+    let file = source();
+    let shared = |file: &str| {
+        let asked = Asked {
+            fresh: false,
+            whole: true,
+        };
+        through(&c, "k", &alpha(), file, asked, None, MAX).unwrap_or_else(|e| panic!("{e:?}"))
+    };
+    let first = shared(&file);
+    assert_eq!(shared(&file), first);
+    let edited = file.replace("    let v7 = 7;\n", "    let v7 = 70;\n");
+    let after = shared(&edited);
+    assert_eq!(after.lines().count(), 41, "{after}");
+    assert!(after.contains("10:     let v7 = 70;"), "{after}");
 }
 
 #[test]
@@ -194,11 +219,11 @@ fn an_entry_past_the_bound_is_sent_again() {
         symbol: None,
         ..alpha()
     };
-    through(&c, "k", &one, &file, false, None, 2).unwrap();
+    through(&c, "k", &one, &file, Asked::default(), None, 2).unwrap();
     // call 2 is inside the bound of 2, call 3 is not
-    let second = through(&c, "k", &one, &file, false, None, 2).unwrap();
+    let second = through(&c, "k", &one, &file, Asked::default(), None, 2).unwrap();
     assert!(second.contains("unchanged since call 1"), "{second}");
-    let third = through(&c, "k", &one, &file, false, None, 2).unwrap();
+    let third = through(&c, "k", &one, &file, Asked::default(), None, 2).unwrap();
     assert!(third.starts_with("3: fn alpha() {"), "{third}");
 }
 
@@ -211,7 +236,7 @@ fn a_read_of_lines_the_file_does_not_have_is_refused_with_the_line_count() {
         "k",
         &whole("src/a.rs", 100, 120),
         &file,
-        false,
+        Asked::default(),
         None,
         MAX,
     ) {

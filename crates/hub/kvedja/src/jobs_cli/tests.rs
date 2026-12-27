@@ -36,6 +36,7 @@ fn row(id: &str, status: ExecStatus, machine: Option<&str>, waiting: Option<&str
         unreachable: None,
         tests: None,
         quiet_since: None,
+        paused: None,
         cache: None,
     }
 }
@@ -170,6 +171,27 @@ fn a_frame_shows_what_each_waiting_job_waits_for() {
              machines\n  \
              r1: dedicated · away · filling, 1 running · need 2.0 GiB · free for jobs 12.0 GiB, \
              pressure mem 1 cpu 12 io 3 %, island held by j9, disk job-folder 3.0 GiB, cache 2.5 GiB\n"
+    );
+}
+
+/// [D] pure: a job that stands still on its machine is shown as paused with the reason, never as running
+#[test]
+fn a_paused_job_is_shown_as_paused_with_the_reason() {
+    let mut j = row("j1", ExecStatus::Running, Some("r1"), None);
+    j.paused = Some("paused by user".into());
+    let s = JobsStatus {
+        jobs: vec![j],
+        machines: vec![],
+        waiters: vec![],
+        at: at(),
+        next: None,
+        remaining: None,
+    };
+    assert_eq!(
+        render_status(&s),
+        "jobs\n  \
+             j1  paused  stage-j1  on r1: paused by user  [author]\n\
+             machines\n"
     );
 }
 

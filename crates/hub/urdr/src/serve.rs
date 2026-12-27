@@ -314,6 +314,10 @@ pub(crate) struct Serve {
     pub(crate) reads: crate::running::Reads,
     /// The version of the file (the handles' [`crate::Handle::version`]): this thread is its one writer.
     pub(crate) version: Arc<AtomicU64>,
+    /// This open of the store ([`crate::Version`]).
+    pub(crate) open: u64,
+    /// Who the thread tells of each change of the file ([`crate::Handle::on_commit`]).
+    pub(crate) commits: Commits,
     /// The file's lease: dropped after the connection closes.
     pub(crate) lease: Option<Lease>,
     /// Every write up to it has its final answer.
@@ -323,6 +327,9 @@ pub(crate) struct Serve {
     /// Reads after commit whose write is not answered yet.
     parked: Vec<(Seq, Req)>,
 }
+
+/// Who the store's thread tells of each change of the file.
+pub(crate) type Commits = Arc<Mutex<Vec<Arc<dyn Fn(crate::Version) + Send + Sync>>>>;
 
 /// What [`Serve::new`] takes.
 pub(crate) struct Parts {
@@ -340,6 +347,8 @@ pub(crate) struct Parts {
     pub(crate) running: crate::thread::Running,
     pub(crate) reads: crate::running::Reads,
     pub(crate) version: Arc<AtomicU64>,
+    pub(crate) open: u64,
+    pub(crate) commits: Commits,
     pub(crate) lease: Option<Lease>,
 }
 
@@ -360,6 +369,8 @@ impl Serve {
             running: p.running,
             reads: p.reads,
             version: p.version,
+            open: p.open,
+            commits: p.commits,
             lease: p.lease,
             floor: 0,
             done: BTreeSet::new(),
@@ -565,7 +576,7 @@ impl Serve {
         self.conn = conn;
         self.id = file_id(b, &self.spec.path);
         // another file is another version of what the readers find
-        self.version.fetch_add(1, Ordering::SeqCst);
+        self.count_change();
         if let Some(r) = &mut self.readers
             && let Err(e) = r.restart(b, &self.spec.path)
         {
@@ -590,6 +601,19 @@ impl Serve {
         if let crate::StoreState::NotReady(NotReady::Missing(_)) = self.track.now() {
             self.track
                 .transition(Input::Opened(Err(NotReady::Missing(why))));
+        }
+    }
+
+    /// The file changed: the version goes up, and then each who asked for it is told; a panic there is only logged.
+    fn count_change(&self) {
+        let commits = self.version.fetch_add(1, Ordering::SeqCst) + 1;
+        let now = crate::Version::of(self.open, commits);
+        // told with the list free: one that is told may add another
+        let told = saman::lock(&self.commits).clone();
+        for f in told {
+            if catch_unwind(AssertUnwindSafe(|| f(now))).is_err() {
+                tracing::warn!("a store's commit hook panicked");
+            }
         }
     }
 
@@ -716,7 +740,7 @@ impl Serve {
                 // a group that was rolled back flushed nothing and left no frame in the log: no evidence for the pressure
                 if let Some(took) = took {
                     // before any write of the group is answered: who has an answer reads a version that counts its write
-                    self.version.fetch_add(1, Ordering::SeqCst);
+                    self.count_change();
                     keeper.committed(Some(took));
                 }
                 self.answer(answered, keeper, beat);

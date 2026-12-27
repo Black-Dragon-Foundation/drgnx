@@ -61,7 +61,10 @@ pub(super) enum Msg {
     /// output sent), so a test that fed events reads what the one driver made of them. Answered before a restore, as a
     /// setup is.
     #[cfg(any(test, feature = "test-support"))]
-    Settle(bool, tokio::sync::oneshot::Sender<Vec<Outcome>>),
+    Settle(
+        super::hand::Upto,
+        tokio::sync::oneshot::Sender<Vec<Outcome>>,
+    ),
     /// The clock reached the deadline the owner published ([`Queue::next_due_in`]): the pass, and the placement.
     Due,
     /// The use of the jobs that run here is read (the interval of [`super::wake::SAMPLE`], while one runs): the machine's
@@ -156,6 +159,10 @@ pub(crate) struct Core {
     pub(super) keyed: BTreeMap<(String, u32), Vec<String>>,
     /// Each job's rows so far, by attempt (`rq_rows`).
     pub(super) rows: BTreeMap<String, Rows>,
+    /// The logs that are being read before their jobs go back to the queue ([`super::row_reads`]).
+    pub(super) row_reads: super::row_reads::RowReads,
+    /// The jobs whose last log is not aside yet: no machine gets them before ([`super::log_aside`]).
+    pub(super) logs_aside: super::log_aside::LogsAside,
     /// The last runs of each history key on each machine (`rq_history`), and what placement learned from all of them.
     pub(super) history: BTreeMap<String, BTreeMap<String, Vec<HistRow>>>,
     pub(super) learned: Learned,
@@ -319,6 +326,8 @@ impl Core {
             returned_hashes: Default::default(),
             keyed: Default::default(),
             rows: Default::default(),
+            row_reads: Default::default(),
+            logs_aside: Default::default(),
             history: Default::default(),
             learned: Default::default(),
             on: Default::default(),

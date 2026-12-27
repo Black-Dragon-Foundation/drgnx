@@ -572,6 +572,7 @@ mod tests {
             preview: "  fn retry(op: Op) {\n    loop {".into(),
             routes: vec!["vector".into()],
             reanchored: line == 20,
+            docs: false,
             source: None,
         };
         let ans = QueryAnswer {

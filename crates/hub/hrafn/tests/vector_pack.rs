@@ -388,3 +388,27 @@ fn export_branch_covers_that_tree() {
         }
     })
 }
+
+/// A pack that fails half-way leaves no file: a part of one would hold vectors that no answer names. Catches: the file of the
+/// failed write stays.
+#[test]
+fn a_pack_that_fails_leaves_no_file() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("a.pack");
+        let row = |key, scale| QuantRow {
+            key: [key; 32],
+            bits: 8,
+            vec: vec![1; DIMS],
+            scale,
+        };
+        // the format has no row with no scale
+        let rows = [
+            (KeyKind::Chunk, row(1, 1.0)),
+            (KeyKind::Chunk, row(2, f64::NAN)),
+        ];
+        assert!(write_pack(b, &out, &header(1), rows.into_iter()).is_err());
+        assert!(!eitri::fs::present(b, &out), "a part of the pack stayed");
+    })
+    .unwrap()
+}

@@ -23,13 +23,15 @@ mod read;
 mod store;
 mod symbols;
 
-use super::sources::{FillOutcome, Item, Slot};
 use crate::clock;
 use hrafn::rules::{Allow, Layer, RuleSet, Rules, Verdict};
-use hrafn::{KeyKind, VectorCache};
+use hrafn::state::SkipReason;
+use hrafn::work::{After, Count, Found, Needs};
+use hrafn::{KeyKind, StoreError, VectorCache};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use urdr::graph::search::BoxFuture;
 use urdr::{Handle, Mode, Store, StoreSpec};
 
 /// A commit touching more than this many files keeps its list, and only the first [`WIDE_KEEP`] files' hunks.
@@ -41,8 +43,6 @@ pub const GRACE_SECS: i64 = 14 * 24 * 3600;
 pub const EXACT_CAP: usize = 50;
 /// Commits one git read takes.
 const READ_BATCH: usize = 100;
-/// Commits one page of [`History::missing`] reads.
-const MISSING_PAGE: usize = 200;
 
 /// How a file's hunks are kept (§11's rules).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,25 +232,35 @@ pub enum Target<'a> {
     Symbol(&'a str),
 }
 
-/// What one [`History::backfill`] did.
+/// What one round of the history's fill did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Backfill {
     /// Vectors written (from a source or found in the cache).
     pub embedded: usize,
+    /// A window ended, also one that a source refused whole: the next round goes on with older messages.
+    pub filled: bool,
     /// Keys are left and no source took them: why.
     pub waiting: Option<String>,
     /// Only the battery or the load rule kept a local source from them.
     pub held: bool,
-    /// A cache's disk was saturated, and its chain was not asked ([`Slot::saturated`]).
+    /// A cache's disk was saturated, and its chain was not asked ([`super::sources::Slot::saturated`]).
     pub slow: bool,
+    /// The deny-list moved under a chain with work ([`super::sources::FillOutcome::ListMoved`]): the round ended there.
+    pub list_moved: bool,
 }
 
 /// What a project's history index says of itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HistoryStatus {
+    /// Whether messages get vectors (`search.history-vectors`).
+    pub on: bool,
     pub commits: u64,
+    /// Vectors the history wants: one for each distinct message with a text, for each model.
+    pub needed: u64,
     /// Vectors still to make.
     pub missing: u64,
+    /// Messages a source refused.
+    pub refused: u64,
     /// Why they wait, in the words of the file index's state.
     pub waiting: Option<String>,
 }
@@ -318,7 +328,8 @@ impl History {
                 .create(dir)
                 .map_err(|e| villa::Error::io(format!("history: {}: {e}", dir.display())))?;
         }
-        let (store, handle) = Store::spawn_on(
+        // one reader of its own: it opens a URI, so a read can attach a vector cache read-only
+        let (store, handle) = Store::spawn_readers(
             b,
             StoreSpec {
                 path: db_path.to_path_buf(),
@@ -326,7 +337,7 @@ impl History {
                 schema: Some(&store::SCHEMA_CHAIN),
             },
             disks,
-            saman::beat::Health::Shown,
+            1,
         )
         .map_err(db)?;
         let stem = db_path
@@ -444,6 +455,14 @@ impl History {
         Ok(report)
     }
 
+    /// How many commits the history has.
+    pub async fn commit_count(&self) -> villa::Result<u64> {
+        let n = self
+            .read(|c| c.query_row("select count(*) from commits", [], |r| r.get::<_, i64>(0)))
+            .await?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
     pub async fn counts(&self) -> villa::Result<Counts> {
         let (commits, hunks, keys) = self.read(store::counts).await?;
         Ok(Counts {
@@ -459,89 +478,37 @@ impl History {
         Ok(!self.read(move |c| store::known(c, &s)).await?.is_empty())
     }
 
-    /// Up to LIMIT keys CACHE lacks, with their texts, the newest commits first: each commit's message, then its hunk
-    /// rows that embed.
-    pub async fn missing(&self, cache: &VectorCache, limit: usize) -> villa::Result<Vec<Item>> {
-        let mut out: Vec<Item> = Vec::new();
-        let mut seen: HashSet<[u8; 32]> = HashSet::new();
-        let mut offset = 0;
-        while out.len() < limit {
-            let page = self
-                .read(move |c| store::embed_items(c, offset, MISSING_PAGE))
-                .await?;
-            if page.is_empty() {
-                break;
-            }
-            offset += MISSING_PAGE;
-            let fresh: Vec<([u8; 32], String)> =
-                page.into_iter().filter(|(k, _)| seen.insert(*k)).collect();
-            let keys: Vec<[u8; 32]> = fresh.iter().map(|(k, _)| *k).collect();
-            let has = cache
-                .has(store::KIND, &keys)
-                .await
-                .map_err(|e| villa::Error::io(format!("history: {e}")))?;
-            for ((k, t), h) in fresh.into_iter().zip(has) {
-                if !h && out.len() < limit {
-                    out.push((store::KIND, k, t));
-                }
-            }
-        }
-        Ok(out)
+    /// How many different messages the commits have: the vectors the history wants from each model.
+    pub async fn messages(&self) -> villa::Result<u64> {
+        let n = self
+            .read(|c| {
+                c.query_row(
+                    concat!(
+                        "select count(distinct msg_key) from commits where ",
+                        store::has_text!()
+                    ),
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+            })
+            .await?;
+        Ok(u64::try_from(n).unwrap_or(0))
     }
 
-    /// How many keys CACHE lacks (none counted past CAP).
-    pub async fn missing_count(
+    /// F on a reader's connection with CACHE's file attached as `vc`.
+    async fn with_vectors<R: Send + 'static>(
         &self,
-        cache: Option<&VectorCache>,
-        cap: usize,
-    ) -> villa::Result<u64> {
-        match cache {
-            Some(c) => Ok(self.missing(c, cap).await?.len() as u64),
-            None => Ok(self.counts().await?.keys),
-        }
-    }
-
-    /// One round of the backfill: for each slot, up to LIMIT of the keys its cache lacks, filled through its chain at
-    /// NOW (the file index's sources and gates; the built-in model's chain only when the others filled nothing).
-    pub async fn backfill(
-        &self,
-        slots: &mut [Slot],
-        now: stund::Instant,
-        limit: usize,
-    ) -> villa::Result<Backfill> {
-        let mut out = Backfill::default();
-        for builtin in [false, true] {
-            if builtin && out.embedded > 0 {
-                break;
-            }
-            for slot in slots.iter_mut().filter(|s| s.chain.is_builtin() == builtin) {
-                let items = self.missing(&slot.cache, limit).await?;
-                if items.is_empty() {
-                    continue;
-                }
-                if slot.saturated() {
-                    out.slow = true;
-                    continue;
-                }
-                match slot.chain.fill(&slot.cache, &items, now).await {
-                    FillOutcome::Filled { n, .. } => out.embedded += n,
-                    FillOutcome::AllDown => {
-                        if slot.chain.blocked_by_hold(now) {
-                            out.held = true;
-                        } else if out.waiting.is_none() {
-                            out.waiting =
-                                Some(slot.chain.why().unwrap_or("no source answers").to_owned());
-                        }
-                    }
-                    FillOutcome::Nothing => {}
-                }
-            }
-        }
-        if out.embedded > 0 {
-            out.waiting = None;
-            out.held = false;
-        }
-        Ok(out)
+        cache: &VectorCache,
+        f: impl FnOnce(&urdr::Connection) -> urdr::Result<R> + Send + 'static,
+    ) -> Result<R, StoreError> {
+        let path = cache.path().to_path_buf();
+        Ok(self
+            .handle
+            .read(move |c| {
+                hrafn::attach_vc(c, &path)?;
+                f(c)
+            })
+            .await?)
     }
 
     /// The history's live key set reported to CACHE (the diff against what it last held there), the checkout its root.
@@ -689,6 +656,84 @@ pub fn holder_id(stem: &str) -> String {
 /// `<state>/history/<id>.db`.
 pub fn history_path(state: &Path, id: &str) -> PathBuf {
     state.join("history").join(format!("{id}.db"))
+}
+
+impl Needs for History {
+    fn window<'a>(
+        &'a self,
+        cache: &'a VectorCache,
+        after: &'a After,
+        limit: u32,
+    ) -> BoxFuture<'a, Result<Found, StoreError>> {
+        Box::pin(async move {
+            // the newest first: after nothing is after the greatest time there is
+            let (time, sha) = match after {
+                After::Commit { time, sha } => (*time, sha.clone()),
+                _ => (i64::MAX, String::new()),
+            };
+            let (rows, last) = self
+                .with_vectors(cache, move |c| {
+                    Ok(store::window(c, time, &sha, limit as usize)?)
+                })
+                .await?;
+            Ok(Found {
+                items: rows
+                    .into_iter()
+                    .map(|(k, text)| (store::KIND, k, text))
+                    .collect(),
+                next: last.map(|(time, sha)| After::Commit { time, sha }),
+                steps: 0,
+            })
+        })
+    }
+
+    fn count<'a>(&'a self, cache: &'a VectorCache) -> BoxFuture<'a, Result<Count, StoreError>> {
+        Box::pin(self.with_vectors(cache, |c| {
+            hrafn::work::count_keys(
+                c,
+                concat!(
+                    "select distinct msg_key as key from commits where ",
+                    store::has_text!()
+                ),
+                "vc.chunk_vec",
+                store::KIND,
+            )
+        }))
+    }
+
+    fn refuse<'a>(
+        &'a self,
+        fp: &'a str,
+        refused: &'a [(KeyKind, [u8; 32], SkipReason)],
+        now: i64,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let (fp, refused) = (fp.to_owned(), refused.to_vec());
+            Ok(self
+                .handle
+                .write(move |c| {
+                    for (kind, key, reason) in &refused {
+                        hrafn::skip_key_row(c, &fp, *kind, key, *reason, now)?;
+                    }
+                    Ok(())
+                })
+                .await?)
+        })
+    }
+
+    fn revive<'a>(&'a self, fp: &'a str, now: i64) -> BoxFuture<'a, Result<u32, StoreError>> {
+        Box::pin(async move {
+            let fp = fp.to_owned();
+            Ok(self
+                .handle
+                .write(move |c| hrafn::revive_key_rows(c, &fp, now))
+                .await?)
+        })
+    }
+
+    fn version(&self) -> urdr::Version {
+        self.handle.version()
+    }
 }
 
 /// Whether the file F of commit C holds a secret ([`hrafn::files::secret_content`], the rule the file index applies):

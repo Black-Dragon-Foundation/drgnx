@@ -118,6 +118,10 @@ pub(super) enum Deadline {
     Ask,
     /// An offer gets no answer.
     Offer,
+    /// A runner does not say that the attempt it was told to stop has ended.
+    LastAttempt,
+    /// The log of a lost attempt is not read in its time.
+    RowRead,
     /// A job of the store has a time (a deadline, a stop's wait).
     StoreDue,
     /// A runner's health check is due.
@@ -235,6 +239,7 @@ impl Queue {
                 attempts::Due::WallMax => Deadline::WallMax,
                 attempts::Due::Ask => Deadline::Ask,
                 attempts::Due::Offer => Deadline::Offer,
+                attempts::Due::LastAttempt => Deadline::LastAttempt,
             };
             // the wall maximum moves with each frame of its attempt: on a grid, so the published value moves rarely
             let at = if d == Deadline::WallMax {
@@ -245,6 +250,7 @@ impl Queue {
             out.push((d, at));
         }
         out.extend(st.store.next_due().map(|t| (Deadline::StoreDue, t)));
+        out.extend(st.row_reads.deadlines().map(|t| (Deadline::RowRead, t)));
         for (name, r) in &st.runners {
             let jobs_off = self.paused_in(st, name);
             let up = matches!(

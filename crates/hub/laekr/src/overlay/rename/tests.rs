@@ -138,8 +138,10 @@ fn an_ambiguous_site_stops_the_rename_and_lists_it() {
     let (four, five) = (at("src/b.rs", 4, LINE_4), at("src/b.rs", 5, LINE_5));
     for part in [
         "2 uses of `helper` are not proven (1 are)",
-        &format!("{four}: assert!(helper() == (), \"helper\");"),
-        &format!("{five}: debug!(helper);"),
+        &format!("{four}."),
+        ": assert!(helper() == (), \"helper\");",
+        &format!("{five}."),
+        ": debug!(helper);",
         "macro",
         "include",
         "skip",

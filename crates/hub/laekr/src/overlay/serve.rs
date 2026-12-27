@@ -2,10 +2,9 @@
 //! caller's session in the folder it works in. The tools (`verk::change`, `verk::tx`) check the call's shape and ask the hub
 //! ([`verk::Hub::workbench`]); the hub's CLI and its methods call the same function.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hefill::apply::Change;
+use hefill::apply::{Change, Outcome, Target};
 use runstav::methods::workbench::{
     HoldsAnswer, HoldsParams, ImportSpec, WorkbenchAnswer, WorkbenchParams,
 };
@@ -14,9 +13,10 @@ use serde_json::Value;
 use spor::overlay::OverlayState;
 use stofn::caller::Caller;
 
-use super::Seat;
 use super::check::Commands;
 use super::commit::Refusal;
+use super::replace::{Lines, Proof};
+use super::{GitDone, Seat};
 use crate::host::Host;
 use crate::streams::Service;
 
@@ -67,36 +67,23 @@ pub async fn serve(
         return refused(format!("{} is on no branch the hub knows", root.display()));
     };
     let seat = Seat { key, root, branch };
+    // a commit that no call runs any more is ended before this one reads the state
+    if let Err(e) = svc.overlay_settle(&seat).await {
+        return refused(e.to_string());
+    }
+    // what the key was sent is no proof of what this caller saw: a place must carry its own
+    let shared = by == By::Agent && hefill::ledger::may_serve_many(&seat.key);
     let done = match (tool, op) {
-        ("change", "edit") => edit(f, &svc, &seat, &args).await,
+        ("change", "edit") => edit(f, &svc, &seat, &args, shared).await,
         ("change", "patch") => patch(f, &svc, &seat, &args).await,
-        ("change", "replace") => replace(f, &svc, &seat, &args).await,
-        ("change", "rename") => rename(f, &svc, &seat, &args).await,
+        ("change", "replace") => replace(f, &svc, &seat, &args, shared).await,
+        ("change", "rename") => rename(f, &svc, &seat, &args, shared).await,
         ("change", "imports") => imports(f, &svc, &seat, &args).await,
-        ("change", "signature") => signature(f, &svc, &seat, &args).await,
-        ("change", "move") => move_item(f, &svc, &seat, &args).await,
-        ("tx", "check") => {
-            let commands = Commands {
-                format: f.settings().workbench_format_command(),
-                rules: f.settings().workbench_file_rules_command(),
-                dir: Some(seat.root.clone()),
-            };
-            if let Err(why) = door_of_files(f, &svc, &seat).await {
-                return refused(why);
-            }
-            match f.editor_unsaved(&seat.root).await {
-                Ok(unsaved) => svc
-                    .overlay_check(&seat, f.parser_set(), commands, unsaved)
-                    .await
-                    .map(|v| ok(v.text())),
-                Err(e) => Err(e),
-            }
-        }
+        ("change", "signature") => signature(f, &svc, &seat, &args, shared).await,
+        ("change", "move") => move_item(f, &svc, &seat, &args, shared).await,
+        ("tx", "check") => check(f, &svc, &seat, &args).await,
         ("tx", "commit") => commit(f, by, &svc, &seat, &args).await,
-        ("tx", "discard") => svc
-            .overlay_discard(&seat)
-            .await
-            .map(|()| ok("overlay discarded".to_owned())),
+        ("tx", "discard") => discard(&svc, &seat, &args).await,
         ("tx", "rebase") => svc.overlay_rebase(&seat).await.map(|r| {
             if r.conflicts.is_empty() {
                 ok("rebased: every file is on the disk's text now".to_owned())
@@ -207,8 +194,12 @@ pub async fn wire(
             if let Some(m) = p.message {
                 a["message"] = serde_json::json!(m);
             }
+            if let Some(paths) = p.paths {
+                a["paths"] = serde_json::json!(paths);
+            }
             a
         }
+        "check" | "discard" => serde_json::json!({"paths": p.paths}),
         _ => serde_json::json!({}),
     };
     let root = PathBuf::from(&p.root);
@@ -220,14 +211,75 @@ pub async fn wire(
     Ok(serve(f, By::User, root, Some(p.session), tool, op, args).await)
 }
 
-async fn edit(
+async fn check(
     f: &dyn Host,
     svc: &Service,
     seat: &Seat,
     args: &Value,
 ) -> villa::Result<WorkbenchAnswer> {
-    let changes = hefill::apply::changes_from_args(args)?;
+    let only = paths_of(args)?;
+    let commands = Commands {
+        format: f.settings().workbench_format_command(),
+        rules: f.settings().workbench_file_rules_command(),
+        dir: Some(seat.root.clone()),
+    };
+    if let Err(why) = door_of_files(f, svc, seat, only.as_deref()).await {
+        return Ok(refused(why));
+    }
+    let unsaved = f.editor_unsaved(&seat.root).await?;
+    let verdict = svc
+        .overlay_check(seat, f.parser_set(), commands, unsaved, only)
+        .await?;
+    Ok(ok(verdict.text()))
+}
+
+async fn discard(svc: &Service, seat: &Seat, args: &Value) -> villa::Result<WorkbenchAnswer> {
+    let only = paths_of(args)?;
+    let part = only.is_some();
+    let gone = svc.overlay_discard(seat, only).await?;
+    Ok(ok(if gone.is_empty() {
+        "nothing to discard: the overlay is empty".to_owned()
+    } else if part {
+        format!("discarded from the overlay: {}", gone.join(", "))
+    } else {
+        format!("overlay discarded: {}", gone.join(", "))
+    }))
+}
+
+async fn edit(
+    f: &dyn Host,
+    svc: &Service,
+    seat: &Seat,
+    args: &Value,
+    shared: bool,
+) -> villa::Result<WorkbenchAnswer> {
+    let mut changes = hefill::apply::changes_from_args(args)?;
+    if shared {
+        for change in &mut changes {
+            let bare = match &change.at {
+                Target::Range { path, start, end } => Some((path.clone(), *start, *end)),
+                // the start of a file is a place that cannot be stale
+                Target::Insert { path, after } if *after > 0 => {
+                    Some((path.clone(), *after, *after))
+                }
+                _ => None,
+            };
+            if let Some((path, start, end)) = bare {
+                change.at = Target::Bare { path, start, end };
+            }
+        }
+    }
     outcomes(f, svc, seat, changes).await
+}
+
+/// A place of `replace`, or the `def` of another op, with no hash needs one when its caller's key is shared.
+fn need_hash(lines: &mut Lines, shared: bool) {
+    if shared
+        && let Lines::Range { proof, .. } = lines
+        && *proof == Proof::None
+    {
+        *proof = Proof::Needed;
+    }
 }
 
 async fn replace(
@@ -235,10 +287,21 @@ async fn replace(
     svc: &Service,
     seat: &Seat,
     args: &Value,
+    shared: bool,
 ) -> villa::Result<WorkbenchAnswer> {
     let mut replace = super::replace::from_args(args)?;
+    for place in &mut replace.places {
+        need_hash(&mut place.lines, shared);
+    }
+    let mut note = String::new();
     if replace.places.iter().any(super::replace::Place::is_glob) {
-        replace = super::replace::expand(replace, &allowed_files(f, svc, seat).await?)?;
+        let allowed = allowed_files(f, svc, seat).await?;
+        note = allowed.not_matched(&replace.places);
+        replace =
+            super::replace::expand(replace, &allowed.files).map_err(|e| match note.trim_end() {
+                "" => e,
+                note => villa::Error::new(e.kind(), format!("{}. {note}", e.message())),
+            })?;
     }
     let paths: Vec<String> = replace.places.iter().map(|p| p.path.clone()).collect();
     if let Err(why) = super::door::paths(f, &seat.root, paths).await {
@@ -248,18 +311,69 @@ async fn replace(
     let done = svc
         .overlay_replace(seat, replace, f.parser_set(), seen)
         .await?;
-    Ok(ok(done.text()))
+    Ok(ok(done.text() + &note))
 }
 
-/// The files of SEAT's worktree that an op may read for the agent: a file on the deny list is no part of the project.
-async fn allowed_files(f: &dyn Host, svc: &Service, seat: &Seat) -> villa::Result<Vec<String>> {
-    let mut files = Vec::new();
-    for path in svc.overlay_listing(seat).await? {
-        if f.denied(seat.root.join(&path)).await.is_none() {
-            files.push(path);
+/// What an op of an agent may look at in a worktree.
+struct Allowed {
+    files: Vec<String>,
+    /// What the deny list keeps out.
+    kept_out: Vec<String>,
+}
+
+impl Allowed {
+    /// What an answer about the globs of PLACES says of the files that they match and the list keeps out; empty for none. A
+    /// number and no name, as in [`Allowed::answer`].
+    fn not_matched(&self, places: &[super::replace::Place]) -> String {
+        let globs: Vec<String> = places
+            .iter()
+            .filter(|p| p.is_glob())
+            .map(|p| p.path.clone())
+            .collect();
+        let globs = hrafn::files::PathGlobs::new(&globs, &[]);
+        match self.kept_out.iter().filter(|f| globs.allows(f)).count() {
+            0 => String::new(),
+            n => format!(
+                "Not looked at, because the user keeps them out (deny list): {n} file(s) that the globs match.\n"
+            ),
         }
     }
-    Ok(files)
+
+    /// The answer TEXT of an op that looked for uses, with the number of the files that it did not look at. No name: the
+    /// agent does not learn which files the user keeps out.
+    fn answer(&self, mut text: String) -> WorkbenchAnswer {
+        // each Rust file can hold a use that the op does not see
+        let rust = self.kept_out.iter().filter(|f| f.ends_with(".rs")).count();
+        if rust > 0 {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!(
+                "Not looked at, because the user keeps them out (deny list): {rust} Rust file(s). They can hold uses that \
+                 are not changed."
+            ));
+        }
+        ok(text)
+    }
+}
+
+/// The files of SEAT's worktree that an op may read for the agent, by one look at the deny list. An error while nobody
+/// knows what the list keeps out: an op that then went on would leave files out and say nothing.
+async fn allowed_files(f: &dyn Host, svc: &Service, seat: &Seat) -> villa::Result<Allowed> {
+    let listing = svc.overlay_listing(seat).await?;
+    let paths = listing.iter().map(|path| seat.root.join(path)).collect();
+    let whys = f.refusals(paths).await?;
+    let mut allowed = Allowed {
+        files: Vec::with_capacity(listing.len()),
+        kept_out: Vec::new(),
+    };
+    for (path, why) in listing.into_iter().zip(whys) {
+        match why {
+            None => allowed.files.push(path),
+            Some(_) => allowed.kept_out.push(path),
+        }
+    }
+    Ok(allowed)
 }
 
 async fn rename(
@@ -267,12 +381,15 @@ async fn rename(
     svc: &Service,
     seat: &Seat,
     args: &Value,
+    shared: bool,
 ) -> villa::Result<WorkbenchAnswer> {
-    let rename = super::rename::from_args(args)?;
+    let mut rename = super::rename::from_args(args)?;
+    need_hash(&mut rename.def.lines, shared);
     if let Err(why) = super::door::paths(f, &seat.root, [rename.def.path.clone()]).await {
         return Ok(refused(why));
     }
-    let files = allowed_files(f, svc, seat).await?;
+    let allowed = allowed_files(f, svc, seat).await?;
+    let files = allowed.files.clone();
     let seen = f.seen(seat.key.clone()).await?;
     let would = svc
         .overlay_rename(
@@ -292,7 +409,7 @@ async fn rename(
     let done = svc
         .overlay_rename(seat, rename, f.parser_set(), seen, files, approved)
         .await?;
-    Ok(ok(done.text()))
+    Ok(allowed.answer(done.text()))
 }
 
 async fn imports(
@@ -305,11 +422,11 @@ async fn imports(
     if let Err(why) = super::door::paths(f, &seat.root, imports.named()).await {
         return Ok(refused(why));
     }
-    let files = allowed_files(f, svc, seat).await?;
+    let allowed = allowed_files(f, svc, seat).await?;
     let done = svc
-        .overlay_imports(seat, imports, f.parser_set(), files)
+        .overlay_imports(seat, imports, f.parser_set(), allowed.files.clone())
         .await?;
-    Ok(ok(done.text()))
+    Ok(allowed.answer(done.text()))
 }
 
 async fn signature(
@@ -317,17 +434,20 @@ async fn signature(
     svc: &Service,
     seat: &Seat,
     args: &Value,
+    shared: bool,
 ) -> villa::Result<WorkbenchAnswer> {
-    let signature = super::signature::from_args(args)?;
+    let mut signature = super::signature::from_args(args)?;
+    need_hash(&mut signature.def.lines, shared);
     if let Err(why) = super::door::paths(f, &seat.root, [signature.def.path.clone()]).await {
         return Ok(refused(why));
     }
-    let files = allowed_files(f, svc, seat).await?;
+    let allowed = allowed_files(f, svc, seat).await?;
+    let files = allowed.files.clone();
     let seen = f.seen(seat.key.clone()).await?;
     let done = svc
         .overlay_signature(seat, signature, f.parser_set(), seen, files)
         .await?;
-    Ok(ok(done.text()))
+    Ok(allowed.answer(done.text()))
 }
 
 async fn move_item(
@@ -335,18 +455,21 @@ async fn move_item(
     svc: &Service,
     seat: &Seat,
     args: &Value,
+    shared: bool,
 ) -> villa::Result<WorkbenchAnswer> {
-    let moving = super::moving::from_args(args)?;
+    let mut moving = super::moving::from_args(args)?;
+    need_hash(&mut moving.def.lines, shared);
     let named = [moving.def.path.clone(), moving.to.clone()];
     if let Err(why) = super::door::paths(f, &seat.root, named).await {
         return Ok(refused(why));
     }
-    let files = allowed_files(f, svc, seat).await?;
+    let allowed = allowed_files(f, svc, seat).await?;
+    let files = allowed.files.clone();
     let seen = f.seen(seat.key.clone()).await?;
     let done = svc
         .overlay_move(seat, moving, f.parser_set(), seen, files)
         .await?;
-    Ok(ok(done.text()))
+    Ok(allowed.answer(done.text()))
 }
 
 async fn patch(
@@ -358,34 +481,14 @@ async fn patch(
     let Some(text) = args.get("patch").and_then(Value::as_str) else {
         return Err(villa::Error::invalid("patch: the text of a patch"));
     };
+    let patch = hefill::apply::Patch::read(text)?;
     // no text of a file that the door refuses is read, not even to find the patch's context in it
-    if let Err(why) = super::door::paths(
-        f,
-        &seat.root,
-        hefill::apply::patch_paths(text)
-            .into_iter()
-            .collect::<Vec<_>>(),
-    )
-    .await
-    {
+    if let Err(why) = super::door::paths(f, &seat.root, patch.paths()).await {
         return Ok(refused(why));
     }
-    // the texts the patch's context is found in: the overlay's, else the disk's
-    let mut texts: BTreeMap<String, String> = BTreeMap::new();
-    for c in svc.overlay_files(seat).await? {
-        if let Some(t) = c.after {
-            texts.insert(c.path, t);
-        }
-    }
-    for path in hefill::apply::patch_paths(text) {
-        if !texts.contains_key(&path)
-            && let Ok(t) = muninn::workbench::file_text(&seat.root, &path).await
-        {
-            texts.insert(path, t);
-        }
-    }
-    let changes = hefill::apply::patch_to_changes(&texts, text)?;
-    outcomes(f, svc, seat, changes).await
+    let unsaved = f.editor_unsaved(&seat.root).await?;
+    let (out, changes) = svc.overlay_patch(seat, patch).await?;
+    Ok(answer(&changes, out, &unsaved))
 }
 
 async fn outcomes(
@@ -403,14 +506,35 @@ async fn outcomes(
         return Ok(refused(why));
     }
     let unsaved = f.editor_unsaved(&seat.root).await?;
-    let mut out = svc.overlay_edit(seat, changes.clone()).await?;
-    hefill::apply::name_unsaved(&changes, &mut out, &unsaved.texts);
+    let out = svc.overlay_edit(seat, changes.clone()).await?;
+    Ok(answer(&changes, out, &unsaved))
+}
+
+/// The answer to CHANGES with their outcomes OUT: all of them went in, or the call is refused and none did.
+fn answer(
+    changes: &[Change],
+    mut out: Vec<Outcome>,
+    unsaved: &muninn::host::EditorTexts,
+) -> WorkbenchAnswer {
+    hefill::apply::name_unsaved(changes, &mut out, &unsaved.texts);
+    let none = out.iter().any(|o| matches!(o, Outcome::Refused { .. }));
     let lines: Vec<String> = out
         .iter()
         .enumerate()
-        .map(|(i, o)| format!("{}. {}", i + 1, o.line()))
+        .map(|(i, o)| match o {
+            // its handle would be of lines that were not written
+            Outcome::In { .. } if none => format!("{}. not made", i + 1),
+            _ => format!("{}. {}", i + 1, o.line()),
+        })
         .collect();
-    Ok(ok(lines.join("\n")))
+    let lines = lines.join("\n");
+    if none {
+        refused(format!(
+            "nothing of this call is written: correct the refused changes and send the whole call again\n{lines}"
+        ))
+    } else {
+        ok(lines)
+    }
 }
 
 /// The files of a commit as an edit of the session's agent: the Work cockpit shows them and their lane gets its `touched`
@@ -456,20 +580,37 @@ async fn commit(
         .get("message")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    // the files that this commit writes, at the door again (the deny list may have changed), then the user's matrix
-    let files: Vec<String> = svc
-        .overlay_files(seat)
-        .await?
-        .into_iter()
-        .map(|c| c.path)
-        .collect();
-    if let Err(why) = door_of_files(f, svc, seat).await {
+    // the files that this commit writes are the ones the token's check saw
+    let files = match svc.overlay_token_files(seat, token).await? {
+        Ok(files) => files,
+        Err(why) => {
+            return Ok(not_committed(
+                why,
+                !svc.overlay_files(seat).await?.is_empty(),
+            ));
+        }
+    };
+    if let Some(mut said) = paths_of(args)? {
+        said.sort();
+        said.dedup();
+        if said != files {
+            return Ok(refused(format!(
+                "nothing is written: this token is of the files {}, and commit writes what check saw; run tx check with these paths",
+                files.join(", ")
+            )));
+        }
+    }
+    // at the door again (the deny list may have changed), then the user's matrix
+    if let Err(why) = door_of_files(f, svc, seat, Some(&files)).await {
         return Ok(refused(format!("nothing is written: {why}")));
     }
     let unsaved = f.editor_unsaved(&seat.root).await?;
     if by == By::Agent {
         if let Err(why) = svc.overlay_ready(seat, token, &unsaved).await? {
-            return Ok(not_committed(why));
+            return Ok(not_committed(
+                why,
+                !svc.overlay_files(seat).await?.is_empty(),
+            ));
         }
         if let Err(why) =
             super::door::commit(f, &seat.key, &seat.root, &files, message.as_deref(), token).await
@@ -479,17 +620,28 @@ async fn commit(
     }
     Ok(
         match svc
-            .overlay_commit(seat, token.to_owned(), message, unsaved)
+            .overlay_commit(seat, token.to_owned(), message, unsaved, |files| {
+                super::door::paths(f, &seat.root, files)
+            })
             .await?
         {
             Ok(done) => {
                 report_edit(f, seat, &done.files).await;
-                let git = done
-                    .commit
-                    .map(|c| format!("; git commit {c}"))
-                    .unwrap_or_default();
+                let git = match &done.git {
+                    GitDone::Made(c) => format!("; git commit {c}"),
+                    GitDone::NotAsked => String::new(),
+                    other => format!("; {other}"),
+                };
+                let stayed = if done.stayed.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        ". These changed while the commit ran and stay in the overlay: {}",
+                        done.stayed.join(", ")
+                    )
+                };
                 ok(format!(
-                    "committed {} files: {}{git}",
+                    "committed {} files: {}{git}{stayed}",
                     done.files.len(),
                     done.files.join(", ")
                 ))
@@ -498,26 +650,66 @@ async fn commit(
             Err(Refusal::GitFailed { files, why }) => {
                 report_edit(f, seat, &files).await;
                 refused(format!(
-                    "these files are written to the disk and are NOT committed: {}. The overlay is over. git said: {why}",
+                    "these files are written to the disk and are NOT committed: {}. They left the overlay (a file that changed during the commit stays). git said: {why}",
                     files.join(", ")
                 ))
             }
-            Err(why) => not_committed(why),
+            // the files are or can be on the disk: they are reported as an edit, and the answer names them
+            Err(why @ (Refusal::Unsure { .. } | Refusal::NotRecorded { .. })) => {
+                if let Refusal::Unsure { files, .. } | Refusal::NotRecorded { files, .. } = &why {
+                    report_edit(f, seat, files).await;
+                }
+                refused(format!(
+                    "{why}. The overlay can still hold these files: compare the disk, then `tx check` or `tx discard`."
+                ))
+            }
+            Err(why) => {
+                // the files that were written before another one failed are edits all the same
+                if let Refusal::NotWritten { written, .. } = &why {
+                    report_edit(f, seat, written).await;
+                }
+                not_committed(why, !svc.overlay_files(seat).await?.is_empty())
+            }
         },
     )
 }
 
 /// The answer to a commit that wrote nothing, or not all.
-fn not_committed(why: Refusal) -> WorkbenchAnswer {
-    refused(format!(
-        "nothing is committed: {why}. Your overlay is kept; use tx rebase (disk changed) or tx check (changed since the check)."
-    ))
+fn not_committed(why: Refusal, kept: bool) -> WorkbenchAnswer {
+    refused(if let Refusal::Denied(why) = &why {
+        format!("nothing is written: {why}. Your overlay is kept.")
+    } else if kept {
+        format!(
+            "nothing is committed: {why}. Your overlay is kept; use tx rebase (disk changed) or tx check (changed since the check)."
+        )
+    } else {
+        format!("nothing is committed: {why}. The overlay is empty.")
+    })
 }
 
-/// [`super::door::paths`] of the files that the overlay of SEAT holds.
-async fn door_of_files(f: &dyn Host, svc: &Service, seat: &Seat) -> Result<(), String> {
+/// [`super::door::paths`] of the files that the overlay of SEAT holds, or of the ones of ONLY among them.
+async fn door_of_files(
+    f: &dyn Host,
+    svc: &Service,
+    seat: &Seat,
+    only: Option<&[String]>,
+) -> Result<(), String> {
     let files = svc.overlay_files(seat).await.map_err(|e| e.to_string())?;
-    super::door::paths(f, &seat.root, files.into_iter().map(|c| c.path)).await
+    let paths = files
+        .into_iter()
+        .map(|c| c.path)
+        .filter(|p| only.is_none_or(|only| only.contains(p)));
+    super::door::paths(f, &seat.root, paths).await
+}
+
+/// `paths` of a `tx` call: the files of the overlay it is about.
+fn paths_of(args: &Value) -> villa::Result<Option<Vec<String>>> {
+    match args.get("paths") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => serde_json::from_value(v.clone())
+            .map(Some)
+            .map_err(|_| villa::Error::invalid("paths: a list of the overlay's files")),
+    }
 }
 
 async fn status(svc: &Service, seat: &Seat) -> villa::Result<WorkbenchAnswer> {

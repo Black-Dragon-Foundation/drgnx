@@ -323,7 +323,7 @@ fn ro_uri(path: &Path) -> String {
 /// is detached first). What is attached is the connection's own state, so the connection is asked. SQLite names a file by
 /// its true path: a PATH with a link in it is attached again for each read, which is right and a little slower. Outside
 /// a transaction only.
-fn attach_vc(c: &Connection, path: &Path) -> rusqlite::Result<()> {
+pub fn attach_vc(c: &Connection, path: &Path) -> rusqlite::Result<()> {
     let attached: Option<String> = c
         .prepare("select file from pragma_database_list where name = 'vc'")?
         .query_map([], |r| r.get(0))?
@@ -384,6 +384,12 @@ impl CodeStore {
         // every read is on the store's read lane; what the writer does to its own connection (a vacuum, its page cache)
         // stays on the store thread
         let shared = Arc::new(crate::reads::Shared::open(b, handle.clone())?);
+        // a graph is of one state of the file: every change frees the ones kept
+        let memo = crate::memo::Shared::default();
+        let kept = memo.clone();
+        handle.on_commit(Arc::new(move |now| {
+            crate::memo::lock(&kept).graphs.clear(now);
+        }));
         Ok(CodeStore {
             store: Mutex::new(Some(store)),
             writer: crate::snapshot::Writer::new(handle.on_owner()),
@@ -395,7 +401,7 @@ impl CodeStore {
                 lane: handle,
                 place: None,
             },
-            memo: Default::default(),
+            memo,
             shared,
             path: path.to_path_buf(),
             tokens: Mutex::new(None),

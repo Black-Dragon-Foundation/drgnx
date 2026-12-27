@@ -2,7 +2,7 @@
 //! first), so the checks are the hub's. `bin/drgnx search` runs it with the same arguments.
 //!
 //! - `search index ROOT [--rebuild] [--now]`: `search/index`.
-//! - `search query ROOT QUESTION… [-k N] [--scope code|tests|docs|all] [--mode auto|text|regex|name|pattern|meaning]
+//! - `search query ROOT QUESTION… [-k N] [--scope code|tests|docs|all|auto] [--mode auto|text|regex|name|pattern|meaning]
 //!   [--json]`: `search/query`, printed as the MCP tool prints it, or as the method's answer with `--json`.
 //! - `search symbols ROOT NAME [--match auto|exact|prefix|contains|regex] [--kind K]… [--path GLOB] [--scope S] [-k N]
 //!   [--json]`: `search/symbols`, printed as the MCP `symbols` tool prints it.
@@ -321,9 +321,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
             Long("no-docs") if name == "outline" => docs = false,
             Long("scope") if asks => {
                 let s = p.value().map_err(e)?.string().map_err(e)?;
-                if !["code", "tests", "docs", "all"].contains(&s.as_str()) {
+                // `auto` is the answer of the agents' search: a question of `search query` only
+                if !["code", "tests", "docs", "all"].contains(&s.as_str())
+                    && !(name == "query" && s == "auto")
+                {
                     return Err(villa::Error::invalid(format!(
-                        "--scope is code, tests, docs or all, not {s:?}"
+                        "--scope is code, tests, docs or all (`query` also auto), not {s:?}"
                     )));
                 }
                 scope = Some(s);

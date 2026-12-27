@@ -417,7 +417,7 @@ pub const RUNTIME: &[RuntimeSetting] = &[
     setting(
         "workbench.seen-max-calls",
         S,
-        "How many calls an agent's `code read` trusts what it sent earlier: a range sent that many calls ago is sent in full again (the agent's context may have lost it).",
+        "How many calls the hub keeps the record of a range that it sent under an agent's key. A `code read` answers the text every time, whatever this value is.",
     ),
     setting(
         "workbench.format-command",
@@ -466,6 +466,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
     )
     .narrowed(narrow::RULES),
     setting("search.off", S, "Search off for a project.").narrowed(narrow::EITHER),
+    setting(
+        "search.history-vectors",
+        S,
+        "Whether the commit messages of a project's history get vectors.",
+    ),
     setting(
         "search.base",
         S,
@@ -825,6 +830,8 @@ pub struct RuntimeValues {
     /// Per project ([`overrides::PER_PROJECT`]).
     pub search_rules: hrafn::rules::RuleSet,
     pub search_off: bool,
+    /// Whether the commit messages of the history get vectors (default: they do). Per project.
+    pub search_history_vectors: bool,
     /// The checkout a project's search base is built from (none: the main checkout). Per project.
     pub search_base: Option<String>,
     /// The bytes of vectors no repo holds that each vector cache keeps (none: twice the held bytes, at least 1 GiB).

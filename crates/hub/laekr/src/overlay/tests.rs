@@ -11,6 +11,11 @@ use spor::overlay::text_hash;
 use std::path::Path;
 use std::sync::Arc;
 
+/// A door that lets every file through.
+async fn allow(_: Vec<String>) -> Result<(), String> {
+    Ok(())
+}
+
 const A: &str = "one\ntwo\nthree\nfour\nfive\n";
 
 fn run<F: std::future::Future>(f: F) -> F::Output {
@@ -102,7 +107,7 @@ fn an_edit_goes_into_the_fork_and_not_to_the_disk() {
         );
         assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(A));
         match svc.overlay_state(&s).await.unwrap() {
-            OverlayState::Open { changes, base } => {
+            OverlayState::Open { changes, base, .. } => {
                 assert_eq!(changes, 1);
                 assert_eq!(base.get("a.rs"), Some(&text_hash(A)));
             }
@@ -191,7 +196,13 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
             .await
             .unwrap();
         let v = svc
-            .overlay_check(&s, set().await, Commands::default(), Default::default())
+            .overlay_check(
+                &s,
+                set().await,
+                Commands::default(),
+                Default::default(),
+                None,
+            )
             .await
             .unwrap();
         assert!(!v.token.is_empty());
@@ -202,7 +213,7 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
         // the user saves the file between check and commit
         disk(&root, "a.rs", "fn a() {}\n\nfn b_by_the_user() {}\n").await;
         let refused = svc
-            .overlay_commit(&s, v.token.clone(), None, Default::default())
+            .overlay_commit(&s, v.token.clone(), None, Default::default(), allow)
             .await
             .unwrap()
             .unwrap_err();
@@ -224,16 +235,22 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
         // rebase, check again, commit
         assert!(svc.overlay_rebase(&s).await.unwrap().conflicts.is_empty());
         let v = svc
-            .overlay_check(&s, set().await, Commands::default(), Default::default())
+            .overlay_check(
+                &s,
+                set().await,
+                Commands::default(),
+                Default::default(),
+                None,
+            )
             .await
             .unwrap();
         let done = svc
-            .overlay_commit(&s, v.token, None, Default::default())
+            .overlay_commit(&s, v.token, None, Default::default(), allow)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(done.files, ["a.rs"]);
-        assert_eq!(done.commit, None);
+        assert_eq!(done.git, GitDone::NotAsked);
         assert_eq!(
             on_disk(&root, "a.rs").await.as_deref(),
             Some("fn a2() {}\n\nfn b_by_the_user() {}\n")
@@ -258,11 +275,23 @@ fn a_git_commit_that_fails_after_the_write_names_the_files_as_not_committed() {
             .await
             .unwrap();
         let v = svc
-            .overlay_check(&s, set().await, Commands::default(), Default::default())
+            .overlay_check(
+                &s,
+                set().await,
+                Commands::default(),
+                Default::default(),
+                None,
+            )
             .await
             .unwrap();
         let refused = svc
-            .overlay_commit(&s, v.token, Some("message".to_owned()), Default::default())
+            .overlay_commit(
+                &s,
+                v.token,
+                Some("message".to_owned()),
+                Default::default(),
+                allow,
+            )
             .await
             .unwrap()
             .unwrap_err();
@@ -384,11 +413,14 @@ fn unsaved_text_is_named_by_check_and_stops_commit_with_the_overlay_kept() {
             unknown: Vec::new(),
         };
         let v = svc
-            .overlay_check(&s, set().await, Commands::default(), typed.clone())
+            .overlay_check(&s, set().await, Commands::default(), typed.clone(), None)
             .await
             .unwrap();
         assert_eq!(v.unsaved, ["a.rs"]);
-        let out = svc.overlay_commit(&s, v.token, None, typed).await.unwrap();
+        let out = svc
+            .overlay_commit(&s, v.token, None, typed, allow)
+            .await
+            .unwrap();
         assert!(matches!(out, Err(Refusal::Unsaved { .. })), "{out:?}");
         assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(A));
         assert_eq!(svc.overlay_files(&s).await.unwrap().len(), 1);
@@ -414,6 +446,7 @@ fn a_change_during_a_commit_is_refused_and_a_restart_opens_the_overlay() {
                 set().await,
                 check::Commands::default(),
                 Default::default(),
+                None,
             )
             .await
             .unwrap();
@@ -432,14 +465,203 @@ fn a_change_during_a_commit_is_refused_and_a_restart_opens_the_overlay() {
             .to_string();
         assert!(e.contains("a commit of this overlay is running"), "{e}");
         let again = svc
-            .overlay_commit(&s, v.token, None, Default::default())
+            .overlay_commit(&s, v.token, None, Default::default(), allow)
             .await
             .unwrap();
         assert_eq!(again, Err(Refusal::Running));
+        for only in [None, Some(vec!["a.rs".to_owned()])] {
+            let e = svc.overlay_discard(&s, only).await.unwrap_err().to_string();
+            assert!(e.contains("a commit of this overlay is running"), "{e}");
+        }
         crate::clock::blocking(move |b| svc.stop(b)).await.unwrap();
         let svc = service(d.path()).await;
         assert_eq!(svc.overlay_state(&s).await.unwrap().word(), "open");
     })
+}
+
+async fn check_of(svc: &Service, s: &Seat, paths: &[&str]) -> Verdict {
+    let only = paths.iter().map(|p| (*p).to_owned()).collect();
+    svc.overlay_check(
+        s,
+        set().await,
+        Commands::default(),
+        Default::default(),
+        Some(only),
+    )
+    .await
+    .unwrap()
+}
+
+async fn commit_of(svc: &Service, s: &Seat, token: &str) -> Result<Committed, Refusal> {
+    svc.overlay_commit(s, token.to_owned(), None, Default::default(), allow)
+        .await
+        .unwrap()
+}
+
+async fn held(svc: &Service, s: &Seat) -> Vec<String> {
+    let files = svc.overlay_files(s).await.unwrap();
+    files.into_iter().map(|c| c.path).collect()
+}
+
+/// A seat with `a.rs` and `b.rs` as A on the disk and line 1 of each changed in the overlay.
+async fn two_changed(svc: &Service, root: &Path) -> Seat {
+    disk(root, "a.rs", A).await;
+    disk(root, "b.rs", A).await;
+    let s = seat(svc, root, "ext:claude:1-ab").await;
+    svc.overlay_edit(&s, vec![line("a.rs", 1, "ONE\n"), line("b.rs", 1, "ONE\n")])
+        .await
+        .unwrap();
+    s
+}
+
+const CHANGED: &str = "ONE\ntwo\nthree\nfour\nfive\n";
+
+/// A token writes the files of its check and no other; a change of another file does not make it stale, a change of one
+/// of its files does.
+#[test]
+fn a_token_of_some_files_writes_only_them_and_another_files_change_keeps_it() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        let s = two_changed(&svc, &root).await;
+        let v = check_of(&svc, &s, &["a.rs"]).await;
+        svc.overlay_edit(&s, vec![line("b.rs", 2, "TWO\n")])
+            .await
+            .unwrap();
+        let done = commit_of(&svc, &s, &v.token).await.unwrap();
+        assert_eq!(done.files, ["a.rs"]);
+        assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(CHANGED));
+        assert_eq!(on_disk(&root, "b.rs").await.as_deref(), Some(A));
+        assert_eq!(held(&svc, &s).await, ["b.rs"]);
+        // the second part, from its own check
+        let v = check_of(&svc, &s, &["b.rs"]).await;
+        svc.overlay_edit(&s, vec![line("b.rs", 3, "THREE\n")])
+            .await
+            .unwrap();
+        assert_eq!(
+            commit_of(&svc, &s, &v.token).await,
+            Err(Refusal::StaleToken)
+        );
+        let v = check_of(&svc, &s, &["b.rs"]).await;
+        assert_eq!(commit_of(&svc, &s, &v.token).await.unwrap().files, ["b.rs"]);
+        assert_eq!(svc.overlay_state(&s).await.unwrap(), OverlayState::Empty);
+    });
+}
+
+#[test]
+fn a_disk_change_under_one_file_does_not_stop_the_commit_of_another() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        let s = two_changed(&svc, &root).await;
+        let a = check_of(&svc, &s, &["a.rs"]).await;
+        disk(&root, "a.rs", "by the user\n").await;
+        assert!(matches!(
+            commit_of(&svc, &s, &a.token).await,
+            Err(Refusal::DiskDiffers { .. })
+        ));
+        let b = check_of(&svc, &s, &["b.rs"]).await;
+        assert_eq!(commit_of(&svc, &s, &b.token).await.unwrap().files, ["b.rs"]);
+        assert_eq!(svc.overlay_state(&s).await.unwrap().word(), "diverged");
+        assert_eq!(held(&svc, &s).await, ["a.rs"]);
+    });
+}
+
+#[test]
+fn a_commit_of_a_part_that_writes_nothing_leaves_the_overlay_open() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        let s = two_changed(&svc, &root).await;
+        let v = check_of(&svc, &s, &["a.rs"]).await;
+        let typed = muninn::host::EditorTexts {
+            texts: vec![("a.rs".to_owned(), Arc::from(&b"typed\n"[..]))],
+            unplaced: Vec::new(),
+            unknown: Vec::new(),
+        };
+        let out = svc
+            .overlay_commit(&s, v.token, None, typed, allow)
+            .await
+            .unwrap();
+        assert!(matches!(out, Err(Refusal::Unsaved { .. })), "{out:?}");
+        assert_eq!(svc.overlay_state(&s).await.unwrap().word(), "open");
+        assert_eq!(held(&svc, &s).await, ["a.rs", "b.rs"]);
+    });
+}
+
+/// The check of a part judges the disk with those files only: a call of a function that another file of the overlay
+/// adds is not defined after this commit.
+#[test]
+fn a_check_of_a_part_does_not_see_the_other_files_of_the_overlay() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", "fn run() {\n}\n").await;
+        disk(&root, "b.rs", "fn other() {}\n").await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        svc.overlay_edit(
+            &s,
+            vec![
+                line("a.rs", 2, "    helper();\n}\n"),
+                line("b.rs", 1, "fn helper() {}\n"),
+            ],
+        )
+        .await
+        .unwrap();
+        let both = check_of(&svc, &s, &["a.rs", "b.rs"]).await;
+        assert_eq!(both.problems, [], "{both:?}");
+        let one = check_of(&svc, &s, &["a.rs"]).await;
+        assert_eq!(
+            one.problems,
+            [check::Problem::Unresolved {
+                path: "a.rs".into(),
+                line: 2,
+                name: "helper".into(),
+            }],
+            "{one:?}"
+        );
+    });
+}
+
+#[test]
+fn a_path_the_overlay_does_not_hold_is_refused_and_a_discard_of_a_part_keeps_the_rest() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        let s = two_changed(&svc, &root).await;
+        let names = |of: &[&str]| Some(of.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>());
+        let e = svc
+            .overlay_check(
+                &s,
+                set().await,
+                Commands::default(),
+                Default::default(),
+                names(&["a.rs", "nope.rs"]),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("does not hold nope.rs"), "{e}");
+        let e = svc
+            .overlay_discard(&s, names(&["nope.rs"]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("does not hold nope.rs"), "{e}");
+        assert_eq!(held(&svc, &s).await, ["a.rs", "b.rs"]);
+        assert_eq!(
+            svc.overlay_discard(&s, names(&["a.rs"])).await.unwrap(),
+            ["a.rs"]
+        );
+        assert_eq!(held(&svc, &s).await, ["b.rs"]);
+        assert_eq!(svc.overlay_discard(&s, None).await.unwrap(), ["b.rs"]);
+        assert_eq!(svc.overlay_state(&s).await.unwrap(), OverlayState::Empty);
+    });
 }
 
 /// The job pack and the project's presets hold the commands that the runners run: a commit that makes or changes one, or
@@ -511,3 +733,5 @@ async fn needs_card(root: &Path, files: Vec<String>) -> bool {
         .await
         .unwrap()
 }
+
+mod review;

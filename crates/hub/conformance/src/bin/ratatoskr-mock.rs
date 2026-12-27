@@ -1093,6 +1093,7 @@ fn embed_serve(
     dims: usize,
     model_file: &Option<String>,
     log: &Option<Mutex<File>>,
+    refuse: Option<&str>,
 ) {
     let Some(req) = read_request(&mut sock) else {
         return;
@@ -1180,7 +1181,9 @@ fn embed_serve(
         })),
         _ => None,
     };
+    let refused = refuse.is_some_and(|r| req.path == "/embed" && body.contains(r));
     let (status, text) = match answer {
+        Some(_) if refused => (413, r#"{"error": "refused"}"#.to_string()),
         Some(v) => (200, v.to_string()),
         None => (404, "{}".to_string()),
     };
@@ -1193,7 +1196,7 @@ fn embed_serve(
     annall::done(sock.shutdown(Shutdown::Write), "end an embedding answer");
 }
 
-/// `embed [--dims N] [--log FILE] [--parent PID]`: prints `MOCK-EMBED-PORT N` and serves TEI's and Ollama's embedding
+/// `embed [--dims N] [--log FILE] [--refuse TEXT] [--parent PID]`: prints `MOCK-EMBED-PORT N` and serves TEI's and Ollama's embedding
 /// requests on 127.0.0.1 only (a client that resolves `localhost` to `::1` first must fall back).
 fn embed(b: &saman::Blocking, args: &[String]) {
     if flag(args, "--as", 1).is_some_and(|a| a[0] == "llama-server") {
@@ -1206,12 +1209,14 @@ fn embed(b: &saman::Blocking, args: &[String]) {
     watch_parent(args);
     let model_file = Arc::new(flag(args, "--model-file", 1).map(|f| f[0].clone()));
     let log = Arc::new(open_log(b, args));
+    // a request with a text that holds this gets 413: a server that refuses one text
+    let refuse = Arc::new(flag(args, "--refuse", 1).map(|f| f[0].clone()));
     let listener =
         TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| die(&format!("cannot listen: {e}")));
     announce("MOCK-EMBED-PORT", &listener);
     for sock in listener.incoming().flatten() {
-        let (log, model_file) = (log.clone(), model_file.clone());
-        go(move |b| embed_serve(b, sock, dims, &model_file, &log));
+        let (log, model_file, refuse) = (log.clone(), model_file.clone(), refuse.clone());
+        go(move |b| embed_serve(b, sock, dims, &model_file, &log, refuse.as_deref()));
     }
 }
 

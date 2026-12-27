@@ -1437,6 +1437,10 @@ impl Tool<Ctx> for Brief {
         Some(output_schema())
     }
 
+    fn always_load(&self) -> bool {
+        self.inner.always_load()
+    }
+
     fn check(&self, args: &Value) -> Result<(), ArgsError> {
         self.inner.check(args)
     }

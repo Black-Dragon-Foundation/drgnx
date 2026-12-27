@@ -73,6 +73,9 @@ impl Tool<Ctx> for AfterTool {
     fn output_schema(&self) -> Option<serde_json::Value> {
         self.0.output_schema()
     }
+    fn always_load(&self) -> bool {
+        self.0.always_load()
+    }
     fn check(&self, args: &serde_json::Value) -> Result<(), mimir::ArgsError> {
         self.0.check(args)
     }

@@ -22,8 +22,8 @@ const CALL: Duration = Duration::from_secs(120);
 pub const USAGE: &str = "usage: drgnx change edit --session KEY [--root DIR] CHANGES.json\n\
     \x20      drgnx change patch --session KEY [--root DIR] PATCH.txt\n\
     \x20      drgnx change replace|rename|imports|signature|move --session KEY [--root DIR] ARGS.json\n\
-    \x20      drgnx tx check|rebase|discard|status --session KEY [--root DIR]\n\
-    \x20      drgnx tx commit --session KEY [--root DIR] --token TOKEN [--message TEXT]";
+    \x20      drgnx tx check|rebase|discard|status --session KEY [--root DIR] [--path FILE]...\n\
+    \x20      drgnx tx commit --session KEY [--root DIR] --token TOKEN [--message TEXT] [--path FILE]...";
 
 #[derive(Debug, PartialEq)]
 pub struct WorkbenchCommand {
@@ -75,6 +75,7 @@ pub fn parse(
         )));
     }
     let (mut session, mut root, mut token, mut message, mut file) = (None, None, None, None, None);
+    let mut paths = Vec::new();
     while let Some(arg) = p.next().map_err(e)? {
         match arg {
             Long("session") => session = Some(p.value().map_err(e)?.string().map_err(e)?),
@@ -85,13 +86,16 @@ pub fn parse(
             Long("message") if op == "commit" => {
                 message = Some(p.value().map_err(e)?.string().map_err(e)?)
             }
+            Long("path") if ["check", "commit", "discard"].contains(&op.as_str()) => {
+                paths.push(p.value().map_err(e)?.string().map_err(e)?)
+            }
             Word(v) if tool == "change" && file.is_none() => file = Some(PathBuf::from(v)),
             other => return Err(villa::Error::invalid(other.unexpected().to_string())),
         }
     }
     let session =
         session.ok_or_else(|| villa::Error::invalid(format!("{tool} {op} needs --session")))?;
-    let args = if op == "commit" {
+    let mut args = if op == "commit" {
         let token = token.ok_or_else(|| villa::Error::invalid("tx commit needs --token"))?;
         let mut a = json!({"token": token});
         if let Some(m) = message {
@@ -101,6 +105,9 @@ pub fn parse(
     } else {
         json!({})
     };
+    if !paths.is_empty() {
+        args["paths"] = json!(paths);
+    }
     if tool == "change" && file.is_none() {
         return Err(villa::Error::invalid(format!(
             "change {op} needs a file\n{USAGE}"

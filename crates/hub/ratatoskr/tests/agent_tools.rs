@@ -256,22 +256,26 @@ fn an_agent_finds_changes_and_commits_five_places_in_five_calls() {
                 "{path}:{line}: {lines}"
             );
         }
-        // 3. five places in three files in one call
-        let changes: Vec<Value> = places
+        // 3. five places in three files in one call: each place as the search showed it, which is its proof
+        let shown: Vec<&str> = places
             .iter()
-            .map(|(path, line, text)| {
-                json!({"path": path, "lines": format!("{line}-{line}"),
-                    "new": format!("{}\n", text.replace(OLD, NEW))})
+            .map(|(path, line, _)| {
+                let at = lines
+                    .find(&format!("{path}:{line}@"))
+                    .unwrap_or_else(|| panic!("{path}:{line}: {lines}"));
+                let rest = &lines[at..];
+                rest.split(char::is_whitespace)
+                    .next()
+                    .unwrap_or(rest)
+                    .trim_end_matches(':')
             })
             .collect();
         let edited = agent.ask(
             b,
             "change",
-            json!({"op": "edit", "args": {"changes": changes}}),
+            json!({"op": "replace", "args": {"old": OLD, "new": NEW, "word": true, "handles": shown}}),
         );
-        for i in 1..=5 {
-            assert!(edited.contains(&format!("{i}. ")), "{edited}");
-        }
+        assert!(edited.contains("replaced 5 matches in 3 files"), "{edited}");
         for (path, text) in &files {
             assert_eq!(
                 disk(b, &proj, path),
@@ -344,12 +348,12 @@ fn an_agent_finds_changes_and_commits_five_places_in_five_calls() {
                 .then_some(())
             },
         );
-        // measured: ours 797 bytes sent and 1567 answered; plain 522 sent and 5246 answered. The plain way sends less (an
-        // edit names only the word) and reads much more (each file whole, before its edit).
+        // the plain way reads much more: each file whole, before its edit
         let plain = plain(&files);
         let figures = format!("ours {ours:?}; plain {plain:?}");
         assert_eq!((ours.calls, plain.calls), (5, 9), "{figures}");
-        assert!(ours.answered < 2000, "{figures}");
+        // each place that an answer shows carries its handle with the window of its lines
+        assert!(ours.answered < 2300, "{figures}");
         assert!(
             (ours.sent + ours.answered) * 2 < plain.sent + plain.answered,
             "{figures}"
@@ -438,7 +442,8 @@ fn a_replace_renames_five_places_in_four_calls_and_leaves_the_decoy() {
             })
             .collect();
         for (place, shown) in wanted.iter().zip(&shown) {
-            assert_eq!(shown.len(), place.len() + 7, "{shown}");
+            // `@`, the hash of the line, and the window: `.`, its size, `.` and 16 characters
+            assert_eq!(shown.len(), place.len() + 26, "{shown}");
         }
         let replaced = agent.ask(
             b,
@@ -495,8 +500,8 @@ fn a_replace_renames_five_places_in_four_calls_and_leaves_the_decoy() {
 
         let figures = format!("ours {ours:?}; sed {sed:?}");
         assert_eq!((ours.calls, sed.calls), (4, 5), "{figures}");
-        // measured: ours 422 bytes sent and 1205 answered, of which the line hashes are 35 and 42 (7 for each place and
-        // each hit); sed 277 sent and 1922 answered. The shell changed the comment too, and only its diff showed it.
+        // ours carries a handle of 26 characters for each place and each hit; the shell changed the comment too, and only
+        // its diff showed it
         assert!(ours.answered < sed.answered, "{figures}");
         assert!(
             ours.sent + ours.answered < sed.sent + sed.answered,

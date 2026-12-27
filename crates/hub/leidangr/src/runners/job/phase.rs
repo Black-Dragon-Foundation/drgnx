@@ -46,13 +46,15 @@ pub struct Refusal {
 
 impl Refusal {
     /// The machine refuses only while the jobs it runs or holds for take its room (memory, slots, the head's
-    /// reservation, a drain, its island, threads, disk bandwidth, an output folder): each of those has its own time box,
-    /// and their ends free it, so the wait needs no limit of its own.
+    /// reservation, a drain, its island, threads, disk bandwidth, an output folder, the job's last attempt): each of
+    /// those has its own time box, and their ends free it, so the wait needs no limit of its own. The same holds while the
+    /// hub's own store or file work is behind.
     pub fn bounded_by_others(&self) -> bool {
         self.class == Class::Transient
             && matches!(
                 self.reason,
                 WaitReason::NoRoom { .. }
+                    | WaitReason::OverCeiling { .. }
                     | WaitReason::HeadProtection(_)
                     | WaitReason::IslandBusy
                     | WaitReason::DrainWaits
@@ -64,6 +66,8 @@ impl Refusal {
                     | WaitReason::OutputBusy { .. }
                     | WaitReason::MergeWaiting { .. }
                     | WaitReason::StoreBehind { .. }
+                    | WaitReason::LastAttempt { .. }
+                    | WaitReason::LogAside
             )
     }
 }
@@ -505,11 +509,12 @@ pub enum Phase {
         site: Site,
         attempt: u32,
     },
-    /// Its runner can't be heard; the attempt keeps running there until GRACE_UNTIL.
+    /// Its runner can't be heard; the attempt keeps running there for its grace. When that ends is the attempt's own fact
+    /// (`attempts::AttemptState::Detached`): this phase means that the attempt protocol holds the attempt open, or that the
+    /// rows of its log are being read before the job goes back to the queue (`queue::row_reads`).
     Detached {
         runner: String,
         attempt: u32,
-        grace_until: u64,
         /// When it could not be heard any more (seconds since the epoch; 0 in a row an older hub wrote).
         #[serde(default)]
         since: u64,

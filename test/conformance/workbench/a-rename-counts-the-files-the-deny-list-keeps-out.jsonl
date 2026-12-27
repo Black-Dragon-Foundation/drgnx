@@ -1,0 +1,12 @@
+{"scenario": "workbench/a-rename-counts-the-files-the-deny-list-keeps-out", "requires": ["v1"], "doc": "`change rename` with a file on the deny list that uses the name: the other files are changed, and the answer says how many files were not looked at. With a deny file that cannot be read the call is refused and names the file, and nothing is changed."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/src && cd $ROOT/p && git init -q -b main && printf 'pub mod a;\\npub mod b;\\npub mod mine;\\n' > src/lib.rs && printf 'pub fn helper() {}\\n' > src/a.rs && printf 'use crate::a::helper;\\n\\npub fn run() {\\n    helper();\\n}\\n' > src/b.rs && cp src/b.rs src/mine.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/p/src/mine.rs"}]}, "mode": "0600"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "change/rename", "params": {"root": "$ROOT/p", "session": "ext:test:1-kept", "def": "src/a.rs:1", "to": "assist"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"text": {"$text": ["renamed `helper` to `assist`: 3 changes in 2 files", "keeps them out (deny list): 1 Rust file(s)"]}}}, "within_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "printf '{' > $CONFIG/personal-notes-deny.json"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "change/rename", "params": {"root": "$ROOT/p", "session": "ext:test:2-kept", "def": "src/a.rs:1", "to": "assist"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"refused": true, "text": {"$text": ["personal-notes-deny.json", "no file is shown"]}}}, "within_ms": 30000}

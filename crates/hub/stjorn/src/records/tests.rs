@@ -1247,7 +1247,7 @@ fn denies(f: &Fix, rel: &str) -> String {
 }
 
 fn bypass(f: &Fix) {
-    let broken = f.deny.search().unwrap_err();
+    let broken = f.deny.held().search().unwrap_err();
     assert!(f.deny.bypass(broken.mark()));
 }
 
@@ -1316,7 +1316,9 @@ fn a_denied_ledger_gives_its_plan_nothing() {
 
             f.deny_file(b, &denies(&f, PAIR_LEDGER));
             let writer = f.db.graph_writer().unwrap();
-            norn::privacy::apply(writer, f.deny.now()).await.unwrap();
+            norn::privacy::apply(writer, f.deny.held().now())
+                .await
+                .unwrap();
             // the plan is read twice, once after an edit
             for title in ["Pair", "Pair again"] {
                 plan_with_ledger(&f, title).await;
@@ -1338,9 +1340,9 @@ fn what_a_newer_list_denies_goes_after_a_read_under_the_older_one() {
         saman::block_on_current(async move {
             let f = fixed().await;
             plan_with_ledger(&f, "Pair").await;
-            let was = f.deny.now();
+            let was = f.deny.held().now();
             f.import(None, false).await;
-            let lane = f.mirrors.lane();
+            let lane = Some(f.mirrors.lane());
             if_moved(lane, &f.db, &f.deny, &was).await.unwrap();
             assert_eq!(titled(&f, "Pair").await, 1);
             f.deny_file(b, &denies(&f, PAIR));
@@ -1448,7 +1450,7 @@ fn an_opted_in_spec_in_org_that_a_plan_names_is_read() {
             .await
             .unwrap();
             let deny = SharedDeny::load(b, &home, &config);
-            assert_eq!(deny.now().check(b, &reading), Verdict::OptedIn);
+            assert_eq!(deny.held().now().check(b, &reading), Verdict::OptedIn);
             let heard = |_e: ViewEvent| {};
             import_core(
                 &f.db,
@@ -2689,4 +2691,31 @@ fn records_import_waits_for_a_calm_disk() {
         synced.unwrap();
         assert!(done.load(Ordering::Acquire));
     });
+}
+
+/// Pattern D. The user saves the deny file and nothing tells the hub: the next read of a record file, and the next import,
+/// have the list of that save.
+#[test]
+fn a_save_of_the_deny_file_is_in_force_at_the_next_read_of_a_record_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            plan_with_ledger(&f, "First").await;
+            f.import(None, false).await;
+            let file = f._dir.path().join("config").join(norn::deny::DENY_FILE);
+            let save = |text: &str| eitri::replace_file(b, &file, text.as_bytes()).unwrap();
+
+            plan_with_ledger(&f, "Second").await;
+            save(&denies(&f, PAIR));
+            f.mirrors.sync_all(&f.db, &f.deny).await.unwrap();
+            assert_eq!(titled(&f, "Second").await, 0);
+            save(r#"{"version": 1, "entries": []}"#);
+            f.mirrors.sync_all(&f.db, &f.deny).await.unwrap();
+            assert_eq!(titled(&f, "Second").await, 1);
+            save("{not json");
+            let e = import_result(&f).await.unwrap_err().message;
+            assert!(e.starts_with(norn::deny::DENY_FILE), "{e}");
+        })
+    })
+    .unwrap();
 }

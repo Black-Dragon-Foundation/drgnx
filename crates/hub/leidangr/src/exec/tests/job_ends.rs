@@ -4,6 +4,7 @@
 //! test-pattern: [D] pure: a runner over a temporary folder; the store's end is made by hand, the job layer's record is not.
 
 use super::*;
+use crate::runners::attempts::{Attempt, AttemptState};
 use crate::runners::job::{Failure, Phase};
 use runstav::methods::runners::EndReason;
 
@@ -441,7 +442,6 @@ fn a_detached_job_row_says_its_runner_is_unreachable() {
     j.phase = Phase::Detached {
         runner: "r1".into(),
         attempt: 1,
-        grace_until: 900,
         since: 300,
         kept: None,
     };
@@ -479,15 +479,26 @@ fn the_row_of_a_detached_job_carries_the_unreachable_mark() {
                     &testkit::ctx(101),
                 )
                 .unwrap();
-                // the link is lost at 300 with a grace far past any clock the test sees
-                s.apply(
-                    "xin",
-                    Event::LinkLost {
-                        grace_until: Some(4_000_000_000),
+                // the link is lost at 300, and the grace of the attempt goes on
+                s.apply("xin", Event::LinkLost { runs_on: true }, &testkit::ctx(300))
+                    .unwrap();
+                let attempt = Attempt {
+                    runner: "r1".into(),
+                    nonce: hofr::Nonce([1; 16]),
+                    state: AttemptState::Detached {
+                        since: 300,
+                        grace_until: 900,
                     },
-                    &testkit::ctx(300),
-                )
-                .unwrap();
+                    grace_s: 600,
+                    log_offset: 0,
+                    box_s: 0,
+                    held: false,
+                    why: None,
+                    heard: 0,
+                    asked: None,
+                    stop: None,
+                };
+                s.put_attempts("xin", &[(1, attempt)]).unwrap();
             }
             let r = open(b, d.path());
             let row = r.get("xin").await.unwrap().expect("the job");

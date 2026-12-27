@@ -38,6 +38,7 @@ fn an_overlay_and_its_token_survive_a_hub_restart() {
                     &OverlayEvent::Checked {
                         token: "tok".into(),
                         at: 7,
+                        paths: vec!["a.rs".into()],
                     },
                 )
                 .expect("checked");
@@ -50,8 +51,8 @@ fn an_overlay_and_its_token_survive_a_hub_restart() {
         // the hub starts again
         let mut st = open(b, d.path(), &bus());
         match st.overlay_state(s).expect("a state") {
-            OverlayState::Checked { token, base, .. } => {
-                assert_eq!(token, "tok");
+            OverlayState::Checked { base, tokens } => {
+                assert!(tokens.contains_key("tok"), "{tokens:?}");
                 assert_eq!(base.get("a.rs").map(String::as_str), Some("h1"));
             }
             other => panic!("the restart lost the state: {other:?}"),

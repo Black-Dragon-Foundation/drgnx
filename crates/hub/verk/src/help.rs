@@ -1,6 +1,7 @@
 //! The text of `op=help`: each op of a tool with its arguments, their types and which are required. It is made from the
 //! argument schema of the body that runs the op, so there is one definition of the arguments.
 
+use mimir::tool::ArgsError;
 use serde_json::Value;
 
 use super::table::Writes;
@@ -42,6 +43,30 @@ pub(crate) fn line(op: &str, writes: Writes, schema: &Value) -> String {
         args.join(", ")
     };
     format!("{op} ({}): {args}", effect(writes))
+}
+
+/// The op that `op=help` is asked about: `args` is empty (every op) or `{op}` with one of OPS.
+pub(crate) fn asked<'a>(args: &Value, ops: &[&'a str]) -> Result<Option<&'a str>, ArgsError> {
+    let Some(object) = args.as_object() else {
+        return Ok(None);
+    };
+    if let Some(key) = object.keys().find(|k| k.as_str() != "op") {
+        return Err(ArgsError {
+            path: format!("args.{key}"),
+            message: "unknown key: op=help takes op".into(),
+        });
+    }
+    let Some(op) = object.get("op") else {
+        return Ok(None);
+    };
+    ops.iter()
+        .copied()
+        .find(|o| op.as_str() == Some(o))
+        .map(Some)
+        .ok_or_else(|| ArgsError {
+            path: "args.op".into(),
+            message: format!("an op of this tool: {}", ops.join(", ")),
+        })
 }
 
 /// The type of the property P of the schema ROOT, in a few words: the words of a closed list, `[T]` for a list, the keys
@@ -122,6 +147,21 @@ mod tests {
         assert_eq!(
             line("status", Writes::Bound, &json!({"type": "object"})),
             "status (writes): no args"
+        );
+    }
+
+    #[test]
+    fn help_takes_the_name_of_one_op_of_the_tool_and_nothing_else() {
+        let ops = ["a", "b"];
+        assert_eq!(asked(&json!({}), &ops), Ok(None));
+        assert_eq!(asked(&json!({"op": "b"}), &ops), Ok(Some("b")));
+        assert_eq!(
+            asked(&json!({"op": "zz"}), &ops).map_err(|e| e.path),
+            Err("args.op".to_owned())
+        );
+        assert_eq!(
+            asked(&json!({"tool": "a"}), &ops).map_err(|e| e.path),
+            Err("args.tool".to_owned())
         );
     }
 }

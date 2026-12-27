@@ -407,6 +407,7 @@ proxy-pinned-addresses = {}
 builtin = true
 rules = {}
 off = false
+history-vectors = true
 battery-engine = true
 battery-gpu = "dgpu"
 rerank = false

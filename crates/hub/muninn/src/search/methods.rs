@@ -52,7 +52,7 @@ use super::{DocEmbedder, Search, download, parts, power, prefer, reads, saved, s
 use crate::clock;
 use crate::embed::ProviderEmbedder;
 use crate::host::{Host, ProjectMove, Reopen};
-pub use denied::{bypass_deny, deny_status, refuse_denied};
+pub use denied::{bypass_deny, deny_status, refusals, refuse_denied};
 use embedder::{device_of, text_of};
 pub use embedder::{embedder_of, embedder_of_plan};
 use hrafn::{Lag, Query, Scope};
@@ -103,8 +103,6 @@ struct Open {
     /// What its sources are (the models' fingerprints and the engine's wait): another set is a transition of the same
     /// project ([`Project::set_sources`]), never a reopen.
     sources: String,
-    /// The deny-list that its stores hold to: a list that differs about a file of it opens the project again.
-    deny: Arc<norn::deny::DenyList>,
     _watch: Arc<hrafn::ProjectWatch>,
     /// Keeps the entry of `Hub::watches` alive as long as the project is open.
     _watch_state: Arc<Mutex<hrafn::WatchState>>,
@@ -170,6 +168,8 @@ struct OpenWith {
     names_engine: bool,
     /// The user asks for the project's index ([`ProjectMove::Opens`](crate::host::ProjectMove::Opens)).
     by_name: bool,
+    /// The user's deny-list since the look of who asks for the project.
+    deny: norn::deny::After,
 }
 
 /// The servers of the gateway that can embed, in its order, or why it cannot say them.
@@ -313,6 +313,7 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
                 preview: h.preview.clone(),
                 routes: h.routes.iter().map(|r| (*r).to_string()).collect(),
                 reanchored: h.reanchored,
+                docs: h.docs,
                 source: None,
             })
             .collect(),
@@ -462,6 +463,7 @@ fn scope_of(s: Option<w::Scope>) -> Scope {
         Some(w::Scope::Tests) => Scope::Tests,
         Some(w::Scope::Docs) => Scope::Docs,
         Some(w::Scope::All) => Scope::All,
+        Some(w::Scope::Auto) => Scope::Auto,
         Some(w::Scope::Code) | None => Scope::Code,
     }
 }
@@ -885,14 +887,7 @@ impl Hub {
                 },
             )) as Arc<dyn super::sources::Source>
         });
-        let sources = docs.chain(remote);
-        match self.dirs() {
-            Ok(dirs) => sources
-                .map(|s| Arc::new(super::sources::ByTheList::new(s, dirs.deny.clone())) as _)
-                .collect(),
-            // no project opens without its folders
-            Err(_) => Vec::new(),
-        }
+        docs.chain(remote).collect()
     }
 
     /// The open project whose id is ID, without opening one (a reader of its watcher, `search/files`). None when it is
@@ -921,19 +916,21 @@ impl Hub {
         root: &Path,
         by_name: bool,
         wait: Option<Duration>,
-    ) -> Result<(Arc<Project>, Asked), Error> {
+    ) -> Result<(Arc<Project>, Asked), denied::NotOpen> {
         let dirs = self.dirs()?;
         // `search.cache-cap` as it is now, for the caches' next sweep (a change applies at once); held to the end,
         // so a project opened below shares these caches
         let caches = dirs.caches.clone();
         caches.set_cap(reads::CACHE_CAP.get(&*host.reads()).map_err(internal)?);
         // the gateway has one question for all of it: its servers, and its `vectors` providers with their stamp
-        let (found, names, had, touched) = tokio::join!(
+        let (looked, found, names, had, touched) = tokio::join!(
+            parts::part("deny-list", self.looked()),
             parts::part("folder", project_id(host, root)),
             parts::part("settings", host.settings_of(root)),
             parts::part("providers", Self::providers(host)),
             parts::part("sandbox-record", host.is_touched(root)),
         );
+        let deny = looked?.after();
         let (real, id) = found.map_err(|e| {
             error(
                 ErrorCode::InvalidParams,
@@ -990,11 +987,11 @@ impl Hub {
         // this project's own turn, for its whole open: no other project waits for it
         let slot = self.projects.slot(&id);
         let Some(bound) = self.host() else {
-            return Err(internal("search: the hub is not bound to its host"));
+            return Err(internal("search: the hub is not bound to its host").into());
         };
         // the job owns its hub
         let Some(me) = self.this.upgrade() else {
-            return Err(internal("search: the hub has ended"));
+            return Err(internal("search: the hub has ended").into());
         };
         let (me, given) = (
             me,
@@ -1008,6 +1005,7 @@ impl Hub {
                 remotes,
                 names_engine,
                 by_name,
+                deny,
             },
         );
         let held = slot.clone();
@@ -1042,7 +1040,7 @@ impl Hub {
         given: OpenWith,
         slot: &slots::Slot<Open>,
         open: &mut Option<Open>,
-    ) -> Result<Arc<Project>, Error> {
+    ) -> Result<Arc<Project>, denied::NotOpen> {
         let host = &**bound;
         let OpenWith {
             id,
@@ -1054,6 +1052,7 @@ impl Hub {
             remotes,
             names_engine,
             by_name,
+            deny,
         } = given;
         let dirs = self.dirs()?;
         // read in the turn, so a question that waited for its turn never opens the project under older settings again
@@ -1062,8 +1061,11 @@ impl Hub {
         let battery_engine = reads::BATTERY_ENGINE
             .get(&*host.reads())
             .map_err(internal)?;
-        // read before the open reads it: a list that comes between the two opens the project once more, never the reverse
-        let deny = self.deny()?;
+        // `search.history-vectors` of the project as it is now: a change counts with no reopen
+        let history_vectors = reads::HISTORY_VECTORS
+            .strict_for(&*host.reads(), &names)
+            .map_err(internal)?;
+        let deny = deny.search()?;
         let stays = match open.as_ref() {
             Some(o) => o.said == said && !denied::touched(o, &deny).await,
             None => false,
@@ -1071,8 +1073,9 @@ impl Hub {
         if let Some(o) = open.as_mut()
             && stays
         {
-            o.deny = deny;
+            o.project.follow_list(deny);
             o.project.set_battery_engine(battery_engine);
+            o.project.set_history_vectors(history_vectors);
             o.project.set_token_count(tokens);
             if o.sources != sources_sig {
                 o.project
@@ -1118,7 +1121,10 @@ impl Hub {
             Ok(project) => Arc::new(project),
             Err(e) => {
                 opening.failed(&e);
-                return Err(project_error(e));
+                return Err(match e {
+                    ProjectError::NoDenyList(why) => why.into(),
+                    other => project_error(other).into(),
+                });
             }
         };
         #[cfg(test)]
@@ -1133,6 +1139,7 @@ impl Hub {
             );
         }
         project.set_token_count(tokens);
+        project.set_history_vectors(history_vectors);
         // tier 2's state follows the engine owner's snapshots from now on
         if let Some(search) = self.search.get() {
             project.set_engine_view(search.engine_owner().view());
@@ -1188,7 +1195,6 @@ impl Hub {
             epoch: opening.opened().await,
             said,
             sources: sources_sig,
-            deny,
             _watch: watch,
             _watch_state: state,
             _texts: self.held.texts_of(project.id()),
@@ -1277,11 +1283,13 @@ impl Hub {
             wide.k = Some(100);
             let (mut o, unranked) = self.ranked(host, servers, &wide, &p, &of, &asides).await?;
             o.hits.retain(|h| narrow.allows(&h.path));
-            o.hits.truncate(q.k.unwrap_or(10).clamp(1, 100) as usize);
             (o, unranked)
         } else {
             self.ranked(host, servers, q, &p, &of, &asides).await?
         };
+        // after the files in scope are cut, so that `auto` shows the docs of those files
+        let shown = q.k.unwrap_or(10).clamp(1, 100) as usize;
+        out.hits = hrafn::query::mix(out.hits, shown, |h| h.docs);
         // the stored chunks of an aside's path are in no list: a hit of one is of its overlay text
         for h in &mut out.hits {
             h.source = asides.get(&h.path).map(|a| overlay::wire_source(a.source));
@@ -1888,7 +1896,7 @@ impl Hub {
         check_rel(&a.path, "path")?;
         let (main, said) = OfProject::at(host, Path::new(a.root.as_str())).await?;
         let (base, config) = (said.base.unwrap_or(main), said.config);
-        let (root, path, deny) = (base.clone(), a.path.clone(), self.deny()?);
+        let (root, path, deny) = (base.clone(), a.path.clone(), self.deny().await?);
         let d = crate::clock::blocking(move |b| {
             let allow = |b: &saman::Blocking, p: &str| {
                 deny.check(b, &root.join(p)) == norn::deny::Verdict::Allowed
@@ -2202,7 +2210,25 @@ impl Hub {
             limit,
             unwatched: trees.iter().filter(|t| !t.watched).count() as u64,
         };
+        // a history that cannot be read is said in its own part: the rest of the status does not depend on it
+        let history = match p.history_status_if_any().await {
+            Ok(found) => found.map(|h| w::HistoryVectors {
+                on: h.on,
+                done: h.needed.saturating_sub(h.missing + h.refused),
+                needed: h.needed,
+                refused: h.refused,
+                error: None,
+            }),
+            Err(e) => Some(w::HistoryVectors {
+                on: p.history_vectors(),
+                done: 0,
+                needed: 0,
+                refused: 0,
+                error: Some(e.to_string()),
+            }),
+        };
         Ok(w::StatusAnswer {
+            history,
             id: p.id().to_owned(),
             files: per_class.iter().map(|c| c.files).sum(),
             chunks: per_class.iter().map(|c| c.chunks).sum(),
@@ -2583,7 +2609,7 @@ async fn rules_of_names(
 /// files on the deny-list. A project whose search is off still has its names: they come from the disk, not from the index.
 /// The view path's fields (`view`, `exclude`, `ignore`) are refused: no compiled view takes rows.
 async fn files(hub: &Hub, host: &dyn Host, p: w::FilesParams) -> Result<w::FilesAnswer, Error> {
-    let deny = hub.deny()?;
+    let deny = hub.deny().await?;
     let refused = |path: &str| {
         Err(error(
             ErrorCode::InvalidParams,
@@ -2830,7 +2856,12 @@ pub(crate) async fn answer(
         }),
         Params::SearchScopeBases(r) => arm!(hub.scope_bases(&r).await.map(|b| json!(b))),
         Params::SearchFiles(p) => ask!(p => files(hub, host, p)),
-        Params::SearchExport(p) => ask!(steady, p => hub.export(host, p)),
+        // it asks the list itself: its pack must go when the list moved
+        Params::SearchExport(p) => arm!(
+            parts::question(kind, hub.export(host, &p))
+                .await
+                .map(|a| json!(a))
+        ),
         Params::SearchImport(p) => arm!(hub.import(host, p).await.map(|a| json!(a))),
         Params::SearchTyping(_) => arm!({
             hub.typing().await;

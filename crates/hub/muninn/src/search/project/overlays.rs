@@ -148,6 +148,13 @@ impl Inner {
                 break;
             }
         }
+        #[cfg(feature = "test-hooks")]
+        {
+            let hold = saman::lock(&self.open_hold).take();
+            if let Some(hold) = hold {
+                hold.pass().await;
+            }
+        }
         let t = self
             .store
             .tree_open(

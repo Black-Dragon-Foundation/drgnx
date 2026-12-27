@@ -102,7 +102,7 @@ pub fn from_args(args: &Value) -> villa::Result<Rename> {
     };
     let Some(def) = obj.get("def") else {
         return Err(bad(
-            "args: `def` is the place of the definition (path:line)",
+            "args: `def` is the place of the definition (path:line@hash or its handle)",
         ));
     };
     let to = obj.get("to").and_then(Value::as_str).unwrap_or_default();
@@ -131,7 +131,7 @@ pub(super) fn find(
         return Err(bad(format!("{path}: no such file")));
     };
     // the place proves itself as a place of `replace` does: its hash, or what the session read
-    File::new(path, &text).resolve(&[&rename.def.lines], seen)?;
+    File::new(path, &text).definition(&rename.def.lines, seen)?;
     let (def, col) = def_at(b, set, path, &text, line_of(&rename.def)?)?;
     if def.name == rename.to {
         return Err(bad("the definition has this name"));
@@ -282,14 +282,16 @@ fn unanswered(
             reasons.join("; ")
         ));
     }
+    let mut indexes: BTreeMap<&str, hefill::handle::Index> = BTreeMap::new();
     for ((path, line), (_, why)) in left.iter().take(LISTED) {
-        let held = texts
-            .get(*path)
-            .and_then(|t| t.lines().nth(*line as usize - 1))
-            .unwrap_or_default();
+        let text = texts.get(*path).map(String::as_str).unwrap_or_default();
+        let held = text.lines().nth(*line as usize - 1).unwrap_or_default();
+        let index = indexes
+            .entry(*path)
+            .or_insert_with(|| hefill::handle::Index::new(text));
+        let proof = index.proof(*line, *line, hefill::handle::line_hash(held));
         out.push_str(&format!(
-            "\n{path}:{line}@{}: {}  [{}]",
-            hefill::handle::line_hash(held),
+            "\n{path}:{line}@{proof}: {}  [{}]",
             short(held),
             why_of(why)
         ));
@@ -384,7 +386,7 @@ pub(super) fn answered(
             };
             let text = texts.get(path).map(String::as_str).unwrap_or_default();
             // the hash of the line: a line that changed since the agent saw it is not the one it answered
-            File::new(path, text).resolve(&[&place.lines], &[])?;
+            File::new(path, text).definition(&place.lines, &[])?;
             if key == "skip" {
                 continue;
             }

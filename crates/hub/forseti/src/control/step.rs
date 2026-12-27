@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::ceiling;
-use crate::model::JobId;
+use crate::model::{JobId, WaitReason};
 use crate::sizing::SizingSettings;
 
 use super::{
@@ -344,15 +344,28 @@ impl Cx<'_> {
         }
     }
 
-    /// Whether a job with estimate CAND fits now (5.3.3, rules 2 and 3 and the ceiling), with its MiB and the free figure.
+    /// Whether a job with estimate CAND fits now (5.3.3, rules 2 and 3 and the ceiling); Err: why it does not.
     /// The one room formula ([`super::fits`]) on the frame this look makes, with the job's `mem.min`: the runner's
     /// admission reads the same frame and the same minimum, so a job it refused for room never finds the controller in
     /// `fill`.
-    pub(super) fn fit(&self, cand: &KeyEstimate) -> (bool, u64, i64) {
+    pub(super) fn fit(&self, cand: &KeyEstimate) -> Result<(), Reason> {
         let fr = self.frame_of(State::Fill);
         let min = self.cand_min();
-        let fits = super::fits(cand, min, &fr, fr.free_for_jobs_mib).is_ok();
-        (fits, est_mib(cand, self.f).max(min), fr.free_for_jobs_mib)
+        super::fits(cand, min, &fr, fr.free_for_jobs_mib).map_err(|why| match why {
+            WaitReason::OverCeiling {
+                need_mib,
+                used_mib,
+                ceiling_mib,
+            } => Reason::OverCeiling {
+                need_mib,
+                used_mib,
+                ceiling_mib,
+            },
+            _ => Reason::NoFit {
+                need_mib: est_mib(cand, self.f).max(min),
+                free_mib: fr.free_for_jobs_mib,
+            },
+        })
     }
 
     /// The state frame of this look in STATE.
@@ -412,7 +425,7 @@ impl Cx<'_> {
         // the head is judged by its need; a job offered (or a draining head) is judged by the start rule too. A runner
         // hears the head in `job-waiting` with no offer of it: the head alone opens the room
         let free = self.frame_of(State::Fill).free_for_jobs_mib;
-        let fits = self.cand().0.is_some_and(|c| self.fit(c).0);
+        let fits = self.cand().0.is_some_and(|c| self.fit(c).is_ok());
         let lack = self.lack(&h);
         if fits || lack <= 0 || n.room.as_ref().is_some_and(|r| r.prio != h.prio) {
             // the head fits, or only the ceiling stops it (a freeze frees no room the ceiling counts), or another head
@@ -812,14 +825,10 @@ impl Cx<'_> {
             n.state = State::Fill;
             return;
         };
-        let (fits, e, free) = self.fit(cand);
-        if !fits {
+        if let Err(why) = self.fit(cand) {
             n.state = State::Hold(match drain {
                 Some(head) => Reason::Drain { head },
-                None => Reason::NoFit {
-                    need_mib: e,
-                    free_mib: free,
-                },
+                None => why,
             });
             return;
         }
@@ -840,7 +849,7 @@ impl Cx<'_> {
             acts.push(Action::ArmSettle { at_ms });
         }
         acts.push(Action::Pull {
-            free_for_jobs_mib: self.fit(cand).2,
+            free_for_jobs_mib: self.frame_of(State::Fill).free_for_jobs_mib,
         });
     }
 

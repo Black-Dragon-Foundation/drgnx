@@ -867,6 +867,17 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
                     f["path"].as_str().unwrap_or("?"),
                     f["pieces"]
                 ));
+                for key in ["created", "updated", "retired"] {
+                    let ids: Vec<&str> = f[key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect();
+                    if !ids.is_empty() {
+                        out.push_str(&format!("  {key}: {}\n", ids.join(", ")));
+                    }
+                }
             }
             let problems: Vec<&Value> = a["problems"].as_array().into_iter().flatten().collect();
             for p in &problems {

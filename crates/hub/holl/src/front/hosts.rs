@@ -538,14 +538,15 @@ impl laekr::host::Host for Front {
                 .map_err(|e| villa::Error::invalid(format!("the seen ledger: {e}")))
         })
     }
-    fn denied<'a>(&'a self, path: std::path::PathBuf) -> Boxed<'a, Option<String>> {
+    fn refusals<'a>(
+        &'a self,
+        paths: Vec<std::path::PathBuf>,
+    ) -> Boxed<'a, villa::Result<laekr::host::Refusals>> {
         Box::pin(async move {
-            // a deny list that cannot be read refuses, with its own words
             self.search
-                .refuse_denied(path, "path")
+                .refusals(paths)
                 .await
-                .err()
-                .map(|e| e.message)
+                .map_err(|e| villa::Error::unavailable(e.message))
         })
     }
     fn editor_unsaved<'a>(

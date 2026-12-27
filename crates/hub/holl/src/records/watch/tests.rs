@@ -342,7 +342,7 @@ fn another_deny_list_in_force_looks_at_every_mirror() {
             // the folder is watched before: a watch that begins looks at every mirror of its folder by itself
             let mut watch = Watch::start().unwrap();
             watch.follow(&worker).await;
-            let mut lists = front.tools.graph().unwrap().deny.changes();
+            let mut lists = front.tools.graph().unwrap().deny.words();
             deny_file(b, dir.path(), &front, "{not json");
             for p in [&clean, &held] {
                 eitri::fs::write(b, p, PLAN.replace("- [ ] x", "- [ ] x, my own words")).unwrap();

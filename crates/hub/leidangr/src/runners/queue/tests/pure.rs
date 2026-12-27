@@ -486,7 +486,7 @@ fn a_filled_jobs_db_at_15_keeps_its_queue_and_its_history() {
             let [jobs, passes, runs] = before;
             assert_eq!(
                 number_and_rows(&path),
-                ("17".to_string(), [jobs + 1, passes, runs])
+                ("18".to_string(), [jobs + 1, passes, runs])
             );
 
             let install = urdr::schema::install(&path);

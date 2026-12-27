@@ -6,6 +6,8 @@ use std::path::PathBuf;
 
 use spor::{Cause, Store};
 
+use super::door::tool_writer;
+
 /// The cause step of a merge's take.
 pub const STEP: &str = "git-merge";
 
@@ -63,7 +65,7 @@ pub(crate) fn record_merge(
         .cloned()
         .collect();
     let s = st.trunk(branch)?;
-    let writer = bru::outside_writer(st, "git")?;
+    let writer = tool_writer(st, "git", root)?;
     let seen = st.stream_version(b, s)?;
     let cause = Cause {
         step: Some(STEP.to_owned()),

@@ -49,7 +49,7 @@ pub mod tree;
 pub mod unread;
 pub mod vector_pack;
 pub mod watch;
-
+pub mod work;
 pub use cache::{QuantRow, VectorCache};
 pub use coverage::{CoverageError, class_counts, coverage};
 pub use door::{Blob, DoorKind, Head, Obj, Status, TreeChange, TreeEntry, TreeGit};
@@ -77,9 +77,10 @@ pub use watch::{Adder, HostWatch, Walker};
 
 pub use schema::{SCHEMA_CHAIN, encode_symbol};
 pub use snapshot::{Applied, Content, Entry, Outcome, Snapshot};
+pub use snapshot::{revive_keys as revive_key_rows, skip_key as skip_key_row};
 pub use store::{
     ChunkIn, Closer, CodeStore, CodeStores, FileRow, KeyKind, PATH_TEXT_VERSION, RefIn, StoreError,
-    SymbolIn, chunk_key, path_key, path_text,
+    SymbolIn, attach_vc, chunk_key, path_key, path_text,
 };
 pub use tokens::TokenCount;
 pub use tree::{SeedWhy, TreeId, TreeRow, TreeStage, View};

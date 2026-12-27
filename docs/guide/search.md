@@ -52,6 +52,15 @@ gives the text to no embedding provider and to no reranker, so a ranked answer n
 - `the editor has 2 unsaved texts with no known file (a new file, or one that is gone)`: the search cannot show them. Save
   a new file, and the search has it. The text of a file that you deleted stays in the editor's history, and does no harm.
 
+## Code first, then a few docs
+
+With no `scope`, `search` answers in two groups. The first is the code, tests below it: the same hits in the same order
+as `scope: code`. The second, under the line `docs:`, holds up to 3 documents, each marked `[docs]` with two lines of
+preview; when the code does not fill the `limit`, more docs fill the rest. So a note that explains the thing is in
+sight and takes no place from the code. A `path`, `include` or `git_scope` cuts both groups first. An explicit `scope`
+(`code`, `tests`, `docs`, `all`) answers that one list alone. On the command line it is `--scope auto` of
+`drgnx search query`.
+
 ## Narrowing a search: globs and git scopes
 
 `search` takes `include` and `exclude`, lists of up to 20 globs. A glob without a `/` matches at any depth (`*.rs`), one
@@ -189,9 +198,15 @@ a file that is a secret is never in an agent's answer (see "What the index holds
 deny-list (`personal-notes-deny.json`) is never in any answer.
 
 **A file that you add to the deny-list later** goes from the answers at once, with no restart, also when its project is
-open. The hub closes each open project that the change touches and opens it again: the file's rows leave the index, its
-changed lines leave the change history, and its vectors are deleted, unless a file that is allowed has the same text. A
-question that comes meanwhile waits for the project. Reading such a file through `code op=read` is refused. A commit that
+open: the hub looks at your list for each question, so the first question after your save has it. If a disk hangs, the hub
+shows no file, and the error says why; ask again. The error comes after 5 seconds, or after 10 when your question first had
+to wait for the look of another one. For a question that the search answers, each of the two waits is 10 seconds, so the
+error comes after 20 seconds at most. The hub closes each open
+project that the change touches and opens it again: the file's rows leave the index, its changed lines leave the change
+history, and its vectors are deleted, unless a file that is allowed has the same text. A question that comes meanwhile
+waits for the project. A text that waits to be sent to a provider is not sent, and a vector pack that is being written
+is removed and written again. Reading such a file through `code op=read` is refused, and so is the text of it that is in
+your editor (`streams/text`, `streams/edit`, `streams/events`): an agent does not get it. A commit that
 changed the file still names it in its list of files, as it does for a file that was on the list from the start. Two
 things stay: a vector pack that you exported earlier, and the index of a project that is not open (the next open cleans
 it before the first answer). When the list names the folder of a whole project, or a folder above it, the project's index
@@ -293,9 +308,22 @@ and in one that changes another line of it. A history built before this rule is 
 keeps its whole list and the changed lines of its first 50 files.
 
 The local branches and tags are read; each new commit is read once. A commit that no branch or tag reaches any more (a
-rebase, a deleted branch) stays 14 days, then goes. Its vectors are made by the same engine, under the same pauses
-(battery, load, the disk floor, your pause) as the files', after them; until then the words and paths still answer, and
-the last line says how many vectors wait and why.
+rebase, a deleted branch) stays 14 days, then goes.
+
+Only commit messages get new vectors. The changed lines are found by their words and paths, and a vector that they got
+earlier still answers. The messages are embedded by the same engine, under the same pauses (battery, load, the disk
+floor, your pause) as the files', after them; until then the words and paths still answer, and the last line says how
+many messages wait and why. A message that is too long for the model is not sent again. When a request fails and the
+source still answers a short fixed text, the message that fails again alone is the fault: it is sent again after a wait
+that grows. A source that answers no message is down, and no message is held against it. A commit with no message gets
+no vector. Once a project's history was asked about, its messages are filled after a restart
+too, with no new question.
+
+`search.history-vectors = false` sends no commit message to the model (default: true; you or the repository's settings
+file can set it). A vector that exists stays and still answers, and the search of the history by words, names and paths
+needs no vector. A change counts at once, also in a fill that runs (the request that is out ends). Set it to true again and the
+messages that are left are filled. `drgnx search status` and the status that
+agents get say how far the messages are: `history: N of M message vectors` (a message counts once for each model).
 
 A vector pack holds the history only when exported with `--history` (a commit message can name people and machines). On
 import, rows of commits your clone does not have are dropped with their vectors.

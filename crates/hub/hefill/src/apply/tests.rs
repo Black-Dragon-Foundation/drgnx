@@ -12,7 +12,7 @@ fn file(n: u32) -> String {
 
 /// The handle of lines START to END of TEXT, as an agent that read them has it.
 fn h(text: &str, start: u32, end: u32) -> Handle {
-    Handle::of("a.rs", None, &lines(text, start, end), start, end)
+    Handle::in_file("a.rs", None, text, start, end)
 }
 
 fn texts(text: &str) -> BTreeMap<String, String> {
@@ -46,18 +46,14 @@ fn three_changes_in_one_file_are_one_call_and_move_the_later_handles() {
         t["a.rs"],
         "line 1\ntwo\nmore\nthree\nline 4\nfive\nfive b\nline 6\nline 7\neight\nline 10\n"
     );
-    let at = |start: u32, end: u32, new: &str| Outcome::In {
-        handle: Handle::of("a.rs", None, new, start, end),
+    let at = |start: u32, end: u32| Outcome::In {
+        handle: h(&t["a.rs"], start, end),
+        moved: None,
+        place: None,
+        replaced: None,
     };
     // the handles name the lines as the call leaves them
-    assert_eq!(
-        out,
-        vec![
-            at(2, 4, "two\nmore\nthree\n"),
-            at(6, 7, "five\nfive b\n"),
-            at(10, 10, "eight\n"),
-        ]
-    );
+    assert_eq!(out, vec![at(2, 4), at(6, 7), at(10, 10),]);
 }
 
 #[test]
@@ -84,7 +80,11 @@ fn a_stale_handle_is_refused_with_the_current_handle_and_a_diff_and_the_others_g
         Outcome::Refused {
             why: RefuseWhy::HashDiffers,
             current: Some(h(&f, 2, 3)),
-            diff: Some(diff(old, "line 2\nline 3\n", 2)),
+            diff: Some(format!(
+                "{}{}",
+                diff(old, "line 2\nline 3\n", 2),
+                place_of("line 2\nline 3\n", 2)
+            )),
         }
     );
     assert!(matches!(out[1], Outcome::In { .. }), "{out:?}");
@@ -268,6 +268,9 @@ fn an_outcome_is_one_line_and_a_refusal_names_the_current_handle() {
     let f = file(3);
     let ok = Outcome::In {
         handle: h(&f, 1, 2),
+        moved: None,
+        place: None,
+        replaced: None,
     };
     assert_eq!(ok.line(), format!("in {}", h(&f, 1, 2).fmt()));
     let refused = Outcome::Refused {
@@ -428,4 +431,121 @@ fn a_last_line_with_no_line_end_stays_so_and_is_not_joined() {
     };
     apply(&mut t, &[after], &no_old);
     assert_eq!(t["a.rs"], "one\nTWO\nthree\n");
+}
+
+/// The changes of a call, as an agent writes them.
+fn asked(changes: serde_json::Value) -> Vec<Change> {
+    changes_from_args(&serde_json::json!({ "changes": changes })).unwrap()
+}
+
+fn covering(text: &str, start: u32, end: u32) -> Outcome {
+    Outcome::In {
+        handle: h(text, start, end),
+        moved: None,
+        place: None,
+        replaced: None,
+    }
+}
+
+#[test]
+fn a_part_of_a_handle_is_named_by_the_files_line_numbers_and_the_answer_holds_the_whole_range() {
+    let f = file(20);
+    let held = h(&f, 5, 12).fmt();
+    let mut t = texts(&f);
+    // two parts of one handle, judged against the text as the call found it, after a change that moves them down
+    let out = apply(
+        &mut t,
+        &asked(serde_json::json!([
+            {"handle": h(&f, 1, 1).fmt(), "new": "top\ntop b\n"},
+            {"handle": held, "lines": "7-8", "new": "x\nx2\nx3\n"},
+            {"handle": held, "after": 10, "new": "y\n"},
+        ])),
+        &no_old,
+    );
+    let now = t["a.rs"].clone();
+    assert_eq!(
+        lines(&now, 6, 15),
+        "line 5\nline 6\nx\nx2\nx3\nline 9\nline 10\ny\nline 11\nline 12\n",
+        "{out:?}"
+    );
+    // the range the agent held, as the call leaves it: the next change needs no read
+    assert_eq!(out[1], covering(&now, 6, 15), "{out:?}");
+    assert_eq!(out[2], covering(&now, 6, 15), "{out:?}");
+    let next = asked(serde_json::json!([
+        {"handle": h(&now, 6, 15).fmt(), "lines": "15-15", "new": "last\n"},
+    ]));
+    let out = apply(&mut t, &next, &no_old);
+    assert!(matches!(out[0], Outcome::In { .. }), "{out:?}");
+    assert_eq!(lines(&t["a.rs"], 15, 16), "last\nline 13\n");
+}
+
+#[test]
+fn a_line_outside_the_handles_range_is_refused_with_the_range() {
+    let f = file(20);
+    let held = h(&f, 5, 12).fmt();
+    let mut t = texts(&f);
+    let out = apply(
+        &mut t,
+        &asked(serde_json::json!([
+            {"handle": held, "lines": "4-5", "new": "x\n"},
+            {"handle": held, "lines": "12-13", "new": "x\n"},
+            {"handle": held, "after": 4, "new": "x\n"},
+            {"handle": held, "after": 13, "new": "x\n"},
+        ])),
+        &no_old,
+    );
+    for o in &out {
+        assert!(
+            o.line().contains("outside the handle's range 5-12"),
+            "{out:?}"
+        );
+    }
+    assert_eq!(t["a.rs"], f);
+}
+
+#[test]
+fn a_part_is_refused_when_any_line_of_the_handles_range_changed() {
+    let f = file(20);
+    let changed = f.replace("line 12\n", "line twelve\n");
+    let mut t = texts(&changed);
+    // line 6 is as it was; line 12, which the change does not name, is not
+    let out = apply(
+        &mut t,
+        &asked(serde_json::json!([{"handle": h(&f, 5, 12).fmt(), "lines": "6-6", "new": "x\n"}])),
+        &no_old,
+    );
+    assert_eq!(
+        out[0],
+        Outcome::Refused {
+            why: RefuseWhy::HashDiffers,
+            current: Some(h(&changed, 5, 12)),
+            // the lines that the handle names, with their text: no handle goes out without it
+            diff: Some(place_of(
+                &changed
+                    .split_inclusive('\n')
+                    .skip(4)
+                    .take(8)
+                    .collect::<String>(),
+                5
+            )),
+        }
+    );
+    assert_eq!(t["a.rs"], changed);
+}
+
+#[test]
+fn parts_that_overlap_are_refused() {
+    let f = file(20);
+    let held = h(&f, 5, 12).fmt();
+    let mut t = texts(&f);
+    let out = apply(
+        &mut t,
+        &asked(serde_json::json!([
+            {"handle": held, "lines": "6-8", "new": "x\n"},
+            {"handle": held, "lines": "8-9", "new": "y\n"},
+        ])),
+        &no_old,
+    );
+    assert!(out[1].line().contains("removed by change 1"), "{out:?}");
+    assert_eq!(lines(&t["a.rs"], 5, 7), "line 5\nx\nline 9\n");
 }

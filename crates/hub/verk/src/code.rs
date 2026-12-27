@@ -22,7 +22,7 @@ pub const OPS: [&str; 15] = [
 /// What the tool says about itself (a deferred-tool search matches it, and an agent reads it first): each op with its main
 /// arguments, then the rules of use.
 const DESCRIPTION: &str = "Search this project's code, docs and plans from its index, instead of grep, find or reading whole files. {op, args}:
-- search: query, mode (text, regex, name, pattern), scope, path, limit; exact matches first
+- search: query, mode (text, regex, name, pattern), scope, path, limit; exact matches first, then code and a few [docs]
 - files: query (a file name's words)
 - symbols: name or names, match, kind, path: where it is defined
 - outline: path: a file's definitions or headings, with lines
@@ -82,8 +82,16 @@ impl Tool<Ctx> for Code {
         })
     }
 
+    fn always_load(&self) -> bool {
+        true
+    }
+
     fn check(&self, args: &Value) -> Result<(), ArgsError> {
-        parts(args).map(drop)
+        let (op, args) = parts(args)?;
+        if op == HELP {
+            help::asked(&args, &OPS)?;
+        }
+        Ok(())
     }
 
     fn call<'a>(&'a self, ctx: &'a Ctx, args: Value) -> BoxFuture<'a, ToolResult> {
@@ -93,8 +101,13 @@ impl Tool<Ctx> for Code {
                 Err(e) => return ToolResult::Err(e.into()),
             };
             if op == HELP {
+                let only = match help::asked(&args, &OPS) {
+                    Ok(only) => only,
+                    Err(e) => return ToolResult::Err(e.into()),
+                };
                 let mut lines = vec!["code: {op, args}; `*` marks a required argument.".to_owned()];
-                lines.extend(OPS.iter().filter_map(|op| {
+                let asked = OPS.iter().filter(|op| only.is_none_or(|n| n == **op));
+                lines.extend(asked.filter_map(|op| {
                     let schema = ctx.0.hub().code_help(op)?;
                     Some(help::line(op, Writes::None, &schema))
                 }));

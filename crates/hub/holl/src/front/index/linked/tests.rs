@@ -99,7 +99,7 @@ pub(super) fn spec_of(
             pids: AtomicU32::new(41),
         }),
         feeds: Vec::new(),
-        hub: hub_side(front),
+        hub: hub_side(front, norn::deny::SharedDeny::not_told()),
         groups: tokio::sync::watch::channel(Default::default()).0,
         first: Arc::new(Vec::new),
     }

@@ -11,7 +11,7 @@
 //! - The token comes from the provider's `key_env` through the gateway's key hand-over, and is never logged: a server
 //!   that repeats it has it taken out of its words.
 
-use super::sources::{Item, Source, SourceKind};
+use super::sources::{Failed, Item, Source, SourceKind};
 use crate::embed_serve::{
     EmbedAnswer, EmbedItem, EmbedRequest, Info, LookupAnswer, LookupRequest, WireKind, key_hex,
     quant_row,
@@ -119,20 +119,18 @@ impl RemoteVectors {
     }
 
     /// METHOD PATH with BODY: the answer's JSON. Errors name the provider and never the token.
-    async fn call(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<Value>,
-    ) -> Result<Value, EmbedError> {
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Failed> {
         let id = &self.spec.id;
         let answer =
             match crate::clock::timeout(REQUEST_TIMEOUT, self.call_inner(method, path, body)).await
             {
                 Ok(answer) => answer,
-                Err(stund::Elapsed) => Err("gave up waiting for the answer".to_owned()),
+                Err(stund::Elapsed) => Err("gave up waiting for the answer".to_owned().into()),
             };
-        answer.map_err(|e| EmbedError(format!("{id}: {}", self.without_token(&e))))
+        answer.map_err(|e: CallError| Failed {
+            error: EmbedError(format!("{id}: {}", self.without_token(&e.why))),
+            not_the_text: e.not_the_text,
+        })
     }
 
     /// TEXT with the token taken out: a server may repeat it, and its words reach our errors and the log.
@@ -148,13 +146,14 @@ impl RemoteVectors {
         method: &str,
         path: &str,
         body: Option<Value>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, CallError> {
         let (tls, rest) = if let Some(r) = self.spec.url.strip_prefix("https://") {
             (true, r)
         } else if let Some(r) = self.spec.url.strip_prefix("http://") {
             (false, r)
         } else {
-            return Err(format!("{}: not an http:// or https:// URL", self.spec.url));
+            let why = format!("{}: not an http:// or https:// URL", self.spec.url);
+            return Err(CallError::certain(why));
         };
         let authority = rest.trim_end_matches('/');
         let (host, _) = authority
@@ -169,8 +168,8 @@ impl RemoteVectors {
             crate::clock::real(tokio::net::TcpStream::connect(authority.to_owned())),
         )
         .await
-        .map_err(|_| "connecting timed out".to_owned())?
-        .map_err(|e| format!("cannot connect: {e}"))?;
+        .map_err(|_| CallError::certain("connecting timed out".to_owned()))?
+        .map_err(|e| CallError::certain(format!("cannot connect: {e}")))?;
         let mut req = hyper::Request::builder()
             .method(method)
             .uri(path)
@@ -214,9 +213,9 @@ impl RemoteVectors {
             s.clone()
         };
         if pinned.is_some() && seen.is_some() && seen != pinned {
-            return Err(CHANGED_CERT.into());
+            return Err(CallError::certain(CHANGED_CERT.into()));
         }
-        let stream = stream.map_err(|e| format!("TLS: {e}"))?;
+        let stream = stream.map_err(|e| CallError::certain(format!("TLS: {e}")))?;
         let answer = exchange(stream, req).await?;
         if pinned.is_none()
             && let Some(s) = seen
@@ -231,7 +230,7 @@ impl RemoteVectors {
         &self,
         kind: KeyKind,
         keys: &[[u8; 32]],
-    ) -> Result<Vec<Option<QuantRow>>, EmbedError> {
+    ) -> Result<Vec<Option<QuantRow>>, Failed> {
         let mut out = Vec::with_capacity(keys.len());
         for part in keys.chunks(self.max_batch().max(1)) {
             let req = LookupRequest {
@@ -259,9 +258,9 @@ impl RemoteVectors {
         method: &str,
         path: &str,
         body: Option<Value>,
-    ) -> Result<T, EmbedError> {
+    ) -> Result<T, Failed> {
         let v = self.call(method, path, body).await?;
-        serde_json::from_value(v).map_err(|e| self.bad(&e.to_string()))
+        Ok(serde_json::from_value(v).map_err(|e| self.bad(&e.to_string()))?)
     }
 
     fn bad(&self, what: &str) -> EmbedError {
@@ -296,11 +295,43 @@ fn dequantize(r: &QuantRow, dims: usize) -> Option<Vec<f32>> {
     })
 }
 
+/// Why a request failed, and whether it is known that no text is the cause.
+struct CallError {
+    why: String,
+    not_the_text: bool,
+}
+
+impl CallError {
+    fn certain(why: String) -> CallError {
+        CallError {
+            why,
+            not_the_text: true,
+        }
+    }
+
+    /// The failure that STATUS says: a login that is refused (401, 403) or a quota that is spent (429) is no text's.
+    fn status(status: u16, why: String) -> CallError {
+        CallError {
+            why,
+            not_the_text: matches!(status, 401 | 403 | 429),
+        }
+    }
+}
+
+impl From<String> for CallError {
+    fn from(why: String) -> CallError {
+        CallError {
+            why,
+            not_the_text: false,
+        }
+    }
+}
+
 /// REQ over S, HTTP/1.1, one exchange: the body as JSON, or the status and the server's `error`.
 async fn exchange<S>(
     s: S,
     req: hyper::Request<http_body_util::Full<bytes::Bytes>>,
-) -> Result<Value, String>
+) -> Result<Value, CallError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -326,11 +357,9 @@ where
         if head.status.is_success() {
             Ok(v)
         } else {
-            Err(format!(
-                "HTTP {}: {}",
-                head.status.as_u16(),
-                v["error"].as_str().unwrap_or("no reason")
-            ))
+            let status = head.status.as_u16();
+            let said = v["error"].as_str().unwrap_or("no reason");
+            Err(CallError::status(status, format!("HTTP {status}: {said}")))
         }
     }
     .await;
@@ -436,18 +465,28 @@ impl Source for RemoteVectors {
         kind: KeyKind,
         keys: &'a [[u8; 32]],
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
-        Box::pin(self.lookup_rows(kind, keys))
+        Box::pin(async move { self.lookup_rows(kind, keys).await.map_err(|f| f.error) })
     }
 
-    /// A trusted remote is asked for the keys first; only the ones it lacks go as texts.
     fn embed<'a>(
         &'a self,
         items: &'a [Item],
-        _overriding: bool,
+        overriding: bool,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        let marked = self.embed_marked(items, overriding);
+        Box::pin(async move { marked.await.map_err(|f| f.error) })
+    }
+
+    /// A trusted remote is asked for the keys first; only the ones it lacks go as texts.
+    fn embed_marked<'a>(
+        &'a self,
+        items: &'a [Item],
+        _overriding: bool,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, Failed>> {
         Box::pin(async move {
             if !self.spec.trusted {
-                return Err(EmbedError(format!("{} may not be sent text", self.spec.id)));
+                let why = format!("{} may not be sent text", self.spec.id);
+                return Err(Failed::certain(EmbedError(why)));
             }
             let dims = self.dims()?;
             let mut out: Vec<Option<Vec<f32>>> = vec![None; items.len()];
@@ -535,5 +574,27 @@ impl Source for RemoteVectors {
             }
             Ok(id)
         })
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::CallError;
+
+    /// A refused login and a spent quota are no text's fault: no control text is sent after them.
+    #[test]
+    fn a_refused_login_and_a_spent_quota_are_no_texts_fault() {
+        for status in [401, 403, 429] {
+            assert!(
+                CallError::status(status, String::new()).not_the_text,
+                "{status}"
+            );
+        }
+        for status in [400, 413, 500, 503] {
+            assert!(
+                !CallError::status(status, String::new()).not_the_text,
+                "{status}"
+            );
+        }
     }
 }

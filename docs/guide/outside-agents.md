@@ -140,9 +140,13 @@ and `tools` (and the bridge's own `hub`, with the ops `status`, `stacks` and `he
 a higher tier than the bridge's is refused with its tier. The rare tools (`queue`, `lane`, `debug` and `conflict`) are
 not listed at first: `tools op=load args={tool: "queue"}` lists one, and the server tells the client that the tool list
 changed. `op=help` of each tool (`work`, `memory`, `code`, `change`, `tx`, `hub` and the rare ones) lists its ops,
-whether each reads or writes, and its arguments with their types; `*` marks a required one. `tools op=help args={tool,
-op}` shows one op's full argument schema. The first column below is the body's name; the agent names the row as `tool
-op=OP`.
+whether each reads or writes, and its arguments with their types; `*` marks a required one. `op=help args={op}` of
+the same tool gives that one op's line. `tools op=help args={tool, op}` shows one op's full argument schema. The first
+column below is the body's name; the agent names the row as `tool op=OP`.
+
+`code`, `change` and `tx` are loaded at the start of a session: the list marks them `anthropic/alwaysLoad`, so Claude
+Code does not search for them first. To turn that off, set `alwaysLoad` to `false` on the server's entry in the
+agent's settings. A `limit` over the maximum of an op of `code` gives the maximum, and the answer says so.
 
 A tool that only reads says so in the list (`readOnlyHint`). A refusal or a failure is a tool error, with its code, the
 argument's path when it is about one, and the message in `_meta["dev.drgnx/error"]`. A key that an op does not take is
@@ -196,9 +200,9 @@ gets an error that names the op and its tier.
 | `change` | core | bound, not chat | op `imports`: adds, removes and prunes `use` items in the caller's overlay; a chat changes no file |
 | `change` | core | bound, not chat | op `signature`: edits a function's parameters and its proven calls in the caller's overlay; a chat changes no file. `move`, and `add` before another parameter, change the order in which the arguments are evaluated; the answer names each removed argument that can do something |
 | `change` | core | bound, not chat | op `move`: moves an item to another file of its crate, with its imports and proven uses; a chat changes no file |
-| `tx` | core | - | op `check`: the problems of the changed lines and the token; the overlay is not changed |
-| `tx` | core | bound, not chat | op `commit`: writes the overlay's files to the disk when the token is the one check gave |
-| `tx` | core | bound, not chat | op `discard`: ends the caller's overlay and drops its texts |
+| `tx` | core | - | op `check`: the problems of the changed lines and the token; the overlay is not changed. `paths`: only these files. The agents of one session share one overlay, so each passes its own files |
+| `tx` | core | bound, not chat | op `commit`: writes the files of the token to the disk; the other files stay in the overlay |
+| `tx` | core | bound, not chat | op `discard`: ends the caller's overlay and drops its texts; with `paths`, only these files |
 | `tx` | core | bound, not chat | op `rebase`: applies the overlay again on the disk's text now |
 | `tx` | core | - | op `status`: the overlay's state and files |
 | `hello` | core | - | registers the caller and reads its brief |

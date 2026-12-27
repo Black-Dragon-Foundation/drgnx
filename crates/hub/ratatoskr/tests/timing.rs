@@ -119,14 +119,22 @@ fn vector(seed: u64) -> Vec<f32> {
 }
 
 /// A store of about CHUNKS chunks (files of synthetic functions) with a vector for each key in its cache (under DIR);
-/// with REFS, the functions call each other ([`callees`]).
+/// with REFS, the functions call each other ([`callees`]) and the store parses them, so it has symbols and references.
+/// With PARSED and no REFS it has symbols. Else the store is text only, and it has neither.
 async fn synthetic(
     b: &saman::Blocking,
     dir: &Path,
     chunks: usize,
     refs: bool,
+    parsed: bool,
 ) -> (CodeStore, VectorCache) {
-    let store = CodeStore::open(b, &dir.join("code.db")).unwrap();
+    let db = dir.join("code.db");
+    let store = if refs || parsed {
+        CodeStore::open_with(b, &db, holl::parse_worker::test_parsers(b))
+    } else {
+        CodeStore::open(b, &db)
+    }
+    .unwrap();
     let cache = VectorCache::open_writer(b, &dir.join("vectors"), FP, "{}").unwrap();
     let files = chunks / 2;
     // `refresh` drops the files it is not given: each batch is given all the earlier ones too, as unchanged
@@ -238,7 +246,7 @@ async fn ask(
 async fn query_row(b: &saman::Blocking, chunks: usize, budget: Duration) {
     let dir = tempfile::tempdir().unwrap();
     let built = stund::real::instant();
-    let (store, cache) = synthetic(b, dir.path(), chunks, false).await;
+    let (store, cache) = synthetic(b, dir.path(), chunks, false, false).await;
     annall::out_line(&format!("{chunks} chunks built in {:?}", built.elapsed()));
     let keyword = ask((&store, &cache), hrafn::View::Base, false, 6).await;
     let full = ask((&store, &cache), hrafn::View::Base, true, 6).await;
@@ -289,7 +297,7 @@ const OUTLINE_P95: Duration = Duration::from_millis(10);
 const USAGES_P95: Duration = Duration::from_millis(50);
 const MAP_COLD: Duration = Duration::from_millis(1_000);
 const MAP_WARM_P95: Duration = Duration::from_millis(150);
-const GRAPH_CACHE_BYTES: usize = 64 << 20;
+const GRAPH_CACHE_BYTES: usize = 16 << 20;
 
 /// Times of F over ROUNDS calls (after one warming call), sorted.
 async fn timed<F, Fut>(rounds: usize, mut f: F) -> Vec<Duration>
@@ -317,7 +325,7 @@ fn agent_tools_at_50k_chunks() {
             use hrafn::symbols::{Find, Match, find, outline};
             let dir = tempfile::tempdir().unwrap();
             let built = stund::real::instant();
-            let (store, _cache) = synthetic(b, dir.path(), 50_000, true).await;
+            let (store, _cache) = synthetic(b, dir.path(), 50_000, true, false).await;
             let files = 25_000;
             let refs: i64 = store
                 .handle()
@@ -452,7 +460,8 @@ fn line_text(f: usize, line: usize) -> String {
 
 /// Report-only (§11 `worktree-search-p95`): §7's fixture, 50,000 base chunks and 10 resident trees on 2 lines, each
 /// differing in about 32 % of the base's files (the measured p50 share), siblings sharing their line's content; the
-/// same questions in the base view and in a tree's. It prints both and the ratio, and never fails on them; the
+/// same questions in the base view and in a tree's. The base is parsed as the trees are, so that the two views rank
+/// rows of one kind. It prints both and the ratio, and never fails on them; the
 /// pinned island judges it. It also shows what `chunk.blob` after `embed_text` costs a row read by id.
 #[test]
 #[ignore = "timing: search/query p95 in a worktree's view, report only"]
@@ -460,7 +469,7 @@ fn worktree_search_p95() {
     saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
     let dir = tempfile::tempdir().unwrap();
     let built = stund::real::instant();
-    let (store, cache) = synthetic(b, dir.path(), 50_000, false).await;
+    let (store, cache) = synthetic(b, dir.path(), 50_000, false, true).await;
     let files = 25_000;
     let mut trees = Vec::new();
     for n in 0..10 {

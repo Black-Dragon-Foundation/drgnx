@@ -1678,17 +1678,21 @@ kind, path glob and scope, code before docs before tests. `symbols::outline(stor
 definitions in order with their nesting depth. Both read the index only, through the view's visibility, so an excluded
 file is never in an answer; a file the view does not hold is `NotIndexed`.
 
-**The reference graph** (`graph.rs`) is Aider's repo map, by name. Its nodes are a view's files; an edge runs from a file
-to each file that defines a name it references (`ref` joined with `symbol` on the name, both through the view), one
-per name, weighted `sqrt(n)` × 10 for a name the request gives, × 10 for a compound name (snake, kebab or camel case)
-of 8 characters or more, × 0.1 for a `_`-private name and × 0.1 for a name defined in more than 5 files; a file's
-references to its own names are dropped. PageRank runs with damping 0.85 until the L1 change is under 1e-6 (at most
-100 iterations); the teleport and the dangling files' mass go by the personalisation vector, uniform or the focus
-files. Scope `code` masks tests and docs out of the walk. The graph and its unpersonalised ranks are kept in the memo
-until the store changes, within 64 MB (by an estimate of each graph's size; the least recently used view's graph goes
-first, and the one just built stays even alone over it); it is built in one pass over `file`, `symbol` and `ref`.
+**The reference graph** (`graph.rs`) is Aider's repo map, by name. Its nodes are a view's files. A file passes its rank
+to each other file that defines a name it references (`ref` joined with `symbol` on the name, both through the view),
+weighted `sqrt(n)` × 10 for a name the request gives, × 10 for a compound name (snake, kebab or camel case) of 8
+characters or more, × 0.1 for a `_`-private name and × 0.1 for a name defined in more than 5 files; a file's own names
+pass nothing to itself. The graph is file → name → file: a file holds its names with their weights, and a name holds its
+defining files, so a name that `u` files use and `d` files define costs `u + d` entries, not `u × d`. PageRank runs with
+damping 0.85 until the L1 change is under 1e-6 (at most 100 iterations); the teleport and the dangling files' mass go by
+the personalisation vector, uniform or the focus files. Two ranks are compared as whole numbers of 1e-12 steps, then by
+path. Scope `code` masks tests and docs out of the walk. The graph and its unpersonalised ranks are kept in the memo
+until the store changes: each commit frees them (`urdr::Handle::on_commit`). They stay within 16 MiB (by an estimate of
+each graph's size; the least recently used view's graph goes first). A graph larger than that is for the question that
+built it and is not kept, so a repository of that size builds it for each question. It is built in one pass over `file`,
+`symbol` and `ref`.
 
-`map::repo_map(store, view, MapAsk)` ranks definitions `(file, name)` by splitting each file's rank over its edges
+`map::repo_map(store, view, MapAsk)` ranks definitions `(file, name)` by splitting each file's rank over its references
 (a name the request gives × 10), leaves the focus files out, groups the rest by file in rank order and renders each
 definition's signature with its line (`  12│ fn …`), nested members indented and `⋮` between rows that are not
 neighbours in the file. It keeps the most definitions whose text fits the budget, by binary search on the estimate
@@ -1868,10 +1872,18 @@ that its row draws as `+N lines` and a hover.
 - **Symbols** (`symbols.rs`): for each changed file of a commit that is not a merge, the file chunker's definitions of
   its text before (the old path's, for a rename) and after; a name is `added`, `removed`, or `changed` when an added line
   falls in its new range or a removed one in its old.
-- **Tier 2**: after a file pass that filled nothing and was not held, `History::backfill` asks the same slots (the same
-  chains, backoffs and gates: battery and load hold the local sources, the disk floor and the user's pause hold all) for
-  the missing history keys, newest commit first; a wake looks for missing history keys too. With no source,
+- **Vector work** (`hrafn::work`): one piece of code for the files and the history. An owner (`Needs`) says which keys a
+  cache lacks, counts them, and keeps the refused ones (`key_state`); a `Cursor` walks it a window at a time and `end`
+  proves that nothing is left. Missing work is calculated (needed keys, minus vectors, minus refusals) and never stored.
+  The history's needed keys are its messages only; a hunk gets no new vector, and one that exists stays held.
+- **Tier 2**: after a file pass that filled nothing and was not held, `history_pass` steps each of the same slots (the
+  same chains, backoffs and gates: battery and load hold the local sources, the disk floor and the user's pause hold
+  all) over the messages, newest commit first, with the slot's history cursor; a wake looks for missing messages too.
+  A project whose history file exists opens it when tier 2 starts, so the fill goes on after a restart. With no source,
   `history_status` says why with the file index's own words (`RootState::why`).
+  With `search.history-vectors` off (`Project::set_history_vectors`, read for each project with no reopen),
+  `history_pass` and the look that ends `index now` leave the history out. `search/status` has `history`
+  (`on`, `done`, `needed`, `refused`) for a project with a history file.
 - **Questions** (`query.rs`): `search/commits` fuses by RRF (k = 60) a keyword route (FTS5 over messages and hunk rows),
   a vector route (the question's vector, from the first model that answers, against every message and the keyword route's
   hunks) and a path route (a word of four or more letters in a changed path), then narrows by `path` (through renames),
@@ -2172,7 +2184,11 @@ hub's clock) without one, and started again, once, when it dies inside a request
   pass over it): a text over the model's tokens (`engine::TOO_LONG`) never comes back for that fingerprint, one the
   source broke on comes back after 1 h, doubled after each next failure up to 24 h (`state::revive_keys`, when nothing
   else is missing). Both halves of a cut failing before the source answered anything is the source's failure: it is
-  marked down, as before.
+  marked down, as before. A text is recorded as the model's fault only after the source answers a short fixed text
+  (`control`) and the text, sent alone once more, fails again; at most one control text for a batch. A source that does
+  not answer it records nothing. A failure that the source knows to be no text's (`sources::Failed`: no connection, 401,
+  403, 429) is marked at once, with no cut and no control text. The control text and the text that is sent again are
+  requests as any other: each looks at the deny list first (`sources::Sends`). A message with no text gets no vector.
 - **Keep-warm (`search.engine.keep-warm`).** `always` (the default) starts no idle timer: the engine is started when the hub
   chooses it (`LocalEngine::warm`, a self-check job) and stays up until the hub stops, holding `vram_need_mib` of its
   context (about 1.9 GB for the 0.6B model at 8,192 tokens). The engine's label (`EnginePool::identity`) names what its
@@ -2306,8 +2322,11 @@ hub's clock) without one, and started again, once, when it dies inside a request
   by a primary-key probe of the cache's `chunk_vec` or `path_vec`, `VEC_SQL` and `PATH_VEC_SQL`). A test or generated
   file keeps half
   its score. Hits in files changed since indexing are looked for again by their first line, else their symbol (20 files,
-  50 ms). The scope (`code`, which holds tests below it, `tests`, `docs`, `all`) filters by file class. Every answer has
-  the lag line.
+  50 ms). The scope (`code`, which holds tests below it, `tests`, `docs`, `all`) filters by file class. `auto`, the
+  agents' `search` with no scope, ranks the lists once and cuts two groups out of them, code (as `code`, byte for
+  byte) and docs; `hrafn::query::mix` keeps the first k code hits, then 3 docs, or as many as fill k. A path, glob or
+  git scope cuts each group of the top 100 before `mix`; the reranker orders the code group only. Every answer has the
+  lag line.
   A query reads indexes and small tables, never the `chunk` table (its rows hold their text): the lag's counts run on
   `chunk_embed`, name prefixes on `symbol_name_nc` (`like` ignores case, so the index has the same collation), path
   tokens on `file`, and the vector scan reads the cache's `chunk_vec` alone, looking a key's chunks up only for a
@@ -2460,7 +2479,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   driver's deadline (`Driver::next_in`): the end of the quiet minute of a round that is owed, or a down embedder's wait.
   A round is owed at the start, after a text, when the chain has another model or one answers again, and after a round
   that stopped or reached `ROUND_MAX`; with nothing owed an idle hub runs none. While the user's deny file has a problem,
-  bypassed or not, no entity is sent (`SharedDeny::vectors` has no list): the round stays owed, a running one ends before
+  bypassed or not, no entity is sent (`Looked::vectors` has no list): the round stays owed, a running one ends before
   its next batch, and the next list wakes the owner (`SharedDeny::changes`). A change of state is one log line, and
   the Notices row `embed-chain` follows the chain (`embed::notice_text`: which embedder is not answering and what takes
   its place, or that search falls back to text). It is cleared when everything answers. `search/embed-retry` (Retry now)

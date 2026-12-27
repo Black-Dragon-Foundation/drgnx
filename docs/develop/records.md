@@ -245,6 +245,26 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   `in-review`, every synonym is mapped), makes each file a `clean` mirror and marks its pieces
   `data.records.mirror`. A file with a word that maps to no status is not adopted: the report names the file, the
   task, the line and the word, and the CLI exits 1. A file the personal-notes rule denies is refused unread.
+  A file is left out, unchanged, with that reason when: one of its records is deleted (a deleted record is not made
+  again, and the first render would drop its text); a record that the file would change or retire is newer than the file,
+  or changed since the last move of its mirror; its memory is forgotten or superseded; or an earlier file of the same run
+  writes one of its records. Each reason names the records. `--dry-run` runs the same transaction, the mirror's row and
+  first render included, and rolls it back. Both runs list, for each file, the records created (a research's sources and
+  findings too), updated and retired, and the `effects`: each change of a state, each new card and a file that is
+  written again; for a ledger also its `move` records and that its notes are about the plan beside it (also a plan
+  earlier in the same run). The records, their marks and links, the mirror's row and a repository that the hub learns
+  from the file's folder are one transaction. The transaction takes the text that was read: a file that holds another
+  text then is left out (`the file changed: run again`), and the write after it keeps a save that it displaces. When only the write of
+  the file fails after it, the report says that the records and the mirror are written and the file is not. A failure in
+  one file is its problem line, and the report of the other files stays.
+  "Newer" compares the time of the record's last change with the file's modification time, so a file that a tool such as
+  `git checkout` has just written counts as new. Therefore:
+  - A file that is a mirror already is left out: its changes reach the records through the mirror, with its holds. A
+    file whose text is the mirror's last render is reported as adopted, and nothing is written.
+  - The row of an ended mirror keeps the digests of the texts that the hub wrote. A file that holds one of them says
+    nothing new: no record changes, and the file is a mirror again (rendered from the records).
+  - A file that was never a mirror takes no state from a record and no line of its title or text: a record that it
+    would change so is named, and the file is left out.
   `records/write` and `plans/write` make their new files mirrors from the start. `records/mirrors` (`drgnx records
   mirrors [--json]`) lists every row: `{mirrors: [{path, entity?, state, reason?, last_render?}]}`.
 - **After adoption** the walker (`records/import`, `import_core`) reads the file no more: it lists a mirror as it is.

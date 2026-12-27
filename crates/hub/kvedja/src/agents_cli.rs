@@ -26,7 +26,7 @@ use crate::agents_kit::log::{self, Entry};
 use crate::agents_kit::setup::{self, Kind, Scope, Setup};
 use crate::client::{Client, Wait};
 
-pub const USAGE: &str = "usage: drgnx agents hook pre-bash|post-bash|pre-edit|post-edit|pre-monitor|pre-grep|stop|session-end|session-start|prompt|pre-compact [--kind claude|opencode] [--project DIR] [--record DIR]\n\
+pub const USAGE: &str = "usage: drgnx agents hook pre-bash|post-bash|pre-edit|post-edit|pre-monitor|pre-grep|pre-mcp|stop|session-end|session-start|prompt|pre-compact [--kind claude|opencode] [--project DIR] [--record DIR]\n\
     \x20      drgnx agents hook record-only --kind kimi|codex --record DIR\n\
     \x20      drgnx agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]\n\
     \x20      drgnx agents hook stats [--since DAY|Nh|Nd] [--json]\n\
@@ -58,13 +58,15 @@ pub enum HookEvent {
     Prompt,
     /// The agent is about to compact: the transcript's end is the boundary of the next recap.
     PreCompact,
+    /// Before a call of a drgnx tool: it is counted for `hook stats`, never judged.
+    PreMcp,
     /// Any event of a recording hub's Kimi or Codex: the payload is written to the run (`--record DIR`) and nothing
     /// is judged. It is not in [`HookEvent::ALL`]: no setup writes it.
     RecordOnly,
 }
 
 impl HookEvent {
-    pub const ALL: [HookEvent; 11] = [
+    pub const ALL: [HookEvent; 12] = [
         HookEvent::PreBash,
         HookEvent::PostBash,
         HookEvent::PreEdit,
@@ -76,6 +78,7 @@ impl HookEvent {
         HookEvent::SessionStart,
         HookEvent::Prompt,
         HookEvent::PreCompact,
+        HookEvent::PreMcp,
     ];
 
     pub fn word(self) -> &'static str {
@@ -91,6 +94,7 @@ impl HookEvent {
             HookEvent::SessionStart => "session-start",
             HookEvent::Prompt => "prompt",
             HookEvent::PreCompact => "pre-compact",
+            HookEvent::PreMcp => log::PRE_MCP,
             HookEvent::RecordOnly => "record-only",
         }
     }
@@ -302,7 +306,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: AgentsCommand) -> i32 {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -399,8 +403,18 @@ fn hook_call(
         session: input["session_id"].as_str().map(str::to_owned),
         cwd: cwd.clone(),
         cmd: cmd.clone(),
+        tool: input["tool_name"].as_str().map(str::to_owned),
         ..Entry::default()
     };
+    // a drgnx call is counted by its name: nothing is judged and the hub is not asked
+    if event == HookEvent::PreMcp {
+        entry.rule = "allow".into();
+        annall::done(
+            log::append(b, &log::path(&runstav::paths::state_dir(env)), &entry),
+            "the hook's log line",
+        );
+        return 0;
+    }
     let shell_event = matches!(
         event,
         HookEvent::PreBash | HookEvent::PostBash | HookEvent::PreMonitor
@@ -1127,7 +1141,7 @@ fn handle_with(
             Ok(done)
         }
         // written by the caller before it asks anything; nothing to judge
-        HookEvent::RecordOnly => Ok(Done::allow()),
+        HookEvent::RecordOnly | HookEvent::PreMcp => Ok(Done::allow()),
     }
 }
 
@@ -1281,15 +1295,22 @@ fn stats(b: &saman::Blocking, env: &Env, since: Option<&str>, as_json: bool) -> 
         }
     };
     let path = log::path(&runstav::paths::state_dir(env));
-    let text = match eitri::fs::read_to_string(b, &path) {
+    let text = match log::read(b, &path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
             annall::err_line(&format!("drgnx agents: {}: {e}", path.display()));
             return 1;
         }
     };
-    let s = log::stats(&text, since_ms);
+    let mut s = log::stats(&text, since_ms);
+    let calls = log::calls_path(&runstav::paths::state_dir(env));
+    match log::read(b, &calls) {
+        Ok(t) => log::add_calls(&mut s, &t, since_ms),
+        Err(e) => {
+            annall::err_line(&format!("drgnx agents: {}: {e}", calls.display()));
+            return 1;
+        }
+    }
     if as_json {
         annall::out_line(&json!(s).to_string());
     } else {
