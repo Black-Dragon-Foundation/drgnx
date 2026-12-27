@@ -500,7 +500,7 @@ impl Document {
         &self.buffer
     }
 
-    /// The version of the document's last event.
+    /// The version of the document: its events that no other event of it stands on. The next typed event names them.
     pub fn version(&self) -> &Version {
         &self.version
     }
@@ -765,7 +765,11 @@ impl Document {
         )?;
         self.space.raise(ev.id.writer, ev.id.seq + 1);
         self.writers.insert(ev.id.writer);
-        self.version = Version(vec![ev.id]);
+        // the frontier: a head the event names is behind it now, a head it does not name stays one
+        let mut heads = std::mem::take(&mut self.version.0);
+        heads.retain(|h| !ev.parents.0.contains(h));
+        heads.push(ev.id);
+        self.version = Version::of(heads);
         Ok(())
     }
 
