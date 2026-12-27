@@ -237,8 +237,15 @@ async fn replace(
     args: &Value,
 ) -> villa::Result<WorkbenchAnswer> {
     let mut replace = super::replace::from_args(args)?;
+    let mut note = String::new();
     if replace.places.iter().any(super::replace::Place::is_glob) {
-        replace = super::replace::expand(replace, &allowed_files(f, svc, seat).await?.files)?;
+        let allowed = allowed_files(f, svc, seat).await?;
+        note = allowed.not_matched(&replace.places);
+        replace =
+            super::replace::expand(replace, &allowed.files).map_err(|e| match note.trim_end() {
+                "" => e,
+                note => villa::Error::new(e.kind(), format!("{}. {note}", e.message())),
+            })?;
     }
     let paths: Vec<String> = replace.places.iter().map(|p| p.path.clone()).collect();
     if let Err(why) = super::door::paths(f, &seat.root, paths).await {
@@ -248,28 +255,46 @@ async fn replace(
     let done = svc
         .overlay_replace(seat, replace, f.parser_set(), seen)
         .await?;
-    Ok(ok(done.text()))
+    Ok(ok(done.text() + &note))
 }
 
 /// What an op of an agent may look at in a worktree.
 struct Allowed {
     files: Vec<String>,
-    /// How many Rust files the deny list keeps out: each can hold a use that the op does not see.
-    kept_out: usize,
+    /// What the deny list keeps out.
+    kept_out: Vec<String>,
 }
 
 impl Allowed {
+    /// What an answer about the globs of PLACES says of the files that they match and the list keeps out; empty for none. A
+    /// number and no name, as in [`Allowed::answer`].
+    fn not_matched(&self, places: &[super::replace::Place]) -> String {
+        let globs: Vec<String> = places
+            .iter()
+            .filter(|p| p.is_glob())
+            .map(|p| p.path.clone())
+            .collect();
+        let globs = hrafn::files::PathGlobs::new(&globs, &[]);
+        match self.kept_out.iter().filter(|f| globs.allows(f)).count() {
+            0 => String::new(),
+            n => format!(
+                "Not looked at, because the user keeps them out (deny list): {n} file(s) that the globs match.\n"
+            ),
+        }
+    }
+
     /// The answer TEXT of an op that looked for uses, with the number of the files that it did not look at. No name: the
     /// agent does not learn which files the user keeps out.
     fn answer(&self, mut text: String) -> WorkbenchAnswer {
-        if self.kept_out > 0 {
+        // each Rust file can hold a use that the op does not see
+        let rust = self.kept_out.iter().filter(|f| f.ends_with(".rs")).count();
+        if rust > 0 {
             if !text.ends_with('\n') {
                 text.push('\n');
             }
             text.push_str(&format!(
-                "Not looked at, because the user keeps them out (deny list): {} Rust file(s). They can hold uses that are \
-                 not changed.",
-                self.kept_out
+                "Not looked at, because the user keeps them out (deny list): {rust} Rust file(s). They can hold uses that \
+                 are not changed."
             ));
         }
         ok(text)
@@ -284,13 +309,12 @@ async fn allowed_files(f: &dyn Host, svc: &Service, seat: &Seat) -> villa::Resul
     let whys = f.refusals(paths).await?;
     let mut allowed = Allowed {
         files: Vec::with_capacity(listing.len()),
-        kept_out: 0,
+        kept_out: Vec::new(),
     };
     for (path, why) in listing.into_iter().zip(whys) {
         match why {
             None => allowed.files.push(path),
-            Some(_) if path.ends_with(".rs") => allowed.kept_out += 1,
-            Some(_) => {}
+            Some(_) => allowed.kept_out.push(path),
         }
     }
     Ok(allowed)
