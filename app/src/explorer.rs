@@ -541,6 +541,7 @@ impl Explorer {
                 filtering: false,
                 found: 0,
                 of: 0,
+                none: String::new(),
             })
         });
         let head_now = e.formula(slab, Stage::Formula, move |r| head.get(r));
@@ -726,6 +727,18 @@ impl Explorer {
                 crate::views::head(ui, head, query);
                 // the rows stand 6 px inside the card (the look's `.tree`), so a selection touches no edge
                 ui.column(move |ui| {
+                    ui.when(
+                        move |r| !head.get(r).none.is_empty(),
+                        move |ui| {
+                            ui.tree_row(move |ui| {
+                                ui.tree_lead(|_| 0, |_| 0);
+                                ui.icon(|_| mynd::Icon("info")).colour(mot::Token::Subtle);
+                                ui.text(move |r| head.get(r).none)
+                                    .style(mynd::Style::Muted)
+                                    .cut();
+                            });
+                        },
+                    );
                     ui.list(rows, |ui, f| {
                         ui.show(f);
                     })
@@ -972,20 +985,20 @@ impl Explorer {
         let mut out = Vec::new();
         let q = self.query(e);
         self.walk(&q, &self.root, 0, &mut out);
-        if out.is_empty() && self.narrowed(&q) {
-            let text = if q.is_empty() {
-                "No changed files."
-            } else {
-                "No file matches."
-            };
-            out.push(File::row(
-                "note",
-                &self.root.join("#none"),
-                text.to_owned(),
-                0,
-            ));
-        }
         out
+    }
+
+    /// The words that stand where the rows would be, when the filter or the chip leaves none. They are no row: no key
+    /// and no click goes to them.
+    fn none_line(&self, e: &Engine) -> String {
+        let q = self.query(e);
+        if !self.narrowed(&q) || !self.plan(e).is_empty() {
+            String::new()
+        } else if q.is_empty() {
+            "No changed files.".to_owned()
+        } else {
+            "No file matches.".to_owned()
+        }
     }
 
     /// Whether a filter or the "Changed" chip narrows the rows.
@@ -1161,6 +1174,7 @@ impl Explorer {
             filtering: self.filtering || !self.query(e).is_empty(),
             found,
             of,
+            none: self.none_line(e),
         }
     }
 

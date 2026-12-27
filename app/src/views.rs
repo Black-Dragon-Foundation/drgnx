@@ -34,7 +34,8 @@ pub fn head(ui: &mut mynd::Ui, h: Obj<Head>, query: State<String>) {
                         let h = h.get(r);
                         count_line(h.found, h.of)
                     })
-                    .style(mynd::Style::Small);
+                    .style(mynd::Style::Small)
+                    .colour(T::Subtle);
                 });
             })
             .pad(Pad::xy(size::S2, 0.0));
@@ -67,6 +68,8 @@ tafl::model! {
         /// How many rows match, of how many there are.
         pub found: u32,
         pub of: u32,
+        /// Why a narrowed list has no row (empty: it has rows, or nothing narrows it).
+        pub none: String,
     }
 }
 

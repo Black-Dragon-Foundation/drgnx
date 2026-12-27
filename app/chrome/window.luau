@@ -9,14 +9,16 @@ local GAP = 6
 
 -- The centre's part S inside a split along AXIS (nil: the centre itself): a group is a card that takes its share of the
 -- split, a split is a row or a column of its parts.
-local function centre(ui, s, axis, v)
+-- WELCOME: the window shows the start page, whose card has the panel's fill.
+local function centre(ui, s, axis, v, welcome)
   local weight = ui.field(s, "weight") / 1000
   local size = { width = "fill", height = "fill" }
   if axis == "row" then size.width = { fill = weight } end
   if axis == "column" then size.height = { fill = weight } end
   local group = ui.field(s, "group")
   if group ~= nil then
-    local opts = { level = "raised", fill = "editor", width = size.width, height = size.height }
+    local fill = welcome and ui.field(s, "focused") and "panel" or "editor"
+    local opts = { level = "raised", fill = fill, width = size.width, height = size.height }
     ui.card(opts, function(ui)
       ui.show(group)
       local crumbs = ui.field(s, "crumbs")
@@ -43,7 +45,7 @@ local function centre(ui, s, axis, v)
   local kids = ui.items(ui.field(s, "kids"))
   local box = kind == "row" and ui.row or ui.column
   box({ width = size.width, height = size.height, gap = GAP }, function(ui)
-    for _, k in ipairs(kids) do centre(ui, k, kind, v) end
+    for _, k in ipairs(kids) do centre(ui, k, kind, v, welcome) end
   end)
 end
 
@@ -86,10 +88,10 @@ ui.doc("window", function(ui, v)
           dock(ui, "left", ui.field(v, "left_header"), tonumber(w), ui.field(v, "left_focus"), function() return v.left_view .. "|" .. v.left_gen end)
         end
       end)
-      ui.switch(function() return v.tree_gen end, function(ui)
+      ui.switch(function() return v.tree_gen .. (v.welcome and "+start" or "") end, function(ui, key)
         local root = ui.field(v, "center")
         ui.row({ width = { fill = 1 }, height = "fill", gap = GAP }, function(ui)
-          centre(ui, root, nil, v)
+          centre(ui, root, nil, v, key:find("+start", 1, true) ~= nil)
         end)
       end)
       ui.switch(function() return v.right and not v.welcome and (v.right_folded and 44 or v.right_width) or 0 end, function(ui, w)

@@ -91,6 +91,9 @@ The scenes `palette-composing-<theme>` and `explorer-composing-<theme>` show a f
 `explorer-dialog-<theme>` shows the notice of a second "Open folder…".
 A scene fails when a part of the chrome could not be built: the picture would leave it out. `file-counts-dark` shows
 errors and warnings in the status bar.
+A window with no project shows only the hub there. While a tab's file is read, the file's words in the bar (line,
+indent, encoding, line ending, language) keep their room and are not drawn (`unseen`), so no other part moves. An
+`input` that is the head of its card (`head`) has no ring of its own, except in high contrast.
 The `file-closed-<theme>` scenes show the soft mark of a closed folder that holds the active file.
 The scenes `file-dark`, `file-light` and `file-hc` show a source file open in a tab; its text has colours when the grammars
 are there. `goto-line-dark` is that window with quick open asking for a line. `file-dock-focus-dark`, `-light` and
@@ -499,7 +502,9 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
 - **The head, shared.** `app/src/views.rs` holds what every view of the left dock and the panes reads the same way: the
   `Head` model (the card's title row, the "Changed" chip, "Listing…", the buttons, the filter field with its count, the
   hub-away note), `away_text` (the hub link's typed state as one sentence: `Hub not connected: no hub is running.`),
-  `matches` (the filter's rule: the query is in the name, without regard to case) and `count_line` (`5 of 9,412`). The
+  `matches` (the filter's rule: the query is in the name, without regard to case) and `count_line` (`5 of 9,412`). A list
+  that a filter or the chip leaves empty says so in `Head::none` (`No file matches.`): words, not a row, so no key or
+  click goes there. The
   Explorer's `sync` is the one writer of its `Head`; the Search view and the index controls read the same words.
 - **Filter and "Changed".** `App::explorer_filter` takes the typed text (the focus's key routing calls it; Esc is the empty
   text). A filter or the chip narrows the rows; a folder whose listing is here opens to show what it holds that passes, and

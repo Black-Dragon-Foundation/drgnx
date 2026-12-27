@@ -650,7 +650,8 @@ fn typing_filters_the_rows_the_hub_listed(b) {
     app.run_id(b, 1, "explorer.filter", serde_json::Value::Null);
     common::turn(&mut app, b, 1);
     common::type_keys(&mut app, b, 1, "zz");
-    assert_eq!(lines(&mut app), ["  No file matches."]);
+    assert!(lines(&mut app).is_empty(), "the words are no row");
+    assert_eq!(app.explorer_head().unwrap().none, "No file matches.");
     (stub, app, rt)
 }
 

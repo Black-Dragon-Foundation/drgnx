@@ -69,28 +69,31 @@ ui.doc("welcome", function(ui, s, v)
       end)
       ui.row({ gap = 28 }, function(ui)
         ui.when(function() return s.has_recent end, function(ui)
-          ui.column({ gap = 2, width = "fill" }, function(ui)
+          -- the rows follow their title with no gap; 2 px part the rows
+          ui.column({ width = "fill" }, function(ui)
             ui.section("Recent")
-            -- each row has a switch of its own, so that the other rows stay built (and keep the focus)
-            ui.each(ui.field(s, "recent"), function(ui, r)
-              local function state()
-                if v and v.opening_row == r.index + 1 then return "waiting" end
-                return (v and v.back_row == r.index + 1) and "back" or "row"
-              end
-              ui.switch(state, function(ui, state)
-                if state == "waiting" then
-                  waiting_row(ui, r)
-                elseif state == "back" then
-                  ui.column({ width = "fill", autofocus = true }, function(ui) ui.show(r) end)
-                else
-                  ui.show(r)
+            ui.column({ gap = 2, width = "fill" }, function(ui)
+              -- each row has a switch of its own, so that the other rows stay built (and keep the focus)
+              ui.each(ui.field(s, "recent"), function(ui, r)
+                local function state()
+                  if v and v.opening_row == r.index + 1 then return "waiting" end
+                  return (v and v.back_row == r.index + 1) and "back" or "row"
                 end
+                ui.switch(state, function(ui, state)
+                  if state == "waiting" then
+                    waiting_row(ui, r)
+                  elseif state == "back" then
+                    ui.column({ width = "fill", autofocus = true }, function(ui) ui.show(r) end)
+                  else
+                    ui.show(r)
+                  end
+                end)
               end)
             end)
           end)
-          ui.column({ gap = 2, width = "fill" }, function(ui)
+          ui.column({ width = "fill" }, function(ui)
             ui.section("Start")
-            starts(ui, s, v, false)
+            ui.column({ gap = 2, width = "fill" }, function(ui) starts(ui, s, v, false) end)
           end)
         end)
         -- the draft's first run has no heading and no Recent column: the rows follow the line directly
