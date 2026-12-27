@@ -296,12 +296,16 @@ pub struct Shadow {
 /// Why a run that ended has not its facts, as far as its row says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Missing {
-    /// No figures came at all.
-    NoResult,
-    /// Its result has no minutes: the pressure triggers of its machine are not armed, or its runner is an older one.
+    /// Its row has no figure: no result came, or a result with no minutes of a job that moved nothing. The row cannot tell
+    /// them apart.
+    NoFigures,
+    /// Its result has no minutes: the pressure triggers of its machine are not armed, or its runner has another
+    /// version.
     NotMeasured,
     /// Its minutes have a gap: a new link starts the measuring again.
     LinkBroke,
+    /// Its minutes have no gap and do not cover its time: a machine that slept does not count the sleep.
+    NotCovered,
 }
 
 impl Run {
@@ -313,10 +317,12 @@ impl Run {
         let minutes = self.minutes.as_deref().unwrap_or_default();
         Some(if minutes.iter().any(Minute::gap) {
             Missing::LinkBroke
+        } else if self.minutes.is_some() {
+            Missing::NotCovered
         } else if self.io_mib.is_some() {
             Missing::NotMeasured
         } else {
-            Missing::NoResult
+            Missing::NoFigures
         })
     }
 

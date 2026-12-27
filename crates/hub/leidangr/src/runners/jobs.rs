@@ -376,25 +376,30 @@ pub async fn disk<H: Host>(f: &H, _: &Caller, p: DiskLearnedParams) -> Result<Di
 /// A quarter of an hour, in seconds.
 const QUARTER: u64 = 900;
 
-/// What the settings T change for a machine in the rule for a full disk; the report names the built-in one.
+/// What the settings T of now change for a machine in the rule for a full disk; the report names the built-in one.
 fn own_disk_rule(t: &forseti::control::Targets) -> Vec<String> {
     let usual = forseti::control::Targets::default();
+    let judged =
+        "Its windows are judged by it, and not by the values that the lines on a full disk name.";
+    let never = "It changes no window: with a user at the machine the rule does not look.";
     let kinds = [
-        ("dedicated", &t.dedicated, &usual.dedicated),
-        ("away", &t.away, &usual.away),
+        ("dedicated", &t.dedicated, &usual.dedicated, judged),
+        ("away", &t.away, &usual.away, judged),
+        ("present", &t.present, &usual.present, never),
     ];
-    let own = kinds.into_iter().filter_map(|(kind, now, usual)| {
-        let rule = match now.disk_freeze {
-            now if now == usual.disk_freeze => return None,
-            Some(d) => format!("{} % or more for {} windows in a row", d.over, d.windows),
+    let of = |t: &forseti::control::StageTargets| t.disk_freeze.map(|d| (d.over, d.windows));
+    let own = kinds.into_iter().filter(|k| of(k.1) != of(k.2));
+    own.map(|(kind, now, _, effect)| {
+        let rule = match of(now) {
+            Some((over, windows)) => format!("{over} % or more for {windows} windows in a row"),
             None => "off".into(),
         };
-        Some(format!(
-            "  ATTENTION: `disk-freeze` of `{kind}` is set for this machine: {rule}. Its windows are judged by its own setting \
-             and not by the values that the lines on a full disk name."
-        ))
-    });
-    own.collect()
+        format!(
+            "  ATTENTION: the settings of now give this machine its own `disk-freeze` for `{kind}`: {rule}. {effect} An older \
+             window had the settings of its time."
+        )
+    })
+    .collect()
 }
 
 /// The report of RUNS, the last DAYS days before NOW; DAY_OF: the local day of each quarter of an hour of that time.
@@ -949,6 +954,7 @@ mod tests {
         let mut own = forseti::control::Targets::default();
         own.away.disk_freeze.as_mut().unwrap().over = 85.0;
         own.dedicated.disk_freeze = None;
+        own.present.disk_freeze = Some(Default::default());
         let runs = || vec![disk_run("a".into(), 0, 5)];
         let runs = crate::runners::queue::DiskRuns {
             of: [("r1".to_string(), runs()), ("r2".to_string(), runs())].into(),
@@ -962,14 +968,13 @@ mod tests {
         let lines = disk_report(&runs, 600, 0, &[0]);
         let second = lines.iter().position(|l| l.starts_with("r2")).unwrap();
         let text = lines[second..].join("\n");
-        assert!(
-            text.contains("`away` is set for this machine: 85 % or more for 15 windows"),
-            "{text}"
-        );
-        assert!(
-            text.contains("`dedicated` is set for this machine: off"),
-            "{text}"
-        );
+        for line in [
+            "the settings of now give this machine its own `disk-freeze` for `away`: 85 % or more for 15 windows",
+            "for `dedicated`: off. Its windows are judged by it",
+            "for `present`: 70 % or more for 15 windows in a row. It changes no window",
+        ] {
+            assert!(text.contains(line), "{line}: {text}");
+        }
         let first = lines[..second].join("\n");
         assert!(!first.contains("ATTENTION"), "{first}");
     }

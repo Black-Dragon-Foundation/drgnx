@@ -6039,9 +6039,11 @@ the store (`Effect::Ended`), which comes also when the runner of a stopped job s
 - **The report** reads through the store's reader and is worked out on a blocking thread, so no write waits for it
   (test: `the_report_answers_while_the_stores_writer_is_held`).
 - **Facts missing.** Such a run has a row with its times, and a minute beside it teaches nothing. The report counts the
-  reasons as far as the row says them (`forseti::disk_learn::Missing`; test: `the_report_says_why_facts_are_missing`): no
-  figures came (lost, or killed with its runner); its result has no minutes (the pressure triggers of the machine are not
-  armed, or an older runner); its minutes have a gap (a new link starts the measuring again, or a read came late).
+  reasons as far as the row says them (`forseti::disk_learn::Missing`; test: `the_report_says_why_facts_are_missing`): the
+  row has no figure (lost, killed with its runner, or a result with no minutes of a job that moved nothing: the row cannot tell
+  them apart); its result has no minutes (the pressure triggers of the machine are not armed, or a runner of another version);
+  its minutes have a gap (a new link starts the measuring again, or a read came late); its minutes have no gap and do not cover
+  its time (the machine slept).
 - **A restart of the hub, or a sleep of the hub's machine, breaks the links and so takes the facts of the jobs that run at
   that time.** Such a day may not count as one with enough load.
 - **Paused by hand.** The phase history marks the row (`by_hand`), also when the job was paused while it waited. The time

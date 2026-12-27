@@ -483,6 +483,8 @@ fn what_a_window_was_is_told_and_never_read() {
             _ => DiskWindow::Full,
         };
         assert_eq!(next.0.disk_window, Some(want), "window {i}");
+        let counts = next.0.disk_windows > 0;
+        assert_eq!(counts, want == DiskWindow::Full, "window {i}");
         assert_eq!(run(&c, &f, Event::JobWaiting).0.disk_window, None);
         c = next.0;
     }

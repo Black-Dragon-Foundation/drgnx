@@ -269,6 +269,8 @@ fn the_report_says_why_facts_are_missing() {
     unarmed.minutes = None;
     let mut lost = unarmed.clone();
     lost.io_mib = None;
+    let mut slept = whole.clone();
+    slept.minutes.as_mut().unwrap().drain(5..15);
     let mut runs_now = lost.clone();
     runs_now.ended = None;
     let why = |r: &Run| r.missing();
@@ -276,8 +278,9 @@ fn the_report_says_why_facts_are_missing() {
     assert_eq!(why(&runs_now), None);
     assert_eq!(why(&broke), Some(Missing::LinkBroke));
     assert_eq!(why(&unarmed), Some(Missing::NotMeasured));
-    assert_eq!(why(&lost), Some(Missing::NoResult));
-    let runs = [whole, broke, unarmed.clone(), unarmed, lost];
+    assert_eq!(why(&lost), Some(Missing::NoFigures));
+    assert_eq!(why(&slept), Some(Missing::NotCovered));
+    let runs = [whole, broke, unarmed.clone(), unarmed, lost, slept];
     let span = Span {
         now: 1500,
         days: 7,
@@ -285,10 +288,11 @@ fn the_report_says_why_facts_are_missing() {
     };
     let text = report("r1", &runs, &span, &Rule::default()).join("\n");
     for line in [
-        "facts missing: 4 runs",
+        "facts missing: 5 runs",
         "1 because the link to the hub broke",
         "2 because their runner measured no minutes",
-        "1 because no figures came",
+        "1 because there is no figure of them",
+        "1 because their minutes do not cover their time",
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
@@ -329,10 +333,11 @@ fn the_report_compares_two_rules_for_a_full_disk() {
     b.job = "b".into();
     let text = text(&[a, b]);
     for line in [
-        "36 of 40 windows, on 2 days",
-        "15 of the last 15 windows (today's rule): it would start to hold 0 times, 0.0 a day",
-        "12 of the last 15 windows (not in use): it would start to hold 2 times, 1.0 a day",
-        "Compare how often, not how long",
+        "with two or more jobs that run and no user at the machine): 36 full windows on 2 recorded days",
+        "15 of the last 15 windows (today's rule): it would start to hold 0 times, 0.0 a day, and hold in 0 full",
+        "12 of the last 15 windows (not in use): it would start to hold 2 times, 1.0 a day, and hold in 14 full",
+        "A start is not a pause",
+        "can show fewer starts and still act more",
         "left out: 2 windows (a job was paused in them",
     ] {
         assert!(text.contains(line), "{line}: {text}");
