@@ -384,6 +384,13 @@ fn write_take(tx: &Transaction<'_>, s: StreamId, tw: &TakeWrite) -> villa::Resul
         )
         .map_err(db)?;
         // a record the read skipped: kept with the position that moves past it (a repeat of the take writes the same row)
+        if tw.quarantined.iter().any(|b| b.why == BadWhy::Diverged) {
+            tx.execute(
+                "insert or replace into unknown(root, doc, why) values (?1, ?2, ?3)",
+                (root, doc.0 as i64, crate::read::CHANGED_OUTSIDE),
+            )
+            .map_err(db)?;
+        }
         for bad in &tw.quarantined {
             let (why, event) = why_text(&bad.why);
             tx.execute(

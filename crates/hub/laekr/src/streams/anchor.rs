@@ -40,7 +40,7 @@ pub(super) enum Read {
 }
 
 /// How a `why` starts when it is the deny list's problem: such a row is not final, and the record is read again.
-pub(super) const NO_LIST: &str = "the deny list has a problem, so no file is read";
+pub(super) use spor::NO_LIST;
 
 /// The files of one intake. The store's job asks for a file; what it has not got it notes, and it leaves that journal
 /// where it is. The files are then read ([`Files::fetch`]), and the job runs again.
@@ -343,6 +343,8 @@ pub(super) struct Save<'a> {
 pub(super) enum Saved {
     /// The save is placed.
     Placed,
+    /// The save is placed and the stream has its text, which the disk has or had: the text is known.
+    Confirmed,
     /// It has no `Saved` record and the file does not have its text yet.
     NotYet,
     /// The file is not read yet ([`Files`]), or there is no deny list to read it under: the record is read again.
@@ -396,6 +398,7 @@ pub(super) fn saved(
             )?;
             row.hash = save.hash;
             row.unsaved = save.typed.is_some() && save.typed != save.upto;
+            return Ok(Saved::Confirmed);
         } else {
             tracing::warn!(
                 doc = doc.id.0,
@@ -422,7 +425,7 @@ pub(super) fn saved(
         rel: Some(rel),
         replaces: save.upto,
     };
-    Ok(Saved::Placed)
+    Ok(Saved::Confirmed)
 }
 
 /// Gives each typed event of `events` that stands on the `Base` of `row` the version the row found: the events that now

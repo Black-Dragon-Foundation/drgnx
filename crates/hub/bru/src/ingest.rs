@@ -24,6 +24,8 @@ pub struct Ingested {
     pub files: u32,
     /// Files that were text and are bytes now.
     pub became_bytes: Vec<PathBuf>,
+    /// Files of a take of the disk that were left out: the hub does not know the editor's text of them.
+    pub not_known: Vec<PathBuf>,
 }
 
 /// Who an ingest's edits are of and what they answer: `writer`'s edits against the text at `seen`, the take carrying
@@ -219,6 +221,25 @@ fn apply(
     // for a take of the disk: each file's text, and the version it is when it has no event of this batch
     let mut held: Vec<(DocId, [u8; 32], Version)> = Vec::new();
     for (path, content) in files {
+        // what the user typed there is in no file and not in the stream: no change of the file is put beside it
+        let marked = disk
+            && match docs.get(&path).copied() {
+                Some(doc) => st.not_known(doc)?,
+                None => st.not_known_at(s, &path)?,
+            };
+        if marked {
+            st.notice(
+                s,
+                &format!("not-taken:{}", path.display()),
+                &format!(
+                    "A change of {} was not taken: the hub does not know the editor's text of this file. Save it in the \
+                     editor, or choose in the strip above it.",
+                    path.display()
+                ),
+            )?;
+            out.not_known.push(path);
+            continue;
+        }
         match (docs.get(&path).copied(), content) {
             (None, None) => {}
             (None, Some(bytes)) => {

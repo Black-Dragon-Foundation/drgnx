@@ -96,6 +96,8 @@ create table journal_base(\
  stream integer not null, anchor text, why text, unsaved integer not null, rel text, replaces text,\
  stream_doc integer not null,\
  primary key(root, doc, segment, offset)) without rowid;\
+create table unknown(\
+ root text not null, doc integer not null, why text not null, primary key(root, doc)) without rowid;\
 create table on_disk(\
  stream integer not null, doc integer not null, n integer not null, hash blob not null, version text not null,\
  primary key(stream, doc, n)) without rowid;";

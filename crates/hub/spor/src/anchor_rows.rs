@@ -94,6 +94,31 @@ impl Store {
             .collect()
     }
 
+    /// The text of the document that the journal of `doc` in `root` is of is not known, with why.  It stays until
+    /// [`Store::known_again`]: a later `Base` of the journal does not end it.
+    pub fn mark_unknown(&mut self, root: &Path, doc: DocId, why: &str) -> villa::Result<()> {
+        self.owned
+            .conn()
+            .execute(
+                "insert or replace into unknown(root, doc, why) values (?1, ?2, ?3)",
+                (root.to_string_lossy().as_ref(), doc.0 as i64, why),
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// A save of the journal of `doc` in `root` gave the hub the file's text: the mark ends.
+    pub fn known_again(&mut self, root: &Path, doc: DocId) -> villa::Result<()> {
+        self.owned
+            .conn()
+            .execute(
+                "delete from unknown where root = ?1 and doc = ?2",
+                (root.to_string_lossy().as_ref(), doc.0 as i64),
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
     /// Writes the row of one `Base` (the same record again replaces its row).
     pub fn put_journal_base(
         &mut self,
