@@ -1347,7 +1347,7 @@ the first chunk of a key the view sees. A tombstone hides the base's file; a tre
 `now` reads the view's root (the caller builds it), so a hit is found again in T's file. The lag is the view's: the
 base's counts the base's content only, and a tree's adds its rows' chunks and takes away the base chunks it
 shadows, read through `chunk_parse (parse, embed, key)`; the answer's view line (`QueryView::line()`) says "worktree
-KEY at HEAD: N files differ from the base at BASE" and then `exact` or what lags. `tests/view_query.rs` holds the plan rows: no route scans `chunk`, `symbol` or `file`.
+KEY at HEAD: N files differ from the base at BASE (main checkout, with uncommitted files)" and then `exact` or what lags. `tests/view_query.rs` holds the plan rows: no route scans `chunk`, `symbol` or `file`.
 
 **Worktrees in the hub** (`search::project`). `Project::view_for(root, touched)` resolves a query's root: the main
 checkout (or a folder in it) is the base; a linked worktree is registered under history's `WorktreeId` (the same key

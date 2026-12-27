@@ -119,9 +119,13 @@ that drgnx runs): commit or discard first.
     call is refused (above), and the editor's call is refused when its session read other text at one of the lines.
   - The answer shows each changed line before and after, in short form (at most 30), and names each file that changed
     since the session read it.
-- **`change rename`** renames one Rust definition and its uses in one call. `def` is the place of the definition
-  (the place or handle that a search gave; a `path:line` with no hash is the user's only), `to` is the new name. The answer shows each changed line
-  before and after (at most 30).
+- **`change rename`** renames one Rust definition and its uses in one call. `def` is the place of the definition and
+  `to` is the new name. The answer shows each changed line before and after (at most 30).
+  - `def`, also of `signature` and `move`, is the handle that `code` `symbols` or `search` gave for the definition
+    (`H:src/a.rs#name:12-30@…`), or `path:line@hash` of the line with its name. A handle can hold more lines than the
+    definition: the op takes the one definition with the handle's `#name` in those lines (with no `#name`, the only
+    definition there). When there is more than one, the refusal gives the `path:line@hash` of each. A `path:line` or
+    `path:A-B` with no hash is the user's only. `op=help` says these forms.
   - A use is changed only when the text itself decides it: an import, a path (`module::name`, `Type::name`), a bare use
     in the definition's file or in a file that imports it, and `self.name()` or `Self::name` in an `impl` of the type in
     its own file. **A method that is called on a value is never proven**: the resolver reads no types, so `v.len()` can
@@ -189,7 +193,7 @@ that drgnx runs): commit or discard first.
   and names them (at most ten): text that has no vector yet, unsaved editor text (it never gets one), every changed
   file when another machine or the built-in model ranks the search, or files past the 64 MiB that the hub holds for
   such vectors. The vectors are in memory only: no overlay text is written to the index or sent to another machine.
-- **`tx check`** answers the problems on the changed lines (the parser's errors, the unresolved names, and the
+- **`tx check`** looks at the overlay only and runs no build and no test. It answers the problems on the changed lines (the parser's errors, the unresolved names, and the
   problems of the format and rules commands below) and a `token`. The token is of the files that the check saw: every
   file of the overlay, or with `paths` only those files. The answer names them (`checked: …`); an empty overlay gets no
   token. A check of a file that changed on the disk under the overlay gives no token: it names the file and the next

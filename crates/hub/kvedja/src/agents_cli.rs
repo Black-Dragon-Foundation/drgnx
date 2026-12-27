@@ -624,6 +624,19 @@ fn answered(
     }
 }
 
+/// Whether FILE is in the overlay of this agent.
+fn held(c: &mut dyn Calls, kind: &str, file: &str) -> bool {
+    let asked = json!({"path": file, "kind": kind, "pids": events::agent_pids()});
+    c.call("tx/holds", asked, HOOK_SLICE)
+        .is_ok_and(|v| v["held"] == true)
+}
+
+/// The `worktree` and the path that `change` takes for the file of the answer A.
+fn written_as(a: CanAnswer) -> Option<(Option<String>, String)> {
+    let path = a.paths.into_iter().next()?;
+    Some((a.worktree, path))
+}
+
 /// The refusal DONE, or an allow that names why.
 fn unanswerable(mut done: Done, why: Unanswered) -> Done {
     let (rule, fired) = match why {
@@ -809,6 +822,27 @@ fn handle_with(
                     (v, out) = hook::decide(input, &cx);
                 }
             }
+            if out.is_some()
+                && matches!(v.rule.as_str(), "deny-heredoc" | "deny-edit" | "deny-read")
+                && let Some(file) = v.paths.first().cloned()
+            {
+                // a shell write of a file of the overlay is refused as an edit of it is
+                if v.rule != "deny-read" && held(c, kind, &file.to_string_lossy()) {
+                    let (v, out) = hook::overlay_refusal(&file.to_string_lossy(), &cx);
+                    return Ok(Done::of(v, out));
+                }
+                // the words name what the edit hook will allow for this file
+                match answered(
+                    &owed,
+                    c,
+                    kind,
+                    &hook::Verdict::of_path("deny-edit-file", &file),
+                ) {
+                    Ok(found) => cx.writes = found.and_then(written_as),
+                    Err(_) => cx.edit_free = true,
+                }
+                (v, out) = hook::decide(input, &cx);
+            }
             let why = out
                 .is_some()
                 .then(|| answered(&owed, c, kind, &v).err())
@@ -878,14 +912,11 @@ fn handle_with(
                 ..Context::default()
             };
             // a file in the agent's overlay is written by `tx commit`: this outranks every other verdict
-            if let Some(file) = events::edited_path(input).map(|f| cx.norm(cwd, &f)) {
-                let asked = json!({"path": file, "kind": kind, "pids": events::agent_pids()});
-                if c.call("tx/holds", asked, HOOK_SLICE)
-                    .is_ok_and(|v| v["held"] == true)
-                {
-                    let (v, out) = hook::overlay_refusal(&file, &cx);
-                    return Ok(Done::of(v, out));
-                }
+            if let Some(file) = events::edited_path(input).map(|f| cx.norm(cwd, &f))
+                && held(c, kind, &file)
+            {
+                let (v, out) = hook::overlay_refusal(&file, &cx);
+                return Ok(Done::of(v, out));
             }
             // a write of a memory or research file becomes a record write, made by the hub as this agent
             if let Some(route) = events::route_of(input, &cx) {
@@ -959,10 +990,7 @@ fn handle_with(
             if out.is_some() {
                 match answered(&owed, c, kind, &v) {
                     Ok(found) => {
-                        full.writes = found.and_then(|a| {
-                            let path = a.paths.into_iter().next()?;
-                            Some((a.worktree, path))
-                        });
+                        full.writes = found.and_then(written_as);
                         (v, out) = hook::decide_edit(input, &full);
                     }
                     Err(why) => return Ok(unanswerable(Done::of(v, out), why)),
@@ -1230,6 +1258,7 @@ fn context(
         exempt: Exempt::new(&globs)?,
         unheld: Vec::new(),
         writes: None,
+        edit_free: false,
         kind: kind.to_owned(),
         search_relaxed: relaxed == "relaxed",
         local_builds_denied: builds == "deny",

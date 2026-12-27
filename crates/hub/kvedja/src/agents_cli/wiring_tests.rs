@@ -943,7 +943,10 @@ fn a_shell_write_is_refused_with_the_call_that_the_edit_hook_allows() {
         let held = code.join("src/held.rs");
         let held = held.display();
         let writes = [
-            ("deny-heredoc", format!("cat >> {held} <<EOF\nfn x() {{}}\nEOF")),
+            (
+                "deny-heredoc",
+                format!("cat >> {held} <<EOF\nfn x() {{}}\nEOF"),
+            ),
             ("deny-edit", format!("sed -i s/needle/x/ {held}")),
         ];
         let refused = |hub: &mut FakeHub, cmd: &str| {
@@ -960,7 +963,8 @@ fn a_shell_write_is_refused_with_the_call_that_the_edit_hook_allows() {
                 "{rule}: {out}"
             );
             // `change` does not answer: the edit hook lets the agent's own tools write, and the words say so
-            let mut hub = serving(&s, &code).answering("agents/can-answer", json!({"answers": false}));
+            let mut hub =
+                serving(&s, &code).answering("agents/can-answer", json!({"answers": false}));
             let (got, out) = refused(&mut hub, cmd);
             assert_eq!(&got, rule);
             assert!(

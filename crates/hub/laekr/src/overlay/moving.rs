@@ -12,12 +12,14 @@ use hrafn::resolve::{ResolveView, Site, can_move, def_at, move_item, uses_of};
 use serde_json::Value;
 
 use super::imports::change_of;
-use super::rename::{Answered, answered, bad, line_of};
+use super::rename::{Answered, answered, bad, def_arg, def_line, line_of};
 use super::replace::{File, Place};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Move {
     pub def: Place,
+    /// The name of the item that the handle of `def` holds.
+    pub name: Option<String>,
     pub to: String,
     pub include: Vec<Place>,
     pub skip: Vec<Place>,
@@ -90,8 +92,10 @@ pub fn from_args(args: &Value) -> villa::Result<Move> {
     if to.is_empty() {
         return Err(bad("args: `to` is the file that takes the item"));
     }
+    let (def, name) = def_arg(def)?;
     Ok(Move {
-        def: place(def)?,
+        def,
+        name,
         to: to.to_owned(),
         include: list("include")?,
         skip: list("skip")?,
@@ -112,7 +116,7 @@ pub(super) fn plan(
         return Err(bad(format!("{path}: no such file")));
     };
     File::new(path, &text, checkout).definition(&moving.def.lines, seen)?;
-    let line = line_of(&moving.def)?;
+    let line = def_line(b, set, &text, &moving.def, moving.name.as_deref(), checkout)?;
     let (def, _) = def_at(b, set, path, &text, line)?;
     // a move that cannot be made is refused for that, before any question about a use
     can_move(set, view, &def, &moving.to)?;

@@ -387,6 +387,48 @@ fn spot(n: Node<'_>) -> (u32, u32) {
     )
 }
 
+/// Why the definition ITEM cannot be resolved where it is, if so.
+fn unresolvable(item: Node<'_>) -> Option<&'static str> {
+    let mut at = item.parent();
+    while let Some(a) = at {
+        match a.kind() {
+            "mod_item" => return Some("a definition in an inline module cannot be resolved"),
+            "function_item" => return Some("a definition inside a function cannot be resolved"),
+            _ => at = a.parent(),
+        }
+    }
+    None
+}
+
+/// The name and the line of it for each definition that [`def_at`] takes and whose name is on one of the lines START to
+/// END of TEXT, the file PATH; none for a file that is not Rust.
+pub fn defs_in(
+    _b: &saman::Blocking,
+    set: &ParserSet,
+    path: &str,
+    text: &str,
+    start: u32,
+    end: u32,
+) -> Vec<(String, u32)> {
+    if crate::files::classify(path, text.as_bytes()).0 != Lang::Rust {
+        return Vec::new();
+    }
+    let Some(p) = Parsed::of(set, text) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    walk(p.tree.root_node(), &mut |n| {
+        if ITEMS.contains(&n.kind())
+            && let Some(name) = n.child_by_field_name("name")
+            && (start..=end).contains(&spot(name).0)
+            && unresolvable(n).is_none()
+        {
+            found.push((p.src(name).to_owned(), spot(name).0));
+        }
+    });
+    found
+}
+
 /// The definition whose name begins on LINE of TEXT, the file PATH, and the column of the name.
 pub fn def_at(
     _b: &saman::Blocking,
@@ -415,13 +457,8 @@ pub fn def_at(
     let Some((item, name)) = found else {
         return refuse("no function, type, constant or static has its name on this line");
     };
-    let mut at = item.parent();
-    while let Some(a) = at {
-        match a.kind() {
-            "mod_item" => return refuse("a definition in an inline module cannot be resolved"),
-            "function_item" => return refuse("a definition inside a function cannot be resolved"),
-            _ => at = a.parent(),
-        }
+    if let Some(why) = unresolvable(item) {
+        return refuse(why);
     }
     let def = DefRef {
         path: path.to_owned(),

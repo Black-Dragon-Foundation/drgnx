@@ -15,12 +15,14 @@ use hrafn::resolve::{
 use serde_json::Value;
 
 use super::imports::change_of;
-use super::rename::{Answered, answered, bad, line_of};
+use super::rename::{Answered, answered, bad, def_arg, def_line, line_of};
 use super::replace::{File, Place, Shown, changed_lines};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
     pub def: Place,
+    /// The name of the function that the handle of `def` holds.
+    pub name: Option<String>,
     pub edits: Vec<ParamEdit>,
     pub include: Vec<Place>,
     pub skip: Vec<Place>,
@@ -135,8 +137,10 @@ pub fn from_args(args: &Value) -> villa::Result<Signature> {
         .and_then(Value::as_array)
         .filter(|a| !a.is_empty())
         .ok_or_else(|| bad("args: `edits` is a list of edits of the parameters"))?;
+    let (def, name) = def_arg(def)?;
     Ok(Signature {
-        def: place(def)?,
+        def,
+        name,
         edits: edits.iter().map(edit_of).collect::<villa::Result<_>>()?,
         include: list("include")?,
         skip: list("skip")?,
@@ -157,7 +161,14 @@ pub(super) fn plan(
         return Err(bad(format!("{path}: no such file")));
     };
     File::new(path, &text, checkout).definition(&signature.def.lines, seen)?;
-    let line = line_of(&signature.def)?;
+    let line = def_line(
+        b,
+        set,
+        &text,
+        &signature.def,
+        signature.name.as_deref(),
+        checkout,
+    )?;
     let (def, col) = def_at(b, set, path, &text, line)?;
     let (_, receiver) = rewrite_params(b, set, path, &text, (line, col), &signature.edits)?;
 

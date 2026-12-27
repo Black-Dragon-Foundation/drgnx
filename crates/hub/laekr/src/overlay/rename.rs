@@ -1,12 +1,12 @@
 //! `change rename`: one definition and every use of it, as changes of the overlay.
 
-use hefill::handle::Checkout;
+use hefill::handle::{Checkout, Handle, line_hash};
 use std::collections::{BTreeMap, BTreeSet};
 
 use hefill::apply::Change;
 use hefill::ledger::Sent;
 use hrafn::chunk::ParserSet;
-use hrafn::resolve::{AmbiguousWhy, DefRef, ResolveView, Site, binds, def_at, uses_of};
+use hrafn::resolve::{AmbiguousWhy, DefRef, ResolveView, Site, binds, def_at, defs_in, uses_of};
 use serde_json::Value;
 
 use super::replace::{File, Hit, Lines, Place, Proof, Shown, changed_lines, short};
@@ -15,6 +15,8 @@ use super::replace::{File, Hit, Lines, Place, Proof, Shown, changed_lines, short
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rename {
     pub def: Place,
+    /// The name of the definition that the handle of `def` holds.
+    pub name: Option<String>,
     pub to: String,
     /// Ambiguous uses that are uses.
     pub include: Vec<Place>,
@@ -81,6 +83,67 @@ pub(super) fn line_of(p: &Place) -> villa::Result<u32> {
     }
 }
 
+/// The `def` of a change op: its place, and the name that its handle holds. A handle can be more than one line;
+/// [`def_line`] finds the line of the name.
+pub(super) fn def_arg(v: &Value) -> villa::Result<(Place, Option<String>)> {
+    const PASS: &str = "pass the handle that code op=symbols gives for the definition, or path:line@hash of the line with \
+                        its name";
+    let s = v.as_str().unwrap_or_default();
+    let place = Place::parse(s).map_err(|why| bad(format!("args: `def`: {why}; {PASS}")))?;
+    if matches!(place.lines, Lines::All) {
+        return Err(bad(format!(
+            "args: `def`: {}:all names no one definition; {PASS}",
+            place.path
+        )));
+    }
+    Ok((place, Handle::parse(s).and_then(|h| h.symbol)))
+}
+
+/// The line of the name of the definition that DEF names in TEXT: the one line of a one-line place, else the only
+/// definition (of the name NAME, when the handle holds one) whose name is in the lines.
+pub(super) fn def_line(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    text: &str,
+    def: &Place,
+    name: Option<&str>,
+    checkout: &Checkout,
+) -> villa::Result<u32> {
+    let path = &def.path;
+    let (start, end) = match def.lines {
+        Lines::Range { start, end, .. } if start != end => (start, end),
+        _ => return line_of(def),
+    };
+    // `Type::method` and `Type.method` name the method
+    let name = name.map(|n| n.rsplit([':', '.']).next().unwrap_or(n));
+    let found: Vec<(String, u32)> = defs_in(b, set, path, text, start, end)
+        .into_iter()
+        .filter(|(n, _)| name.is_none_or(|name| name == n.as_str()))
+        .collect();
+    match found.as_slice() {
+        [(_, line)] => Ok(*line),
+        [] => Err(bad(format!(
+            "args: `def`: {path}:{start}-{end}: no definition{} that this op takes has its name in these lines. Pass the \
+             handle that code op=symbols gives for the definition, or path:line@hash of the line with its name",
+            name.map(|n| format!(" of `{n}`")).unwrap_or_default()
+        ))),
+        several => {
+            let places: Vec<String> = several
+                .iter()
+                .map(|(n, line)| {
+                    let held = text.lines().nth(*line as usize - 1).unwrap_or_default();
+                    format!("{} ({n})", checkout.place(path, *line, &line_hash(held)))
+                })
+                .collect();
+            Err(bad(format!(
+                "args: `def`: {path}:{start}-{end} holds {} definitions. Pass one of them as `def`: {}",
+                several.len(),
+                places.join(", ")
+            )))
+        }
+    }
+}
+
 /// The rename that ARGS ask for: `def`, `to`, and `include` and `skip`.
 pub fn from_args(args: &Value) -> villa::Result<Rename> {
     let Some(obj) = args.as_object() else {
@@ -111,8 +174,10 @@ pub fn from_args(args: &Value) -> villa::Result<Rename> {
     if to.is_empty() || !to.chars().all(word) || to.starts_with(|c: char| c.is_ascii_digit()) {
         return Err(bad(format!("args: `to`: {to:?} is not a name")));
     }
+    let (def, name) = def_arg(def)?;
     Ok(Rename {
-        def: place(def)?,
+        def,
+        name,
         to: to.to_owned(),
         include: list("include")?,
         skip: list("skip")?,
@@ -134,7 +199,8 @@ pub(super) fn find(
     };
     // the place proves itself as a place of `replace` does: its hash, or what the session read
     File::new(path, &text, checkout).definition(&rename.def.lines, seen)?;
-    let (def, col) = def_at(b, set, path, &text, line_of(&rename.def)?)?;
+    let line = def_line(b, set, &text, &rename.def, rename.name.as_deref(), checkout)?;
+    let (def, col) = def_at(b, set, path, &text, line)?;
     if def.name == rename.to {
         return Err(bad("the definition has this name"));
     }
@@ -156,7 +222,7 @@ pub(super) fn find(
         }
     }
     Ok(Found {
-        line: line_of(&rename.def)?,
+        line,
         col,
         def,
         sites,

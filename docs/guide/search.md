@@ -19,8 +19,9 @@ Before an answer, Hrafn reads the git state of the base and of your worktree as 
 the index file's status) and brings the index up to it. No event has to arrive first, and no quiet period applies to a
 query. The answer's view line then says what it was made from and whether it is exact:
 
-- `worktree standards at 9f863b6: 298 files differ from the base at a96363f; exact`: the rows are of that commit, and
-  nothing lags.
+- `worktree standards at 9f863b6: 298 files differ from the base at a96363f (main checkout, with uncommitted files);
+  exact`: the rows are of that commit, and nothing lags. The base is the files of the main checkout, not the commit: a
+  file that is changed or untracked there counts too, so a clean worktree at the same commit can differ.
 - `lags: ...`: the answer is the last one Hrafn could make, and the line names why and, where it knows them, the files:
   the worktree is being indexed for the first time (the base answers), its check has not ended (its stored rows answer),
   git is writing the index (`index.lock`), the base's pass has not ended, or saved files are not parsed yet (the text and

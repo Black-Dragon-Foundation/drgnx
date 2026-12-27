@@ -115,6 +115,9 @@ pub struct Context {
     /// The `worktree` and the path that `change` takes for the file of an edit refusal, as the hub named them; none:
     /// the path below the served root.
     pub writes: Option<(Option<String>, String)>,
+    /// `change` does not answer for the file of a refused write: the edit hook lets the agent's own tools write it, so
+    /// the refusal names them.
+    pub edit_free: bool,
     /// How the agent names an MCP tool: `claude` (`mcp__S__T`) or `opencode` (`S_T`).
     pub kind: String,
     /// `agents.hook-search` is `relaxed`: the search verdicts allow (and the log says so); the edit ones still refuse.
@@ -1281,7 +1284,11 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
                             "names",
                             format!(
                                 "[{}]",
-                                several.iter().map(|n| jstr(n)).collect::<Vec<_>>().join(",")
+                                several
+                                    .iter()
+                                    .map(|n| jstr(n))
+                                    .collect::<Vec<_>>()
+                                    .join(",")
                             ),
                         )],
                         wt,
@@ -1318,9 +1325,10 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
              exact string.",
             code_call(cx, "outline", &args(&[("path", jstr(&rel))], wt)),
         ),
-        "deny-read" => {
-            "Refused: sed/awk/perl reading a project file. Read it (offset and limit); change it with Edit.".into()
-        }
+        "deny-read" => format!(
+            "Refused: sed/awk/perl reading a project file. Read it (offset and limit). To change it: {}",
+            write_words(cx, &rel)
+        ),
         "deny-read-file" => {
             let mut pairs = vec![("path", jstr(&rel))];
             if !v.why.is_empty() {
@@ -1332,34 +1340,14 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
                 code_call(cx, "read", &args(&pairs, wt)),
             )
         }
-        "deny-edit" => {
-            "Refused: an in-place sed/perl edit of a project file. Read, then Edit (or Write for a new file).".into()
-        }
-        "deny-edit-file" => {
-            let (worktree, rel) = match &cx.writes {
-                Some((w, p)) => (w.as_deref(), p.clone()),
-                None => (None, rel.clone()),
-            };
-            // the hook knows the file and no handle: the form it proposes takes the handle of the read it names
-            let changes = args(
-                &[(
-                    "changes",
-                    "[{\"handle\":\"H:…\",\"lines\":\"A-B\",\"new\":\"…\"}]".to_owned(),
-                )],
-                worktree,
-            );
-            let tool = match cx.kind.as_str() {
-                "opencode" => "drgnx_change",
-                _ => "mcp__drgnx__change",
-            };
-            format!(
-                "Refused: a project file edited by your edit tool. One call changes many places in many files and \
-                 writes nothing until you commit: {tool} op=edit args={changes}. The handle is that of a code answer \
-                 that showed the lines ({}); `lines`, in the file's line numbers, names a part of it, and no `lines` \
-                 the whole. Then tx op=check and tx op=commit.",
-                code_call(cx, "read", &args(&[("path", jstr(&rel))], worktree)),
-            )
-        }
+        "deny-edit" => format!(
+            "Refused: an in-place sed/perl edit of a project file. {}",
+            write_words(cx, &rel)
+        ),
+        "deny-edit-file" => format!(
+            "Refused: a project file edited by your edit tool. {}",
+            change_words(cx, &rel)
+        ),
         "deny-overlay" => {
             format!("Refused: {path} is in your overlay: tx op=commit or tx op=discard first.")
         }
@@ -1409,9 +1397,49 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
         "deny-wait" => return wait_message(v, cx),
         "deny-build" => return build_message(v, cx),
         "deny-mirror" => return mirror_message(v),
-        _ => "Refused: a heredoc written into a project file. Edit to add to a file, Write for a new one.".into(),
+        _ => format!(
+            "Refused: a heredoc written into a project file. {}",
+            write_words(cx, &rel)
+        ),
     };
     text + RULE
+}
+
+/// The tool that writes a project file, for each refusal that ends in a write: what the edit hook ([`decide_edit`]) lets
+/// this agent use for it. This is the one place of these words.
+fn write_words(cx: &Context, rel: &str) -> String {
+    if cx.search_relaxed || cx.edit_free {
+        "Edit to add to a file, Write for a new one.".into()
+    } else {
+        change_words(cx, rel)
+    }
+}
+
+/// The `change` call for the file REL.
+fn change_words(cx: &Context, rel: &str) -> String {
+    let (worktree, rel) = match &cx.writes {
+        Some((w, p)) => (w.as_deref(), p.clone()),
+        None => (None, rel.to_owned()),
+    };
+    // the hook knows the file and no handle: the form it proposes takes the handle of the read it names
+    let changes = args(
+        &[(
+            "changes",
+            "[{\"handle\":\"H:…\",\"lines\":\"A-B\",\"new\":\"…\"}]".to_owned(),
+        )],
+        worktree,
+    );
+    let tool = match cx.kind.as_str() {
+        "opencode" => "drgnx_change",
+        _ => "mcp__drgnx__change",
+    };
+    format!(
+        "One call changes many places in many files and writes nothing until you commit: {tool} op=edit \
+         args={changes}. The handle is that of a code answer that showed the lines ({}); `lines`, in the file's line \
+         numbers, names a part of it, and no `lines` the whole. A new file is {{\"path\":…,\"create\":true,\"new\":…}} \
+         in `changes`. Then tx op=check and tx op=commit.",
+        code_call(cx, "read", &args(&[("path", jstr(rel.as_str()))], worktree)),
+    )
 }
 
 /// The check command a refusal offers as the example, or the plain words when the project names none.
