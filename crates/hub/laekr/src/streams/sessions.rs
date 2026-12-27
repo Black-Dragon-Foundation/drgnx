@@ -328,6 +328,14 @@ impl TreeHistory for InTree {
             let (then, now) = (st.version_at(b, s, len)?, st.stream_version(b, s)?);
             let (mut diff, mut tracked) = (String::new(), Vec::new());
             for (path, doc) in st.paths(b, s)? {
+                // named in the diff itself, which its reader reads
+                if st.not_known(doc)? {
+                    diff.push_str(&format!(
+                        "# not shown: {}: the hub does not know the editor's text of this file\n",
+                        path.display()
+                    ));
+                    continue;
+                }
                 let before: String = st.doc_at(b, s, doc, &then)?.text.into_iter().collect();
                 let after: String = st.doc_at(b, s, doc, &now)?.text.into_iter().collect();
                 if before == after {

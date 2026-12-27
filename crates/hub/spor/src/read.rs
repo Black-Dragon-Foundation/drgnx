@@ -285,9 +285,10 @@ impl Store {
         Ok(eng)
     }
 
-    /// Refuses a document whose text is not known: an editor's journal says that its file changed outside the editor,
-    /// and no event of the store says how (`skra::BadWhy::Diverged`). NAME is what the refusal calls it.
-    fn known_text(&self, doc: DocId, name: &str) -> villa::Result<()> {
+    /// Whether the text of `doc` is not known: an editor's journal says that its file changed outside the editor, and no
+    /// event of the store says how (`skra::BadWhy::Diverged`). An answer over many files leaves such a file out and names
+    /// it; a read of the file itself is refused.
+    pub fn not_known(&self, doc: DocId) -> villa::Result<bool> {
         let marked: bool = self
             .owned
             .conn()
@@ -297,7 +298,12 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(db)?;
-        if marked {
+        Ok(marked)
+    }
+
+    /// Refuses a document that is [`Store::not_known`]. NAME is what the refusal calls it.
+    fn known_text(&self, doc: DocId, name: &str) -> villa::Result<()> {
+        if self.not_known(doc)? {
             return Err(villa::Error::invalid(format!(
                 "The text of {name} is not known: the file changed outside the editor, and the hub has no record of \
                  that change yet."

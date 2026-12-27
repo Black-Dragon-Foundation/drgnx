@@ -41,7 +41,9 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
   that document's text (a reader of the store, `streams/text`, an agent's edit, the unsaved texts that search and commits
   use) is an error that says why. The unsaved texts of a checkout still give every other file and name that one with its
   reason: a search answers for it from the saved text and says so (the lag `text-not-known`), and a commit is refused only
-  when it writes that file. Nothing ends this yet: the hub has no event for a change outside the editor.
+  when it writes that file. `history/compare` and `history/hunks` leave the file out and
+  name it in `unknown`, a session's diff names it in a comment line, and a take of its hunks is refused. An operation that
+  needs the file's text (a read, an edit, a commit or a snapshot of the whole stream, a rebuilt worktree) gives the error. Nothing ends this yet: the hub has no event for a change outside the editor.
 - **The journal is the one store of the text since the file** (spec 4.7.1). The document's journal handle is its one
   writer; the hub only reads it. A record is one of: `Event` (a local edit), `Applied` (an event from the bus that the
   buffer took: `apply_remote` writes it first, so a replay has every position against the text it was made on),

@@ -407,11 +407,13 @@ impl Service {
                         let rel = Path::new(path);
                         let rel = rel.strip_prefix(&root).unwrap_or(rel);
                         let (doc, parents) = match (stream, known.get(rel)) {
-                            (Some(s), Some(d)) => {
+                            (Some(s), Some(d)) if !st.not_known(*d)? => {
                                 let v = st.stream_version(b, s)?;
                                 let at = st.doc_at(b, s, *d, &v)?;
                                 (d.0, Some(at.parents.iter().map(id_str).collect()))
                             }
+                            // the trunk's id of a file whose text is not known, with no parents: there is none to give
+                            (_, Some(d)) => (d.0, None),
                             _ => (skra::doc_id_of(&root.join(rel)).0, None),
                         };
                         docs.push(JournalDoc {

@@ -287,7 +287,7 @@ fn hunks_since(
     st: &mut Store,
     s: StreamId,
     since: usize,
-) -> villa::Result<Vec<w::FileHunks>> {
+) -> villa::Result<(Vec<w::FileHunks>, Vec<String>)> {
     // a place inside a take is the end of that take: a take is one record, never half of one
     let mut since = since;
     for t in st.takes(b, s)? {
@@ -296,8 +296,12 @@ fn hunks_since(
         }
     }
     let (then, now) = (st.version_at(b, s, since)?, st.stream_version(b, s)?);
-    let mut files = Vec::new();
+    let (mut files, mut unknown) = (Vec::new(), Vec::new());
     for (path, doc) in st.paths(b, s)? {
+        if st.not_known(doc)? {
+            unknown.push(path.to_string_lossy().into_owned());
+            continue;
+        }
         let before: String = st.doc_at(b, s, doc, &then)?.text.into_iter().collect();
         let after: String = st.doc_at(b, s, doc, &now)?.text.into_iter().collect();
         if before == after {
@@ -316,7 +320,7 @@ fn hunks_since(
                 .collect(),
         });
     }
-    Ok(files)
+    Ok((files, unknown))
 }
 
 /// `history/hunks`: the stream a trunk's git branch names, or `stream:<id>`.
@@ -353,7 +357,7 @@ pub async fn hunks(
         found.map(|s| hunks_since(b, st, s, since)).transpose()
     })
     .await?;
-    let Some(files) = files else {
+    let Some((files, unknown)) = files else {
         return Err(invalid("branch", format!("no stream holds {}", p.branch)));
     };
     // a page is a number of hunks, over all the files; each page groups its hunks by file again
@@ -363,7 +367,7 @@ pub async fn hunks(
         .collect();
     let (rows, info) = page_offset(rows, &page, &scope)?;
     Ok(w::BranchHunks {
-        unknown: Vec::new(),
+        unknown,
         files: group_runs(rows)
             .into_iter()
             .map(|(path, hunks)| w::FileHunks { path, hunks })

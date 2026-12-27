@@ -41,8 +41,13 @@ pub fn materialise(
     let at = st.stream_version(b, s)?;
     let live = st.paths(b, s)?;
     let mut files = 0;
-    for path in live.keys() {
+    let mut unknown = Vec::new();
+    for (path, doc) in &live {
         plain(path)?;
+        if st.not_known(*doc)? {
+            unknown.push(path.clone());
+            continue;
+        }
         let bytes = st
             .text(b, s, path)?
             .ok_or_else(|| villa::Error::internal("a listed path has no document"))?;
@@ -84,6 +89,6 @@ pub fn materialise(
         files,
         removed,
         at,
-        unknown: Vec::new(),
+        unknown,
     })
 }
