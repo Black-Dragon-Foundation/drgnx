@@ -257,8 +257,8 @@ fn a_started_after_the_hello_takes_the_mark_away() {
     });
 }
 
-// [D] the report reads the file beside the store's writer: it answers while the writer is held, and no write of the queue waits
-// behind it
+// [D] the report reads the file beside the store's writer: it answers while the writer is held. A write made
+// meanwhile is said to be on the file only when the writer has it (a flush with nothing to write has nothing to wait for)
 #[test]
 fn the_report_answers_while_the_stores_writer_is_held() {
     saman::entry(|b| {
@@ -274,11 +274,24 @@ fn the_report_answers_while_the_stores_writer_is_held() {
                 super::writer::polled(&mut report)
             });
             assert_eq!(read.unwrap().of["r1"][0].job, "x1");
+            q.tell_owner(|_, _, st| {
+                Queue::persist(
+                    st,
+                    Box::new(|c| {
+                        c.execute_batch("update rq_disk set late = 1")?;
+                        Ok(())
+                    }),
+                );
+            });
             let mut write = Box::pin(q.flush());
+            // the first look sends the ask; the owner has taken it and the write before it when it has settled
+            assert!(super::writer::polled(&mut write).is_none());
             q.settle_owner(false);
+            assert!(q.writer_seq() > q.writer_acked(), "a write waits");
             assert!(super::writer::polled(&mut write).is_none(), "it is held");
             hold.release();
             write.await;
+            assert!(q.disk_runs(0).await.unwrap().of["r1"][0].late);
         })
     })
     .unwrap();

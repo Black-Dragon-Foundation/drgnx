@@ -5461,8 +5461,12 @@ the reason names the table, the key, the value and the ways back.
     half full, the owner decides no new start. A seal that meets a full queue takes no number: the batch stays open,
     whole, with its reads, and goes at the next seal, which the next ack starts (an event, not a timer).
   - **Nothing outward leaves before its ack.** A frame to a runner, the answer to an asker, what the job layer gets and
-    file work are thunks in the gate. The end of the turn binds each thunk to the batch of that turn. A thunk runs on the
-    owner when its batch is acknowledged, in the order it was made.
+    file work are thunks in the gate. The end of the turn binds each thunk to the batch of that turn, also when a full store
+    queue did not take the batch: then to the number that it gets at a later seal (`Store::written_in`). A thunk runs on the
+    owner when its batch is acknowledged, in the order it was made. A batch that the store did not take because it had ended
+    is never acknowledged: its thunks are dropped, and each ask in them gets an error. Tests:
+    `an_answer_waits_for_a_batch_that_a_full_store_queue_did_not_take`,
+    `a_write_that_an_ended_store_did_not_take_is_never_acknowledged`.
   - **Duplicates.** A command's `(actor, req)` keeps its outcome with the number of its batch. A duplicate changes
     nothing, and its answer waits for the ack of the original's batch.
   - **Versions and revs.** A shown rev is `epoch << 32 | rev`. The epoch goes up by one at each start of the owner, so a
