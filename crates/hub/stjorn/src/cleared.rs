@@ -106,35 +106,22 @@ pub async fn checkout_top(dir: &Path) -> Option<PathBuf> {
     .ok()
 }
 
-/// The folder that holds the git folder of the repository that DIR is in: where its main checkout is, also when that
-/// holds no file now. The list names paths, so a file there is judged whether it is there or not. None: git cannot say.
-async fn beside_git_dir(dir: &Path) -> Option<Option<PathBuf>> {
-    let dir = dir.to_path_buf();
-    let common = saman::blocking::GIT
-        .run("cleared-git-dir", move |b| norn::project::repo_of(b, &dir))
-        .await
-        .ok()?
-        .ok()?;
-    Some(common.and_then(|c| {
-        let c = PathBuf::from(c);
-        c.ends_with(".git")
-            .then(|| c.parent().map(Path::to_path_buf))?
-    }))
-}
-
 /// The folders under which a file that a session at DIR names lies: DIR, the top of its checkout, and the main checkout
-/// of its repository, so a worktree's file is judged as the main checkout's file too. None when git cannot say: then the
-/// text is held.
+/// of its repository ([`norn::checkout`]), so a worktree's file is judged as the main checkout's file too. None when the
+/// checkout cannot be told: then the text is held.
 pub async fn roots(front: &dyn Host, dir: &Path) -> Option<Vec<String>> {
     let found = norn::project::folder::repo_of(&front.writer().db, dir)
         .await
         .ok()?;
     let top = checkout_top(dir).await?;
+    let at = dir.to_path_buf();
+    let checkout = crate::clock::blocking(move |b| norn::checkout::of_folder(b, &at))
+        .await
+        .ok()??;
     let mut roots = vec![dir.to_string_lossy().into_owned()];
-    let main = beside_git_dir(dir).await?;
     for more in std::iter::once(top)
         .chain(found.map(|f| f.root))
-        .chain(main)
+        .chain(checkout.map(|(_, main)| main))
     {
         let more = more.to_string_lossy().into_owned();
         if !roots.contains(&more) {
