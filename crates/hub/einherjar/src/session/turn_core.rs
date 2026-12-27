@@ -204,6 +204,8 @@ pub struct TurnCore {
     turn: u64,
     /// The prompt of the turn running while the shell has not handed it to the agent.
     unsent: Option<Queued>,
+    /// A prompt of this session has reached an agent: its conversation holds something ([`TurnCore::told`]).
+    told: bool,
     /// The agent was told to cancel this turn.
     cancelling: bool,
     /// The turn whose prompt the shell is handing to the agent (after `Sending`, before `Written`), with its prompt: the
@@ -239,6 +241,7 @@ impl Default for TurnCore {
             holds: Holds::new(),
             turn: 0,
             unsent: None,
+            told: false,
             cancelling: false,
             unwritten: None,
             cancel_on_write: None,
@@ -265,6 +268,16 @@ impl TurnCore {
             holds,
             ..TurnCore::default()
         }
+    }
+
+    /// Whether a prompt of this session ever reached an agent, over every process and hub that served it.
+    pub fn told(&self) -> bool {
+        self.told
+    }
+
+    /// The row of the session says that a prompt of it reached an agent.
+    pub fn was_told(&mut self) {
+        self.told = true;
     }
 
     /// The hub ended the process at a Stop's deadline (not at the hub's end): its exit is no exit of its own.
@@ -467,6 +480,7 @@ impl TurnCore {
             TurnEvent::Written { turn } => {
                 if self.writes(turn) {
                     self.unwritten = None;
+                    self.told = true;
                 }
                 match self.cancel_on_write {
                     Some((t, deadline)) if t == turn => {
@@ -676,6 +690,7 @@ impl TurnCore {
             queue: std::mem::take(&mut self.queue),
             holds: std::mem::take(&mut self.holds),
             turn: self.turn,
+            told: self.told,
             status: SessionStatus::Idle,
             ..TurnCore::default()
         };

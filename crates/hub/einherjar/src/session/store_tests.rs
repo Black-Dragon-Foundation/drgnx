@@ -207,3 +207,24 @@ fn ended_rows_are_pruned_after_their_days() {
         assert!(store::read(&h, "live").await.unwrap().is_some());
     })
 }
+
+/// That a prompt reached the agent survives a restart, also where the turn's mark does not say it.
+#[test]
+fn a_row_keeps_that_its_agent_was_told() {
+    saman::block_on_current(async move {
+        let (_d, _s, h) = crate::clock::blocking(db).await.unwrap();
+        session(&h, "s1").await;
+        let mut r = Row::new();
+        for (rev, turn, told, read_back) in [
+            (1, TurnMark::Idle, false, false),
+            (2, TurnMark::Idle, true, true),
+            (3, TurnMark::Unsent, true, true),
+            (4, TurnMark::Sent, false, true),
+        ] {
+            (r.rev, r.turn, r.told) = (rev, turn, told);
+            assert!(store::write(&h, "s1", &r, None).await.unwrap());
+            let row = store::read(&h, "s1").await.unwrap().expect("the row");
+            assert_eq!((row.turn, row.told), (turn, read_back), "rev {rev}");
+        }
+    })
+}
