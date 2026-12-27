@@ -115,14 +115,15 @@ pub async fn read_core(db: &CoordDb, actor: &Actor, p: RecordRead) -> Result<Rec
             .collect(),
     )?;
     // a link names the record at its other end: none to a record that is kept out
-    let links = if actor.agent {
+    let (links, kept_out) = if actor.agent {
         let kept = norn::kept::kept_by(db, actor.deny.clone());
         kept.judge(links.iter().map(|l| l.to.clone()).collect())
             .await
             .map_err(fail)?;
-        links.into_iter().filter(|l| !kept.keeps(&l.to)).collect()
+        let shown: Vec<RecordLink> = links.into_iter().filter(|l| !kept.keeps(&l.to)).collect();
+        (shown, kept.note())
     } else {
-        links
+        (links, None)
     };
     let links = pager.take_indexed("links", links)?;
     let info = pager.finish(&scope);
@@ -136,6 +137,7 @@ pub async fn read_core(db: &CoordDb, actor: &Actor, p: RecordRead) -> Result<Rec
         head: head.body.clone(),
         sections,
         links,
+        kept_out,
         next: info.next,
         remaining: info.remaining,
     })
