@@ -11,7 +11,7 @@
 
 pub mod branches;
 mod disk;
-mod door;
+pub(crate) mod door;
 pub(crate) mod edit;
 mod intake;
 pub mod merged;
@@ -324,12 +324,27 @@ impl Service {
             .take(8)
             .map(|b| format!("{b:02x}"))
             .collect();
-        self.dir.join("journals").join(key)
+        self.journals().join(key)
+    }
+
+    /// The folder that has the journals of each project.
+    fn journals(&self) -> PathBuf {
+        self.dir.join("journals")
+    }
+
+    /// Whether ROOT is in a worktree that the hub made from a stream's text ([`Service::worktree_path`]).
+    fn is_stream_worktree(&self, root: &Path) -> bool {
+        root.starts_with(self.dir.join("worktrees"))
     }
 
     /// The branch the editor opened the project at `root` on.
     pub fn opened_branch(&self, root: &Path) -> Option<String> {
         saman::lock(&self.opened).get(root).cloned()
+    }
+
+    /// The projects that an editor opened, on any branch.
+    fn opened(&self) -> Vec<PathBuf> {
+        saman::lock(&self.opened).keys().cloned().collect()
     }
 
     /// The projects that an editor opened on `branch`.

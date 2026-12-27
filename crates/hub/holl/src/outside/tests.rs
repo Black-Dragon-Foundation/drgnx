@@ -195,16 +195,20 @@ impl World {
         pid
     }
 
-    /// The search as the hub's start sets it up, with a deny list that keeps the file AT out. The store that it needs is open
-    /// while the caller has it.
-    async fn search_keeps_out(&self, at: &Path) -> urdr::Store {
+    /// The search as the hub's start sets it up, with a deny list that keeps the FILES out. The store that it needs is
+    /// open while the caller has it.
+    async fn search_keeps_out(&self, files: &[&Path]) -> urdr::Store {
         let home = self.dir.path().join("home");
         let env = runstav::paths::Env::new(
             &[(stig::HOME_VAR, home.to_str().unwrap())],
             rustix::process::geteuid().as_raw(),
         );
         let config = runstav::paths::config_dir(&env);
-        let list = json!({"version": 1, "entries": [{"kind": "file", "path": at}]}).to_string();
+        let entries: Vec<Value> = files
+            .iter()
+            .map(|at| json!({"kind": "file", "path": at}))
+            .collect();
+        let list = json!({"version": 1, "entries": entries}).to_string();
         let deny = crate::clock::blocking(move |b| {
             eitri::fs::create_dir_all(b, &config).unwrap();
             eitri::fs::write(b, config.join(norn::deny::DENY_FILE), list).unwrap();
@@ -2396,7 +2400,7 @@ fn a_bound_outside_agent_lists_no_stream_tool_and_reaches_the_stream_methods() {
             // nobody has said yet what the user keeps out
             let early = text("a.rs").await.unwrap_err();
             assert!(early.contains("search is not set up"), "{early}");
-            let _kept = w.search_keeps_out(&w.root.join("mine.rs")).await;
+            let _kept = w.search_keeps_out(&[&w.root.join("mine.rs")]).await;
             let denied = text("mine.rs").await.unwrap_err();
             assert!(denied.contains("deny-list"), "{denied}");
             let p = json!({"stream": trunk.0, "path": "mine.rs", "text": "x\n"});
@@ -2416,6 +2420,220 @@ fn a_bound_outside_agent_lists_no_stream_tool_and_reaches_the_stream_methods() {
                 .await
                 .unwrap_err();
             assert!(refused.contains("declared"), "{refused}");
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// The files NAMES of the checkout ROOT, which has TEXTS on its disk since before the session SID began, claimed by it.
+async fn claimed(
+    svc: &Arc<laekr::streams::Service>,
+    root: &Path,
+    sid: &str,
+    files: &[(&str, &str)],
+) {
+    use einherjar::history::EditHistory;
+    let (tree, root, sid) = (
+        laekr::streams::Sessions::new(svc.clone(), Arc::new(|_| false)),
+        root.to_owned(),
+        sid.to_owned(),
+    );
+    let files: Vec<(String, String)> = files
+        .iter()
+        .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
+        .collect();
+    crate::clock::blocking(move |b| {
+        for (path, text) in &files {
+            eitri::fs::write(b, root.join(path), text).unwrap();
+        }
+        let names: Vec<String> = files.into_iter().map(|(path, _)| path).collect();
+        let tree = tree.of_tree(b, &root).unwrap();
+        tree.claim(b, &names, false, &sid, spor::Cause::default(), 0.0)
+            .unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// FILES written in the stream S by the writer of `outside:disk` with no folder, as the hub wrote them before.
+async fn from_nowhere(svc: &laekr::streams::Service, s: skra::StreamId, files: &[(&str, &str)]) {
+    let files = files
+        .iter()
+        .map(|(p, t)| (PathBuf::from(p), Some(t.as_bytes().to_vec())))
+        .collect();
+    svc.call(move |b, st| {
+        let (writer, seen) = (bru::outside_writer(st, "disk")?, st.stream_version(b, s)?);
+        let by = bru::By {
+            writer,
+            seen: &seen,
+            cause: &spor::Cause::default(),
+        };
+        bru::ingest_files(b, st, s, files, by)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+/// Two projects on one branch name write in one trunk. Pattern D. Catches: an agent in one project reads there a file of the
+/// other one that the user keeps out, also when both have a file with that name, and also through a fork; and an agent that
+/// cannot read the files of its own checkout.
+#[test]
+fn an_agent_gets_no_denied_file_of_another_project_on_the_same_branch() {
+    saman::entry(|b2| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b2, &w.root).await;
+            let id = a.who.id().unwrap().to_owned();
+            let (f, at) = (w.f.clone(), w.dir.path().join("streams"));
+            let svc = crate::clock::blocking(move |b| {
+                let (bus, disks) = (f.bus.bus().clone(), urdr::disk::Disks::default());
+                f.streams.start(b, &at, bus, &disks, &f.tree)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            // only the agent's project is open in the editor: nothing else tells the hub of the other one
+            let (trunk, _) = svc.open_project(&w.root, "main").await.unwrap();
+            let _kept = w
+                .search_keeps_out(&[&w.other.join("secret.txt"), &w.other.join("both.txt")])
+                .await;
+            claimed(&svc, &w.root, &id, &[("own.txt", "own\n"), ("both.txt", "mine\n")]).await;
+            claimed(&svc, &w.other, "a1", &[("secret.txt", "canary one\n"), ("free.txt", "free\n")]).await;
+            // the trunk has the document of the agent's project at this path, and the other project's text goes in it
+            claimed(&svc, &w.other, "a1", &[("both.txt", "canary two\n")]).await;
+            from_nowhere(&svc, trunk, &[("old.txt", "canary three\n")]).await;
+            // a conflict in the denied file: its row has the texts of both sides
+            let total = svc
+                .call(move |b, st| -> villa::Result<usize> {
+                    let all = st.events(b, trunk, None, &skra::Version::default())?;
+                    let doc = st.paths(b, trunk)?[Path::new("secret.txt")];
+                    let wrote = |e: &&skra::Event| matches!(&e.op, skra::Op::Insert { doc: d, .. } if *d == doc);
+                    let side = all.iter().find(wrote).expect("its text").id;
+                    let hub = st.hub_writer();
+                    let conflict = skra::Event {
+                        id: skra::EventId { writer: hub, seq: st.next_seq(b, trunk, hub)? },
+                        parents: skra::Version::default(),
+                        task: None,
+                        time_ms: 0,
+                        op: skra::Op::Conflict {
+                            doc,
+                            base: skra::Version::default(),
+                            sides: [vec![side], vec![]],
+                            lines: 0..1,
+                        },
+                    };
+                    st.take(b, trunk, &[conflict], &spor::Cause::default(), spor::TakeFrom::Tool)?;
+                    assert_eq!(st.conflicts(b, trunk)?.len(), 1);
+                    Ok(st.events(b, trunk, None, &skra::Version::default())?.len())
+                })
+                .await
+                .unwrap()
+                .unwrap();
+            let fork = svc.stream_for(Some(skra::TaskId(7)), "main").await.unwrap();
+            let canary = "canary".bytes().map(|b| format!("{b:02x}")).collect::<String>();
+            // a conflict is of its own stream: the fork has the texts, not the conflict
+            for (stream, conflicts) in [(trunk.0, 1), (fork.0, 0)] {
+                let text = async |path: &str| {
+                    let p = json!({"stream": stream, "path": path});
+                    w.exec(&id, "streams/text", p).await
+                };
+                let own = text("own.txt").await.unwrap();
+                assert_eq!(own["text"], "own\n", "stream {stream}: its own checkout's");
+                let free = text("free.txt").await.unwrap();
+                assert_eq!(free["text"], "free\n", "stream {stream}: the list lets it through");
+                let denied = text("secret.txt").await.unwrap_err();
+                assert!(denied.contains("deny-list"), "stream {stream}: {denied}");
+                for path in ["both.txt", "old.txt"] {
+                    let unknown = text(path).await.unwrap_err();
+                    assert!(unknown.contains("does not know which project"), "stream {stream}: {path}: {unknown}");
+                }
+                let p = json!({"stream": stream});
+                // these are a hub session's only: called as the hub does it for one, in this agent's checkout
+                let hub_session = agent(&id);
+                let asked = serde_json::from_value(p.clone()).unwrap();
+                let events = laekr::streams::methods::events(&*w.f, &hub_session, asked).await;
+                let events = serde_json::to_value(events.unwrap()).unwrap();
+                let shown = events["events"].as_array().unwrap();
+                assert!(!shown.is_empty(), "stream {stream}: the events of its own files");
+                assert!(!events.to_string().contains(&canary), "stream {stream}: {events}");
+                let kept = events["kept_out"].as_u64().unwrap() as usize;
+                assert_eq!(shown.len() + kept, total - 1 + conflicts, "stream {stream}: each event is shown or counted");
+                // each file is longer than this, so the status names each of them, but for the ones kept out
+                let setting = json!({"stream": stream, "key": "merge.coarse-above", "value": 1, "req": format!("r{stream}")});
+                let setting = serde_json::from_value(setting).unwrap();
+                svc.setting_set("user", setting).await.unwrap();
+                let asked = serde_json::from_value(p).unwrap();
+                let status = laekr::streams::methods::status(&*w.f, &hub_session, asked).await;
+                let status = serde_json::to_value(status.unwrap()).unwrap();
+                assert_eq!(status["conflicts"], json!([]), "stream {stream}: {status}");
+                let coarse = status["coarse"].as_array().unwrap();
+                assert_eq!(coarse.len(), 2, "stream {stream}: own.txt and free.txt: {status}");
+                assert_eq!(status["kept_out"], 3 + conflicts, "stream {stream}: three files, and the conflict: {status}");
+            }
+            let asked = serde_json::from_value(json!({"root": w.root})).unwrap();
+            let list = laekr::streams::methods::list(&*w.f, &agent(&id), asked).await;
+            let list = serde_json::to_string(&list.unwrap()).unwrap();
+            assert!(list.contains("main"), "{list}");
+            for name in ["canary", "secret.txt", "both.txt"] {
+                assert!(!list.contains(name), "{list}");
+            }
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// What an overlay itself wrote is of its worktree, whoever its writer is; what it has from the trunk is not. Pattern D.
+/// Catches: the fork's own worktree taken as the folder of the trunk's text, and an agent that cannot read its own overlay.
+#[test]
+fn an_overlay_proves_the_folder_of_its_own_events_only() {
+    saman::entry(|b2| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b2, &w.root).await;
+            let id = a.who.id().unwrap().to_owned();
+            let (f, at) = (w.f.clone(), w.dir.path().join("streams"));
+            let svc = crate::clock::blocking(move |b| {
+                let (bus, disks) = (f.bus.bus().clone(), urdr::disk::Disks::default());
+                f.streams.start(b, &at, bus, &disks, &f.tree)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            let (trunk, _) = svc.open_project(&w.root, "main").await.unwrap();
+            let _kept = w.search_keeps_out(&[&w.root.join("mine.rs")]).await;
+            from_nowhere(&svc, trunk, &[("theirs.rs", "theirs\n")]).await;
+            let (key, root) = (id.clone(), w.root.display().to_string());
+            let own = svc
+                .call(move |b, st| st.overlay_open(b, &key, &root, "main"))
+                .await
+                .unwrap()
+                .unwrap();
+            let base = ".drgnx-overlay-base/mine.rs";
+            from_nowhere(
+                &svc,
+                own,
+                &[("a.rs", "ours\n"), ("mine.rs", "x\n"), (base, "x\n")],
+            )
+            .await;
+            let text = async |path: &str| {
+                let p = json!({"stream": own.0, "path": path});
+                w.exec(&id, "streams/text", p).await
+            };
+            assert_eq!(text("a.rs").await.unwrap()["text"], "ours\n");
+            let unknown = text("theirs.rs").await.unwrap_err();
+            assert!(unknown.contains("does not know which project"), "{unknown}");
+            for path in ["mine.rs", base] {
+                let denied = text(path).await.unwrap_err();
+                assert!(
+                    denied.contains("deny-list") && !denied.contains("does not know"),
+                    "{path}: {denied}"
+                );
+            }
             w.f.end_now().await;
         })
     })

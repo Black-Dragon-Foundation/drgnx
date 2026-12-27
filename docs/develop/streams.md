@@ -226,10 +226,21 @@ A stream holds the text of files, so the stream methods that an agent may call a
   `streams/status` leave it out and count what is missing in `kept_out`, without a name. `streams/list`, `streams/fork` and
   the settings give no text and no path.
 - While nobody knows what the list says, all four are an error.
-- A stream has paths below a project and the name of a branch, no folder. The folders are the stream's worktrees, the
-  projects that an editor opened on the branch since the hub started, and the agent's own checkout when it is on that
-  branch. A document that none of them explains (for one that the user's editor made: whose id is not the one of that
-  folder and path) is kept from the agent, and the error says so.
+- A stream has paths below a project and the name of a branch, no folder, and two projects on one branch name share a
+  trunk. So each writer of a document's text must prove its folder, and the document is judged in each of these folders:
+
+  | Writer | Its folder |
+  |---|---|
+  | An overlay's own event, whoever wrote it | the overlay's worktree |
+  | A tool (`outside:disk`, `outside:git`, `outside:runner:<name>`) | the one in its spec (`door::tool_writer`) |
+  | An agent session | the checkout it works in, while the hub knows the session |
+  | The user's editor | the projects that have a journal position for the document, while an editor has them open |
+  | Any other: the user in the hub (a revert, a taken hunk), a commit, the texts that a new branch starts with, and tools of a store older than this rule | none |
+
+  With one writer that proves no folder, the document is kept from the agent, also in a fork that inherits it, and the
+  error says so. The agent reads the file in its checkout instead.
+- A path with no document yet (`streams/edit`) is judged in the folders that are known for the stream: its worktrees, the
+  projects that an editor opened on the branch since the hub started, and the agent's own checkout on that branch.
 
 ## Worktrees and the disk
 

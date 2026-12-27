@@ -2,17 +2,18 @@
 //! of a document what it would get of the file: nothing, while the list keeps one of the paths out that the document had.
 //! The user's own editor has its whole view, and is not asked about here.
 //!
-//! A stream knows its files by their paths below a project, and a trunk by the name of its branch only. Which folder a path
-//! is in is known from the projects that an editor opened since the hub started, from the overlays, and from the checkout
-//! that the agent itself works in. What none of them explains is kept out: it can be a file of another project.
+//! A stream knows its files by their paths below a project, and a trunk by the name of its branch only, so two projects on
+//! one branch name write in one trunk, also in one document when their files have the same path. So each writer of a
+//! document's text must prove its folder ([`Source`]), and the document is judged by its paths in each of these folders.
+//! With one writer that proves none, nobody knows whose file the text is: it is kept out.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use runstav::registry::Class;
 use runstav::wire::{Error, ErrorCode};
-use skra::{DocId, Event, EventId, Op, StreamId, Version, doc_id_of};
-use spor::{Store, WriterKind};
+use skra::{DocId, Event, EventId, Op, StreamId, Version, WriterId};
+use spor::{Store, WriterKind, WriterSpec};
 use stofn::caller::Caller;
 
 use super::Service;
@@ -23,13 +24,63 @@ pub(super) fn asks(c: &Caller) -> bool {
     c.sid.is_some() || c.class != Class::User
 }
 
+/// The `machine` of the user's editor in the registry of writers.
+pub(super) const EDITOR: &str = "editor";
+
+/// Which folder a writer of a document's text wrote it from.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Source {
+    /// This one: the worktree of an overlay's own event, or the one that a tool's writer names ([`tool_writer`]).
+    Folder(PathBuf),
+    /// The project whose editor writes this folder of journals ([`Service::journal_dir`]).
+    Journals(PathBuf),
+    /// The checkout of this agent session.
+    Session(String),
+    /// Nobody knows.
+    Unknown,
+}
+
+/// The writer of the outside tool TOOL for the files of the checkout ROOT: its spec names the folder, so the text that it
+/// writes is known as one of a file there.
+pub(crate) fn tool_writer(st: &mut Store, tool: &str, root: &Path) -> villa::Result<WriterId> {
+    st.writer(WriterSpec {
+        kind: WriterKind::Outside,
+        name: format!("outside:{tool}"),
+        machine: root.to_string_lossy().into_owned(),
+    })
+}
+
+/// Where a writer of SPEC writes from, as far as the spec says it. None: it writes no text that the document did not have
+/// (the hub's own writer, whose replacements and conflicts are made of the document's texts).
+fn from_spec(spec: Option<WriterSpec>) -> Option<Source> {
+    let Some(spec) = spec else {
+        return Some(Source::Unknown);
+    };
+    match spec.kind {
+        WriterKind::Hub => None,
+        WriterKind::Agent => Some(Source::Session(spec.name)),
+        WriterKind::Outside if stjorn::outside::is_ext(&spec.name) => {
+            Some(Source::Session(spec.name))
+        }
+        WriterKind::Outside if Path::new(&spec.machine).is_absolute() => {
+            Some(Source::Folder(spec.machine.into()))
+        }
+        _ => Some(Source::Unknown),
+    }
+}
+
+/// Whether SPEC is the user's editor. It is one writer for all projects, so its folders are read from the journals.
+fn is_editor(spec: Option<&WriterSpec>) -> bool {
+    spec.is_some_and(|w| w.kind == WriterKind::Person && w.machine == EDITOR)
+}
+
 /// One document of a stream.
 #[derive(Default)]
 struct Doc {
     /// Every path that it had.
     paths: BTreeSet<PathBuf>,
-    /// Where it was made, and whether the user's editor made it: the editor's id of a document says its folder too.
-    made: Option<(PathBuf, bool)>,
+    /// Where its text was written from.
+    from: BTreeSet<Source>,
 }
 
 /// The documents of a stream, and where its files can be, read in one go with what the caller is to get of them.
@@ -42,25 +93,74 @@ pub(super) struct Names {
 }
 
 impl Names {
-    /// The names of the documents of S.
-    pub(super) fn read(b: &saman::Blocking, st: &mut Store, s: StreamId) -> villa::Result<Names> {
+    /// The names of the documents of S. JOURNALS has a folder of the editor's journals for each project.
+    pub(super) fn read(
+        b: &saman::Blocking,
+        st: &mut Store,
+        s: StreamId,
+        journals: &Path,
+    ) -> villa::Result<Names> {
+        let parent = st.stream(s)?.parent;
         let mut trunk = st.stream(s)?;
         while let Some(parent) = trunk.parent {
             trunk = st.stream(parent)?;
         }
-        let worktrees = st
+        let worktrees: Vec<PathBuf> = st
             .overlays_live()?
             .into_iter()
             .filter(|(_, _, stream)| *stream == s)
             .map(|(_, worktree, _)| PathBuf::from(worktree))
             .collect();
         let events = st.events(b, s, None, &Version::default())?;
-        let live = st.paths(b, s)?;
-        let person = |w| {
-            st.writer_of(w)
-                .is_none_or(|spec| spec.kind == WriterKind::Person)
+        // what an overlay's fork has from its parent was not written in the overlay's worktree
+        let inherited: BTreeSet<EventId> = match parent {
+            Some(parent) if !worktrees.is_empty() => {
+                let had = st.events(b, parent, None, &Version::default())?;
+                had.iter().map(|e| e.id).collect()
+            }
+            _ => BTreeSet::new(),
         };
-        let (docs, of) = named(&events, live, person);
+        let live = st.paths(b, s)?;
+        let mut specs: BTreeMap<WriterId, Option<WriterSpec>> = BTreeMap::new();
+        for ev in &events {
+            let of = ev.id.writer;
+            specs.entry(of).or_insert_with(|| st.writer_of(of));
+        }
+        let folders = if specs.values().any(|spec| is_editor(spec.as_ref())) {
+            journal_folders(b, journals)?
+        } else {
+            Vec::new()
+        };
+        let mut editors: BTreeMap<DocId, Vec<Source>> = BTreeMap::new();
+        let mut failed = None;
+        let (docs, of) = named(&events, live, |ev, doc| {
+            if !worktrees.is_empty() && !inherited.contains(&ev.id) {
+                return worktrees.iter().cloned().map(Source::Folder).collect();
+            }
+            let spec = specs.get(&ev.id.writer).cloned().flatten();
+            if !is_editor(spec.as_ref()) {
+                return from_spec(spec).into_iter().collect();
+            }
+            if let Some(from) = editors.get(&doc) {
+                return from.clone();
+            }
+            let mut from = Vec::new();
+            for folder in &folders {
+                match st.journal_pos(folder, doc) {
+                    Ok(None) => {}
+                    Ok(Some(_)) => from.push(Source::Journals(folder.clone())),
+                    Err(e) => failed = Some(e),
+                }
+            }
+            if from.is_empty() {
+                from.push(Source::Unknown);
+            }
+            editors.insert(doc, from.clone());
+            from
+        });
+        if let Some(e) = failed {
+            return Err(e);
+        }
         Ok(Names {
             branch: trunk.branch,
             worktrees,
@@ -75,21 +175,37 @@ impl Names {
     }
 }
 
-/// The documents that EVENTS (in the stream's order) and LIVE name, and those of each event.
+/// The folders in JOURNALS: one for each project that an editor ever opened.
+fn journal_folders(b: &saman::Blocking, journals: &Path) -> villa::Result<Vec<PathBuf>> {
+    let entries = match eitri::fs::read_dir(b, journals) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        out.push(entry?.path());
+    }
+    Ok(out)
+}
+
+/// The documents that EVENTS (in the stream's order) and LIVE name, and those of each event. FROM says where an event that
+/// writes text of a document wrote it from.
 fn named(
     events: &[Event],
     live: BTreeMap<PathBuf, DocId>,
-    person: impl Fn(skra::WriterId) -> bool,
+    mut from: impl FnMut(&Event, DocId) -> Vec<Source>,
 ) -> (BTreeMap<DocId, Doc>, BTreeMap<EventId, BTreeSet<DocId>>) {
     let mut docs: BTreeMap<DocId, Doc> = BTreeMap::new();
     let mut of: BTreeMap<EventId, BTreeSet<DocId>> = BTreeMap::new();
     for ev in events {
+        if let Op::Create { doc, .. } | Op::Insert { doc, .. } = &ev.op {
+            let wrote = from(ev, *doc);
+            docs.entry(*doc).or_default().from.extend(wrote);
+        }
         let mine = match &ev.op {
             Op::Create { doc, path, .. } => {
-                let d = docs.entry(*doc).or_default();
-                d.paths.insert(path.clone());
-                d.made
-                    .get_or_insert_with(|| (path.clone(), person(ev.id.writer)));
+                docs.entry(*doc).or_default().named(path);
                 BTreeSet::from([*doc])
             }
             // each document that ever had the path: too many is safe here, too few is not
@@ -100,7 +216,7 @@ fn named(
                     .map(|(id, _)| *id)
                     .collect();
                 for id in &had {
-                    docs.entry(*id).or_default().paths.insert(to.clone());
+                    docs.entry(*id).or_default().named(to);
                 }
                 had
             }
@@ -119,9 +235,19 @@ fn named(
         of.insert(ev.id, mine);
     }
     for (path, doc) in live {
-        docs.entry(doc).or_default().paths.insert(path);
+        docs.entry(doc).or_default().named(&path);
     }
     (docs, of)
+}
+
+impl Doc {
+    /// It has the name PATH. The base of a file in an overlay has the text of that file, so it has its name too.
+    fn named(&mut self, path: &Path) {
+        if let Ok(file) = path.strip_prefix(crate::overlay::BASE_DIR) {
+            self.paths.insert(file.to_path_buf());
+        }
+        self.paths.insert(path.to_path_buf());
+    }
 }
 
 /// What the deny list keeps from the agent in one stream.
@@ -143,12 +269,14 @@ impl Kept {
         self.docs.get(&doc).map_or(Ok(()), |why| Err(refusal(why)))
     }
 
-    /// An error when the path that the call names, or the document DOC at it, is kept out.
+    /// An error when the document DOC at the path that the call names is kept out (the path is one of its names); with no
+    /// document there, when the path is.
     pub(super) fn refuse_path(&self, doc: Option<DocId>) -> Result<(), Error> {
-        if let Some(why) = &self.path {
-            return Err(refusal(why));
+        match (doc, &self.path) {
+            (Some(doc), _) => self.refuse(doc),
+            (None, Some(why)) => Err(refusal(why)),
+            (None, None) => Ok(()),
         }
-        doc.map_or(Ok(()), |doc| self.refuse(doc))
     }
 
     /// For the scope of a page: a cursor counts the rows that were left, so it ends when others are left out.
@@ -175,26 +303,32 @@ pub(super) async fn judge(
     path: Option<&str>,
 ) -> Result<Kept, Error> {
     let roots = roots_of(f, svc, c, names).await;
+    let folders = folders_of(f, svc, names, &roots).await;
     let mut kept = Kept::default();
     let mut asked: Vec<(Option<DocId>, PathBuf)> = Vec::new();
-    let mut ask = |doc, path: &Path| asked.extend(roots.iter().map(|r| (doc, r.join(path))));
     for (id, doc) in &names.docs {
-        let explained = match &doc.made {
-            Some((at, true)) => roots.iter().any(|r| doc_id_of(&r.join(at)) == *id),
-            Some((_, false)) => !roots.is_empty(),
-            None => false,
-        };
-        if explained {
-            doc.paths.iter().for_each(|p| ask(Some(*id), p));
-        } else {
-            kept.docs.insert(*id, UNEXPLAINED.to_owned());
+        // a document that nobody wrote text in has no folder either
+        let known: Option<BTreeSet<&PathBuf>> = doc.from.iter().map(|w| folders.get(w)).collect();
+        match known.filter(|folders| !folders.is_empty()) {
+            Some(folders) => {
+                let at = |root: &&PathBuf| {
+                    doc.paths
+                        .iter()
+                        .map(|p| (Some(*id), root.join(p)))
+                        .collect::<Vec<_>>()
+                };
+                asked.extend(folders.iter().flat_map(at));
+            }
+            None => {
+                kept.docs.insert(*id, UNEXPLAINED.to_owned());
+            }
         }
     }
     if let Some(path) = path {
         if roots.is_empty() {
             kept.path = Some(UNEXPLAINED.to_owned());
         }
-        ask(None, Path::new(path));
+        asked.extend(roots.iter().map(|root| (None, root.join(path))));
     }
     let (of, paths): (Vec<_>, Vec<_>) = asked.into_iter().unzip();
     let whys = f
@@ -213,28 +347,62 @@ pub(super) async fn judge(
     Ok(kept)
 }
 
-const UNEXPLAINED: &str = "the hub does not know which project this file of the stream is in, so it cannot ask the deny-list \
-                           about it: its text is not shown to an agent. It knows after the user opens the project in the \
-                           editor";
+const UNEXPLAINED: &str = "the hub does not know which project each part of this file of the stream came from, so it cannot \
+                           ask the deny-list about it: its text is not shown to an agent. Read the file in the checkout";
 
-/// The folders that the files of the stream NAMES can be in, as far as they are known.
+/// The folder of each writer of NAMES that is known now. ROOTS are folders of the stream that are known already.
+async fn folders_of(
+    f: &dyn Host,
+    svc: &Service,
+    names: &Names,
+    roots: &BTreeSet<PathBuf>,
+) -> BTreeMap<Source, PathBuf> {
+    let mut out = BTreeMap::new();
+    let writers: BTreeSet<&Source> = names.docs.values().flat_map(|d| &d.from).collect();
+    for from in writers {
+        let folder = match from {
+            Source::Folder(folder) => Some(folder.clone()),
+            Source::Journals(journals) => svc
+                .opened()
+                .into_iter()
+                .chain(roots.iter().cloned())
+                .find(|root| svc.journal_dir(root) == *journals),
+            // the text that a stream's own worktree got from the stream says nothing of the file that it is of
+            Source::Session(sid) => checkout_of(f, sid)
+                .await
+                .filter(|root| !svc.is_stream_worktree(root)),
+            Source::Unknown => None,
+        };
+        out.extend(folder.map(|folder| (from.clone(), folder)));
+    }
+    out
+}
+
+/// The top folder of the checkout that session SID works in.
+async fn checkout_of(f: &dyn Host, sid: &str) -> Option<PathBuf> {
+    let own = f
+        .agents()
+        .worktree(sid)
+        .or_else(|| f.outside().get(sid).map(|a| a.root))?;
+    let top = f.tools().git().get(&own).await.top.map(PathBuf::from);
+    Some(top.unwrap_or(own))
+}
+
+/// The folders where a path that the call names can be, as far as they are known.
 async fn roots_of(f: &dyn Host, svc: &Service, c: &Caller, names: &Names) -> BTreeSet<PathBuf> {
     let mut roots: BTreeSet<PathBuf> = names.worktrees.iter().cloned().collect();
     let Some(branch) = &names.branch else {
         return roots;
     };
     roots.extend(svc.opened_on(branch));
-    let own = c.sid.as_deref().and_then(|sid| {
-        f.agents()
-            .worktree(sid)
-            .or_else(|| f.outside().get(sid).map(|a| a.root))
-    });
-    if let Some(own) = own {
-        let top = f.tools().git().get(&own).await.top.map(PathBuf::from);
-        let own = top.unwrap_or(own);
-        if svc.branch_at(&own).await.as_ref() == Some(branch) {
-            roots.insert(own);
-        }
+    let own = match c.sid.as_deref() {
+        Some(sid) => checkout_of(f, sid).await,
+        None => None,
+    };
+    if let Some(own) = own
+        && svc.branch_at(&own).await.as_ref() == Some(branch)
+    {
+        roots.insert(own);
     }
     roots
 }

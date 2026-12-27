@@ -48,11 +48,10 @@ fn a_renamed_document_keeps_each_name_that_it_had() {
     };
     let evs = events(vec![create(A, "old.txt"), create(B, "b.txt"), rename]);
     let live = BTreeMap::from([("new.txt".into(), A), ("b.txt".into(), B)]);
-    let (docs, of) = named(&evs, live, |_| true);
+    let (docs, of) = named(&evs, live, |_, _| vec![Source::Unknown]);
     let paths = |doc| docs[&doc].paths.iter().collect::<Vec<_>>();
     assert_eq!(paths(A), [Path::new("new.txt"), Path::new("old.txt")]);
     assert_eq!(paths(B), [Path::new("b.txt")]);
-    assert_eq!(docs[&A].made, Some(("old.txt".into(), true)));
     assert_eq!(of[&id(3)], BTreeSet::from([A]));
 }
 
@@ -77,17 +76,66 @@ fn an_event_about_another_event_is_of_its_document() {
         resolve,
         redact,
     ]);
-    let (_, of) = named(&evs, BTreeMap::new(), |_| true);
+    let (_, of) = named(&evs, BTreeMap::new(), |_, _| vec![Source::Unknown]);
     for seq in 1..=5 {
         assert_eq!(of[&id(seq)], BTreeSet::from([A]), "event {seq}");
     }
 }
 
-/// Pattern D. A document whose making is not in the events has no known folder, so nothing says that it may be shown.
+/// Pattern D. Catches: the folder of one writer taken for the text of another one in the same document.
 #[test]
-fn a_document_with_no_begin_says_so() {
+fn each_writer_of_a_text_is_named_with_its_document() {
+    let evs = events(vec![
+        create(A, "a.txt"),
+        insert(A),
+        create(B, "b.txt"),
+        insert(A),
+    ]);
+    let at = |ev: &Event, _| vec![Source::Folder(format!("/p{}", ev.id.seq).into())];
+    let (docs, _) = named(&evs, BTreeMap::new(), at);
+    let folders = |ns: &[u64]| {
+        ns.iter()
+            .map(|n| Source::Folder(format!("/p{n}").into()))
+            .collect()
+    };
+    assert_eq!(docs[&A].from, folders(&[1, 2, 4]));
+    assert_eq!(docs[&B].from, folders(&[3]));
+}
+
+/// Pattern D. A document that no event wrote text of has no source, so nothing says that it may be shown.
+#[test]
+fn a_document_with_no_begin_has_no_source() {
     let live = BTreeMap::from([("a.txt".into(), A)]);
-    let (docs, _) = named(&events(vec![insert(A)]), live, |_| true);
-    assert_eq!(docs[&A].made, None);
+    let (docs, _) = named(&[], live, |_, _| vec![Source::Unknown]);
+    assert_eq!(docs[&A].from, BTreeSet::new());
     assert_eq!(docs[&A].paths, BTreeSet::from(["a.txt".into()]));
+}
+
+/// Pattern D. What each kind of writer says of its folder. Catches: a writer with no folder that passes as one with a folder.
+#[test]
+fn only_a_session_and_a_tool_with_a_folder_name_a_source() {
+    let of = |kind, name: &str, machine: &str| {
+        from_spec(Some(WriterSpec {
+            kind,
+            name: name.into(),
+            machine: machine.into(),
+        }))
+    };
+    let folder = Some(Source::Folder("/p".into()));
+    assert_eq!(of(WriterKind::Outside, "outside:disk", "/p"), folder);
+    assert_eq!(
+        of(WriterKind::Outside, "outside:disk", "local"),
+        Some(Source::Unknown)
+    );
+    assert_eq!(
+        of(WriterKind::Agent, "a1", "hub"),
+        Some(Source::Session("a1".into()))
+    );
+    assert_eq!(of(WriterKind::Person, "user", "hub"), Some(Source::Unknown));
+    assert_eq!(
+        of(WriterKind::Git, "git:abc", "local"),
+        Some(Source::Unknown)
+    );
+    assert_eq!(of(WriterKind::Hub, "hub", "hub"), None);
+    assert_eq!(from_spec(None), Some(Source::Unknown));
 }

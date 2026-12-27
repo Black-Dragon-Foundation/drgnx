@@ -204,9 +204,12 @@ impl Service {
         p: StreamRef,
         named: bool,
     ) -> villa::Result<(Status, Option<Names>)> {
+        let journals = self.journals();
         self.call(move |b, st| {
             let s = StreamId(p.stream);
-            let names = named.then(|| Names::read(b, st, s)).transpose()?;
+            let names = named
+                .then(|| Names::read(b, st, s, &journals))
+                .transpose()?;
             let stream = view(st, s)?;
             let version = st.version()?;
             let mut writers = BTreeSet::new();
@@ -276,11 +279,13 @@ impl Service {
         p: EventsParams,
         named: bool,
     ) -> villa::Result<(Vec<Event>, Vec<String>, Option<Names>)> {
-        let from = version_of(&p.from)?;
+        let (from, journals) = (version_of(&p.from)?, self.journals());
         self.call(move |b, st| {
             let s = StreamId(p.stream);
             st.stream(s)?;
-            let names = named.then(|| Names::read(b, st, s)).transpose()?;
+            let names = named
+                .then(|| Names::read(b, st, s, &journals))
+                .transpose()?;
             let events = st.events(b, s, p.doc.map(DocId), &from)?;
             Ok((events, ids_of(&st.stream_version(b, s)?), names))
         })
@@ -294,10 +299,13 @@ impl Service {
         p: TextParams,
         named: bool,
     ) -> villa::Result<(Text, Option<DocId>, Option<Names>)> {
+        let journals = self.journals();
         self.call(move |b, st| {
             let s = StreamId(p.stream);
             st.stream(s)?;
-            let names = named.then(|| Names::read(b, st, s)).transpose()?;
+            let names = named
+                .then(|| Names::read(b, st, s, &journals))
+                .transpose()?;
             let at = Path::new(&p.path);
             let doc = st.paths(b, s)?.get(at).copied();
             let text = st
@@ -316,9 +324,10 @@ impl Service {
 
     /// The document at PATH of the stream, and the names of the stream's documents for the deny list.
     async fn names_at(&self, stream: u64, path: String) -> villa::Result<(Option<DocId>, Names)> {
+        let journals = self.journals();
         self.call(move |b, st| {
             let s = StreamId(stream);
-            let names = Names::read(b, st, s)?;
+            let names = Names::read(b, st, s, &journals)?;
             let doc = st.paths(b, s)?.get(Path::new(&path)).copied();
             Ok((doc, names))
         })
@@ -425,7 +434,7 @@ impl Service {
                     let w = st.writer(WriterSpec {
                         kind: WriterKind::Person,
                         name: "user".into(),
-                        machine: "editor".into(),
+                        machine: door::EDITOR.into(),
                     })?;
                     // a file the trunk has already is its document (a tool made it); any other is the editor's own id
                     let (stream, known) = match &branch {
@@ -550,7 +559,7 @@ fn writer_of_actor(st: &mut Store, actor: &str) -> villa::Result<WriterId> {
         return st.writer(WriterSpec {
             kind: WriterKind::Person,
             name: "user".into(),
-            machine: "editor".into(),
+            machine: door::EDITOR.into(),
         });
     }
     super::edit::agent_writer(
