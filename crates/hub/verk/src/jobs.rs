@@ -55,7 +55,7 @@ pub struct JobStart;
 impl CoordTool for JobStart {
     type Args = JobStartParams;
     const NAME: &'static str = "job_start";
-    const DESCRIPTION: &'static str = "Start a job (build, tests, a loop; kind container for an allowed image) in your worktree; answers its id. Mark a long build or a whole suite heavy (it may run on another machine), background work background. End your turn then: you are woken with the result.";
+    const DESCRIPTION: &'static str = "Start a job (build, tests, a loop; kind container: an allowed image) in your worktree; answers its id. Mark a long build or suite heavy (may run elsewhere), background work background. Then end your turn: you are woken with the result.";
 
     fn run<'a>(
         &'a self,

@@ -155,10 +155,11 @@ impl Source for Fake {
         keys: &'a [[u8; 32]],
         gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
-        saman::lock(&self.lookups).push((kind, keys.len()));
-        self.requested();
         Box::pin(async move {
+            // as a source on a wire: only what the gate let go is a request
             let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
+            saman::lock(&self.lookups).push((kind, keys.len()));
+            self.requested();
             if !self.up.load(Ordering::SeqCst) {
                 return Err(EmbedError(format!("{} is down", self.id)));
             }
@@ -181,14 +182,14 @@ impl Source for Fake {
         _overriding: bool,
         gate: &'a Gate,
     ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
-        saman::lock(&self.embeds).push(items.iter().map(|(_, _, t)| t.clone()).collect());
-        self.requested();
         let up = self.up.load(Ordering::SeqCst);
         let poisoned = items
             .iter()
             .any(|(_, _, t)| self.poison.as_ref() == Some(t));
         Box::pin(async move {
             let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
+            saman::lock(&self.embeds).push(items.iter().map(|(_, _, t)| t.clone()).collect());
+            self.requested();
             if !up {
                 return Err(EmbedError(format!("{} is down", self.id)));
             }

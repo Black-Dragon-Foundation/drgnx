@@ -42,11 +42,13 @@ impl Fx {
         fx
     }
 
-    /// [`Fx::open`] with the user's lists: a text that names files can be judged, so a session takes it.
-    pub async fn open_with_lists() -> Fx {
-        let fx = crate::clock::blocking(|b| {
+    /// [`Fx::open`] with the graph store, so the hub has a deny list to ask; ROUTE, a line of the settings file beside
+    /// the mock profiles.
+    pub async fn open_with_graph(route: &'static str) -> Fx {
+        let fx = crate::clock::blocking(move |b| {
             let fx = Fx::at(b, tempfile::tempdir().unwrap(), true);
-            fx.write_settings(b, None);
+            let (file, text) = settings(b, fx.dir.path(), None);
+            settings_file(b, &file, format!("{text}{route}\n"));
             fx
         })
         .await

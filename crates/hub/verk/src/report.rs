@@ -530,7 +530,7 @@ struct Hello;
 impl CoordTool for Hello {
     type Args = HelloArgs;
     const NAME: &'static str = "hello";
-    const DESCRIPTION: &'static str = "Say who you are and where you work, first: answers your identity (from your process: never an argument) and the decision log's version.  The cwd must be inside the folder you started this server in.";
+    const DESCRIPTION: &'static str = "Say first who you are and where you work: answers your identity (from your process, never an argument) and the decision log's version. The cwd must be inside the folder this server started in.";
 
     fn run<'a>(
         &'a self,

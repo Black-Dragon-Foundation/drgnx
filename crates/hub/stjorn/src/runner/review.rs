@@ -92,6 +92,12 @@ impl PlanHooks {
         }
     }
 
+    /// Whether no work that a pass started is under way.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn idle(&self) -> bool {
+        self.st().working.is_empty()
+    }
+
     fn busy(&self, key: &str) -> bool {
         self.st().working.contains(key)
     }
@@ -1809,7 +1815,12 @@ async fn held_clash(
     why: &str,
     asks: Option<&str>,
 ) -> Result<(), Error> {
-    if let Some(asks) = asks.map(str::to_owned) {
+    // the pass comes every 2 s: what the card says already is not written again
+    let said = c.data.as_ref().and_then(|d| d.get("asks"));
+    if let Some(asks) = asks
+        && said.and_then(Value::as_str) != Some(asks)
+    {
+        let asks = asks.to_owned();
         patch_card(front, c.id, move |m| {
             m.insert("asks".into(), json!(asks));
         })

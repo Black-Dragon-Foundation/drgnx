@@ -403,7 +403,17 @@ pub fn diff_now(
         &repo,
         None,
         None,
-        &["diff-tree", "-p", "-r", "--no-renames", from_tree, &tree],
+        // a path with other than ASCII letters is written as it is: who reads the headers must know the file
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff-tree",
+            "-p",
+            "-r",
+            "--no-renames",
+            from_tree,
+            &tree,
+        ],
     )?;
     Ok(String::from_utf8_lossy(&out).into_owned())
 }

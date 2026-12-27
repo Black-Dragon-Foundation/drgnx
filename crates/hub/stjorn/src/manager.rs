@@ -366,6 +366,16 @@ fn looked(f: &dyn Host, sid: &str, look: Look) {
     }
 }
 
+/// The text of manager SID's digest, marked as looked at only with MARK: what a test asks to see the two apart.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn digest_seen(f: &dyn Host, sid: &str, mark: bool) -> String {
+    let (text, _, look) = digest_for(f, sid, sid, None).await;
+    if mark && let Some(look) = look {
+        looked(f, sid, look);
+    }
+    text
+}
+
 /// [`digest_now`] for the manager KEY whose own writes carry SKIP in their session (a binding's key is its id, its writes
 /// are its process's `ext:` id).
 async fn digest_for(
@@ -1530,7 +1540,17 @@ async fn agent_start(
             Some(out) => {
                 annall::done(f.agents().prompt(&wsid, out, Origin::Hub), "manager");
             }
-            None => crate::cleared::held_card(f, &wsid).await,
+            // a worker with no prompt would wait for ever, and its manager for it
+            None => {
+                crate::cleared::held_card(f, &wsid).await;
+                annall::done(f.agents().kill(&wsid).await, "manager");
+                f.manager().st().trees.remove(&wsid);
+                forget_delegation(f, &wsid).await;
+                return Err(villa::Error::refused(
+                    "the worker did not start on its task: the user's deny list keeps something of it from agents, or \
+                     it cannot be asked",
+                ));
+            }
         }
     }
     Ok(json!({"id": wsid, "branch": tree.branch, "cwd": tree.path}).to_string())

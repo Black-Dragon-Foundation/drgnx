@@ -182,7 +182,7 @@ pub(crate) async fn base_repo(fx: &Fx) -> PathBuf {
 
 impl Live {
     pub(crate) async fn new() -> Live {
-        let fx = Fx::open_with_lists().await;
+        let fx = Fx::open_with_graph("").await;
         fx.front
             .in_process_jobs
             .store(true, std::sync::atomic::Ordering::Relaxed);
