@@ -55,10 +55,15 @@ fn the_places_that_make_an_unjudged_text_are_known() {
                 continue;
             }
             let text = eitri::fs::read_to_string(b, &file).expect("a source file");
-            let made = ["Out::fixed(", "Out::relayed(", "Out::user("]
-                .iter()
-                .map(|way| text.matches(way).count())
-                .sum::<usize>();
+            let made = [
+                "Out::fixed(",
+                "Out::relayed(",
+                "Out::user(",
+                "Out::with_facts(",
+            ]
+            .iter()
+            .map(|way| text.matches(way).count())
+            .sum::<usize>();
             if made > 0 {
                 found.insert(at.to_string_lossy().into_owned(), made);
             }

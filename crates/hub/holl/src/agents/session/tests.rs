@@ -557,3 +557,37 @@ fn a_held_clash_waits_on_its_card_until_the_list_is_right() {
         fx.front.end_now().await;
     })
 }
+
+/// A digest that did not go out is made again: its changes count as seen only when it is marked.
+#[test]
+fn a_digest_that_is_not_marked_says_the_same_again() {
+    saman::block_on_current(async move {
+        let fx = super::attach_tests::Fx::open_with_graph("").await;
+        let host: std::sync::Arc<dyn stjorn::host::Host> = fx.front.clone();
+        let digest = |mark| stjorn::manager::digest_seen(&*host, "m1", mark);
+        // the first look of a manager starts from now
+        assert_eq!(digest(true).await, "");
+        fx.front
+            .writer
+            .write(&crate::runner::user(), "coord/card-create", |tx| {
+                norn::write::cards::card_create(
+                    tx,
+                    norn::write::cards::NewCard {
+                        job: None,
+                        task: None,
+                        kind: Some("agent".into()),
+                        title: Some("t".into()),
+                        data: None,
+                    },
+                    1.0,
+                )
+            })
+            .await
+            .unwrap();
+        let first = digest(false).await;
+        assert!(first.contains(": agent (open)"), "{first}");
+        assert_eq!(digest(true).await, first);
+        assert_eq!(digest(false).await, "");
+        fx.front.end_now().await;
+    })
+}
