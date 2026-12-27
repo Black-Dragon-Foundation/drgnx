@@ -161,7 +161,7 @@ pub(super) fn plan(
         return Err(bad(format!("{path}: no such file")));
     };
     File::new(path, &text, checkout).definition(&signature.def.lines, seen)?;
-    let (line, name) = def_line(
+    let (line, name, end) = def_line(
         b,
         set,
         &text,
@@ -169,7 +169,7 @@ pub(super) fn plan(
         signature.name.as_deref(),
         checkout,
     )?;
-    let (def, col) = def_at(b, set, path, &text, line, name.as_deref())?;
+    let (def, col) = def_at(b, set, path, &text, line, name.as_deref(), end)?;
     let (_, receiver) = rewrite_params(b, set, path, &text, (line, col), &signature.edits)?;
 
     let mut texts: BTreeMap<String, String> = BTreeMap::from([(path.clone(), text)]);

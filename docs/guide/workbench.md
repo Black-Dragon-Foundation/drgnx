@@ -123,10 +123,12 @@ that drgnx runs): commit or discard first.
   `to` is the new name. The answer shows each changed line before and after (at most 30).
   - `def`, also of `signature` and `move`, is the handle that `code` `symbols` or `outline` gave for the definition
     (`H:src/a.rs#name:12-30@…`), or `path:line@hash` of the line with its name. A handle whose lines are the
-    definition's own takes that definition; where one line holds two, its `#name` says which. Any other handle (a
-    `search` hit, a range that `read` gave) is taken only when its lines hold the name of one definition: the `#name`
-    of a `search` hit is the first definition of its piece of the file alone. Else the refusal names the definitions in
-    those lines, each as a `def` that the op takes. A `path:line` or `path:A-B` with no hash is the user's only.
+    definition's own takes that definition; where one line holds two, its `#name` and its last line say which. Any other
+    handle (a `search` hit, a range that `read` gave) is taken only when its lines hold the name of one definition and
+    its `#name`, if it has one, is that name: the `#name` of a `search` hit is the first definition of its piece of the
+    file alone. The lines of an `impl` or `extern` block, with no `#name`, take nothing in it. Else the refusal names
+    the definitions in those lines, each as a `def` that the op takes. A `path:line` or `path:A-B` with no hash is the
+    user's only.
     `op=help` says these forms.
   - A use is changed only when the text itself decides it: an import, a path (`module::name`, `Type::name`), a bare use
     in the definition's file or in a file that imports it, and `self.name()` or `Self::name` in an `impl` of the type in

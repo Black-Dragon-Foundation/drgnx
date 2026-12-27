@@ -42,7 +42,8 @@ const FORMS: &[(&str, &[&str], &str)] = &[
         &["rename", "signature", "move"],
         "def: the handle that code op=symbols or op=outline gave for the definition (H:src/a.rs#name:12-30@…), or \
          path:line@hash of the line with its name (src/a.rs:12@1a2b3c); a handle of op=search is taken when its lines \
-         hold one definition. include, skip: path:line@hash, as a refusal lists them.",
+         hold one definition and its #name, if it has one, is that definition. include, skip: path:line@hash, as a \
+         refusal lists them.",
     ),
     (
         "change",

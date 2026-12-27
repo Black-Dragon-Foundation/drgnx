@@ -920,15 +920,97 @@ static REDIRECT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:>>?|\btee(?:\s+-a)?)\s*([^\s;&|<>]+)").expect("a fixed pattern")
 });
 
+/// CMD without its heredoc bodies and comments, twice: as written, and with each quoted or escaped byte as `_`. A
+/// redirect is a word of the shell, so a body, a quoted text or a comment only shows one. `$(` in double quotes is
+/// shell again.
+fn shell_code(cmd: &str) -> (String, String) {
+    let (mut code, mut mask) = (String::new(), String::new());
+    // the quote that is open, and the one around each open `(`
+    let mut quote = None;
+    let mut around: Vec<Option<char>> = Vec::new();
+    let mut bodies: Vec<String> = Vec::new();
+    let mut word_start = true;
+    let mut rest = cmd;
+    while let Some(c) = rest.chars().next() {
+        let mut take = c.len_utf8();
+        let mut hidden = quote.is_some();
+        let mut ends_word = false;
+        match (quote, c) {
+            (None, '#') if word_start => {
+                rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+                continue;
+            }
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                hidden = true;
+            }
+            (Some(q), _) if c == q => quote = None,
+            (None | Some('"'), '\\') => {
+                take += rest[take..].chars().next().map_or(0, char::len_utf8);
+                hidden = true;
+            }
+            (Some('"'), '$') if rest.starts_with("$(") => {
+                around.push(quote.take());
+                take = 2;
+                hidden = false;
+                ends_word = true;
+            }
+            (None, '(') => {
+                around.push(None);
+                ends_word = true;
+            }
+            (None, ')') => {
+                quote = around.pop().flatten();
+                ends_word = true;
+            }
+            (None, '<') if rest.starts_with("<<<") => take = 3,
+            (None, '<') if rest.starts_with("<<") => {
+                let line = rest.lines().next().unwrap_or_default();
+                // the shift of `$((1<<2))` opens no heredoc
+                bodies.extend(
+                    super::shell::heredoc_delimiter(line)
+                        .filter(|d| !d.starts_with(|c: char| c.is_ascii_digit())),
+                );
+                take = 2;
+            }
+            (None, ' ' | '\t' | '\n' | ';' | '&' | '|') => ends_word = true,
+            _ => {}
+        }
+        let (now, after) = rest.split_at(take);
+        code.push_str(now);
+        if hidden {
+            mask.extend(std::iter::repeat_n('_', now.len()));
+        } else {
+            mask.push_str(now);
+        }
+        word_start = ends_word;
+        rest = after;
+        if c == '\n' && quote.is_none() {
+            for delim in bodies.drain(..) {
+                while !rest.is_empty() {
+                    let end = rest.find('\n').map_or(rest.len(), |at| at + 1);
+                    let (line, after) = rest.split_at(end);
+                    rest = after;
+                    if line.trim() == delim {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    (code, mask)
+}
+
 /// The served files that a heredoc is written into.
 fn heredoc_writes(cmd: &str, cwd: &str, cx: &Context) -> Vec<String> {
     if !cmd.contains("<<") {
         return Vec::new();
     }
+    let (code, mask) = shell_code(cmd);
     REDIRECT
-        .captures_iter(cmd)
+        .captures_iter(&mask)
         .filter_map(|m| {
-            let p = m[1].trim_matches(|c| c == '"' || c == '\'');
+            let p = code[m.get(1)?.range()].trim_matches(|c| c == '"' || c == '\'');
             if p.starts_with("/dev/") || p.starts_with('&') || unknown(p) {
                 return None;
             }

@@ -7,7 +7,7 @@ use hefill::apply::Change;
 use hefill::ledger::Sent;
 use hrafn::chunk::ParserSet;
 use hrafn::resolve::{
-    AmbiguousWhy, DefRef, Defined, ResolveView, Site, binds, def_at, defs_in, uses_of,
+    AmbiguousWhy, DefRef, Defined, ResolveView, Site, binds, def_at, defs_in, is_block, uses_of,
 };
 use serde_json::Value;
 
@@ -101,10 +101,11 @@ pub(super) fn def_arg(v: &Value) -> villa::Result<(Place, Option<String>)> {
     Ok((place, Handle::parse(s).and_then(|h| h.symbol)))
 }
 
-/// The line of the name of the definition that DEF names in TEXT, and its name where it is known. A place whose lines
-/// are a definition's own (the handle of `symbols` or `outline`) names that one, of the name NAME when the handle holds
-/// one. Any other place names the only definition whose name is in its lines: the `#name` of a `search` hit is the first
-/// symbol of its chunk alone, so it chooses none of several.
+/// The line of the name of the definition that DEF names in TEXT, and its name and last line where they are known. A
+/// place whose lines are a definition's own (the handle of `symbols` or `outline`) names that one, of the name NAME when
+/// the handle holds one. Any other place names the only definition whose name is in its lines: the `#name` of a `search`
+/// hit is the first symbol of its chunk alone, so it chooses none of several. The lines of an `impl` block, with no
+/// name, name nothing in it.
 pub(super) fn def_line(
     b: &saman::Blocking,
     set: &ParserSet,
@@ -112,28 +113,31 @@ pub(super) fn def_line(
     def: &Place,
     name: Option<&str>,
     checkout: &Checkout,
-) -> villa::Result<(u32, Option<String>)> {
+) -> villa::Result<(u32, Option<String>, Option<u32>)> {
     let path = &def.path;
     let Lines::Range { start, end, .. } = def.lines else {
-        return Ok((line_of(def)?, None));
+        return Ok((line_of(def)?, None, None));
     };
     // `Type::method` and `Type.method` name the method
     let name = name.map(|n| n.rsplit([':', '.']).next().unwrap_or(n));
     let named = |d: &Defined| name.is_none_or(|name| name == d.name);
     let found = defs_in(b, set, path, text, start, end)?;
-    let chosen = |d: &Defined| -> villa::Result<(u32, Option<String>)> {
-        Ok((d.line, Some(d.name.clone())))
+    let chosen = |d: &Defined| -> villa::Result<(u32, Option<String>, Option<u32>)> {
+        Ok((d.line, Some(d.name.clone()), Some(d.end)))
     };
+    // one line with no name is a line, not a definition's own lines
+    let handle = name.is_some() || start != end;
     let mut own = found
         .iter()
-        .filter(|d| (d.start, d.end) == (start, end) && named(d));
+        .filter(|d| handle && (d.start, d.end) == (start, end) && named(d));
     if let (Some(d), None) = (own.next(), own.next()) {
         return chosen(d);
     }
+    let block = name.is_none() && start != end && is_block(set, text, start, end);
     match found.as_slice() {
-        [d] if named(d) => chosen(d),
+        [d] if named(d) && !block => chosen(d),
         // one line with no definition that is taken: `def_at` says why
-        [] if start == end => Ok((start, name.map(str::to_owned))),
+        [] if start == end => Ok((start, name.map(str::to_owned), None)),
         [] => Err(bad(format!(
             "args: `def`: {path}:{start}-{end}: no definition that this op takes has its name in these lines. Pass the \
              handle that code op=symbols gives for the definition, or path:line@hash of the line with its name"
@@ -220,8 +224,8 @@ pub(super) fn find(
     };
     // the place proves itself as a place of `replace` does: its hash, or what the session read
     File::new(path, &text, checkout).definition(&rename.def.lines, seen)?;
-    let (line, name) = def_line(b, set, &text, &rename.def, rename.name.as_deref(), checkout)?;
-    let (def, col) = def_at(b, set, path, &text, line, name.as_deref())?;
+    let (line, name, end) = def_line(b, set, &text, &rename.def, rename.name.as_deref(), checkout)?;
+    let (def, col) = def_at(b, set, path, &text, line, name.as_deref(), end)?;
     if def.name == rename.to {
         return Err(bad("the definition has this name"));
     }

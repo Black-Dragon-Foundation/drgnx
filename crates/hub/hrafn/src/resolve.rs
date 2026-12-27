@@ -456,8 +456,22 @@ pub fn defs_in(
     Ok(found)
 }
 
-/// The definition whose name begins on LINE of TEXT, the file PATH, and the column of the name; NAME says which one of
-/// several on the line.
+/// Whether the lines START to END of TEXT are those of an `impl` or `extern` block. [`def_at`] takes no such block, and
+/// the definitions in it are not what its lines name.
+pub fn is_block(set: &ParserSet, text: &str, start: u32, end: u32) -> bool {
+    let mut found = false;
+    if let Some(p) = Parsed::of(set, text) {
+        walk(p.tree.root_node(), &mut |n| {
+            found |= matches!(n.kind(), "impl_item" | "foreign_mod_item")
+                && spot(n).0 == start
+                && n.end_position().row as u32 + 1 == end;
+        });
+    }
+    found
+}
+
+/// The definition whose name begins on LINE of TEXT, the file PATH, and the column of the name; NAME and END (its last
+/// line) say which one of several on the line, else the outer one.
 pub fn def_at(
     _b: &saman::Blocking,
     set: &ParserSet,
@@ -465,6 +479,7 @@ pub fn def_at(
     text: &str,
     line: u32,
     wanted: Option<&str>,
+    end: Option<u32>,
 ) -> villa::Result<(DefRef, u32)> {
     let refuse = |why: &str| Err(villa::Error::invalid(format!("{path}:{line}: {why}")));
     let p = match rust(set, path, text) {
@@ -478,6 +493,7 @@ pub fn def_at(
             && let Some(name) = n.child_by_field_name("name")
             && spot(name).0 == line
             && wanted.is_none_or(|w| p.src(name) == w)
+            && end.is_none_or(|end| n.end_position().row as u32 + 1 == end)
         {
             found = Some((n, name));
         }
