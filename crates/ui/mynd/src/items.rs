@@ -39,6 +39,8 @@ pub(crate) struct Emit<'a> {
     pub into: Option<usize>,
     /// The documents' text, which the view blocks draw (and record what they drew in).
     pub text: &'a mut crate::view::Texts,
+    /// What the input method still composes, by field: shown, never in the field's value.
+    pub preedit: &'a std::collections::HashMap<BlockId, String>,
     /// What the frame read for each view block: its focus, its blink, its decorations.
     pub views: &'a std::collections::HashMap<BlockId, crate::view::ViewIn>,
     /// The canvas shape being dragged, drawn again on a layer of its own.
@@ -624,8 +626,22 @@ impl Emit<'_> {
                     });
                 }
                 let pad = Lp(PAD / 2.0).to_px(s).0;
+                // the value, and after it the text that the input method still composes
+                let preedit = self.preedit.get(&b);
+                let shown = preedit.map_or_else(
+                    || std::borrow::Cow::Borrowed(text),
+                    |p| std::borrow::Cow::Owned(format!("{text}{p}")),
+                );
+                let wide = |me: &mut Self, words: &str| {
+                    if words.is_empty() {
+                        return 0;
+                    }
+                    me.cache
+                        .get(b2, me.fonts, TextRole::Ui, words, None, me.scale)
+                        .width()
+                };
                 match n.mods.hint.as_deref() {
-                    Some(hint) if text.is_empty() => {
+                    Some(hint) if shown.is_empty() => {
                         let muted = (TextRole::Ui, Token::Muted);
                         self.text(b2, name.item(1), muted, hint, Placed { r, clip }, pad)?;
                     }
@@ -633,26 +649,38 @@ impl Emit<'_> {
                         b2,
                         name.item(1),
                         (TextRole::Ui, Token::Fg),
-                        text,
+                        &shown,
                         Placed { r, clip },
                         pad,
                     )?,
                 }
+                let end = wide(self, &shown);
+                let line = self
+                    .fonts
+                    .metrics(b2, TextRole::Ui, self.scale)
+                    .line_height
+                    .0;
+                // the look's `.pre`: a thin underline in the text's colour, 3 px under the baseline
+                if preedit.is_some() {
+                    let m = self.fonts.metrics(b2, TextRole::Ui, self.scale);
+                    let baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
+                    let from = wide(self, text);
+                    self.push(Prim::Quad {
+                        id: name.item(2),
+                        rect: Rect::new(
+                            Px(r.x + pad + from),
+                            Px(baseline + Lp(3.0).to_px(s).0),
+                            Px(end - from),
+                            Px(hairline(s) as i32),
+                        )
+                        .intersect(&r.intersect(&clip)),
+                        radius: 0.0,
+                        fill: t.colour(Token::Fg).to_argb(),
+                    });
+                }
                 // the caret, after the text: a field's cursor is at its end
                 if focused {
-                    let wide = if text.is_empty() {
-                        0
-                    } else {
-                        self.cache
-                            .get(b2, self.fonts, TextRole::Ui, text, None, self.scale)
-                            .width()
-                    };
-                    let line = self
-                        .fonts
-                        .metrics(b2, TextRole::Ui, self.scale)
-                        .line_height
-                        .0;
-                    let x = (r.x + pad + wide).min(r.x + r.w - hairline(s) as i32);
+                    let x = (r.x + pad + end).min(r.x + r.w - hairline(s) as i32);
                     let caret = Rect::new(
                         Px(x),
                         Px(r.y + (r.h - line) / 2),

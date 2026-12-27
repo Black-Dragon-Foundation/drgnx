@@ -315,7 +315,7 @@ impl App {
 
     /// TEXT (a typed character, or an input method's preedit or commit) for the field that has the focus in window OS.
     /// A preedit shows nowhere in the field's value.
-    fn field_input(&mut self, b: &saman::Blocking, os: u64, text: TextEv) -> Changed {
+    pub(crate) fn field_input(&mut self, b: &saman::Blocking, os: u64, text: TextEv) -> Changed {
         if !self.docs.docs().text_focused(os) {
             return Changed::Nothing;
         }

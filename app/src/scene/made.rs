@@ -316,7 +316,7 @@ fn explorer(app: &mut App, name: &str) {
                 x.listed(dir, Ok((entries, total)));
             }
         }
-        if name == "explorer-filter" {
+        if name == "explorer-filter" || name.starts_with("explorer-composing") {
             // the field shows; the text is typed after the first frame, as the user types it
             x.start_filter();
         }

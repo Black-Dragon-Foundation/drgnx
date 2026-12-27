@@ -87,6 +87,8 @@ also when the focus is in a dock. No group has a ring. The group's model says it
 `active_group` by the one writer of the models, `app/src/models/workbench.rs`).
 The scenes `file-opening-<theme>` show a project's window that opens another one; `start-opening-<theme>` and
 `start-opening-folder-<theme>` show the start page with a recent project, or a folder, on its way.
+The scenes `palette-composing-<theme>` and `explorer-composing-<theme>` show a field with composed text;
+`explorer-dialog-<theme>` shows the notice of a second "Open folder…".
 A scene fails when a part of the chrome could not be built: the picture would leave it out. `file-counts-dark` shows
 errors and warnings in the status bar.
 The `file-closed-<theme>` scenes show the soft mark of a closed folder that holds the active file.
@@ -297,7 +299,8 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   focus's object.
 - **Selection** (`select`, `selection`). A list's selection is an item key, so a resync keeps it. Lists of one
   `.group()` share one. An item that left the list is selected no more.
-- **Fields** (`text_input`). A preedit is kept aside (`preedit(b)`) and never written to the state; a commit appends to
+- **Fields** (`text_input`). A preedit is kept aside (`preedit(b)`), drawn underlined after the value with the caret
+  after it, and never written to the state; a commit appends to
   the state; a surrounding delete removes chars before the cursor (at the field's end).
 - **Meaning** (`meaning(e, tree)`). See [the accessibility standard](standards/accessibility.md).
 

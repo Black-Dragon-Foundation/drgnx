@@ -55,4 +55,5 @@ and `Enter` goes there. A number past the end goes to the last line.
 
 Text from an input method (for Chinese, Japanese, Korean and others) comes into the field that has the focus: the
 palette, quick open and the Explorer's filter. The editor lets the input method compose only while such a field has the
-focus. The field takes the text when the input method commits it; it does not show the text while you compose it.
+focus. While you compose, the field shows the text with a thin underline and the caret after it; it takes the text
+when the input method commits it. The window with the choices belongs to your desktop.
