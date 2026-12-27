@@ -1187,6 +1187,83 @@ fn a_tab_that_moves_says_its_wait_in_the_window_that_has_it(b) {
     gate.release();
     (stub, app, rt)
 }
+
+// Proves: after a rebuild of the tab strip the focus is on the tab it was on, never on another one: a later Enter does
+// what the focused tab does, and nothing when that tab is gone.
+fn the_focus_stays_on_its_tab_when_the_strip_is_built_again(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, a) = started(b, &rt, dir.path(), ("a.txt", b"a\n", false));
+    read_done(b, &rt, &mut app, &a);
+    let (bee, sea) = (a.with_file_name("b.txt"), a.with_file_name("c.txt"));
+    eitri::fs::write(b, &bee, "b\n").unwrap();
+    eitri::fs::write(b, &sea, "c\n").unwrap();
+    for file in [&bee, &sea] {
+        app.pin_file_tab(1, file).unwrap();
+        read_done(b, &rt, &mut app, file);
+    }
+    app.pin_file_tab(1, &a).unwrap();
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    for file in [&a, &bee] {
+        app.pin_file_tab(2, file).unwrap();
+    }
+    common::draw(&mut app, b, 2);
+    let enter = |app: &mut App, b: &saman::Blocking, window: u64| {
+        common::draw(app, b, window);
+        let enter = lykill::KeyCode::Named(lykill::Named::Enter);
+        common::key(app, b, window, lykill::KeyEvent::plain(enter));
+        common::draw(app, b, window);
+        app.window_rows(window)
+    };
+
+    // tab 3 of 3: the click shows it, and the strip is built again
+    click_word(&mut app, b, 1, "c.txt");
+    assert_eq!(enter(&mut app, b, 1), ["c"], "Enter went to another tab");
+
+    // an event that changes a mark of another tab
+    eitri::fs::remove_file(b, &bee).unwrap();
+    rt.drive(stund::timeout(
+        std::time::Duration::from_secs(10),
+        woken(&app),
+    ))
+    .expect("the delete was not heard");
+    app.poll_hub_told(b).unwrap();
+    assert_eq!(enter(&mut app, b, 1), ["c"], "after an event");
+
+    // the other window's tab has its own focus
+    click_word(&mut app, b, 2, "a.txt");
+    assert_eq!(enter(&mut app, b, 2), ["a"], "window 2");
+    click_word(&mut app, b, 1, "c.txt");
+
+    // the dock changes its width
+    app.intent(1, |d, w| {
+        d.resize(w, smidja::Region::Left, 300, smidja::Origin::User)
+    })
+    .unwrap();
+    assert_eq!(enter(&mut app, b, 1), ["c"], "after a resize of the dock");
+
+    // another tab closes
+    app.close_file_tab(1, &a).unwrap();
+    assert_eq!(enter(&mut app, b, 1), ["c"], "after another tab closed");
+
+    // a split: the tab with the focus stays where it is
+    app.split_file_tab(1, &sea).unwrap();
+    let rows = enter(&mut app, b, 1);
+    assert!(rows.iter().all(|r| r == "c"), "after a split: {rows:?}");
+
+    // the focused tab closes: nothing has the focus, and Enter does nothing
+    app.pin_file_tab(2, &bee).unwrap();
+    app.pin_file_tab(2, &sea).unwrap();
+    app.pin_file_tab(2, &a).unwrap();
+    app.pin_file_tab(2, &bee).unwrap();
+    click_word(&mut app, b, 2, "c.txt");
+    app.close_file_tab(2, &sea).unwrap();
+    common::draw(&mut app, b, 2);
+    let shown = app.window_rows(2);
+    assert_eq!(enter(&mut app, b, 2), shown, "Enter went to another tab");
+    (stub, app, rt)
+}
 }
 
 /// The notices on the list, newest first: each one's title and text.
