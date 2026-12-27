@@ -82,6 +82,7 @@ pub use session::turn_core::HoldSource;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use stjorn::cleared::Out;
 
 /// A step as the hub announces it: a closed row of the `step` table (`agent-step` to the editors too).
 pub type StepEvent = AgentStep;
@@ -313,18 +314,20 @@ impl Hub {
 
     /// The user's message to a session.
     pub fn send(&self, id: &str, text: String) -> Result<(), Error> {
-        self.prompt(id, text, Origin::User)
+        self.prompt(id, Out::user(text), Origin::User)
     }
 
     /// TEXT from ORIGIN to session ID, through its cell's one door ([`session::SessionCell::prompt`]): a turn when it
     /// is idle, else queued (or steered, where the profile's mode says); a session with no process is resumed for it.
     /// It never cancels a turn.
-    pub fn prompt(&self, id: &str, text: String, origin: Origin) -> Result<(), Error> {
+    pub fn prompt(&self, id: &str, text: Out, origin: Origin) -> Result<(), Error> {
+        let (text, facts) = text.into_parts();
         let item = queue::Queued {
             text,
             origin,
             steer: false,
             key: None,
+            facts,
         };
         self.find_cell(id)?.prompt(item, false).map(drop)
     }
@@ -354,6 +357,7 @@ impl Hub {
             origin: Origin::Hub,
             steer: false,
             key: Some(key),
+            facts: Default::default(),
         };
         let ev = session::life::Event::Wake {
             job: job.clone(),

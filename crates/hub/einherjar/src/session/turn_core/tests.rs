@@ -24,6 +24,7 @@ fn item(text: &str, origin: Origin) -> Queued {
         origin,
         steer: false,
         key: None,
+        facts: Default::default(),
     }
 }
 
@@ -356,6 +357,7 @@ impl Shell {
         let fx = self.feed(TurnEvent::Send {
             item: Queued {
                 key: key.map(str::to_owned),
+                facts: Default::default(),
                 ..item(text, origin)
             },
             steer_mode,
@@ -1461,6 +1463,22 @@ fn an_exit_lifts_the_hold_of_a_prompt_that_could_not_go() {
     c.step(TurnEvent::Exited);
     c.launched();
     assert!(starts(&c.start_next(), "a"), "{:?}", c.holds());
+}
+
+/// Pure (D). A prompt that the deny list holds when it leaves the queue is gone: nothing of it waits or goes, and the
+/// next prompt starts.
+#[test]
+fn a_withheld_prompt_leaves_the_queue_and_the_next_one_starts() {
+    let mut c = TurnCore::new();
+    c.ready();
+    c.step(send("a"));
+    c.step(send("b"));
+    let fx = c.step(TurnEvent::Withheld { turn: 1 });
+    assert!(fx.contains(&TurnEffect::PutBack { turn: 1 }), "{fx:?}");
+    assert!(starts(&fx, "b"), "{fx:?}");
+    assert!(!c.kept().texts().contains(&"a".to_string()));
+    let late = c.step(TurnEvent::Sending { turn: 1 });
+    assert!(late.is_empty(), "{late:?}");
 }
 
 /// Pure (D). A swap (a rewind, a move) or the user's kill while the line is not written: the prompt goes to the new

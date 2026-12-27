@@ -17,6 +17,7 @@ use crate::runner::clash::{self, Clash, Rule};
 use runstav::methods::agents::{Huddle, HuddleReply, HuddleState};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The most replies each agent gives in one huddle.
@@ -208,30 +209,38 @@ pub struct Facts {
     pub who: BTreeMap<String, (String, Option<String>)>,
 }
 
-/// Send each side of huddle H its brief. The facts name files and tasks: with one of them kept from agents, no brief
-/// goes out, and the huddle stays for the user.
-async fn open_briefs(front: &dyn Host, h: &Huddle, facts: &Facts) {
-    let root = front
-        .agents()
-        .snapshots()
-        .into_iter()
-        .find(|s| h.participants.contains(&s.id))
-        .and_then(|s| s.cwd);
-    let tasks = facts
-        .who
-        .values()
-        .filter_map(|(_, task)| task.as_deref())
-        .map(crate::brief::record_of_task)
-        .collect();
-    if !crate::brief::held(front, tasks).await.is_empty()
-        || crate::brief::held_files(front, root, facts.files.clone()).await
-    {
-        tracing::warn!(huddle = %h.id, "no brief: the deny list keeps a fact of this huddle from agents");
-        return;
+/// Send each side of huddle H its brief; false when none went. The facts name files and tasks: with one of them kept
+/// from agents, no brief goes out. A file is judged under the folder of each participant and under its main checkout.
+async fn open_briefs(front: &dyn Host, h: &Huddle, facts: &Facts) -> bool {
+    let mut roots = Vec::new();
+    for s in front.agents().snapshots() {
+        if h.participants.contains(&s.id)
+            && let Some(cwd) = s.cwd
+        {
+            let Some(more) = crate::cleared::roots(front, Path::new(&cwd)).await else {
+                return false;
+            };
+            roots.extend(more);
+        }
     }
+    let from = crate::cleared::Facts {
+        records: facts
+            .who
+            .values()
+            .filter_map(|(_, task)| task.as_deref())
+            .map(crate::brief::record_of_task)
+            .collect(),
+        files: facts.files.clone(),
+        roots,
+    };
     for p in &h.participants {
-        tell(front, &h.id, p, brief(h, facts, p));
+        let text = brief(h, facts, p);
+        let Some(out) = crate::cleared::judged(front, from.clone(), text).await else {
+            return false;
+        };
+        tell(front, &h.id, p, out);
     }
+    true
 }
 
 /// The brief session TO gets when huddle H opens: the facts, the other agent, how to reply.
@@ -410,10 +419,35 @@ impl Huddles {
             g.facts.insert(id.clone(), facts.clone());
         }
         if h.state == HuddleState::Open {
-            open_briefs(front, &h, &facts).await;
+            self.send_briefs(front, &mut h, &facts).await;
         }
         save(front, &h).await;
         Ok(h)
+    }
+
+    /// The briefs of huddle H; held, the huddle asks the user again, and the card's `open` sends them when the list
+    /// lets them go.
+    async fn send_briefs(&self, front: &dyn Host, h: &mut Huddle, facts: &Facts) {
+        if open_briefs(front, h, facts).await {
+            return;
+        }
+        h.state = HuddleState::Asked;
+        let title = format!(
+            "The huddle between sessions {} was not sent: your deny list keeps something in it from agents, or it \
+             cannot be asked. Open sends it again; dismiss closes it.",
+            h.participants.join(" and ")
+        );
+        let data = json!({"huddle": h.id, "ask": true, "sessions": h.participants, "clash": h.clash,
+                          "choices": ["open", "dismiss"]});
+        match card(front, &title, data).await {
+            Ok(made) => h.card = Some(made),
+            Err(e) => tracing::warn!(huddle = %h.id, "no card for a held huddle: {e}"),
+        }
+        let mut g = lock(&self.inner);
+        if let Some(made) = h.card {
+            g.cards.insert(made, h.id.clone());
+        }
+        g.all.insert(h.id.clone(), h.clone());
     }
 
     /// Huddle ID as it is now (this hub run's, else its record).
@@ -461,7 +495,9 @@ impl Huddles {
         let mut h = h;
         for o in outs {
             match o {
-                Out::Tell { to, text } => tell(front, id, &to, text),
+                Out::Tell { to, text } => {
+                    tell(front, id, &to, crate::cleared::Out::relayed(text));
+                }
                 Out::Card => {
                     let card = result_card(front, &h)
                         .await
@@ -541,12 +577,13 @@ impl Huddles {
             };
             (h.clone(), outs, facts)
         };
+        let mut h = h;
         if h.state == HuddleState::Open {
-            open_briefs(front, &h, &facts).await;
+            self.send_briefs(front, &mut h, &facts).await;
         }
         for o in outs.unwrap_or_default() {
             if let Out::Tell { to, text } = o {
-                tell(front, &id, &to, text);
+                tell(front, &id, &to, crate::cleared::Out::relayed(text));
             }
         }
         save(front, &h).await;
@@ -731,7 +768,7 @@ async fn verdict(front: &dyn Host, sid: &str) -> runstav::methods::matrix::Verdi
 }
 
 /// TEXT to session TO, queued under the huddle's key (it never cancels a turn).
-fn tell(front: &dyn Host, id: &str, to: &str, text: String) {
+fn tell(front: &dyn Host, id: &str, to: &str, text: crate::cleared::Out) {
     if let Ok(s) = front.agents().find(to) {
         annall::done(
             s.prompt_keyed(

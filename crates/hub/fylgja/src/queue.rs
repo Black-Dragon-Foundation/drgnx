@@ -17,6 +17,11 @@ pub struct Queued {
     /// text, so a peer's words cannot claim it (`Session::holds_key` (ratatoskr)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// What the hub's text comes from: the deny list is asked about it again before the prompt goes. None for words
+    /// that nobody judges.
+    /// The hub's own form (`stjorn::cleared::Facts`), which only it reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facts: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,13 +45,18 @@ impl Queue {
 
     /// [`Queue::push`] for a prompt the hub knows by KEY.
     pub fn push_keyed(&mut self, text: String, origin: Origin, steer: bool, key: Option<String>) {
-        let item = Queued {
+        self.put(Queued {
             text,
             origin,
             steer,
             key,
-        };
-        if steer {
+            facts: None,
+        });
+    }
+
+    /// ITEM in its place by its `steer`, with all that it holds.
+    pub fn put(&mut self, item: Queued) {
+        if item.steer {
             let at = self.items.iter().take_while(|q| q.steer).count();
             self.items.insert(at, item);
         } else {
@@ -77,7 +87,9 @@ impl Queue {
     pub fn replace(&mut self, n: usize, text: String) -> bool {
         match self.items.get_mut(n) {
             Some(q) => {
+                // the user's own words now
                 q.text = text;
+                q.facts = None;
                 true
             }
             None => false,

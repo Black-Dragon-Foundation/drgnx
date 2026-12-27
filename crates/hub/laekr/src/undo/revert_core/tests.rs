@@ -158,6 +158,7 @@ impl World {
                 origin: QOrigin::User,
                 steer: false,
                 key: None,
+                facts: Default::default(),
             },
             steer_mode: false,
             if_free: false,

@@ -14,6 +14,7 @@ fn send(text: &str) -> TurnEvent {
             origin: Origin::User,
             steer: false,
             key: None,
+            facts: Default::default(),
         },
         steer_mode: false,
         if_free: false,
@@ -27,6 +28,7 @@ fn send_from(text: &str, origin: Origin) -> TurnEvent {
             origin,
             steer: false,
             key: None,
+            facts: Default::default(),
         },
         steer_mode: false,
         if_free: false,
@@ -92,6 +94,7 @@ fn the_hubs_own_stop_is_lifted_by_the_jobs_result_only() {
             origin: Origin::Hub,
             steer: false,
             key: Some("wake:x1".into()),
+            facts: Default::default(),
         },
         steer_mode: false,
         if_free: false,
@@ -338,6 +341,7 @@ fn a_wheel_taken_idle_is_held_and_given_back() {
             origin: Origin::User,
             steer: false,
             key: Some("wheel:resumed".into()),
+            facts: Default::default(),
         })
         .expect("given");
     assert!(started(&fx), "{fx:?}");

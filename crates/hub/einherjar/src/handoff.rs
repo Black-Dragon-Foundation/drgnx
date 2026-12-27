@@ -156,7 +156,7 @@ pub async fn gather(
     cwd: &Path,
     task: Option<&str>,
     up_to: Option<i64>,
-) -> Facts {
+) -> (Facts, Vec<String>) {
     let brief = match task {
         Some(t) => crate::brief::for_dispatch(front, t, Some(sid)).await.ok(),
         None => None,
@@ -278,25 +278,34 @@ pub async fn gather(
                 .flatten()
         }
     };
-    Facts {
+    // what the summary comes from, for the deny list to be asked again before it is sent
+    let mut records = judge
+        .as_ref()
+        .map(norn::kept::KeptOut::passed)
+        .unwrap_or_default();
+    records.extend(task.map(crate::brief::record_of_task));
+    let facts = Facts {
         brief,
         decisions,
         report,
         head,
         steps,
         snapshot,
-    }
+    };
+    (facts, records)
 }
 
-/// The summary a session that replaces SID is prompted with; with UP_TO, of SID as it was at that step.
+/// The summary a session that replaces SID is prompted with, and the records that it comes from; with UP_TO, of SID as
+/// it was at that step.
 pub async fn summary(
     front: &dyn Host,
     sid: &str,
     cwd: &Path,
     task: Option<&str>,
     up_to: Option<i64>,
-) -> String {
-    compose(&gather(front, sid, cwd, task, up_to).await)
+) -> (String, Vec<String>) {
+    let (facts, records) = gather(front, sid, cwd, task, up_to).await;
+    (compose(&facts), records)
 }
 
 #[cfg(test)]

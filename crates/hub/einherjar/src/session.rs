@@ -83,6 +83,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use stjorn::cleared::Out;
 use tool::ToolState;
 use turn_core::{HoldSource, KillWhy, QueueEdit, TurnCore, TurnEffect, TurnEvent};
 use urdr::graph::entity::Home;
@@ -1740,8 +1741,9 @@ impl Session {
 
     /// TEXT goes ahead of the ordinary queued prompts (the freshness gate's notice: the agent reads it at its next
     /// turn; hermod cannot inject into a running one).
-    pub fn steer_in(self: &Arc<Self>, text: String) {
-        self.turn_event(TurnEvent::QueueEdited(QueueEdit::SteerIn(text)));
+    pub fn steer_in(self: &Arc<Self>, text: Out) {
+        let (text, facts) = text.into_parts();
+        self.turn_event(TurnEvent::QueueEdited(QueueEdit::SteerIn(text, facts)));
     }
 
     /// The provider cleared old tool results out of this session's context: a new clear cycle begins.
@@ -1919,7 +1921,7 @@ impl Session {
             Ok(site) => site,
             Err(e) => {
                 let why = self.hooks_unread(call.step_name(), &e);
-                self.steer_in(why);
+                self.steer_in(Out::relayed(why));
                 return SeamHooks::Answer(pick_reject(options));
             }
         };
@@ -2138,6 +2140,7 @@ pub async fn send(f: &dyn Host, c: &Caller, p: SendParams) -> Result<bool, Error
         origin: Origin::User,
         steer: false,
         key: None,
+        facts: Default::default(),
     };
     cell.send(f, item, p.if_free == Some(true)).await
 }
@@ -2424,7 +2427,8 @@ pub async fn move_session(
             tracing::debug!(id, "the stopped turn is still ending");
         }
     }
-    let text = super::handoff::summary(front, id, &old.cwd, old.task.as_deref(), None).await;
+    let (text, records) =
+        super::handoff::summary(front, id, &old.cwd, old.task.as_deref(), None).await;
     let start: StartParams = serde_json::from_value(json!({
         "profile": profile,
         "cwd": old.cwd,
@@ -2455,8 +2459,17 @@ pub async fn move_session(
         }
     };
     // nothing prompts the new session before everything keyed by the old sid is on the new one
-    rekey_then(rekey(front, &old, &started.id), || {
-        hub.prompt(&started.id, text, Origin::Hub)
+    let facts = stjorn::cleared::Facts {
+        records,
+        ..Default::default()
+    };
+    let out = stjorn::cleared::judged(front, facts, text).await;
+    if out.is_none() {
+        stjorn::cleared::held_card(front, &started.id).await;
+    }
+    rekey_then(rekey(front, &old, &started.id), || match out {
+        Some(out) => hub.prompt(&started.id, out, Origin::Hub),
+        None => Ok(()),
     })
     .await?;
     let (from, to) = (format!("session:{id}"), format!("session:{}", started.id));

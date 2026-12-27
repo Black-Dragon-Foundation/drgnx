@@ -8,6 +8,7 @@ use runstav::wire::Error;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use stjorn::cleared::Out;
 use stjorn::host::{AgentSession, NumberedEntry};
 use stofn::origin::{HoldSource, Origin};
 
@@ -70,13 +71,13 @@ impl AgentSession for Held {
             .map(|(number, entry)| NumberedEntry { number, entry })
             .collect()
     }
-    fn prompt(&self, text: String, origin: Origin) -> Result<(), Error> {
+    fn prompt(&self, text: Out, origin: Origin) -> Result<(), Error> {
         self.0.prompt(text, origin)
     }
-    fn prompt_keyed(&self, text: String, origin: Origin, key: Option<String>) -> Result<(), Error> {
+    fn prompt_keyed(&self, text: Out, origin: Origin, key: Option<String>) -> Result<(), Error> {
         self.0.prompt_keyed(text, origin, key)
     }
-    fn steer_in(&self, text: String) {
+    fn steer_in(&self, text: Out) {
         self.0.steer_in(text);
     }
     fn do_op(&self, p: DoParams) -> Result<bool, Error> {

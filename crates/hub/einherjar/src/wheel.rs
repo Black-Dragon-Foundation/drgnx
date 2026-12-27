@@ -144,6 +144,7 @@ pub fn give_text(diff: &str) -> Queued {
         origin: Origin::User,
         steer: false,
         key: Some(key.to_string()),
+        facts: Default::default(),
     }
 }
 
@@ -280,6 +281,7 @@ mod tests {
                         origin: Origin::User,
                         steer: false,
                         key: None,
+                        facts: Default::default(),
                     },
                     steer_mode: false,
                     if_free: false,

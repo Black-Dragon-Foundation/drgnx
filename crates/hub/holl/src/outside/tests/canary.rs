@@ -1122,7 +1122,8 @@ async fn answers(w: &World, who: &Identity, ids: &Ids) -> Vec<(String, String)> 
         "reports of the task".into(),
         reports.map_or_else(|e| e.message, |r| json!(r).to_string()),
     ));
-    let summary = einherjar::handoff::summary(&*w.f, &sid, &w.root, Some(&ids.task), None).await;
+    let (summary, _) =
+        einherjar::handoff::summary(&*w.f, &sid, &w.root, Some(&ids.task), None).await;
     out.push(("prompt: hand-over summary".into(), summary));
     out
 }
@@ -1218,7 +1219,8 @@ async fn asked_twice(w: &World, sid: &str, ids: &Ids) -> Vec<(&'static str, Stri
     let plan = serde_json::from_value(json!({"plan": ids.plan})).expect("plans/get");
     let plan = stjorn::runner::effects::plans_get(&*w.f, &caller, plan).await;
     let brief = stjorn::brief::build(&*w.f, &ids.task, None, true).await;
-    let hand_over = einherjar::handoff::summary(&*w.f, sid, &w.root, Some(&ids.task), None).await;
+    let (hand_over, _) =
+        einherjar::handoff::summary(&*w.f, sid, &w.root, Some(&ids.task), None).await;
     vec![
         ("memory", recall.unwrap_or_else(|e| e.to_string())),
         (

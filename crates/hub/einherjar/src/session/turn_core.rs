@@ -86,6 +86,9 @@ pub enum TurnEvent {
     Exited,
     /// The shell is about to hand turn TURN's prompt to the agent (`Session::turn`).
     Sending { turn: u64 },
+    /// Turn TURN's prompt must not go: the deny list keeps something that it comes from.  It leaves the queue, and the
+    /// turn never ran.  Only before `Sending`.
+    Withheld { turn: u64 },
     /// Turn TURN's prompt line is on its way to the agent: a `session/cancel` sent from now on reaches it after the
     /// prompt.  A cancel decided between `Sending` and this waited for it.
     Written { turn: u64 },
@@ -125,7 +128,7 @@ pub enum QueueEdit {
     /// The Nth waiting prompt's text is replaced; an empty text removes it.
     Requeue(usize, String),
     /// TEXT goes ahead of the ordinary queued prompts, without starting a turn (the freshness gate's notice).
-    SteerIn(String),
+    SteerIn(String, Option<serde_json::Value>),
     /// The user gave the wheel back: ITEM goes first, the hold lifts and the next prompt starts.
     Resume(Queued),
 }
@@ -151,8 +154,8 @@ pub enum TurnEffect {
     StartTurn { turn: u64, item: Queued },
     /// Turn TURN's prompt goes to the agent now (with a `Persist`: it leaves the queue on disk).
     Prompt { turn: u64 },
-    /// Turn TURN's prompt never reached the agent and is back at the front of the queue (the hub's end, a Stop, or
-    /// the agent's exit): what the turn began (its entry, its step) is undone.
+    /// Turn TURN's prompt never reached the agent: it is back at the front of the queue (the hub's end, a Stop, or
+    /// the agent's exit), or gone (`Withheld`). What the turn began (its entry, its step) is undone.
     PutBack { turn: u64 },
     /// The user's kill drops these prompts, which never reached the agent (the queue, and a turn not yet sent).
     Discard(Vec<Queued>),
@@ -297,8 +300,10 @@ impl TurnCore {
                 if item.key.as_deref().is_some_and(|k| k.starts_with("wake:")) {
                     self.lift_for_wake();
                 }
-                self.queue
-                    .push_keyed(item.text, item.origin, !idle && steer_mode, item.key);
+                self.queue.put(Queued {
+                    steer: !idle && steer_mode,
+                    ..item
+                });
                 if idle && users {
                     self.lift_held();
                 }
@@ -355,6 +360,7 @@ impl TurnCore {
                         origin: Origin::Hub,
                         steer: false,
                         key: None,
+                        facts: Default::default(),
                     });
                 }
                 let mut fx = vec![E::Persist];
@@ -454,6 +460,17 @@ impl TurnCore {
                 self.unwritten = Some((turn, item));
                 vec![E::Prompt { turn }, E::Persist]
             }
+            TurnEvent::Withheld { turn } => {
+                if turn != self.turn || self.unsent.take().is_none() {
+                    return Vec::new();
+                }
+                self.status = SessionStatus::Idle;
+                let mut fx = vec![E::PutBack { turn }];
+                fx.extend(self.turn_stopped());
+                fx.extend([E::Persist, E::Announce]);
+                fx.extend(self.start_next());
+                fx
+            }
             TurnEvent::Written { turn } => {
                 if self.writes(turn) {
                     self.unwritten = None;
@@ -548,8 +565,14 @@ impl TurnCore {
                             return vec![E::NoSuchItem];
                         }
                     }
-                    QueueEdit::SteerIn(text) => {
-                        self.queue.push(text, Origin::Hub, true);
+                    QueueEdit::SteerIn(text, facts) => {
+                        self.queue.put(Queued {
+                            text,
+                            origin: Origin::Hub,
+                            steer: true,
+                            key: None,
+                            facts,
+                        });
                         // an idle, unheld session starts the steer's own turn: nothing else would (a hook that ends
                         // after the turn did has no turn to join); a running or held one keeps it queued
                         let mut fx = vec![E::Persist];
@@ -585,6 +608,7 @@ impl TurnCore {
                 self.steered = Some(self.clears);
                 self.step(TurnEvent::QueueEdited(QueueEdit::SteerIn(
                     CLEAR_STEER.to_owned(),
+                    None,
                 )))
             }
             TurnEvent::Exited => {
@@ -643,6 +667,7 @@ impl TurnCore {
                 origin: Origin::Hub,
                 steer: false,
                 key: None,
+                facts: Default::default(),
             });
         }
     }
@@ -682,8 +707,7 @@ impl TurnCore {
     /// ITEM waits in the queue (a prompt for a session whose process is gone or not yet there): the core takes nothing
     /// else of it.
     pub fn enqueue(&mut self, item: Queued) {
-        self.queue
-            .push_keyed(item.text, item.origin, item.steer, item.key);
+        self.queue.put(item);
     }
 
     /// A launch under way is told ITEM first (a fork's summary, a fresh start's notice), the queue held when HOLD (a

@@ -356,7 +356,7 @@ impl Agents for Front {
             .map(held)
             .collect()
     }
-    fn prompt(&self, id: &str, text: String, origin: Origin) -> Result<(), Error> {
+    fn prompt(&self, id: &str, text: stjorn::cleared::Out, origin: Origin) -> Result<(), Error> {
         self.core.agents.prompt(id, text, origin)
     }
     fn kill<'a>(&'a self, id: &'a str) -> Boxed<'a, Result<bool, Error>> {
