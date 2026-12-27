@@ -16,6 +16,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use runstav::path_text;
 use serde_json::{Value, json};
 use tafl::{AnyObj, Engine, Formula, InstanceKey, List, Obj, Origin, Stage};
 
@@ -334,7 +335,7 @@ impl Models {
         e.pull(self.shown_files)
             .iter()
             .find(|(o, _)| o.erase() == obj)
-            .map(|(_, f)| PathBuf::from(&f.path))
+            .map(|(_, f)| PathBuf::from(path_text::decode(&f.path)))
     }
 
     /// The files quick open lists are FILES (paths), in the order given, each shown from ROOT on; HELD and NOTE are what
@@ -367,7 +368,7 @@ impl Models {
             let by_path: HashMap<u64, Obj<Entry>> = have.iter().copied().collect();
             let mut wanted = Vec::with_capacity(files.len());
             for (at, p) in files.iter().enumerate() {
-                let path = p.to_string_lossy().into_owned();
+                let path = path_text::encode(p);
                 let n = number(&path);
                 let from = root.and_then(|r| p.strip_prefix(r).ok()).unwrap_or(p);
                 let row = Entry {
@@ -447,8 +448,10 @@ impl Models {
                     .map(|(_, c)| Chosen::Command(c.id.clone()))
                     .or_else(|| {
                         files.iter().find(|(o, _)| o.erase() == a).map(|(_, f)| {
-                            self.line
-                                .map_or_else(|| Chosen::File(PathBuf::from(&f.path)), Chosen::Line)
+                            self.line.map_or_else(
+                                || Chosen::File(PathBuf::from(path_text::decode(&f.path))),
+                                Chosen::Line,
+                            )
                         })
                     })
             })
@@ -695,7 +698,10 @@ impl App {
                     self.palette.ran(&id);
                     self.palette_run(b, os, &id)
                 }
-                Chosen::File(path) => self.run_id(b, os, "file.open", json!({ "path": path })),
+                Chosen::File(path) => {
+                    let path = path_text::encode(&path);
+                    self.run_id(b, os, "file.open", json!({ "path": path }))
+                }
                 Chosen::Line(line) => self.run_id(b, os, "view.goto-line", json!({ "line": line })),
             };
             out = if ran == Changed::Nothing { closed } else { ran };

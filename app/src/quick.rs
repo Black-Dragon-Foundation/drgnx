@@ -254,6 +254,7 @@ impl App {
     }
 }
 
+/// `file.open`'s arguments: PATH as path text (`runstav::path_text`), which keeps every byte of its name.
 fn file_args(path: &std::path::Path) -> Value {
-    json!({ "path": path })
+    json!({ "path": runstav::path_text::encode(path) })
 }

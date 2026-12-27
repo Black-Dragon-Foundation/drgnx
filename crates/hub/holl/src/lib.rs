@@ -178,6 +178,7 @@ pub use leidangr::jobs_db;
 pub use vitni::runtime_db;
 pub mod proc_record;
 pub mod projects;
+mod repo_watch;
 pub mod say;
 pub use kvedja::search_cli;
 mod search_mcp;

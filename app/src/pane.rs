@@ -18,6 +18,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use mynd::view::ViewModel;
+use runstav::path_text;
 use skald::registry::Grammars;
 use skra::DocId;
 use smidja::{Ref, TabId};
@@ -494,7 +495,7 @@ impl App {
                 let Ref::File { path, .. } = &t.r else {
                     return None;
                 };
-                let file = self.panes.files.get(Path::new(path));
+                let file = self.panes.files.get(Path::new(&path_text::decode(path)));
                 let marks = if file.is_some_and(|f| f.gone) {
                     vec![GONE.to_owned()]
                 } else {
@@ -638,7 +639,7 @@ impl App {
             .filter_map(|g| g.active)
             .filter_map(|id| {
                 let path = match &parts.tabs.get(&id)?.r {
-                    Ref::File { path, .. } => Some(PathBuf::from(path)),
+                    Ref::File { path, .. } => Some(PathBuf::from(path_text::decode(path))),
                     _ => None,
                 };
                 Some((id.0, path))
@@ -1123,7 +1124,8 @@ impl App {
             title: format!("{name} {what}").trim_end().to_owned(),
             clear: text.is_none(),
             text: text.unwrap_or_default(),
-            key: Some(DedupTag(format!("{about}:{}", path.display()))),
+            // path text, so that two names that look alike are two notices
+            key: Some(DedupTag(format!("{about}:{}", path_text::encode(path)))),
             ..Notice::default()
         });
     }

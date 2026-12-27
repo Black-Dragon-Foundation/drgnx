@@ -1,0 +1,7 @@
+{"scenario": "editor/explorer-marks-of-a-nested-repository", "requires": ["v1"], "doc": "A repository inside another has its own marks: its folders are marked from its own status, the outer folders from the outer one, and the outer repository gives the inner one's top folder no mark."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/w/in && cd $ROOT/w && git init -q -b main && echo one > x && git add x && git -c user.name=t -c user.email=t@t commit -q -m init && echo two >> x && cd in && git init -q -b main && echo one > t && git add t && git -c user.name=t -c user.email=t@t commit -q -m init && echo two >> t && echo new > u"], "expect_code": 0}
+{"do": "poll", "conn": "e", "json": {"id": 2, "method": "explorer/list", "params": {"dir": "$ROOT/w/in", "repo": "$ROOT/w", "watch": true}}, "expect": {"id": 2, "result": {"entries": [{"name": "t", "folder": false, "git": "modified"}, {"name": "u", "folder": false, "git": "untracked"}], "total": 2}}, "within_ms": 10000, "label": "inner"}
+{"do": "poll", "conn": "e", "json": {"id": 3, "method": "explorer/list", "params": {"dir": "$ROOT/w", "repo": "$ROOT/w", "watch": true}}, "expect": {"id": 3, "result": {"entries": [{"name": "in", "folder": true}, {"name": "x", "folder": false, "git": "modified"}], "total": 2}}, "within_ms": 10000, "label": "outer"}

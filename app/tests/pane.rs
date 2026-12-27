@@ -2,9 +2,11 @@
 //! (the stub hub of `erindi::stub`); the files are real ones in a temp folder.
 
 use drgnx::frame::{App, Changed};
+use serde_json::json;
 
 use crate::common;
-use crate::explorer::{Wire, app_at, pool, woken};
+use crate::explorer::{Wire, app_at, listing, pool, told_listed, until, woken};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 /// Waits (one bound) until the table has an answer for PATH, each message handled and drawn as the run loop does it,
@@ -217,6 +219,70 @@ fn a_file_that_cannot_be_read_says_why(b) {
     assert_eq!(app.pane_state(&file), Some("failed"));
     assert!(app.window_rows(1).is_empty());
     assert!(app.window_text(1).contains("The file is not there."), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+// A file whose name is not UTF-8, on disk. This proves that quick open, a click on its Explorer row and a click on its
+// tab each show the text of that file in the pane, that its row is the selected one while it shows, and that its tab
+// is crossed out when it is deleted.
+fn a_file_whose_name_is_not_utf8_shows_its_text_from_quick_open_its_row_and_its_tab(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = Wire::start(&rt);
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    let odd = root.join(std::ffi::OsStr::from_bytes(b"f\xe9.txt"));
+    let other = root.join("other.txt");
+    eitri::fs::write(b, &odd, "odd text\n").unwrap();
+    eitri::fs::write(b, &other, "other text\n").unwrap();
+    stub.answer("explorer/list", listing(&["f\u{0}E9.txt"]));
+    stub.hold("search/files");
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(common::draw(&mut app, b, 1), "the first frame");
+    app.open_path(b, &root).unwrap();
+    common::draw(&mut app, b, 1);
+    rt.drive(told_listed(b, &mut app));
+    let name = "f\u{FFFD}.txt";
+
+    // quick open: the hub lists nothing, so the rows are the files that the Explorer holds
+    common::press(&mut app, b, 1, "palette.quick-open", None);
+    let asked = rt.drive(until(&mut stub, "search/files"));
+    stub.push(&json!({"id": asked["id"], "error": {"code": "internal", "message": "no"}}));
+    until_app(b, &rt, &mut app, |app| app.palette_text(1).contains("could not list"));
+    let enter = lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
+    common::key(&mut app, b, 1, enter);
+    read_done(b, &rt, &mut app, &odd);
+    assert_eq!(app.window_rows(1), ["odd text"]);
+    assert_eq!(app.selected_explorer_row(1).as_deref(), Some(name));
+
+    // its row, after its tab was closed
+    app.close_file_tab(1, &odd).unwrap();
+    assert_eq!(app.pane_state(&odd), None);
+    common::draw(&mut app, b, 1);
+    let row = common::middle(&mut app, 1, name);
+    common::click(&mut app, b, 1, row);
+    read_done(b, &rt, &mut app, &odd);
+    assert_eq!(app.window_rows(1), ["odd text"]);
+
+    // its tab, after another file showed
+    app.pin_file_tab(1, &other).unwrap();
+    read_done(b, &rt, &mut app, &other);
+    assert_eq!(app.window_rows(1), ["other text"]);
+    // the Explorer's row says the name too: the tab is the block in the editor's card
+    let editor = *app.cards(1).get(1).expect("the editor card");
+    let tab = app
+        .window_boxes(1)
+        .into_iter()
+        .find(|x| x.text == name && x.rect.x.0 >= editor.x.0)
+        .expect("the tab of the file")
+        .rect;
+    common::click(&mut app, b, 1, (tab.x.0 + tab.w.0 / 2.0, tab.y.0 + tab.h.0 / 2.0));
+    rows_are(b, &rt, &mut app, &["odd text"]);
+
+    eitri::fs::remove_file(b, &odd).unwrap();
+    until_app(b, &rt, &mut app, |app| app.crossed_out_tabs() == [name]);
     (stub, app, rt)
 }
 

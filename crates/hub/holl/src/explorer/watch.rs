@@ -7,7 +7,12 @@
 //!
 //! The thread hears the watches, waits until a burst of changes settles, then tells the connection each watched
 //! folder that changed, once. The editor lists the folder again.
+//!
+//! The same watches say to the git statuses ([`Repos`]) which repository each watched folder is in, and each write and
+//! name change in it: at once, since a repository has limits of its own for a burst.
 
+use super::marks::Status;
+use super::repos::{At, Repos};
 use super::{Tell, invalid};
 use eitri::watch::{Event, Kinds, Spec, Watch, watch_with};
 use runstav::wire::Error;
@@ -31,6 +36,13 @@ const NAMES: Kinds = Kinds::CREATE
     .union(Kinds::REMOVE)
     .union(Kinds::REMOVE_SELF);
 
+/// A finished write of a file in a folder: no change of the listing, and one of git's marks.
+#[cfg(not(target_os = "macos"))]
+const WRITES: Kinds = Kinds::CLOSE_WRITE;
+/// macOS has no event for a close: it says that the file changed.
+#[cfg(target_os = "macos")]
+const WRITES: Kinds = Kinds::CLOSE_WRITE.union(Kinds::MODIFY);
+
 /// What a connection's thread hears.
 enum Heard {
     Changed(PathBuf),
@@ -53,6 +65,8 @@ pub struct Dirs {
     conns: Arc<Mutex<BTreeMap<u64, Conn>>>,
     /// What a watch does when a folder changed.
     tell: Tell,
+    /// The git status of each repository a watched folder is in.
+    repos: Arc<Repos>,
 }
 
 impl Dirs {
@@ -62,7 +76,7 @@ impl Dirs {
         let owner = straumr::Volatile::new(bus, "explorer", instance);
         Dirs::telling(Arc::new(move |dir: &Path| {
             owner.transition(straumr::Delta::Folders {
-                dirs: BTreeSet::from([dir.to_string_lossy().into_owned()]),
+                dirs: BTreeSet::from([runstav::path_text::encode(dir)]),
             });
         }))
     }
@@ -71,17 +85,35 @@ impl Dirs {
     pub fn telling(tell: Tell) -> Dirs {
         Dirs {
             conns: Arc::default(),
+            repos: Repos::new(tell.clone()),
             tell,
         }
     }
 
+    /// [`Dirs::telling`] with the statuses of REPOS.
+    #[cfg(test)]
+    pub(super) fn over(tell: Tell, repos: Arc<Repos>) -> Dirs {
+        Dirs {
+            conns: Arc::default(),
+            tell,
+            repos,
+        }
+    }
+
+    /// The status of the repository at TOP, as its last read found it.
+    pub(super) fn status(&self, top: &Path) -> Option<Arc<Status>> {
+        self.repos.status(top)
+    }
+
     /// CONN watches DIR from now (ON), or no longer does. A folder that cannot be watched is an error and stays out.
+    /// AT is the repository whose marks DIR's listing shows.
     pub(crate) fn set(
         &self,
         b: &saman::Blocking,
         conn: u64,
         dir: PathBuf,
         on: bool,
+        at: Option<&At>,
     ) -> Result<(), Error> {
         // the folder's true name where a link above it makes it differ: read before any lock is held
         let true_name = if on {
@@ -98,13 +130,15 @@ impl Dirs {
         let (result, empty) = {
             let mut g = saman::lock(&c.watched);
             let result = if on {
-                add(&mut g, &c.tx, dir, true_name)
+                add(&mut g, &c.tx, &self.repos, conn, dir.clone(), true_name)
             } else {
                 g.remove(&dir);
                 Ok(())
             };
             (result, g.is_empty())
         };
+        self.repos
+            .hold(conn, &dir, at.filter(|_| on && result.is_ok()));
         if empty && let Some(c) = conns.remove(&conn) {
             end(&c);
         }
@@ -113,9 +147,11 @@ impl Dirs {
 
     /// CONN is gone: its watch ends.
     pub(crate) fn gone(&self, conn: u64) {
-        if let Some(c) = saman::lock(&self.conns).remove(&conn) {
+        let mut conns = saman::lock(&self.conns);
+        if let Some(c) = conns.remove(&conn) {
             end(&c);
         }
+        self.repos.gone(conn);
     }
 
     /// The folders CONN watches.
@@ -153,6 +189,8 @@ fn end(c: &Conn) {
 fn add(
     g: &mut HashMap<PathBuf, Watch>,
     tx: &Sender<Heard>,
+    repos: &Arc<Repos>,
+    conn: u64,
     dir: PathBuf,
     true_name: Option<PathBuf>,
 ) -> Result<(), Error> {
@@ -162,11 +200,18 @@ fn add(
     let real = true_name.unwrap_or_else(|| dir.clone());
     let spec = Spec {
         path: real.clone(),
-        kinds: NAMES,
+        kinds: NAMES.union(WRITES),
         recursive: false,
     };
-    let (tx, asked) = (tx.clone(), dir.clone());
+    let (tx, asked, repos) = (tx.clone(), dir.clone(), repos.clone());
     let watch = watch_with(spec, move |e: Event| {
+        if e.kinds.intersects(Kinds::REMOVE_SELF) {
+            repos.removed(conn, &asked);
+        }
+        repos.wrote(conn, &asked);
+        if !e.kinds.intersects(NAMES.union(Kinds::OVERFLOW)) {
+            return;
+        }
         let heard = if e.kinds.intersects(Kinds::OVERFLOW) {
             Heard::Rescan
         } else {
