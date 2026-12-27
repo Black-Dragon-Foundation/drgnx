@@ -631,6 +631,9 @@ pub fn render_why(a: &w::WhyAnswer) -> String {
     };
     let what = match (a.verdict, a.list) {
         (w::WhyVerdict::Ignored, _) => format!("ignored by {by}"),
+        (w::WhyVerdict::Unknown, _) => {
+            "not known: the index of the project is not ready".to_string()
+        }
         (w::WhyVerdict::NoEmbed, _) => format!("indexed without vectors by {by}"),
         (w::WhyVerdict::Index, w::WhyList::Default) => "indexed: no rule applies".to_string(),
         (w::WhyVerdict::Index, _) => format!("indexed: taken back by {by}"),

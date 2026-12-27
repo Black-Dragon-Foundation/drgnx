@@ -1238,7 +1238,8 @@ fn context(
     })
 }
 
-/// The files of FILES that Hrafn does not hold, by its open index (`search/why` with `held`: the verdict `ignored`). A folder is
+/// The files of FILES that Hrafn does not hold, by its open index (`search/why` with `held`: the verdict `ignored`; an
+/// index that is not ready says `unknown`, and `agents/can-answer` then judges the refusal). A folder is
 /// held (the index serves the tree), and a hub that answers with something else holds the file too: the refusal then
 /// stands. A hub that fails the question is no Hrafn to call, so the file counts as not held and the call is allowed.
 fn unheld_of(

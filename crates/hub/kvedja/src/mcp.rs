@@ -2021,6 +2021,7 @@ pub fn render_why(path: &str, a: &w::WhyAnswer) -> String {
         w::WhyVerdict::Index => "indexed",
         w::WhyVerdict::NoEmbed => "kept for keyword and name search, not embedded",
         w::WhyVerdict::Ignored => "ignored",
+        w::WhyVerdict::Unknown => "not known",
     };
     let layer = match a.layer {
         w::WhyLayer::Builtin => "built-in",
