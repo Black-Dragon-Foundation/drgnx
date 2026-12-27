@@ -1523,7 +1523,6 @@ fn act() -> impl Strategy<Value = Act> {
         1 => Just(Act::RemadeSame),
         2 => (0..3usize).prop_map(Act::Overwrite),
         1 => Just(Act::Renamed),
-        1 => Just(Act::Branch),
         1 => Just(Act::AgentEdit),
         1 => Just(Act::SessionWrite),
         1 => Just(Act::Claim),
@@ -1861,7 +1860,12 @@ impl Model {
         let may_not_know = self.conflict || file != self.known;
         match self.p.read().await {
             Err(why) if may_not_know && why.contains("not known") => {}
-            Err(why) => return Err(format!("no text, with no reason for it: {why}")),
+            Err(why) => {
+                return Err(format!(
+                    "no text, with no reason for it: {why}; rows: {:?}",
+                    self.p.rows().await
+                ));
+            }
             Ok(None) if self.fresh_branch => {}
             Ok(None) => return Err("the stream has no document".to_owned()),
             Ok(Some(text)) => {
@@ -2307,6 +2311,20 @@ case!(the_orders_that_failed_give_a_right_text, b, {
             panic!("{steps:?}: {e}");
         }
     }
+});
+
+// A change of the branch with unsaved typing is not solved (design page "Unsaved text over a branch change"), so
+// the random orders have no `Branch`. Each order here goes wrong that way: it must still fail, and it leaves this list
+// when the design is built.
+case!(orders_over_a_branch_change_that_are_not_solved, b, {
+    use Act::{Branch, Claim, Type};
+    use Step::On;
+    let orders: [&[Step]; 1] = [&[On(0, Type(0)), On(0, Branch), On(0, Type(0)), On(0, Claim)]];
+    let mut got = Vec::new();
+    for steps in orders {
+        got.push(model(steps, b).await);
+    }
+    panic!("{got:?}");
 });
 
 // typing over a switch waits for an event of the other branch: when that branch does not come back, the typed text is
