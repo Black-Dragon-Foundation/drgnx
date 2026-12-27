@@ -380,12 +380,10 @@ fn a_take_in_one_project_gives_no_text_of_another() {
         let root = beside(&f, "side").await;
         let r2 = f.root.clone();
         let got = on(&f.svc, move |b, st| {
-            let hunks = crate::streams::branches::compare(b, st, "main", "side")?
-                .map_or_else(Vec::new, |c| c.files);
-            Ok(hunks.len())
+            crate::streams::branches::compare(b, st, &r2, "main", "side")
         })
-        .await
-        .unwrap();
-        assert_eq!(got, 0, "{} has no branch `side`: {root:?}", r2.display());
+        .await;
+        let err = got.expect_err("no branch `side` in this project");
+        assert!(err.message.contains("no such branch"), "{root:?}: {err:?}");
     })
 }
