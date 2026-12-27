@@ -320,6 +320,32 @@ fn the_start_page_of_the_window_that_asked_says_that_it_opens_and_cancel_ends_it
     (app, rt)
 }
 
+// Proves: the row that asked keeps the focus while it waits and after "Cancel": Enter on the waiting row cancels it,
+// and a second Enter asks the same row again, never the first one.
+fn enter_two_times_on_a_waiting_row_never_opens_another_row(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
+    let mut app = app_with(b, &rt, dir.path(), &[&one, &two], &[]);
+    crate::common::configure(&mut app, W, (1440, 900));
+    crate::common::draw(&mut app, b, W);
+    // the second row is "one": "two" is newer and has the focus when the page opens
+    let at = crate::common::middle(&mut app, W, "one");
+    crate::common::click(&mut app, b, W, at);
+    app.run_start().unwrap();
+    assert!(says_opening(&mut app, b, W, "one"), "{:?}", words(&mut app, b, W));
+    let enter = || lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
+    crate::common::key(&mut app, b, W, enter());
+    app.run_start().unwrap();
+    assert!(!says_opening(&mut app, b, W, "one"), "Enter on the waiting row cancels");
+    crate::common::key(&mut app, b, W, enter());
+    app.run_start().unwrap();
+    assert!(says_opening(&mut app, b, W, "one"), "{:?}", words(&mut app, b, W));
+    crate::common::settle(&mut app, b);
+    assert_eq!(app.project().map(|p| p.root()), Some(one.as_path()));
+    (app, rt)
+}
+
 // Proves: a window with a project says in its status bar which folder it opens, and no other window does; after
 // "Cancel" the project stays.
 fn the_status_bar_of_the_window_that_asked_says_what_it_opens(b) {
