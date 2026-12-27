@@ -12,7 +12,7 @@ fn fifo_of(d: &Path, job: &str) -> PathBuf {
 }
 
 /// Offers JOB (a job that takes part) at PRIORITY and starts it.
-fn start_job(
+pub(super) fn start_job(
     b: &saman::Blocking,
     s: &mut Serve<Out>,
     out: &Out,

@@ -33,7 +33,7 @@ impl Hub {
     /// Opens the project ID, whose main checkout is ROOT, in the background, for the questions after Q; the error says why
     /// not.
     async fn open_unasked(&self, q: CanAnswer, root: PathBuf, id: &str) -> Result<(), String> {
-        let list = self.deny().map_err(|e| e.message)?;
+        let list = self.deny().await.map_err(|e| e.message)?;
         let dirs = self.dirs().map_err(|e| e.message)?;
         match user_state_of(&paths::state_dir(&dirs.env), id).await {
             None => return Err("it has none yet, and the first question about it makes one".into()),

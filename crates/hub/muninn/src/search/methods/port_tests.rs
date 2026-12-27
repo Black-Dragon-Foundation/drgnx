@@ -4,18 +4,19 @@
 //! test-pattern: plain (A): the real search with the fake host, which notes what it is asked.
 
 use super::engine::tests::repo;
-use super::kit_tests::{FakeHost, rig};
+use super::kit_tests::{Asked, FakeHost, rig, rig_under};
 use super::{Hub, w};
 use crate::host::{EditorTexts, ProjectIs, Unknown, WhichProject};
 use crate::search::project::{Project, ProjectSpec};
 use hattr::host::Boxed;
 use hrafn::aside::Body;
+use norn::deny::SharedDeny;
 use runstav::methods::Params;
 use runstav::paths;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 fn run(f: impl AsyncFnOnce(&saman::Blocking)) {
     saman::entry(|b| saman::Executor::new(2).unwrap().block_on(f(b))).unwrap();
@@ -85,12 +86,29 @@ fn a_question_about_a_project_asks_once_for_the_providers() {
 }
 
 /// Over a link each round costs its way there and back. Two are enough for a question about a project that is open: what the
-/// project is and may show, then the texts and the servers.
+/// project is and may show, with the look at the deny-list, then the texts and the servers.
 #[test]
 fn a_question_asks_the_hub_in_two_rounds_at_most() {
     run(async |b| {
         let dir = tempfile::tempdir().unwrap();
-        let (hub, host, _runtime, _kept) = rig(dir.path()).await;
+        let hubs = SharedDeny::load(b, &dir.path().join("home"), &dir.path().join("config"));
+        let link: Arc<OnceLock<Weak<FakeHost>>> = Arc::default();
+        let host = link.clone();
+        let deny = SharedDeny::of_hub(Box::new(move |has| {
+            let (hubs, host) = (hubs.clone(), host.get().and_then(Weak::upgrade));
+            Box::pin(async move {
+                let host =
+                    host.ok_or_else(|| villa::Error::unavailable("the hub is not there yet"))?;
+                // on its way before the others go on, so they and the look are one round
+                let _look = Asked::new(&host.rounds);
+                host.look_came.send_replace(true);
+                let mut question = host.question_came.subscribe();
+                annall::done(question.wait_for(|came| *came).await, "a question came");
+                hubs.for_process(has).await
+            })
+        }));
+        let (hub, host, _runtime, _kept) = rig_under(dir.path(), deny).await;
+        link.set(Arc::downgrade(&host)).unwrap();
         let root = repo(b, dir.path());
         *saman::lock(&host.overlay) = vec![("a.txt".into(), Body::Text(text("one zulu\n")))];
         let mut over = Vec::new();
@@ -120,7 +138,12 @@ fn a_question_asks_the_hub_in_two_rounds_at_most() {
             for warm in [false, true] {
                 let p = (row.decode)(&params).unwrap().0;
                 saman::lock(&host.rounds).count = 0;
-                let answer = super::answer(&hub, &*host, p).await;
+                host.look_came.send_replace(!warm);
+                host.question_came.send_replace(false);
+                let answer = super::answer(&hub, &*host, p);
+                let answer = stund::within(std::time::Duration::from_secs(30), answer)
+                    .await
+                    .unwrap_or_else(|_| panic!("{kind}: no look came with the question"));
                 let answer =
                     answer.unwrap_or_else(|_| panic!("{kind}: the search does not serve it"));
                 assert!(answer.is_ok(), "{kind}: {answer:?}");

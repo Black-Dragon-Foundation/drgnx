@@ -65,6 +65,35 @@ fn a_priority_rooms_hold_names_the_room_not_a_busy_runner() {
     assert!(!text.contains("answering other offers"), "{text}");
 }
 
+// [D] pure: a job that only the machine's ceiling for jobs refuses says so, with the figures of the ceiling (it said "needs
+// 2091 MiB; 5806 MiB is free", which names no cause)
+#[test]
+fn a_job_that_the_ceiling_refuses_names_the_ceiling_not_the_free_memory() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            say_state(&q, "r1", 100, false, None, |s| {
+                s.free_mib = 9000;
+                s.need_mib = 9500;
+                s.ceiling_mib = 10_000;
+            });
+            q.submit_on_owner(job("x1", Priority::P3, 64), 100);
+            q.tick(100);
+            let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+            assert!(
+                waiting.contains("the jobs there take 9500 MiB")
+                    && waiting.contains("ceiling for jobs is 10000 MiB"),
+                "{waiting}"
+            );
+            assert!(!waiting.contains("free for jobs"), "{waiting}");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (5.6): a runner whose controller holds for memory pressure over the away target says why in the target's
 // words: the signal, its value and the target of the mode
 #[test]

@@ -25,7 +25,8 @@ pub mod write;
 use crate::coord::fail;
 use crate::dispatch::Caller;
 use crate::host::Host;
-use door::{file_door, if_moved, ledger_text};
+pub(crate) use door::if_moved;
+use door::{file_door, ledger_text};
 pub(crate) use gitlog::git_out;
 use gitlog::{main_repo, resolve_commits};
 use ignore::{GitIgnore, Ignore};
@@ -970,7 +971,8 @@ impl Mirrors {
     /// read, the plan's tasks' `ledger` data is read from the ledger again.  How many graph changes it made.  A file
     /// that DENY keeps out is not read, and changes nothing here: only [`norn::privacy::apply`] removes its records.
     pub async fn sync(&self, db: &CoordDb, path: &Path, deny: &SharedDeny) -> Result<u64, Error> {
-        let (was, list) = (deny.now(), deny.door());
+        let looked = deny.look().await;
+        let (was, list) = (looked.now(), looked.door());
         if file_door(&list, path).await? != FileDoor::Open {
             return Ok(0);
         }
@@ -978,7 +980,7 @@ impl Mirrors {
         ledger_marks(db, path, self.settings.get(), &list).await?;
         board_plan_links(db, path).await?;
         plan_spec_links(db, path).await?;
-        if_moved(self.lane(), db, deny, &was).await?;
+        if_moved(Some(self.lane()), db, deny, &was).await?;
         // the comment threads on the file's records find their paragraphs again; a failure leaves them where they were
         if let Some(reanchor) = self.reanchor.get()
             && let Err(e) = reanchor(db, path).await
@@ -2117,7 +2119,8 @@ pub async fn import_core(
     ears: Ears<'_>,
 ) -> Result<ImportReport, Error> {
     let Ears { emit, deny: shared } = ears;
-    let (was, deny) = (shared.now(), shared.door());
+    let looked = shared.look().await;
+    let (was, deny) = (looked.now(), looked.door());
     if let Some(why) = deny.closed() {
         return Err(refuse(why));
     }
@@ -2303,7 +2306,7 @@ pub async fn import_core(
         row.entities += acts;
         row.ops += acts;
     }
-    if_moved(mirrors.lane(), db, shared, &was).await?;
+    if_moved(Some(mirrors.lane()), db, shared, &was).await?;
     if only.is_none() && one.is_none() {
         let list = (!skips.is_empty()).then(|| json!(skips).to_string());
         kv_set(db, skipped_key(&lexical(root)), list).await?;
@@ -2437,7 +2440,7 @@ pub async fn import(f: &dyn Host, _: &Caller, p: ImportParams) -> Result<ImportR
     let hub = hub_dir(f)?;
     let deny = deny_of(f)?;
     // before the root's `records.adopt` is set, which [`import_core`]'s own refusal would come after
-    if let Some(why) = deny.door().closed() {
+    if let Some(why) = deny.look().await.door().closed() {
         return Err(refuse(why));
     }
     let emit = |e: ViewEvent| {
@@ -2475,7 +2478,8 @@ pub async fn adopt_files(
 ) -> Result<runstav::methods::records::AdoptReport, Error> {
     use runstav::methods::records::{AdoptProblem, AdoptReport as Report};
     let shared = deny_of(f)?;
-    let (was, deny) = (shared.now(), shared.door());
+    let looked = shared.look().await;
+    let (was, deny) = (looked.now(), looked.door());
     let why = deny
         .closed()
         .unwrap_or_else(|| PERSONAL_NOTES_REFUSAL.into());
@@ -2521,7 +2525,7 @@ pub async fn adopt_files(
     )
     .await;
     // also after an adoption that failed: it may have stored the records of a file before the list was another one
-    if_moved(f.records().lane(), &f.writer().db, &shared, &was).await?;
+    if_moved(Some(f.records().lane()), &f.writer().db, &shared, &was).await?;
     let r = r.map_err(structure::wire_of)?;
     if !dry && !r.adopted.is_empty() {
         // new mirrors: the mirrors' task watches their folders from its next pass

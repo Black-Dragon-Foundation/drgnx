@@ -28,7 +28,7 @@ pub(crate) mod testrows;
 pub mod transition;
 pub mod writer;
 
-pub use passes::{Evidence, RowCounts, StageRef, UnitResult};
+pub use passes::{Evidence, Reused, RowCounts, StageRef, UnitResult};
 pub use phase::{
     By, CacheStats, Class, End, Failure, Found, Held, How, Job, Kind, Lost, Phase, Proc, RED_ENDS,
     RedEnd, Refusal, Requeue, Room, Site, Stop, Why, tail_of,

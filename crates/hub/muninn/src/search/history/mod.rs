@@ -243,6 +243,8 @@ pub struct Backfill {
     pub held: bool,
     /// A cache's disk was saturated, and its chain was not asked ([`Slot::saturated`]).
     pub slow: bool,
+    /// The deny-list moved under a chain with work ([`FillOutcome::ListMoved`]): the round ended there.
+    pub list_moved: bool,
 }
 
 /// What a project's history index says of itself.
@@ -532,6 +534,10 @@ impl History {
                             out.waiting =
                                 Some(slot.chain.why().unwrap_or("no source answers").to_owned());
                         }
+                    }
+                    FillOutcome::ListMoved => {
+                        out.list_moved = true;
+                        return Ok(out);
                     }
                     FillOutcome::Nothing => {}
                 }

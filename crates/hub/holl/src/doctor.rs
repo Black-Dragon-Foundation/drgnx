@@ -600,13 +600,13 @@ fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
         .get(stig::HOME_VAR)
         .filter(|h| Path::new(h).is_absolute())
     {
-        let deny = norn::deny::DenyList::load(b2, Path::new(home), &paths::config_dir(env));
+        let deny = norn::deny::DenyList::report(b2, Path::new(home), &paths::config_dir(env));
         v["store"]["deny_list"] = json!({
-            "opted_in": deny.opt_ins().len(),
-            "warnings": deny.warnings(),
+            "opted_in": deny.opted_in,
+            "warnings": deny.warnings,
         });
-        warnings.extend(deny.warnings().iter().cloned());
-        warnings.extend(deny.waits());
+        warnings.extend(deny.warnings);
+        warnings.extend(deny.waits);
     }
     v["store"]["warnings"] = json!(warnings);
 }

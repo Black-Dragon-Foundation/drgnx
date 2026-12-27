@@ -67,27 +67,40 @@ pub(crate) fn real_path(b: &saman::Blocking, root: &Path, asked: &str) -> Result
 }
 
 /// Each of PATHS (relative to ROOT) may be read and written for an agent: none is one that the hub never writes, and none is
-/// on the deny list. A path that `hefill::apply` refuses by itself (absolute, `..`) is left to it.
+/// on the deny list, by its asked name or by its real one. A path that `hefill::apply` refuses by itself (absolute, `..`) is
+/// left to it. While nobody knows what the deny list says, all are refused, and none is called denied.
 pub(super) async fn paths(
     f: &dyn Host,
     root: &Path,
     paths: impl IntoIterator<Item = String>,
 ) -> Result<(), String> {
-    for asked in paths {
-        if super::outside(&asked) {
-            continue;
+    let at = root.to_path_buf();
+    let asked: Vec<String> = paths.into_iter().filter(|p| !super::outside(p)).collect();
+    let (asked, reached) = crate::clock::blocking(move |b| {
+        let mut reached = Vec::with_capacity(asked.len() * 2);
+        for path in &asked {
+            let real = real_path(b, &at, path)?;
+            reached.extend([at.join(path), at.join(real)]);
         }
-        let (at, name) = (root.to_path_buf(), asked.clone());
-        let real = crate::clock::blocking(move |b| real_path(b, &at, &name))
-            .await
-            .map_err(|e| format!("{asked}: {e}"))??;
-        for p in [root.join(&asked), root.join(real)] {
-            if let Some(why) = f.denied(p).await {
-                return Err(format!("{asked}: {why}"));
-            }
-        }
+        Ok::<_, String>((asked, reached))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if asked.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let whys = f
+        .refusals(reached)
+        .await
+        .map_err(|e| e.message().to_owned())?;
+    let denied = whys
+        .into_iter()
+        .enumerate()
+        .find_map(|(i, why)| Some((i / 2, why?)));
+    match denied {
+        Some((i, why)) => Err(format!("{}: {why}", asked[i])),
+        None => Ok(()),
+    }
 }
 
 /// The most files that a card's command names, and the most paths that its facts hold.

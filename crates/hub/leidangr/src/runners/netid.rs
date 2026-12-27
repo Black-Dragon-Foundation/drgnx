@@ -224,6 +224,8 @@ struct At {
     start: bool,
     /// The next file of the tree is what an interpreter runs.
     operand: bool,
+    /// What asks for that file is the `.` or the `source` of a shell, and only options stand after it.
+    sourced: bool,
     /// Inside the text of a shell.
     text: bool,
 }
@@ -310,6 +312,7 @@ impl<'a> Tree<'a> {
             let mut at = At {
                 start: true,
                 operand: false,
+                sourced: false,
                 text: false,
             };
             for word in argv {
@@ -321,6 +324,7 @@ impl<'a> Tree<'a> {
                     let mut inner = At {
                         start: true,
                         operand: false,
+                        sourced: false,
                         text: true,
                     };
                     for w in command.split(GAPS).filter(|w| !w.is_empty()) {
@@ -339,15 +343,29 @@ impl<'a> Tree<'a> {
     fn word(&self, word: &str, at: &mut At, out: &mut Vec<(String, bool)>) {
         let start = std::mem::replace(&mut at.start, false);
         if at.operand && word.starts_with('-') {
-            // after `-c` stands a text, not a file
-            at.operand = word.starts_with("--") || !word.ends_with('c');
+            at.operand = if at.sourced {
+                // the two that a shell's `.` takes (the folder of `-p` may be a part of the word); before any other option
+                // the `.` is a folder (`find . -name x`)
+                word == "--" || word.starts_with("-p")
+            } else {
+                // after `-c` stands a text, not a file
+                word.starts_with("--") || !word.ends_with('c')
+            };
         } else if let Some(path) = self.file(word) {
             if at.operand || self.is_script(&path) {
                 out.push((path, !at.text && (start || at.operand)));
             }
             at.operand = false;
-        } else if interprets(word) || at.text && matches!(word, "." | "source") {
+        } else if interprets(word) {
             at.operand = true;
+            at.sourced = false;
+        } else if at.text && matches!(word, "." | "source") {
+            // the folder that stands after an interpreter's options leaves it what it runs
+            at.sourced |= !at.operand;
+            at.operand = true;
+        } else {
+            // a word that no file of the tree has (`$LIB`) may be what the `.` read: an option after it proves no folder
+            at.sourced = false;
         }
     }
 }

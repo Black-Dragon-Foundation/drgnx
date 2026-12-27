@@ -983,6 +983,7 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
             "machines:run",
             "say:run",
             "lifecycle:bounds",
+            "server:watch-deny-list",
             "server:watch-schema",
             "coord:broadcast-events",
             "records:mirrors",

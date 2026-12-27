@@ -95,6 +95,14 @@ enum Waiting {
 }
 
 impl Waiting {
+    /// The bytes that follow it on the link.
+    fn payload_len(&self) -> u64 {
+        match self {
+            Waiting::Frame(f) => f.payload().map_or(0, |b| b.len() as u64),
+            Waiting::Part { len, .. } => *len as u64,
+        }
+    }
+
     /// The frame to send; none when its bytes cannot be read (said: the hub drops a part that does not come whole).
     fn frame(self, b: &saman::Blocking) -> Option<Frame> {
         match self {
@@ -979,20 +987,32 @@ impl<W: Write + 'static> Serve<W> {
     /// all went gives its `finished`. A producer of many frames waits for the writer's event ([`super::Event::Drained`]),
     /// as the log pump does: the queue's frames are not for one end to fill (proof run ipf7: 10,137 rows in one loop turn
     /// ended the link with "the link's write queue is full").
+    ///
+    /// A piece of a returned file also waits for the hub's credit: an end whose next piece does not go into
+    /// [`outbox::RETURNED_WINDOW`] stays as it is until the hub took enough (`returned-taken`; the tick that follows it
+    /// comes here again). The ends after it go on.
     pub(super) fn ending_step(&mut self, b: &saman::Blocking) -> Next {
         let keys: Vec<AttemptKey> = self.ending.keys().cloned().collect();
-        for key in keys {
+        'ends: for key in keys {
             loop {
                 if self.backlog.as_ref().is_some_and(|q| q.above_mark()) {
                     return Next::Go;
                 }
-                let Some(next) = self.ending.get_mut(&key).and_then(|e| e.rows.pop_front()) else {
+                let Some(rows) = self.ending.get_mut(&key).map(|e| &mut e.rows) else {
                     break;
                 };
-                if let Some(frame) = next.frame(b)
-                    && self.send(&frame) == Next::Stop
-                {
-                    return Next::Stop;
+                let len = rows.front().map_or(0, Waiting::payload_len);
+                if outbox::room(outbox::RETURNED_WINDOW, self.returned_out, 0) < len {
+                    continue 'ends;
+                }
+                let Some(next) = rows.pop_front() else {
+                    break;
+                };
+                if let Some(frame) = next.frame(b) {
+                    self.returned_out += len;
+                    if self.send(&frame) == Next::Stop {
+                        return Next::Stop;
+                    }
                 }
             }
             let Some(e) = self.ending.remove(&key) else {

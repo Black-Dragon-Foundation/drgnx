@@ -124,7 +124,8 @@ pub struct PauseParams {
     pub job: Bounded<String, 128>,
 }
 
-/// `jobs/pause`'s and `jobs/resume`'s answer: the job, who did it, and the job's phase now, in words.
+/// `jobs/pause`'s and `jobs/resume`'s answer: the job, who did it, and the job's phase now, in words. A job on a runner is
+/// paused only when its runner says so: until then the answer says that the runner was asked.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobPaused {

@@ -186,9 +186,14 @@ impl Search {
         methods::refuse_denied(&self.doors()?.deny, path, field).await
     }
 
+    /// Why the deny-list keeps each of PATHS out ([`methods::refusals`]).
+    pub(crate) async fn refusals(&self, paths: Vec<PathBuf>) -> Result<Vec<Option<String>>, Error> {
+        methods::refusals(&self.doors()?.deny, paths).await
+    }
+
     /// `search/bypass-deny`: the answer comes when the open projects have followed what the user said.
     async fn bypass_deny(&self, p: &BypassDenyParams) -> Result<DenyListStatus, Error> {
-        let is = methods::bypass_deny(&self.doors()?.deny, p)?;
+        let is = methods::bypass_deny(&self.doors()?.deny, p).await?;
         self.deny_followed().await;
         Ok(is)
     }

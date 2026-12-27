@@ -14,9 +14,12 @@ use super::{Hooks, Service, paths};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agent {
     pub sid: String,
+    /// The folder that its text is of: the project or worktree that it writes in now. None: it is not known.
+    pub root: Option<PathBuf>,
 }
 
-/// The agent's own writer in the registry: one writer for each agent session, the same each time.
+/// The agent's own writer in the registry: one for each agent session and folder that it writes in, the same each time. A
+/// session can write in more than one folder (a job in another worktree, a bridge that comes back in another project).
 pub(crate) fn agent_writer(st: &mut Store, who: &Agent) -> villa::Result<WriterId> {
     let kind = if stjorn::outside::is_ext(&who.sid) {
         WriterKind::Outside
@@ -26,7 +29,10 @@ pub(crate) fn agent_writer(st: &mut Store, who: &Agent) -> villa::Result<WriterI
     st.writer(WriterSpec {
         kind,
         name: who.sid.clone(),
-        machine: "hub".into(),
+        machine: match &who.root {
+            Some(root) => root.to_string_lossy().into_owned(),
+            None => "hub".into(),
+        },
     })
 }
 

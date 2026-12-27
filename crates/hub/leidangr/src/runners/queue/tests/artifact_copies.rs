@@ -917,6 +917,35 @@ fn no_text_says_different_machines() {
     .unwrap();
 }
 
+// [D] pure: a consumer held on one machine for an input that another machine has is told the input's way, a copy from that
+// machine, and not that it is made there
+#[test]
+fn a_held_consumer_is_told_the_way_of_its_input() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            up(&q, "r2");
+            let s = consumer("x1", 'a', "command", Machine::Runner("r1".into()));
+            let (name, v) = (s.spec.artifacts[0].name.clone(), variant_of(&s, "command"));
+            ensure(&q, row('a', v, "command"));
+            frame(&q, "r2", committed(P, &key('a'), v, "command"), 100);
+            q.submit_on_owner(s, 101);
+            q.tick(101);
+            assert!(
+                matches!(copy_on(&q, 'a', v, "r1"), Some(CopyState::Copying { .. })),
+                "{:?}",
+                copies(&q, 'a', v)
+            );
+            let words = told(&q, "x1");
+            let way = format!("held on r1 until its inputs are there: {name} is copied from r2 (");
+            assert!(words.starts_with(&way), "{words}");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (spec §5.3 step 5, §8): an input no machine may make (an image built from the tree needs build-net, which
 // this machine lacks for the project, and there is no other) refuses the stage with a typed reason whose class names
 // the consent; no build job is made

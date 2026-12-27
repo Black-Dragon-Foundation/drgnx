@@ -150,6 +150,10 @@ pub struct ExecRow {
     /// epoch; none: it is not quiet, or it does not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_since: Option<u64>,
+    /// Why a running job stands still (its processes are frozen: the user's pause, or its runner's), in words; none: it
+    /// goes on. Its `status` stays `running`: it keeps its machine, its room and its attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
     /// What an ended job's compiler cache did for it; none while it waits or runs, and for a job with no cache stats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<super::runners::CacheHits>,

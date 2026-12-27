@@ -642,6 +642,9 @@ pub struct Serve<W: Write + 'static> {
     /// The ends whose rows wait for the link's writer ([`pump`]): each goes on when the queue is under its mark, and the
     /// writer's [`Event::Drained`] is the word (the tick that follows it runs [`Serve::ending_step`]).
     ending: BTreeMap<calls::AttemptKey, pump::Ending>,
+    /// The bytes of `returned` pieces that this link sent and the hub did not take yet ([`outbox::RETURNED_WINDOW`]). A new
+    /// link is a new `serve`: it starts with none on their way.
+    returned_out: u64,
     /// An attempt whose last pass left a test frame waiting for its one-a-second spacing, and when that pass ended: it is
     /// taken again then (no event can say that a second has passed).
     retest: BTreeMap<calls::AttemptKey, stund::Deadline>,
@@ -872,6 +875,7 @@ impl<W: Write + 'static> Serve<W> {
             dirty: BTreeSet::new(),
             unit_dirty: BTreeSet::new(),
             ending: BTreeMap::new(),
+            returned_out: 0,
             retest: BTreeMap::new(),
             cleaning: false,
             clean_again: false,
@@ -1059,6 +1063,11 @@ impl<W: Write + 'static> Serve<W> {
                 {
                     l.acked = l.acked.max(upto);
                 }
+                Next::Go
+            }
+            // the tick that follows it sends the pieces that waited for the room ([`Serve::ending_step`])
+            Frame::ReturnedTaken { bytes } => {
+                self.returned_out = self.returned_out.saturating_sub(bytes);
                 Next::Go
             }
             // the hub reads this runner's clock from the answer: NOW_MS as it is sent, and the oldest call in flight

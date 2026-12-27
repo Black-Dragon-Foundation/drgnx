@@ -11,7 +11,7 @@ use mimir::BoxFuture;
 
 use urdr::graph::{ReadPool, WriterHandle};
 
-use norn::deny::{DenyList, SharedDeny};
+use norn::deny::SharedDeny;
 use norn::identity::{self, Identity};
 use norn::store::CoordDb;
 
@@ -522,11 +522,6 @@ impl Coord {
     /// The graph store, once the hub has opened it.
     pub fn graph(&self) -> Option<&GraphStore> {
         self.graph.as_ref()
-    }
-
-    /// The deny-list in force now (a snapshot: a reload replaces the list, never edits it).
-    pub fn deny(&self) -> Option<Arc<DenyList>> {
-        self.graph.as_ref().map(|g| g.deny.now())
     }
 
     /// The store the tools write through.

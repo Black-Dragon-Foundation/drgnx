@@ -164,7 +164,8 @@ reads the two traits and refuses any other call.
   and answers its questions with the front.
 - **The lines that come first** are the settings, the user's deny list (`index/deny`) and the secrets, in this order. The
   search opens `search.db` when it has the settings, and answers nothing before it has the deny list. A later line of
-  these that it cannot read ends the process: it would go on with what the user has changed.
+  these that it cannot read ends the process: it would go on with what the user has changed. For each question the search
+  asks the hub for a look at the user's deny file (`index/deny-look`; [store.md](store.md), "The look at the files").
 - **The projects.** The hub's list says which projects are open ([Open projects](#open-projects)). A task of the hub
   (`linked::follow`) has each new process open the projects of the list. When the search is down, each project is closed
   with that reason, and it opens again after `services/restart`.
@@ -1019,6 +1020,8 @@ lowest pending line:
      ones against a list).
    - a store thread's answer (runtime.db, work.db's writer and read pools): urdr marks the waiting task itself
      (`urdr::wait`, with its `test-hooks`).
+   - a look at the deny list: its thread is of a task that all questions share, so the question marks itself
+     (`saman::wait::begin`).
    - a blocking thread's answer: `saman::spawn_blocking` marks the task that calls it until it has the result
      (`saman::wait`, the same hook, which the virtual clock installs). `clock::blocking` uses it, and so do the crates
      below eykt that cannot call `clock` (norn's project door runs git on one). Without this mark, a barrier ended while
@@ -5186,6 +5189,15 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   frame of it) for `OFFER_WAIT_S` (600 s) is taken back at the next tick: its runner gets `cancel`, and the job goes back
   to the queue as a refusal (`refused`), or ends cancelled when it was stopped. Its time is the clock's deadline
   `Due::Offer` (a peer that may vanish: no event can say a dropped offer).
+- **One machine has one attempt of a job at a time.** When the hub tells a runner to stop an attempt and its job goes back to
+  the queue (an offer taken back, the user's restart, an eviction by a drain, no word past the wall maximum, a late attempt
+  that a `hello` lists, for example when its runner was away for longer than its grace), the attempt's record
+  keeps the stop (`Attempt::stop`, `StopSent::Waits {until}`). Until the attempt ends there, `Queue::candidates` keeps that runner off the job with the reason `WaitReason::LastAttempt {attempt, until}`; any other machine may take the job
+  at once. The wait ends on the runner's word (`finished`, a `refuse`, or a `hello` that does not list the attempt), or at the
+  limit of `LAST_ATTEMPT_WAIT_S` (120 s, `Due::LastAttempt`: a runner that dropped the attempt has nothing to say). At the
+  limit the record says `StopSent::Over`. While the wait runs, a second stop does not move the limit, and it is in the store,
+  so a hub that starts again waits only for what is left. A `hello` that still lists such an attempt gets the `cancel` again;
+  after `Over` it proves that the attempt lives, so the wait starts again (`Core::stop_sent`).
 - **A cancel is its attempt's** (audit D4): `Cancel {job}` notes the attempt it was owed to (the job's current one), and
   only that attempt ends cancelled by it; a later attempt of the same job starts with no cancel.
 - **`detached`** is exactly the design's (§6.9): no verdict, and the runner's control link is down (`LinkLost`), or the
@@ -5193,7 +5205,9 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   `running` when the `hello` lists it running or finished (the log resumes from the hub's offset, and a finished one
   then sends its `finished`); requeued (`infra: runner lost`) when the `hello` doesn't list it or lists it lost, when
   the grace ends (`graces_due(now)`, read at each tick), or when the cloud says the machine is gone; `lost` instead
-  when the job isn't restartable.
+  when the job isn't restartable. The attempt alone holds the grace: the job's own row has no time for it, so one place
+  decides, and the rows that the attempt gave are read before its job goes back. A restart of the hub gives each open
+  attempt its whole grace from then on (no runner could be heard while no hub ran) and keeps the first `since`.
 - **The grace** is the runner's, passed in at `Placed`: the registry's (`RunnerCfg::grace()`, 600 s with linger) while
   the runner's last `hello` says it lingers, 0 when it says it doesn't, where a lost link ends the attempt at once (the
   runner's jobs die with the login). Each `hello` is read again: one without linger sets the grace of the runner's open
@@ -5222,14 +5236,17 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   (`serve::pump`, read from the attempt's control record), never `killed`.
 - **Late results** (L8): an attempt whose job was requeued that still finishes is `KeepLate`: its log, patch, outputs
   and rows are kept as that attempt's, never applied, and never replace the current attempt's verdict.
-  A late attempt whose rows the next attempt reruns gets a `cancel` after each `hello-ok` that lists it. Only the state
+  A late attempt gets a `cancel` after each `hello-ok` that lists it while its job has not ended; after the job's end, one
+  whose rows another attempt reran gets it, and one of a job without rows runs on. Only the state
   `requeued` in the attempt's own record says that it is late: a refused offer was no start, so the next offer has the same
   attempt number, and a mark by number would stop the attempt that runs. An end by a `cancelled` verdict with no stop in
   the store reads as `stopped` by the runner that said it, never as a failed step. The rule reads the job's record, so it
   holds after the job has ended, also by the user's stop. The log route and the redactor read the same record: the log of a
   late attempt keeps its redaction after the job's end. With the record pruned nobody knows if the log holds keys, so none
   of it is taken in: the late attempt gets a `cancel` and no `attach`, and the hub forgets it, so its next `named` list
-  lets the runner remove the attempt's folder.
+  lets the runner remove the attempt's folder. The log of an attempt is a late one's (`log.N`, `Core::late_log`) from the
+  moment its job goes back to the queue, not from the next offer: else what the runner still sends would begin the next
+  attempt's `log`.
   The label `shared` (it keeps a result out of a gate) comes from the machines of the rows that count, not only from the
   last runner: one row of a shared runner, or of a runner that was removed, gives it (`Queue::shared_of`). When the rows
   are done while another runner has the offer, the end names the attempt and the runner that gave the latest row.
@@ -5328,7 +5345,7 @@ the reason names the table, the key, the value and the ways back.
   `Held(Needs(ids) | StatePath {path, holder})`, `Ready {why, since, deadline}` with `Why = New(requeue) | Behind(p) |
   Drain(m) | Card(reason) | Machines(each machine's Refusal)`, `Starting {site, attempt, since, unit}`, `Offered
   {runner, attempt}`, `Running {site, attempt}`,
-  `Detached {runner, attempt, grace_until}`, `Stopping {stop, site, attempt, since}` and `Ended(End {verdict, at,
+  `Detached {runner, attempt, since}` (its grace is the attempt's), `Stopping {stop, site, attempt, since}` and `Ended(End {verdict, at,
   how})`. A `Refusal` is one machine's: its `WaitReason`, its class (`Transient`, `NeedsUser(command)`, `Never`) and
   when it was last heard from. The words are rendered from these (`job/render.rs`), never stored.
 - **The one rule** (`job/transition.rs`): `transition(job, event, ctx) -> (Phase, Vec<Effect>)` is pure. A wait on
@@ -5449,6 +5466,10 @@ the reason names the table, the key, the value and the ways back.
   - a batch that was not acknowledged is not on the file: the job is as before it, and no effect of it left;
   - `Starting` on a runner becomes `Detached` (its grace): the runner's `hello` lists the attempt (it runs) or not
     (lost, and back to the queue when it may run again);
+  - a `Detached` job whose attempt is not open (`Queue::unheld`: the hub stopped before it wrote the attempt's row, while
+    it read the lost attempt's log, or before it wrote the job's end) gets its end at once: back to the queue with the
+    rows of its log when it may run again or its attempt says `requeued`, else lost. No job waits for an attempt that
+    nothing will end;
   - `Starting` here with no process kept (the hub stopped between the launch and its record): the command never ran. The
     job's wrapper waits for one line on its input, which the hub sends only when the store holds the process
     (`exec::unit::go`); a hub that ends closes the pipe, and the wrapper exits with no command, no log and no exit file.
@@ -5483,7 +5504,11 @@ the reason names the table, the key, the value and the ways back.
   rows read back from a requeued attempt's log run on one thread of the queue, `queue-files`, in order, each after the
   ack of its batch. The file thread is the owner's servant: it does the IO and decides nothing. Work whose answer the
   owner decides from comes back as `Msg::FileDone`: a requeue whose suite reads rows is two transitions (the log is
-  kept and read, then the owner records the rows and decides the requeue or the end). The outcome of that second
+  kept and read, then the owner records the rows and decides the requeue or the end). Until then the job stays on its
+  runner in the store, so no second attempt starts (`queue/row_reads.rs`). A read that does not end in 30 s
+  (`READ_WAIT_S`: a dead disk says nothing) is given up: the job goes back with no rows of that attempt, all its rows run
+  again, and what the read gives later is dropped. A job that is stopped during the read ends cancelled when the read
+  ends: its attempt is over already, and its runner sends no end of it. The outcome of that second
   transition is the owner's own: it goes in that turn's output, after the ack of the batch that holds the rows' write
   and the transition, never into a later tick and never from a read of the rows back. Before the restore the owner runs
   only setups and acks and holds every other message, `Msg::FileDone` too (`Core::restored`); a hub restores before any
@@ -5540,6 +5565,9 @@ every bound and the jobs ahead ended, every job has ended or waits only on the u
   no start request) is a row of kind `input` with the artifact's name.
 - **Unreachable.** `Phase::Detached` keeps `since`, when the runner was lost; the row's `unreachable` names the runner
   and the time while the attempt runs on in its grace.
+- **Paused.** The row of a `Phase::Frozen` job has `paused`, the reason in words (`render::paused`); its `status` stays
+  `running`, for it keeps its machine and its room. `jobs/pause` of an attempt on a runner answers before the runner's
+  `froze`, so its words say that the runner is asked (`render::pause_answer`), and the row changes with the `froze`.
 - **The cursor.** `jobs/status` has `at`, the job store's `(instance, version)` read before the rows, so a client that
   applies the bus's changes above it never misses one and re-applies at worst one the rows already hold.
 
@@ -5658,7 +5686,7 @@ worktrees (what a runner returns goes to the job's own), or from before and afte
 
 **The queue waits on events** (`runners/queue/wake.rs`; the plan `2026-12-15-runners-repair.md`, batch 5). The owner is the
 only driver: it alone decides when a pass runs, and an idle queue with a proven local runner wakes nothing.
-- *A pass* is the clock half of the old tick (graces, the wall maximum, the outbox, the health checks, the store's due jobs, the
+- *A pass* is the clock half of the old tick (graces, the wall maximum, the outbox, the health checks, the log reads whose time is over, the store's due jobs, the
   hub's disk sources, sent to the disk thread) and, when something asked for it or the clock half changed what placement reads, the placement half
   (held inputs, drains, the queue's order, the head's reservation, each job placed). `Core::wake` (`Wake { pass, place }`)
   holds what the batch asked; only the owner thread writes it, and a pass clears it. A new or rebuilt state asks for one
@@ -5669,7 +5697,8 @@ only driver: it alone decides when a pass runs, and an idle queue with a proven 
   figure, disk, slots, images, battery and holds) changed across it; every other event always. An ask over the state (`Core::around`) asks when
   that key or the store's write count changed.
 - *Time:* `Queue::deadlines_in` gives each time the state waits for, typed (`Deadline`: a grace, a wall maximum, an ask's wait,
-  a stored job's time, a health check, a check's wait, a canary gap, a runner's gap, a drain, the day's retention), and
+  the read of a lost attempt's log, a stored job's time, a health check, a check's wait, a canary gap, a runner's gap, a
+  drain, the end of a stopped attempt, the day's retention), and
   the owner publishes the least of them at the end of each batch on a `watch` (`Clock { due, sampling }`). The task
   `exec:queue-clock` sleeps to that one deadline and sends `Msg::Due`; with none it sets no timer. The pass of the hub's disk sources (10 min)
   has no deadline of its own: it runs in the first pass after it is due.
@@ -5682,8 +5711,9 @@ only driver: it alone decides when a pass runs, and an idle queue with a proven 
 - *Tests* feed the queue as the hub does: `hand.rs` sends real messages to the real owner and `settle_owner` answers when the
   owner has ended its batch. A hand-fed queue (`for_test`) is in step mode: it passes only for a message that drives it (a
   `Tick`, `Due`, `Sample`, the restore, or a settle that asks for a pass), reads the time its helpers name
-  (`Queue::sync_clock`, never back) and takes link events before a restore. A test of the owner's own loop calls
-  `free_run`.
+  (`Queue::sync_clock`, never back) and takes link events before a restore. Before a hand-fed `tick`, `due` or `batch_end`
+  the file work of the earlier messages has ended and its result is in the mailbox, so no test depends on the speed of the
+  file thread. A test of the owner's own loop calls `free_run`.
 
 **Priority** (`priority_of(starter, background, from: Origin)`, design §6.8.1): 1 for the user's request, 2 for the
 splitter's (`Origin::Splitter`), 3 for an agent's `job_start`, 4 for a plan's or gate's bulk (`Origin::Bulk`), 5 for
@@ -5707,7 +5737,8 @@ free-for-jobs figure). The pull stands, in `Remote::pull`, until a job answers i
 tick the jobs are placed in the queue's order; a runner is a candidate only if it has a standing pull that the job fits
 by the runner's own start rule (`forseti::control::fits`: free above the job's estimate and its cache margin, and the
 ceiling), so the first job of the order that fits gets the pull (`Queue::pull_refusal`; its words are `NoRoom` with the
-need and the free figure, the reason of a state that is not `fill`, or `NoPull` when the job fits and no pull stands:
+need and the free figure, `OverCeiling` with the need, what the jobs there take and the ceiling when only the ceiling
+refuses it, the reason of a state that is not `fill`, or `NoPull` when the job fits and no pull stands:
 the runner settles after a start or answers an offer, and `jobs why` never words that as a lack of memory). A job whose
 least memory is over a runner's ceiling for one job is refused there (`BelowFloor`, a refusal that does not end by
 itself), and this machine's in-place admission says the same. The ceiling is one value (audit D8): the `hello-ok`, each
@@ -5722,7 +5753,7 @@ the highest effective
 priority) that no pull served for `head-wait` (three windows, 6 s; the one timer of this, `Deadline::HeadWait`) drains
 on ONE runner, the one where it finishes earliest (`forseti::finish_with`): only that runner hears `no-job` with
 `head.drain_here`; every other runner keeps its pulls (`Queue::tell_runners`). A runner's `admit` is answered with
-`start`; a `refuse` puts the job back with the runner's reason, for a check that no pull can know (see below). A refusal for busy threads, slot family or island (`Threads`, `State`, `IslandBusy`), for a full admission (`Busy`), for the lock or the disk, or for any other reason a runner names after it started the job is held per job and runner (`Remote::busy_held`) until a `finished` frame there, a newer `state` that fills again, a newer `state` that lets more in and covers the hold (`NoRoom` when its free memory for jobs covers the need, `DiskNeed` when the disk covers the need and its reserve above the stop floor, `DiskFloorStop` when the disk is back at the floor; a rise that stays below the need keeps the hold: the NoRoom loop of 2026-12-20 gave back jobs on each jitter of free memory, `runners::queue::tests::room_fit::`), a `disk` report that says the disk is writable again for `DiskReadOnly`, its `hello-ok` or link loss (a full admission also ends at the runner's next `admit`). With no hold, a job at once again was a loop at the speed of the link (the proof run ipf12 saw one job offered and refused many times in a second; `runners::queue::tests::busy_hold::`). A refusal for the machine's own state (`WaitReason::OnBattery`, `state_refusal`) is held per job and runner in `never_held`, as a refusal that never ends by itself is, but its class stays `Transient`: the job waits saying so, and the next job to that runner waits for the event that changes the state (a `state` that says another battery, a new link, a change of the machine's switches), never for a tick (proof run ipf5: 9029 offers in 3.5 minutes, `runners::queue::tests::state_hold::`). A job refused with any wait (`reason` set: before its
+`start`; a `refuse` puts the job back with the runner's reason, for a check that no pull can know (see below). A refusal for busy threads, slot family or island (`Threads`, `State`, `IslandBusy`), for a full admission (`Busy`), for the lock or the disk, or for any other reason a runner names after it started the job is held per job and runner (`Remote::busy_held`) until a `finished` frame there, a newer `state` that fills again, a newer `state` that lets more in and covers the hold (`NoRoom` when its free memory for jobs covers the need, `OverCeiling` when the ceiling leaves the need (`StateFrame::ceiling_left_mib`; a `ceiling` frame is judged the same way, for the free memory need not change), `DiskNeed` when the disk covers the need and its reserve above the stop floor, `DiskFloorStop` when the disk is back at the floor; a rise that stays below the need keeps the hold: the NoRoom loop of 2026-12-20 gave back jobs on each jitter of free memory, `runners::queue::tests::room_fit::`), a `disk` report that says the disk is writable again for `DiskReadOnly`, its `hello-ok` or link loss (a full admission also ends at the runner's next `admit`). With no hold, a job at once again was a loop at the speed of the link (the proof run ipf12 saw one job offered and refused many times in a second; `runners::queue::tests::busy_hold::`). A refusal for the machine's own state (`WaitReason::OnBattery`, `state_refusal`) is held per job and runner in `never_held`, as a refusal that never ends by itself is, but its class stays `Transient`: the job waits saying so, and the next job to that runner waits for the event that changes the state (a `state` that says another battery, a new link, a change of the machine's switches), never for a tick (proof run ipf5: 9029 offers in 3.5 minutes, `runners::queue::tests::state_hold::`). A job refused with any wait (`reason` set: before its
 process started) was no start: the attempt goes back as `Requeue::Waited` and the job keeps its attempt number, so the next
 attempt is the same number (`runners::queue::tests::refused_hold::`). `started` is written to the `attempt` table at once and the job's phase becomes `running` (so a restart never
 reads `offered` for a job that ran); `finished`, a lost link, a `hello` and a preemption go
@@ -5730,7 +5761,10 @@ through the attempt state machine, whose verdicts, losses and late results becom
 verdict as the job's `exit` (or `why`) and ends it as a job here ends. The session's `Route` writes a runner's log
 frames to `<id>/log` for the current attempt and `<id>/log.<n>` for a late one. Every requeue, whatever its reason, moves
 the log and its times aside as `log.<n>` and `log.<n>.at` (`Queue::keep_log`, from the job's own `Forget` effect), so an
-attempt's log starts empty and no attempt's bytes are read as another's.
+attempt's log starts empty and no attempt's bytes are read as another's. The rename is work of the queue's file thread, which
+may stand behind a read of a slow disk, so no machine gets the job before it has ended (`queue/log_aside.rs`): the job waits in
+the queue with the reason `WaitReason::LogAside`, and the end of the rename is the event that places it. A hub that starts again
+puts the log of each queued job aside again before it gives any out (`Queue::logs_aside`).
 
 **Dialing** (`Queue::dial`, which the registry's `connect` calls): the transport opens the runner, its session starts
 and the queue takes it (adding a runner it doesn't know yet). A dial refused for a login the user must do, or for a
@@ -6110,6 +6144,10 @@ hub's:
   piece starts afresh, makes the folder (a job that printed nothing has no log there yet) and writes what was left out
   to `returned.WHAT.left` (or the size to `returned.WHAT.kept`); the last is checked against its total and sha256 and
   renamed `returned.WHAT`. A piece that doesn't follow on, or a whole that doesn't check, is refused and logged.
+  After each piece, also a refused or a late one, the hub gives its bytes back to the runner (`returned-taken`). A runner
+  has at most 8 MiB of pieces on their way, so a hub whose queue is slow holds no more than that for each runner. A piece that
+  came on a link which the runner's newer one replaced is dropped and gives no credit: the credit was that link's, and the
+  runner sends the file from its start on the new one.
 - **Before the end.** A job on a runner that declared `writes` or `outputs` is not ended in the store until what it
   returned is put back: `Queue::ended_there` hands the `Back` to the job layer's hook (`Queue::on_returned`, which runs
   `Inner::put_back`) on the queue's file thread, and decides the end on the owner after it (`Queue::end_there`). So a
@@ -6558,7 +6596,9 @@ writes the rows in one transaction; nothing else writes them (the scanner's stor
   (`Held::Inputs`) and the queue starts the ways: a build job pinned to that machine
   (`queue::artifact_build_id`), or a copy job the hub relays (`artifact::copy::Relay`: `import-begin`, `export`, 1 MiB
   chunks, `imported`). Two consumers share one way. A consumer is let go when its inputs are present; one whose input no
-  machine may make waits with the reason (`InputUnreachable`, its command when the user must act) or ends.
+  machine may make waits with the reason (`InputUnreachable`, its command when the user must act) or ends. A held consumer
+  says each input's way, read from the copies when it is asked (`Queue::ways_of`): "held on M until its inputs are there: X
+  is copied from S (…)". The words have one writer, `queue::words::inputs_text`; a phase alone has the names only.
 - **Sources.** A runner is a source and hears pins only after its `hello-ok` on its current link
   (`Remote::hello_link`); a frame of an older link changes nothing. A source whose copy gave another digest is never a
   source of that artifact again while the hub runs (`Core::suspects`).

@@ -9,6 +9,7 @@
 #![cfg(feature = "test-hooks")]
 
 use crate::search_prefer::{Server, gate, tei, tei_chain};
+use crate::search_sources::sends;
 use bifrost::engine::{Ledger, SpendRow};
 use holl::embed_serve::{self, CacheServe, Running, ServeSpec, key_hex};
 use hrafn::{KeyKind, VectorCache};
@@ -414,7 +415,7 @@ fn a_server_that_repeats_the_token_does_not_put_it_in_the_error_the_reason_or_th
             remote.probe().await.unwrap();
             let state = tempfile::tempdir().unwrap();
             let cache = Caches::shared(state.path()).get(&id).await.unwrap();
-            let mut chain = SourceChain::new(id.fp, vec![remote as Arc<dyn Source>]);
+            let mut chain = SourceChain::new(id.fp, vec![remote as Arc<dyn Source>], sends());
             chain.fill(&cache, &items(&["a text"]), t0()).await;
             let status = chain.status();
             let desk = status.iter().find(|e| e.id == "desk").unwrap();
@@ -635,7 +636,8 @@ fn untrusted_remote_gets_lookups_only() {
             assert_eq!(id.fp, m.id.fp, "its identity is the served fingerprint");
             let here = tempfile::tempdir().unwrap();
             let cache = Caches::shared(here.path()).get(&id).await.unwrap();
-            let mut chain = SourceChain::new(id.fp, vec![remote.clone() as Arc<dyn Source>]);
+            let mut chain =
+                SourceChain::new(id.fp, vec![remote.clone() as Arc<dyn Source>], sends());
             let out = chain.fill(&cache, &items(&["held", "missing"]), t0()).await;
             assert_eq!(
                 out,
@@ -678,7 +680,8 @@ fn trusted_remote_gets_text_after_lookup_misses() {
             let id = remote.probe().await.unwrap();
             let here = tempfile::tempdir().unwrap();
             let cache = Caches::shared(here.path()).get(&id).await.unwrap();
-            let mut chain = SourceChain::new(id.fp, vec![remote.clone() as Arc<dyn Source>]);
+            let mut chain =
+                SourceChain::new(id.fp, vec![remote.clone() as Arc<dyn Source>], sends());
             let out = chain
                 .fill(&cache, &items(&["held", "fresh one"]), t0())
                 .await;
@@ -756,7 +759,8 @@ fn remote_not_gated_by_battery() {
             let id = remote.probe().await.unwrap();
             let here = tempfile::tempdir().unwrap();
             let cache = Caches::shared(here.path()).get(&id).await.unwrap();
-            let mut chain = SourceChain::new(id.fp, vec![remote.clone() as Arc<dyn Source>]);
+            let mut chain =
+                SourceChain::new(id.fp, vec![remote.clone() as Arc<dyn Source>], sends());
             chain.set_gates(true, false);
             assert!(chain.ready(t0()), "the battery holds no remote");
             let out = chain.fill(&cache, &items(&["on battery"]), t0()).await;
@@ -787,7 +791,7 @@ fn served_and_trusted_remote_embeds_count_as_spend() {
                 let here = tempfile::tempdir().unwrap();
                 let id = remote.probe().await.unwrap();
                 let cache = Caches::shared(here.path()).get(&id).await.unwrap();
-                let mut chain = SourceChain::new(id.fp, vec![remote as Arc<dyn Source>]);
+                let mut chain = SourceChain::new(id.fp, vec![remote as Arc<dyn Source>], sends());
                 chain.fill(&cache, &items(texts), t0()).await
             };
             // lookups only: nothing counted

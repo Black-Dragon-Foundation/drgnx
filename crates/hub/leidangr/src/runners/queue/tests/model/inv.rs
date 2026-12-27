@@ -28,6 +28,18 @@ pub fn reasons(w: &World) {
     }
 }
 
+/// I7 (after every step): no job waits, detached, for an attempt that nothing will end: the attempt protocol holds it open,
+/// or its log is being read.
+pub fn detached_are_held(w: &World) {
+    let left =
+        w.q.core(|st| -> Vec<String> { Queue::unheld(st).iter().map(|j| j.id.clone()).collect() });
+    assert!(
+        left.is_empty(),
+        "I7: detached, and nothing will end the wait: {left:?}\n{}",
+        w.trace.join("\n")
+    );
+}
+
 /// I3 (at the end of the calm suffix): a job the user stopped is ended, and no unit of it is up on any runner.
 pub fn stopped(w: &World) {
     for (id, stopped) in &w.jobs {
@@ -48,6 +60,26 @@ pub fn stopped(w: &World) {
             assert!(
                 !up.iter().any(|u| u.contains(id.as_str())),
                 "I3: a unit of stopped job {id} is up on {}: {up:?}\n{}",
+                r.name,
+                w.trace.join("\n")
+            );
+        }
+    }
+}
+
+/// I8 (after every step): no runner has two attempts of a job that have not ended, by the runner's own records. The one
+/// exception: the hub offered the next one after its whole wait for the end of the stopped one ([`World::let_go`]).
+pub fn one_attempt_there(b: &saman::Blocking, w: &World) {
+    for (i, r) in w.runners.iter().enumerate() {
+        for (job, ns) in w.live(b, i) {
+            let newest = ns.last().copied();
+            let beside: Vec<u32> = ns
+                .into_iter()
+                .filter(|n| Some(*n) != newest && !w.let_go.contains(&(r.name, job.clone(), *n)))
+                .collect();
+            assert!(
+                beside.is_empty(),
+                "I8: {} has the attempts {beside:?} of {job} beside {newest:?}\n{}",
                 r.name,
                 w.trace.join("\n")
             );

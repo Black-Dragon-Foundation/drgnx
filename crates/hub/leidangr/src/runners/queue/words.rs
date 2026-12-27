@@ -65,6 +65,13 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::NoRoom { need_mib, free_mib } => {
             format!("needs {need_mib} MiB of memory; {free_mib} MiB is free for jobs")
         }
+        WaitReason::OverCeiling {
+            need_mib,
+            used_mib,
+            ceiling_mib,
+        } => format!(
+            "needs {need_mib} MiB; the jobs there take {used_mib} MiB, and the machine's ceiling for jobs is {ceiling_mib} MiB"
+        ),
         WaitReason::HeadProtection(j) => format!("room is kept for job {j}"),
         WaitReason::State { dir, holder } => {
             format!("{} is held by job {holder}", dir.display())
@@ -199,11 +206,11 @@ pub fn wait_text(r: &WaitReason) -> String {
             "the runner's work disk went read-only (a remount after errors): it waits".into()
         }
         WaitReason::InputsMaking { machine, inputs } => {
-            let each: Vec<String> = inputs
+            let each: Vec<_> = inputs
                 .iter()
-                .map(|(name, w)| format!("{name} {}", way_text(w)))
+                .map(|(name, w)| (name.clone(), Some(w.clone())))
                 .collect();
-            format!("held on {machine} while its inputs are made there: {}", each.join("; "))
+            inputs_text(machine, &each)
         }
         WaitReason::InputUnreachable { name, why } => {
             format!("its input {name} can't be made: {}", unreach_text(why))
@@ -215,7 +222,33 @@ pub fn wait_text(r: &WaitReason) -> String {
             "the hub's job store is behind ({depth} writes wait, the oldest for {} s): no new start until it catches up",
             age_ms / 1000
         ),
+        // the machine is named beside it; the limit is a time of the clock, so the words say the longest wait
+        WaitReason::LastAttempt { .. } => format!(
+            "waits until its last attempt has ended there ({} minutes at most)",
+            super::super::attempts::LAST_ATTEMPT_WAIT_S / 60
+        ),
+        WaitReason::LogAside => {
+            "waits until the hub has put the log of its last attempt aside".into()
+        }
     }
+}
+
+/// A job is held on MACHINE until EACH input is there: its name, and its way when it is known.
+pub(in crate::runners) fn inputs_text(
+    machine: &str,
+    each: &[(String, Option<forseti::Way>)],
+) -> String {
+    let each: Vec<String> = each
+        .iter()
+        .map(|(name, way)| match way {
+            Some(w) => format!("{name} {}", way_text(w)),
+            None => name.clone(),
+        })
+        .collect();
+    format!(
+        "held on {machine} until its inputs are there: {}",
+        each.join("; ")
+    )
 }
 
 /// How one input is made present, in words.

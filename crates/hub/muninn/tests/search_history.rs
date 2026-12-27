@@ -38,7 +38,7 @@ use muninn::search::history::{
 };
 use muninn::search::manage::{PauseWhy, RootState};
 use muninn::search::project::{Project, ProjectSpec, Tier2, Wait};
-use muninn::search::sources::{Item, Slot, Source, SourceChain, SourceKind};
+use muninn::search::sources::{Item, Sends, Slot, Source, SourceChain, SourceKind};
 use muninn::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use shared_caches::Shared as _;
 use std::path::{Path, PathBuf};
@@ -566,8 +566,10 @@ fn a_cherry_pick_reuses_the_hunk_vector() {
                 ))
                 .await
                 .unwrap();
+            let deny = SharedDeny::empty();
+            let sends = Arc::new(Sends::new(deny.clone(), deny.held().now()));
             let mut slots = vec![Slot::new(
-                SourceChain::new(id.fp, vec![src.clone() as Arc<dyn Source>]),
+                SourceChain::new(id.fp, vec![src.clone() as Arc<dyn Source>], sends),
                 cache,
             )];
             loop {

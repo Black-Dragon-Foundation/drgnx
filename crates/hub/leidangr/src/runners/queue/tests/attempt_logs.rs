@@ -6,7 +6,7 @@ use super::late_cancel::{rows_job, runs_on, up_heard};
 use super::*;
 
 /// Attempt R on RUNNER sends TEXT as the start of its log.
-fn logs(b: &saman::Blocking, q: &Arc<Queue>, runner: &str, r: &JobRef, text: &str) {
+pub(super) fn logs(b: &saman::Blocking, q: &Arc<Queue>, runner: &str, r: &JobRef, text: &str) {
     let wrote = q.route().write_log(b, runner, r, 0, 1, text.as_bytes());
     assert!(matches!(wrote, Some(Ok(_))), "the log's chunk: {wrote:?}");
 }
@@ -118,6 +118,34 @@ fn a_row_that_failed_in_a_lost_attempt_is_never_a_pass_of_the_attempt_before() {
                 panic!("the job did not end: {out:?}");
             };
             assert_eq!(result["verdict"], "Red", "{result}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] a runner that is lost past its grace: the rows that its attempt finished are kept, so the next attempt runs the rest only
+#[test]
+fn the_rows_of_a_lost_attempt_are_kept_at_the_end_of_its_grace() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (_h1, _a1) = up_heard(&q, "r1", &[], 100);
+            let mut s = rows_job();
+            s.spec.restartable = true;
+            q.submit_on_owner(s, 100);
+            let first = runs_on(&q, "r1", 100);
+            logs(b, &q, "r1", &first, "ok 1 - t1\n");
+            lost(&q, "r1", 110);
+            q.tick(711);
+            q.settle(b);
+            let phase = q.core(|st| st.job("x1").map(|j| j.phase));
+            assert!(phase.as_ref().is_some_and(Phase::queued), "{phase:?}");
+            let rows: Vec<String> = q
+                .core(|st| st.rows.get("x1").map(|r| r.union()).unwrap_or_default())
+                .into_keys()
+                .collect();
+            assert_eq!(rows, ["t1"]);
         })
     })
     .unwrap();

@@ -18,7 +18,9 @@
 //! at once. Preemption requeues at once and is never a verdict. Only a `finished` frame gives a verdict (a cancel
 //! that can't reach the runner stays owed: the runner's next hello gets it, and a grace that ends first ends the attempt
 //! `cancelled`). An attempt that finishes after its job was requeued is
-//! late: its result is kept as that attempt's ([`Effect::KeepLate`]), never applied.
+//! late: its result is kept as that attempt's ([`Effect::KeepLate`]), never applied. While that job has not ended, a runner
+//! that lists its late attempt is told to stop it, and does not get the job again before the attempt's end or the limit of
+//! that wait ([`StopSent`]); so before that limit one machine never has two live attempts of a job.
 
 use hofr::{AttemptInfo, JobRef, Nonce};
 use serde::{Deserialize, Serialize};
@@ -79,6 +81,30 @@ pub enum EndWhy {
 
 /// How long the runner has to answer the hub's one ask after an attempt's wall maximum, in seconds.
 pub const ASK_WAIT_S: u64 = 60;
+
+/// How long a job waits for the end of an attempt that the hub told its runner to stop, before that runner may get the
+/// job again, in seconds. A one-shot deadline: a runner that dropped the attempt has nothing to say about it.
+pub const LAST_ATTEMPT_WAIT_S: u64 = 120;
+
+/// The stop that the hub sent for an attempt whose job went back to the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StopSent {
+    /// Its runner has not said that it ended: that runner does not get the job again before UNTIL (seconds since the
+    /// epoch). Any other machine may take it at once.
+    Waits { until: u64 },
+    /// No word came in that time: the runner may get the job again. A `hello` that lists the attempt stops it again, and the
+    /// runner waits again.
+    Over,
+}
+
+impl StopSent {
+    /// A stop sent at NOW.
+    fn at(now: u64) -> StopSent {
+        StopSent::Waits {
+            until: now.saturating_add(LAST_ATTEMPT_WAIT_S),
+        }
+    }
+}
 
 /// An attempt as a runner's `hello-ok` lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,7 +177,8 @@ pub enum Event {
     CloudGone { runner: String },
     /// RUNNER's machine is being preempted.
     Preempting { runner: String },
-    /// The hub started again with these attempts from its database: every open one is detached.
+    /// The hub started again with these attempts from its database: every open one is detached, for its whole grace from
+    /// now on (no runner could be heard while the hub was down, so that time counts against none).
     HubRestarted,
     /// The clock reached NOW: an open attempt with no frame past its wall maximum ([`Attempt::box_s`]) is asked once (an
     /// `attach`, which its runner answers with its state), and ended with [`EndWhy::NoWordPastWallMax`] when
@@ -221,6 +248,10 @@ pub struct Attempt {
     /// When the hub asked its runner past its wall maximum (once). Never kept.
     #[serde(skip)]
     pub asked: Option<u64>,
+    /// The stop that the hub sent its runner when the job went back to the queue (none: it sent none). Kept, so a hub
+    /// that starts again waits only for what is left.
+    #[serde(default)]
+    pub stop: Option<StopSent>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,6 +288,8 @@ pub enum Due {
     Ask,
     /// An offer gets no answer ([`OFFER_WAIT_S`]).
     Offer,
+    /// A stopped attempt's runner does not say that it ended ([`LAST_ATTEMPT_WAIT_S`]).
+    LastAttempt,
 }
 
 /// How long an offer waits for its runner's word (a `refuse`, a `started`, any frame of it: a sync's ask is one) before
@@ -310,6 +343,7 @@ impl Core {
                         why: None,
                         heard: now,
                         asked: None,
+                        stop: None,
                     },
                 );
                 // a cancel owed to an earlier attempt stays that attempt's: the new one starts with none
@@ -373,6 +407,12 @@ impl Core {
                                 },
                             });
                         }
+                    } else if let Some(a) = self.get_mut(&r)
+                        && a.state == AttemptState::Requeued
+                        && a.stop.is_some()
+                    {
+                        // the hub took the offer back before: its runner says now that it does not have it
+                        a.state = AttemptState::Lost;
                     }
                 }
             },
@@ -412,9 +452,7 @@ impl Core {
                 let keys: Vec<_> = self
                     .attempts
                     .iter()
-                    .filter(|(_, a)| {
-                        matches!(a.state, AttemptState::Offered | AttemptState::Running)
-                    })
+                    .filter(|(_, a)| a.state.open())
                     .map(|(k, _)| k.clone())
                     .collect();
                 for key in keys {
@@ -469,6 +507,20 @@ impl Core {
                                 Some(EndWhy::NoWordPastWallMax),
                                 &mut out,
                             );
+                            // the link may live and the attempt too: its runner is told to stop it, and does not get the
+                            // job again beside it
+                            let a = self.attempts.get_mut(&key).expect("an attempt");
+                            if a.state == AttemptState::Requeued {
+                                a.stop = Some(StopSent::at(now));
+                                out.push(Effect::SendCancel {
+                                    runner: a.runner.clone(),
+                                    r: JobRef {
+                                        job: key.0.clone(),
+                                        attempt: key.1,
+                                        nonce: a.nonce,
+                                    },
+                                });
+                            }
                         }
                         _ => {}
                     }
@@ -506,6 +558,7 @@ impl Core {
                         });
                     } else {
                         a.state = AttemptState::Requeued;
+                        a.stop = Some(StopSent::at(now));
                         out.push(Effect::Requeue {
                             job: key.0,
                             reason: REFUSED.into(),
@@ -562,6 +615,7 @@ impl Core {
                     });
                 }
                 a.state = AttemptState::Requeued;
+                a.stop = Some(StopSent::at(now));
                 out.push(Effect::Requeue {
                     job: key.0,
                     reason: reason.into(),
@@ -594,7 +648,8 @@ impl Core {
             .collect()
     }
 
-    /// KEY's runner can't be heard: detached for its grace, or ended now when it has none.
+    /// KEY's runner can't be heard: detached for its grace from NOW on, or ended now when it has none. One that is detached
+    /// already (a hub restart) keeps the time since when.
     fn detach(&mut self, now: u64, key: &(String, u32), out: &mut Vec<Effect>) {
         let a = self.attempts.get_mut(key).expect("an attempt");
         a.held = false;
@@ -602,8 +657,12 @@ impl Core {
             self.end(key, RUNNER_LOST, out);
             return;
         }
+        let since = match a.state {
+            AttemptState::Detached { since, .. } => since,
+            _ => now,
+        };
         a.state = AttemptState::Detached {
-            since: now,
+            since,
             grace_until: now + a.grace_s,
         };
     }
@@ -740,6 +799,13 @@ impl Core {
         Some((n, self.attempt(job, n)?))
     }
 
+    /// Whether the log of attempt ATTEMPT of JOB is a late one's (`log.N`): the job has another attempt, or went back to
+    /// the queue. Only the current attempt that its job still has writes `log`.
+    pub fn late_log(&self, job: &str, attempt: u32) -> bool {
+        self.current(job)
+            .is_none_or(|(n, a)| n != attempt || a.state == AttemptState::Requeued)
+    }
+
     /// Whether a frame about R from RUNNER counts: `Some(false)` for the job's current attempt, `Some(true)` for a
     /// late one, `None` when the hub never gave RUNNER that attempt with that nonce.
     pub fn frame_ok(&self, runner: &str, r: &JobRef) -> Option<bool> {
@@ -783,9 +849,51 @@ impl Core {
             .collect()
     }
 
+    /// The hub sends the runner of late attempt R, which it still lists, a stop at NOW. The first stop starts the wait. While
+    /// a wait runs, a later one does not move its limit; after a wait that is over, the attempt lives still, and the wait
+    /// starts again.
+    pub fn stop_sent(&mut self, r: &JobRef, now: u64) {
+        if let Some(a) = self.get_mut(r)
+            && a.nonce == r.nonce
+            && a.state == AttemptState::Requeued
+            && !matches!(a.stop, Some(StopSent::Waits { .. }))
+        {
+            a.stop = Some(StopSent::at(now));
+        }
+    }
+
+    /// The attempt of JOB that RUNNER was told to stop and has not ended yet, with the limit of that wait: RUNNER does not
+    /// get JOB before.
+    pub fn stopping_on(&self, job: &str, runner: &str) -> Option<(u32, u64)> {
+        self.attempts
+            .range((job.to_string(), 0)..=(job.to_string(), u32::MAX))
+            .filter(|(_, a)| a.runner == runner && a.state == AttemptState::Requeued)
+            .filter_map(|((_, n), a)| match a.stop {
+                Some(StopSent::Waits { until }) => Some((*n, until)),
+                _ => None,
+            })
+            .max_by_key(|(_, until)| *until)
+    }
+
+    /// The waits for a stopped attempt whose limit has come at NOW end here; their jobs.
+    pub fn stops_over(&mut self, now: u64) -> Vec<String> {
+        self.attempts
+            .iter_mut()
+            .filter(|(_, a)| {
+                a.state == AttemptState::Requeued
+                    && matches!(a.stop, Some(StopSent::Waits { until }) if until <= now)
+            })
+            .map(|((job, _), a)| {
+                a.stop = Some(StopSent::Over);
+                job.clone()
+            })
+            .collect()
+    }
+
     /// Every time an attempt waits for, each with its kind: a detached attempt's grace ends, a running one's silence passes
     /// its wall maximum (the hub asks), an ask gets no word (the hub ends it), an offer gets no word (the hub takes it
-    /// back). What [`Event::Tick`] looks at, as times.
+    /// back), a stopped one's runner does not say that it ended (the runner may get the job again). What [`Event::Tick`]
+    /// and [`Self::stops_over`] look at, as times.
     pub fn deadlines(&self) -> Vec<(Due, u64)> {
         self.attempts
             .values()
@@ -799,6 +907,11 @@ impl Core {
                     Some(t) => (Due::Ask, t.saturating_add(ASK_WAIT_S)),
                 }),
                 AttemptState::Offered => Some((Due::Offer, a.heard.saturating_add(OFFER_WAIT_S))),
+                // timer: peer-may-vanish (a runner that dropped the attempt sends nothing about it)
+                AttemptState::Requeued => match a.stop {
+                    Some(StopSent::Waits { until }) => Some((Due::LastAttempt, until)),
+                    _ => None,
+                },
                 _ => None,
             })
             .collect()
@@ -1148,6 +1261,108 @@ mod tests {
         assert_eq!(state(&c), AttemptState::Requeued);
     }
 
+    // [D] pure: the hub stops an attempt whose job goes back to the queue (an offer with no answer, a move): that runner is
+    // told to stop, and the attempt is waited for there and nowhere else, until its runner says that it ended, a hello
+    // does not name it, or the limit comes. A second stop does not move the limit
+    #[test]
+    fn a_stopped_attempt_is_waited_for_on_its_runner_until_its_end_or_the_limit() {
+        let offered = |c: &mut Core| {
+            c.step(100 + OFFER_WAIT_S, Event::Tick);
+            100 + OFFER_WAIT_S
+        };
+        let moved = |c: &mut Core| {
+            let job = "j1".into();
+            c.step(150, Event::Move { job, reason: MOVED });
+            150
+        };
+        let stops: [&dyn Fn(&mut Core) -> u64; 2] = [&offered, &moved];
+        for stop in stops {
+            let stopped = || {
+                let mut c = Core::default();
+                placed(&mut c, 1, N1, 100);
+                let at = stop(&mut c);
+                (c, at + LAST_ATTEMPT_WAIT_S)
+            };
+            let (mut c, until) = stopped();
+            assert_eq!(c.stopping_on("j1", A), Some((1, until)));
+            assert_eq!(c.stopping_on("j1", "other"), None);
+            assert_eq!(c.stopping_on("j2", A), None);
+            c.stop_sent(&r1(), until - 1);
+            assert_eq!(c.stopping_on("j1", A), Some((1, until)), "the same limit");
+            assert_eq!(c.deadlines(), [(Due::LastAttempt, until)]);
+            assert!(c.stops_over(until - 1).is_empty());
+            assert_eq!(c.stops_over(until), ["j1"]);
+            assert_eq!(c.stopping_on("j1", A), None);
+            assert_eq!(c.deadlines(), [], "no time is waited for again");
+            assert!(c.stops_over(until + 1).is_empty(), "said once");
+
+            let ends = [
+                Event::Finished {
+                    runner: A.into(),
+                    r: r1(),
+                    result: cancelled(),
+                },
+                Event::Refused {
+                    runner: A.into(),
+                    r: r1(),
+                    waited: None,
+                },
+                Event::Hello {
+                    runner: A.into(),
+                    listed: vec![],
+                },
+            ];
+            for end in ends {
+                let (mut c, until) = stopped();
+                let said = format!("{end:?}");
+                let out = c.step(until - 1, end);
+                assert!(
+                    !out.iter().any(|e| matches!(e, Effect::Requeue { .. })),
+                    "{said}: {out:?}"
+                );
+                assert_eq!(c.stopping_on("j1", A), None, "{said}");
+                assert_eq!(c.deadlines(), [], "{said}");
+            }
+        }
+    }
+
+    // [D] pure: an attempt ended for its silence on a link that is up: its runner may run it still, so it is told to stop it,
+    // and the job waits for that end there
+    #[test]
+    fn an_attempt_ended_for_its_silence_is_stopped_on_its_runner() {
+        let mut c = boxed_running(true);
+        c.step(701, Event::Tick);
+        let at = 701 + ASK_WAIT_S;
+        let out = c.step(at, Event::Tick);
+        let stop = Effect::SendCancel {
+            runner: A.into(),
+            r: r1(),
+        };
+        assert!(out.contains(&stop), "{out:?}");
+        assert_eq!(
+            c.stopping_on("j1", A),
+            Some((1, at + LAST_ATTEMPT_WAIT_S)),
+            "{out:?}"
+        );
+    }
+
+    // [D] pure: the limit of the wait has passed, and then the runner lists the attempt: it lives, the hub stops it again, and
+    // the wait starts again. While it waits, one more stop does not move the limit
+    #[test]
+    fn a_stopped_attempt_that_is_listed_after_the_limit_is_waited_for_again() {
+        let mut c = Core::default();
+        placed(&mut c, 1, N1, 100);
+        let job = "j1".into();
+        c.step(150, Event::Move { job, reason: MOVED });
+        let over = 150 + LAST_ATTEMPT_WAIT_S;
+        assert_eq!(c.stops_over(over), ["j1"]);
+        c.stop_sent(&r1(), over + 5);
+        let again = Some((1, over + 5 + LAST_ATTEMPT_WAIT_S));
+        assert_eq!(c.stopping_on("j1", A), again);
+        c.stop_sent(&r1(), over + 9);
+        assert_eq!(c.stopping_on("j1", A), again, "the same limit");
+    }
+
     // [D] pure (audit D4): a cancel is owed to the attempt it was sent to: the job's next attempt is not cancelled by it
     #[test]
     fn a_cancel_belongs_to_its_attempt() {
@@ -1245,7 +1460,7 @@ mod tests {
         // no word after the wait: ended, with its reason, back to the queue
         assert_eq!(c.step(701 + ASK_WAIT_S - 1, Event::Tick), []);
         let e = c.step(701 + ASK_WAIT_S, Event::Tick);
-        assert_eq!(e, [requeue_for(EndWhy::NoWordPastWallMax)]);
+        assert_eq!(e[0], requeue_for(EndWhy::NoWordPastWallMax));
         let a = c.attempt("j1", 1).expect("attempt 1");
         assert_eq!(a.state, AttemptState::Requeued);
         assert_eq!(a.why, Some(EndWhy::NoWordPastWallMax));
@@ -1400,6 +1615,17 @@ mod tests {
             c.step(150, Event::LinkLost { runner: A.into() });
             c
         };
+        // a restart of the hub gives one that is detached already its whole grace again: no runner could be heard while no
+        // hub ran. It is unreachable since the first loss
+        let mut c = detached();
+        assert_eq!(c.step(700, Event::HubRestarted), []);
+        assert_eq!(
+            state(&c),
+            AttemptState::Detached {
+                since: 150,
+                grace_until: 1300
+            }
+        );
         // hello lists it running: running, the log resumes from the hub's offset
         let mut c = detached();
         let e = hello(&mut c, listed(ListedState::Running));

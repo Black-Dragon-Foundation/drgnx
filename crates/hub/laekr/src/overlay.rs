@@ -38,11 +38,12 @@ use spor::{Cause, Store, TakeFrom};
 use self::check::{Changed, Commands, Verdict, check, texts_of};
 use self::commit::{Disk, Refusal, Request, git_commit, unsaved_over, verify, write_all};
 use crate::streams::Service;
+use crate::streams::door::tool_writer;
 use crate::streams::edit::{Agent, agent_writer, whole_text_events};
 use crate::streams::sessions::DISK_BASE;
 
 /// The folder in the fork where the text of each touched file, as the disk had it at the first touch, is kept.
-const BASE_DIR: &str = ".drgnx-overlay-base";
+pub(crate) const BASE_DIR: &str = ".drgnx-overlay-base";
 
 /// The most bytes of a file that the overlay reads from the disk.
 const FILE_MAX: u64 = 64 << 20;
@@ -401,9 +402,10 @@ fn edit_in<T>(
         st,
         &Agent {
             sid: seat.key.clone(),
+            root: Some(seat.root.clone()),
         },
     )?;
-    let disk_writer = bru::outside_writer(st, DISK_BASE)?;
+    let disk_writer = tool_writer(st, DISK_BASE, &seat.root)?;
     let mut touched: Vec<(String, String)> = Vec::new();
     for (path, after) in &texts {
         if before.get(path) == Some(after) {
@@ -1119,7 +1121,7 @@ impl Service {
                     Refusal::NotWritten { written, .. } if !written.is_empty() => {
                         let mut wrote = wrote;
                         wrote.retain(|path, _| written.contains(path));
-                        let done = self.commit_written(stream, &seat.key, None, wrote).await;
+                        let done = self.commit_written(stream, seat, None, wrote).await;
                         if let Err(e) = done {
                             tracing::warn!(error = %e, "the written files stay in the overlay");
                             self.end_commit(stream, OverlayEvent::CommitFailed).await;
@@ -1161,7 +1163,7 @@ impl Service {
             GitDone::Made(id) => Some(id.clone()),
             _ => None,
         };
-        let done = self.commit_written(stream, &seat.key, commit, wrote).await;
+        let done = self.commit_written(stream, seat, commit, wrote).await;
         let stayed = match done {
             Ok(stayed) => stayed,
             Err(e) => {
@@ -1216,11 +1218,11 @@ impl Service {
     async fn commit_written(
         &self,
         stream: StreamId,
-        key: &str,
+        seat: &Seat,
         commit: Option<String>,
         wrote: BTreeMap<String, Option<String>>,
     ) -> villa::Result<Vec<String>> {
-        let (key, now) = (key.to_owned(), now_ms());
+        let (seat, now) = (seat.clone(), now_ms());
         self.call(move |b, st| -> villa::Result<Vec<String>> {
             if matches!(st.overlay_state(stream)?, OverlayState::Ended { .. }) {
                 return Ok(Vec::new());
@@ -1242,11 +1244,11 @@ impl Service {
             }
             // the written text is the base of a file that stays, for a rebase too
             let cause = Cause {
-                session: Some(key.clone()),
+                session: Some(seat.key.clone()),
                 turn: Some(now.to_string()),
                 ..Cause::default()
             };
-            let disk_writer = bru::outside_writer(st, DISK_BASE)?;
+            let disk_writer = tool_writer(st, DISK_BASE, &seat.root)?;
             for path in &stayed {
                 let text = wrote.get(path).and_then(|t| t.as_deref());
                 let evs =
@@ -1362,9 +1364,10 @@ fn rebase_in(b: &saman::Blocking, st: &mut Store, seat: &Seat, now: u64) -> vill
         st,
         &Agent {
             sid: seat.key.clone(),
+            root: Some(seat.root.clone()),
         },
     )?;
-    let disk_writer = bru::outside_writer(st, DISK_BASE)?;
+    let disk_writer = tool_writer(st, DISK_BASE, &seat.root)?;
     let mut conflicts = Vec::new();
     for c in &files_in(b, st, seat)? {
         let disk = match eitri::read_string(b, &seat.root.join(&c.path), FILE_MAX) {

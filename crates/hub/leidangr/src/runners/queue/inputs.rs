@@ -53,6 +53,16 @@ pub fn build_id(project: &str, key: &str, variant: Variant, machine: &str) -> St
     )
 }
 
+/// The copy of consumer Q's input I on machine M.
+fn copy_id(q: &QJob, i: &Input, m: &str) -> CopyId {
+    CopyId {
+        project: q.spec.project.0.clone(),
+        key: i.u.key.0.clone(),
+        variant: i.variant,
+        machine: m.into(),
+    }
+}
+
 impl Queue {
     /// Whether runner M said hello on its current link and is heard ([`Remote::up`]).
     pub(super) fn is_up(st: &Core, m: &str) -> bool {
@@ -626,13 +636,50 @@ impl Queue {
             .iter()
             .filter(|i| waits.contains(&i.view.name))
             .filter_map(|i| {
-                let k = CopyId {
-                    project: q.spec.project.0.clone(),
-                    key: i.u.key.0.clone(),
-                    variant: i.variant,
-                    machine: machine.clone(),
-                };
-                astore::copy(&st.store, &k).and_then(|c| c.job().and_then(|j| st.job(j)))
+                astore::copy(&st.store, &copy_id(q, i, machine))
+                    .and_then(|c| c.job().and_then(|j| st.job(j)))
+            })
+            .collect()
+    }
+
+    /// The inputs that consumer Q, held on MACHINE, WAITS for, each with its way there as the artifact store has it now
+    /// (none: no way is under way at this moment).
+    fn ways_of(st: &Core, q: &QJob, machine: &str, waits: &[String]) -> Vec<(String, Option<Way>)> {
+        let inputs = Self::inputs_on(st, &q.spec, machine);
+        let way = |i: &Input| match astore::copy(&st.store, &copy_id(q, i, machine))? {
+            CopyState::Present { .. } => Some(Way::Present),
+            CopyState::Building { job, .. } => Some(Way::Building {
+                job,
+                eta_s: Self::build_s(st, &i.u, machine),
+            }),
+            CopyState::Copying {
+                from,
+                offset,
+                total,
+                ..
+            } => Some(Way::Copying {
+                eta_s: total.saturating_sub(offset) as f64
+                    / cost::relay_bps(&st.learned, &from, machine),
+                from,
+                done: offset,
+                total,
+            }),
+            // it is copied when its build on another machine has ended
+            CopyState::Wanted { .. } => {
+                astore::copies(&st.store, &q.spec.project.0, &i.u.key.0, i.variant)
+                    .into_iter()
+                    .find_map(|(on, c)| match c {
+                        CopyState::Building { job, .. } => Some(Way::Waiting { job, on }),
+                        _ => None,
+                    })
+            }
+            _ => None,
+        };
+        waits
+            .iter()
+            .map(|name| {
+                let input = inputs.iter().find(|i| i.view.name == *name);
+                (name.clone(), input.and_then(way))
             })
             .collect()
     }
@@ -666,10 +713,16 @@ impl Queue {
         forseti::effective_priorities(jobs, &locks, &waits, &Self::input_makes(st))
     }
 
-    /// What job Q waits for, in words: its phase's, and for a job held for inputs, the wait of each maker that waits too,
-    /// from the maker's own phase (so a maker held for a missing `jobs allow` names the command in its consumer's text).
+    /// What job Q waits for, in words: its phase's, and for a job held for inputs, each input's way ([`Self::ways_of`])
+    /// and the wait of each maker that waits too, from the maker's own phase (so a maker held for a missing `jobs allow`
+    /// names the command in its consumer's text).
     pub(super) fn wait_words(st: &Core, q: &QJob) -> String {
-        let mut text = waits(&q.phase);
+        let mut text = match &q.phase {
+            Phase::Held(Held::Inputs { machine, waits }) => {
+                inputs_text(machine, &Self::ways_of(st, q, machine, waits))
+            }
+            phase => waits(phase),
+        };
         for m in Self::makers_of(st, q).iter().filter(|m| m.phase.queued()) {
             text.push_str(&format!(
                 "; its build {} waits: {}",
@@ -744,12 +797,7 @@ impl Queue {
         let (each, _) = self.cost_on(st, q, &inputs, m, Some(now));
         let mut waits = vec![];
         for (i, c) in inputs.iter().zip(each) {
-            let k = CopyId {
-                project: q.spec.project.0.clone(),
-                key: i.u.key.0.clone(),
-                variant: i.variant,
-                machine: m.into(),
-            };
+            let k = copy_id(q, i, m);
             // a build of it there failed since the consumer was held: it ends, naming the build (one that ended red on
             // another consumer's tree is built again on this one's)
             if let Some(CopyState::Gone {
@@ -1184,7 +1232,8 @@ impl Queue {
     }
 
     /// Runner RUNNER's artifact frame F read on link LINK at NOW: a copy's event, or a copy's relay; a frame of a link
-    /// the runner's newer one replaced changes nothing. None: F is no artifact frame (it is the caller's).
+    /// the runner's newer one replaced changes nothing, and neither does a piece of a returned file from it. Gives F back
+    /// when it is the caller's to read.
     pub(super) fn artifact_frame(
         &self,
         b: &saman::Blocking,
@@ -1206,13 +1255,20 @@ impl Queue {
                 | Frame::CopyBusy { .. }
                 | Frame::ItemFree { .. }
         );
-        if !is_ours {
+        // a piece of a returned file is the caller's, but one of a replaced link is dropped too: its credit was that link's,
+        // and the runner sends the file from its start on the new one
+        if !is_ours && !matches!(f, Frame::Returned { .. }) {
             return Some(f);
         }
-        self.watch.frame(runner, &f, now);
+        if is_ours {
+            self.watch.frame(runner, &f, now);
+        }
         if current != Some(link) {
             tracing::debug!("runners: {runner}: a frame of a replaced link is dropped");
             return None;
+        }
+        if !is_ours {
+            return Some(f);
         }
         match f {
             Frame::Inventory { artifacts } => self.inventory(b, st, runner, artifacts, now),

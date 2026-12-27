@@ -337,7 +337,7 @@ impl Cx<'_> {
         n.above = Some(above);
         if n.room_head.is_some_and(|h| h.prio > above)
             && let Some(cand) = self.cand().0
-            && self.fit(cand).0
+            && self.fit(cand).is_ok()
         {
             self.pull(n, acts, cand);
         }
