@@ -49,7 +49,12 @@ fn wasm_api(api: &Arc<Mutex<Editor>>, extension: &str, origin: Origin) -> WasmAp
 
 fn luau(api: &Arc<Mutex<Editor>>, extension: &str) -> LuauHost {
     grant(api, extension);
-    LuauHost::new(api, extension, LIMITS).expect("the host starts")
+    // these tests make one call fail after another: the limit that turns an extension off is in `ends.rs`
+    let limits = sattr::Limits {
+        failures: u32::MAX,
+        ..LIMITS
+    };
+    LuauHost::new(api, extension, limits).expect("the host starts")
 }
 
 fn run(h: &LuauHost, src: &str) -> villa::Result<()> {

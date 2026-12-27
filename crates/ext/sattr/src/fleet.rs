@@ -11,8 +11,8 @@ use crate::Asked;
 use crate::editor::Editor;
 use crate::generated::drgnx_api_v0_2_0::types::ErrorKind;
 
-/// The memory that all extensions together may hold, in bytes.
-pub const BUDGET_BYTES: usize = usize::MAX;
+/// The memory that all extensions together may hold, in bytes. Nothing counts it across extensions yet.
+pub const BUDGET_BYTES: usize = 96 << 20;
 
 /// The calls that may wait for one extension.
 pub const MAX_QUEUED: usize = 64;

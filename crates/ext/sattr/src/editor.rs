@@ -22,7 +22,7 @@ use serde_json::Value;
 use crate::generated::drgnx_api_v0_2_0 as api;
 use crate::ports::{AgentAct, Change, Documents, Facts, Rights, Table};
 use crate::rights::Through;
-use crate::{Asked, Caller, Place};
+use crate::{Asked, Caller, Ends, Place, Stop};
 use api::commands::{ArgKind, ArgSpec, CommandSpec, Exposure};
 use api::entry::AnsweredHow;
 use api::types::{Error, ErrorKind};
@@ -113,6 +113,18 @@ pub struct Editor {
     pub(crate) facts: Option<Arc<dyn Facts>>,
     /// The rights of each extension's version.
     pub(crate) rights: BTreeMap<String, Arc<dyn Rights>>,
+    /// Whether each extension is off: the flag that its host holds too.
+    stops: BTreeMap<String, Stop>,
+}
+
+impl Ends for Editor {
+    fn stop_of(&mut self, extension: &str) -> Stop {
+        self.stop_flag_of(extension)
+    }
+
+    fn end(&mut self, extension: &str) {
+        self.stop_extension(extension);
+    }
 }
 
 /// The most rows one `views.projection` call reads.
@@ -228,6 +240,7 @@ impl Editor {
             ui: UiState::default(),
             facts: None,
             rights: BTreeMap::new(),
+            stops: BTreeMap::new(),
         }
     }
 
@@ -272,8 +285,78 @@ impl Editor {
         self.reads.clone()
     }
 
-    /// Ends EXTENSION at once: its calls are refused, and its open questions, keys and commands go.
-    pub fn stop_extension(&mut self, _extension: &str) {}
+    /// Ends EXTENSION at once: its flag is set (a running call ends, each call into the API is refused), and its
+    /// commands, keys, questions, queued runs, notices, model types and handles go. A second stop finds nothing.
+    pub fn stop_extension(&mut self, extension: &str) {
+        self.stop_flag_of(extension).stop();
+        let commands = format!("ext/{extension}/");
+        self.change_registry(|r| r.remove_prefix(&commands));
+        self.change_keys(|k| k.unload_extension(extension));
+        // a dropped question's task is cancelled
+        self.questions.retain(|p| p.extension != extension);
+        saman::lock(&self.invocations).retain(|i| i.extension != extension);
+        let mut notices: Vec<u64> = self
+            .owners
+            .iter()
+            .filter(|(_, owner)| *owner == extension)
+            .map(|(id, _)| *id)
+            .collect();
+        self.owners.retain(|_, owner| owner != extension);
+        // the offers to bind a key that it wanted
+        notices.extend(
+            self.rebinds
+                .iter()
+                .filter(|(_, (command, _))| command.starts_with(&commands))
+                .map(|(id, _)| *id),
+        );
+        self.rebinds
+            .retain(|_, (command, _)| !command.starts_with(&commands));
+        for id in notices {
+            // the only failure is that the notice is gone already, which is what is wanted
+            drop(self.notices.dismiss(tidindi::NoticeId(id)));
+        }
+        let types = format!("{extension}.");
+        self.ui.types.retain(|name, _| !name.starts_with(&types));
+        let held: Vec<u64> = self
+            .ui
+            .held
+            .iter()
+            .filter(|(_, h)| h.extension == extension)
+            .map(|(rep, _)| *rep)
+            .collect();
+        for rep in held {
+            self.drop_model(rep);
+        }
+        self.ui.queued.retain(|(owner, _, _)| owner != extension);
+        self.ui.panes.retain(|_, owner| owner != extension);
+    }
+
+    /// Turns EXTENSION on again, for the host that loads it anew: a new flag, so a host of before stays off.
+    pub fn start_extension(&mut self, extension: &str) {
+        if self.stops.get(extension).is_some_and(Stop::stopped) {
+            self.stops.remove(extension);
+        }
+    }
+
+    fn stop_flag_of(&mut self, extension: &str) -> Stop {
+        self.stops.entry(extension.to_string()).or_default().clone()
+    }
+
+    /// An extension that is off does nothing through the API.
+    fn on(&self, caller: &Caller) -> Result<(), Error> {
+        if self.stops.get(&caller.extension).is_some_and(Stop::stopped) {
+            return Err(err(ErrorKind::Refused, "The extension is turned off."));
+        }
+        Ok(())
+    }
+
+    fn drop_model(&mut self, rep: u64) {
+        if let Some(Held { made: Ok(id), .. }) = self.ui.held.remove(&rep)
+            && let Some(s) = self.ui.surface.as_deref_mut()
+        {
+            s.forget(id);
+        }
+    }
 
     /// The writer of EXTENSION's edits: the one the hub's writer registry gave it (`assign_extension_writer`); none
     /// until then. The editor makes no id of its own.
@@ -457,6 +540,7 @@ impl api::types::Api for Editor {}
 impl Editor {
     /// The place of the call CALL, which must be the one that runs.
     fn place_of<'a>(&self, caller: &'a Caller, call: u64) -> Result<Option<&'a Place>, Error> {
+        self.on(caller)?;
         if call != caller.call {
             return Err(err(ErrorKind::NotFound, "That call is over."));
         }
@@ -521,6 +605,7 @@ impl api::places::Api for Editor {
 
 impl api::buffers::Api for Editor {
     fn open(&mut self, caller: &Caller) -> Result<Vec<u64>, Error> {
+        self.on(caller)?;
         self.readable(caller)
     }
 
@@ -532,6 +617,7 @@ impl api::buffers::Api for Editor {
         end: u64,
         version: u64,
     ) -> Result<api::buffers::Part, Error> {
+        self.on(caller)?;
         let documents = self.documents()?;
         self.may_read(caller, doc, Through::Number)?;
         if start > end {
@@ -559,6 +645,7 @@ impl api::buffers::Api for Editor {
         version: u64,
         changes: Vec<api::buffers::Change>,
     ) -> Result<u64, Error> {
+        self.on(caller)?;
         let documents = self.documents()?;
         let expect = self.may_change(caller, doc)?;
         let by = self
@@ -602,12 +689,14 @@ impl api::buffers::Api for Editor {
     }
 
     fn language(&mut self, caller: &Caller, doc: u64) -> Result<String, Error> {
+        self.on(caller)?;
         let documents = self.documents()?;
         self.may_read(caller, doc, Through::Number)?;
         documents.language(doc).map_err(fail)
     }
 
     fn writers(&mut self, caller: &Caller, doc: u64) -> Result<Vec<String>, Error> {
+        self.on(caller)?;
         let documents = self.documents()?;
         self.may_read(caller, doc, Through::Number)?;
         let ids = documents.writers(doc).map_err(fail)?;
@@ -630,6 +719,7 @@ impl Editor {
 
 impl api::views::Api for Editor {
     fn cursors(&mut self, caller: &Caller, view: u64) -> Result<Vec<api::views::Range>, Error> {
+        self.on(caller)?;
         let documents = self.documents()?;
         self.may_view(caller, view)?;
         let sels = documents.cursors(view).map_err(fail)?;
@@ -649,6 +739,7 @@ impl api::views::Api for Editor {
         start: u32,
         end: u32,
     ) -> Result<String, Error> {
+        self.on(caller)?;
         if start > end || end - start > MAX_READ_ROWS {
             return Err(err(
                 ErrorKind::Invalid,
@@ -670,6 +761,7 @@ fn index(n: u64) -> Result<usize, Error> {
 
 impl api::commands::Api for Editor {
     fn register(&mut self, caller: &Caller, command: CommandSpec) -> Result<(), Error> {
+        self.on(caller)?;
         crate::valid_extension_name(&caller.extension).map_err(fail)?;
         if command.id.trim().is_empty() {
             return Err(err(ErrorKind::Invalid, "A command needs an id."));
@@ -741,6 +833,7 @@ impl api::commands::Api for Editor {
     }
 
     fn describe(&mut self, caller: &Caller, id: String) -> Result<CommandSpec, Error> {
+        self.on(caller)?;
         let registry = self.registry();
         let c = visible(&registry, caller, &id)?;
         Ok(CommandSpec {
@@ -763,6 +856,7 @@ impl api::commands::Api for Editor {
     }
 
     fn run(&mut self, caller: &Caller, id: String, args: String) -> Result<String, Error> {
+        self.on(caller)?;
         let args: Value = if args.trim().is_empty() {
             Value::Null
         } else {
@@ -788,6 +882,7 @@ impl api::commands::Api for Editor {
     }
 
     fn find_source(&mut self, caller: &Caller, id: String) -> Result<String, Error> {
+        self.on(caller)?;
         let registry = self.registry();
         let c = visible(&registry, caller, &id)?;
         Ok(format!("{}:{}", c.source.file, c.source.line))
@@ -862,6 +957,7 @@ impl api::keys::Api for Editor {
         command: String,
         context: String,
     ) -> Result<(), Error> {
+        self.on(caller)?;
         // an extension binds its own commands, and commands that are open to extensions: not the editor's
         match self.registry().get(&command) {
             Some(c) if open_to(caller, c) => {}
@@ -901,10 +997,11 @@ impl api::keys::Api for Editor {
 
     fn resolve(
         &mut self,
-        _caller: &Caller,
+        caller: &Caller,
         chord: String,
         context: String,
     ) -> Result<String, Error> {
+        self.on(caller)?;
         // the context is `term=value` pairs and bare flags, separated by commas
         let mut cx = lykill::KeyContext::new();
         for part in context.split(',').map(str::trim).filter(|p| !p.is_empty()) {
@@ -924,6 +1021,7 @@ impl api::keys::Api for Editor {
 
 impl api::settings::Api for Editor {
     fn get(&mut self, caller: &Caller, key: String) -> Result<String, Error> {
+        self.on(caller)?;
         self.may_setting(caller, &key, false)?;
         // read where the call is
         let scope = match (&self.facts, &caller.place) {
@@ -946,6 +1044,7 @@ impl api::settings::Api for Editor {
         at: api::settings::ScopedLevel,
         scope_id: String,
     ) -> Result<(), Error> {
+        self.on(caller)?;
         self.may_setting(caller, &key, true)?;
         let level = match at {
             api::settings::ScopedLevel::Stream => skipan::Level::Stream,
@@ -966,6 +1065,7 @@ impl api::settings::Api for Editor {
 
     /// The level a value comes from, and no more: a file's path is the user's business.
     fn provenance(&mut self, caller: &Caller, key: String) -> Result<String, Error> {
+        self.on(caller)?;
         self.may_setting(caller, &key, false)?;
         Ok(self
             .settings
@@ -987,6 +1087,7 @@ impl api::ask::Api for Editor {
         default_choice: String,
         timeout_ms: u32,
     ) -> Result<u64, Error> {
+        self.on(caller)?;
         self.may_ask(caller)?;
         // an extension's question always has a timeout, and a short one: the user is not held up by it
         if timeout_ms == 0 || timeout_ms > MAX_QUESTION_MS {
@@ -1044,6 +1145,7 @@ impl api::notices::Api for Editor {
         body: String,
         key: String,
     ) -> Result<u64, Error> {
+        self.on(caller)?;
         let level = tidindi::Level::from_name(at.as_str())
             .ok_or_else(|| err(ErrorKind::Invalid, "Not a level."))?;
         // the key is the extension's own: two extensions with the key `disk` have two notices
@@ -1069,6 +1171,7 @@ impl api::notices::Api for Editor {
     }
 
     fn dismiss(&mut self, caller: &Caller, id: u64) -> Result<(), Error> {
+        self.on(caller)?;
         match self.owners.get(&id) {
             Some(owner) if *owner == caller.extension => {
                 self.owners.remove(&id);
@@ -1189,7 +1292,9 @@ impl api::ui::Api for Editor {
         self.ui.next += 1;
         let rep = self.ui.next;
         let name = qualified(&caller.extension, &type_name);
-        let made = if self.ui.types.contains_key(&name) {
+        let made = if let Err(off) = self.on(caller) {
+            Err(off)
+        } else if self.ui.types.contains_key(&name) {
             match self.ui_surface() {
                 Ok(s) => s.make(&name),
                 Err(e) => Err(e),
@@ -1217,6 +1322,7 @@ impl api::ui::Api for Editor {
         rep: u64,
         ops: Vec<api::ui::ModelOp>,
     ) -> Result<(), Error> {
+        self.on(caller)?;
         let held = self
             .ui
             .held
@@ -1255,11 +1361,7 @@ impl api::ui::Api for Editor {
     }
 
     fn model_dropped(&mut self, _caller: &Caller, rep: u64) {
-        if let Some(Held { made: Ok(id), .. }) = self.ui.held.remove(&rep)
-            && let Some(s) = self.ui.surface.as_deref_mut()
-        {
-            s.forget(id);
-        }
+        self.drop_model(rep);
     }
 
     fn register_type(
@@ -1268,6 +1370,7 @@ impl api::ui::Api for Editor {
         name: String,
         fields: Vec<api::ui::FieldDef>,
     ) -> Result<(), Error> {
+        self.on(caller)?;
         if !valid_type_name(&name) {
             return Err(err(
                 ErrorKind::Invalid,
@@ -1308,6 +1411,7 @@ impl api::ui::Api for Editor {
         args: Vec<api::ui::Value>,
         placement: api::ui::PlacementIntent,
     ) -> Result<u64, Error> {
+        self.on(caller)?;
         if caller.place.is_none() || !self.agent_allows(caller, AgentAct::Show) {
             return Err(err(
                 ErrorKind::Refused,
@@ -1322,6 +1426,7 @@ impl api::ui::Api for Editor {
     }
 
     fn read(&mut self, caller: &Caller, pane: u64, from: u32, to: u32) -> Result<String, Error> {
+        self.on(caller)?;
         if self.ui.panes.get(&pane) != Some(&caller.extension) {
             return Err(err(ErrorKind::NotFound, "There is no such pane."));
         }

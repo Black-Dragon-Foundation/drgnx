@@ -90,17 +90,98 @@ impl Caller {
     }
 }
 
-/// The flag that ends an extension: the host's interrupt reads it, so a long call ends too.
-#[derive(Clone, Debug, Default)]
-pub struct Stop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+/// Whether an extension is off: the one flag that says so. The editor holds it for each extension; the host's interrupt
+/// reads it, so a long call ends too, and each call into the API reads it.
+#[derive(Clone, Default)]
+pub struct Stop(std::sync::Arc<StopState>);
+
+#[derive(Default)]
+struct StopState {
+    stopped: std::sync::atomic::AtomicBool,
+    /// The engine of the extension's component: its guest code looks at the flag only when the engine's epoch moves.
+    engine: std::sync::OnceLock<wasmtime::Engine>,
+}
+
+impl std::fmt::Debug for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Stop").field(&self.stopped()).finish()
+    }
+}
 
 impl Stop {
     pub fn stop(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::Release);
+        self.0
+            .stopped
+            .store(true, std::sync::atomic::Ordering::Release);
+        if let Some(engine) = self.0.engine.get() {
+            engine.increment_epoch();
+        }
     }
 
     pub fn stopped(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Acquire)
+        self.0.stopped.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The flag is that of a component of ENGINE.
+    pub(crate) fn wakes(&self, engine: &wasmtime::Engine) {
+        self.0.engine.get_or_init(|| engine.clone());
+    }
+}
+
+/// What a host needs of the API's owner to end its extension.
+pub trait Ends {
+    /// The flag of EXTENSION.
+    fn stop_of(&mut self, extension: &str) -> Stop;
+
+    /// Turns EXTENSION off: its flag is set, and what it holds goes.
+    fn end(&mut self, extension: &str);
+}
+
+/// Whether a host's extension may be called: its flag, and the calls that failed one after another.
+pub(crate) struct Health {
+    pub(crate) stop: Stop,
+    failed: std::cell::Cell<u32>,
+    limit: u32,
+    end: Box<dyn Fn() + Send>,
+}
+
+impl Health {
+    pub(crate) fn new<A: Ends + Send + 'static>(
+        api: &std::sync::Arc<std::sync::Mutex<A>>,
+        extension: &str,
+        limit: u32,
+    ) -> Health {
+        let stop = saman::lock(api).stop_of(extension);
+        let (api, name) = (std::sync::Arc::clone(api), extension.to_string());
+        Health {
+            stop,
+            failed: std::cell::Cell::new(0),
+            limit,
+            end: Box::new(move || saman::lock(&api).end(&name)),
+        }
+    }
+
+    /// An extension that is off gets no call.
+    pub(crate) fn admit(&self) -> villa::Result<()> {
+        if self.stop.stopped() {
+            return Err(villa::Error::refused("The extension is turned off.")
+                .with_detail("the extension is off"));
+        }
+        Ok(())
+    }
+
+    /// Counts how the call R went; the last failure that the limit allows turns the extension off. The call has ended:
+    /// nothing holds the API.
+    pub(crate) fn count<T>(&self, r: villa::Result<T>) -> villa::Result<T> {
+        if r.is_ok() {
+            self.failed.set(0);
+        } else {
+            self.failed.set(self.failed.get().saturating_add(1));
+            if self.failed.get() >= self.limit {
+                (self.end)();
+            }
+        }
+        r
     }
 }
 
@@ -118,8 +199,8 @@ pub struct Limits {
     pub steps: u64,
     /// The memory the extension may hold, in bytes.
     pub memory_bytes: usize,
-    /// Wall-clock time a call may take, in milliseconds. Luau checks the clock itself; components get it as epoch ticks
-    /// (1 ms each, while a [`wasm::ticker`] runs).
+    /// Wall-clock time a call may take, in milliseconds. Luau checks the clock itself; a component gets one deadline of
+    /// the [`wasm::ticker`].
     pub ticks: u64,
     /// The largest table a component may grow (elements).
     pub table_elements: usize,
@@ -128,7 +209,7 @@ pub struct Limits {
     /// The resource handles an extension may hold at once, over all resource types (see the `drgnx:api` WIT's
     /// resources): the next one is refused until a handle is dropped.
     pub handles: usize,
-    /// The calls that may fail one after another; at the next one the extension is off. The user's setting.
+    /// After this many calls that failed one after another, the extension is off. The user's setting.
     pub failures: u32,
 }
 
@@ -136,7 +217,7 @@ impl Limits {
     /// What an extension gets unless the user says otherwise.
     pub const DEFAULT: Limits = Limits {
         steps: 5_000_000,
-        memory_bytes: 16 << 20,
+        memory_bytes: 8 << 20,
         ticks: 2_000,
         table_elements: 10_000,
         max_list: 256,

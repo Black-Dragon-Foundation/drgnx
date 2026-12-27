@@ -380,6 +380,11 @@ impl Registry {
         Ok(())
     }
 
+    /// Takes away each command whose id starts with PREFIX: an extension that ends takes its commands with it.
+    pub fn remove_prefix(&mut self, prefix: &str) {
+        self.entries.retain(|id, _| !id.starts_with(prefix));
+    }
+
     /// Where a command is defined.
     pub fn find_source(&self, id: &str) -> villa::Result<SourceLoc> {
         Ok(self.entry(id)?.command.source.clone())

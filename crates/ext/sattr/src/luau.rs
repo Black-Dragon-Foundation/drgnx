@@ -17,7 +17,7 @@ use crate::generated::drgnx_api_v0_2_0::entry::{Answer, AnsweredHow, Outcome};
 use crate::generated::drgnx_api_v0_2_0::exports::entry;
 use crate::generated::drgnx_api_v0_2_0::types::Error;
 use crate::generated::rt::HandleTable;
-use crate::{Asked, Caller, Limits, Stop};
+use crate::{Asked, Caller, Ends, Health, Limits, Stop};
 
 /// A Luau state with the API installed, for one extension.
 pub struct LuauHost {
@@ -26,7 +26,10 @@ pub struct LuauHost {
     deadline: Rc<Cell<Option<Duration>>>,
     caller: Arc<RwLock<Caller>>,
     limits: Limits,
-    stop: Stop,
+    health: Health,
+    /// Whether the extension was off when the running code began: a stop ends what ran before it, and what starts after
+    /// it runs, with each call into the API refused.
+    began_off: Rc<Cell<bool>>,
     /// The number of the last call that the host gave one.
     calls: std::cell::Cell<u64>,
     /// the extension's resource handles, held to `limits.handles`
@@ -56,7 +59,7 @@ impl LuauHost {
     /// A state for EXTENSION with the API installed, sandboxed, held to LIMITS: every call may take `limits.steps`
     /// interrupt steps (a call or a loop edge each), and the state may hold `limits.memory_bytes` more than it starts
     /// with.
-    pub fn new<A: Api + 'static>(
+    pub fn new<A: Api + Ends + Send + 'static>(
         api: &Arc<Mutex<A>>,
         extension: &str,
         limits: Limits,
@@ -91,7 +94,14 @@ impl LuauHost {
         let budget = limits.steps;
         let deadline = Rc::new(Cell::new(None));
         let due = Rc::clone(&deadline);
+        let health = Health::new(api, extension, limits.failures);
+        let stop = health.stop.clone();
+        let began_off = Rc::new(Cell::new(false));
+        let off = Rc::clone(&began_off);
         lua.set_interrupt(move |_| {
+            if stop.stopped() && !off.get() {
+                return Err(mlua::Error::runtime("the extension was stopped"));
+            }
             counter.set(counter.get() + 1);
             if counter.get() > budget {
                 return Err(mlua::Error::runtime("the script used up its step budget"));
@@ -113,7 +123,8 @@ impl LuauHost {
             deadline,
             caller,
             limits,
-            stop: Stop::default(),
+            health,
+            began_off,
             calls: std::cell::Cell::new(0),
             handles,
             unload,
@@ -133,7 +144,7 @@ impl LuauHost {
 
     /// The flag that ends this extension.
     pub fn stop_flag(&self) -> Stop {
-        self.stop.clone()
+        self.health.stop.clone()
     }
 
     /// ASKED with a number: its own, or the next one.
@@ -157,11 +168,19 @@ impl LuauHost {
         self.deadline.set(Some(
             stund::now() + Duration::from_millis(self.limits.ticks),
         ));
+        self.began_off.set(self.health.stop.stopped());
         let before = self.enter(asked);
         let r = f(&self.lua);
         self.enter(before);
         self.deadline.set(None);
         r.map_err(script_error)
+    }
+
+    /// [`Self::guarded`] for a call of one of the extension's exports: none when it is off, and its failures count.
+    fn export<T>(&self, asked: Asked, f: impl FnOnce(&Lua) -> mlua::Result<T>) -> villa::Result<T> {
+        self.health.admit()?;
+        let r = self.guarded(asked, f);
+        self.health.count(r)
     }
 
     fn enter(&self, asked: Asked) -> Asked {
@@ -188,7 +207,7 @@ impl LuauHost {
 
     /// The extension's `init`.
     pub fn init(&self, asked: impl Into<Asked>, ext: &Table) -> villa::Result<()> {
-        self.guarded(self.numbered(asked), |lua| entry::luau_init(lua, ext))
+        self.export(self.numbered(asked), |lua| entry::luau_init(lua, ext))
     }
 
     /// The extension's `run` of the command NAME, with ARGS (JSON text), at the place of ASKED.
@@ -201,7 +220,7 @@ impl LuauHost {
     ) -> villa::Result<Result<(), Error>> {
         let asked = self.numbered(asked);
         let call = asked.call;
-        self.guarded(asked, |lua| entry::luau_run(lua, ext, name, args, call))
+        self.export(asked, |lua| entry::luau_run(lua, ext, name, args, call))
     }
 
     /// The answer to a question that the extension asked, as its `event`.
@@ -220,7 +239,7 @@ impl LuauHost {
             choice: choice.to_string(),
             how,
         });
-        self.guarded(asked, |lua| entry::luau_event(lua, ext, call, what))
+        self.export(asked, |lua| entry::luau_event(lua, ext, call, what))
     }
 
     /// What the state holds now, in bytes.
