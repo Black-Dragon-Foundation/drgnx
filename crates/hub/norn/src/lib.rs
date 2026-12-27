@@ -20,6 +20,7 @@ pub mod grants;
 pub mod hidden;
 pub mod hooks;
 pub mod identity;
+pub mod kept;
 pub mod kinds;
 pub mod lifecycle;
 pub mod matrix;
