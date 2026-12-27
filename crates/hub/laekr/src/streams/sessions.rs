@@ -576,7 +576,9 @@ impl TreeHistory for InTree {
                     .ok()
                     .and_then(|b| String::from_utf8(b).ok())
             });
+            // the text of a file with a mark takes no change, also not one of the disk: the check below says so
             if let Some(was) = was
+                && !st.not_known_at(s, &rel)?
                 && was != text
                 && (!was.is_empty() || st.paths(b, s)?.contains_key(&rel))
             {

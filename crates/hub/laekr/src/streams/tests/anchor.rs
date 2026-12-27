@@ -1581,14 +1581,20 @@ struct Numbers {
 }
 
 impl Numbers {
+    /// A piece is a line of its own: the history gives a changed line to the one who changed it, whole, so who is the
+    /// author of a piece is told only where no other piece shares its line.
     fn piece(&mut self) -> String {
         self.piece += 1;
-        char::from_u32(0x4e00 + self.piece).unwrap().to_string()
+        format!("{}\n", char::from_u32(0x4e00 + self.piece).unwrap())
     }
 }
 
 fn set_of(parts: &[&str]) -> std::collections::BTreeSet<char> {
-    parts.iter().flat_map(|p| p.chars()).collect()
+    parts
+        .iter()
+        .flat_map(|p| p.chars())
+        .filter(|c| *c != '\n')
+        .collect()
 }
 
 impl Model {
@@ -1815,7 +1821,7 @@ impl Model {
             }
             Act::Renamed => {
                 let new = n.piece();
-                let to = format!("{}.txt", n.piece());
+                let to = format!("{}.txt", n.piece().trim_end());
                 if self.p.has("a.txt").await {
                     self.p.rename("a.txt", to).await;
                 }
@@ -1860,7 +1866,7 @@ impl Model {
             Ok(None) => return Err("the stream has no document".to_owned()),
             Ok(Some(text)) => {
                 let have = set_of(&[&text]);
-                if have.len() != text.chars().count() {
+                if have.len() != text.chars().filter(|c| *c != '\n').count() {
                     return Err(format!("a piece is in the text twice: {text:?}"));
                 }
                 // a file that the hub was not told of yet may be behind the disk
@@ -1919,7 +1925,9 @@ impl Model {
             let tool = by.as_ref().is_some_and(|w| w.name == "outside:test");
             let agent = !tool
                 && by.is_some_and(|w| matches!(w.kind, WriterKind::Agent | WriterKind::Outside));
-            let theirs = |c: char| self.typed.contains(c) || (!disk && self.outside.contains(c));
+            let theirs = |c: char| {
+                c != '\n' && (self.typed.contains(c) || (!disk && self.outside.contains(c)))
+            };
             if agent && text.chars().any(theirs) {
                 return Err(format!(
                     "an agent is the author of {text:?}, which it did not make"
@@ -2197,7 +2205,7 @@ case!(
 case!(the_orders_that_failed_give_a_right_text, b, {
     use Act::{Branch, NewRun, Outside, RemadeSame, Save, SessionWrite, Type};
     use Step::{Intake, On};
-    let orders: [&[Step]; 5] = [
+    let orders: [&[Step]; 7] = [
         // the intake that was to stop had no disk take to stop after
         &[Intake(false), On(0, Outside), Intake(true)],
         // a file made again with the same text, with a window that the hub was not told of yet
@@ -2208,6 +2216,10 @@ case!(the_orders_that_failed_give_a_right_text, b, {
         &[On(1, SessionWrite), On(0, Branch), On(0, Type(0))],
         // a window with no typing before a later one
         &[On(0, Outside), On(0, NewRun)],
+        // a session's write after a change that the window did not see: the agent is not the author of that line
+        &[On(0, Outside), On(0, SessionWrite), On(0, Type(0))],
+        // and after saved typing
+        &[On(0, Type(0)), On(0, Save(0)), On(0, SessionWrite)],
     ];
     for steps in orders {
         if let Err(e) = model(steps, b).await {
