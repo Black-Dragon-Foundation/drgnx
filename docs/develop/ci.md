@@ -116,9 +116,11 @@ dependency that is not in the filter builds with the features that the selected 
 
 ## The macOS type-check
 
-The stage `clippy-macos` runs clippy for `aarch64-apple-darwin` and `x86_64-apple-darwin` over `sleipnir`,
-`leidangr`, `ratatoskr` and `draugr` (and what they depend on), with every feature (`xtask/apple-clippy.sh`). Nothing is linked and nothing runs, so it says that the macOS
-code still type-checks, and no more. Some build scripts compile C for the target (ring), and there is no Apple
+The stage `clippy-macos` runs clippy for `aarch64-apple-darwin` and `x86_64-apple-darwin` over `jord`,
+`sleipnir`, `leidangr`, `ratatoskr`, `draugr`, `eitri`, `saman` and `forseti` (and what they depend on), with every
+feature (`xtask/apple-clippy.sh`). A crate that is named has its tests checked too; of a dependency, only the library is.
+Nothing is linked and nothing runs, so it says that the macOS code still type-checks, and no more.
+Some build scripts compile C for the target (ring), and there is no Apple
 toolchain on Linux: zig's C compiler does it, against the macOS headers that zig carries. The CI image holds both
 standard libraries (`test/container/mise.toml`). It is a stage of the gate. Run it alone with
 `drgnx jobs check WORKTREE clippy-macos` for a change to macOS code.
