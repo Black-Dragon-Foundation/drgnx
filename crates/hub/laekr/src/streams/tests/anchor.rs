@@ -570,6 +570,19 @@ case!(a_save_after_typing_that_was_set_aside, b, {
     );
 });
 
+// the model's smallest failure: one run types, the hub takes it, a second run types and saves
+case!(a_save_beside_another_runs_unsaved_typing_sets_no_mark, b, {
+    let mut p = proj("", b).await;
+    let mut first = p.open(b, 7);
+    p.type_text(b, &mut first, "A");
+    p.intake().await;
+    let mut second = p.open(b, 8);
+    p.type_text(b, &mut second, "B");
+    p.save(b, &mut second);
+    p.intake().await;
+    assert_eq!(p.read().await, Ok(Some("B".to_owned())));
+});
+
 // a save whose text the hub cannot make of its events: the text is not known
 case!(a_save_that_is_not_the_hubs_text_sets_the_mark, b, {
     let mut p = proj("v0\n", b).await;
