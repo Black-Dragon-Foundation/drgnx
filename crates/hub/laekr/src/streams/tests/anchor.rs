@@ -46,9 +46,17 @@ fn hash(t: &str) -> [u8; 32] {
     skra::content_hash(t.as_bytes())
 }
 
+/// `dir` as its own repository, so that no folder above or below it shares its trunk.
+fn repository(b: &saman::Blocking, dir: &Path) {
+    let git = dir.join(".git");
+    eitri::fs::create_dir_all(b, &git).unwrap();
+    eitri::fs::write(b, git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
 async fn proj(text: &str, b: &saman::Blocking) -> Proj {
     let d = tempfile::tempdir().unwrap();
     let svc = service(d.path()).await;
+    repository(b, d.path());
     let trunk = trunk_of(&svc, d.path()).await;
     let root = journal_root(&svc, d.path());
     let p = Proj {
@@ -770,26 +778,6 @@ case!(a_crash_after_the_choice_gives_the_same_document, b, {
     assert_eq!(p.doc_of(one.id).await, made);
 });
 
-case!(
-    a_file_of_another_project_at_the_same_path_is_not_written,
-    b,
-    {
-        let mut p = proj("v0\n", b).await;
-        let other = p.d.path().join("other");
-        p.tool_from(other, "a.txt", Some("theirs\n")).await;
-        let mut r = p.open(b, 7);
-        let one = p.type_text(b, &mut r, "1");
-        p.intake().await;
-        let events = p.events().await;
-        assert!(
-            events.iter().all(|e| e.id != one.id),
-            "typing of this project is in the other's file: {events:?}"
-        );
-        let got = p.read().await;
-        assert_eq!(got, Ok(Some("theirs\n".to_owned())));
-    }
-);
-
 /// The user types in a new file that is not on disk.
 fn typed_in_a_new_file(b: &saman::Blocking, p: &mut Proj) -> Event {
     eitri::fs::remove_file(b, p.file()).unwrap();
@@ -1211,10 +1199,10 @@ impl Model {
             Act::Branch => {
                 n.branch += 1;
                 let name = format!("b{}", n.branch);
-                let git = self.p.dir.join(".git");
-                eitri::fs::create_dir_all(b, &git).unwrap();
-                eitri::fs::write(b, git.join("HEAD"), format!("ref: refs/heads/{name}\n")).unwrap();
-                self.p.trunk = self.p.svc.stream_for(None, &name).await.unwrap();
+                let head = self.p.dir.join(".git/HEAD");
+                eitri::fs::write(b, head, format!("ref: refs/heads/{name}\n")).unwrap();
+                let opened = self.p.svc.open_project(&self.p.dir, &name).await;
+                self.p.trunk = opened.unwrap().0;
                 self.trunks.push(self.p.trunk);
                 self.agent.clear();
                 self.known = self.p.disk(b);
@@ -1299,6 +1287,7 @@ impl Proj {
     async fn beside(&self, b: &saman::Blocking, name: &str) -> Proj {
         let dir = self.dir.join(name);
         eitri::fs::create_dir_all(b, &dir).unwrap();
+        repository(b, &dir);
         let trunk = trunk_of(&self.svc, &dir).await;
         let p = Proj {
             d: self.d.clone(),

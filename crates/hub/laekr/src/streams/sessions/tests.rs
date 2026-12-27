@@ -50,6 +50,13 @@ async fn events_of(svc: &Service, s: StreamId) -> Vec<Event> {
         .unwrap()
 }
 
+/// The key of the test's one project on `main`.
+async fn main_of(svc: &Service) -> spor::RepoBranch {
+    svc.call(|_b, st| crate::streams::repo_branch_in(st, "main"))
+        .await
+        .unwrap()
+}
+
 async fn opened(svc: &Arc<Service>, root: &Path) {
     svc.open_project(root, "main").await.unwrap();
 }
@@ -80,7 +87,10 @@ fn an_agents_step_write_carries_its_cause_into_the_stream() {
         })
         .await
         .unwrap();
-        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let s = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         let takes = svc
             .call(move |b, st| st.takes(b, s))
             .await
@@ -133,7 +143,7 @@ fn a_session_keeps_one_writer_across_epochs() {
         })
         .await
         .unwrap();
-        let s = svc.stream_for(None, "main").await.unwrap();
+        let s = svc.stream_for(None, &main_of(&svc).await).await.unwrap();
         let evs = events_of(&svc, s).await;
         let writers: std::collections::BTreeSet<_> = evs.iter().map(|e| e.id.writer).collect();
         assert!(evs.len() >= 3, "{evs:?}");
@@ -182,7 +192,7 @@ fn an_ended_sessions_write_is_refused() {
         })
         .await
         .unwrap();
-        let s = svc.stream_for(None, "main").await.unwrap();
+        let s = svc.stream_for(None, &main_of(&svc).await).await.unwrap();
         assert!(events_of(&svc, s).await.is_empty(), "no event");
         // another session still writes
         crate::clock::blocking(move |b| {
@@ -207,7 +217,10 @@ fn claimed(step: &str) -> Cause {
 
 /// The takes of task 7's stream and the text of `a.txt` in it.
 async fn told(svc: &Service) -> (Vec<Cause>, String) {
-    let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+    let s = svc
+        .stream_for(Some(TaskId(7)), &main_of(svc).await)
+        .await
+        .unwrap();
     svc.call(move |b, st| {
         let takes = st.takes(b, s).unwrap();
         let text = st.text(b, s, Path::new("a.txt")).unwrap().unwrap();
@@ -322,7 +335,10 @@ fn a_claim_leaves_out_the_temporary_file_of_a_write() {
         })
         .await
         .unwrap();
-        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let s = svc
+            .stream_for(Some(TaskId(7)), &main_of(&svc).await)
+            .await
+            .unwrap();
         let paths = svc
             .call(move |b, st| st.paths(b, s))
             .await

@@ -3,6 +3,11 @@
 One command installs a new build of the hub and moves its stores to it: `drgnx update`. It keeps the build that
 ran before, so `drgnx update --back` returns to it.
 
+## Text history
+
+The update that gives each project its own text history starts that history new. For work from before it, drgnx no longer
+says who wrote a line and cannot undo a single change, but "revert to here" still works, from the checkpoints.
+
 ## The install
 
 Everything is in your data folder:

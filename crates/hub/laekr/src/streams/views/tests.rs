@@ -66,7 +66,7 @@ fn blame_names_the_take_and_the_agent_of_each_run() {
     run(async {
         let f = fx().await;
         let spans = on(&f.svc, |b, st| {
-            let s = st.trunk("main")?;
+            let s = st.trunk(&crate::streams::repo_branch_in(st, "main"))?;
             spans_of(b, st, s, Path::new("b.txt"), 0..100)
         })
         .await
@@ -90,9 +90,12 @@ fn blame_names_the_take_and_the_agent_of_each_run() {
 fn hunks_and_provenance_name_the_record_that_wrote_a_line() {
     run(async {
         let f = fx().await;
-        let hunks = on(&f.svc, |b, st| hunks_of(b, st, "main", None, Some("a1")))
-            .await
-            .unwrap();
+        let hunks = on(&f.svc, |b, st| {
+            let main = crate::streams::repo_branch_in(st, "main");
+            hunks_of(b, st, &main, None, Some("a1"))
+        })
+        .await
+        .unwrap();
         assert_eq!(hunks.len(), 2, "{hunks:?}");
         assert_eq!(hunks[1].cause.step.as_deref(), Some("2"));
         assert_eq!(
@@ -105,14 +108,16 @@ fn hunks_and_provenance_name_the_record_that_wrote_a_line() {
         );
         assert_eq!(hunks[1].state, w::HunkState::Live);
         let at = on(&f.svc, |b, st| {
-            hunk_at(b, st, "main", Path::new("b.txt"), 2)
+            let main = crate::streams::repo_branch_in(st, "main");
+            hunk_at(b, st, &main, Path::new("b.txt"), 2)
         })
         .await
         .unwrap();
         let index = usize::try_from(hunks[1].index).unwrap();
         assert_eq!(at, Some((hunks[1].op, index)));
         let none = on(&f.svc, |b, st| {
-            hunk_at(b, st, "main", Path::new("b.txt"), 9)
+            let main = crate::streams::repo_branch_in(st, "main");
+            hunk_at(b, st, &main, Path::new("b.txt"), 9)
         })
         .await
         .unwrap();
@@ -127,9 +132,12 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
     run(async {
         let f = fx().await;
         let (root, r2) = (f.root.clone(), f.root.clone());
-        let hunks = on(&f.svc, |b, st| hunks_of(b, st, "main", None, Some("a1")))
-            .await
-            .unwrap();
+        let hunks = on(&f.svc, |b, st| {
+            let main = crate::streams::repo_branch_in(st, "main");
+            hunks_of(b, st, &main, None, Some("a1"))
+        })
+        .await
+        .unwrap();
         let (op, index) = (
             usize::try_from(hunks[1].op).unwrap(),
             usize::try_from(hunks[1].index).unwrap(),
@@ -139,12 +147,13 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
             .await
             .unwrap();
         let stale = on(&f.svc, move |b, st| {
+            let main = crate::streams::repo_branch_in(st, "main");
             revert_in(
                 b,
                 st,
                 &r2,
                 &r2.join("journals"),
-                "main",
+                &main,
                 HunkAt {
                     op,
                     rel: Path::new("b.txt"),
@@ -163,12 +172,13 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
             .unwrap();
         let r3 = root.clone();
         let done = on(&f.svc, move |b, st| {
+            let main = crate::streams::repo_branch_in(st, "main");
             revert_in(
                 b,
                 st,
                 &r3,
                 &r3.join("journals"),
-                "main",
+                &main,
                 HunkAt {
                     op,
                     rel: Path::new("b.txt"),
@@ -187,12 +197,13 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
         );
         let r4 = root.clone();
         let again = on(&f.svc, move |b, st| {
+            let main = crate::streams::repo_branch_in(st, "main");
             revert_in(
                 b,
                 st,
                 &r4,
                 &r4.join("journals"),
-                "main",
+                &main,
                 HunkAt {
                     op,
                     rel: Path::new("b.txt"),
@@ -212,16 +223,19 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
 fn a_file_an_editor_holds_is_reverted_in_the_stream_and_not_on_disk() {
     run(async {
         let f = fx().await;
-        let hunks = on(&f.svc, |b, st| hunks_of(b, st, "main", None, Some("a1")))
-            .await
-            .unwrap();
+        let hunks = on(&f.svc, |b, st| {
+            let main = crate::streams::repo_branch_in(st, "main");
+            hunks_of(b, st, &main, None, Some("a1"))
+        })
+        .await
+        .unwrap();
         let (op, index) = (
             usize::try_from(hunks[1].op).unwrap(),
             usize::try_from(hunks[1].index).unwrap(),
         );
         let journals = f.root.join("journals");
         let doc = on(&f.svc, |b, st| {
-            let s = st.trunk("main")?;
+            let s = st.trunk(&crate::streams::repo_branch_in(st, "main"))?;
             Ok(st.paths(b, s)?.get(Path::new("b.txt")).copied())
         })
         .await
@@ -235,12 +249,13 @@ fn a_file_an_editor_holds_is_reverted_in_the_stream_and_not_on_disk() {
             .unwrap();
         let (r, j) = (f.root.clone(), journals.clone());
         let out = on(&f.svc, move |b, st| {
+            let main = crate::streams::repo_branch_in(st, "main");
             revert_in(
                 b,
                 st,
                 &r,
                 &j,
-                "main",
+                &main,
                 HunkAt {
                     op,
                     rel: Path::new("b.txt"),
@@ -259,7 +274,7 @@ fn a_file_an_editor_holds_is_reverted_in_the_stream_and_not_on_disk() {
             "the disk is the editor's to save"
         );
         let text = on(&f.svc, |b, st| {
-            let s = st.trunk("main")?;
+            let s = st.trunk(&crate::streams::repo_branch_in(st, "main"))?;
             Ok(st.text(b, s, Path::new("b.txt"))?.unwrap_or_default())
         })
         .await
@@ -326,9 +341,12 @@ fn a_hunk_reverted_in_one_project_gives_no_text_of_another() {
     run(async {
         let f = fx().await;
         let root = beside(&f, "main").await;
-        let hunks = on(&f.svc, |b, st| hunks_of(b, st, "main", None, Some("a2")))
-            .await
-            .unwrap();
+        let hunks = on(&f.svc, |b, st| {
+            let main = crate::streams::repo_branch_in(st, "main");
+            hunks_of(b, st, &main, None, Some("a2"))
+        })
+        .await
+        .unwrap();
         let (op, index) = (
             usize::try_from(hunks[0].op).unwrap(),
             usize::try_from(hunks[0].index).unwrap(),
@@ -340,7 +358,8 @@ fn a_hunk_reverted_in_one_project_gives_no_text_of_another() {
                 rel: Path::new("b.txt"),
                 index,
             };
-            revert_in(b, st, &r2, &r2.join("journals"), "main", at)
+            let main = crate::streams::sessions::repo_branch(b, &r2, "main");
+            revert_in(b, st, &r2, &r2.join("journals"), &main, at)
         })
         .await
         .unwrap();

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::common::{Author, bus, fresh_writer, open, take, writer};
+use super::common::{Author, bus, fresh_writer, on, open, take, writer};
 use proptest::prelude::*;
 use skra::{StreamId, TaskId, Version};
 use spor::{CloseWhy, Store, StreamEvent, StreamState, transition};
@@ -85,7 +85,7 @@ fn an_unacked_push_ends_lost_after_a_restart() {
         let d = tempfile::tempdir().expect("a folder");
         let b = bus();
         let mut st = open(b2, d.path(), &b);
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let fork = st.fork(b2, trunk, TaskId(1)).expect("a fork");
         let w = writer(&mut st, "a");
         let mut au = Author::new(w);
@@ -134,7 +134,7 @@ fn a_restart_after_the_commit_republishes_nothing_twice_and_loses_nothing() {
         let d = tempfile::tempdir().expect("a folder");
         let b = bus();
         let mut st = open(b2, d.path(), &b);
-        let s = st.trunk("main").expect("a trunk");
+        let s = st.trunk(&on("main")).expect("a trunk");
         let head = b.head(&streams_store()).expect("registered");
         let mut sub = b.subscribe([Cursor {
             store: streams_store(),
@@ -200,7 +200,7 @@ fn a_new_author_on_a_stream_that_merged_older_events_has_all_its_events_taken() 
         let d = tempfile::tempdir().expect("a folder");
         let b = bus();
         let mut st = open(b2, d.path(), &b);
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let fork = st.fork(b2, trunk, TaskId(1)).expect("a fork");
         let mut named = 0u64;
         let first = fresh_writer(&mut st, &mut named);
@@ -281,7 +281,7 @@ proptest! {
         let d = tempfile::tempdir().expect("a folder");
         let b = bus();
         let mut st = open(b2, d.path(), &b);
-        let mut ids = vec![st.trunk("main").expect("a trunk")];
+        let mut ids = vec![st.trunk(&on("main")).expect("a trunk")];
         let head = b.head(&streams_store()).expect("registered");
         let mut sub = b.subscribe([Cursor {
             store: streams_store(),

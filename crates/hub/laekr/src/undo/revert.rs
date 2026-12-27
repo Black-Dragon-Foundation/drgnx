@@ -151,7 +151,7 @@ async fn keep(f: &dyn Host, plan: &Plan, card: &w::RevertCard) -> Result<i64, Er
     let svc =
         crate::streams::service_of(f).ok_or_else(|| internal("the streams are not started"))?;
     let branch = svc
-        .branch_at(&plan.cwd)
+        .repo_branch_at(&plan.cwd)
         .await
         .ok_or_else(|| internal(format!("{} follows no branch", plan.cwd.display())))?;
     let kept = Kept {
@@ -831,7 +831,7 @@ async fn record_takes(f: &dyn Host, s: &Saved) -> villa::Result<i64> {
         })
         .await
         .map_err(|e| villa::Error::internal(e.to_string()))??;
-    let branch = svc.branch_at(&s.plan.cwd).await.ok_or_else(|| {
+    let branch = svc.repo_branch_at(&s.plan.cwd).await.ok_or_else(|| {
         villa::Error::invalid(format!("{} follows no branch", s.plan.cwd.display()))
     })?;
     crate::streams::revert::record(&svc, &branch, s.id, &s.plan.sid, s.plan.anchor, finals).await

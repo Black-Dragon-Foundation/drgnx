@@ -2478,7 +2478,8 @@ async fn from_nowhere(svc: &laekr::streams::Service, s: skra::StreamId, files: &
     .unwrap();
 }
 
-/// Two projects on one branch name write in one trunk. Pattern D. Catches: an agent in one project reads there a file of the
+/// Two checkouts on one trunk (`other` is made a worktree of the agent's repository, on the same branch). Pattern D.
+/// Catches: an agent in one checkout reads there a file of the
 /// other one that the user keeps out, also when both have a file with that name, and also through a fork; and an agent that
 /// cannot read the files of its own checkout.
 #[test]
@@ -2497,6 +2498,13 @@ fn an_agent_gets_no_denied_file_of_another_project_on_the_same_branch() {
             .await
             .unwrap()
             .unwrap();
+            let linked = w.root.join(".git/worktrees/other");
+            eitri::fs::create_dir_all(b2, &linked).unwrap();
+            eitri::fs::write(b2, linked.join("commondir"), "../..\n").unwrap();
+            eitri::fs::write(b2, linked.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            eitri::fs::remove_dir_all(b2, w.other.join(".git")).unwrap();
+            let link = format!("gitdir: {}\n", linked.display());
+            eitri::fs::write(b2, w.other.join(".git"), link).unwrap();
             // only the agent's project is open in the editor: nothing else tells the hub of the other one
             let (trunk, _) = svc.open_project(&w.root, "main").await.unwrap();
             let _kept = w
@@ -2540,7 +2548,8 @@ fn an_agent_gets_no_denied_file_of_another_project_on_the_same_branch() {
                 .await
                 .unwrap()
                 .unwrap();
-            let fork = svc.stream_for(Some(skra::TaskId(7)), "main").await.unwrap();
+            let main = svc.repo_branch_at(&w.root).await.unwrap();
+            let fork = svc.stream_for(Some(skra::TaskId(7)), &main).await.unwrap();
             let canary = "canary".bytes().map(|b| format!("{b:02x}")).collect::<String>();
             // a conflict is of its own stream: the fork has the texts, not the conflict
             for (stream, conflicts) in [(trunk.0, 1), (fork.0, 0)] {
@@ -2619,7 +2628,10 @@ fn an_overlay_proves_the_folder_of_its_own_events_only() {
             from_nowhere(&svc, trunk, &[("theirs.rs", "theirs\n")]).await;
             let (key, root) = (id.clone(), w.root.display().to_string());
             let own = svc
-                .call(move |b, st| st.overlay_open(b, &key, &root, "main"))
+                .call(move |b, st| {
+                    let main = laekr::streams::sessions::repo_branch(b, Path::new(&root), "main");
+                    st.overlay_open(b, &key, &root, &main)
+                })
                 .await
                 .unwrap()
                 .unwrap();

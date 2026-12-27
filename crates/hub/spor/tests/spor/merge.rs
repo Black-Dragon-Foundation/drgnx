@@ -1,6 +1,6 @@
 //! Task 8: merges, conflicts as events, resolutions.
 
-use super::common::{Author, bus, open, take, text_of, writer};
+use super::common::{Author, bus, on, open, take, text_of, writer};
 use proptest::prelude::*;
 use skra::{DocId, Event, Op, StreamId, TaskId, Version};
 use spor::{Keep, MergeMode, Step, Store};
@@ -21,7 +21,7 @@ struct Pair {
 fn pair(b2: &saman::Blocking) -> Pair {
     let dir = tempfile::tempdir().expect("a folder");
     let mut st = open(b2, dir.path(), &bus());
-    let trunk = st.trunk("main").expect("a trunk");
+    let trunk = st.trunk(&on("main")).expect("a trunk");
     let (wa, wb) = (writer(&mut st, "a"), writer(&mut st, "b"));
     let mut a = Author::new(wa);
     let (doc, evs) = a.create("f.txt", TEN);
@@ -170,7 +170,7 @@ fn thirty_file_refactor_is_one_version() {
     saman::entry(|b2| {
         let dir = tempfile::tempdir().expect("a folder");
         let mut st = open(b2, dir.path(), &bus());
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let (wa, wb) = (writer(&mut st, "a"), writer(&mut st, "agent"));
         let mut a = Author::new(wa);
         let mut docs = Vec::new();
@@ -277,8 +277,8 @@ proptest! {
             };
             evs.push(ev);
         }
-        let s1 = st.trunk("one").expect("a trunk");
-        let s2 = st.trunk("two").expect("a trunk");
+        let s1 = st.trunk(&on("one")).expect("a trunk");
+        let s2 = st.trunk(&on("two")).expect("a trunk");
         take(b, &mut st, s1, &evs);
         let mut order = shuffled_causal(&evs, seed);
         // the creating events come first in any causal order
@@ -299,7 +299,7 @@ fn two_events_under_one_id_are_not_merged() {
     saman::entry(|b| {
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let fork = st.fork(b, trunk, TaskId(1)).expect("a fork");
         let w = writer(&mut st, "a");
         take(
@@ -333,7 +333,7 @@ fn a_compacted_trunk_is_merged_into_its_fork_and_an_open_fork_is_not_compacted()
         let d = tempfile::tempdir().expect("a folder");
         let mut st = open(b, d.path(), &bus());
         st.set_segment_events(2);
-        let trunk = st.trunk("main").expect("a trunk");
+        let trunk = st.trunk(&on("main")).expect("a trunk");
         let w = writer(&mut st, "a");
         let mut au = Author::new(w);
         for n in 0..4 {
@@ -449,7 +449,7 @@ fn each_edit_is_merged_once(b: &saman::Blocking, acts: &[Act]) {
     st.set_segment_events(2);
     let w = writer(&mut st, "a");
     let mut au = Author::new(w);
-    let trunk = st.trunk("main").expect("a trunk");
+    let trunk = st.trunk(&on("main")).expect("a trunk");
     let (shared, first) = au.create("s.txt", "start;");
     take(b, &mut st, trunk, &first);
     let mut slots = vec![Slot::new(trunk)];

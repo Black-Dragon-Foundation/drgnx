@@ -210,7 +210,7 @@ fn the_branch_against_its_base_counts_whoever_wrote() {
         f.svc
             .call(|b, st| -> villa::Result<()> {
                 let user = user_writer(st)?;
-                let s = st.trunk("main")?;
+                let s = st.trunk(&crate::streams::repo_branch_in(st, "main"))?;
                 let evs = whole_text_events(
                     b,
                     st,
@@ -229,7 +229,10 @@ fn the_branch_against_its_base_counts_whoever_wrote() {
         let edits = f
             .on(|b, st, base| {
                 let text = |p: &str| base.get(p).cloned();
-                branch_edits(b, st, "main", &text)
+                {
+                    let main = crate::streams::repo_branch_in(st, "main");
+                    branch_edits(b, st, &main, &text)
+                }
             })
             .await;
         assert_eq!(counts(edits), [("a.txt".to_string(), 2, 0, false)]);
@@ -243,12 +246,17 @@ fn shared_means_text_that_is_not_the_sessions() {
     run(async {
         let f = fx(&[("a.txt", "one\n")]).await;
         f.write("a.txt", "one\ntwo\n", "1").await;
-        let own = f.on(|b, st, _| shared(b, st, "main", "s1")).await;
+        let own = f
+            .on(|b, st, _| {
+                let main = crate::streams::repo_branch_in(st, "main");
+                shared(b, st, &main, "s1")
+            })
+            .await;
         assert!(!own, "the agent alone wrote there");
         f.svc
             .call(|b, st| -> villa::Result<()> {
                 let user = user_writer(st)?;
-                let s = st.trunk("main")?;
+                let s = st.trunk(&crate::streams::repo_branch_in(st, "main"))?;
                 let evs = whole_text_events(
                     b,
                     st,
@@ -264,8 +272,20 @@ fn shared_means_text_that_is_not_the_sessions() {
             .await
             .unwrap()
             .unwrap();
-        assert!(f.on(|b, st, _| shared(b, st, "main", "s1")).await);
-        assert!(f.on(|b, st, _| shared(b, st, "main", "s2")).await);
+        assert!(
+            f.on(|b, st, _| {
+                let main = crate::streams::repo_branch_in(st, "main");
+                shared(b, st, &main, "s1")
+            })
+            .await
+        );
+        assert!(
+            f.on(|b, st, _| {
+                let main = crate::streams::repo_branch_in(st, "main");
+                shared(b, st, &main, "s2")
+            })
+            .await
+        );
     })
 }
 
@@ -278,7 +298,10 @@ fn a_buffer_is_the_trunks_text_and_authors() {
         let f = fx(&[("a.txt", "one\ntwo\n")]).await;
         f.write("a.txt", "one\ntwo\nthree\n", "1").await;
         let first = f
-            .on(|b, st, _| buffer_of(b, st, "main", "a.txt"))
+            .on(|b, st, _| {
+                let main = crate::streams::repo_branch_in(st, "main");
+                buffer_of(b, st, &main, "a.txt")
+            })
             .await
             .expect("the trunk holds a.txt");
         assert_eq!(first.text, "one\ntwo\nthree\n");
@@ -291,7 +314,7 @@ fn a_buffer_is_the_trunks_text_and_authors() {
         f.svc
             .call(|b, st| -> villa::Result<()> {
                 let user = user_writer(st)?;
-                let s = st.trunk("main")?;
+                let s = st.trunk(&crate::streams::repo_branch_in(st, "main"))?;
                 let evs = whole_text_events(
                     b,
                     st,
@@ -308,7 +331,10 @@ fn a_buffer_is_the_trunks_text_and_authors() {
             .unwrap()
             .unwrap();
         let second = f
-            .on(|b, st, _| buffer_of(b, st, "main", "a.txt"))
+            .on(|b, st, _| {
+                let main = crate::streams::repo_branch_in(st, "main");
+                buffer_of(b, st, &main, "a.txt")
+            })
             .await
             .expect("still there");
         assert_eq!(second.text, "one!\ntwo\nthree\n");
@@ -316,9 +342,12 @@ fn a_buffer_is_the_trunks_text_and_authors() {
         let keys: Vec<&str> = second.by.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, ["agent:s1", "user"]);
         assert!(
-            f.on(|b, st, _| buffer_of(b, st, "main", "nothing.txt"))
-                .await
-                .is_none()
+            f.on(|b, st, _| {
+                let main = crate::streams::repo_branch_in(st, "main");
+                buffer_of(b, st, &main, "nothing.txt")
+            })
+            .await
+            .is_none()
         );
     })
 }

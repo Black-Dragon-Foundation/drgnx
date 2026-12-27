@@ -367,7 +367,8 @@ fn edit_in<T>(
     handles: Handles,
 ) -> villa::Result<(Vec<Outcome>, T)> {
     let worktree = seat.root.to_string_lossy().into_owned();
-    let s = st.overlay_open(b, &seat.key, &worktree, &seat.branch)?;
+    let branch = crate::streams::sessions::repo_branch(b, &seat.root, &seat.branch);
+    let s = st.overlay_open(b, &seat.key, &worktree, &branch)?;
     let state = st.overlay_state(s)?;
     // refused before a text of the fork is written: the state would refuse the change only after
     if matches!(state, OverlayState::Committing { .. }) {

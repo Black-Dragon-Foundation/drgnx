@@ -11,6 +11,7 @@
 //! - All reads and the one write (a hunk's revert) run on the store's thread, through [`Service::call`].
 //!   User only.
 
+use spor::RepoBranch;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::os::fd::AsFd;
@@ -45,7 +46,7 @@ async fn on<T: Send + 'static>(
 }
 
 /// The service, the checkout's folder and the branch it follows (the checkout's `HEAD` is read on a blocking thread).
-async fn at(f: &dyn Host, worktree: &str) -> Result<(Arc<Service>, PathBuf, String), Error> {
+async fn at(f: &dyn Host, worktree: &str) -> Result<(Arc<Service>, PathBuf, RepoBranch), Error> {
     let svc = service(f)?.clone();
     let root = PathBuf::from(worktree);
     let branch = match svc.opened_branch(&root) {
@@ -58,11 +59,15 @@ async fn at(f: &dyn Host, worktree: &str) -> Result<(Arc<Service>, PathBuf, Stri
         }
     }
     .ok_or_else(|| invalid("worktree", format!("{worktree} follows no branch")))?;
+    let at = root.clone();
+    let branch = crate::clock::blocking(move |b| super::sessions::repo_branch(b, &at, &branch))
+        .await
+        .map_err(wire)?;
     Ok((svc, root, branch))
 }
 
 /// The trunk of `branch` and the open forks of tasks made from it, the trunk first.
-pub(super) fn candidates(st: &mut Store, branch: &str) -> villa::Result<Vec<StreamId>> {
+pub(super) fn candidates(st: &mut Store, branch: &RepoBranch) -> villa::Result<Vec<StreamId>> {
     let trunk = st.trunk(branch)?;
     let mut out = vec![trunk];
     for s in st.streams()? {
@@ -77,7 +82,7 @@ pub(super) fn candidates(st: &mut Store, branch: &str) -> villa::Result<Vec<Stre
 pub(super) fn view_stream(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     sid: Option<&str>,
 ) -> villa::Result<StreamId> {
     let all = candidates(st, branch)?;
@@ -99,7 +104,7 @@ pub(super) fn view_stream(
 fn stream_with_take(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     op: usize,
 ) -> villa::Result<StreamId> {
     let all = candidates(st, branch)?;
@@ -115,7 +120,7 @@ fn stream_with_take(
 fn stream_with_path(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     rel: &Path,
 ) -> villa::Result<StreamId> {
     let all = candidates(st, branch)?;
@@ -348,11 +353,13 @@ pub async fn hunks(
                 .into_iter()
                 .find(|s| s.id.0 == id)
                 .map(|s| s.id),
+            // the request names no checkout: the newest trunk of that name, of whichever repository
             _ => st
                 .streams()?
                 .into_iter()
-                .find(|s| s.branch.as_deref() == Some(name.as_str()))
-                .map(|s| s.id),
+                .filter(|s| s.branch.as_deref() == Some(name.as_str()) && s.repo.is_some())
+                .map(|s| s.id)
+                .max_by_key(|s| s.0),
         };
         found.map(|s| hunks_since(b, st, s, since)).transpose()
     })
@@ -399,7 +406,7 @@ fn undone_by(
 pub fn hunks_of(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     op: Option<i64>,
     session: Option<&str>,
 ) -> villa::Result<Vec<w::OpHunk>> {
@@ -501,7 +508,7 @@ fn line_start(text: &str, line: usize) -> Option<usize> {
 fn hunk_at(
     b2: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     rel: &Path,
     line: usize,
 ) -> villa::Result<Option<(i64, usize)>> {
@@ -689,7 +696,7 @@ fn revert_in(
     st: &mut Store,
     root: &Path,
     journals: &Path,
-    branch: &str,
+    branch: &RepoBranch,
     h: HunkAt<'_>,
 ) -> villa::Result<Outcome> {
     let HunkAt { op, rel, index } = h;
@@ -888,7 +895,7 @@ fn agent_lines(
 /// The trunk's text of `rel` and the lines agents wrote in it.
 async fn held(
     svc: &Service,
-    branch: String,
+    branch: RepoBranch,
     rel: PathBuf,
 ) -> Result<Option<(String, Vec<w::AgentLines>)>, Error> {
     on(svc, move |b, st| {

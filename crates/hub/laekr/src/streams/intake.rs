@@ -12,6 +12,8 @@
 //!   pass reads the event again; only the first time an event was seen is kept, in memory, for the time limit. When the
 //!   document has more waiting events than the bound, or one waited past the limit, it is quarantined as a missing parent.
 
+use super::sessions::{repo_branch, top_of};
+use spor::RepoBranch;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -24,7 +26,6 @@ use skra::{
 use spor::{Cause, Crash, JournalBase, Store, TakeFrom, Taken};
 
 use super::anchor::{self, ANCHOR_LIMIT, Files, NO_LIST, Saved, is_text};
-use super::door::folder_of;
 use super::{Quarantined, Service};
 
 /// Events one document may have waiting for a parent, by default.
@@ -115,7 +116,7 @@ impl Aside {
     fn of(
         b: &saman::Blocking,
         st: &mut Store,
-        branch: &str,
+        branch: &RepoBranch,
         known: &[BadRecord],
     ) -> villa::Result<Aside> {
         let mut aside = Aside::default();
@@ -167,7 +168,7 @@ impl Aside {
 fn set_aside(
     b: &saman::Blocking,
     st: &mut Store,
-    branch: &str,
+    branch: &RepoBranch,
     (events, at): Placed,
     as_typed: &HashMap<EventId, Event>,
     anchored: &BTreeSet<EventId>,
@@ -224,7 +225,7 @@ fn set_aside(
 struct Project<'a> {
     root: &'a Path,
     dir: &'a Path,
-    branch: &'a str,
+    branch: &'a RepoBranch,
 }
 
 /// The document an event is of.
@@ -237,29 +238,6 @@ fn doc_of(op: &mut Op) -> Option<&mut DocId> {
         | Op::Conflict { doc, .. } => Some(doc),
         _ => None,
     }
-}
-
-/// Whether the text of `doc` in stream `s` was written from the folder of the project at `dir`, and from no other. A
-/// branch's trunk is one for all projects, so the same path below two projects is not one file.
-fn only_of(
-    b: &saman::Blocking,
-    st: &mut Store,
-    s: StreamId,
-    doc: DocId,
-    dir: &Path,
-) -> villa::Result<bool> {
-    let mut here = false;
-    for mut ev in st.events(b, s, None, &Version::default())? {
-        if !is_text(&ev.op) || doc_of(&mut ev.op).is_none_or(|of| *of != doc) {
-            continue;
-        }
-        match st.writer_of(ev.id.writer).as_ref().and_then(folder_of) {
-            Some(at) if at == dir => here = true,
-            Some(_) => return Ok(false),
-            None => {}
-        }
-    }
-    Ok(here)
 }
 
 /// One document's journal (of project P) into the store.
@@ -481,16 +459,7 @@ fn intake_doc(
                 // one document for one path: a file that the stream holds (a tool made it, or a rename brought it) is
                 // that document, whatever the editor calls it
                 let at = match path.as_deref().and_then(|p| p.strip_prefix(dir).ok()) {
-                    Some(rel) => match st.paths(b2, s)?.get(rel).copied() {
-                        Some(of)
-                            if of == doc
-                                || base.as_ref().is_some_and(|r| r.stream_doc == of)
-                                || only_of(b2, st, s, of, dir)? =>
-                        {
-                            of
-                        }
-                        _ => doc,
-                    },
+                    Some(rel) => st.paths(b2, s)?.get(rel).copied().unwrap_or(doc),
                     None => doc,
                 };
                 let of = anchor::Doc {
@@ -634,7 +603,9 @@ pub(super) fn intake_round(
     let mut sum = Taken::default();
     let mut failed = Vec::new();
     let mut caused = Vec::new();
-    for (root, branch, dir) in projects {
+    for (root, name, dir) in projects {
+        // a stream's paths are from the top of the checkout, and its trunk is of the repository's branch
+        let (branch, dir) = (&repo_branch(b, dir, name), &top_of(b, dir));
         let cause = causes.get(root).cloned().unwrap_or_default();
         let docs = match docs_in(b, root) {
             Ok(d) => d,
@@ -829,24 +800,26 @@ impl Service {
         if unsaved.is_empty() {
             return Ok(Default::default());
         }
-        let branch = self.branch_at(root).await.ok_or_else(|| {
+        let name = self.branch_at(root).await.ok_or_else(|| {
             villa::Error::invalid(format!("{} is on no branch the hub knows", root.display()))
         })?;
         let taking: Vec<(PathBuf, String, PathBuf)> = unsaved
             .iter()
-            .map(|(journals, project, _)| (journals.clone(), branch.clone(), project.clone()))
+            .map(|(journals, project, _)| (journals.clone(), name.clone(), project.clone()))
             .collect();
         let (_, mut failed) = self.intake_of(taking).await?;
         let checkout = root.to_path_buf();
         let waits = self.waits.clone();
         self.call(move |b, st| -> villa::Result<_> {
             failed.splice(0..0, unread);
-            let trunk = st.trunk(&branch)?;
+            let trunk = st.trunk(&repo_branch(b, &checkout, &name))?;
             let known = st.paths(b, trunk)?;
             let mut out = BTreeMap::new();
             let mut unplaced = Vec::new();
             let mut unknown = BTreeMap::new();
             for (journals, project, docs) in &unsaved {
+                // where the typing of this journal's files is: from the top of the checkout
+                let project = &top_of(b, project);
                 for &doc in docs {
                     // a document's journal is named by the trunk's id of it, or by the id the editor gave the file
                     // the document that the intake placed the journal's typing on

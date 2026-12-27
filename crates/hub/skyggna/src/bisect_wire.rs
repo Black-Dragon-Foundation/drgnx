@@ -225,13 +225,13 @@ pub fn commits(
 fn records(
     b2: &saman::Blocking,
     history: &dyn History,
-    branch: &str,
+    (root, branch): (&Path, &str),
     base: Option<String>,
     after: Option<usize>,
     since: f64,
 ) -> villa::Result<Vec<Pending>> {
     Ok(history
-        .steps(b2, branch, after, since)?
+        .steps(b2, root, branch, after, since)?
         .into_iter()
         .map(|s| Pending {
             cand: Candidate {
@@ -551,7 +551,7 @@ async fn gather(
                 return Ok(Vec::new());
             };
             let after = after.and_then(|a| usize::try_from(a).ok());
-            records(b, &*history, branch, base.clone(), after, since)
+            records(b, &*history, (&rootp, branch), base.clone(), after, since)
         };
         // the good state, and what comes after it
         let (first, since, good_commit, good_record) = match &good {

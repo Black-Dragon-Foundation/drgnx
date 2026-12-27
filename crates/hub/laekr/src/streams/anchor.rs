@@ -12,6 +12,7 @@
 //! of its records is the order in which the editor made them. The order of saves is that order and never a clock. Two
 //! windows of one file will have to write one journal, or this rule needs a new design.
 
+use spor::RepoBranch;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -133,7 +134,12 @@ fn newest(
 }
 
 /// The versions that had their text on disk, the oldest first: a fork with none of its own has the trunk's.
-fn on_disk(st: &mut Store, s: StreamId, branch: &str, doc: DocId) -> villa::Result<Vec<OnDisk>> {
+fn on_disk(
+    st: &mut Store,
+    s: StreamId,
+    branch: &RepoBranch,
+    doc: DocId,
+) -> villa::Result<Vec<OnDisk>> {
     let rows = st.on_disk(s, doc)?;
     if !rows.is_empty() {
         return Ok(rows);
@@ -254,7 +260,7 @@ pub(super) fn resolve(
     hash: [u8; 32],
     path: Option<&Path>,
     s: StreamId,
-    branch: &str,
+    branch: &RepoBranch,
 ) -> villa::Result<Option<JournalBase>> {
     let rel = path
         .and_then(|p| p.strip_prefix(doc.project).ok())

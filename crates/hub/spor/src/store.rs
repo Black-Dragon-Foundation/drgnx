@@ -7,6 +7,7 @@
 //! own events. Reads take `&mut self` because a stream's log and engines load when first asked for.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -25,6 +26,7 @@ use crate::seal::Signer;
 use crate::stream_state::{
     Effect, STORE, StreamEvent, TakeWrite, id_str, query_ids, read_base, read_stream, transition,
 };
+use crate::types::RepoBranch;
 use crate::types::{
     Cause, CloseWhy, EDITOR_MACHINE, Stream, StreamState, TakeFrom, Taken, WorktreeState,
     WriterKind, WriterSpec, WtEvent,
@@ -627,9 +629,23 @@ impl Store {
             .collect()
     }
 
-    /// The trunk of a git branch: made once.
-    pub fn trunk(&mut self, branch: &str) -> villa::Result<StreamId> {
-        let found = self.query_ids("select id from streams where branch = ?1", [branch])?;
+    /// Whether `s` is a trunk of an earlier version, or a fork of one: its texts are of no known repository, so nothing
+    /// writes them to a disk.
+    pub fn of_an_old_trunk(&self, s: StreamId) -> villa::Result<bool> {
+        let at = self.stream(s)?;
+        let trunk = match at.parent {
+            Some(p) => self.stream(p)?,
+            None => at,
+        };
+        Ok(trunk.branch.is_some() && trunk.repo.is_none())
+    }
+
+    /// The trunk of a repository's branch: made once. A trunk of an earlier version has no repository and is nobody's.
+    pub fn trunk(&mut self, branch: &RepoBranch) -> villa::Result<StreamId> {
+        let found = self.query_ids(
+            "select id from streams where repo = ?1 and branch = ?2",
+            (branch.repo.as_os_str().as_bytes(), &branch.name),
+        )?;
         if let Some(id) = found.first() {
             return Ok(StreamId(*id));
         }
@@ -637,7 +653,7 @@ impl Store {
         self.run(
             id,
             &StreamEvent::Trunk {
-                branch: branch.to_string(),
+                branch: branch.clone(),
             },
             &[id],
             BTreeSet::new(),
@@ -678,20 +694,20 @@ impl Store {
         &mut self,
         b: &saman::Blocking,
         task: Option<TaskId>,
-        branch: &str,
+        branch: &RepoBranch,
     ) -> villa::Result<StreamId> {
         let Some(task) = task else {
             return self.trunk(branch);
         };
+        let trunk = self.trunk(branch)?;
         for id in self.query_ids(
-            "select id from streams where task = ?1 order by id desc",
-            [task.0 as i64],
+            "select id from streams where task = ?1 and parent = ?2 order by id desc",
+            [task.0 as i64, trunk.0 as i64],
         )? {
             if matches!(self.stream(StreamId(id))?.state, StreamState::Open { .. }) {
                 return Ok(StreamId(id));
             }
         }
-        let trunk = self.trunk(branch)?;
         self.fork(b, trunk, task)
     }
 
