@@ -145,7 +145,7 @@ impl Default for Hooks {
             declared: Arc::new(|_| None),
             note: Arc::new(|_| {}),
             quarantined: Arc::new(|_| {}),
-            refusals: Arc::new(|paths| Ok(vec![None; paths.len()])),
+            refusals: Arc::new(|paths: Vec<PathBuf>| Ok(vec![None; paths.len()])),
         }
     }
 }
@@ -498,7 +498,7 @@ pub fn wire<H: crate::host::Host + 'static>(
     let notes = crate::clock::Shots::new(tree, "streams:note");
     svc.set_hooks(Hooks {
         // asked on the thread that reads the files, never on the runtime's or the store's
-        refusals: Arc::new(move |paths| match asks.upgrade() {
+        refusals: Arc::new(move |paths: Vec<PathBuf>| match asks.upgrade() {
             Some(front) => lists.block_on(front.refusals(paths)),
             None => Err(villa::Error::cancelled("the hub is ending")),
         }),

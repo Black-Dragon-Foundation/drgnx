@@ -527,7 +527,7 @@ case!(a_large_changed_file_gets_no_anchor_and_says_why, b, {
 case!(a_denied_file_is_not_read, b, {
     let mut p = proj("v0\n", b).await;
     p.svc.set_hooks(Hooks {
-        refusals: Arc::new(|paths| {
+        refusals: Arc::new(|paths: Vec<PathBuf>| {
             Ok(paths
                 .iter()
                 .map(|p| {
@@ -624,7 +624,7 @@ case!(
         let broken = Arc::new(AtomicBool::new(true));
         let told = broken.clone();
         p.svc.set_hooks(Hooks {
-            refusals: Arc::new(move |paths| {
+            refusals: Arc::new(move |paths: Vec<PathBuf>| {
                 if told.load(Ordering::SeqCst) {
                     Err(villa::Error::unavailable("the list is broken"))
                 } else {
