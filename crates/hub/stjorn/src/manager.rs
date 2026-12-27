@@ -13,6 +13,7 @@
 //! - a merge goes through `RunGit` into the manager's own integration branch `job/<manager>`, never into main.
 
 use crate::agents::session;
+use crate::cleared::{Draft, Id, Out};
 use crate::dispatch::Caller;
 use crate::hook_points;
 use crate::host::AgentSession;
@@ -507,9 +508,10 @@ async fn pass(f: &Arc<dyn Host>) -> Option<Duration> {
 // --------------------------------------------------------------------------------- restart and rotation (one path)
 
 /// What a fresh manager is told: its brief, its workers, its decisions and the recent digest.
-pub async fn restart_prompt(f: &dyn Host, sid: &str) -> String {
-    let (text, _) = digest_now(f, sid, Some(LOOKBACK_TX)).await;
-    let (kids, decisions) = remembered(f, sid).await;
+pub async fn restart_prompt(f: &dyn Host, sid: &str) -> Draft {
+    let (text, mut records) = digest_now(f, sid, Some(LOOKBACK_TX)).await;
+    let (kids, decisions, decided) = remembered(f, sid).await;
+    records.extend(decided);
     let mut out = String::from(BRIEF);
     if !kids.is_empty() {
         out.push_str("\n\nYour workers:\n");
@@ -523,24 +525,39 @@ pub async fn restart_prompt(f: &dyn Host, sid: &str) -> String {
         out.push_str("\n\nRecent changes:\n");
         out.push_str(&text);
     }
-    out
+    let facts = crate::cleared::Facts {
+        records,
+        ..Default::default()
+    };
+    Draft::new(facts, out, Some(Out::fixed(BRIEF, &[])))
 }
 
 /// What a workflow task's agent rotated past its rule pack's context share is told: its task's brief, and that its
 /// earlier work is in the worktree.
-async fn task_restart_prompt(f: &dyn Host, sid: &str, task: &str) -> String {
+async fn task_restart_prompt(f: &dyn Host, sid: &str, task: &str) -> Draft {
     let brief = crate::brief::for_dispatch(f, task, Some(sid))
         .await
         .unwrap_or_else(|why| format!("There is no brief: {why}."));
-    format!(
+    let text = format!(
         "[drgnx task {task}] You were rotated past your rule pack's context share: you are a fresh session in the \
          same worktree, and your earlier work is in its commits and files. Read git log and git status before you go \
          on.\n\n{brief}\n\nWork only in this directory. Commit your work. Then call complete_task."
-    )
+    );
+    let facts = crate::cleared::Facts {
+        records: vec![crate::brief::record_of_task(task)],
+        ..Default::default()
+    };
+    let instead = Out::fixed(
+        "[drgnx task {}] You were rotated past your rule pack's context share: you are a fresh session in the same \
+         worktree, and your earlier work is in its commits and files. Read git log and git status before you go on. \
+         Work only in this directory. Commit your work. Then call complete_task.",
+        &[Id::record(task)],
+    );
+    Draft::new(facts, text, Some(instead))
 }
 
-/// A manager's workers (from the sessions the hub recorded) and its decisions (from the graph).
-async fn remembered(f: &dyn Host, sid: &str) -> (Vec<String>, Vec<String>) {
+/// A manager's workers (from the sessions the hub recorded), its decisions (from the graph) and their ids.
+async fn remembered(f: &dyn Host, sid: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut kids = Vec::new();
     if let Some(db) = f.agents().db() {
         let s = sid.to_owned();
@@ -585,12 +602,11 @@ async fn remembered(f: &dyn Host, sid: &str) -> (Vec<String>, Vec<String>) {
         .await
         .unwrap_or_default();
     let held = crate::brief::held(f, decisions.iter().map(|(id, _)| id.clone()).collect()).await;
-    let decisions = decisions
+    let (ids, decisions) = decisions
         .into_iter()
         .filter(|(id, _)| !held.contains(id))
-        .map(|(_, line)| line)
-        .collect();
-    (kids, decisions)
+        .unzip::<_, _, Vec<_>, Vec<_>>();
+    (kids, decisions, ids)
 }
 
 /// What the supervisor's `manager-context` rule got done.

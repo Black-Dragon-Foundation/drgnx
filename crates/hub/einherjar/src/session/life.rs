@@ -16,6 +16,7 @@ use super::turn_core::{HoldSource, KillWhy, TurnCore, TurnEffect, TurnEvent};
 use runstav::methods::agents::SessionStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use stjorn::cleared::Draft;
 
 /// The hub's clock, in milliseconds.
 pub type Stamp = u64;
@@ -103,7 +104,7 @@ pub enum How {
     Resume,
     /// A new conversation, told this first (a manager's restart or rotation; a resume that could not restore its
     /// conversation: the notice and the summary of what the old one left).
-    Fresh(String),
+    Fresh(Box<Draft>),
     /// A fork (a rewind).
     Fork(Box<ForkHow>),
 }
@@ -114,8 +115,8 @@ pub enum How {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForkHow {
     pub attach: Attach,
-    pub told: Option<String>,
-    pub summary: String,
+    pub told: Option<Draft>,
+    pub summary: Draft,
     pub message: Option<String>,
 }
 
@@ -422,7 +423,12 @@ pub enum LaunchFail {
     Refused { why: String },
     /// The recorded conversation cannot be restored (WHY): the next attempt starts a new one, told NOTICE first.  Of a
     /// launch that was not a plain resume it is a refusal.
-    Unrestorable { why: String, notice: String },
+    Unrestorable {
+        why: String,
+        /// Not stored: the next attempt takes it at once.
+        #[serde(skip)]
+        notice: Option<Box<Draft>>,
+    },
 }
 
 /// What happens to a session.
@@ -879,7 +885,14 @@ fn step(row: &mut Row, core: &mut TurnCore, ev: Event, now: Stamp, policy: &Poli
             // the recorded conversation cannot be restored: the next attempt, at once and under a new epoch, starts a
             // new one told what happened; of any other launch it is a refusal
             let why = match (why, &how, &cause) {
-                (LaunchFail::Unrestorable { notice, .. }, How::Resume, Some(cause)) => {
+                (
+                    LaunchFail::Unrestorable {
+                        notice: Some(notice),
+                        ..
+                    },
+                    How::Resume,
+                    Some(cause),
+                ) => {
                     let epoch = epoch + 1;
                     // the fallback is not a failed try: the budget counts the launches that are refused
                     row.life = Life::Resuming {

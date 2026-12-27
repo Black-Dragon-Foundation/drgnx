@@ -98,6 +98,45 @@ impl Out {
     }
 }
 
+/// A text for a conversation that is not there yet: a fresh session, a fork. Nothing of it reaches a session before
+/// [`Draft::judge`], which whoever gives it to the new conversation calls; the queue asks again at the send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Draft {
+    text: String,
+    facts: Facts,
+    instead: Option<Out>,
+}
+
+impl Draft {
+    /// TEXT, which comes from FACTS; INSTEAD goes when it is held.
+    pub fn new(facts: Facts, text: String, instead: Option<Out>) -> Draft {
+        Draft {
+            text,
+            facts,
+            instead,
+        }
+    }
+
+    /// The draft with the user's MESSAGE after it; held, the message goes alone.
+    pub fn followed_by(mut self, message: String) -> Draft {
+        self.text = format!("{}\n\n{message}", self.text);
+        self.instead = Some(Out::user(message));
+        self
+    }
+
+    /// What session SID is given: the draft, or when the list keeps it, what goes instead (none: nothing), and the
+    /// user gets a card.
+    pub async fn judge(self, front: &dyn Host, sid: &str) -> Option<Out> {
+        match judged(front, self.facts, self.text).await {
+            Some(out) => Some(out),
+            None => {
+                held_card(front, sid).await;
+                self.instead
+            }
+        }
+    }
+}
+
 /// Whether the list in force now keeps one of the facts that a queue KEPT with its prompt: held when they cannot be
 /// read.
 pub async fn held_kept(front: &dyn Host, kept: &Value) -> bool {

@@ -227,7 +227,11 @@ fn an_unrestorable_resume_is_a_step_and_its_next_attempt_a_fresh_launch() {
         epoch,
         why: LaunchFail::Unrestorable {
             why: "no such conversation".into(),
-            notice: "[restarted]".into(),
+            notice: Some(Box::new(stjorn::cleared::Draft::new(
+                Default::default(),
+                "[restarted]".into(),
+                None,
+            ))),
         },
     };
     // a late failure of an older epoch changes nothing

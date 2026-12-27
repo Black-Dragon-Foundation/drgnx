@@ -405,7 +405,7 @@ impl Agents for Front {
     ) -> Boxed<'a, Result<Started, Error>> {
         Box::pin(session::move_to(self, caller, p))
     }
-    fn rotate<'a>(&'a self, sid: &'a str, first: String) -> Boxed<'a, bool> {
+    fn rotate<'a>(&'a self, sid: &'a str, first: stjorn::cleared::Draft) -> Boxed<'a, bool> {
         Box::pin(session::rotate(&self.core.agents, self, sid, first))
     }
     fn record_role<'a>(&'a self, sid: &'a str, role: &'a str) -> Boxed<'a, ()> {
