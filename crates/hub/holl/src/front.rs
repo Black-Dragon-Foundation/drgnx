@@ -1369,6 +1369,7 @@ impl Front {
             | Params::JobsTestsSubscribe(_)
             | Params::JobsTestsUnsubscribe(_)
             | Params::JobsHistory(_)
+            | Params::JobsDisk(_)
             | Params::JobsPeaks(_)
             | Params::JobsPin(_)
             | Params::JobsArtifacts(_)

@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod replay;
 mod words;
 pub use replay::{Limit, Times, replay};
-pub use words::report;
+pub use words::{Span, report};
 
 /// The length of a look, in seconds. The runner's minutes begin and end at whole minutes of the clock, so the minutes of
 /// all its jobs cover the same time.
@@ -123,8 +123,10 @@ pub struct Rule {
     pub calm: f64,
     /// The share of the disk's bytes that are not from the jobs, over which a look teaches nothing.
     pub others: f64,
-    /// How many starts beside three or more disk jobs the figures need.
-    pub starts_needed: usize,
+    /// A day has enough load from this many starts beside three or more disk jobs on.
+    pub day_starts: usize,
+    /// How many such days the figures need. They need not follow each other.
+    pub days_needed: usize,
 }
 
 impl Default for Rule {
@@ -140,7 +142,8 @@ impl Default for Rule {
             suffers: 0.5,
             calm: 0.35,
             others: 0.25,
-            starts_needed: 30,
+            day_starts: 5,
+            days_needed: 7,
         }
     }
 }

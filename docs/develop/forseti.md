@@ -598,7 +598,10 @@ reason (test: `a_job_starts_when_the_shadow_says_wait`).
 - **The replay** (`replay`): the recorded jobs once more with no limit, a fixed one and the learned one. The rule in it sees
   only the looks so far. The speed of N jobs together is the mean of the whole time, so it is a model and shows a
   direction only.
-- **Enough load:** 30 starts beside three or more disk jobs. With fewer, the report says TOO LITTLE; the recording goes on.
+- **Enough load:** seven days, not in a row, within the time asked for (30 days, as long as the rows are kept). A day counts with
+  five or more starts beside three or more disk jobs. With fewer the report says, for example, "TOO LITTLE, 5 of 7 days with
+  enough load in the last 30 days", and the recording goes on. The day is the local date of the hub's machine (`Host::local_day`),
+  and a start counts on its own day, though the job runs over midnight (test: `a_run_over_midnight_counts_on_the_day_of_its_start`).
 
 ### Learned placement (`learn`)
 

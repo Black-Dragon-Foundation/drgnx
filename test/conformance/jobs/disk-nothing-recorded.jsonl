@@ -1,0 +1,7 @@
+{"scenario": "jobs/disk-nothing-recorded", "requires": ["v1"], "doc": "jobs/disk of a hub whose runners ran nothing answers an empty list, never null; a number of days it does not keep is refused."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/disk", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"lines": []}}, "within_ms": 5000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/disk", "params": {"days": 31}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params"}}, "within_ms": 5000}

@@ -544,6 +544,7 @@ params! {
     JobsTestsSubscribe(runners::TestsSubscribe),
     JobsTestsUnsubscribe(runners::TestsSubscribe),
     JobsHistory(runners::HistoryParams),
+    JobsDisk(runners::DiskLearnedParams),
     JobsPeaks(runners::PeaksParams),
     JobsPin(runners::JobsPinParams),
     JobsArtifacts(runners::ArtifactsParams),

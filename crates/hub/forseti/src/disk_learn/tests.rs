@@ -239,13 +239,83 @@ fn the_report_tells_what_it_left_out() {
     lost.minutes = None;
     lost.io_mib = None;
     let runs = [run("a", 0, 5, 10), paused, lost];
-    let text = report("r1", &runs, 7, 600, &rule).join("\n");
+    let span = Span {
+        now: 600,
+        days: 7,
+        day_of: &|_| 1,
+    };
+    let text = report("r1", &runs, &span, &rule).join("\n");
     assert!(text.contains("facts missing: 1 runs"), "{text}");
     assert!(text.contains("paused by hand: 1 runs"), "{text}");
     assert!(text.contains("because the facts of a disk job"), "{text}");
     assert!(text.contains("of 2 disk jobs wait"), "{text}");
     assert!(text.contains("TOO LITTLE"), "{text}");
     assert!(text.contains("replay of 1 disk jobs"), "{text}");
+}
+
+const DAY: u64 = 24 * 60;
+
+/// The runs of a day whose midnight is minute MIDNIGHT: three jobs from one hour before it to one hour after it, and STARTS
+/// jobs beside them, the first at minute FIRST and one each minute.
+fn crowd(midnight: u64, first: u64, starts: u64) -> Vec<Run> {
+    let long = (0..3).map(|i| {
+        run(
+            &format!("h{midnight}-{i}"),
+            midnight - 60,
+            midnight + 60,
+            10,
+        )
+    });
+    let short = (first..first + starts).map(|m| run(&format!("s{m}"), m, midnight + 60, 10));
+    long.chain(short).collect()
+}
+
+/// The load line of RUNS at the minute NOW, for 30 days, with a day border at BORDER minutes after midnight UTC.
+fn load(runs: &[Run], now: u64, border: u64) -> String {
+    let span = Span {
+        now: now * 60,
+        days: 30,
+        day_of: &|s| ((s / 60 + DAY - border) / DAY) as i64,
+    };
+    let lines = report("r1", runs, &span, &Rule::default());
+    lines.into_iter().find(|l| l.contains("load:")).unwrap()
+}
+
+// [D] pure: a start counts on its own local day, though it and the jobs beside it run over midnight; five split by
+// midnight make no day, and the same five are one day where the border is another
+#[test]
+fn a_run_over_midnight_counts_on_the_day_of_its_start() {
+    let midnight = 10 * DAY;
+    let before = crowd(midnight, midnight - 5, 5);
+    assert!(load(&before, midnight + 90, 0).contains("1 of 7 days"));
+    let after = crowd(midnight, midnight, 5);
+    assert!(load(&after, midnight + 90, 0).contains("1 of 7 days"));
+    let split = crowd(midnight, midnight - 2, 5);
+    assert!(load(&split, midnight + 90, 0).contains("0 of 7 days"));
+    assert!(load(&split, midnight + 90, 120).contains("1 of 7 days"));
+    let both = crowd(midnight, midnight - 5, 10);
+    assert!(load(&both, midnight + 90, 0).contains("2 of 7 days"));
+}
+
+// [D] pure: seven days with enough load are enough, with quiet days between them; a day older than the time asked for
+// counts no more, and the report then says how many there are
+#[test]
+fn seven_days_with_enough_load_are_needed_within_the_time() {
+    let days = |n: u64| -> Vec<Run> {
+        let noon = |i: u64| (10 + i * 3) * DAY + DAY / 2;
+        (0..n).flat_map(|i| crowd(noon(i), noon(i), 5)).collect()
+    };
+    let now = 30 * DAY;
+    let five = load(&days(5), now, 0);
+    assert!(
+        five.contains("TOO LITTLE, 5 of 7 days with enough load in the last 30 days"),
+        "{five}"
+    );
+    let seven = days(7);
+    assert!(load(&seven, now, 0).contains("load: enough, 7 days"));
+    // day 10 is older than 30 days on day 41
+    let late = load(&seven, 41 * DAY, 0);
+    assert!(late.contains("TOO LITTLE, 6 of 7 days"), "{late}");
 }
 
 // [D] pure: with no wait, a replay with no limit gives the times of the week; jobs that all come together and do not hinder

@@ -7,10 +7,10 @@ use runstav::methods::Empty;
 use runstav::methods::exec::{ById, ExecStatus};
 use runstav::methods::runners::{
     Artifacts, ArtifactsParams, CheckParams, CheckPriority, CheckRef, CheckRole, CheckStarted,
-    CheckState, Checks, ChecksParams, History, HistoryParams, JOBS_STATUS_DEFAULT_LIMIT,
-    JOBS_STATUS_MAX_LIMIT, JobsPinParams, JobsStatus, JobsStatusParams, PEAKS_DEFAULT_LIMIT,
-    PEAKS_MAX_LIMIT, PeakLine, Peaks, PeaksParams, Pins, RetireParams, Retired, TestsAnswer,
-    TestsParams, TestsSubscribe, TestsSubscribed, TestsUnsubscribed, Why,
+    CheckState, Checks, ChecksParams, DiskLearned, DiskLearnedParams, History, HistoryParams,
+    JOBS_STATUS_DEFAULT_LIMIT, JOBS_STATUS_MAX_LIMIT, JobsPinParams, JobsStatus, JobsStatusParams,
+    PEAKS_DEFAULT_LIMIT, PEAKS_MAX_LIMIT, PeakLine, Peaks, PeaksParams, Pins, RetireParams,
+    Retired, TestsAnswer, TestsParams, TestsSubscribe, TestsSubscribed, TestsUnsubscribed, Why,
 };
 use runstav::page::{Multi, Page, PageInfo, page_offset};
 use runstav::wire::{Error, ErrorCode};
@@ -343,6 +343,39 @@ pub async fn history<H: Host>(f: &H, _: &Caller, p: HistoryParams) -> Result<His
             .await
             .map_err(owner_error)?,
     })
+}
+
+/// The most days that `jobs/disk` reads, and as many without a word: the days with enough load may lie apart.
+const DISK_DAYS: u32 = 30;
+
+/// `jobs/disk`: what the recorded runs say of each machine's disk ([`forseti::disk_learn`]).
+pub async fn disk<H: Host>(f: &H, _: &Caller, p: DiskLearnedParams) -> Result<DiskLearned, Error> {
+    let days = p.days.unwrap_or(DISK_DAYS);
+    if !(1..=DISK_DAYS).contains(&days) {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            format!("days: 1 to {DISK_DAYS}, not {days}"),
+        ));
+    }
+    let days = u64::from(days);
+    let now = crate::clock::wall_secs() as u64;
+    let since = now.saturating_sub(days * 24 * 3600);
+    let runs = crate::exec::queue(f)?
+        .disk_runs(since)
+        .await
+        .map_err(owner_error)?;
+    let rule = forseti::disk_learn::Rule::default();
+    let span = forseti::disk_learn::Span {
+        now,
+        days,
+        day_of: &|secs| f.local_day(secs),
+    };
+    let of = |(machine, runs): (&String, &Vec<_>)| {
+        forseti::disk_learn::report(machine, runs, &span, &rule)
+    };
+    let mut lines: Vec<String> = runs.iter().flat_map(of).collect();
+    lines.truncate(256);
+    Ok(DiskLearned { lines })
 }
 
 /// `jobs/peaks`: the memory peaks of one job, or of every job here (a session sees its own), biggest first.

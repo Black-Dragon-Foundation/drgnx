@@ -940,6 +940,10 @@ impl leidangr::host::Host for Front {
         &self.core.job_keys
     }
 
+    fn local_day(&self, secs: u64) -> i64 {
+        crate::backup_timer::local(secs).day
+    }
+
     fn worktree<'a>(&'a self, call: &'a Self::Call) -> Boxed<'a, villa::Result<Option<PathBuf>>> {
         Box::pin(async move {
             let c = call.caller()?;

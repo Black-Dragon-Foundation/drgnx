@@ -1569,6 +1569,12 @@ fn every_other_subcommand_maps_to_its_method() {
             Some(("jobs/peaks", json!({"cursor": "7b7d"})))
         );
         assert_eq!(m(&["peaks"]), Some(("jobs/peaks", json!({}))));
+        assert_eq!(m(&["disk"]), Some(("jobs/disk", json!({}))));
+        assert_eq!(
+            m(&["disk", "--days", "3"]),
+            Some(("jobs/disk", json!({"days": 3})))
+        );
+        assert!(p(&["disk", "--days", "week"]).is_err());
         assert!(p(&["peaks", "--over", "lots"]).is_err());
         assert_eq!(
             m(&["pin", "add", "k1"]),

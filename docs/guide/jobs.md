@@ -13,6 +13,7 @@ drgnx jobs stop J               # J stopped; one still queued (an artifact's bui
                                     # runner that can't be heard stays stopping until the runner is back and told, or its grace ends
 drgnx jobs --history STAGE      # how long STAGE ran on each machine, its p95 and its highest peak memory
 drgnx jobs peaks [J] [--top N] [--cursor C] [--over 3G]   # the biggest processes by memory peak, by command and unit; one page of 200 (N up to 1000); the answer names the --cursor of the next page and how many lines follow
+drgnx jobs disk [--days N]      # what the last days (30, or N fewer) say of each machine's disk, in plain words
 drgnx jobs checks [--limit N]   # the open checks and the last ended ones, one row each, stage by stage
 ```
 

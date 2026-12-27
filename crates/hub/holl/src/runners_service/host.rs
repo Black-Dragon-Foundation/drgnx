@@ -62,6 +62,10 @@ impl Host for Inner {
         &self.runner
     }
 
+    fn local_day(&self, secs: u64) -> i64 {
+        crate::backup_timer::local(secs).day
+    }
+
     fn job_keys(&self) -> &Arc<leidangr::runners::keys::Keys> {
         &self.keys
     }

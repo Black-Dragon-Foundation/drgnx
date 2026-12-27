@@ -116,6 +116,9 @@ pub trait Host: Reader + 'static {
     #[cfg(all(unix, not(target_os = "android")))]
     fn registry(&self) -> Option<Arc<crate::runners::registry::Registry>>;
 
+    /// The calendar day of SECS (seconds since the epoch) in this machine's local time, as a number no other day has.
+    fn local_day(&self, secs: u64) -> i64;
+
     /// The worktree of the call's session; none: the hub does not hold the session, or the call is not a session's.
     fn worktree<'a>(&'a self, call: &'a Self::Call) -> Boxed<'a, villa::Result<Option<PathBuf>>>;
 

@@ -212,6 +212,7 @@
   "jobs/check": ["user", "agent"],
   "jobs/check-state": ["user", "agent"],
   "jobs/green": ["user", "agent"],
+  "jobs/disk": ["user", "agent"],
   "jobs/history": ["user", "agent"],
   "jobs/output": ["user", "agent"],
   "jobs/peaks": ["user", "agent"],

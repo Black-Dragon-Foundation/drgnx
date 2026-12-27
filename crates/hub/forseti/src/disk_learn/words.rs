@@ -2,9 +2,20 @@
 
 use super::replay::Curve;
 use super::{Limit, Look, Rule, Run, Shadow, Skip, Would, limits, looks, replay, shadows};
+use std::collections::BTreeMap;
 
-/// The report of machine MACHINE at NOW (seconds since the epoch), whose runs of the last DAYS days are RUNS.
-pub fn report(machine: &str, runs: &[Run], days: u64, now: u64, rule: &Rule) -> Vec<String> {
+/// The time that a report is about.
+pub struct Span<'a> {
+    /// Its end, in seconds since the epoch, and its length in days.
+    pub now: u64,
+    pub days: u64,
+    /// The local calendar day of a time (seconds since the epoch), as a number that no other day has.
+    pub day_of: &'a dyn Fn(u64) -> i64,
+}
+
+/// The report of machine MACHINE, whose runs of the time SPAN are RUNS.
+pub fn report(machine: &str, runs: &[Run], span: &Span<'_>, rule: &Rule) -> Vec<String> {
+    let (now, days) = (span.now, span.days);
     let disk = runs.iter().filter(|r| r.disk_job).count();
     let missing = runs
         .iter()
@@ -32,7 +43,7 @@ pub fn report(machine: &str, runs: &[Run], days: u64, now: u64, rule: &Rule) -> 
     }
     let looks = looks(runs, rule);
     learned(&mut out, &looks, now, rule);
-    starts(&mut out, &shadows(runs, &looks, rule), rule);
+    starts(&mut out, &shadows(runs, &looks, rule), span, rule);
     curve(&mut out, &looks);
     replays(&mut out, runs, &looks, rule);
     out
@@ -82,7 +93,7 @@ fn learned(out: &mut Vec<String>, looks: &[Look], now: u64, rule: &Rule) {
 }
 
 /// How often the rule would have let a disk job wait, and whether the load was enough.
-fn starts(out: &mut Vec<String>, all: &[Shadow], rule: &Rule) {
+fn starts(out: &mut Vec<String>, all: &[Shadow], span: &Span<'_>, rule: &Rule) {
     let of: Vec<&Shadow> = all.iter().filter(|s| !s.by_hand).collect();
     let full = |s: &&&Shadow| matches!(s.would, Would::Full { .. });
     let protect = |s: &&&Shadow| matches!(s.would, Would::Protect { .. });
@@ -96,16 +107,30 @@ fn starts(out: &mut Vec<String>, all: &[Shadow], rule: &Rule) {
         full + protect,
         of.len()
     ));
-    let crowded = of.iter().filter(|s| s.beside >= 3).count();
-    out.push(if crowded >= rule.starts_needed {
-        format!("  load: enough, {crowded} starts beside three or more disk jobs.")
+    let loaded = loaded_days(&of, span, rule);
+    let (needed, days) = (rule.days_needed, span.days);
+    out.push(if loaded >= needed {
+        format!(
+            "  load: enough, {loaded} days with enough load in the last {days} days, and the figures need {needed}."
+        )
     } else {
         format!(
-            "  load: TOO LITTLE, {crowded} starts beside three or more disk jobs of the {} that the figures need. Do not \
-             decide from them; the recording goes on.",
-            rule.starts_needed
+            "  load: TOO LITTLE, {loaded} of {needed} days with enough load in the last {days} days. Do not decide from \
+             these figures; the recording goes on. A day counts when {} or more disk jobs started beside three or more others.",
+            rule.day_starts
         )
     });
+}
+
+/// How many days of SPAN had enough load. A start counts on the day in which it was, also when the job, or one beside it,
+/// ran over midnight.
+fn loaded_days(starts: &[&Shadow], span: &Span<'_>, rule: &Rule) -> usize {
+    let since = span.now.saturating_sub(span.days * 24 * 3600);
+    let mut days: BTreeMap<i64, usize> = BTreeMap::new();
+    for s in starts.iter().filter(|s| s.beside >= 3 && s.at >= since) {
+        *days.entry((span.day_of)(s.at)).or_default() += 1;
+    }
+    days.values().filter(|n| **n >= rule.day_starts).count()
 }
 
 /// What the disk jobs did together, from the minutes that can teach.

@@ -39,7 +39,7 @@ pub const USAGE: &str = "usage: drgnx [FILE...]   (open the editor)\n\
     \x20      drgnx runner pause NAME | resume NAME   (no new job there and its health checks wait, until resume; NAME local: this machine)\n\
     \x20      drgnx runner feature NAME F on|off --project P   (a runner's opt-in for a project; NAME local: this machine)\n\
     \x20      drgnx jobs [--once] [--wide]   (the runners' live jobs and each machine; --wide: the terms of free for jobs)\n\
-    \x20      drgnx jobs why J | log J [-f] | stop J | history JOB | peaks [JOB] [--top N] [--cursor C] [--over SIZE]\n\
+    \x20      drgnx jobs why J | log J [-f] | stop J | history JOB | peaks [JOB] [--top N] [--cursor C] [--over SIZE] | disk [--days N]\n\
     \x20      drgnx jobs check WORKTREE [tag=NAME] [STAGE[@PRIORITY]...] [--wait|--detach] [--out DIR] [--fresh] [--role gate] [--image NAME] [--priority urgent|gate|author|background]\n\
     \x20      drgnx jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T] [--role author|gate]   (exit 0: every gate unit has a pass record; 1: MISSING lines)\n\
     \x20      drgnx jobs run [--light] [--machine M] [--mem SIZE] [--wall MIN] [--feature F]... --image NAME -- CMD...\n\
