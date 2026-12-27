@@ -85,6 +85,13 @@ The steps, in order:
    Both files are in your data folder, which must be yours alone (mode 700). The update and `ensure` correct its mode
    when others can read it, and print one line. The folders above it keep theirs. A lock that cannot be read ends
    `ensure` at once with exit 1 and the reason: it starts no hub beside an update that may run.
+   The update also asks each source and live store who holds it (`FILE.writer`). When this shell reaches no hub but a
+   program holds a store, the update changes nothing, exits 3 and names the file and the process. It is a hub that was
+   started with another `XDG_RUNTIME_DIR`, or a process that a hub left. After the update has stopped the hub, it asks
+   again and waits 60 s at most: then it ends with exit 1, no store is changed, and the hub that it stopped starts again. A
+   `FILE.writer` that a dead program left stops nothing. A roll back that finds a store held after 60 s changes no version
+   and no store, and the hub stays stopped. End the process that the text names (`kill PID`). Then `drgnx update --back`
+   puts the stores back and starts the old version, or `drgnx ensure` starts the new one, which did not pass its check.
 2. Choose the commit. The default is the one your tree is on. You may type it short (`--commit c1ce9b465`) or in full:
    the build's manifest holds the full id, the update compares it with what the hub says, and refuses (exit 2) a
    build that is of another commit than the one you typed. A commit with no green record is refused (exit 2)

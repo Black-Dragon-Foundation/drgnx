@@ -171,6 +171,9 @@ fn build_named(b2: &saman::Blocking, dir: &Path, commit: &str, name: &str) -> Pa
 
 // ---- the played system
 
+/// What a test lets happen at a step of the played host.
+type Happens = Box<dyn Fn(&saman::Blocking)>;
+
 struct Fake {
     env: Env,
     schemas: RefCell<Vec<&'static Schema>>,
@@ -211,6 +214,10 @@ struct Fake {
     built: RefCell<Option<PathBuf>>,
     /// A `runtime.db` that the new hub writes an allow-list into while the check runs (the user's `jobs allow`).
     allow_in_check: RefCell<Option<PathBuf>>,
+    /// What a hub does at its start.
+    on_start: RefCell<Option<Happens>>,
+    /// What happens while the update waits.
+    on_pause: RefCell<Option<Box<dyn Fn()>>>,
     /// The agent kits the new version's `agents setup --check` finds out of date.
     kit_drift: RefCell<Vec<KitDrift>>,
     /// That check does not answer.
@@ -248,6 +255,8 @@ impl Fake {
             staged: RefCell::new(String::new()),
             built: RefCell::new(None),
             allow_in_check: RefCell::new(None),
+            on_start: RefCell::new(None),
+            on_pause: RefCell::new(None),
             kit_drift: RefCell::new(vec![]),
             kit_check_fails: Cell::new(false),
             layout,
@@ -432,6 +441,9 @@ impl Host for Fake {
         self.note(format!("start-holding={}", self.holding.get()));
         self.holding.set(false);
         self.running.set(true);
+        if let Some(f) = self.on_start.borrow().as_ref() {
+            f(b);
+        }
         Ok(())
     }
 
@@ -498,6 +510,9 @@ impl Host for Fake {
     }
 
     fn pause(&self, d: Duration) {
+        if let Some(f) = self.on_pause.borrow().as_ref() {
+            f();
+        }
         self.paused.set(self.paused.get() + d);
         self.busy_looks.set(self.busy_looks.get().saturating_sub(1));
     }
@@ -2966,4 +2981,5 @@ fn store_apply_compacts_a_migrated_file_and_not_a_kept_one() {
 }
 
 mod editor;
+mod in_use;
 mod rename;

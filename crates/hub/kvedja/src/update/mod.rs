@@ -10,6 +10,7 @@ pub mod clean;
 pub mod editor;
 pub mod entries;
 pub mod gate;
+pub mod guard;
 pub mod host;
 pub mod kits;
 pub mod last;
@@ -572,6 +573,20 @@ fn run_with(
     if host.interrupted(Step::Lock) {
         return refused(Step::Lock, 130, "interrupted");
     }
+    // no hub answers here, but a store is in use: it is a hub that this shell cannot see, or what one left
+    if host.hub(b).is_none() {
+        match guard::in_use(b, env, &host.schemas()) {
+            Ok(None) => {}
+            Ok(Some(held)) => {
+                return refused(
+                    Step::Lock,
+                    3,
+                    format!("nothing changed: {held}. Then run this command again"),
+                );
+            }
+            Err(e) => return refused(Step::Lock, 1, format!("{e}; nothing changed")),
+        }
+    }
     let end = if args.back {
         back(b, host, env, layout, args, ph)
     } else {
@@ -735,7 +750,13 @@ fn forward(
         if let Err(e) = swap::swap(b, layout, &staged.id) {
             return refused(Step::Swap, 1, e.to_string());
         }
-        let warnings = settle_entries(b, host, env, layout) + make_links(b, host, env, layout);
+        let mut warnings = settle_entries(b, host, env, layout) + make_links(b, host, env, layout);
+        if host.hub(b).is_none() {
+            warnings += 1;
+            host.say(
+                "WARNING: no hub runs, and this command starts none: `drgnx ensure` starts it",
+            );
+        }
         return UpdateEnd::Done { warnings };
     }
     let new_bin = staged
@@ -803,13 +824,20 @@ fn forward(
     }
     let after = After {
         host,
+        env,
         layout,
         plan: &plan,
         commit: &commit,
         was_running,
     };
-    if let Err(e) = take_lock(b, host) {
-        return after.unwind(b, Step::Stop, 1, &e.to_string());
+    if let Err(e) = take_lock(b, host, env) {
+        // nothing is copied yet: a copy that is there is of an earlier update, and it is not put back
+        return after.start_again(
+            b,
+            Step::Stop,
+            1,
+            &format!("{e}. Nothing changed: run this command again after that"),
+        );
     }
     // step 9: back up, then let the new build open every file (a migration, or the rebuild the user accepted)
     match ph.time(name::STORE_KEEP, || {
@@ -999,24 +1027,41 @@ fn wait_idle(b: &saman::Blocking, host: &dyn Host, args: &Args) -> Result<u32, U
 
 /// Take the hub's lock when it comes free ([`Host::hold_lock`]; it stays held until the next `start`): `stop` returns
 /// when the hub serves no more, but the hub holds the lock while its store threads write what is queued, and a backup of
-/// a file that is still written is no backup. Only a held lock is waited for: a lock that cannot be taken for another
-/// reason ends the wait at once, with that reason.
-fn take_lock(b: &saman::Blocking, host: &dyn Host) -> Result<(), HoldError> {
+/// a file that is still written is no backup. Then no store may be in use ([`guard::in_use`]): the hub's own processes may
+/// end a moment after it, and one that does not end still writes. Only what is held is waited for: a lock that cannot be
+/// taken for another reason ends the wait at once, with that reason.
+fn take_lock(b: &saman::Blocking, host: &dyn Host, env: &Env) -> Result<(), String> {
     let mut waited = Duration::ZERO;
+    let mut locked = false;
     loop {
-        match host.hold_lock(b) {
-            Err(HoldError::Held) if waited < LOCK_WAIT => {
-                host.pause(LOCK_LOOK);
-                waited += LOCK_LOOK;
+        let why = if locked {
+            match guard::in_use(b, env, &host.schemas()) {
+                Ok(None) => return Ok(()),
+                Ok(Some(held)) => held.to_string(),
+                Err(e) => return Err(e.to_string()),
             }
-            end => return end,
+        } else {
+            match host.hold_lock(b) {
+                Ok(()) => {
+                    locked = true;
+                    continue;
+                }
+                Err(HoldError::Held) => HoldError::Held.to_string(),
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        if waited >= LOCK_WAIT {
+            return Err(why);
         }
+        host.pause(LOCK_LOOK);
+        waited += LOCK_LOOK;
     }
 }
 
 /// What a failure after the stop needs to put things back.
 struct After<'a> {
     host: &'a dyn Host,
+    env: &'a Env,
     layout: &'a Layout,
     plan: &'a StorePlan,
     commit: &'a str,
@@ -1033,6 +1078,11 @@ impl After<'_> {
                 .host
                 .say(&format!("WARNING: the files could not be put back: {e}")),
         }
+        self.start_again(b, at, code, why)
+    }
+
+    /// The old hub started again when it ran; no store is touched.
+    fn start_again(&self, b: &saman::Blocking, at: Step, code: i32, why: &str) -> UpdateEnd {
         if self.was_running
             && let Err(e) = self.host.start(b, &self.layout.stable_of(b))
         {
@@ -1054,8 +1104,20 @@ impl After<'_> {
         {
             host.say(&format!("WARNING: the new hub did not stop: {e}"));
         }
-        if let Err(e) = take_lock(b, host) {
-            return refused(Step::RollBack, 1, format!("{why}; and {e}"));
+        if let Err(e) = take_lock(b, host, self.env) {
+            return refused(
+                Step::RollBack,
+                1,
+                format!(
+                    "{why}; and {e}. The hub is stopped, the new version stays current, and no store is put back. \
+                     After that, {}`drgnx ensure` starts the new version, which did not pass its check",
+                    if old_id.is_some() {
+                        "`drgnx update --back` puts the stores back and starts the old version, or "
+                    } else {
+                        ""
+                    }
+                ),
+            );
         }
         if old_id.is_none() {
             return refused(
@@ -1363,7 +1425,7 @@ fn back(
     if was_running && let Err(e) = ph.time(name::HUB_STOP, || host.stop(b)) {
         return refused(Step::Stop, 1, format!("the hub did not stop: {e}"));
     }
-    if let Err(e) = take_lock(b, host) {
+    if let Err(e) = take_lock(b, host, env) {
         // the hub was stopped and is not started here: who holds the lock may still write the store files
         let next = if was_running {
             "; the hub is stopped and nothing has changed: `drgnx ensure` starts it again when the lock can be taken"

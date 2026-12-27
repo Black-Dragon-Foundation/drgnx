@@ -73,6 +73,25 @@ impl Lease {
     }
 }
 
+/// Who holds the lease of the file at PATH now: the PID that its lock file names (empty: it names none), or none when no
+/// process holds it. A lock file that a dead holder left is not held: the kernel's lock says it, not the text. The question
+/// takes the lock for a moment when it is free, so ask only where no store can open meanwhile (an update holds the gate).
+pub fn holder(b: &saman::Blocking, path: &Path) -> Result<Option<String>> {
+    let lock = lock_path(path)?;
+    if !eitri::fs::present(b, &lock) {
+        return Ok(None);
+    }
+    let mut f = eitri::open_lock(b, &lock, 0o600)?;
+    match f.try_lock() {
+        Ok(()) => {
+            f.unlock()?;
+            Ok(None)
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Ok(Some(holder_of(&mut f))),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
 /// Ends when no writer holds the lease of the file at PATH: the holder's end (its store's, or its process's) is the event,
 /// the kernel's lock wakes this wait; no clock. The lease is not kept: the caller opens its store itself. Blocking: on a
 /// thread of its own, never on a runtime's.
