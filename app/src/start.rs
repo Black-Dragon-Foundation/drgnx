@@ -176,6 +176,8 @@ pub struct Welcome {
     opens: Rc<RefCell<Vec<PathBuf>>>,
     /// The folders of the rows asked to be forgotten (the X of a gone folder), taken by the app.
     forgets: Rc<RefCell<Vec<PathBuf>>>,
+    /// The folders asked to open, each with the window it was asked in.
+    claimed: Vec<(u64, PathBuf)>,
 }
 
 impl Welcome {
@@ -215,6 +217,7 @@ impl Welcome {
             on_page: Rc::default(),
             opens: Rc::default(),
             forgets: Rc::default(),
+            claimed: Vec::new(),
         }
     }
 
@@ -325,6 +328,18 @@ impl Welcome {
         std::mem::take(&mut *self.opens.borrow_mut())
     }
 
+    /// The rows asked to open since the last call were asked in window WINDOW.
+    pub(crate) fn claim(&mut self, window: u64) {
+        let opens = self.take_opens();
+        self.claimed
+            .extend(opens.into_iter().map(|root| (window, root)));
+    }
+
+    /// The claimed folders, each with its window.
+    pub(crate) fn take_claimed(&mut self) -> Vec<(u64, PathBuf)> {
+        std::mem::take(&mut self.claimed)
+    }
+
     /// The folders of the rows asked to be forgotten since the last call.
     pub fn take_forgets(&self) -> Vec<PathBuf> {
         std::mem::take(&mut *self.forgets.borrow_mut())
@@ -421,8 +436,8 @@ impl crate::frame::App {
     /// the list. It reads no file. A folder that cannot be opened is a notice.
     pub fn run_start(&mut self) -> villa::Result<crate::frame::Changed> {
         let mut out = crate::frame::Changed::Nothing;
-        for root in self.welcome.take_opens() {
-            out = self.ask_open("project.open-recent", Wanted::Path(root));
+        for (window, root) in self.welcome.take_claimed() {
+            out = self.ask_open(window, "project.open-recent", Wanted::Path(root));
         }
         // by folder, as the row named it: the file may have changed since the page read it
         for root in self.welcome.take_forgets() {
@@ -441,6 +456,7 @@ impl crate::frame::App {
     /// A click on a part of the start page: a row's command, or the action that asks for a folder.
     pub(crate) fn welcome_press(
         &mut self,
+        os: u64,
         id: &str,
         arg: Option<tafl::AnyObj>,
     ) -> crate::frame::Changed {
@@ -454,6 +470,7 @@ impl crate::frame::App {
                 ) {
                     tracing::warn!("`{id}` was refused: {e}");
                 }
+                self.welcome.claim(os);
                 crate::frame::Changed::Nothing
             }
             ("file.open-folder", _) => {

@@ -263,7 +263,7 @@ impl App {
             && self.start_state().shown
         {
             if let Some((row, _)) = self.start_rows().into_iter().nth(i) {
-                self.welcome_press("welcome.open-recent", Some(row.erase()));
+                self.welcome_press(os, "welcome.open-recent", Some(row.erase()));
             }
             return Changed::Nothing;
         }

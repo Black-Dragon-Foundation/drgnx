@@ -80,6 +80,7 @@ impl Project {
 }
 
 /// What was asked to open.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Wanted {
     /// A folder or a file.
     Path(PathBuf),

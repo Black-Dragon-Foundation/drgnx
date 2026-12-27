@@ -46,7 +46,7 @@ impl App {
                 Ok(()) => {}
             }
         }
-        if let Some(request) = self.take_chooser() {
+        while let Some(request) = self.take_chooser() {
             desk.choose(request);
         }
         // last: the turn may have moved the focus

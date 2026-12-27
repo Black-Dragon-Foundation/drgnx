@@ -30,9 +30,10 @@ pub enum Msg {
     Files(Box<crate::quick::Told>),
     /// The hub's status was read once the link was ready (`app::embedder`): the embedder it names, none when it names none.
     Embedder(Box<Option<runstav::methods::hub::EmbedderStatus>>),
-    /// An open request ended (`App::open_path`): the project, or why not, told under the command that asked.
+    /// The look of an open request ended (`app::open`): the project, or why not. The windows that wait for it are kept
+    /// under the look's number.
     Opened {
-        command: String,
+        flight: u64,
         project: Arc<villa::Result<crate::project::Project>>,
     },
     /// The recent list was written without ROOT (`project.forget-recent`): the roots it holds now (none when there is
@@ -45,8 +46,12 @@ pub enum Msg {
     Recent(Vec<std::path::PathBuf>),
     /// The recent folders were looked at (`App::check_recent`): each, and whether it is gone.
     Gone(Vec<(std::path::PathBuf, bool)>),
-    /// The desktop's file chooser ended a request (`app::chooser`).
-    Chosen(Box<skel::dialog::Answer>),
+    /// The desktop's file chooser ended window WINDOW's request NUMBER (`app::chooser`).
+    Chosen {
+        window: u64,
+        number: u64,
+        answer: Box<skel::dialog::Answer>,
+    },
     /// A new file was made for window WINDOW, and opens in it.
     Created {
         window: u64,

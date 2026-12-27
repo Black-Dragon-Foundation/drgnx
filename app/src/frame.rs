@@ -36,10 +36,6 @@ use std::sync::mpsc::Receiver;
 use tafl::Engine;
 use tidindi::Notices;
 
-/// The threads that find the project of an open request. A request on a mount that hangs keeps its thread until the
-/// kernel lets go; it keeps none of the files' class, which the other jobs use.
-static OPENS: saman::blocking::Class = saman::blocking::Class::new("open", 4, 64);
-
 /// The root layer of every window.
 pub const ROOT: LayerId = LayerId(0);
 
@@ -125,7 +121,7 @@ pub struct App {
     /// The open project (none until one is opened); `opened` is its one writer.
     pub(crate) project: Option<Project>,
     /// The recent projects: it is their one writer. Its writes run on the work pool.
-    recent: Arc<Recent>,
+    pub(crate) recent: Arc<Recent>,
     /// The UI thread's file IO: jobs on the engine's work pool, never a wait here.
     pub(crate) io: Background,
     /// The looks at the recent folders, a queue of their own: one may never end ([`App::check_recent`]).
@@ -177,6 +173,8 @@ pub struct App {
     pub(crate) file_intents: Vec<crate::explorer::Intent>,
     /// The open request of the desktop's file chooser ([`crate::chooser`]).
     pub(crate) chooser: crate::chooser::Chooser,
+    /// The windows' open requests: [`crate::open`] writes them.
+    pub(crate) opens: crate::open::Opens,
     /// The start page's models: [`crate::start::Welcome::sync`] writes them.
     pub(crate) welcome: crate::start::Welcome,
     /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
@@ -375,6 +373,7 @@ impl App {
             _explorer_watch: None,
             file_intents: Vec::new(),
             chooser: crate::chooser::Chooser::default(),
+            opens: Default::default(),
             welcome,
             palette,
             quick: Default::default(),
@@ -472,11 +471,12 @@ impl App {
             .map_or_else(|| UNTITLED.into(), Project::name)
     }
 
-    /// Ask to open PATH, a folder or a file (a file opens its project). It reads no file: the file system is read off
-    /// this thread, and the project opens when the answer comes ([`Msg::Opened`], taken by [`App::poll_hub`]). A newer
-    /// request ends an older one. A path that cannot be opened is a notice. It never waits for the hub.
-    pub fn open_path(&mut self, path: &Path) -> Changed {
-        self.ask_open("project.open", Wanted::Path(path.to_path_buf()))
+    /// Ask to open PATH, a folder or a file (a file opens its project), for window WINDOW. It reads no file: the file
+    /// system is read off this thread, and the project opens when the answer comes ([`Msg::Opened`], taken by
+    /// [`App::poll_hub`]). A newer request of the window ends an older one. A path that cannot be opened is a notice. It
+    /// never waits for the hub.
+    pub fn open_path(&mut self, window: u64, path: &Path) -> Changed {
+        self.ask_open(window, "project.open", Wanted::Path(path.to_path_buf()))
     }
 
     /// [`App::open_path`] for a caller that may wait, with the project open when it returns: the editor's start, before
@@ -487,25 +487,8 @@ impl App {
         Ok(self.opened(project))
     }
 
-    /// Ask to open WANTED; a failure is told under the command COMMAND.
-    pub(crate) fn ask_open(&mut self, command: &str, wanted: Wanted) -> Changed {
-        let (recent, post) = (self.recent.clone(), self.post.clone());
-        let command = command.to_owned();
-        self.io.latest("app:open", async move {
-            let project = OPENS
-                .run("app:open", move |b| wanted.open(b, &recent))
-                .await
-                .and_then(|project| project);
-            post.send(Msg::Opened {
-                command,
-                project: Arc::new(project),
-            });
-        });
-        Changed::Nothing
-    }
-
     /// PROJECT is the open one: its root is the newest recent project, and every window shows it.
-    fn opened(&mut self, project: Project) -> Changed {
+    pub(crate) fn opened(&mut self, project: Project) -> Changed {
         // the list's file is read and written on the work pool: a failure is one notice
         // the page follows the file: each write tells what the file holds, in the writes' order
         let (recent, root) = (self.recent.clone(), project.root().to_path_buf());
@@ -545,17 +528,17 @@ impl App {
     }
 
     /// Run the opening command ID (`project.open`, `project.open-recent`, `project.forget-recent`, `file.open`) with
-    /// ARGS, as the user. It reads and writes no file: what it asks for shows when its answer comes ([`App::poll_hub`]).
+    /// ARGS, as the user in window WINDOW. It reads and writes no file: what it asks for shows when its answer comes ([`App::poll_hub`]).
     pub fn open_command(
         &mut self,
-        _window: u64,
+        window: u64,
         id: &str,
         args: serde_json::Value,
     ) -> villa::Result<Changed> {
         let v = self.registry.run(id, args, &mut bod::Cx::user())?;
         Ok(match Open::parse(&v)? {
-            Open::Path(p) => self.ask_open(id, Wanted::Path(p)),
-            Open::Recent(i) => self.ask_open(id, Wanted::Recent(i)),
+            Open::Path(p) => self.ask_open(window, id, Wanted::Path(p)),
+            Open::Recent(i) => self.ask_open(window, id, Wanted::Recent(i)),
             Open::Forget(root) => self.forget_recent(root),
         })
     }
@@ -588,12 +571,6 @@ impl App {
             crate::install::say_last_update(b, &data, &notices);
             Ok(())
         });
-    }
-
-    /// Wait until the UI thread's file jobs sent so far are done, and the newest open request has its answer (a test or
-    /// a tool; never the UI thread). The looks at the recent folders are not waited for.
-    pub fn flush_io(&self) {
-        self.io.flush();
     }
 
     /// Every window needs a frame.
@@ -704,12 +681,8 @@ impl App {
                 Msg::Settings => {}
                 // the next frame lands the finished save (`frame_layers`), so a frame is due
                 Msg::Saved => shown = true,
-                Msg::Opened { command, project } => {
-                    let got = match project.as_ref() {
-                        Ok(project) => self.opened(project.clone()),
-                        Err(e) => self.command_failed(command, e),
-                    };
-                    shown |= got != Changed::Nothing;
+                Msg::Opened { flight, project } => {
+                    shown |= self.open_answered(*flight, project) != Changed::Nothing;
                 }
                 Msg::Recent(roots) => {
                     self.welcome.relist(roots.clone());
@@ -772,7 +745,13 @@ impl App {
                     self.quick.listed();
                     self.quick_sync();
                 }
-                Msg::Chosen(answer) => shown |= self.chosen(answer) != Changed::Nothing,
+                Msg::Chosen {
+                    window,
+                    number,
+                    answer,
+                } => shown |= self.chosen(*window, *number, answer) != Changed::Nothing,
+                // the file is made; a window that closed meanwhile opens nothing
+                Msg::Created { window, .. } if !self.windows.contains_key(window) => {}
                 Msg::Created { window, path } => {
                     let got = self.open_tab(*window, path, smidja::How::Pin);
                     shown |= got.unwrap_or_else(|e| self.command_failed("file.new", &e))
@@ -917,6 +896,7 @@ impl App {
             self.end_pick();
         }
         self.end_chooser(id);
+        self.opens.window_closed(id);
         self.end_composition(id);
         if self.palette.at == Some(id) {
             self.palette.at = None;

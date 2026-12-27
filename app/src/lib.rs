@@ -19,6 +19,7 @@ pub mod keys;
 pub mod link;
 pub mod markup;
 pub mod models;
+pub(crate) mod open;
 pub mod palette;
 pub mod project;
 pub mod quick;

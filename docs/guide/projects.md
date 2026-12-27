@@ -12,8 +12,13 @@ open either one.
 - The window's title is the project's name: the name of its folder.
 
 The window does not wait for the disk when you open a folder or forget a recent project: the project shows when the
-editor has found it. When you ask to open another folder before that, the newer request counts. A folder on a mount that
-does not answer holds neither the window nor "New file". A folder that cannot be opened is a notice.
+editor has found it. When you ask to open another folder in the same window before that, the newer request counts. When
+you close a window, its requests end with it. A folder that cannot be opened is a notice.
+
+A drive or a network folder that does not answer does not freeze the window. The editor does not ask for the same path
+a second time while it still waits for it. Four opens can wait at one time; a further open says that it has not started,
+and starts when one of them ends. A new file that you make in such a folder holds the file changes that come after it,
+until the folder answers.
 
 ## Commands
 
@@ -28,8 +33,8 @@ does not answer holds neither the window nor "New file". A folder that cannot be
 An agent cannot run them.
 
 **The file chooser.** "Open folder…" and "New file" use your desktop's own file chooser (on Linux, the
-`xdg-desktop-portal` FileChooser). One chooser is open at a time: a second "Open folder…" or "New file" says that a
-file dialog is open already. When no portal answers, a notice says so: install
+`xdg-desktop-portal` FileChooser). A window has one chooser at a time: a second "Open folder…" or "New file" in it
+says that a file dialog is open already. Another window can open its own. When no portal answers, a notice says so: install
 `xdg-desktop-portal` and a backend for your desktop, or open a folder with `drgnx PATH`. On macOS the chooser is not
 built yet.
 

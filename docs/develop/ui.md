@@ -460,12 +460,12 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   app: the typed commands only write to an outbox, because a change of the disk is not a model's transaction. The editor
   cannot do these four yet, and says so. `explorer.collapse-all` is a palette command.
 - **The file chooser.** `skel::dialog` asks the desktop's own chooser (the portal's FileChooser on Linux): one typed
-  request (`Ask`) with one typed answer (chosen, cancelled, unavailable with the reason). `app::chooser` owns the one
-  open request: the run loop takes it, asks for the window's `xdg_foreign` handle and awaits the chooser on the work
+  request (`Ask`) with one typed answer (chosen, cancelled, unavailable with the reason). `app::chooser` owns the open
+  requests, one for each window: the run loop takes it, asks for the window's `xdg_foreign` handle and awaits the chooser on the work
   pool; the answer is a message. `window_export` never waits: while the compositor has not answered, the run loop keeps
   the request and asks again after the next events (the answer wakes it; the `sync` sent after the export says when no
   handle will come). A window that closes ends its request. A second ask
-  while one is open is a notice under its command (the portal cannot raise the open dialog from the editor).
+  while the window has one open is a notice under its command (the portal cannot raise the open dialog from the editor).
 - **Input methods.** `App::step` queues `Preedit`, `CommitText` and `DeleteSurrounding` with the keys. `App::turn` reads
   the texts through `Desktop::text` (`ShellBackend::take_text`) and gives them to the focused field. At the end of the
   turn `App::sync_text_input` tells the shell which field may compose: the field's text (`text_surrounding`, never
@@ -476,10 +476,15 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   its change cause: `InputMethod` when only the input method changed it. A delete counts bytes of
   UTF-8; a field's cursor is at its end. A field keeps the preedit out of its value; `mynd` does not draw it yet.
 - **No file work on the frame thread.** An open (`App::open_path`, a command, a recent row, the chooser's folder) is a
-  task of its own on the `open` blocking class (`Background::latest`): the newest one counts, and its answer is
-  `Msg::Opened`. `project.forget-recent` and the write of the recent list are jobs of `App::io`, one at a time. The looks
-  at the recent folders have a queue of their own, `App::looks`, so a mount that hangs holds nothing else. Only the start
-  of the editor, before its first window, reads on the UI thread (`App::open_now`).
+  task on the `open` blocking class. `app::open` owns the requests: each names its window and has a number, the answer
+  counts only for the window's newest number, and the answer of a closed window changes nothing and tells nothing. A
+  path that is being opened already is not asked again: the window waits for the answer on its way. A look on a mount
+  that hangs keeps its thread until the kernel lets go; when all four threads are taken, the next request says that it
+  waits. `project.forget-recent` and the write of the recent list are jobs of `App::io`, one at a time, and each tells
+  what the file holds, so the start page follows the file. A pressed row of the page is its folder from the press on.
+  The looks at the recent folders have a queue of their own, `App::looks`. A new file is made by `App::io`, so on a
+  mount that hangs it holds the jobs behind it. Only the start of the editor, before its first window, reads on the UI
+  thread (`App::open_now`).
 - A dock's card says which region it is (its `tag`, `left` or `right`), and the drag of a divider reads that and never
   what the card shows.
 - The hub link has one owner for the documents, the cell `models::hub::Link`, and `Msg::Hub` is its one writer. Every

@@ -461,13 +461,13 @@ impl App {
                 }
             }
             // the start page's rows and button
-            "welcome.open-recent" | "welcome.forget" => self.welcome_press(id, arg),
+            "welcome.open-recent" | "welcome.forget" => self.welcome_press(os, id, arg),
             // the palette: a row's choice (the app runs it after the step: [`App::run_palette`]) and the commands that open it
             "palette.run" | "palette.open-file" => self.palette_press(id, arg),
             "palette.open" => self.palette_open(os, crate::palette::Mode::Commands),
             "palette.quick-open" => self.palette_open(os, crate::palette::Mode::Files),
             // with no project the Explorer is not made: the start page's own action takes it
-            "file.open-folder" if self.project.is_none() => self.welcome_press(id, arg),
+            "file.open-folder" if self.project.is_none() => self.welcome_press(os, id, arg),
             "file.new" if self.project.is_none() => self.choose(os, Purpose::NewFile, None),
             // the Explorer's rows, head and cards
             _ => self.explorer_press(os, id, arg),
@@ -477,6 +477,8 @@ impl App {
     /// What the file commands asked in this step is done now: a dialog is asked for, a file opens in its tab. What the
     /// editor cannot do yet is a notice.
     pub(crate) fn do_intents(&mut self, os: u64) -> Changed {
+        // a start page's row that a click or a key ran was asked in this window
+        self.welcome.claim(os);
         let mut out = Changed::Nothing;
         for intent in self.take_file_intents() {
             let (id, done) = match intent {

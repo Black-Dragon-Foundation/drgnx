@@ -18,6 +18,7 @@ use glitnir::layer::LayerKind;
 use kvardi::Px;
 use skel::api::{NHSHELL_ACK_CONTENT, NhShellBuffer, ShellBackend, WindowDesc};
 use skel::shell::{Native, Shell};
+use std::collections::BTreeMap;
 use std::os::fd::BorrowedFd;
 use std::process::ExitCode;
 
@@ -102,8 +103,8 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     // the loop's every way out (the last window closing, an error) ends the raster thread where the loop was
     let outcome = (|| -> villa::Result<ExitCode> {
         let mut idle_said = false;
-        // the file chooser's request while the compositor has not given its window's handle
-        let mut dialog = None;
+        // the file chooser's requests whose window the compositor has not given a handle yet, by window
+        let mut dialog = BTreeMap::new();
         loop {
             while let Some(rec) = shell.next_event() {
                 if app.step(rec)? == Changed::Quit {
@@ -142,8 +143,10 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
                 idle_said = true;
             }
             // asked last: the answer to the export is an event, which wakes the wait below
-            if let Some(request) = dialog.take() {
-                dialog = start_chooser(&mut shell, &pool, request);
+            for request in std::mem::take(&mut dialog).into_values() {
+                if let Some(waits) = start_chooser(&mut shell, &pool, request) {
+                    dialog.insert(waits.window, waits);
+                }
             }
             // SAFETY: the shell keeps its wake descriptor open while it lives, which is past this wait.
             let fd = unsafe { BorrowedFd::borrow_raw(shell.wake_fd()) };
@@ -187,7 +190,7 @@ fn start_chooser(shell: &mut Native, pool: &saman::Executor, request: Request) -
 /// The desktop of the run loop: the shell, and the place where a request of the file chooser waits to be asked.
 struct ShellDesk<'a> {
     shell: &'a mut Native,
-    dialog: &'a mut Option<Request>,
+    dialog: &'a mut BTreeMap<u64, Request>,
 }
 
 impl Desktop for ShellDesk<'_> {
@@ -213,7 +216,7 @@ impl Desktop for ShellDesk<'_> {
     }
 
     fn choose(&mut self, request: Request) {
-        *self.dialog = Some(request);
+        self.dialog.insert(request.window, request);
     }
 
     fn text(&mut self, id: u32) -> Option<String> {

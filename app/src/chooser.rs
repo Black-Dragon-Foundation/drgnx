@@ -1,7 +1,9 @@
-//! The one open request of the desktop's file chooser (`skel::dialog`): the app asks, the run loop starts the call
-//! off the UI thread, and the answer comes back as a [`Msg::Chosen`]. A second ask while one is open brings no second
-//! dialog: a notice says that one is open. The request ends with its answer (a choice, a cancel, a portal that went away) or with its window.
+//! The requests of the desktop's file chooser (`skel::dialog`), one for each window: the app asks, the run loop starts
+//! the call off the UI thread, and the answer comes back as a [`Msg::Chosen`]. A second ask while the window has one open
+//! brings no second dialog: a notice says that one is open. A request ends with its answer (a choice, a cancel, a portal
+//! that went away) or with its window.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use skel::dialog::{Answer, Ask};
@@ -32,22 +34,24 @@ impl Purpose {
 }
 
 struct Open {
-    window: u64,
+    number: u64,
     purpose: Purpose,
     stop: saman::Cancel,
     /// What to ask, until the run loop takes it.
     ask: Option<Ask>,
 }
 
-/// The open request, if any. [`App::choose`], [`App::chosen`] and [`App::end_chooser`] are its writers.
+/// The open requests, by window. [`App::choose`], [`App::chosen`] and [`App::end_chooser`] are its writers.
 #[derive(Default)]
 pub(crate) struct Chooser {
-    open: Option<Open>,
+    last: u64,
+    open: BTreeMap<u64, Open>,
 }
 
 /// One request for the run loop to make: ASK over window WINDOW, ended by STOP, answered with [`Request::answer`].
 pub struct Request {
     pub window: u64,
+    number: u64,
     pub ask: Ask,
     pub stop: saman::Cancel,
     reply: Post<Msg>,
@@ -56,15 +60,19 @@ pub struct Request {
 impl Request {
     /// How the request ended: it wakes the UI thread.
     pub fn answer(&self, answer: Answer) {
-        self.reply.send(Msg::Chosen(Box::new(answer)));
+        self.reply.send(Msg::Chosen {
+            window: self.window,
+            number: self.number,
+            answer: Box::new(answer),
+        });
     }
 }
 
 impl App {
-    /// Ask for a path for PURPOSE over window OS. While a request is open it asks nothing and says so: the desktop's
+    /// Ask for a path for PURPOSE over window OS. While the window has a request open it asks nothing and says so: the desktop's
     /// dialog cannot be raised from here.
     pub(crate) fn choose(&mut self, os: u64, purpose: Purpose, dir: Option<&Path>) -> Changed {
-        if self.chooser.open.is_some() {
+        if self.chooser.open.contains_key(&os) {
             let open = villa::Error::refused("A file dialog is open already.");
             return self.command_failed(purpose.command(), &open);
         }
@@ -78,47 +86,53 @@ impl App {
                     .or_else(|| self.project.as_ref().map(|p| p.root().to_path_buf())),
             },
         };
-        self.chooser.open = Some(Open {
-            window: os,
+        self.chooser.last += 1;
+        let open = Open {
+            number: self.chooser.last,
             purpose,
             stop: saman::Cancel::new(),
             ask: Some(ask),
-        });
+        };
+        self.chooser.open.insert(os, open);
         Changed::Nothing
     }
 
-    /// The request the run loop has to make, once.
+    /// A request the run loop has to make, each once.
     pub fn take_chooser(&mut self) -> Option<Request> {
-        let open = self.chooser.open.as_mut()?;
+        let (window, open) = self
+            .chooser
+            .open
+            .iter_mut()
+            .find(|(_, o)| o.ask.is_some())?;
         Some(Request {
-            window: open.window,
+            window: *window,
+            number: open.number,
             ask: open.ask.take()?,
             stop: open.stop.clone(),
             reply: self.post.clone(),
         })
     }
 
-    /// The request ends without an answer that counts: its window is gone.
+    /// The window's request ends without an answer that counts: the window is gone.
     pub(crate) fn end_chooser(&mut self, os: u64) {
-        if self.chooser.open.as_ref().is_some_and(|o| o.window == os)
-            && let Some(o) = self.chooser.open.take()
-        {
+        if let Some(o) = self.chooser.open.remove(&os) {
             o.stop.cancel();
         }
     }
 
-    /// The open request ended with ANSWER. An answer with no request (its window went) is dropped.
-    pub(crate) fn chosen(&mut self, answer: &Answer) -> Changed {
-        let Some(open) = self.chooser.open.take() else {
+    /// Window OS's request NUMBER ended with ANSWER. An answer with no request (its window went) is dropped.
+    pub(crate) fn chosen(&mut self, os: u64, number: u64, answer: &Answer) -> Changed {
+        let Some(open) = self.chooser.open.get(&os).filter(|o| o.number == number) else {
             return Changed::Nothing;
         };
-        let (os, purpose) = (open.window, open.purpose);
+        let purpose = open.purpose;
+        self.chooser.open.remove(&os);
         let done = match answer {
             Answer::Cancelled => return Changed::Nothing,
             Answer::Unavailable(why) => Err(villa::Error::unavailable(why.clone())),
             Answer::Chosen(path) => match purpose {
                 Purpose::OpenFolder => {
-                    Ok(self.ask_open("file.open-folder", Wanted::Path(path.clone())))
+                    Ok(self.ask_open(os, "file.open-folder", Wanted::Path(path.clone())))
                 }
                 Purpose::OpenFile => self.open_tab(os, path, How::Preview),
                 Purpose::NewFile => {
