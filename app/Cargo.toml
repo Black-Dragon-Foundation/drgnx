@@ -56,6 +56,7 @@ logi = { path = "../crates/ui/logi", version = "0.1.0" }  # the raster's `Unit::
 skra = { path = "../crates/core/skra", version = "0.1.0" }  # the editor run's writer
 
 [dev-dependencies]
+eitri = { workspace = true, features = ["test-support"] }  # the slow disk and the count of a thread's file calls
 erindi = { path = "../crates/core/erindi", version = "0.1.0", features = ["test-hooks"] }  # the stub hub
 skuld = { path = "../crates/hub/skuld", version = "0.1.0" }
 tokio = { workspace = true, features = ["net"] }  # `AsyncFd`: a test waits on the inbox's descriptor
