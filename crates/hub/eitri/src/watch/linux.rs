@@ -4,6 +4,10 @@
 //! by whoever reads the instance (a folder made in a recursive watch, a watch the kernel dropped). The reader thread
 //! waits for the descriptor with no lock held, so an `add` never waits for an event; it reads the queue under the lock,
 //! and a subscriber's function runs after the lock is released (`deliver`), in the order of the events.
+//!
+//! The call that puts a watch on a path looks the path up, so a network folder that does not answer holds it. A watch of
+//! one path (not a tree) makes that call with no lock held: every other watch, sync and drop goes on. A drop makes no
+//! call that looks a path up.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
@@ -41,7 +45,23 @@ struct State {
     next: u64,
     subs: BTreeMap<u64, Listener>,
     dirs: BTreeMap<i32, Dir>,
+    /// The watches being put on a path now, with no lock held.
+    adding: u32,
+    /// How many watches were removed: a watch that was put while one was removed is put again.
+    removed: u64,
+    /// The events of watches that are not in the table, taken while one was being put.
+    orphans: Vec<Raw>,
 }
+
+/// The one call that looks a path up.
+fn kernel_add(watches: &mut Watches, path: &Path, mask: WatchMask) -> io::Result<WatchDescriptor> {
+    #[cfg(any(test, feature = "test-support"))]
+    crate::fs::disk::gate(path);
+    watches.add(path, mask)
+}
+
+/// The most events of watches that are not in the table yet that are kept while one is being made.
+const ORPHANS: usize = 1024;
 
 /// One change as the reader got it.
 struct Raw {
@@ -121,7 +141,13 @@ impl State {
             subs.extend(d.subs.iter().copied());
         }
         let mask = self.mask(&subs);
-        let wd = self.watches.add(path, mask)?;
+        let wd = kernel_add(&mut self.watches, path, mask)?;
+        self.enter(id, path, wd);
+        Ok(())
+    }
+
+    /// Puts the watch WD of PATH in the table, with subscriber ID as a listener.
+    fn enter(&mut self, id: u64, path: &Path, wd: WatchDescriptor) {
         let key = wd.get_watch_descriptor_id();
         let dir = self.dirs.entry(key).or_insert_with(|| Dir {
             wd,
@@ -132,7 +158,19 @@ impl State {
         if let Some(l) = self.subs.get_mut(&id) {
             l.dirs.insert(key);
         }
-        Ok(())
+    }
+
+    /// One watch of a path is put: the events that came for it before it was in the table are told.
+    fn entered(&mut self, key: Option<i32>, out: &mut Vec<Tell>) {
+        let orphans = std::mem::take(&mut self.orphans);
+        self.adding -= 1;
+        for raw in orphans {
+            if Some(raw.wd) == key {
+                self.dispatch(raw, out);
+            } else if self.adding > 0 {
+                self.orphans.push(raw);
+            }
+        }
     }
 
     /// Joins ID to DIR and, for a recursive subscriber, to every folder under it. With TOLD, a create for each entry found
@@ -184,19 +222,15 @@ impl State {
                 continue;
             };
             dir.subs.remove(&id);
-            if dir.subs.is_empty() {
-                if let Some(dir) = self.dirs.remove(&key)
-                    && let Err(e) = self.watches.remove(dir.wd)
-                {
+            // a folder that others listen to keeps its mask: a narrower one would look the path up again, and
+            // each subscriber hears only the kinds it asked for
+            if dir.subs.is_empty()
+                && let Some(dir) = self.dirs.remove(&key)
+            {
+                self.removed += 1;
+                if let Err(e) = self.watches.remove(dir.wd) {
                     // the kernel dropped it already (the folder is gone)
                     tracing::debug!(error = %e, "a watch was gone already");
-                }
-            } else {
-                let subs = dir.subs.clone();
-                let (path, wd) = (dir.path.clone(), dir.wd.clone());
-                let mask = self.mask(&subs);
-                if let Err(e) = self.watches.add(&path, mask) {
-                    tracing::debug!(error = %e, ?wd, "a watch's mask was not narrowed");
                 }
             }
         }
@@ -237,6 +271,9 @@ impl State {
             return;
         }
         let Some(dir) = self.dirs.get(&raw.wd) else {
+            if self.adding > 0 && self.orphans.len() < ORPHANS {
+                self.orphans.push(raw);
+            }
             return;
         };
         if raw.mask.contains(EventMask::IGNORED) {
@@ -293,6 +330,9 @@ impl Owner {
             next: 1,
             subs: BTreeMap::new(),
             dirs: BTreeMap::new(),
+            adding: 0,
+            removed: 0,
+            orphans: Vec::new(),
         }));
         let reader = state.clone();
         saman::spawn_thread("eitri-watch", move |_b| read_loop(fd, &reader))?;
@@ -326,16 +366,47 @@ impl Owner {
                 dirs: BTreeSet::new(),
             },
         );
-        let joined = if recursive {
-            st.join_tree(id, &root, None)
-        } else {
-            st.join(id, &root)
-        };
-        if let Err(e) = joined {
-            st.leave(id);
-            return Err(refused(&root, e));
+        if recursive {
+            if let Err(e) = st.join_tree(id, &root, None) {
+                st.leave(id);
+                return Err(refused(&root, e));
+            }
+            return Ok(id);
         }
-        Ok(id)
+        // the kernel joins the mask to the one of the same path, so no other subscriber's kinds are lost
+        let mask = st.mask(&BTreeSet::from([id])) | WatchMask::MASK_ADD;
+        let mut watches = st.watches.clone();
+        st.adding += 1;
+        loop {
+            let removed = st.removed;
+            drop(st);
+            let added = kernel_add(&mut watches, &root, mask);
+            st = saman::lock(&self.state);
+            let wd = match added {
+                Ok(wd) => wd,
+                Err(e) => {
+                    let mut out = Vec::new();
+                    st.entered(None, &mut out);
+                    st.pending.extend(out);
+                    st.leave(id);
+                    drop(st);
+                    deliver(&self.state);
+                    return Err(refused(&root, e));
+                }
+            };
+            if st.removed != removed {
+                // the watch may be the one that was removed meanwhile
+                continue;
+            }
+            let key = wd.get_watch_descriptor_id();
+            st.enter(id, &root, wd);
+            let mut out = Vec::new();
+            st.entered(Some(key), &mut out);
+            st.pending.extend(out);
+            drop(st);
+            deliver(&self.state);
+            return Ok(id);
+        }
     }
 
     pub(super) fn remove(&self, id: u64) {
@@ -457,4 +528,47 @@ fn flush(state: &Mutex<State>) -> io::Result<()> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
     }
     pumped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Kinds, Spec, watch};
+    use std::path::Path;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn spec(path: &Path) -> Spec {
+        Spec {
+            path: path.to_path_buf(),
+            kinds: Kinds::CHANGES,
+            recursive: false,
+        }
+    }
+
+    /// A folder that does not answer holds the call that puts its watch: no other watch may wait for it.
+    #[test]
+    fn a_watch_that_is_being_put_holds_no_other_sync_or_drop() {
+        let slow_dir = tempfile::tempdir().expect("a folder");
+        let quick_dir = tempfile::tempdir().expect("a folder");
+        let (quick, _events) = watch(spec(quick_dir.path())).expect("a watch");
+        let slow = crate::fs::disk::slow(slow_dir.path());
+        let held = spec(slow_dir.path());
+        let adding = saman::spawn_thread("test:slow-watch", move |_b| watch(held).map(drop))
+            .expect("a thread");
+        slow.reached();
+        let (done, was_done) = mpsc::channel();
+        let other = saman::spawn_thread("test:other-watch", move |_b| {
+            quick.sync();
+            drop(quick);
+            saman::delivered(done.send(()), "the test");
+        })
+        .expect("a thread");
+        let in_time = saman::entry(|b| saman::recv_timeout(b, &was_done, Duration::from_secs(10)))
+            .expect("entry");
+        slow.release();
+        in_time.expect("a sync and a drop waited for the watch that was being put");
+        for thread in [adding.join().map(drop), other.join()] {
+            thread.expect("the thread ends");
+        }
+    }
 }
