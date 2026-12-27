@@ -3832,12 +3832,30 @@ row: the editor owns the open folders, the order it shows and its compact folder
 - **The entries.** Folders first, then names in natural, case-insensitive order (`file2` before `file10`); a link to a
   folder is a folder. The names of `exclude` (at most 256, exact or globs with `*` and `?`) are left out and do not
   count in `total`; without it: `.git`, `.hg`, `.svn`, `.DS_Store`, `__pycache__` and `.#*`.
-- **Git marks.** With `repo` (a folder that holds `dir`), each entry has `git` when git has something to say of it:
+- **Git marks.** With `repo` (it asks for the marks; the editor sends the project's folder), each entry has `git` when
+  git has something to say of it:
   `ignored`, `untracked`, `added`, `renamed`, `modified`, `deleted` or `conflict`. A file has its own mark; a folder its
   own when it is ignored or untracked, else the strongest mark of what is inside it; what an ignored or untracked folder
-  holds takes the folder's mark; a folder that is a repository of its own is that repository's to mark. The status is
-  read now with the trusted, read-only git on a thread of the pool; when git cannot answer, the entries have no mark (the
-  listing is still the answer).
+  holds takes the folder's mark; a folder that is a repository of its own is that repository's to mark.
+  - **Which repository.** The innermost one that holds `dir`: the nearest folder, `dir` or one above it, that holds a
+    `.git`. So a project that is a subfolder of a repository has marks too.
+  - **No wait.** The listing answers at once with the marks of the last status read (none before the first one). When a
+    read ends and the marks differ, the hub publishes the `folders` change of the bus store `explorer` for each watched
+    folder of that repository, and the editor lists them again. A listing without `watch` has marks only while another
+    one watches a folder of the repository.
+  - **One status, one watch.** The hub keeps one status for each repository with a watched folder, in memory only, for all
+    connections; one thread alone reads it, so one read of a repository runs at a time. The read is the trusted, read-only
+    git (no optional locks, so it writes no index; no hooks, no fsmonitor program), with a limit of 10 s. When it fails,
+    the entries have no mark, and the next event reads again (`crates/hub/holl/src/explorer/repos.rs`).
+  - **What starts a read.** A folder that was not watched before; a change of git's own files (the git dir's index, `HEAD`
+    and `packed-refs`, and the common dir's `refs`), so a commit, a checkout or a `git add` in a terminal; a finished write
+    or a new or removed name in a watched folder that git does not ignore. A listing of a folder that is watched already
+    starts none. A write in a folder that no editor watches changes the mark of the folder above it only at the next read.
+  - **Limits of a burst** (`crates/hub/holl/src/repo_watch.rs`). A burst is read once it is quiet for 50 ms. For git's
+    events: at the latest 250 ms after the first one, and while git holds a lock that it took, when the lock goes, at the
+    latest 2 s after the first one. For writes: at the latest 2 s after the first one, and no sooner after the last read
+    than ten times as long as that read took. A git event does not wait for that. Each limit is one deadline that an event
+    starts; a repository in which nothing happens has no timer.
 - **Watching.** With `watch: true` the hub watches `dir` for this connection (`eitri::watch`, not recursive, so a
   closed folder's changes send nothing) before it reads the folder, so a change made once the answer is read is never
   missed. After a burst of changes (a name made, removed or renamed; a file's data does not count) is quiet for 30 ms,
@@ -3848,7 +3866,7 @@ row: the editor owns the open folders, the order it shows and its compact folder
   ends them. A watch that lost events tells every watched folder. The hub keeps nothing across its restart; the editor
   lists its open folders again when it connects.
 - **Ending a watch.** `watch: false` ends the watch of `dir` and does nothing else: the folder is not read, git does not
-  run, and the answer is `{entries: [], total: 0}`. That `total` does not say that the folder is empty. A client that
+  run (the repository's status and watch go with its last watched folder), and the answer is `{entries: [], total: 0}`. That `total` does not say that the folder is empty. A client that
   wants the entries and no watch leaves `watch` out.
 
 ### The Explorer's listing as a tree (`explorer/subscribe`)

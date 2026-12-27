@@ -49,8 +49,8 @@ moved).
 
 `explorer` is the folders the editors watch for the Explorer (`explorer/list` with `watch`; [the hub](hub.md)): a
 `Volatile` owner (`holl::explorer::watch::Dirs`), one change with the delta kind `folders` (`dirs`) for each burst of
-changes in a watched folder. The change names the folder; the editor lists it again. A subscriber that resyncs lists
-every folder it keeps again.
+changes in a watched folder, and one for each watched folder of a repository whose git marks changed. The change names
+the folder; the editor lists it again. A subscriber that resyncs lists every folder it keeps again.
 
 `disk-pressure/<device>` is the pressure of one disk, the one state that every store on it shares (`urdr::disk`). The disk
 is the one owner (a `Volatile`, made when the hub gives a store of the disk a bus) and publishes one change, with the delta

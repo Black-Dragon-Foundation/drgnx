@@ -257,7 +257,7 @@ fn next(rx: &Receiver<PathBuf>, secs: u64) -> PathBuf {
 
 /// CONN watches DIR (ON) or no longer does, on a token of the test's own.
 fn watch(dirs: &Dirs, conn: u64, dir: &Path, on: bool) {
-    saman::entry(|b| dirs.set(b, conn, dir.to_path_buf(), on))
+    saman::entry(|b| dirs.set(b, conn, dir.to_path_buf(), on, None))
         .unwrap()
         .unwrap();
 }
@@ -404,37 +404,55 @@ fn a_folder_made_again_is_watched_again() {
     dirs.gone(1);
 }
 
-/// The end of a watch is the end of the call: the folder is not read and git is not asked (a project is left).
+/// A listing answers at once: with a status read that never ends it gives the names with no mark, and the read's end
+/// tells the folder, whose next listing has the marks. The end of the watch reads no folder and ends the repository's
+/// entry (a project is left).
 #[test]
-fn ending_a_watch_reads_no_folder_and_no_status() {
-    let dir = made(&["a.rs"], &[]);
-    let (tell, _got) = told();
-    let dirs = Dirs::telling(tell);
-    let asked = std::sync::atomic::AtomicUsize::new(0);
-    let status = |_: &saman::Blocking, _: &Path| {
-        asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(marks::Status::new())
-    };
+fn a_listing_does_not_wait_for_git() {
+    let dir = made(&["a.rs", ".git/HEAD"], &[]);
+    let root = saman::entry(|b| eitri::fs::canonicalize(b, dir.path()).unwrap()).unwrap();
+    let (tell, got) = told();
+    type Tasks = Vec<(PathBuf, u64, Receiver<crate::repo_watch::Heard>)>;
+    let tasks: Arc<std::sync::Mutex<Tasks>> = Arc::default();
+    let made_tasks = tasks.clone();
+    let repos = repos::Repos::with_start(
+        tell.clone(),
+        Box::new(
+            move |_: std::sync::Weak<repos::Repos>, top: &Path, id: u64| {
+                let (tx, rx) = channel();
+                saman::lock(&made_tasks).push((top.to_path_buf(), id, rx));
+                Ok(tx)
+            },
+        ),
+    );
+    let dirs = Dirs::over(tell, repos.clone());
     let ask = |watch| Listing {
         conn: 1,
-        dir: dir.path().to_path_buf(),
+        dir: root.clone(),
         watch,
         exclude: Exclude::default(),
         offset: 0,
-        limit: 1,
-        repo: Some(dir.path().to_path_buf()),
+        limit: 10,
+        marks: true,
     };
     saman::entry(|b| {
-        let on = listing(b, &dirs, ask(Some(true)), &status).unwrap();
-        assert_eq!(on.total, 1);
-        let off = listing(b, &dirs, ask(Some(false)), &status).unwrap();
+        let first = listing(b, &dirs, ask(Some(true))).unwrap();
+        assert_eq!(marked(&first), [("a.rs".to_owned(), None)]);
+        let (top, id) = {
+            let tasks = saman::lock(&tasks);
+            assert_eq!(tasks.len(), 1);
+            (tasks[0].0.clone(), tasks[0].1)
+        };
+        assert_eq!(top, root);
+        repos.end(&top, id, Ok(status(&[("a.rs", Mark::Modified)])));
+        let told = saman::recv_timeout(b, &got, Duration::from_secs(10));
+        assert_eq!(told, Ok(root.clone()));
+        let second = listing(b, &dirs, ask(Some(true))).unwrap();
+        assert_eq!(marked(&second), [("a.rs".to_owned(), Some(Mark::Modified))]);
+        let off = listing(b, &dirs, ask(Some(false))).unwrap();
         assert_eq!((off.total, off.entries.len()), (0, 0), "nothing is read");
+        assert!(repos.held().is_empty(), "no entry with no watched folder");
     })
     .unwrap();
-    assert_eq!(
-        asked.load(std::sync::atomic::Ordering::Relaxed),
-        1,
-        "git ran once, for the listing"
-    );
     dirs.gone(1);
 }

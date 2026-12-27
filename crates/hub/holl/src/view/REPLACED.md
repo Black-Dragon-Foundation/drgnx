@@ -6,4 +6,6 @@ Reference code from the ratatoskr split (Wave 0b): not compiled, not formatted, 
 
 `hrafn::grep` is gone (Hrafn h6): the uses of it in `search/` and `files.rs` (`Query`, `Match`, `line_regex`, `line_matches`, `searched`, `Ignore`, `CONTEXT_CHARS`) map to `hrafn::exact` (`ExactQuery`, `ExactHit`, `scan`, `visible_name` with `Caller`) when the viewer plan rebuilds the view.
 
+`git.rs`: its watch of a repository (`watch_repo`, `git_dirs`, `Heard`, the settle limits) is replaced by `../repo_watch.rs`.
+
 icons data: etc/icons/files.toml (was files.eld); view/icons.rs reads the old path

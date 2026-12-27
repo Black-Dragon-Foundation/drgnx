@@ -1,14 +1,18 @@
 //! `explorer/list` (docs/develop/hub.md, "The Explorer's listing"): one folder's entries as plain values, a window of
 //! them, with git marks when asked, and the folder watched for the asking connection. The editor owns the models and
-//! the order of what it shows; the hub reads the disk and git, and says when a watched folder changed.
+//! the order of what it shows; the hub reads the disk and git, and says when a watched folder or its marks changed.
+//! No listing waits for git: its marks are those of the last status read ([`repos`]).
 
 mod marks;
 mod names;
+mod repos;
 mod watch;
 
 use crate::dispatch::Caller;
 use crate::front::Front;
 use marks::mark;
+#[cfg(test)]
+pub(crate) use marks::read as read_status;
 use names::Exclude;
 use runstav::methods::explorer::{LIMIT_DEFAULT, ListAnswer, ListEntry, ListParams};
 use runstav::wire::{Error, ErrorCode};
@@ -57,15 +61,15 @@ fn read_window(
     Ok(ListAnswer { entries, total })
 }
 
-/// `explorer/list`: DIR's window of entries, marked with git's status of `repo` when the call names one, and DIR watched
-/// for this connection (or no longer) as `watch` says. The watch is set before the folder is read, so a change made once
-/// the answer is read is never missed.
+/// `explorer/list`: DIR's window of entries, marked from the status of the innermost repository that holds DIR when the
+/// call names `repo`, and DIR watched for this connection (or no longer) as `watch` says. The watch is set before the
+/// folder is read, so a change made once the answer is read is never missed.
 pub(crate) async fn list(f: &Front, c: &Caller, p: ListParams) -> Result<ListAnswer, Error> {
     let dir = PathBuf::from(p.dir.as_str());
     let exclude = p.exclude.map_or_else(Exclude::default, Exclude::new);
     let offset = p.offset.unwrap_or(0) as usize;
     let limit = p.limit.unwrap_or(LIMIT_DEFAULT) as usize;
-    let repo = p.repo.map(|r| PathBuf::from(r.as_str()));
+    let marks = p.repo.is_some();
     let (conn, watch) = (c.conn_id, p.watch);
     let dirs = f.explorer.clone();
     crate::clock::blocking(move |b| {
@@ -76,9 +80,9 @@ pub(crate) async fn list(f: &Front, c: &Caller, p: ListParams) -> Result<ListAns
             exclude,
             offset,
             limit,
-            repo,
+            marks,
         };
-        listing(b, &dirs, ask, &|b, repo| marks::read(b, repo))
+        listing(b, &dirs, ask)
     })
     .await
     .map_err(|e| invalid("dir", &e.to_string()))?
@@ -92,18 +96,10 @@ struct Listing {
     exclude: Exclude,
     offset: usize,
     limit: usize,
-    repo: Option<PathBuf>,
+    marks: bool,
 }
 
-/// The git status of a repository.
-type Status<'a> = dyn Fn(&saman::Blocking, &Path) -> villa::Result<marks::Status> + 'a;
-
-fn listing(
-    b: &saman::Blocking,
-    dirs: &watch::Dirs,
-    ask: Listing,
-    status: &Status<'_>,
-) -> Result<ListAnswer, Error> {
+fn listing(b: &saman::Blocking, dirs: &watch::Dirs, ask: Listing) -> Result<ListAnswer, Error> {
     let Listing {
         conn,
         dir,
@@ -111,10 +107,16 @@ fn listing(
         exclude,
         offset,
         limit,
-        repo,
+        marks,
     } = ask;
     let on = watch == Some(true);
-    dirs.set(b, conn, dir.clone(), on)?;
+    // the repository is found first: the watch of the folder holds its status
+    let at = if marks && watch != Some(false) {
+        repos::innermost(b, &dir)
+    } else {
+        None
+    };
+    dirs.set(b, conn, dir.clone(), on, at.as_ref())?;
     // the end of a watch is all that was asked (a project that is left): no folder is read, no git runs
     if watch == Some(false) {
         return Ok(ListAnswer {
@@ -123,16 +125,15 @@ fn listing(
         });
     }
     let read = read_window(b, &dir, &exclude, offset, limit).map(|mut answer| {
-        if let Some(repo) = repo {
-            // the marks decorate the answer; git's complaint is not this listing's to tell
-            if let Ok(status) = status(b, &repo) {
-                mark(b, &mut answer.entries, &dir, &repo, &status);
-            }
+        if let Some(at) = &at
+            && let Some(status) = dirs.status(&at.top)
+        {
+            mark(b, &mut answer.entries, &at.dir, &at.top, &status);
         }
         answer
     });
     if read.is_err() && on {
-        dirs.set(b, conn, dir, false)?;
+        dirs.set(b, conn, dir, false, None)?;
     }
     read
 }

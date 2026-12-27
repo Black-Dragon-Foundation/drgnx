@@ -79,7 +79,8 @@ pub(crate) fn parse(output: &[u8]) -> Status {
     st
 }
 
-/// ROOT's git status, read now on the caller's thread; git's complaint when it cannot.
+/// ROOT's git status, read now on the caller's thread with the trusted, read-only git (it writes no index, runs no
+/// hook and no fsmonitor program); git's complaint when it cannot.
 pub(crate) fn read(b: &saman::Blocking, root: &Path) -> villa::Result<Status> {
     let out = stofn::git::git(
         b,
