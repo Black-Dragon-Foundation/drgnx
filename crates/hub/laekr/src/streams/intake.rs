@@ -19,11 +19,12 @@ use std::time::Duration;
 
 use skra::{
     BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, MarkWhat, Op, StreamId, TaskId,
-    content_hash,
+    Version, content_hash,
 };
 use spor::{Cause, Crash, JournalBase, Store, TakeFrom, Taken};
 
 use super::anchor::{self, ANCHOR_LIMIT, Files, NO_LIST, Saved, is_text};
+use super::door::folder_of;
 use super::{Quarantined, Service};
 
 /// Events one document may have waiting for a parent, by default.
@@ -220,6 +221,29 @@ fn doc_of(op: &mut Op) -> Option<&mut DocId> {
         | Op::Conflict { doc, .. } => Some(doc),
         _ => None,
     }
+}
+
+/// Whether the text of `doc` in stream `s` was written from the folder of the project at `dir`, and from no other. A
+/// branch's trunk is one for all projects, so the same path below two projects is not one file.
+fn only_of(
+    b: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+    doc: DocId,
+    dir: &Path,
+) -> villa::Result<bool> {
+    let mut here = false;
+    for mut ev in st.events(b, s, None, &Version::default())? {
+        if !is_text(&ev.op) || doc_of(&mut ev.op).is_none_or(|of| *of != doc) {
+            continue;
+        }
+        match st.writer_of(ev.id.writer).as_ref().and_then(folder_of) {
+            Some(at) if at == dir => here = true,
+            Some(_) => return Ok(false),
+            None => {}
+        }
+    }
+    Ok(here)
 }
 
 /// One document's journal (of project P) into the store.
@@ -441,7 +465,16 @@ fn intake_doc(
                 // one document for one path: a file that the stream holds (a tool made it, or a rename brought it) is
                 // that document, whatever the editor calls it
                 let at = match path.as_deref().and_then(|p| p.strip_prefix(dir).ok()) {
-                    Some(rel) => st.paths(b2, s)?.get(rel).copied().unwrap_or(doc),
+                    Some(rel) => match st.paths(b2, s)?.get(rel).copied() {
+                        Some(of)
+                            if of == doc
+                                || base.as_ref().is_some_and(|r| r.stream_doc == of)
+                                || only_of(b2, st, s, of, dir)? =>
+                        {
+                            of
+                        }
+                        _ => doc,
+                    },
                     None => doc,
                 };
                 let of = anchor::Doc {
