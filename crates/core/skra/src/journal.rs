@@ -220,12 +220,15 @@ fn read_inner(
                 _ => {}
             }
         }
-        out.bad
-            .extend(it.take_bad().into_iter().map(|(offset, why)| BadRecord {
-                segment: num,
-                offset,
-                why: BadWhy::Undecodable(why),
-            }));
+        out.bad.extend(
+            it.take_bad()
+                .into_iter()
+                .map(|(offset, why, bytes)| BadRecord {
+                    segment: num,
+                    offset,
+                    why: BadWhy::Undecodable { why, bytes },
+                }),
+        );
         if !ended {
             out.pos = JournalPos {
                 segment: num,
@@ -586,20 +589,24 @@ pub struct BadRecord {
 /// Why a record was skipped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BadWhy {
-    /// The payload does not decode (an unknown kind or format, or damaged fields); the detail is the decoder's.
-    Undecodable(String),
-    /// An event whose parent the stream did not get within the hub's wait (the bound or the time limit): the missing parent.
-    MissingParent(EventId),
+    /// The record is no record that the hub can take: the payload does not decode (an unknown kind or format, or damaged
+    /// fields), or a number in it cannot be kept. `why` is the detail; `bytes` is the payload as the journal has it, so
+    /// no typed text leaves the hub with the record. Empty in a row that an older version wrote.
+    Undecodable { why: String, bytes: Vec<u8> },
+    /// An event whose parent the stream did not get within the hub's wait: the missing parent, and the whole event, which
+    /// is nowhere else in the hub (`None`: a row that an older version wrote).
+    MissingParent {
+        parent: EventId,
+        event: Option<Event>,
+    },
     /// A `Base` record says that the file's text changed under the editor, and the store's text of the document holds or
     /// gets events that were not made on it: the store's text is not to be read.
     Diverged,
     /// An event under an id that another event has, or a later one of its journal that stands on it: the whole event,
     /// which is nowhere else in the hub.
-    ///
-    /// STUB of the red commit: the store keeps only the id and the text, and reads back an insert at position 0.
     Clash { event: Event },
-    /// STUB of the red commit (nothing makes it): an event whose `Base` has no version in the store, or one that names such
-    /// an event. It does not go into the stream; the row keeps the whole event.
+    /// An event whose `Base` has no version in the store, or one that names such an event. It does not go into the stream;
+    /// the row keeps the whole event.
     Unanchored { event: Event },
 }
 

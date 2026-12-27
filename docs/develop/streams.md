@@ -83,7 +83,9 @@ tells the user. A run that only reads leaves nothing in the store.
 is skipped with a typed reason (`BadWhy::Undecodable`). An event whose parent the stream lacks waits (the parent can come
 later from another writer) while the other events are taken; the position stays before it, so the next pass reads it
 again, and past the wait's bound (events for each document, and a time limit on `stund`'s wall clock; `Service::set_hold`)
-it is skipped as `BadWhy::MissingParent`. A skipped record is a row of the `quarantine` table (`streams.db` step 4:
+it is skipped as `BadWhy::MissingParent`. No typed text leaves the hub with a skipped record: the row keeps the whole
+event (`Clash`, `Unanchored`, `MissingParent`), or the payload of a record that does not decode. A row that an older
+version wrote has the reason only. A skipped record is a row of the `quarantine` table (`streams.db` step 4:
 journal folder, document, segment, offset, reason, time), written by the take that moves the position past it; the same
 commit puts one notice for the document in the outbox (`quarantine:<folder>:<doc>`) and names the document in its change
 on the bus. `Store::quarantined(root, doc)` reads the rows, and `Hooks::quarantined` is called once for each new row. A

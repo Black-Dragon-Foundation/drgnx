@@ -107,7 +107,7 @@ fn a_checked_read_skips_a_whole_frame_that_is_no_record_and_goes_on() {
         );
         assert_eq!(got.bad.len(), 1);
         assert_eq!((got.bad[0].segment, got.bad[0].offset), (0, bad_at));
-        assert!(matches!(got.bad[0].why, skra::BadWhy::Undecodable(_)));
+        assert!(matches!(got.bad[0].why, skra::BadWhy::Undecodable { .. }));
         assert_eq!(
             got.pos.offset,
             seg.next_offset(),

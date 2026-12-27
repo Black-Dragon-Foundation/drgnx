@@ -214,7 +214,7 @@ fn a_bad_record_is_quarantined_and_the_other_events_are_taken() {
             assert_eq!(saman::lock(&told).len(), 1, "the bad record is told once");
             assert!(matches!(
                 saman::lock(&told)[0].record.why,
-                skra::BadWhy::Undecodable(_)
+                skra::BadWhy::Undecodable { .. }
             ));
             let again = svc.intake_once().await.unwrap();
             assert_eq!(again.added, 0);
@@ -365,7 +365,10 @@ fn a_bad_record_gives_a_row_a_bus_change_and_a_moved_position() {
             svc.intake_once().await.unwrap();
             let rows = quarantined_of(&svc, &root, 1).await;
             assert_eq!(rows.len(), 1, "a row for the bad record: {rows:?}");
-            assert!(matches!(rows[0].why, skra::BadWhy::Undecodable(_)));
+            assert!(
+                matches!(&rows[0].why, skra::BadWhy::Undecodable { bytes, .. } if !bytes.is_empty()),
+                "{rows:?}"
+            );
             let heard: Vec<String> = std::iter::from_fn(|| sub.try_next())
                 .filter_map(|d| match d {
                     straumr::Delivery::Change(c) => match c.delta {
@@ -435,7 +438,11 @@ fn an_event_that_waited_too_long_is_quarantined_as_a_missing_parent() {
             assert_eq!(got.added, 1, "the create with no parent: {got:?}");
             let rows = quarantined_of(&h.svc, &h.root, 2).await;
             assert_eq!(rows.len(), 1, "{rows:?}");
-            assert_eq!(rows[0].why, skra::BadWhy::MissingParent(h.p.id));
+            assert!(
+                matches!(&rows[0].why, skra::BadWhy::MissingParent { parent, event: Some(e) }
+                    if *parent == h.p.id && h.child_of_p.contains(e)),
+                "{rows:?}"
+            );
             let r = h.root.clone();
             let pos = h
                 .svc
@@ -474,7 +481,11 @@ fn the_wait_is_bounded_by_the_number_of_events() {
             assert_eq!(got.added, 1, "only the create with no parent: {got:?}");
             let rows = quarantined_of(&h.svc, &h.root, 2).await;
             assert_eq!(rows.len(), 1, "one over the bound: {rows:?}");
-            assert_eq!(rows[0].why, skra::BadWhy::MissingParent(h.p.id));
+            assert!(
+                matches!(&rows[0].why, skra::BadWhy::MissingParent { parent, event: Some(e) }
+                    if *parent == h.p.id && h.child_of_p.contains(e)),
+                "{rows:?}"
+            );
             journal_events(b, &h.root, 1, std::slice::from_ref(&h.p));
             let next = h.svc.intake_once().await.unwrap();
             assert_eq!(

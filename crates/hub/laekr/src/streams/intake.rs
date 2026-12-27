@@ -205,7 +205,12 @@ fn set_aside(
                 _ => false,
             };
         let why = if ev.id.seq >= SEQ_LIMIT {
-            BadWhy::Undecodable("an event number of 2^53 or more".to_owned())
+            let mut bytes = Vec::new();
+            skra::encode(&skra::Record::Event(typed()), &mut bytes);
+            BadWhy::Undecodable {
+                why: "an event number of 2^53 or more".to_owned(),
+                bytes,
+            }
         } else if misfit
             || aside.unanchored.contains(&ev.id)
             || parents.iter().any(|p| aside.unanchored.contains(p))
@@ -408,7 +413,10 @@ fn intake_doc(
                         bad.push(BadRecord {
                             segment,
                             offset,
-                            why: BadWhy::MissingParent(parent),
+                            why: BadWhy::MissingParent {
+                                parent,
+                                event: Some(as_typed.get(&ev.id).unwrap_or(&ev).clone()),
+                            },
                         });
                     } else {
                         waiting.insert(ev.id);

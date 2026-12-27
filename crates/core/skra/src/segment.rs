@@ -238,7 +238,7 @@ pub struct Records {
     first_error: Option<villa::Error>,
     /// Skip a frame that is whole but does not decode (kept in `bad`) instead of ending with an error.
     tolerant: bool,
-    bad: Vec<(u64, String)>,
+    bad: Vec<(u64, String, Vec<u8>)>,
 }
 
 impl Records {
@@ -284,8 +284,8 @@ impl Records {
         self
     }
 
-    /// The frames skipped so far (offset, why), and forgets them.
-    pub fn take_bad(&mut self) -> Vec<(u64, String)> {
+    /// The frames skipped so far (offset, why, payload), and forgets them.
+    pub fn take_bad(&mut self) -> Vec<(u64, String, Vec<u8>)> {
         std::mem::take(&mut self.bad)
     }
 }
@@ -347,7 +347,8 @@ impl Iterator for Records {
                     return Some(Ok((at, r)));
                 }
                 Err(e) if self.tolerant => {
-                    self.bad.push((at, e.message().to_string()));
+                    self.bad
+                        .push((at, e.message().to_string(), payload.to_vec()));
                     self.off += n as u64;
                 }
                 Err(e) => {
