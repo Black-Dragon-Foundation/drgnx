@@ -25,11 +25,6 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
 
 ## What survives a restart
 
-- **A journal of an installed version** has no `Base` and no save, so it says no text for its typing. A restart replays it
-  all the same: the user sees the typing. The document is `Conflicted` when the file was written after the first of these
-  events (the clock is only a hint for this mark), or when an edit does not fit into the text; that edit and those on it
-  stay in the journal and are not replayed.
-
 - **Unsaved and untitled text** come back from the editor's own journal; no hub is asked. `Document::restore(root, id,
   binding)` opens the file at `binding` (an empty text for an untitled document) and replays the journal's events since
   the last save point on it. `Document::untitled(id)` makes a document with no file.
