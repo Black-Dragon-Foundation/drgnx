@@ -2,6 +2,8 @@
 //!
 //! test-pattern: pure (P), with the real grammars for the pattern rows.
 
+const MAIN: hefill::handle::Checkout = hefill::handle::Checkout::main();
+
 use super::*;
 use serde_json::json;
 use std::sync::Arc;
@@ -165,7 +167,7 @@ fn a_file_with_no_newline_at_its_end_keeps_that() {
 
 #[test]
 fn a_handle_of_other_text_or_a_place_outside_the_file_changes_nothing() {
-    let h = Handle::of("a.rs", None, "old\n", 1, 1).fmt();
+    let h = Handle::of("a.rs", None, "old\n", 1, 1).text(&MAIN);
     let e = refused(
         &[("a.rs", "changed old\n")],
         json!({"handles": [h], "old": "old", "new": "new"}),
@@ -197,7 +199,7 @@ fn a_place_that_the_session_read_with_other_text_is_refused() {
     .unwrap_err()
     .to_string();
     assert!(e.contains("a.rs:2") && e.contains("read"), "{e}");
-    let h = Handle::of("a.rs", None, "old here\n", 2, 2).fmt();
+    let h = Handle::of("a.rs", None, "old here\n", 2, 2).text(&MAIN);
     let (got, _) = run_seen(
         &files,
         json!({"handles": [h], "old": "old", "new": "n"}),
@@ -288,7 +290,7 @@ fn a_place_that_is_not_certain_is_named_with_its_lines() {
     let h = Handle::in_file("a.rs", None, was, 4, 4);
     let e = refused(
         &[("a.rs", now.as_str())],
-        json!({"handles": [h.fmt()], "old": "X", "new": "n"}),
+        json!({"handles": [h.text(&MAIN)], "old": "X", "new": "n"}),
     );
     assert!(e.contains("H:a.rs:5-5@"), "{e}");
     assert!(

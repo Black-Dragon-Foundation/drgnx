@@ -1450,7 +1450,7 @@ impl Sessions {
             root: PathBuf::from(cwd),
             home: None,
             backend: Arc::new(crate::search_mcp::HubBackend(front)),
-            handles: false,
+            handles: None,
             session: None,
         });
         let list = self

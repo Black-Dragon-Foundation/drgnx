@@ -2,6 +2,7 @@
 //! the resolver proves (`hrafn::resolve`). A use that is not proven refuses the call, as `change rename` does, and so
 //! does a use as a function value: the tool reads no types, so it cannot find the calls of that value.
 
+use hefill::handle::Checkout;
 use std::collections::{BTreeMap, BTreeSet};
 
 use hefill::apply::{Change, Target};
@@ -149,12 +150,13 @@ pub(super) fn plan(
     view: &impl ResolveView,
     signature: &Signature,
     seen: &[Sent],
+    checkout: &Checkout,
 ) -> villa::Result<(Vec<Change>, Signed)> {
     let path = &signature.def.path;
     let Some(text) = view.text(path)? else {
         return Err(bad(format!("{path}: no such file")));
     };
-    File::new(path, &text).definition(&signature.def.lines, seen)?;
+    File::new(path, &text, checkout).definition(&signature.def.lines, seen)?;
     let line = line_of(&signature.def)?;
     let (def, col) = def_at(b, set, path, &text, line)?;
     let (_, receiver) = rewrite_params(b, set, path, &text, (line, col), &signature.edits)?;
@@ -193,6 +195,7 @@ pub(super) fn plan(
         &def.name,
         &signature.include,
         &signature.skip,
+        checkout,
     )?;
 
     let mut done = Signed {

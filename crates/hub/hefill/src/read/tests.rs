@@ -3,6 +3,8 @@
 //!
 //! test-pattern: pure (A) for the answer's text; the ledger is a scratch `runtime.db`-shaped file.
 
+const MAIN: crate::handle::Checkout = crate::handle::Checkout::main();
+
 use super::*;
 use crate::seen::{CREATE, SeenState, state_of};
 
@@ -47,6 +49,7 @@ fn whole(path: &str, start: u32, end: u32) -> Target {
 
 fn ask(c: &urdr::Connection, t: &Target, file: &str, fresh: bool, limit: Option<u32>) -> String {
     let asked = Asked {
+        at: &MAIN,
         fresh,
         whole: false,
     };
@@ -61,6 +64,7 @@ fn a_read_under_a_shared_key_answers_the_text_every_time() {
     let file = source();
     let shared = |file: &str| {
         let asked = Asked {
+            at: &MAIN,
             fresh: false,
             whole: true,
         };
@@ -86,8 +90,8 @@ fn a_read_answers_the_lines_and_one_handle_line() {
     assert_eq!(lines[0], "3: fn alpha() {");
     assert_eq!(lines[39], "42: }");
     let handle = handle_of(&alpha(), &file);
-    assert_eq!(lines[40], format!("handle: {}", handle.fmt()));
-    assert!(handle.fmt().starts_with("H:src/a.rs#alpha:3-42@"));
+    assert_eq!(lines[40], format!("handle: {}", handle.text(&MAIN)));
+    assert!(handle.text(&MAIN).starts_with("H:src/a.rs#alpha:3-42@"));
     // the numbers and the handle are the only extra bytes
     assert!(
         text.len() <= body.len() + 40 * 4 + 120,
@@ -130,7 +134,7 @@ fn a_read_after_a_disk_change_answers_only_the_diff() {
     // the new handle is there, and the answer is far shorter than the text
     let handle = handle_of(&alpha(), &edited);
     assert!(
-        second.contains(&format!("handle: {}", handle.fmt())),
+        second.contains(&format!("handle: {}", handle.text(&MAIN))),
         "{second}"
     );
     assert!(second.len() < 500, "{} bytes", second.len());
@@ -149,7 +153,7 @@ fn a_read_by_default_stops_at_100_lines() {
     assert!(text.lines().any(|l| l == "more: lines 101-300"), "{text}");
     // the handle is the handle of the lines that were sent
     let sent = handle_of(&whole("big.txt", 1, 100), &file);
-    assert!(text.contains(&sent.fmt()), "{text}");
+    assert!(text.contains(&sent.text(&MAIN)), "{text}");
     // a range the agent names is not cut
     let all = ask(&c, &whole("big.txt", 1, 300), &file, true, None);
     assert_eq!(all.lines().filter(|l| l.contains(": line ")).count(), 300);
@@ -205,7 +209,7 @@ fn a_read_of_lines_30_80_after_1_50_answers_30_50_unchanged_and_51_80_in_full() 
         lines[31],
         format!(
             "handle: {}",
-            handle_of(&whole("a.txt", 30, 80), &file).fmt()
+            handle_of(&whole("a.txt", 30, 80), &file).text(&MAIN)
         )
     );
     assert_eq!(lines.len(), 32);
@@ -219,11 +223,50 @@ fn an_entry_past_the_bound_is_sent_again() {
         symbol: None,
         ..alpha()
     };
-    through(&c, "k", &one, &file, Asked::default(), None, 2).unwrap();
+    through(
+        &c,
+        "k",
+        &one,
+        &file,
+        Asked {
+            fresh: false,
+            whole: false,
+            at: &MAIN,
+        },
+        None,
+        2,
+    )
+    .unwrap();
     // call 2 is inside the bound of 2, call 3 is not
-    let second = through(&c, "k", &one, &file, Asked::default(), None, 2).unwrap();
+    let second = through(
+        &c,
+        "k",
+        &one,
+        &file,
+        Asked {
+            fresh: false,
+            whole: false,
+            at: &MAIN,
+        },
+        None,
+        2,
+    )
+    .unwrap();
     assert!(second.contains("unchanged since call 1"), "{second}");
-    let third = through(&c, "k", &one, &file, Asked::default(), None, 2).unwrap();
+    let third = through(
+        &c,
+        "k",
+        &one,
+        &file,
+        Asked {
+            fresh: false,
+            whole: false,
+            at: &MAIN,
+        },
+        None,
+        2,
+    )
+    .unwrap();
     assert!(third.starts_with("3: fn alpha() {"), "{third}");
 }
 
@@ -236,7 +279,11 @@ fn a_read_of_lines_the_file_does_not_have_is_refused_with_the_line_count() {
         "k",
         &whole("src/a.rs", 100, 120),
         &file,
-        Asked::default(),
+        Asked {
+            fresh: false,
+            whole: false,
+            at: &MAIN,
+        },
         None,
         MAX,
     ) {
@@ -250,8 +297,34 @@ fn a_read_of_lines_the_file_does_not_have_is_refused_with_the_line_count() {
 #[test]
 fn a_read_with_no_ledger_sends_every_line_each_time() {
     let file = source();
-    let first = read(&[], &alpha(), &file, false, None, 1, MAX).unwrap();
-    let again = read(&[], &alpha(), &file, false, None, 2, MAX).unwrap();
+    let first = read(
+        &[],
+        &alpha(),
+        &file,
+        Asked {
+            fresh: false,
+            whole: false,
+            at: &MAIN,
+        },
+        None,
+        1,
+        MAX,
+    )
+    .unwrap();
+    let again = read(
+        &[],
+        &alpha(),
+        &file,
+        Asked {
+            fresh: false,
+            whole: false,
+            at: &MAIN,
+        },
+        None,
+        2,
+        MAX,
+    )
+    .unwrap();
     assert_eq!(first.text, again.text);
     assert_eq!(first.puts.len(), 1);
     assert_eq!(first.puts[0].handle, handle_of(&alpha(), &file));

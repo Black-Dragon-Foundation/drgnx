@@ -9,8 +9,8 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use hefill::handle::Checkout;
 use laekr::overlay::serve::By;
-use mimir::ToolResult;
 use muninn::index::{AnswerOp as Question, CanAnswer as Asked};
 use runstav::methods::workbench::{AnswerOp, CanAnswer, CanAnswerParams};
 use runstav::wire::Error;
@@ -60,27 +60,37 @@ async fn real(p: &Path) -> PathBuf {
     .unwrap_or_else(|_| p.to_path_buf())
 }
 
-/// The tag of CHECKOUT's handles: none for a repository's main checkout.
-async fn tag_of(checkout: &Path) -> Option<String> {
-    let (_, worktree) = crate::search_mcp::code_root(checkout.to_path_buf()).await;
-    worktree?;
-    let path = real(checkout).await;
-    Some(hefill::handle::checkout_tag(&path.to_string_lossy()))
+/// The checkout that a call for PATH is of, for the handles of its answer. Refused when git cannot say: a linked
+/// worktree is never taken for a main checkout.
+pub(crate) async fn checkout_of(path: &Path) -> Result<Checkout, String> {
+    match crate::search_mcp::code_root_found(path.to_path_buf()).await {
+        Some((_, Some(_))) => {
+            let real = real(path).await;
+            Ok(Checkout::linked(hefill::handle::checkout_tag(
+                &real.to_string_lossy(),
+            )))
+        }
+        Some((_, None)) => Ok(Checkout::main()),
+        None if in_git(path).await => Err(format!(
+            "{}: git cannot say which checkout this is, so no handle of it is taken or given: call again",
+            path.display()
+        )),
+        None => Ok(Checkout::main()),
+    }
 }
 
-/// A `code` answer for the worktree ASKED, its handles tagged.
-pub(crate) async fn tag_answer(answer: ToolResult, asked: Option<String>) -> ToolResult {
-    let Some(asked) = asked else {
-        return answer;
-    };
-    let ToolResult::Ok { text, structured } = answer else {
-        return answer;
-    };
-    let text = match tag_of(Path::new(&asked)).await {
-        Some(tag) => hefill::handle::tagged(&text, &tag),
-        None => text,
-    };
-    ToolResult::Ok { text, structured }
+/// Whether PATH is a folder under one that has a `.git`.
+async fn in_git(path: &Path) -> bool {
+    let path = path.to_path_buf();
+    crate::clock::blocking(move |b| {
+        path.is_absolute()
+            && eitri::fs::is_dir(b, &path)
+            && path
+                .ancestors()
+                .any(|up| eitri::fs::present(b, &up.join(".git")))
+    })
+    .await
+    .unwrap_or(true)
 }
 
 /// The keys of the arguments of `code`, `change` and `tx` that hold a handle or a place: one, or a list of them. A
@@ -139,28 +149,23 @@ fn take_handles(args: &mut Value, call: Option<&str>) -> Result<(), String> {
 /// The arguments of `code` that hold a handle or a place. Its `include` is a list of globs.
 pub(super) const CODE_PLACE_KEYS: [&str; 1] = ["handle"];
 
-/// Takes the tag off the handle of a `code` call of SESSION that names the worktree ASKED. A read changes nothing: a
-/// handle of the base checkout is taken too, when its proof fits the text that the worktree has.
+/// Takes the tag off the handle of a `code` call of SESSION for the checkout AT, at the path ASKED. A read changes
+/// nothing: a handle of the base checkout is taken too, when its proof fits the text that the worktree has.
 pub(crate) async fn code_args(
     f: &Arc<Front>,
     session: Option<&str>,
     args: &mut Value,
-    asked: Option<&str>,
+    asked: &Path,
+    at: &Checkout,
 ) -> Result<(), String> {
-    let tag = match asked {
-        Some(asked) => tag_of(Path::new(asked)).await,
-        None => None,
-    };
     for key in CODE_PLACE_KEYS {
         let Some(handle) = args.get_mut(key) else {
             continue;
         };
-        if let Err(why) = take_handle(handle, tag.as_deref()) {
-            let fits = match (asked, handle.as_str()) {
-                (Some(root), Some(text)) => {
-                    crate::front::index::fits(f, session, Path::new(root), text).await
-                }
-                _ => false,
+        if let Err(why) = take_handle(handle, at.tag()) {
+            let fits = match handle.as_str() {
+                Some(text) => crate::front::index::fits(f, session, asked, text).await,
+                None => false,
             };
             if !fits {
                 return Err(why);
@@ -256,7 +261,7 @@ async fn context_of(f: &Arc<Front>, home: PathBuf) -> crate::search_mcp::SearchC
         root,
         home: Some(home),
         backend: Arc::new(crate::search_mcp::HubBackend(Arc::downgrade(f))),
-        handles: true,
+        handles: None,
         session: None,
     }
 }
@@ -294,21 +299,19 @@ pub(crate) async fn agent_call(
         }
         Some(_) => return refused("args.worktree: a text".to_owned()),
     };
-    let tag = tag_of(&root).await;
+    let checkout = match checkout_of(&root).await {
+        Ok(checkout) => checkout,
+        Err(why) => return refused(why),
+    };
     if tool == "change" {
         if let Err(why) = one_checkout(f, &root, &agent, &args).await {
             return refused(why);
         }
-        if let Err(why) = take_handles(&mut args, tag.as_deref()) {
+        if let Err(why) = take_handles(&mut args, checkout.tag()) {
             return refused(why);
         }
     }
-    let mut done =
-        laekr::overlay::serve::serve(&**f, By::Agent, root, session, tool, op, args).await;
-    if let Some(tag) = tag {
-        done.text = hefill::handle::tagged(&done.text, &tag);
-    }
-    done
+    laekr::overlay::serve::serve(&**f, By::Agent, root, checkout, session, tool, op, args).await
 }
 
 /// The checkout that PATHS (absolute) are all in, and each of them relative to it.

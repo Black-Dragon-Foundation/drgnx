@@ -1,5 +1,6 @@
 //! `change rename`: one definition and every use of it, as changes of the overlay.
 
+use hefill::handle::Checkout;
 use std::collections::{BTreeMap, BTreeSet};
 
 use hefill::apply::Change;
@@ -125,13 +126,14 @@ pub(super) fn find(
     view: &impl ResolveView,
     rename: &Rename,
     seen: &[Sent],
+    checkout: &Checkout,
 ) -> villa::Result<Found> {
     let path = &rename.def.path;
     let Some(text) = view.text(path)? else {
         return Err(bad(format!("{path}: no such file")));
     };
     // the place proves itself as a place of `replace` does: its hash, or what the session read
-    File::new(path, &text).definition(&rename.def.lines, seen)?;
+    File::new(path, &text, checkout).definition(&rename.def.lines, seen)?;
     let (def, col) = def_at(b, set, path, &text, line_of(&rename.def)?)?;
     if def.name == rename.to {
         return Err(bad("the definition has this name"));
@@ -261,6 +263,7 @@ fn unanswered(
     left: &BTreeMap<(&str, u32), (BTreeSet<u32>, &AmbiguousWhy)>,
     texts: &BTreeMap<String, String>,
     others: &str,
+    checkout: &Checkout,
 ) -> villa::Error {
     let mut out = format!(
         "Nothing is changed: {} uses of `{name}` are not proven ({proven} are). Copy each place below into `include` (it \
@@ -291,7 +294,8 @@ fn unanswered(
             .or_insert_with(|| hefill::handle::Index::new(text));
         let proof = index.proof(*line, *line, hefill::handle::line_hash(held));
         out.push_str(&format!(
-            "\n{path}:{line}@{proof}: {}  [{}]",
+            "\n{}: {}  [{}]",
+            checkout.place(path, *line, &proof),
             short(held),
             why_of(why)
         ));
@@ -325,6 +329,7 @@ pub(super) fn answered(
     name: &str,
     include: &[Place],
     skip: &[Place],
+    checkout: &Checkout,
 ) -> villa::Result<Answered> {
     let mut at: BTreeMap<String, BTreeMap<u32, BTreeSet<u32>>> = BTreeMap::new();
     // the unproven lines, with the columns where the resolver saw the name
@@ -386,7 +391,7 @@ pub(super) fn answered(
             };
             let text = texts.get(path).map(String::as_str).unwrap_or_default();
             // the hash of the line: a line that changed since the agent saw it is not the one it answered
-            File::new(path, text).definition(&place.lines, &[])?;
+            File::new(path, text, checkout).definition(&place.lines, &[])?;
             if key == "skip" {
                 continue;
             }
@@ -399,7 +404,9 @@ pub(super) fn answered(
     }
     let others = other_files(name, &foreign);
     if !ambiguous.is_empty() {
-        return Err(unanswered(name, proven, &ambiguous, texts, &others));
+        return Err(unanswered(
+            name, proven, &ambiguous, texts, &others, checkout,
+        ));
     }
     Ok(Answered { at, others })
 }
@@ -409,10 +416,17 @@ pub(super) fn plan(
     texts: &BTreeMap<String, String>,
     found: &Found,
     rename: &Rename,
+    checkout: &Checkout,
 ) -> villa::Result<(Vec<Change>, Renamed)> {
     let name = found.def.name.as_str();
-    let Answered { mut at, others } =
-        answered(texts, &found.sites, name, &rename.include, &rename.skip)?;
+    let Answered { mut at, others } = answered(
+        texts,
+        &found.sites,
+        name,
+        &rename.include,
+        &rename.skip,
+        checkout,
+    )?;
     at.entry(rename.def.path.clone())
         .or_default()
         .entry(found.line)
@@ -436,7 +450,7 @@ pub(super) fn plan(
                 lines.entry(i as u32 + 1).or_default().extend(cols);
             }
         }
-        let file = File::new(path, text);
+        let file = File::new(path, text, checkout);
         let mut hits = Vec::new();
         for (&line, cols) in lines.iter() {
             for &col in cols {

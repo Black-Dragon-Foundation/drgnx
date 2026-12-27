@@ -1,5 +1,7 @@
 //! A handle names the place that was shown: repeated text never takes a change to another place.
 
+const MAIN: crate::handle::Checkout = crate::handle::Checkout::main();
+
 use std::collections::BTreeMap;
 
 use proptest::prelude::*;
@@ -59,7 +61,7 @@ fn a_followed_move_says_both_places_and_shows_the_new_lines() {
     let h = shown(BLOCK, 4, 4);
     let now = format!("top\n{BLOCK}");
     let (after, out) = outcome(&format!("0\n1\n2\n{now}"), &h, "new();\n");
-    let said = out.line();
+    let said = out.line(&MAIN);
     assert!(
         said.starts_with("in H:")
             && said
@@ -155,7 +157,7 @@ fn a_line_deep_in_a_run_of_equal_lines_names_no_place() {
     let was = "x\n".repeat(10_000);
     let h = shown(&was, 5_000, 5_000);
     assert!(h.hash.ends_with(".0"), "{}", h.hash);
-    assert_eq!(Handle::parse(&h.fmt()).as_ref(), Some(&h));
+    assert_eq!(Handle::parse(&h.text(&MAIN)).as_ref(), Some(&h));
     let (after, went) = changed(&was, &h, "new\n");
     assert!(!went && after == was);
     let first = shown(&was, 1, 1);
@@ -312,7 +314,7 @@ fn a_refused_stale_handle_shows_the_lines_that_its_current_handle_names() {
     let h = shown(BLOCK, 4, 4);
     let now = BLOCK.replace("shown();", "other();");
     let (_, out) = outcome(&now, &h, "new();\n");
-    let said = out.line();
+    let said = out.line(&MAIN);
     assert!(said.contains("current H:a.rs:4-4"), "{said}");
     assert!(shows(&said, 4, "other();"), "{said}");
 }
@@ -324,7 +326,7 @@ fn a_doubt_names_the_other_place_of_the_window_and_shows_it() {
     let now = format!("{edited}{BLOCK}");
     let (same, out) = outcome(&now, &h, "new();\n");
     assert_eq!(same, now);
-    let said = out.line();
+    let said = out.line(&MAIN);
     assert!(said.contains("current H:a.rs:11-11"), "{said}");
     assert!(shows(&said, 11, "shown();"), "{said}");
 }
@@ -334,12 +336,12 @@ fn a_change_of_text_that_stands_elsewhere_shows_what_it_replaced() {
     let was = "x\none\nx\n";
     let (after, out) = outcome(was, &shown(was, 1, 1), "new\n");
     assert_eq!(after, "new\none\nx\n");
-    let said = out.line();
+    let said = out.line(&MAIN);
     assert!(said.contains("replaced"), "{said}");
     assert!(shows(&said, 1, "x"), "{said}");
     // text that stands once needs no second look
     let (_, out) = outcome(was, &shown(was, 2, 2), "new\n");
-    assert!(!out.line().contains("replaced"), "{}", out.line());
+    assert!(!out.line(&MAIN).contains("replaced"), "{}", out.line(&MAIN));
 }
 
 /// A refusal of a long range: each line that its handle names is in the answer, and the lines that changed are first
@@ -357,7 +359,7 @@ fn a_refusal_of_a_long_range_gives_a_handle_of_the_shown_lines_only() {
             new: "new\n".to_owned(),
         };
         let out = apply(&mut texts, &[change], &|_| old.clone()).remove(0);
-        let said = out.line();
+        let said = out.line(&MAIN);
         let Outcome::Refused {
             current: Some(current),
             ..
@@ -378,7 +380,7 @@ fn a_refusal_of_a_long_range_gives_a_handle_of_the_shown_lines_only() {
 fn a_followed_move_shows_what_it_replaced() {
     let h = shown(BLOCK, 4, 4);
     let (_, out) = outcome(&format!("top\n{BLOCK}"), &h, "new();\n");
-    let said = out.line();
+    let said = out.line(&MAIN);
     assert!(said.contains("replaced"), "{said}");
     assert!(shows(&said, 5, "shown();"), "{said}");
 }

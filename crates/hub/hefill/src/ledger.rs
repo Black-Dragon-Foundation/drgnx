@@ -5,7 +5,7 @@
 //! (sent at a call, and its lines are the same now: one short line) or `Changed` (sent at a call, and its lines differ:
 //! a diff against the old text).
 
-use crate::handle::Handle;
+use crate::handle::{Checkout, Handle};
 
 /// One range that was sent to the session, and the call that sent it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,10 +174,10 @@ pub fn numbered(text: &str, first: u32) -> String {
 }
 
 /// The one line that answers an unchanged part: the lines, the call, the handle and the way back to the text.
-pub fn unchanged_text(start: u32, end: u32, call: u64, handle: &Handle) -> String {
+pub fn unchanged_text(start: u32, end: u32, call: u64, handle: &Handle, at: &Checkout) -> String {
     format!(
         "{start}-{end} unchanged since call {call} ({}); read fresh=true for the text",
-        handle.fmt()
+        handle.text(at)
     )
 }
 

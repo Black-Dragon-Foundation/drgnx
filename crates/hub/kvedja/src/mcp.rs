@@ -21,6 +21,7 @@
 //!   paths) and the vectors' line, e.g. "vectors: pending: 40 chunks in 12 files (…); their text is still found by exact,
 //!   keyword and symbol search".
 
+use hefill::handle::Checkout;
 use mimir::Fail;
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
 use runstav::methods::search as w;
@@ -196,8 +197,9 @@ pub struct SearchCtx {
     /// socket, which serves its root and that root's worktrees only.
     pub home: Option<PathBuf>,
     pub backend: Arc<dyn Backend>,
-    /// Whether each hit of an answer ends with its handle (the `code` tool's answers do; a search socket's do not).
-    pub handles: bool,
+    /// The checkout that each hit's handle is for: the `code` tool's answers end each hit with one; none for a search
+    /// socket's, which have no handles.
+    pub handles: Option<Checkout>,
     /// The agent the questions are asked for (its ledger of what it was sent); none: no agent, no ledger.
     pub session: Option<String>,
 }
@@ -529,7 +531,7 @@ async fn hashes_for(
     root: &Path,
     mut ranges: Vec<(String, u32, u32)>,
 ) -> Hashes {
-    if !ctx.handles || view.in_place_of().is_some() {
+    if ctx.handles.is_none() || view.in_place_of().is_some() {
         return Hashes::new();
     }
     ranges.sort();
@@ -547,15 +549,18 @@ const EXACT_SHOWN: usize = 200;
 
 /// The tool's text answer: the exact group first, as `path:line: text` in path and line order, then the ranked hits.
 pub fn render(a: &w::QueryAnswer) -> String {
-    render_at(a, &Hashes::new())
+    render_at(a, None)
 }
 
-/// `  H:…`, the handle of the range START to END of PATH (a definition when SYMBOL is its name), when HASHES has the hash of
+/// What a renderer ends a hit with: the handle of each range that has a hash, for the checkout of the call.
+pub type Marks<'a> = Option<(&'a Checkout, &'a Hashes)>;
+
+/// `  H:…`, the handle of the range START to END of PATH (a definition when SYMBOL is its name), when MARKS has the hash of
 /// its lines; else nothing.
-fn handle_tail(hashes: &Hashes, path: &str, symbol: Option<&str>, start: u32, end: u32) -> String {
-    hashes
-        .get(&(path.to_owned(), start, end))
-        .map_or_else(String::new, |hash| {
+fn handle_tail(marks: Marks<'_>, path: &str, symbol: Option<&str>, start: u32, end: u32) -> String {
+    marks
+        .and_then(|(at, hashes)| Some((at, hashes.get(&(path.to_owned(), start, end))?)))
+        .map_or_else(String::new, |(at, hash)| {
             let h = hefill::handle::Handle {
                 path: path.to_owned(),
                 symbol: symbol.map(str::to_owned),
@@ -563,7 +568,7 @@ fn handle_tail(hashes: &Hashes, path: &str, symbol: Option<&str>, start: u32, en
                 end,
                 hash: hash.clone(),
             };
-            format!("  {}", h.fmt())
+            format!("  {}", h.text(at))
         })
 }
 
@@ -582,36 +587,33 @@ pub fn notice_line(notice: Option<&str>) -> String {
 }
 
 /// [`render`] with each ranked hit ending in its handle, where HASHES has the hash of its lines.
-pub fn render_at(a: &w::QueryAnswer, hashes: &Hashes) -> String {
-    render_marked(a, hashes, false)
+pub fn render_at(a: &w::QueryAnswer, marks: Marks<'_>) -> String {
+    render_marked(a, marks, None)
 }
 
 /// [`render_at`]; with LINE_HASHES, each exact line carries the hash of its text, and the window of its place where
 /// HASHES has the line (`path:line@hash: text`), which `change replace` takes as the proof that the line is the one
 /// shown.
-fn render_marked(a: &w::QueryAnswer, hashes: &Hashes, line_hashes: bool) -> String {
+fn render_marked(a: &w::QueryAnswer, marks: Marks<'_>, lines_for: Option<&Checkout>) -> String {
     let mut out = if a.hits.is_empty() && a.exact.is_empty() {
         nothing(&a.view, "no results")
     } else {
         caution(&a.view)
     };
     for e in a.exact.iter().take(EXACT_SHOWN) {
-        let hash = if line_hashes {
-            let window = hashes
-                .get(&(e.path.clone(), e.line, e.line))
-                .and_then(|proof| proof.split_once('.'))
-                .map_or_else(String::new, |(_, window)| format!(".{window}"));
-            format!("@{}{window}", hefill::handle::line_hash(&e.text))
-        } else {
-            String::new()
+        // the place of the line: with its hash for an agent, so that `change replace` can tell a line that moved
+        let place = match lines_for {
+            Some(at) => {
+                let window = marks
+                    .and_then(|(_, hashes)| hashes.get(&(e.path.clone(), e.line, e.line)))
+                    .and_then(|proof| proof.split_once('.'))
+                    .map_or_else(String::new, |(_, window)| format!(".{window}"));
+                let proof = format!("{}{window}", hefill::handle::line_hash(&e.text));
+                at.place(&e.path, e.line, &proof)
+            }
+            None => format!("{}:{}", e.path, e.line),
         };
-        out.push_str(&format!(
-            "{}:{}{hash}: {}{}\n",
-            e.path,
-            e.line,
-            e.text,
-            source_mark(e.source)
-        ));
+        out.push_str(&format!("{place}: {}{}\n", e.text, source_mark(e.source)));
     }
     if a.exact.len() > EXACT_SHOWN {
         out.push_str(&format!(
@@ -647,7 +649,7 @@ fn render_marked(a: &w::QueryAnswer, hashes: &Hashes, line_hashes: bool) -> Stri
             source_mark(h.source),
             if h.docs { "  [docs]" } else { "" },
             handle_tail(
-                hashes,
+                marks,
                 &h.path,
                 h.symbol.as_deref(),
                 h.line_start,
@@ -777,7 +779,11 @@ impl Tool<SearchCtx> for Search {
                         .collect();
                     let hashes = hashes_for(ctx, &answer.view, &root, ranges).await;
                     ToolResult::Ok {
-                        text: render_marked(&answer, &hashes, ctx.handles),
+                        text: render_marked(
+                            &answer,
+                            ctx.handles.as_ref().map(|at| (at, &hashes)),
+                            ctx.handles.as_ref(),
+                        ),
                         structured: serde_json::to_value(&answer).ok(),
                     }
                 }
@@ -827,11 +833,11 @@ fn caution(view: &w::QueryView) -> String {
 /// name, the definition around it and its doc line, with its signature below. With `names`, a group per name: `NAME:`
 /// and its definitions, or `NAME: not found`. With none found and a grammar that is not built, it is not known.
 pub fn render_symbols(a: &w::SymbolsAnswer) -> String {
-    render_symbols_at(a, &Hashes::new())
+    render_symbols_at(a, None)
 }
 
 /// [`render_symbols`] with each definition's first line ending in its handle.
-pub fn render_symbols_at(a: &w::SymbolsAnswer, hashes: &Hashes) -> String {
+pub fn render_symbols_at(a: &w::SymbolsAnswer, marks: Marks<'_>) -> String {
     let mut found = a.by_name.iter().flatten().flat_map(|g| &g.symbols);
     let mut out = if a.symbols.is_empty() && found.next().is_none() {
         String::new()
@@ -856,7 +862,7 @@ pub fn render_symbols_at(a: &w::SymbolsAnswer, hashes: &Hashes) -> String {
                     ));
                 } else {
                     out.push_str(&format!("{}:\n", g.name));
-                    symbol_lines(&mut out, &g.symbols, hashes);
+                    symbol_lines(&mut out, &g.symbols, marks);
                 }
             }
         }
@@ -864,7 +870,7 @@ pub fn render_symbols_at(a: &w::SymbolsAnswer, hashes: &Hashes) -> String {
             if a.symbols.is_empty() {
                 out.push_str(&nothing(&a.fresh.view, "no definitions"));
             }
-            symbol_lines(&mut out, &a.symbols, hashes);
+            symbol_lines(&mut out, &a.symbols, marks);
         }
     }
     out.push('\n');
@@ -875,7 +881,7 @@ pub fn render_symbols_at(a: &w::SymbolsAnswer, hashes: &Hashes) -> String {
 }
 
 /// A line per definition, its signature below.
-fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit], hashes: &Hashes) {
+fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit], marks: Marks<'_>) {
     for s in symbols {
         out.push_str(&format!(
             "{}:{}-{}  {}  {}{}{}{}{}\n",
@@ -891,7 +897,7 @@ fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit], hashes: &Hashes) {
                 .as_ref()
                 .map_or(String::new(), |d| format!("  — {d}")),
             source_mark(s.source),
-            handle_tail(hashes, &s.path, Some(&s.name), s.line_start, s.line_end)
+            handle_tail(marks, &s.path, Some(&s.name), s.line_start, s.line_end)
         ));
         if !s.sig.is_empty() {
             out.push_str(&format!("    {}\n", s.sig));
@@ -901,11 +907,11 @@ fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit], hashes: &Hashes) {
 
 /// `search/outline`'s text answer: the path and language, then a line per definition, indented by its depth.
 pub fn render_outline(a: &w::OutlineAnswer) -> String {
-    render_outline_at(a, &Hashes::new())
+    render_outline_at(a, None)
 }
 
 /// [`render_outline`] with each definition's line ending in its handle.
-pub fn render_outline_at(a: &w::OutlineAnswer, hashes: &Hashes) -> String {
+pub fn render_outline_at(a: &w::OutlineAnswer, marks: Marks<'_>) -> String {
     let head = format!("{} ({}){}\n", a.path, a.lang, source_mark(a.source));
     let mut out = if a.entries.is_empty() {
         head + &nothing(&a.fresh.view, "no definitions")
@@ -923,7 +929,7 @@ pub fn render_outline_at(a: &w::OutlineAnswer, hashes: &Hashes) -> String {
             e.doc1
                 .as_ref()
                 .map_or(String::new(), |d| format!("  — {d}")),
-            handle_tail(hashes, &a.path, Some(&e.name), e.line_start, e.line_end)
+            handle_tail(marks, &a.path, Some(&e.name), e.line_start, e.line_end)
         ));
     }
     out.push('\n');
@@ -1100,7 +1106,10 @@ impl Tool<SearchCtx> for Symbols {
                             .collect();
                         let hashes = hashes_for(ctx, &answer.fresh.view, &root, ranges).await;
                         ToolResult::Ok {
-                            text: render_symbols_at(&answer, &hashes),
+                            text: render_symbols_at(
+                                &answer,
+                                ctx.handles.as_ref().map(|at| (at, &hashes)),
+                            ),
                             structured: Some(v),
                         }
                     }
@@ -1197,7 +1206,10 @@ impl Tool<SearchCtx> for OutlineTool {
                             .collect();
                         let hashes = hashes_for(ctx, &answer.fresh.view, &root, ranges).await;
                         ToolResult::Ok {
-                            text: render_outline_at(&answer, &hashes),
+                            text: render_outline_at(
+                                &answer,
+                                ctx.handles.as_ref().map(|at| (at, &hashes)),
+                            ),
                             structured: Some(v),
                         }
                     }
@@ -1224,11 +1236,11 @@ pub fn render_map(a: &w::MapAnswer) -> String {
 /// per using file: `path:line  in <definition>  ×n  [lines …]`. With `names`, that for each name in turn (NAME is
 /// then unused).
 pub fn render_usages(name: &str, a: &w::UsagesAnswer) -> String {
-    render_usages_at(name, a, &Hashes::new())
+    render_usages_at(name, a, None)
 }
 
 /// [`render_usages`] with each using file's line ending in the handle of that line.
-pub fn render_usages_at(name: &str, a: &w::UsagesAnswer, hashes: &Hashes) -> String {
+pub fn render_usages_at(name: &str, a: &w::UsagesAnswer, marks: Marks<'_>) -> String {
     let mut groups = a.by_name.iter().flatten();
     let found = !(a.defined.is_empty() && a.usages.is_empty())
         || groups.any(|g| !(g.defined.is_empty() && g.usages.is_empty()));
@@ -1240,10 +1252,10 @@ pub fn render_usages_at(name: &str, a: &w::UsagesAnswer, hashes: &Hashes) -> Str
     match &a.by_name {
         Some(groups) => {
             for g in groups {
-                usage_lines(&mut out, &g.name, &g.defined, &g.usages, &a.fresh, hashes);
+                usage_lines(&mut out, &g.name, &g.defined, &g.usages, &a.fresh, marks);
             }
         }
-        None => usage_lines(&mut out, name, &a.defined, &a.usages, &a.fresh, hashes),
+        None => usage_lines(&mut out, name, &a.defined, &a.usages, &a.fresh, marks),
     }
     if let Some(next) = &a.next {
         out.push_str(&format!("more: cursor {}\n", next.as_str()));
@@ -1262,7 +1274,7 @@ fn usage_lines(
     defined: &[w::SymbolHit],
     usages: &[w::Usage],
     fresh: &w::Fresh,
-    hashes: &Hashes,
+    marks: Marks<'_>,
 ) {
     let defined = if defined.is_empty() {
         "no definition in the index".to_string()
@@ -1287,7 +1299,7 @@ fn usage_lines(
             u.n,
             lines.join(", "),
             source_mark(u.source),
-            handle_tail(hashes, &u.path, None, u.line, u.line)
+            handle_tail(marks, &u.path, None, u.line, u.line)
         ));
     }
 }
@@ -1531,7 +1543,7 @@ impl Tool<SearchCtx> for FindUsages {
                             text: render_usages_at(
                                 a.name.as_deref().unwrap_or(""),
                                 &answer,
-                                &hashes,
+                                ctx.handles.as_ref().map(|at| (at, &hashes)),
                             ),
                             structured: Some(v),
                         }
@@ -2744,7 +2756,13 @@ pub const CODE_OPS: [(&str, &str); 15] = [
 /// view over the root's index). A folder that is no git work tree is its own root, with no worktree.
 pub async fn code_root(dir: PathBuf) -> (PathBuf, Option<String>) {
     let fallback = dir.clone();
-    let found = eykt::clock::blocking(move |b| {
+    code_root_found(dir).await.unwrap_or((fallback, None))
+}
+
+/// [`code_root`] that says when git gave no answer for DIR: none for a folder that is no git work tree, and for one that
+/// git could not read.
+pub async fn code_root_found(dir: PathBuf) -> Option<(PathBuf, Option<String>)> {
+    eykt::clock::blocking(move |b| {
         let git = |args: &[&str]| -> Option<String> {
             let out = stofn::proc::Command::new("git")
                 .arg("-C")
@@ -2774,8 +2792,7 @@ pub async fn code_root(dir: PathBuf) -> (PathBuf, Option<String>) {
     })
     .await
     .ok()
-    .flatten();
-    found.unwrap_or((fallback, None))
+    .flatten()
 }
 
 /// The op OP of the `code` tool with ARGS, answered by the search tool it names on CTX: the arguments are checked as the

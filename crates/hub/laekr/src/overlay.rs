@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hefill::apply::{Change, Outcome, Target};
+use hefill::handle::Checkout;
 use hrafn::aside::Body;
 use hrafn::chunk::ParserSet;
 use hrafn::resolve::{ResolveView, Site};
@@ -55,6 +56,8 @@ pub struct Seat {
     pub key: String,
     pub root: PathBuf,
     pub branch: String,
+    /// The checkout that the answers' handles and places are for.
+    pub checkout: Checkout,
 }
 
 /// An overlay that stays after its session ended.
@@ -514,12 +517,12 @@ impl ResolveView for DiskView<'_> {
 }
 
 /// The first change of OUT that was refused, as the refusal of an op that makes its changes itself.
-fn made(out: &[Outcome]) -> villa::Result<()> {
+fn made(out: &[Outcome], checkout: &Checkout) -> villa::Result<()> {
     match out.iter().find(|o| matches!(o, Outcome::Refused { .. })) {
         None => Ok(()),
         Some(o) => Err(villa::Error::conflict(format!(
             "{}. Nothing is changed",
-            o.line()
+            o.line(checkout)
         ))),
     }
 }
@@ -811,6 +814,7 @@ impl Service {
             }
         }
         replace.places.retain(|p| !unreadable.contains(&p.path));
+        let checkout = seat.checkout.clone();
         let (seat, now) = (seat.clone(), now_ms());
         let (out, replaced) = self
             .call(move |b, st| {
@@ -818,14 +822,14 @@ impl Service {
                     b,
                     st,
                     &seat,
-                    |texts| replace::plan(texts, &replace, &set, &seen),
+                    |texts| replace::plan(texts, &replace, &set, &seen, &seat.checkout),
                     &disk,
                     now,
                     Handles::Dropped,
                 )
             })
             .await??;
-        made(&out)?;
+        made(&out, &checkout)?;
         Ok(replaced)
     }
 
@@ -900,6 +904,7 @@ impl Service {
                     Handles::Dropped,
                 )?
                 .0,
+                &seat.checkout,
             )?;
             Ok(done)
         })
@@ -928,7 +933,8 @@ impl Service {
                 },
                 files: files.into_iter().collect(),
             };
-            let (changes, done) = signature::plan(b, &set, &view, &signature, &seen)?;
+            let (changes, done) =
+                signature::plan(b, &set, &view, &signature, &seen, &seat.checkout)?;
             let mut disk = BTreeMap::new();
             for path in &done.files {
                 disk.insert(path.clone(), view.text(path)?);
@@ -944,6 +950,7 @@ impl Service {
                     Handles::Dropped,
                 )?
                 .0,
+                &seat.checkout,
             )?;
             Ok(done)
         })
@@ -978,7 +985,7 @@ impl Service {
                     moving.to
                 )));
             }
-            let (changes, done) = moving::plan(b, &set, &view, &moving, &seen)?;
+            let (changes, done) = moving::plan(b, &set, &view, &moving, &seen, &seat.checkout)?;
             let mut disk = BTreeMap::new();
             for path in &done.files {
                 disk.insert(path.clone(), view.text(path)?);
@@ -994,6 +1001,7 @@ impl Service {
                     Handles::Dropped,
                 )?
                 .0,
+                &seat.checkout,
             )?;
             Ok(done)
         })
@@ -1023,7 +1031,7 @@ impl Service {
                 },
                 files: files.into_iter().collect(),
             };
-            let found = rename::find(b, &set, &view, &rename, &seen)?;
+            let found = rename::find(b, &set, &view, &rename, &seen, &seat.checkout)?;
             // the texts of the files with a site: what the rename changes
             let mut held: BTreeMap<String, String> = BTreeMap::new();
             let sites = found.sites.iter().map(|s| match s {
@@ -1036,7 +1044,7 @@ impl Service {
                     held.insert(path.clone(), text);
                 }
             }
-            let (changes, done) = rename::plan(&held, &found, &rename)?;
+            let (changes, done) = rename::plan(&held, &found, &rename, &seat.checkout)?;
             let Some(approved) = approved else {
                 return Ok(done);
             };
@@ -1061,6 +1069,7 @@ impl Service {
                     Handles::Dropped,
                 )?
                 .0,
+                &seat.checkout,
             )?;
             Ok(done)
         })

@@ -129,7 +129,7 @@ mod tests {
             root: "/".into(),
             home: None,
             backend: std::sync::Arc::new(HubBackend(Weak::new())),
-            handles: false,
+            handles: None,
             session: None,
         };
         let list = tools();

@@ -697,33 +697,37 @@ impl Hub for ToolHub {
             if let (true, Some(w), Some(o)) = (asks, worktree, args.as_object_mut()) {
                 o.entry("worktree").or_insert(serde_json::Value::String(w));
             }
+            // the handles of the answer are of the checkout that the question is about
+            let asked = args
+                .get("worktree")
+                .and_then(|w| w.as_str())
+                .map_or_else(|| home.clone(), std::path::PathBuf::from);
+            let checkout = match crate::workbench::tree::checkout_of(&asked).await {
+                Ok(checkout) => checkout,
+                Err(why) => return mimir::ToolResult::Err(mimir::Fail::refused(why)),
+            };
+            if let Err(why) = crate::workbench::tree::code_args(
+                &f,
+                session.as_deref(),
+                &mut args,
+                &asked,
+                &checkout,
+            )
+            .await
+            {
+                return mimir::ToolResult::Err(mimir::Fail::refused(why));
+            }
             let ctx = crate::search_mcp::SearchCtx {
                 root,
                 home: Some(home),
                 backend: std::sync::Arc::new(crate::search_mcp::HubBackend(
                     std::sync::Arc::downgrade(&f),
                 )),
-                handles: true,
+                handles: Some(checkout),
                 session,
             };
-            let asked = args
-                .get("worktree")
-                .and_then(|w| w.as_str())
-                .map(str::to_owned);
-            let mut args = args;
-            if let Err(why) = crate::workbench::tree::code_args(
-                &f,
-                ctx.session.as_deref(),
-                &mut args,
-                asked.as_deref(),
-            )
-            .await
-            {
-                return mimir::ToolResult::Err(mimir::Fail::refused(why));
-            }
             let tools = crate::search_mcp::code_tools();
-            let answer = crate::search_mcp::code_op(&ctx, &tools, &op, args).await;
-            crate::workbench::tree::tag_answer(answer, asked).await
+            crate::search_mcp::code_op(&ctx, &tools, &op, args).await
         })
     }
 

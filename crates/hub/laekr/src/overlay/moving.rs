@@ -2,6 +2,7 @@
 //! and every use that the resolver proves names its new place (`hrafn::resolve`). A use that is not proven refuses the
 //! call, as `change rename` does.
 
+use hefill::handle::Checkout;
 use std::collections::{BTreeMap, BTreeSet};
 
 use hefill::apply::Change;
@@ -104,12 +105,13 @@ pub(super) fn plan(
     view: &impl ResolveView,
     moving: &Move,
     seen: &[Sent],
+    checkout: &Checkout,
 ) -> villa::Result<(Vec<Change>, Done)> {
     let path = &moving.def.path;
     let Some(text) = view.text(path)? else {
         return Err(bad(format!("{path}: no such file")));
     };
-    File::new(path, &text).definition(&moving.def.lines, seen)?;
+    File::new(path, &text, checkout).definition(&moving.def.lines, seen)?;
     let line = line_of(&moving.def)?;
     let (def, _) = def_at(b, set, path, &text, line)?;
     // a move that cannot be made is refused for that, before any question about a use
@@ -125,8 +127,14 @@ pub(super) fn plan(
             texts.insert(path.clone(), t);
         }
     }
-    let Answered { at, others } =
-        answered(&texts, &sites, &def.name, &moving.include, &moving.skip)?;
+    let Answered { at, others } = answered(
+        &texts,
+        &sites,
+        &def.name,
+        &moving.include,
+        &moving.skip,
+        checkout,
+    )?;
     let spots = at
         .into_iter()
         .map(|(path, lines)| {

@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use hefill::apply::{Change, Outcome, Target};
+use hefill::handle::Checkout;
 use runstav::methods::workbench::{
     HoldsAnswer, HoldsParams, ImportSpec, WorkbenchAnswer, WorkbenchParams,
 };
@@ -47,6 +48,7 @@ pub async fn serve(
     f: &dyn Host,
     by: By,
     root: PathBuf,
+    checkout: Checkout,
     session: Option<String>,
     tool: &str,
     op: &str,
@@ -66,7 +68,12 @@ pub async fn serve(
     let Some(branch) = svc.branch_at(&root).await else {
         return refused(format!("{} is on no branch the hub knows", root.display()));
     };
-    let seat = Seat { key, root, branch };
+    let seat = Seat {
+        key,
+        root,
+        branch,
+        checkout,
+    };
     // a commit that no call runs any more is ended before this one reads the state
     if let Err(e) = svc.overlay_settle(&seat).await {
         return refused(e.to_string());
@@ -209,7 +216,9 @@ pub async fn wire(
             Error::new(ErrorCode::InvalidParams, "root: an absolute folder").with_path("root"),
         );
     }
-    Ok(serve(f, By::User, root, Some(p.session), tool, op, args).await)
+    // the user's own method has no door that takes a tag off, so its answers give none
+    let checkout = Checkout::main();
+    Ok(serve(f, By::User, root, checkout, Some(p.session), tool, op, args).await)
 }
 
 async fn check(
@@ -489,7 +498,7 @@ async fn patch(
     }
     let unsaved = f.editor_unsaved(&seat.root).await?;
     let (out, changes) = svc.overlay_patch(seat, patch).await?;
-    Ok(answer(&changes, out, &unsaved))
+    Ok(answer(&changes, out, &unsaved, &seat.checkout))
 }
 
 async fn outcomes(
@@ -508,7 +517,7 @@ async fn outcomes(
     }
     let unsaved = f.editor_unsaved(&seat.root).await?;
     let out = svc.overlay_edit(seat, changes.clone()).await?;
-    Ok(answer(&changes, out, &unsaved))
+    Ok(answer(&changes, out, &unsaved, &seat.checkout))
 }
 
 /// The answer to CHANGES with their outcomes OUT: all of them went in, or the call is refused and none did.
@@ -516,6 +525,7 @@ fn answer(
     changes: &[Change],
     mut out: Vec<Outcome>,
     unsaved: &muninn::host::EditorTexts,
+    checkout: &Checkout,
 ) -> WorkbenchAnswer {
     hefill::apply::name_unsaved(changes, &mut out, &unsaved.texts);
     let none = out.iter().any(|o| matches!(o, Outcome::Refused { .. }));
@@ -525,7 +535,7 @@ fn answer(
         .map(|(i, o)| match o {
             // its handle would be of lines that were not written
             Outcome::In { .. } if none => format!("{}. not made", i + 1),
-            _ => format!("{}. {}", i + 1, o.line()),
+            _ => format!("{}. {}", i + 1, o.line(checkout)),
         })
         .collect();
     let lines = lines.join("\n");

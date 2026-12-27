@@ -79,7 +79,7 @@ fn run(b: &Arc<Rec>, name: &str, args: Value) -> ToolResult {
         root: PathBuf::from("/p"),
         home: None,
         backend: b.clone(),
-        handles: false,
+        handles: None,
         session: None,
     };
     let all = tools();
@@ -436,7 +436,7 @@ fn run_code(
         root: PathBuf::from("/p"),
         home: None,
         backend: b.clone(),
-        handles,
+        handles: handles.then(hefill::handle::Checkout::main),
         session: session.map(str::to_owned),
     };
     let all = code_tools();
@@ -628,7 +628,8 @@ fn an_outline_entry_a_usage_and_a_ranked_hit_end_with_their_handles() {
         ("src/widget.rs".to_owned(), 2, 4),
         "0123456789ab".to_owned(),
     );
-    let t = render_at(&answer, &hashes);
+    let main = hefill::handle::Checkout::main();
+    let t = render_at(&answer, Some((&main, &hashes)));
     assert!(
         t.starts_with(
             "src/widget.rs:2-4  make_widget  [symbol]  H:src/widget.rs#make_widget:2-4@0123456789ab\n"
@@ -636,7 +637,17 @@ fn an_outline_entry_a_usage_and_a_ranked_hit_end_with_their_handles() {
         "{t}"
     );
     // with no hash for a range, the line is as it was
-    assert_eq!(render_at(&answer, &Hashes::new()), render(&answer));
+    assert_eq!(
+        render_at(&answer, Some((&main, &Hashes::new()))),
+        render(&answer)
+    );
+    // in an answer for a linked worktree each handle and each place ends in the checkout's tag
+    let linked = hefill::handle::Checkout::linked("4cae7738a7c2".to_owned());
+    let t = render_at(&answer, Some((&linked, &hashes)));
+    assert!(
+        t.contains("  H:src/widget.rs#make_widget:2-4@0123456789ab~4cae7738a7c2\n"),
+        "{t}"
+    );
 }
 
 /// A ranked hit whose lines are those of the asking session's overlay says so, so that an agent does not take them for
@@ -668,7 +679,7 @@ fn an_exact_line_of_an_agents_search_carries_the_hash_of_the_line() {
         "lag_line": "vectors: none", "view": view(), "epoch": 1, "complete": true
     }))
     .unwrap();
-    let t = render_marked(&answer, &Hashes::new(), true);
+    let t = render_marked(&answer, None, Some(&hefill::handle::Checkout::main()));
     assert!(
         t.starts_with("a.rs:1@7692c3: one\nb.rs:2@3fc4cc: two  [overlay]\n"),
         "{t}"
@@ -681,7 +692,6 @@ fn an_exact_line_of_an_agents_search_carries_the_hash_of_the_line() {
 /// user's editor holds and has not saved.
 #[test]
 fn an_answer_marks_the_lines_of_a_text_that_is_not_the_disk() {
-    let none = Hashes::new();
     let query: w::QueryAnswer = serde_json::from_value(json!({
         "hits": [],
         "exact": [
@@ -693,7 +703,7 @@ fn an_answer_marks_the_lines_of_a_text_that_is_not_the_disk() {
         "lag_line": "vectors: none", "view": view(), "epoch": 1, "complete": true
     }))
     .unwrap();
-    let t = render_at(&query, &none);
+    let t = render_at(&query, None);
     assert!(
         t.starts_with("a.rs:1: one  [overlay]\nb.rs:2: two  [not saved]\nc.rs:3: three\n"),
         "{t}"
@@ -705,14 +715,14 @@ fn an_answer_marks_the_lines_of_a_text_that_is_not_the_disk() {
         "fresh": {"files_pending": 0, "view": view()}
     }))
     .unwrap();
-    let t = render_symbols_at(&symbols, &none);
+    let t = render_symbols_at(&symbols, None);
     assert!(t.contains("a.rs:1-2  function  f  [overlay]\n"), "{t}");
     let outline: w::OutlineAnswer = serde_json::from_value(json!({
         "path": "b.rs", "lang": "rust", "entries": [], "source": "unsaved",
         "fresh": {"files_pending": 0, "view": view()}
     }))
     .unwrap();
-    let t = render_outline_at(&outline, &none);
+    let t = render_outline_at(&outline, None);
     assert!(t.starts_with("b.rs (rust)  [not saved]\n"), "{t}");
     let usages: w::UsagesAnswer = serde_json::from_value(json!({
         "defined": [],
@@ -720,7 +730,7 @@ fn an_answer_marks_the_lines_of_a_text_that_is_not_the_disk() {
         "fresh": {"files_pending": 0, "view": view()}
     }))
     .unwrap();
-    let t = render_usages_at("f", &usages, &none);
+    let t = render_usages_at("f", &usages, None);
     assert!(t.contains("[lines 2]  [overlay]\n"), "{t}");
 }
 
@@ -807,7 +817,7 @@ fn the_docs_group_is_marked_and_short() {
             "lag_line": "vectors: none", "view": view(), "epoch": 1, "complete": true
         }))
         .unwrap();
-        render_at(&a, &Hashes::new())
+        render_at(&a, None)
     };
     let code = vec![hit("src/a.rs", false), hit("src/b.rs", false)];
     let mut both = code.clone();

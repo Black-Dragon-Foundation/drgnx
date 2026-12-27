@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::handle::{Found as Place, Handle, Index, MAX_K, hash_of};
+use crate::handle::{Checkout, Found as Place, Handle, Index, MAX_K, hash_of};
 use crate::ledger::{diff, numbered};
 
 /// What a change is about.
@@ -176,7 +176,7 @@ impl RefuseWhy {
 
 impl Outcome {
     /// The one line (or the line and the diff) that tells the agent what became of the change.
-    pub fn line(&self) -> String {
+    pub fn line(&self, at: &Checkout) -> String {
         match self {
             Outcome::In {
                 handle,
@@ -184,7 +184,7 @@ impl Outcome {
                 replaced,
                 ..
             } => {
-                let mut s = format!("in {}", handle.fmt());
+                let mut s = format!("in {}", handle.text(at));
                 push_replaced(&mut s, replaced.as_deref());
                 s
             }
@@ -196,7 +196,7 @@ impl Outcome {
             } => {
                 let mut s = format!(
                     "in {} (moved: lines {}-{} are now {}-{})",
-                    handle.fmt(),
+                    handle.text(at),
                     was.0,
                     was.1,
                     now.0,
@@ -212,7 +212,7 @@ impl Outcome {
             Outcome::Refused { why, current, diff } => {
                 let mut s = format!("refused ({})", why.words());
                 if let Some(h) = current {
-                    s.push_str(&format!(" current {}", h.fmt()));
+                    s.push_str(&format!(" current {}", h.text(at)));
                 }
                 if let Some(d) = diff {
                     s.push('\n');

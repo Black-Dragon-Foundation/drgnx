@@ -2,6 +2,8 @@
 //!
 //! test-pattern: pure (A). Texts and changes in, texts and outcomes out.
 
+const MAIN: crate::handle::Checkout = crate::handle::Checkout::main();
+
 use super::*;
 use crate::ledger::{diff, lines};
 
@@ -272,17 +274,17 @@ fn an_outcome_is_one_line_and_a_refusal_names_the_current_handle() {
         place: None,
         replaced: None,
     };
-    assert_eq!(ok.line(), format!("in {}", h(&f, 1, 2).fmt()));
+    assert_eq!(ok.line(&MAIN), format!("in {}", h(&f, 1, 2).text(&MAIN)));
     let refused = Outcome::Refused {
         why: RefuseWhy::HashDiffers,
         current: Some(h(&f, 1, 2)),
         diff: Some("@@ -1,1 +1,1 @@\n-a\n+b\n".to_owned()),
     };
     assert_eq!(
-        refused.line(),
+        refused.line(&MAIN),
         format!(
             "refused (hash differs) current {}\n@@ -1,1 +1,1 @@\n-a\n+b\n",
-            h(&f, 1, 2).fmt()
+            h(&f, 1, 2).text(&MAIN)
         )
     );
     let gone = Outcome::Refused {
@@ -290,7 +292,7 @@ fn an_outcome_is_one_line_and_a_refusal_names_the_current_handle() {
         current: None,
         diff: None,
     };
-    assert_eq!(gone.line(), "refused (range removed by change 1)");
+    assert_eq!(gone.line(&MAIN), "refused (range removed by change 1)");
 }
 
 /// A stale handle that is of the editor's unsaved lines is named as that; a handle that is of no text is stale.
@@ -353,7 +355,7 @@ fn an_edit_by_handle_sends_no_old_text() {
     }
     // and a request that sends one is refused, by the key
     let f = file(3);
-    let with_old = serde_json::json!({"changes": [{"handle": h(&f, 1, 1).fmt(), "old": "line 1\n", "new": "x\n"}]});
+    let with_old = serde_json::json!({"changes": [{"handle": h(&f, 1, 1).text(&MAIN), "old": "line 1\n", "new": "x\n"}]});
     let e = changes_from_args(&with_old).unwrap_err().to_string();
     assert!(e.contains("old"), "{e}");
 }
@@ -362,7 +364,7 @@ fn an_edit_by_handle_sends_no_old_text() {
 fn the_request_of_an_edit_is_the_changes_in_the_order_given() {
     let f = file(6);
     let args = serde_json::json!({"changes": [
-        {"handle": h(&f, 2, 3).fmt(), "new": "x\n"},
+        {"handle": h(&f, 2, 3).text(&MAIN), "new": "x\n"},
         {"path": "a.rs", "lines": "5-6", "new": "y\n"},
         {"path": "a.rs", "after": 0, "new": "top\n"},
         {"path": "b.rs", "create": true, "new": "fresh\n"},
@@ -400,7 +402,7 @@ fn the_request_of_an_edit_is_the_changes_in_the_order_given() {
     // a change that names no place, or two places, is an error that names its number
     for bad in [
         serde_json::json!({"changes": [{"new": "x\n"}]}),
-        serde_json::json!({"changes": [{"handle": h(&f, 1, 1).fmt(), "path": "a.rs", "new": "x\n"}]}),
+        serde_json::json!({"changes": [{"handle": h(&f, 1, 1).text(&MAIN), "path": "a.rs", "new": "x\n"}]}),
         serde_json::json!({"changes": []}),
     ] {
         assert!(changes_from_args(&bad).is_err(), "{bad}");
@@ -450,13 +452,13 @@ fn covering(text: &str, start: u32, end: u32) -> Outcome {
 #[test]
 fn a_part_of_a_handle_is_named_by_the_files_line_numbers_and_the_answer_holds_the_whole_range() {
     let f = file(20);
-    let held = h(&f, 5, 12).fmt();
+    let held = h(&f, 5, 12).text(&MAIN);
     let mut t = texts(&f);
     // two parts of one handle, judged against the text as the call found it, after a change that moves them down
     let out = apply(
         &mut t,
         &asked(serde_json::json!([
-            {"handle": h(&f, 1, 1).fmt(), "new": "top\ntop b\n"},
+            {"handle": h(&f, 1, 1).text(&MAIN), "new": "top\ntop b\n"},
             {"handle": held, "lines": "7-8", "new": "x\nx2\nx3\n"},
             {"handle": held, "after": 10, "new": "y\n"},
         ])),
@@ -472,7 +474,7 @@ fn a_part_of_a_handle_is_named_by_the_files_line_numbers_and_the_answer_holds_th
     assert_eq!(out[1], covering(&now, 6, 15), "{out:?}");
     assert_eq!(out[2], covering(&now, 6, 15), "{out:?}");
     let next = asked(serde_json::json!([
-        {"handle": h(&now, 6, 15).fmt(), "lines": "15-15", "new": "last\n"},
+        {"handle": h(&now, 6, 15).text(&MAIN), "lines": "15-15", "new": "last\n"},
     ]));
     let out = apply(&mut t, &next, &no_old);
     assert!(matches!(out[0], Outcome::In { .. }), "{out:?}");
@@ -482,7 +484,7 @@ fn a_part_of_a_handle_is_named_by_the_files_line_numbers_and_the_answer_holds_th
 #[test]
 fn a_line_outside_the_handles_range_is_refused_with_the_range() {
     let f = file(20);
-    let held = h(&f, 5, 12).fmt();
+    let held = h(&f, 5, 12).text(&MAIN);
     let mut t = texts(&f);
     let out = apply(
         &mut t,
@@ -496,7 +498,7 @@ fn a_line_outside_the_handles_range_is_refused_with_the_range() {
     );
     for o in &out {
         assert!(
-            o.line().contains("outside the handle's range 5-12"),
+            o.line(&MAIN).contains("outside the handle's range 5-12"),
             "{out:?}"
         );
     }
@@ -511,7 +513,9 @@ fn a_part_is_refused_when_any_line_of_the_handles_range_changed() {
     // line 6 is as it was; line 12, which the change does not name, is not
     let out = apply(
         &mut t,
-        &asked(serde_json::json!([{"handle": h(&f, 5, 12).fmt(), "lines": "6-6", "new": "x\n"}])),
+        &asked(
+            serde_json::json!([{"handle": h(&f, 5, 12).text(&MAIN), "lines": "6-6", "new": "x\n"}]),
+        ),
         &no_old,
     );
     assert_eq!(
@@ -536,7 +540,7 @@ fn a_part_is_refused_when_any_line_of_the_handles_range_changed() {
 #[test]
 fn parts_that_overlap_are_refused() {
     let f = file(20);
-    let held = h(&f, 5, 12).fmt();
+    let held = h(&f, 5, 12).text(&MAIN);
     let mut t = texts(&f);
     let out = apply(
         &mut t,
@@ -546,6 +550,9 @@ fn parts_that_overlap_are_refused() {
         ])),
         &no_old,
     );
-    assert!(out[1].line().contains("removed by change 1"), "{out:?}");
+    assert!(
+        out[1].line(&MAIN).contains("removed by change 1"),
+        "{out:?}"
+    );
     assert_eq!(lines(&t["a.rs"], 5, 7), "line 5\nx\nline 9\n");
 }

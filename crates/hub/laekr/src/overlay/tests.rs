@@ -43,6 +43,7 @@ async fn seat(svc: &Service, root: &Path, key: &str) -> Seat {
         key: key.to_owned(),
         root: root.to_owned(),
         branch: "main".to_owned(),
+        checkout: hefill::handle::Checkout::main(),
     }
 }
 

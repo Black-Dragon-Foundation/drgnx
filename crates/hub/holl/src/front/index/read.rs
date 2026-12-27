@@ -35,6 +35,9 @@ pub(crate) async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> 
     let notice = f.search.refuse_denied(path, "path").await?;
     let file = file?;
     let max_calls = f.settings.workbench_seen_max_calls();
+    let at = crate::workbench::tree::checkout_of(&root)
+        .await
+        .map_err(|why| invalid("root", why))?;
     let text = match p.session {
         // an agent with a ledger: judged, answered and recorded in one transaction
         Some(key) => {
@@ -53,7 +56,11 @@ pub(crate) async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> 
                         &key,
                         &target,
                         &file,
-                        hefill::read::Asked { fresh, whole },
+                        hefill::read::Asked {
+                            fresh,
+                            whole,
+                            at: &at,
+                        },
                         limit,
                         max_calls,
                     );
@@ -68,12 +75,24 @@ pub(crate) async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> 
             done.map_err(|why| invalid("lines", why))?
         }
         // no agent, no ledger: every line
-        None => hefill::read::read(&[], &target, &file, true, limit, 1, max_calls)
-            .map(|o| o.text)
-            .map_err(|e| match e {
-                Failure::Refused(why) => invalid("lines", why),
-                Failure::Store(e) => internal(e),
-            })?,
+        None => hefill::read::read(
+            &[],
+            &target,
+            &file,
+            hefill::read::Asked {
+                fresh: true,
+                whole: true,
+                at: &at,
+            },
+            limit,
+            1,
+            max_calls,
+        )
+        .map(|o| o.text)
+        .map_err(|e| match e {
+            Failure::Refused(why) => invalid("lines", why),
+            Failure::Store(e) => internal(e),
+        })?,
     };
     Ok(ReadAnswer { text, notice })
 }

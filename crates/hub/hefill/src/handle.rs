@@ -464,14 +464,20 @@ impl Handle {
         self.hash.split('.').next().unwrap_or_default()
     }
 
-    /// The text form: `H:PATH:START-END@HASH`, or `H:PATH#SYMBOL:START-END@HASH` for a symbol.
-    pub fn fmt(&self) -> String {
+    /// The text form: `H:PATH:START-END@HASH`, or `H:PATH#SYMBOL:START-END@HASH` for a symbol; in an answer for a linked
+    /// worktree it ends in `~TAG`.
+    pub fn text(&self, at: &Checkout) -> String {
         let path = escape(&self.path);
         let name = match &self.symbol {
             Some(s) => format!("{path}#{s}"),
             None => path,
         };
-        format!("H:{name}:{}-{}@{}", self.start, self.end, self.hash)
+        format!(
+            "H:{name}:{}-{}@{}",
+            self.start,
+            self.end,
+            at.proof(&self.hash)
+        )
     }
 
     /// The handle a text form names; none for any other text.
@@ -506,78 +512,50 @@ impl Handle {
 }
 
 // A handle or a place of a linked worktree ends in `~TAG`, after its whole proof. This is the one owner of that form:
-// who writes it ([`tagged`]) and who takes it apart ([`untagged`]) asks here.
+// an answer writes a handle and a place only with the [`Checkout`] it is for ([`Handle::text`], [`Checkout::place`]),
+// and who takes a tag off asks [`untagged`]. No text of a file is ever searched for handles.
 
 /// The hex characters of a checkout's tag.
 const TAG_HEX: usize = 12;
 
-/// The tag of the handles of the checkout at PATH (its real path).
+/// The tag of the handles of the linked worktree at PATH (its real path).
 pub fn checkout_tag(path: &str) -> String {
     let mut tag = hash_of(path);
     tag.truncate(TAG_HEX);
     tag
 }
 
-/// The length of the proof with HEX characters of text hash that TEXT starts with: the longest form that stands there
-/// ([`is_proof`]), so that a sentence end or a quote after it is no part of it. None when TEXT starts with no such proof.
-fn proof_len(text: &str, hex: usize) -> Option<usize> {
-    let hex_run = |s: &str| s.bytes().take_while(u8::is_ascii_hexdigit).count();
-    let ends_at =
-        |n: usize| !text[n..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
-    if hex_run(text) != hex {
-        return None;
-    }
-    let long = text[hex..].strip_prefix('.').and_then(|rest| {
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        let k = hex + 1 + digits;
-        if &rest[..digits] == "0" {
-            return Some(k);
-        }
-        let window = rest[digits..].strip_prefix('.')?;
-        Some(k + 1 + hex_run(window))
-    });
-    long.filter(|n| ends_at(*n) && is_proof(&text[..*n], hex))
-        .or_else(|| ends_at(hex).then_some(hex))
-}
+/// The checkout that an answer's handles and places are of. There is no default: a maker is told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkout(Option<String>);
 
-/// Where the proof ends of the handle or the place whose `@` is at AT in TEXT: `:LINE` or `:A-B` before the `@`, and
-/// after it the proof of a line (a place) or of a range (a handle, which has its `H:` earlier on the same line).
-fn proof_end(text: &str, at: usize) -> Option<usize> {
-    let before = &text[..at];
-    let lines = before.rsplit_once(':')?.1;
-    let number = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
-    if !lines
-        .split_once('-')
-        .map_or(number(lines), |(a, b)| number(a) && number(b))
-    {
-        return None;
+impl Checkout {
+    /// A repository's main checkout, or a folder that git does not know: no tag.
+    pub const fn main() -> Checkout {
+        Checkout(None)
     }
-    let after = &text[at + 1..];
-    let handle = before.rsplit('\n').next().is_some_and(|l| l.contains("H:"));
-    let len = handle
-        .then(|| proof_len(after, 2 * HASH_BYTES))
-        .flatten()
-        .or_else(|| proof_len(after, LINE_HASH_HEX))?;
-    Some(at + 1 + len)
-}
 
-/// TEXT with `~TAG` after each handle and place that has none.
-pub fn tagged(text: &str, tag: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut done = 0;
-    for (at, _) in text.match_indices('@') {
-        let Some(end) = proof_end(text, at) else {
-            continue;
-        };
-        if !text[end..].starts_with('~') {
-            out.push_str(&text[done..end]);
-            out.push('~');
-            out.push_str(tag);
-            done = end;
+    /// A linked worktree, with its tag ([`checkout_tag`]).
+    pub fn linked(tag: String) -> Checkout {
+        Checkout(Some(tag))
+    }
+
+    /// The tag; none for a main checkout.
+    pub fn tag(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+
+    /// The place of line LINE of PATH with its PROOF, as an answer writes it.
+    pub fn place(&self, path: &str, line: u32, proof: &str) -> String {
+        format!("{path}:{line}@{}", self.proof(proof))
+    }
+
+    fn proof(&self, proof: &str) -> String {
+        match &self.0 {
+            Some(tag) => format!("{proof}~{tag}"),
+            None => proof.to_owned(),
         }
     }
-    out.push_str(&text[done..]);
-    out
 }
 
 /// S without its tag, and the tag: S as it is when it is no handle or place with a tag.
@@ -596,9 +574,15 @@ pub fn untagged(s: &str) -> (&str, Option<&str>) {
 
 /// Whether S, whole, is a handle or a place with the proof of its text.
 pub fn is_proven(s: &str) -> bool {
+    let number = |n: &str| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit());
     Handle::parse(s).is_some()
         || s.rsplit_once('@').is_some_and(|(place, proof)| {
-            is_proof(proof, LINE_HASH_HEX) && proof_end(s, place.len()) == Some(s.len())
+            is_proof(proof, LINE_HASH_HEX)
+                && place.rsplit_once(':').is_some_and(|(_, lines)| {
+                    lines
+                        .split_once('-')
+                        .map_or(number(lines), |(a, b)| number(a) && number(b))
+                })
         })
 }
 

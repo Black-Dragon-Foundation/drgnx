@@ -12,6 +12,7 @@
 //! a line, a place outside its file, a language with no grammar, or a place with no match (unless `partial`) changes
 //! nothing. The answer shows each changed line before and after, so that a place that moved is seen.
 
+use hefill::handle::Checkout;
 use std::collections::{BTreeMap, BTreeSet};
 
 use hefill::apply::{Change, Target};
@@ -335,6 +336,7 @@ pub(super) fn plan(
     replace: &Replace,
     set: &ParserSet,
     seen: &[Sent],
+    checkout: &Checkout,
 ) -> villa::Result<(Vec<Change>, Replaced)> {
     let mut by_path: BTreeMap<&str, Vec<&Lines>> = BTreeMap::new();
     for place in &replace.places {
@@ -343,7 +345,7 @@ pub(super) fn plan(
     // every place that needs a hash at once, so that one more call is enough
     let need: Vec<String> = by_path
         .iter()
-        .filter_map(|(path, places)| Some((File::new(path, texts.get(*path)?), places)))
+        .filter_map(|(path, places)| Some((File::new(path, texts.get(*path)?, checkout), places)))
         .flat_map(|(file, places)| {
             places
                 .iter()
@@ -365,7 +367,7 @@ pub(super) fn plan(
                 "{path}: no such file; nothing is changed"
             )));
         };
-        let file = File::new(path, text);
+        let file = File::new(path, text, checkout);
         let resolved = file.resolve(&places, seen)?;
         done.moved
             .extend(resolved.moved.iter().map(|m| m.said(path)));
@@ -442,15 +444,22 @@ pub(super) struct File<'a> {
     text: &'a str,
     /// Where each line begins, and the end of the text.
     at: Vec<usize>,
+    /// The checkout that the places of a refusal are for.
+    checkout: &'a Checkout,
 }
 
 impl<'a> File<'a> {
-    pub(super) fn new(path: &'a str, text: &'a str) -> File<'a> {
+    pub(super) fn new(path: &'a str, text: &'a str, checkout: &'a Checkout) -> File<'a> {
         let mut at = vec![0];
         for line in text.split_inclusive('\n') {
             at.push(at.last().copied().unwrap_or(0) + line.len());
         }
-        File { path, text, at }
+        File {
+            path,
+            text,
+            at,
+            checkout,
+        }
     }
 
     fn count(&self) -> usize {
@@ -517,7 +526,7 @@ impl<'a> File<'a> {
             let proof = hefill::handle::proof_of(self.text, start as u32, start as u32, hash);
             let text = &self.text[self.at[start - 1]..self.at[end]];
             (
-                format!("{}:{start}@{proof}", self.path),
+                self.checkout.place(self.path, start as u32, &proof),
                 hefill::ledger::numbered(text, start as u32),
             )
         } else {
@@ -525,7 +534,7 @@ impl<'a> File<'a> {
             let range = (start as u32, end as u32);
             let (handle, shown) =
                 hefill::apply::current_of(&index, self.path, None, range, range.0);
-            (handle.fmt(), shown)
+            (handle.text(self.checkout), shown)
         };
         Some(format!(
             "{}: a place with no hash: give {form}\n{shown}",
@@ -566,7 +575,7 @@ impl<'a> File<'a> {
                             "{name}: the text of this place is at {} now, and that is not certain enough to follow: \
                              give {}. Nothing is changed\n{shown}",
                             label(self.path, at, last),
-                            place.fmt()
+                            place.text(self.checkout)
                         )));
                     }
                     Found::At(at) => {

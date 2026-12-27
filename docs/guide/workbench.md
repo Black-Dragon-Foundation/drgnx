@@ -237,7 +237,8 @@ its key. So use one writing agent for each worktree: give each agent that edits 
 
 - A path that lies in another checkout, relative or absolute, is refused. The refusal names the `worktree` and the path
   to pass. The same relative path is never written in another tree.
-- A handle or a place in an answer for a linked worktree ends in `~TAG`, after its whole proof. Give it back as it is:
+- A handle or a place in an answer for a linked worktree ends in `~TAG`, after its whole proof. Only the handles and
+  places that the answer makes carry it: the text of a file comes as it is, however it looks. Give each back as it is:
   `changes[].handle`, `handles`, `def`, `include`, `skip` and `code read` take it. A call for another checkout refuses
   it, and `change` for a worktree refuses a handle of the base checkout. `code read` changes nothing: in a call for a
   worktree it takes a handle of the base checkout when its proof fits the worktree's text.
