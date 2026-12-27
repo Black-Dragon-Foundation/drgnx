@@ -203,8 +203,11 @@ impl ViewBlock<'_> {
 
     /// The view takes no edit from the user (its document may still change).
     pub fn read_only(mut self) -> Self {
+        // a caret that takes no text does not blink: it reads no clock, so it arms no timer
+        let steady = self.e.formula(self.slab, Stage::Formula, |_| true);
         if let Some(v) = self.kind() {
             v.read_only = true;
+            v.blink = steady;
         }
         self
     }

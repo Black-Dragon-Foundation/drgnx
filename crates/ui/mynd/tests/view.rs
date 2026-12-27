@@ -893,3 +893,22 @@ fn a_text_that_is_read_again_keeps_the_line_at_the_top_and_the_cursor() {
     })
     .unwrap();
 }
+
+#[test]
+fn a_read_only_view_with_the_focus_keeps_its_caret_and_arms_no_timer() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "long.txt", &lines(3)));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+            ui.view(v).read_only().width(Lp(800.0)).height(Lp(600.0));
+        });
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        docs.click_focus(&mut e, 1, (Lp(20.0), Lp(5.0)));
+        assert_eq!(docs.focused_view(1).map(|f| f.erase()), Some(v.erase()));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(e.stats().timers, 0, "a read-only view armed a timer");
+    })
+    .unwrap();
+}

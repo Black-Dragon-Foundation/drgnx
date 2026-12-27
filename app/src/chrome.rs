@@ -355,7 +355,9 @@ impl ChromeDocs {
         ) {
             return None;
         }
-        let mut e = Engine::new(app.pool(), Arc::new(crate::displays::Clock));
+        let pool = app.pool();
+        let clock = Arc::new(crate::displays::UiClock(pool.handle()));
+        let mut e = Engine::new(pool, clock);
         let mut docs = Documents::new();
         expose_all(&mut docs);
         let mut lua = Lua::new(&mut e, &mut docs, Trust::User).ok()?;

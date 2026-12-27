@@ -301,7 +301,8 @@ impl App {
         // the engine's work pool: the UI thread's own jobs (a file save, a filter) go here, never on the UI thread
         let pool = Arc::new(saman::Executor::new(1)?);
         let io = Background::new(pool.clone(), notices.clone());
-        let mut engine = Engine::new(pool, Arc::new(crate::displays::Clock));
+        let clock = Arc::new(crate::displays::UiClock(pool.handle()));
+        let mut engine = Engine::new(pool, clock);
         let held = index::Held::new(&mut engine);
         let mut welcome = crate::start::Welcome::new(&mut engine);
         // the start page lists the recent projects the file holds now; a list that cannot be read is an empty page

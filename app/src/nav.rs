@@ -80,6 +80,11 @@ pub(crate) fn shown_tab(parts: &Parts, win: Option<WinId>) -> Option<TabId> {
 }
 
 impl App {
+    /// Whether a file's view has the focus in window OS, for a test.
+    pub fn view_has_focus(&mut self, os: u64) -> bool {
+        self.docs.documents().focused_view(os).is_some()
+    }
+
     /// The view of the file that shows in window OS.
     fn shown_view(&mut self, os: u64) -> Option<(TabId, Obj<ViewModel>)> {
         let win = self.wins.get(&os).copied();

@@ -47,6 +47,28 @@ impl stund::Provider for Clock {
     }
 }
 
+/// The clock of an engine that the UI thread drives. That thread has no runtime, so a sleep runs on the engine's
+/// pool, and the thread only polls its end.
+pub(crate) struct UiClock(pub saman::Handle);
+
+impl stund::Provider for UiClock {
+    fn sleep(
+        &self,
+        d: Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        let slept = self.0.spawn("app:ui-clock", stund::sleep(d));
+        Box::pin(async move {
+            if let Err(e) = slept.await {
+                tracing::debug!("a clock's sleep ended early: {e}");
+            }
+        })
+    }
+
+    fn now(&self) -> Duration {
+        stund::now()
+    }
+}
+
 /// One window's scale state.
 struct Slot {
     win: Window,

@@ -43,6 +43,9 @@ The key rows have `when = "fileView"`: they work when no field takes the keys. A
 `view.goto-line` with no number opens quick open with `:` typed; `:42` shows one row, "Go to line 42"
 (`app/src/quick.rs`, `quick_sync`).
 
+The caret of a view that only reads does not blink, so it takes no timer. The UI thread has no runtime: the engine's
+clock sleeps on the engine's pool (`app/src/displays.rs`, `UiClock`).
+
 A press in the text puts the cursor at the nearest character. A press on the scroll bar shows that part of the file;
 the thumb does not drag yet. A file that fits its view has no scroll bar. The cursor does not move with the arrow keys:
 they scroll. A key that would change the text says that the file is read only, one time for each tab.

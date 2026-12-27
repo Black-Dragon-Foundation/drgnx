@@ -188,6 +188,19 @@ fn ctrl_g_asks_for_a_line_and_enter_goes_to_it(b) {
     (stub, app, rt)
 }
 
+fn a_click_in_the_text_draws_on_a_thread_with_no_runtime(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.rs", b"fn a() {}\n", false));
+    rt.drive(read_done(b, &mut app, &file));
+    // as the run loop does it: the thread that draws is in no runtime
+    assert!(saman::Handle::current().is_err(), "this thread has a runtime");
+    common::click(&mut app, b, 1, (700.0, 300.0));
+    common::draw(&mut app, b, 1);
+    assert!(app.view_has_focus(1), "the click did not reach the view");
+    (stub, app, rt)
+}
+
 fn a_file_changed_on_disk_is_read_again_and_a_deleted_one_keeps_its_text(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
